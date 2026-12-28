@@ -18,7 +18,9 @@ use manifest::{
     SevenZipManifest, SevenZipRequest, TarManifest, TarRequest, ZstdManifest, ZstdRequest,
 };
 
-use crate::cache_lib::tools::{execute, stderr_excerpt, SafePath, SafePathError, ToolRunError};
+use crate::cache_lib::tools::{
+    execute_async, stderr_excerpt, SafePath, SafePathError, ToolRunError,
+};
 
 /// Structured failure from an external archive or compression tool.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +34,8 @@ pub enum ArchiveToolError {
         context: &'static str,
         timeout: Duration,
     },
+    #[error("{context} was cancelled")]
+    Cancelled { context: &'static str },
     #[error("corrupt or truncated archive ({context}): {detail}")]
     CorruptArchive {
         context: &'static str,
@@ -68,6 +72,7 @@ impl From<ToolRunError> for ArchiveToolError {
         match error {
             ToolRunError::MissingTool { context } => Self::MissingTool { context },
             ToolRunError::TimedOut { context, timeout } => Self::TimedOut { context, timeout },
+            ToolRunError::Cancelled { context } => Self::Cancelled { context },
             ToolRunError::Io { context, source } => Self::Io { context, source },
         }
     }
@@ -92,8 +97,8 @@ impl TarTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, ArchiveToolError> {
-        let out = execute(&self.manifest, TarRequest::Version)?;
+    pub async fn version(&self) -> Result<String, ArchiveToolError> {
+        let out = execute_async(&self.manifest, TarRequest::Version).await?;
         if !out.status.success() {
             return Err(ArchiveToolError::Exit {
                 context: "tar --version",
@@ -104,7 +109,7 @@ impl TarTool {
         decode_first_line(&out.stdout, "tar --version")
     }
 
-    pub fn create(
+    pub async fn create(
         &self,
         archive: &Path,
         source_dir: &Path,
@@ -121,14 +126,15 @@ impl TarTool {
             .iter()
             .map(SafePath::parse)
             .collect::<Result<_, _>>()?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             TarRequest::Create {
                 archive: &archive,
                 source_dir: &source_dir,
                 entries: &safe_entries,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "tar create",
@@ -145,9 +151,9 @@ impl TarTool {
         Ok(())
     }
 
-    pub fn list(&self, archive: &Path) -> Result<ArchiveListing, ArchiveToolError> {
+    pub async fn list(&self, archive: &Path) -> Result<ArchiveListing, ArchiveToolError> {
         let archive = SafePath::parse_non_flag(archive)?;
-        let out = execute(&self.manifest, TarRequest::List { archive: &archive })?;
+        let out = execute_async(&self.manifest, TarRequest::List { archive: &archive }).await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "tar list",
@@ -167,16 +173,17 @@ impl TarTool {
         Ok(ArchiveListing { entries })
     }
 
-    pub fn extract(&self, archive: &Path, dest_dir: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn extract(&self, archive: &Path, dest_dir: &Path) -> Result<(), ArchiveToolError> {
         let archive = SafePath::parse_non_flag(archive)?;
         let dest_dir = SafePath::parse_non_flag(dest_dir)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             TarRequest::Extract {
                 archive: &archive,
                 dest_dir: &dest_dir,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "tar extract",
@@ -201,8 +208,8 @@ impl ZstdTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, ArchiveToolError> {
-        let out = execute(&self.manifest, ZstdRequest::Version)?;
+    pub async fn version(&self) -> Result<String, ArchiveToolError> {
+        let out = execute_async(&self.manifest, ZstdRequest::Version).await?;
         if !out.status.success() {
             return Err(ArchiveToolError::Exit {
                 context: "zstd --version",
@@ -213,16 +220,17 @@ impl ZstdTool {
         decode_first_line(&out.stdout, "zstd --version")
     }
 
-    pub fn compress(&self, input: &Path, output: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn compress(&self, input: &Path, output: &Path) -> Result<(), ArchiveToolError> {
         let input = SafePath::parse(input)?;
         let output = SafePath::parse_non_flag(output)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ZstdRequest::Compress {
                 input: &input,
                 output: &output,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "zstd compress",
@@ -239,16 +247,17 @@ impl ZstdTool {
         Ok(())
     }
 
-    pub fn decompress(&self, input: &Path, output: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn decompress(&self, input: &Path, output: &Path) -> Result<(), ArchiveToolError> {
         let input = SafePath::parse(input)?;
         let output = SafePath::parse_non_flag(output)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ZstdRequest::Decompress {
                 input: &input,
                 output: &output,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "zstd decompress",
@@ -265,12 +274,13 @@ impl ZstdTool {
         Ok(())
     }
 
-    pub fn test_integrity(&self, archive: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn test_integrity(&self, archive: &Path) -> Result<(), ArchiveToolError> {
         let archive = SafePath::parse(archive)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ZstdRequest::TestIntegrity { archive: &archive },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "zstd test",
@@ -295,8 +305,8 @@ impl SevenZipTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, ArchiveToolError> {
-        let out = execute(&self.manifest, SevenZipRequest::Version)?;
+    pub async fn version(&self) -> Result<String, ArchiveToolError> {
+        let out = execute_async(&self.manifest, SevenZipRequest::Version).await?;
         if !out.status.success() {
             return Err(ArchiveToolError::Exit {
                 context: "7z i",
@@ -307,9 +317,10 @@ impl SevenZipTool {
         decode_first_line(&out.stdout, "7z i")
     }
 
-    pub fn list(&self, archive: &Path) -> Result<ArchiveListing, ArchiveToolError> {
+    pub async fn list(&self, archive: &Path) -> Result<ArchiveListing, ArchiveToolError> {
         let archive = SafePath::parse(archive)?;
-        let out = execute(&self.manifest, SevenZipRequest::List { archive: &archive })?;
+        let out =
+            execute_async(&self.manifest, SevenZipRequest::List { archive: &archive }).await?;
         if !out.status.success() {
             return Err(classify_archive_failure("7z list", out.status, &out.stderr));
         }
@@ -318,16 +329,17 @@ impl SevenZipTool {
         Ok(parse_seven_zip_slt_listing(&text))
     }
 
-    pub fn extract(&self, archive: &Path, dest_dir: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn extract(&self, archive: &Path, dest_dir: &Path) -> Result<(), ArchiveToolError> {
         let archive = SafePath::parse(archive)?;
         let dest_dir = SafePath::parse(dest_dir)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             SevenZipRequest::Extract {
                 archive: &archive,
                 dest_dir: &dest_dir,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure(
                 "7z extract",
@@ -338,12 +350,13 @@ impl SevenZipTool {
         Ok(())
     }
 
-    pub fn test_integrity(&self, archive: &Path) -> Result<(), ArchiveToolError> {
+    pub async fn test_integrity(&self, archive: &Path) -> Result<(), ArchiveToolError> {
         let archive = SafePath::parse(archive)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             SevenZipRequest::TestIntegrity { archive: &archive },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(classify_archive_failure("7z test", out.status, &out.stderr));
         }
@@ -429,28 +442,32 @@ Size = 4
         );
     }
 
-    #[test]
-    fn tar_create_rejects_empty_entries_and_leading_dash_archive_path() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn tar_create_rejects_empty_entries_and_leading_dash_archive_path() {
         let tar = TarTool::new(TarOptions::default());
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(matches!(
-            tar.create(&dir.path().join("a.tar"), dir.path(), &[]),
+            tar.create(&dir.path().join("a.tar"), dir.path(), &[]).await,
             Err(ArchiveToolError::InvalidInput { .. })
         ));
         assert!(matches!(
-            tar.create(Path::new("-evil.tar"), dir.path(), &[Path::new("file.txt")],),
+            tar.create(Path::new("-evil.tar"), dir.path(), &[Path::new("file.txt")])
+                .await,
             Err(ArchiveToolError::InvalidInput { .. })
         ));
     }
 
-    #[test]
-    fn tar_round_trips_spaced_and_leading_dash_entry_and_flags_corrupt_archive() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn tar_round_trips_spaced_and_leading_dash_entry_and_flags_corrupt_archive() {
         let tar = TarTool::new(TarOptions {
             compression: TarCompression::None,
             preserve_permissions: false,
             deadline: ArchiveDeadline::Standard,
         });
-        if matches!(tar.version(), Err(ArchiveToolError::MissingTool { .. })) {
+        if matches!(
+            tar.version().await,
+            Err(ArchiveToolError::MissingTool { .. })
+        ) {
             return;
         }
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
@@ -462,14 +479,15 @@ Size = 4
         let archive = dir.path().join("bundle with spaces.tar");
 
         tar.create(&archive, &src, &[Path::new("-dash file.txt")])
+            .await
             .unwrap();
-        let listing = tar.list(&archive).unwrap();
+        let listing = tar.list(&archive).await.unwrap();
         assert!(listing
             .entries
             .iter()
             .any(|e| e.ends_with("-dash file.txt")));
 
-        tar.extract(&archive, &dst).unwrap();
+        tar.extract(&archive, &dst).await.unwrap();
         assert_eq!(
             std::fs::read(dst.join("-dash file.txt")).unwrap(),
             b"hello dash"
@@ -478,7 +496,7 @@ Size = 4
         let corrupt = dir.path().join("corrupt.tar");
         std::fs::write(&corrupt, b"not-a-valid-tar-header-at-all").unwrap();
         assert!(matches!(
-            tar.list(&corrupt),
+            tar.list(&corrupt).await,
             Err(ArchiveToolError::CorruptArchive { .. } | ArchiveToolError::Exit { .. })
         ));
     }

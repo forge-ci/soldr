@@ -398,7 +398,7 @@ async fn dylint_link_bin_dir(
     }
     match crate::fetch::fetch_tool_for_host_with_paths("dylint-link", &version, paths).await {
         Ok(result) => {
-            if let Err(error) = validated_dylint_link_prebuilt(&result) {
+            if let Err(error) = validated_dylint_link_prebuilt(&result).await {
                 return Err(dylint_unavailable_error(
                     "dylint-link",
                     pinned_version,
@@ -431,9 +431,11 @@ async fn dylint_link_bin_dir(
     }
 }
 
-fn validated_dylint_link_prebuilt(result: &crate::fetch::FetchResult) -> Result<(), SoldrError> {
+async fn validated_dylint_link_prebuilt(
+    result: &crate::fetch::FetchResult,
+) -> Result<(), SoldrError> {
     let target = crate::core::TargetTriple::host()?;
-    crate::fetch::smoke_test_or_evict(&result.binary_path, "dylint-link", &target)
+    crate::fetch::smoke_test_or_evict(&result.binary_path, "dylint-link", &target).await
 }
 
 fn dylint_unavailable_error(component: &str, version: &str, error: &SoldrError) -> SoldrError {

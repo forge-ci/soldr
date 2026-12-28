@@ -442,7 +442,7 @@ fn warn_on_signal_termination(status: &std::process::ExitStatus) {
 
 /// The child cargo ran to completion: close the session, publish logs and
 /// artifacts, and apply the post-build fallbacks.
-fn complete_cargo_run(
+async fn complete_cargo_run(
     (status, diagnostic_capture, cargo_artifact_paths, porcelain_log): (
         std::process::ExitStatus,
         Option<String>,
@@ -507,13 +507,9 @@ fn complete_cargo_run(
         cargo_artifact_paths.as_deref(),
         prepared,
         normalized.trampoline_plan.as_deref(),
-    );
-    if !status.success() {
-        diagnose_cargo_failure(
-            captured_stderr_for_diagnosis.as_deref(),
-            prepared.cargo_job_budget.as_ref(),
-        );
-    }
+        captured_stderr_for_diagnosis.as_deref(),
+    )
+    .await;
 
     profile.mark("publish_outputs");
     let finish_result = prepared.cache_plan.finish_zccache_session(
@@ -661,12 +657,13 @@ fn emit_final_reports(
 
 /// After a successful cargo run, embed packed DWARF and refresh the `cargo
 /// run` trampoline sidecar; after a failed one, prune orphan `.rmeta`s.
-fn publish_cargo_outputs(
+async fn publish_cargo_outputs(
     status: &std::process::ExitStatus,
     strip_outcome: &strip_diagnostics::StripOutcome,
     cargo_artifact_paths: Option<&[String]>,
     prepared: &PreparedCargo,
     trampoline_plan: Option<&FellThroughPlan>,
+    captured_stderr: Option<&str>,
 ) -> Result<(), SoldrError> {
     if status.success() && strip_outcome.permits_artifact_publication() {
         // soldr#4488: pre-place toolchain-suffixed lint cdylibs via same-dir
@@ -699,7 +696,8 @@ fn publish_cargo_outputs(
                     .target_dir_for_hooks(&prepared.args)
                     .as_deref(),
                 paths,
-            )?;
+            )
+            .await?;
         }
         if let Some(plan) = trampoline_plan {
             refresh_sidecar_after_cargo(plan);
@@ -713,6 +711,7 @@ fn publish_cargo_outputs(
         // an rmeta-only crate. Sweep them so the next build rebuilds
         // cleanly. See soldr#410.
         maybe_prune_orphan_rmetas(prepared);
+        diagnose_cargo_failure(captured_stderr, prepared.cargo_job_budget.as_ref());
     }
     Ok(())
 }

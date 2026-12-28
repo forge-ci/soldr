@@ -164,7 +164,7 @@ async fn run_fetched_tool(
     let stamp_dir = maturin
         .as_ref()
         .and_then(|child| child.stamp_dir.as_deref());
-    let code = maybe_stage_bundle_bins(status.code().unwrap_or(1), stamp_dir, build_started);
+    let code = maybe_stage_bundle_bins(status.code().unwrap_or(1), stamp_dir, build_started).await;
     maybe_stamp_wheel(code, stamp_dir, build_started);
     if code != 0 {
         // soldr#1878: cargo surfaces a bare `Caused by:` with nothing

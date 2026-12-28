@@ -9,7 +9,7 @@ use std::time::Duration;
 pub use manifest::{AppleSdkPlatform, XcrunOptions};
 use manifest::{XcrunManifest, XcrunRequest};
 
-use crate::fetch::tools::{execute, execute_async, stderr_excerpt, FetchToolRunError};
+use crate::fetch::tools::{execute_async, stderr_excerpt, FetchToolRunError};
 
 /// Structured failure from [`XcrunTool`].
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +20,8 @@ pub enum XcrunError {
     MissingTool,
     #[error("xcrun timed out after {timeout:?}")]
     TimedOut { timeout: Duration },
+    #[error("xcrun command was cancelled")]
+    Cancelled,
     #[error("xcrun exited with {status}: {stderr}")]
     Exit { status: ExitStatus, stderr: String },
     #[error("xcrun returned empty, non-UTF-8, or missing SDK directory")]
@@ -36,6 +38,7 @@ impl From<FetchToolRunError> for XcrunError {
         match error {
             FetchToolRunError::MissingTool { .. } => Self::MissingTool,
             FetchToolRunError::TimedOut { timeout, .. } => Self::TimedOut { timeout },
+            FetchToolRunError::Cancelled { .. } => Self::Cancelled,
             FetchToolRunError::Io { source, .. } => Self::Io { source },
         }
     }
@@ -54,19 +57,9 @@ impl XcrunTool {
         }
     }
 
-    /// Resolve the local Apple SDK directory synchronously.
-    pub fn show_sdk_path(&self, platform: AppleSdkPlatform) -> Result<PathBuf, XcrunError> {
-        ensure_macos()?;
-        let out = execute(&self.manifest, XcrunRequest::ShowSdkPath(platform))?;
-        decode_sdk_dir(out)
-    }
-
     /// Resolve the local Apple SDK directory asynchronously without blocking
-    /// the Tokio executor thread (soldr#5548).
-    pub async fn show_sdk_path_async(
-        &self,
-        platform: AppleSdkPlatform,
-    ) -> Result<PathBuf, XcrunError> {
+    /// the Tokio executor thread (soldr#5548, soldr#5661).
+    pub async fn show_sdk_path(&self, platform: AppleSdkPlatform) -> Result<PathBuf, XcrunError> {
         ensure_macos()?;
         let out = execute_async(&self.manifest, XcrunRequest::ShowSdkPath(platform)).await?;
         decode_sdk_dir(out)
@@ -103,14 +96,14 @@ fn decode_sdk_dir(out: Output) -> Result<PathBuf, XcrunError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn xcrun_reports_unsupported_host_off_macos() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn xcrun_reports_unsupported_host_off_macos() {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::MacOs {
             return;
         }
         let xcrun = XcrunTool::new(XcrunOptions::default());
         assert!(matches!(
-            xcrun.show_sdk_path(AppleSdkPlatform::Default),
+            xcrun.show_sdk_path(AppleSdkPlatform::Default).await,
             Err(XcrunError::UnsupportedHost)
         ));
     }

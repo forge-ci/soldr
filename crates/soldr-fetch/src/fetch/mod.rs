@@ -708,7 +708,7 @@ async fn fetch_via_release_api(
     // motivated this issue). Failure deletes the extracted artifact
     // and bubbles up a clear error so the caller can retry or fail
     // loudly instead of silently caching a broken binary.
-    smoke_test_or_evict(&binary_path, cache_name, target)?;
+    smoke_test_or_evict(&binary_path, cache_name, target).await?;
 
     Ok(FetchResult {
         binary_path,
@@ -729,7 +729,7 @@ pub fn smoke_rustup_toolchain(cache_name: &str, target: &TargetTriple) -> Option
 /// Run one smoke probe through the typed [`tools::binary_probe::BinaryProbe`]
 /// manifest with stdin closed under a wall-clock deadline (soldr#3836,
 /// soldr#5519).
-fn smoke_output(
+async fn smoke_output(
     binary_path: &std::path::Path,
     cache_name: &str,
     target: &TargetTriple,
@@ -739,6 +739,7 @@ fn smoke_output(
     let probe = tools::binary_probe::BinaryProbe::new(binary_path, protocol, *target);
     probe
         .probe(request)
+        .await
         .map_err(|err| SoldrError::CommandFailed {
             message: format!("smoke test {cache_name} {}: {err}", request.flag_str()),
         })
@@ -755,7 +756,7 @@ fn smoke_output(
 /// the unpublished workspace so higher-level selectors can also revalidate
 /// cache and catalogue hits whose host compatibility may change independently
 /// of their archive integrity.
-pub fn smoke_test_or_evict(
+pub async fn smoke_test_or_evict(
     binary_path: &std::path::Path,
     cache_name: &str,
     target: &TargetTriple,
@@ -772,7 +773,8 @@ pub fn smoke_test_or_evict(
         cache_name,
         target,
         tools::binary_probe::ProbeRequest::Version,
-    );
+    )
+    .await;
     let evict = |reason: &str| {
         eprintln!(
             "soldr: smoke test FAILED for {cache_name} at {}: {reason} — evicting from cache",
@@ -790,6 +792,7 @@ pub fn smoke_test_or_evict(
             let help_request =
                 tools::binary_probe::ProbeProtocol::from_cache_name(cache_name).help_request();
             let help_ok = smoke_output(binary_path, cache_name, target, help_request)
+                .await
                 .map(|help| {
                     help.status.success()
                         || (cache_name == "dylint-link"

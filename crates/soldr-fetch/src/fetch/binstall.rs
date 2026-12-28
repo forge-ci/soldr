@@ -308,7 +308,7 @@ pub(super) async fn fallback_after_api(
     .await
     {
         Ok(Some(result)) => {
-            super::smoke_test_or_evict(&result.binary_path, cache_name, target)?;
+            super::smoke_test_or_evict(&result.binary_path, cache_name, target).await?;
             Ok(Some(result))
         }
         Ok(None) => Ok(None),

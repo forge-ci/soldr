@@ -41,9 +41,10 @@ pub struct OverlayMountSpec {
 
 /// Probe whether this host can transcode PAX `.tar.zst` archives into EROFS
 /// images (`Linux` + `mkfs.erofs --version`).
-#[must_use]
-pub fn probe_erofs_support() -> ErofsCapability {
-    ErofsTool::new(ErofsOptions::default()).probe_support()
+pub async fn probe_erofs_support() -> ErofsCapability {
+    ErofsTool::new(ErofsOptions::default())
+        .probe_support()
+        .await
 }
 
 /// Build the exact `mount -t overlay` argv for a privileged Linux host-helper
@@ -78,7 +79,7 @@ pub fn overlayfs_mount_argv(spec: &OverlayMountSpec) -> Vec<String> {
 /// Stream a PAX `.tar.zst` snapshot archive directly through pure-Rust zstd
 /// decoding into `mkfs.erofs --tar=f -zzstd,level=<level> <erofs_out>`,
 /// preserving PAX nanosecond mtimes and file modes without unpacking to disk.
-pub fn transcode_pax_tar_zst_to_erofs(
+pub async fn transcode_pax_tar_zst_to_erofs(
     archive_path: &Path,
     erofs_out: &Path,
     zstd_level: i32,
@@ -89,6 +90,7 @@ pub fn transcode_pax_tar_zst_to_erofs(
     });
     let receipt = tool
         .transcode_pax_tar_zst(archive_path, erofs_out)
+        .await
         .map_err(map_erofs_error)?;
     Ok(ErofsImageReceipt {
         image_path: receipt.image_path,
@@ -105,6 +107,7 @@ fn map_erofs_error(error: ErofsError) -> io::Error {
         ErofsError::InvalidInput { reason } => io::Error::new(io::ErrorKind::InvalidInput, reason),
         ErofsError::MissingTool => io::Error::new(io::ErrorKind::NotFound, error.to_string()),
         ErofsError::TimedOut { .. } => io::Error::new(io::ErrorKind::TimedOut, error.to_string()),
+        ErofsError::Cancelled => io::Error::new(io::ErrorKind::Interrupted, error.to_string()),
         ErofsError::CorruptArchive { source } | ErofsError::Io { source } => source,
         ErofsError::Exit { .. } => io::Error::other(error.to_string()),
     }
@@ -166,20 +169,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn transcode_routes_through_erofs_tool_for_invalid_or_unavailable_host() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn transcode_routes_through_erofs_tool_for_invalid_or_unavailable_host() {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = dir.path().join("bad.tar.zst");
         std::fs::write(&archive, b"not-zstd").unwrap();
-        match probe_erofs_support() {
+        match probe_erofs_support().await {
             ErofsCapability::Available { .. } => {
                 let err = transcode_pax_tar_zst_to_erofs(&archive, Path::new("-bad.erofs"), 99)
+                    .await
                     .unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
             }
             ErofsCapability::Unavailable { .. } => {
                 let err =
                     transcode_pax_tar_zst_to_erofs(&archive, &dir.path().join("out.erofs"), 3)
+                        .await
                         .unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::Unsupported);
             }

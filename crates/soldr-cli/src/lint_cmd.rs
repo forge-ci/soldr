@@ -649,7 +649,7 @@ pub(crate) async fn run_lint(
         return crate::lint_attest::run(args, policy).await;
     }
     if args.first().is_some_and(|arg| arg == "gate") {
-        return crate::lint_gate::run(&args[1..]);
+        return crate::lint_gate::run(&args[1..]).await;
     }
     if args.first().is_some_and(|arg| arg == "ci") {
         eprintln!("{}", ci_deprecation_notice(args));

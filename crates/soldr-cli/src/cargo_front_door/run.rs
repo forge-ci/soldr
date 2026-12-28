@@ -124,7 +124,7 @@ async fn run_cargo_front_door_ungated(
         }
     }
     match cargo_run_result {
-        Ok(outcome) => complete_cargo_run(outcome, &prepared, session, &setup, normalized),
+        Ok(outcome) => complete_cargo_run(outcome, &prepared, session, &setup, normalized).await,
         Err(err) => handle_aborted_cargo_run(err, &prepared, session, &setup),
     }
 }

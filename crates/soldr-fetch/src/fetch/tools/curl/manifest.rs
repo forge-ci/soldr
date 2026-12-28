@@ -1,6 +1,8 @@
 //! Invocation manifest for `curl` external downloader fallback (soldr#5519,
 //! soldr#5524).
 
+#[cfg(test)]
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -111,12 +113,24 @@ pub(super) enum CurlRequest<'a> {
 
 pub(super) struct CurlManifest {
     options: CurlOptions,
+    #[cfg(test)]
+    program_override: Option<PathBuf>,
 }
 
 impl CurlManifest {
     pub(super) fn new(options: CurlOptions) -> Result<Self, &'static str> {
         options.validate()?;
-        Ok(Self { options })
+        Ok(Self {
+            options,
+            #[cfg(test)]
+            program_override: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_program(mut self, program: PathBuf) -> Self {
+        self.program_override = Some(program);
+        self
     }
 }
 
@@ -132,6 +146,12 @@ impl ToolManifest for CurlManifest {
     }
 
     fn render(&self, request: CurlRequest<'_>) -> Command {
+        #[cfg(test)]
+        let mut cmd = match &self.program_override {
+            Some(program) => ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command(),
+            None => ManagedCommand::new("curl", ChildEnvPolicy::Probe).into_command(),
+        };
+        #[cfg(not(test))]
         let mut cmd = ManagedCommand::new("curl", ChildEnvPolicy::Probe).into_command();
         match request {
             CurlRequest::Version => {

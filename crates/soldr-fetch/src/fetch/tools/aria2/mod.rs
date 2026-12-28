@@ -10,7 +10,7 @@ pub use manifest::{Aria2Connections, Aria2Options, IpFamilyPolicy, OverwritePoli
 use manifest::{Aria2Manifest, Aria2Request};
 
 use crate::fetch::tools::{
-    execute, execute_async, sha256_file, stderr_excerpt, FetchToolRunError, HttpUrl, SafeToolPath,
+    execute_async, sha256_file, stderr_excerpt, FetchToolRunError, HttpUrl, SafeToolPath,
     SafeToolPathError, Sha256Hex,
 };
 
@@ -30,6 +30,8 @@ pub enum Aria2Error {
     MissingTool,
     #[error("aria2c timed out after {timeout:?}")]
     TimedOut { timeout: Duration },
+    #[error("aria2c command was cancelled")]
+    Cancelled,
     #[error("aria2c failed ({status}): {stderr}")]
     Exit { status: ExitStatus, stderr: String },
     #[error("aria2c reported success but output file is missing at {path}")]
@@ -56,6 +58,7 @@ impl From<FetchToolRunError> for Aria2Error {
         match error {
             FetchToolRunError::MissingTool { .. } => Self::MissingTool,
             FetchToolRunError::TimedOut { timeout, .. } => Self::TimedOut { timeout },
+            FetchToolRunError::Cancelled { .. } => Self::Cancelled,
             FetchToolRunError::Io { source, .. } => Self::Io { source },
         }
     }
@@ -74,31 +77,18 @@ impl Aria2Tool {
         }
     }
 
-    #[must_use]
-    pub fn is_available(&self) -> bool {
+    pub async fn is_available(&self) -> bool {
         let probe = Aria2Manifest::new(Aria2Options {
             deadline: crate::platform::wait::PROBE,
             ..Aria2Options::default()
         });
-        execute(&probe, Aria2Request::Version)
+        execute_async(&probe, Aria2Request::Version)
+            .await
             .map(|out| out.status.success())
             .unwrap_or(false)
     }
 
-    pub fn download(&self, url: &HttpUrl, out: &Path) -> Result<Aria2DownloadReceipt, Aria2Error> {
-        let (dir, filename) = split_download_target(out)?;
-        let output = execute(
-            &self.manifest,
-            Aria2Request::Download {
-                url,
-                output_dir: &dir,
-                filename: &filename,
-            },
-        )?;
-        finalize_download(output, out, None)
-    }
-
-    pub async fn download_async(
+    pub async fn download(
         &self,
         url: &HttpUrl,
         out: &Path,

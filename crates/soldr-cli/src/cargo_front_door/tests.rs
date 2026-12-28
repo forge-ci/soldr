@@ -836,8 +836,8 @@ fn dylint_unavailable_diagnostic_names_host_component_and_remediation() {
     assert!(message.contains("Corrective action:"));
 }
 
-#[test]
-fn cached_dylint_link_is_revalidated_and_evicted() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn cached_dylint_link_is_revalidated_and_evicted() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let binary = temp
         .path()
@@ -849,7 +849,7 @@ fn cached_dylint_link_is_revalidated_and_evicted() {
         cached: true,
     };
 
-    let error = validated_dylint_link_prebuilt(&result).unwrap_err();
+    let error = validated_dylint_link_prebuilt(&result).await.unwrap_err();
     assert!(error.to_string().starts_with("smoke test failed:"));
     assert!(
         !binary.exists(),

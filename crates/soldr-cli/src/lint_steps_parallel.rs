@@ -18,7 +18,6 @@ use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -614,48 +613,52 @@ pub(crate) async fn run_parallel_wave(
         (Vec::new(), (0..wave.len()).collect())
     };
 
-    let mut outcome = std::thread::scope(|scope| {
-        let mut preparations = HashMap::new();
-        let host = crate::pyo3_detect::host_triple();
-        let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
-        let mut pending: Vec<_> = uncached_indices
-            .iter()
-            .map(|&index| {
-                let mut targets: Vec<String> = Vec::new();
-                if prep_enabled {
-                    if let PlannedStep::Cargo { args, .. } = wave[index] {
-                        let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
-                        for target in parsed.effective_targets() {
-                            if target != host && !targets.iter().any(|seen| seen == target) {
-                                targets.push(target.clone());
-                            }
+    let mut preparations = HashMap::new();
+    let host = crate::pyo3_detect::host_triple();
+    let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
+    let mut pending: Vec<_> = uncached_indices
+        .iter()
+        .map(|&index| {
+            let mut targets: Vec<String> = Vec::new();
+            if prep_enabled {
+                if let PlannedStep::Cargo { args, .. } = wave[index] {
+                    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+                    for target in parsed.effective_targets() {
+                        if target != host && !targets.iter().any(|seen| seen == target) {
+                            targets.push(target.clone());
                         }
                     }
                 }
-                for target in &targets {
-                    preparations
-                        .entry(target.clone())
-                        .or_insert_with(|| start_target_prep(scope, soldr, target.clone()));
-                }
-                (index, targets)
-            })
-            .collect();
-        pending.sort_by_key(|(_, targets)| !targets.is_empty());
-        run_ready_steps(
-            wave,
-            &ctx,
-            pending,
-            &mut preparations,
-            &mut mode,
-            |index, step, ctx, mode| {
-                let child = match mode {
-                    WaveMode::Standard(_) => None,
-                    WaveMode::Attestation(children) => Some(&mut children[index]),
-                };
-                spawn_wave_step(index, step, ctx, child)
-            },
-        )
-    })?;
+            }
+            for target in &targets {
+                preparations
+                    .entry(target.clone())
+                    .or_insert_with(|| start_target_prep(soldr, target.clone()));
+            }
+            (index, targets)
+        })
+        .collect();
+    pending.sort_by_key(|(_, targets)| !targets.is_empty());
+    let mut outcome = run_ready_steps(
+        wave,
+        &ctx,
+        pending,
+        &mut preparations,
+        &mut mode,
+        |index, step, ctx, mode| {
+            let child = match mode {
+                WaveMode::Standard(_) => None,
+                WaveMode::Attestation(children) => Some(&mut children[index]),
+            };
+            spawn_wave_step(index, step, ctx, child)
+        },
+    )
+    .await?;
+    for prep in preparations.values() {
+        if let Preparation::Running(handle) = prep {
+            handle.abort();
+        }
+    }
 
     if !replayed_results.is_empty() {
         let failed_step_index = outcome
@@ -673,20 +676,20 @@ pub(crate) async fn run_parallel_wave(
     Ok(outcome)
 }
 
-enum Preparation<'scope> {
-    Running(ScopedJoinHandle<'scope, Result<(), String>>),
+enum Preparation {
+    Running(kernal_api::rt::tokio::task::JoinHandle<Result<(), String>>),
     Done(Result<(), String>),
 }
 
-impl Preparation<'_> {
-    fn poll(&mut self) -> Option<&Result<(), String>> {
+impl Preparation {
+    async fn poll(&mut self) -> Option<&Result<(), String>> {
         if matches!(self, Self::Running(worker) if worker.is_finished()) {
             let Self::Running(worker) = std::mem::replace(self, Self::Done(Ok(()))) else {
                 unreachable!("the worker just finished");
             };
             *self = Self::Done(
                 worker
-                    .join()
+                    .await
                     .unwrap_or_else(|_| Err("SDK preparation worker panicked".into())),
             );
         }
@@ -697,12 +700,9 @@ impl Preparation<'_> {
     }
 }
 
-fn start_target_prep<'scope, 'env>(
-    scope: &'scope Scope<'scope, 'env>,
-    soldr: &'env Path,
-    target: String,
-) -> Preparation<'scope> {
-    let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
+fn start_target_prep(soldr: &Path, target: String) -> Preparation {
+    let soldr = soldr.to_path_buf();
+    let worker = kernal_api::rt::tokio::spawn(async move {
         // Keep staging under the normal prepare locks. The Cargo child still
         // resolves its own features and target-scoped compiler environment.
         let tool = soldr_cli_build::tools::soldr::SoldrTool::new(
@@ -710,12 +710,10 @@ fn start_target_prep<'scope, 'env>(
                 .with_timeout(soldr_cli_build::tools::TimeoutProfile::WholeCommand),
         );
         tool.prepare_target(&target)
+            .await
             .map_err(|error| error.to_string())
     });
-    match spawn {
-        Ok(worker) => Preparation::Running(worker),
-        Err(error) => Preparation::Done(Err(error.to_string())),
-    }
+    Preparation::Running(worker)
 }
 
 fn prep_failure(index: usize, step: &PlannedStep, target: &str, error: &str) -> ParallelStepResult {
@@ -784,9 +782,9 @@ enum PrepPollState {
     Failed { target: String, error: String },
 }
 
-fn poll_step_preparations(
+async fn poll_step_preparations(
     targets: &[String],
-    preparations: &mut HashMap<String, Preparation<'_>>,
+    preparations: &mut HashMap<String, Preparation>,
 ) -> PrepPollState {
     let mut waiting = false;
     for target in targets {
@@ -794,6 +792,7 @@ fn poll_step_preparations(
             .get_mut(target)
             .expect("scheduled target")
             .poll()
+            .await
         {
             None => waiting = true,
             Some(Err(error)) => {
@@ -812,11 +811,11 @@ fn poll_step_preparations(
     }
 }
 
-fn run_ready_steps<F>(
+async fn run_ready_steps<F>(
     wave: &[&PlannedStep],
     ctx: &WaveLaunchContext<'_>,
     mut pending: Vec<(usize, Vec<String>)>,
-    preparations: &mut HashMap<String, Preparation<'_>>,
+    preparations: &mut HashMap<String, Preparation>,
     mode: &mut WaveMode<'_>,
     mut launch: F,
 ) -> Result<ParallelWaveOutcome, SoldrError>
@@ -834,7 +833,7 @@ where
     let mut completed: Vec<ParallelStepResult> = Vec::with_capacity(wave.len());
     let mut first_failed_index: Option<usize> = None;
 
-    let scheduled = (|| -> Result<(), SoldrError> {
+    let scheduled = async {
         while !pending.is_empty() || !active.is_empty() {
             let mut position = 0;
             while first_failed_index.is_none()
@@ -847,7 +846,7 @@ where
                     position += 1;
                     continue;
                 }
-                match poll_step_preparations(targets, preparations) {
+                match poll_step_preparations(targets, preparations).await {
                     PrepPollState::Failed { target, error } => {
                         first_failed_index.get_or_insert(index);
                         completed.push(prep_failure(index, wave[index], &target, &error));
@@ -901,11 +900,12 @@ where
                 break;
             }
             if !progressed && (!active.is_empty() || !pending.is_empty()) {
-                std::thread::sleep(POLL_INTERVAL);
+                kernal_api::rt::tokio::time::sleep(POLL_INTERVAL).await;
             }
         }
         Ok(())
-    })();
+    }
+    .await;
     if scheduled.is_err() {
         cancel_active_siblings(&mut active, ctx);
     }

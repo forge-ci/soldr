@@ -31,5 +31,8 @@ zccache = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 
+[dev-dependencies]
+kernal-api = { workspace = true, features = ["rt"] }
+
 [lints]
 workspace = true

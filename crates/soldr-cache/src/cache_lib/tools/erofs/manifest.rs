@@ -2,9 +2,8 @@
 //! (soldr#4708, soldr#5519, soldr#5524).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use soldr_core::core::{ChildEnvPolicy, ManagedCommand};
@@ -78,19 +77,28 @@ pub struct ErofsOptions {
 
 pub(super) enum ErofsRequest<'a> {
     Version,
-    TranscodeTarStdin {
-        output_image: &'a SafePath,
-        tar_stdin: File,
-    },
+    TranscodeTarStdin { output_image: &'a SafePath },
 }
 
 pub(super) struct ErofsManifest {
     options: ErofsOptions,
+    #[cfg(test)]
+    program_override: Option<PathBuf>,
 }
 
 impl ErofsManifest {
     pub(super) fn new(options: ErofsOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            #[cfg(test)]
+            program_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_program(mut self, program: Option<PathBuf>) -> Self {
+        self.program_override = program;
+        self
     }
 }
 
@@ -106,21 +114,24 @@ impl ToolManifest for ErofsManifest {
     }
 
     fn render(&self, request: ErofsRequest<'_>) -> Command {
+        #[cfg(test)]
+        let mut cmd = match &self.program_override {
+            Some(program) => ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command(),
+            None => ManagedCommand::new("mkfs.erofs", ChildEnvPolicy::Probe).into_command(),
+        };
+        #[cfg(not(test))]
         let mut cmd = ManagedCommand::new("mkfs.erofs", ChildEnvPolicy::Probe).into_command();
         match request {
             ErofsRequest::Version => {
                 cmd.arg("--version");
             }
-            ErofsRequest::TranscodeTarStdin {
-                output_image,
-                tar_stdin,
-            } => {
+            ErofsRequest::TranscodeTarStdin { output_image } => {
                 // erofs-utils >= 1.7 reads the tar stream from stdin when
-                // `--tar=f` is given without a trailing `-` operand.
+                // `--tar=f` is given without a trailing `-` operand; stdin is
+                // attached by `execute_with_stdin_async`.
                 cmd.arg("--tar=f")
                     .arg(format!("-zzstd,level={}", self.options.zstd_level.as_i32()))
-                    .arg(output_image.as_os_str())
-                    .stdin(Stdio::from(tar_stdin));
+                    .arg(output_image.as_os_str());
             }
         }
         cmd
@@ -287,8 +298,6 @@ mod tests {
         assert_eq!(ver_cmd.get_args().collect::<Vec<_>>(), vec!["--version"]);
 
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let spool = temp.path().join("spool.tar");
-        std::fs::write(&spool, b"").unwrap();
         let out_img = SafePath::parse_non_flag(temp.path().join("my snap.erofs")).unwrap();
         let transcode = ErofsManifest::new(ErofsOptions {
             zstd_level: ErofsZstdLevel::new(7).unwrap(),
@@ -296,7 +305,6 @@ mod tests {
         });
         let cmd = transcode.render(ErofsRequest::TranscodeTarStdin {
             output_image: &out_img,
-            tar_stdin: File::open(&spool).unwrap(),
         });
         assert_eq!(cmd.get_program(), "mkfs.erofs");
         assert_eq!(

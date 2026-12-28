@@ -9,7 +9,9 @@ use std::time::Duration;
 pub use manifest::{BtrfsDeadline, BtrfsOptions, BtrfsSnapshotMode};
 use manifest::{BtrfsManifest, BtrfsRequest};
 
-use crate::cache_lib::tools::{execute, stderr_excerpt, SafePath, SafePathError, ToolRunError};
+use crate::cache_lib::tools::{
+    execute_async, stderr_excerpt, SafePath, SafePathError, ToolRunError,
+};
 
 /// Decoded metadata from `btrfs subvolume show <path>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum BtrfsError {
     MissingTool,
     #[error("btrfs command timed out after {timeout:?}")]
     TimedOut { timeout: Duration },
+    #[error("btrfs command was cancelled")]
+    Cancelled,
     #[error("btrfs {operation} failed ({status}): {stderr}")]
     Exit {
         operation: &'static str,
@@ -58,6 +62,7 @@ impl From<ToolRunError> for BtrfsError {
         match error {
             ToolRunError::MissingTool { .. } => Self::MissingTool,
             ToolRunError::TimedOut { timeout, .. } => Self::TimedOut { timeout },
+            ToolRunError::Cancelled { .. } => Self::Cancelled,
             ToolRunError::Io { source, .. } => Self::Io { source },
         }
     }
@@ -76,9 +81,9 @@ impl BtrfsTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, BtrfsError> {
+    pub async fn version(&self) -> Result<String, BtrfsError> {
         ensure_linux()?;
-        let out = execute(&self.manifest, BtrfsRequest::Version)?;
+        let out = execute_async(&self.manifest, BtrfsRequest::Version).await?;
         if !out.status.success() {
             return Err(BtrfsError::Exit {
                 operation: "--version",
@@ -97,7 +102,7 @@ impl BtrfsTool {
             })
     }
 
-    pub fn create_snapshot(
+    pub async fn create_snapshot(
         &self,
         source: &Path,
         destination: &Path,
@@ -106,14 +111,15 @@ impl BtrfsTool {
         ensure_linux()?;
         let source = SafePath::parse_non_flag(source)?;
         let destination = SafePath::parse_non_flag(destination)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             BtrfsRequest::CreateSnapshot {
                 source: &source,
                 destination: &destination,
                 mode,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(BtrfsError::Exit {
                 operation: "subvolume snapshot",
@@ -124,13 +130,14 @@ impl BtrfsTool {
         Ok(())
     }
 
-    pub fn delete_subvolume(&self, path: &Path) -> Result<(), BtrfsError> {
+    pub async fn delete_subvolume(&self, path: &Path) -> Result<(), BtrfsError> {
         ensure_linux()?;
         let path = SafePath::parse_non_flag(path)?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             BtrfsRequest::DeleteSubvolume { path: &path },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(BtrfsError::Exit {
                 operation: "subvolume delete",
@@ -141,10 +148,11 @@ impl BtrfsTool {
         Ok(())
     }
 
-    pub fn show_subvolume(&self, path: &Path) -> Result<BtrfsSubvolumeInfo, BtrfsError> {
+    pub async fn show_subvolume(&self, path: &Path) -> Result<BtrfsSubvolumeInfo, BtrfsError> {
         ensure_linux()?;
         let path = SafePath::parse_non_flag(path)?;
-        let out = execute(&self.manifest, BtrfsRequest::ShowSubvolume { path: &path })?;
+        let out =
+            execute_async(&self.manifest, BtrfsRequest::ShowSubvolume { path: &path }).await?;
         if !out.status.success() {
             return Err(BtrfsError::Exit {
                 operation: "subvolume show",
@@ -217,8 +225,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn btrfs_rejects_leading_dash_paths_before_spawning() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn btrfs_rejects_leading_dash_paths_before_spawning() {
         let tool = BtrfsTool::new(BtrfsOptions::default());
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux {
             assert!(matches!(
@@ -226,16 +234,17 @@ mod tests {
                     Path::new("-src"),
                     Path::new("/tmp/dst"),
                     BtrfsSnapshotMode::ReadOnly,
-                ),
+                )
+                .await,
                 Err(BtrfsError::InvalidPath { .. })
             ));
             assert!(matches!(
-                tool.delete_subvolume(Path::new("-evil")),
+                tool.delete_subvolume(Path::new("-evil")).await,
                 Err(BtrfsError::InvalidPath { .. })
             ));
         } else {
             assert!(matches!(
-                tool.delete_subvolume(Path::new("/tmp/subvol")),
+                tool.delete_subvolume(Path::new("/tmp/subvol")).await,
                 Err(BtrfsError::UnsupportedHost)
             ));
         }

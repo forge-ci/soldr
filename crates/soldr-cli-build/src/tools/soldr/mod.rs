@@ -10,7 +10,7 @@ use std::process::Command;
 
 use semver::Version;
 
-use crate::tools::{execute, RenderedArgv, ToolError, ToolManifest as _};
+use crate::tools::{execute_async, RenderedArgv, ToolError, ToolManifest as _};
 
 pub use manifest::{CacheMode, EnvTrust, SoldrOptions, SoldrRequest, WrapperPolicy};
 
@@ -42,8 +42,8 @@ impl SoldrTool {
     }
 
     /// Probe `<binary> --version` and parse a strict SemVer version.
-    pub fn probe_version(&self) -> Result<Version, ToolError> {
-        let output = execute(&self.manifest, SoldrRequest::VersionProbe)?;
+    pub async fn probe_version(&self) -> Result<Version, ToolError> {
+        let output = execute_async(&self.manifest, SoldrRequest::VersionProbe).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "soldr --version",
@@ -60,14 +60,14 @@ impl SoldrTool {
     }
 
     /// Run `soldr prepare --target <target>` with bounded timeout.
-    pub fn prepare_target(&self, target: &str) -> Result<(), ToolError> {
+    pub async fn prepare_target(&self, target: &str) -> Result<(), ToolError> {
         if target.trim().is_empty() || target.starts_with('-') || target.contains('\0') {
             return Err(ToolError::InvalidInput {
                 field: "target triple",
                 detail: format!("invalid target triple {target:?}"),
             });
         }
-        let output = execute(&self.manifest, SoldrRequest::PrepareTarget { target })?;
+        let output = execute_async(&self.manifest, SoldrRequest::PrepareTarget { target }).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "soldr prepare --target",
@@ -81,8 +81,8 @@ impl SoldrTool {
 
     /// Run `soldr --no-cache cargo metadata --format-version 1 --no-deps` and
     /// validate its UTF-8 JSON object payload before returning raw JSON bytes.
-    pub fn cargo_metadata_no_deps_json(&self) -> Result<Vec<u8>, ToolError> {
-        let output = execute(&self.manifest, SoldrRequest::CargoMetadataNoDeps)?;
+    pub async fn cargo_metadata_no_deps_json(&self) -> Result<Vec<u8>, ToolError> {
+        let output = execute_async(&self.manifest, SoldrRequest::CargoMetadataNoDeps).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "soldr cargo metadata",
@@ -133,10 +133,13 @@ mod tests {
         assert_eq!(parse_soldr_version("soldr invalid\n"), None);
     }
 
-    #[test]
-    fn prepare_target_rejects_flag_shaped_target_before_spawning() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn prepare_target_rejects_flag_shaped_target_before_spawning() {
         let tool = SoldrTool::new(SoldrOptions::new("/nonexistent/soldr"));
-        let err = tool.prepare_target("--all").expect_err("flag rejected");
+        let err = tool
+            .prepare_target("--all")
+            .await
+            .expect_err("flag rejected");
         assert!(matches!(err, ToolError::InvalidInput { .. }));
     }
 

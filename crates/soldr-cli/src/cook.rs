@@ -337,7 +337,8 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     let watchdog_config = crate::cook_watchdog::WatchdogConfig::from_env();
     let watchdog_paths = SoldrPaths::new()?;
 
-    let skip_chef = can_skip_chef(&parsed) && real_workspace_needs_exact_cook(&ctx.manifest_dir);
+    let skip_chef =
+        can_skip_chef(&parsed) && real_workspace_needs_exact_cook(&ctx.manifest_dir).await;
 
     // Phase 1: prepare the recipe when Chef or the caller needs one.
     let front_door_policy =

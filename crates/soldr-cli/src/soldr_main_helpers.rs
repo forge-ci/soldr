@@ -43,7 +43,7 @@ fn maybe_stamp_wheel(
 /// `[tool.soldr.pep517] bundle-bins` into the wheel it wrote. Unlike the
 /// stamp, a failure here fails the build: a wheel missing a declared CLI is
 /// a broken artifact. Returns the exit code to use.
-fn maybe_stage_bundle_bins(
+async fn maybe_stage_bundle_bins(
     code: i32,
     out_dir: Option<&std::path::Path>,
     build_started: std::time::SystemTime,
@@ -54,7 +54,7 @@ fn maybe_stage_bundle_bins(
     let Some(wheel) = newest_built_wheel(out_dir, build_started) else {
         return code;
     };
-    match crate::wheel_bundle::stage_requested(&wheel) {
+    match crate::wheel_bundle::stage_requested(&wheel).await {
         Ok(()) => code,
         Err(error) => {
             eprintln!("{error}");

@@ -449,8 +449,8 @@ fn ensure_msvc_env_for_native_is_noop_on_non_windows_host() {
 // Windows-only end-to-end probe. Skips gracefully on hosts without
 // a VS install (CI lanes without VC++ workload).
 // -------------------------------------------------------------------
-#[test]
-fn discover_msvc_layout_on_developer_machine_finds_real_link_exe() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn discover_msvc_layout_on_developer_machine_finds_real_link_exe() {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         return;
     }
@@ -462,7 +462,7 @@ fn discover_msvc_layout_on_developer_machine_finds_real_link_exe() {
         );
         return;
     }
-    let layout = match discover_msvc_layout() {
+    let layout = match discover_msvc_layout().await {
         Ok(l) => l,
         Err(MsvcDetectionError::NoVsInstall) => {
             eprintln!("msvc_host: skipping — vswhere installed but no VS with C++ tools");

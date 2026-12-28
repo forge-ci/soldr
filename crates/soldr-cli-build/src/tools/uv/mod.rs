@@ -4,7 +4,9 @@ mod manifest;
 
 use std::process::{Command, ExitStatus};
 
-use crate::tools::{execute, execute_status, RenderedArgv, ToolError, ToolManifest as _};
+use crate::tools::{
+    execute_async, execute_status_async, RenderedArgv, ToolError, ToolManifest as _,
+};
 
 pub use manifest::{PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest};
 
@@ -28,13 +30,13 @@ impl UvTool {
         RenderedArgv::from_command(&self.manifest.render(request))
     }
 
-    pub fn run_status(&self, request: UvRequest<'_>) -> Result<ExitStatus, ToolError> {
-        execute_status(&self.manifest, request)
+    pub async fn run_status(&self, request: UvRequest<'_>) -> Result<ExitStatus, ToolError> {
+        execute_status_async(&self.manifest, request).await
     }
 
     /// Probe `uv --version` and parse the version token (`uv X.Y.Z ...`).
-    pub fn probe_version(&self) -> Result<String, ToolError> {
-        let output = execute(&self.manifest, UvRequest::Version)?;
+    pub async fn probe_version(&self) -> Result<String, ToolError> {
+        let output = execute_async(&self.manifest, UvRequest::Version).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "uv --version",

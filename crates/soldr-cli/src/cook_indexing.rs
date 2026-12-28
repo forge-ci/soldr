@@ -743,7 +743,7 @@ pub(crate) fn build_exact_cook_args(args: &CookArgs) -> Vec<String> {
     out
 }
 
-fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
+async fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -753,6 +753,7 @@ fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
             .with_timeout(soldr_cli_build::tools::TimeoutProfile::Probe),
     );
     tool.cargo_metadata_no_deps_json()
+        .await
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .and_then(|metadata| metadata_needs_exact_cook(&metadata))

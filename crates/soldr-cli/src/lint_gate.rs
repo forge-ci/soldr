@@ -71,7 +71,7 @@ pub fn gate_argv(pin: &str, args: &[String]) -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub(crate) fn run(args: &[String]) -> Result<i32, SoldrError> {
+pub(crate) async fn run(args: &[String]) -> Result<i32, SoldrError> {
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
     let args: Vec<String> = args.iter().filter(|a| *a != "--dry-run").cloned().collect();
     let cwd = std::env::current_dir().map_err(|e| {
@@ -100,6 +100,7 @@ pub(crate) fn run(args: &[String]) -> Result<i32, SoldrError> {
     }
     let status = uv
         .run_status(request)
+        .await
         .map_err(|e| SoldrError::Other(format!("lint gate: failed to start `uvx`: {e}")))?;
     Ok(status.code().unwrap_or(1))
 }

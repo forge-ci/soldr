@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use soldr_core::core::tool_output::{capture_small_tool_with_sinks, ToolSinks};
+use soldr_core::core::tool_output::{capture_small_tool_with_sinks_async, ToolSinks};
 use soldr_core::core::SoldrError;
 
-use crate::tools::{execute, RenderedArgv, ToolError, ToolManifest as _};
+use crate::tools::{execute_async, RenderedArgv, ToolError, ToolManifest as _};
 
 pub use manifest::{
     DwarfSection, ObjcopyOptions, ObjcopyRequest, PublishAuth, ReleaseMode, ReleaseRequest,
@@ -35,8 +35,9 @@ impl VswhereTool {
 
     /// Return the latest VS installation path carrying VC++ x86/x64 tools,
     /// or `Ok(None)` when `vswhere` succeeded with empty output (no matching VS).
-    pub fn latest_vc_tools_install_path(&self) -> Result<Option<PathBuf>, ToolError> {
-        let output = execute(&self.manifest, VswhereRequest::LatestVcToolsInstallPath)?;
+    pub async fn latest_vc_tools_install_path(&self) -> Result<Option<PathBuf>, ToolError> {
+        let output =
+            execute_async(&self.manifest, VswhereRequest::LatestVcToolsInstallPath).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "vswhere",
@@ -74,7 +75,7 @@ impl ObjcopyTool {
         self.manifest.render(request)
     }
 
-    pub fn dump_dwarf_section(
+    pub async fn dump_dwarf_section(
         &self,
         input: &Path,
         section: DwarfSection,
@@ -82,10 +83,11 @@ impl ObjcopyTool {
     ) -> Result<(), ToolError> {
         let mut stderr = std::io::stderr();
         self.dump_dwarf_section_with_sinks(input, section, output, ToolSinks::process(&mut stderr))
+            .await
     }
 
     /// Execute `--dump-section` with explicit diagnostic sinks (soldr#3389).
-    pub fn dump_dwarf_section_with_sinks(
+    pub async fn dump_dwarf_section_with_sinks(
         &self,
         input: &Path,
         section: DwarfSection,
@@ -101,9 +103,10 @@ impl ObjcopyTool {
             "llvm-objcopy --dump-section",
             sinks,
         )
+        .await
     }
 
-    pub fn add_dwarf_section(
+    pub async fn add_dwarf_section(
         &self,
         target: &Path,
         section: DwarfSection,
@@ -111,10 +114,11 @@ impl ObjcopyTool {
     ) -> Result<(), ToolError> {
         let mut stderr = std::io::stderr();
         self.add_dwarf_section_with_sinks(target, section, payload, ToolSinks::process(&mut stderr))
+            .await
     }
 
     /// Execute `--add-section` with explicit diagnostic sinks (soldr#3389).
-    pub fn add_dwarf_section_with_sinks(
+    pub async fn add_dwarf_section_with_sinks(
         &self,
         target: &Path,
         section: DwarfSection,
@@ -130,18 +134,20 @@ impl ObjcopyTool {
             "llvm-objcopy --add-section",
             sinks,
         )
+        .await
     }
 
-    fn run_small_tool_request(
+    async fn run_small_tool_request(
         &self,
         request: ObjcopyRequest<'_>,
         context: &'static str,
         sinks: ToolSinks<'_>,
     ) -> Result<(), ToolError> {
-        let mut cmd = self.manifest.render(request);
+        let cmd = self.manifest.render(request);
         let program = PathBuf::from(cmd.get_program());
         let timeout = self.manifest.timeout_override();
-        let result = capture_small_tool_with_sinks(&mut cmd, context, timeout, sinks)
+        let result = capture_small_tool_with_sinks_async(cmd, context, timeout, sinks)
+            .await
             .map_err(|err| map_small_tool_error(context, program, timeout, err))?;
         if !result.status.success() {
             return Err(ToolError::UnexpectedExit {
@@ -168,7 +174,11 @@ fn map_small_tool_error(
             ToolError::Io { context, source }
         }
     } else if let SoldrError::CommandWait { source, .. } = err {
-        ToolError::Io { context, source }
+        if source.kind() == std::io::ErrorKind::Interrupted {
+            ToolError::Cancelled { context }
+        } else {
+            ToolError::Io { context, source }
+        }
     } else if let SoldrError::CommandTimedOut { .. } = err {
         ToolError::Timeout {
             context,
@@ -208,8 +218,8 @@ impl ReleasePackageTool {
     }
 
     /// Build a source distribution (`uv build --sdist`).
-    pub fn build_sdist(&self, out_dir: &Path) -> Result<(), ToolError> {
-        let output = execute(&self.manifest, ReleaseRequest::BuildSdist { out_dir })?;
+    pub async fn build_sdist(&self, out_dir: &Path) -> Result<(), ToolError> {
+        let output = execute_async(&self.manifest, ReleaseRequest::BuildSdist { out_dir }).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "uv build --sdist",
@@ -222,7 +232,7 @@ impl ReleasePackageTool {
     }
 
     /// Build a Python wheel (`maturin build`).
-    pub fn build_wheel(
+    pub async fn build_wheel(
         &self,
         manifest_path: &Path,
         out_dir: &Path,
@@ -236,7 +246,7 @@ impl ReleasePackageTool {
                 detail: format!("invalid target triple {target:?}"),
             });
         }
-        let output = execute(
+        let output = execute_async(
             &self.manifest,
             ReleaseRequest::BuildWheel {
                 manifest_path,
@@ -245,7 +255,8 @@ impl ReleasePackageTool {
                 compatibility,
                 release,
             },
-        )?;
+        )
+        .await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "maturin build",
@@ -259,7 +270,7 @@ impl ReleasePackageTool {
 
     /// Validate or publish release artifacts. `ReleaseMode::DryRun` passes
     /// `--dry-run` and never mutates remote package indices.
-    pub fn publish_artifacts(
+    pub async fn publish_artifacts(
         &self,
         artifacts: &[PathBuf],
         mode: &ReleaseMode,
@@ -272,7 +283,7 @@ impl ReleasePackageTool {
                 detail: "at least one wheel or sdist artifact is required".to_owned(),
             });
         }
-        let output = execute(
+        let output = execute_async(
             &self.manifest,
             ReleaseRequest::PublishArtifacts {
                 artifacts,
@@ -280,7 +291,8 @@ impl ReleasePackageTool {
                 publish_url,
                 check_url,
             },
-        )?;
+        )
+        .await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "uv publish",
@@ -482,13 +494,14 @@ mod tests {
         assert!(SdistMetadata::parse("garbage without colon\n").is_err());
     }
 
-    #[test]
-    fn publish_dry_run_never_mutates_and_empty_artifacts_rejected() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn publish_dry_run_never_mutates_and_empty_artifacts_rejected() {
         let tool = ReleasePackageTool::new(
             ReleaseToolOptions::new("/repo").with_offline(OfflinePolicy::Offline),
         );
         let err = tool
             .publish_artifacts(&[], &ReleaseMode::DryRun, None, None)
+            .await
             .expect_err("empty artifacts rejected");
         assert!(matches!(err, ToolError::InvalidInput { .. }));
 
@@ -539,8 +552,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dry_run_publish_with_fake_uv_proves_dry_run_flag_and_zero_mutation() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn dry_run_publish_with_fake_uv_proves_dry_run_flag_and_zero_mutation() {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
@@ -555,14 +568,15 @@ mod tests {
             ReleasePackageTool::new(ReleaseToolOptions::new(tmp.path()).with_uv_binary(&fake_uv));
         let outcome = tool
             .publish_artifacts(&[artifact], &ReleaseMode::DryRun, None, None)
+            .await
             .expect("dry-run publish");
         assert!(outcome.dry_run);
         assert_eq!(outcome.artifact_count, 1);
         assert!(!marker.exists());
     }
 
-    #[test]
-    fn objcopy_forwards_stderr_and_logs_small_tools_jsonl_on_success_and_failure() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn objcopy_forwards_stderr_and_logs_small_tools_jsonl_on_success_and_failure() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let log_path = tmp.path().join("logs").join("small-tools.jsonl");
         let input = tmp.path().join("payload");
@@ -588,6 +602,7 @@ mod tests {
                     log_path: Some(log_path.clone()),
                 },
             )
+            .await
             .expect("fake objcopy succeeds");
         let ok_forwarded = String::from_utf8_lossy(&ok_stderr);
         assert!(
@@ -614,6 +629,7 @@ mod tests {
                     log_path: Some(log_path.clone()),
                 },
             )
+            .await
             .expect_err("non-zero objcopy must return UnexpectedExit");
         assert!(matches!(
             err,
@@ -644,23 +660,15 @@ mod tests {
         assert!(lines[1].contains("ERR_OBJCOPY_FAIL_3389"), "{log_text}");
     }
 
-    #[test]
-    fn objcopy_timeout_override_bounds_hanging_child_and_logs_timeout() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn objcopy_timeout_override_bounds_hanging_child_and_logs_timeout() {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let hang_bin = tmp.path().join("llvm-objcopy-hang");
         std::fs::write(&hang_bin, "#!/bin/sh\nsleep 30\n").expect("write hang script");
-        let mut chmod =
-            soldr_core::core::ManagedCommand::new("chmod", soldr_core::core::ChildEnvPolicy::Probe);
-        chmod.arg("755").arg(&hang_bin);
-        let status = soldr_core::core::tool_output::run_small_tool(
-            &mut chmod.into_command(),
-            "chmod 755 hang script",
-        )
-        .expect("chmod");
-        assert!(status.status.success());
+        crate::platform::fs::permissions::make_executable(&hang_bin).expect("chmod");
 
         let log_path = tmp.path().join("logs").join("small-tools.jsonl");
         let input = tmp.path().join("payload");
@@ -680,6 +688,7 @@ mod tests {
                     log_path: Some(log_path.clone()),
                 },
             )
+            .await
             .expect_err("hanging objcopy must time out");
         assert!(
             matches!(

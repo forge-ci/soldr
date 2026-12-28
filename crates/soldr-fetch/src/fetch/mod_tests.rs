@@ -360,11 +360,12 @@ fn cargo_machete_smoke_uses_standalone_protocol_with_inherited_cargo() {
     }
 }
 
-#[test]
-fn smoke_test_missing_file_errors() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn smoke_test_missing_file_errors() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let bogus = tmp.path().join("not-a-binary");
     let err = smoke_test_or_evict(&bogus, "fake-tool", &TargetTriple::host().unwrap())
+        .await
         .expect_err("missing file must fail smoke");
     assert!(
         err.to_string().contains("not a file after extract"),
@@ -372,8 +373,8 @@ fn smoke_test_missing_file_errors() {
     );
 }
 
-#[test]
-fn smoke_test_corrupt_shell_evicts_file() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn smoke_test_corrupt_shell_evicts_file() {
     // soldr#936's actual motivating case: a downloaded artifact
     // is actually a corrupted shell script that fails with
     // `4: Syntax error: ")" unexpected`. Smoke runs --version,
@@ -388,7 +389,8 @@ fn smoke_test_corrupt_shell_evicts_file() {
     let source = std::fs::metadata(&bogus_bin).unwrap().permissions();
     crate::platform::fs::permissions::make_executable_from(&bogus_bin, &source).unwrap();
 
-    let result = smoke_test_or_evict(&bogus_bin, "cargo-zigbuild", &TargetTriple::host().unwrap());
+    let result =
+        smoke_test_or_evict(&bogus_bin, "cargo-zigbuild", &TargetTriple::host().unwrap()).await;
     // On Windows the shebang fails to execute at all → exec error
     // path. On Unix the script runs but exits 1 → exit-status
     // path. Both paths must evict + error.
