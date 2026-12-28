@@ -3,12 +3,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 use kernal_api::fs::ScopedDirectory;
 use prost::Message;
 
-use crate::attestation_stats::live::{LiveTracker, Stage};
+use crate::attestation_stats::live::LiveTracker;
 use crate::attestation_stats::{outbox, OutcomeKind, WorkerTimer};
 use crate::platform::{fs::permissions, wait};
 
@@ -220,23 +219,24 @@ fn lock_session(root: &Path, session: &Path, request: &Start) -> io::Result<fs::
     Ok(lock)
 }
 
-fn run_session(
-    root: &Path,
-    id: &str,
+async fn run_session(
+    root: PathBuf,
+    id: String,
     slot_limit: Option<u32>,
     sink: Option<std::sync::Arc<control::Sink>>,
-    archive: &retention::OutputDirectory,
-    live: &std::sync::Arc<LiveTracker>,
-    signer: &AttestationSigner,
+    archive: std::sync::Arc<retention::OutputDirectory>,
+    live: std::sync::Arc<LiveTracker>,
+    signer: std::sync::Arc<AttestationSigner>,
 ) -> io::Result<ResultFrame> {
-    let session = root.join("sessions").join(id);
+    let session = root.join("sessions").join(&id);
     let timer = WorkerTimer::start();
     let result = run(
-        root, &session, id, slot_limit, sink, archive, live, signer, timer,
-    );
+        &root, &session, &id, slot_limit, sink, &archive, &live, &signer, timer,
+    )
+    .await;
     if result.is_err() {
         archive.discard();
-        record_worker_fault(root, &session, id, live);
+        record_worker_fault(&root, &session, &id, &live);
     }
     result
 }
@@ -270,140 +270,71 @@ fn record_worker_fault(root: &Path, session: &Path, id: &str, live: &LiveTracker
 
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "remote build server entry point threads CLI options and request dispatch"
 )]
-fn run(
+async fn run(
     root: &Path,
     session: &Path,
     id: &str,
     slot_limit: Option<u32>,
     sink: Option<std::sync::Arc<control::Sink>>,
-    archive: &retention::OutputDirectory,
+    archive: &std::sync::Arc<retention::OutputDirectory>,
     live: &std::sync::Arc<LiveTracker>,
-    signer: &AttestationSigner,
-    mut timer: WorkerTimer,
+    signer: &std::sync::Arc<AttestationSigner>,
+    timer: WorkerTimer,
 ) -> io::Result<ResultFrame> {
-    let output = &archive.path().join("output");
-    let build = execution::prepare_run(root, session, output, id, slot_limit, &mut timer, live)?;
-    let request = &build.request;
-    let lease = build.lease;
-    let soldr = std::env::current_exe()?;
-    let transcript = Transcript::new(
-        parent(output)?,
-        sink,
-        Some((std::sync::Arc::clone(live), id.to_owned())),
-    )?;
-    let prep_ms = timer.command_started();
-    live.set_stage(id, Stage::Command, Some(prep_ms));
-    let step_report_path = session.join("lint-steps.json");
-    let (result, action, full_lint) =
-        execution::execute_action(&execution::ExecuteActionContext {
-            soldr: &soldr,
-            cache_root: &build.cache_root,
-            source: &build.source,
-            build_output: &build.build_output,
-            request,
-            transcript: &transcript,
-            runtime_requests: &session.join("test-runtime"),
-            step_report_path: &step_report_path,
-        })?;
-    let command_ms = timer.command_finished();
-    live.set_stage(id, Stage::Postprocess, Some(command_ms));
-    let exit_code = result.status.code().unwrap_or(1);
-    let mut stderr = result.stderr;
-    let stderr_before_postprocessing = stderr.len();
-    let (cook_ready, cook_archive_sha256, cache_saved) = postprocess_outputs(
-        PostprocessContext {
-            root,
-            soldr: &soldr,
-            output,
-            cache_root: &build.cache_root,
-            source: &build.source,
-            manifest: &build.manifest,
-            lease: lease.as_ref(),
-            changes: build.changes,
-            cache_zstd_level: request.cache_zstd_level,
-            exit_code,
-            full_lint,
-        },
-        &mut stderr,
-    )?;
-    let (result_code, outcome_kind) = classify_run_outcome(
-        result.status.code(),
-        cache_saved,
-        cook_ready,
-        &result.stdout,
-        &stderr,
+    let (root_owned, session_owned, id_owned) =
+        (root.to_path_buf(), session.to_path_buf(), id.to_owned());
+    let (archive_cl, live_cl, signer_cl) = (
+        std::sync::Arc::clone(archive),
+        std::sync::Arc::clone(live),
+        std::sync::Arc::clone(signer),
     );
-    let mut timing = timer.finish();
-    live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
-    let publication_started = Instant::now();
-    let runner_name = kernal_api::platform::host::hostname();
-    let tree_id = execution::publish_v2_and_snapshot(
-        signer,
-        &execution::V2PublishRequest {
-            id,
-            root,
-            output,
-            step_report_path: &step_report_path,
-            request,
-            source: &build.source,
-            build_output: &build.build_output,
-            manifest: build.manifest.as_ref(),
-            action,
-            result_code,
-            exit_code,
-            command_ms,
-            full_lint,
-        },
-    )?;
-    let attestation = encode_attestation(&AttestationPayload {
-        id,
-        timing: &timing,
-        request,
-        manifest: &build.manifest,
-        slot: lease.as_ref().map(|lease| lease.slot),
-        action,
-        result_code,
-        exit_code,
-        outcome_kind,
-        cache_saved,
-        cook_ready,
-        cook_archive_sha256: cook_archive_sha256.as_deref(),
-        runner_name: runner_name.as_deref(),
-        tree_id: &tree_id,
-    })?;
-    let result = ResultFrame {
-        exit_code: result_code,
-        stdout: result.stdout,
-        stderr,
-        attestation,
-    };
+    let mut ready = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        execution::run_blocking_phase(
+            &root_owned,
+            &session_owned,
+            &id_owned,
+            slot_limit,
+            sink,
+            &archive_cl,
+            &live_cl,
+            &signer_cl,
+            timer,
+        )
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if let Some(plan) = &ready.snapshot_freeze {
+        execution::freeze_worker_snapshot(plan).await;
+    }
     publish_result(
         archive,
-        &result,
-        &transcript,
+        &ready.result,
+        &ready.transcript,
         id,
-        lease,
-        stderr_before_postprocessing,
-    )?;
-    timing.publication_ms = Some(publication_started.elapsed().as_millis() as u64);
-    drop(build.runner_lock);
-    build.live_guard.finish(result_code, outcome_kind, &timing);
+        ready.lease.take(),
+        ready.stderr_before_postprocessing,
+    )
+    .await?;
+    ready.timing.publication_ms = Some(ready.publication_started.elapsed().as_millis() as u64);
+    drop(ready.runner_lock);
+    ready
+        .live_guard
+        .finish(ready.result_code, ready.outcome_kind, &ready.timing);
     record_completion(
         root,
-        runner_name,
+        ready.runner_name,
         id,
-        request,
-        result_code,
-        outcome_kind,
-        timing,
-        build.manifest.as_ref(),
-        &build.source,
+        &ready.request,
+        ready.result_code,
+        ready.outcome_kind,
+        ready.timing,
+        ready.manifest.as_ref(),
+        &ready.source,
         live,
     );
-    Ok(result)
+    Ok(ready.result)
 }
 
 fn classify_run_outcome(
@@ -594,7 +525,7 @@ fn encode_attestation(payload: &AttestationPayload<'_>) -> io::Result<Vec<u8>> {
     .map_err(io::Error::other)
 }
 
-fn publish_result(
+async fn publish_result(
     archive: &retention::OutputDirectory,
     result: &ResultFrame,
     transcript: &Transcript,
@@ -606,7 +537,9 @@ fn publish_result(
     if let Some(lease) = lease {
         lease.finish(Some(result.exit_code))?;
     }
-    transcript.record_stderr(&result.stderr[stderr_offset..])?;
+    transcript
+        .record_stderr_async(&result.stderr[stderr_offset..])
+        .await?;
     transcript.publish(output, result.exit_code)?;
 
     // Fetch uses the atomically published attestation as its readiness signal.
@@ -615,11 +548,12 @@ fn publish_result(
     staging.persist(output.join("attestation.json"))?;
     archive.mark_ready();
     if let Some(sink) = &transcript.sink {
-        sink.finish(
+        sink.finish_async(
             transcript.start.elapsed().as_secs_f64(),
             result.exit_code,
             id,
-        );
+        )
+        .await;
     }
     Ok(())
 }
@@ -687,14 +621,13 @@ impl Transcript {
         )
     }
 
-    fn record_stderr(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut writer = self.writer.lock();
+    async fn record_stderr_async(&self, bytes: &[u8]) -> io::Result<()> {
         let elapsed_ms = self.start.elapsed().as_millis() as u64;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
             let record = OutputLine::new(self.start, 'e', line);
-            write_json_line(&mut *writer, &record)?;
+            write_json_line(&mut *self.writer.lock(), &record)?;
             if let Some(sink) = &self.sink {
-                sink.output(&record);
+                sink.output_async(&record).await;
             }
             if let Some((tracker, session_id)) = &self.live {
                 tracker.push_output(session_id, true, elapsed_ms, line);

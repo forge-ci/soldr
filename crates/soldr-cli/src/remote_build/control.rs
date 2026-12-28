@@ -122,32 +122,65 @@ impl Sink {
         .map_err(io::Error::other)
     }
 
+    pub(super) async fn send_async(&self, record: &impl Serialize) -> io::Result<()> {
+        let mut line = serde_json::to_vec(record)?;
+        if line.len() > MAX_LINE {
+            return Err(io::Error::other(
+                "remote output record exceeds its size limit",
+            ));
+        }
+        line.push(b'\n');
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), self.tx.send(Ok(line)))
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out sending remote output record",
+                )
+            })?
+            .map_err(io::Error::other)
+    }
+
     pub(super) fn output(&self, record: &impl Serialize) {
         if !self.interrupted.load(Ordering::Relaxed) && self.send(record).is_err() {
             self.interrupted.store(true, Ordering::Relaxed);
         }
     }
 
-    pub(super) fn finish(&self, t: f64, code: i32, session: &str) {
+    pub(super) async fn output_async(&self, record: &impl Serialize) {
+        if !self.interrupted.load(Ordering::Relaxed) && self.send_async(record).await.is_err() {
+            self.interrupted.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) async fn finish_async(&self, t: f64, code: i32, session: &str) {
         // The durable result has already been published. A disconnected client
         // can fetch it later, so live delivery must not invalidate the result.
-        self.output(&serde_json::json!({"t": t, "return": code}));
-        self.output(&serde_json::json!({"artifacts": super::artifacts::manifest_path(session)}));
+        self.output_async(&serde_json::json!({"t": t, "return": code}))
+            .await;
+        self.output_async(
+            &serde_json::json!({"artifacts": super::artifacts::manifest_path(session)}),
+        )
+        .await;
     }
 }
 
-pub(super) fn stream_run(
-    run: impl FnOnce(Arc<Sink>) -> io::Result<()> + Send + 'static,
-) -> Response {
+pub(super) fn stream_run<F, Fut>(run: F) -> Response
+where
+    F: FnOnce(Arc<Sink>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = io::Result<()>> + Send + 'static,
+{
     let (tx, rx) = mpsc::channel(32);
     let sink = Arc::new(Sink {
         tx,
         runtime: kernal_api::rt::tokio::runtime::Handle::current(),
         interrupted: AtomicBool::new(false),
     });
-    kernal_api::rt::tokio::task::spawn_blocking(move || {
-        if let Err(error) = run(Arc::clone(&sink)) {
-            let _ = sink.send(&serde_json::json!({"error": error.to_string()}));
+    kernal_api::rt::tokio::spawn(async move {
+        if let Err(error) = run(Arc::clone(&sink)).await {
+            let _ = sink
+                .send_async(&serde_json::json!({"error": error.to_string()}))
+                .await;
         }
     });
     Response::stream(200, heartbeat_chunks(rx))

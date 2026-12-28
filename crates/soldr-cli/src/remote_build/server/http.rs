@@ -191,8 +191,17 @@ async fn handle(
             Ok(output) => output,
             Err(error) => return request_error(error),
         };
-        return control::stream_run(move |sink| {
-            let result = run_session(&root, &id, slot_limit, Some(sink), &output, &live, &signer);
+        return control::stream_run(move |sink| async move {
+            let result = run_session(
+                root.clone(),
+                id.clone(),
+                slot_limit,
+                Some(sink),
+                Arc::clone(&output),
+                live,
+                signer,
+            )
+            .await;
             if let Err(error) = &result {
                 if !output.path().join("output/attestation.json").is_file() {
                     if let Err(publish_error) = publish_session_failure(&root, &id, error) {
@@ -203,18 +212,30 @@ async fn handle(
             result.map(|_| ())
         });
     }
+    if let Some(id) = operation.strip_prefix("run/") {
+        let Ok(id) = key(id, 32) else {
+            return status(400);
+        };
+        let id = id.to_owned();
+        let output = match access.allocate_for_stream(connection, &root, &id).await {
+            Ok(output) => output,
+            Err(error) => return request_error(error),
+        };
+        let result = match run_session(root, id, slot_limit, None, output, live, signer).await {
+            Ok(result) => result,
+            Err(error) => return request_error(error),
+        };
+        return match wire::encode(&result) {
+            Ok(body) => response(
+                200,
+                body,
+                &[("content-type", "application/x-protobuf+zstd")],
+            ),
+            Err(error) => request_error(error),
+        };
+    }
     match kernal_api::rt::tokio::task::spawn_blocking(move || {
         access.check_operation(&root, &operation)?;
-        if let Some(id) = operation.strip_prefix("run/") {
-            let id = key(id, 32)?;
-            let output = connection.allocate(&root, id)?;
-            let result = run_session(&root, id, slot_limit, None, &output, &live, &signer)?;
-            return Ok(response(
-                200,
-                wire::encode(&result)?,
-                &[("content-type", "application/x-protobuf+zstd")],
-            ));
-        }
         if let Some(id) = operation.strip_prefix("artifact/") {
             return artifacts::serve(
                 &finished_output(&root, id, &connection)?.path,

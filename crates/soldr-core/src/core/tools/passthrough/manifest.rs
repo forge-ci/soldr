@@ -141,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn golden_render_for_every_passthrough_kind_and_argv_shape() {
+    fn golden_render_linker_broker_and_probe_passthrough_kinds() {
         let linker = DelegatedBinary::new(PassthroughKind::LinkerOrCompiler, "/usr/bin/clang")
             .expect("clang allowed");
         let manifest = PassthroughManifest::new(linker);
@@ -191,7 +191,10 @@ mod tests {
         let probe_envs = env_map(&probe_cmd);
         assert_eq!(probe_envs.get(OsStr::new("SOLDR_PORCELAIN")), Some(&None));
         assert_eq!(probe_envs.get(OsStr::new("MAKEFLAGS")), Some(&None));
+    }
 
+    #[test]
+    fn golden_render_nested_multicall_remote_and_user_passthrough_kinds() {
         let nested_bin =
             DelegatedBinary::new(PassthroughKind::CargoFrontDoor, "/usr/local/bin/soldr")
                 .expect("soldr allowed");
