@@ -60,19 +60,23 @@ pub(crate) async fn materialize_catalogue_entry(
             let asset = download_from_mirrors(urls, &entry.sha256).await?;
             verify_catalogue_asset_sha256(entry, asset.sha256())?;
             if !expected_size_matches(entry.size_bytes, asset.bytes()) {
-                return Err(SoldrError::Other(format!(
-                    "catalogue asset size mismatch for {}: expected {}, got {}",
-                    entry.asset,
-                    entry.size_bytes,
-                    asset.bytes()
-                )));
+                return Err(SoldrError::IntegrityVerification {
+                    message: format!(
+                        "catalogue asset size mismatch for {}: expected {}, got {}",
+                        entry.asset,
+                        entry.size_bytes,
+                        asset.bytes()
+                    ),
+                });
             }
             if asset.shared {
                 return Ok(asset);
             }
             promote_cached_asset(&cache.join("assets"), &entry.sha256, asset.path())?;
             cached_asset(&object, &entry.sha256, entry.size_bytes)?.ok_or_else(|| {
-                SoldrError::Other("catalogue asset vanished after cache promotion".into())
+                SoldrError::Catalogue {
+                    message: "catalogue asset vanished after cache promotion".into(),
+                }
             })
         }
         AssetTransport::Multipart { parts } => {
@@ -98,10 +102,12 @@ pub(crate) async fn materialize_catalogue_entry(
             output.flush()?;
             let sha256 = hasher.finalize().to_hex();
             if sha256 != entry.sha256 || bytes != entry.size_bytes {
-                return Err(SoldrError::Other(format!(
-                    "catalogue multipart asset {} failed final size/hash verification",
-                    entry.asset
-                )));
+                return Err(SoldrError::IntegrityVerification {
+                    message: format!(
+                        "catalogue multipart asset {} failed final size/hash verification",
+                        entry.asset
+                    ),
+                });
             }
             if all_shared {
                 return Ok(DownloadedAsset {
@@ -113,7 +119,9 @@ pub(crate) async fn materialize_catalogue_entry(
             }
             promote_named_temp(&cache.join("assets"), &entry.sha256, output)?;
             cached_asset(&object, &entry.sha256, entry.size_bytes)?.ok_or_else(|| {
-                SoldrError::Other("catalogue multipart asset vanished after cache promotion".into())
+                SoldrError::Catalogue {
+                    message: "catalogue multipart asset vanished after cache promotion".into(),
+                }
             })
         }
     }
@@ -552,10 +560,12 @@ pub(crate) async fn materialize_catalogue_part(
             Ok(Some(mirror)) => format!(" (served via SOLDR_DOWNLOAD_MIRROR {mirror})"),
             _ => String::new(),
         };
-        return Err(SoldrError::Other(format!(
-            "catalogue part {} failed integrity verification{via}",
-            part.number
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "catalogue part {} failed integrity verification{via}",
+                part.number
+            ),
+        });
     }
     if !downloaded.shared {
         promote_cached_asset(&cache.join("parts"), &part.sha256, downloaded.path())?;
@@ -566,8 +576,9 @@ pub(crate) async fn materialize_catalogue_part(
     if downloaded.shared {
         return Ok(downloaded);
     }
-    cached_asset(&object, &part.sha256, part.size_bytes)?
-        .ok_or_else(|| SoldrError::Other("catalogue part vanished after cache promotion".into()))
+    cached_asset(&object, &part.sha256, part.size_bytes)?.ok_or_else(|| SoldrError::Catalogue {
+        message: "catalogue part vanished after cache promotion".into(),
+    })
 }
 
 /// Same availability-only mirror policy as full assets, but deliberately uses
@@ -585,7 +596,9 @@ pub(crate) async fn download_part_from_mirrors(
             Err(error) => last = Some(error),
         }
     }
-    Err(last.unwrap_or_else(|| SoldrError::Other("catalogue transport has no mirrors".into())))
+    Err(last.unwrap_or_else(|| SoldrError::Catalogue {
+        message: "catalogue transport has no mirrors".into(),
+    }))
 }
 
 pub(crate) fn cached_asset(
@@ -709,7 +722,9 @@ async fn download_from_mirrors(
             Err(error) => last = Some(error),
         }
     }
-    Err(last.unwrap_or_else(|| SoldrError::Other("catalogue transport has no mirrors".into())))
+    Err(last.unwrap_or_else(|| SoldrError::Catalogue {
+        message: "catalogue transport has no mirrors".into(),
+    }))
 }
 
 /// Download a catalogue-pinned asset, retrying transient failures.
@@ -946,10 +961,12 @@ pub(crate) fn verify_catalogue_asset_sha256(
     if actual == entry.sha256 {
         return Ok(());
     }
-    Err(SoldrError::Other(format!(
-        "catalogue asset {} failed SHA-256 verification",
-        entry.asset
-    )))
+    Err(SoldrError::IntegrityVerification {
+        message: format!(
+            "catalogue asset {} failed SHA-256 verification",
+            entry.asset
+        ),
+    })
 }
 
 pub(crate) fn expected_size_matches(expected_bytes: u64, actual_bytes: u64) -> bool {

@@ -160,11 +160,13 @@ pub async fn provision_pypi_tool_via_uv(
     let uv_root = super::uv_tool::ensure_uv_bundle(paths, host).await?;
     let uv = super::uv_tool::uv_exe(&uv_root);
     if !uv.is_file() {
-        return Err(SoldrError::Other(format!(
-            "managed uv bundle at {} has no {}",
-            uv_root.display(),
-            uv.display()
-        )));
+        return Err(SoldrError::ToolchainInstall {
+            message: format!(
+                "managed uv bundle at {} has no {}",
+                uv_root.display(),
+                uv.display()
+            ),
+        });
     }
 
     // Half-built env, dangling symlink, or stray file from a previous attempt → start clean.
@@ -193,10 +195,9 @@ pub async fn provision_pypi_tool_via_uv(
     map_uv_env_error(uv_tool.pip_install(&env_python, &requirement).await)?;
 
     if !tool.is_file() {
-        return Err(SoldrError::Other(format!(
-            "uv reported success but {} does not exist",
-            tool.display()
-        )));
+        return Err(SoldrError::ToolchainInstall {
+            message: format!("uv reported success but {} does not exist", tool.display()),
+        });
     }
     std::fs::write(env_dir.join(COMPLETE_SENTINEL), b"ok\n")?;
     Ok(tool)
@@ -234,9 +235,10 @@ fn map_uv_env_error(
     result: Result<(), super::tools::uv_env::UvEnvError>,
 ) -> Result<(), SoldrError> {
     result.map_err(|err| match err {
-        super::tools::uv_env::UvEnvError::Spawn { label, uv, source } => {
-            SoldrError::Other(format!("{label}: failed to spawn {uv}: {source}"))
-        }
+        super::tools::uv_env::UvEnvError::Spawn { label, uv, source } => SoldrError::CommandSpawn {
+            context: format!("{label} ({uv})"),
+            source,
+        },
         super::tools::uv_env::UvEnvError::TimedOut { label, timeout, uv } => {
             SoldrError::CommandFailed {
                 message: format!("{label} timed out after {timeout:?} (uv: {uv})"),
@@ -245,9 +247,9 @@ fn map_uv_env_error(
         super::tools::uv_env::UvEnvError::Cancelled { label, uv } => SoldrError::CommandFailed {
             message: format!("{label} was cancelled (uv: {uv})"),
         },
-        super::tools::uv_env::UvEnvError::Exit { label, status, uv } => {
-            SoldrError::Other(format!("{label} exited with {status} (uv: {uv})"))
-        }
+        super::tools::uv_env::UvEnvError::Exit { label, status, uv } => SoldrError::CommandFailed {
+            message: format!("{label} exited with {status} (uv: {uv})"),
+        },
         super::tools::uv_env::UvEnvError::InvalidInput { label, reason } => {
             SoldrError::CommandFailed {
                 message: format!("{label}: {reason}"),

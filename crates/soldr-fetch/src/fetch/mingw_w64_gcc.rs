@@ -307,7 +307,9 @@ pub fn path_with_mingw_bin(
     }
     std::env::join_paths(entries)
         .map(|p| p.to_string_lossy().into_owned())
-        .map_err(|e| SoldrError::Other(format!("failed to build PATH with MinGW bin: {e}")))
+        .map_err(|e| SoldrError::ToolchainInstall {
+            message: format!("failed to build PATH with MinGW bin: {e}"),
+        })
 }
 
 #[cfg(test)]

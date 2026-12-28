@@ -290,12 +290,13 @@ pub(super) fn canonical_catalogue_sha256(body: &str) -> Option<String> {
 }
 
 pub(crate) async fn bind_v2_publication_state(body: &str) -> Result<(), SoldrError> {
-    reject_duplicate_json_keys(body).map_err(SoldrError::Other)?;
-    let catalogue: WireV2Catalogue = serde_json::from_str(body).map_err(|error| {
-        SoldrError::Other(format!("canonical v2 catalogue did not parse: {error}"))
-    })?;
-    let digest = canonical_catalogue_sha256(body).ok_or_else(|| {
-        SoldrError::Other("canonical v2 catalogue could not be canonicalized".into())
+    reject_duplicate_json_keys(body).map_err(|message| SoldrError::Catalogue { message })?;
+    let catalogue: WireV2Catalogue =
+        serde_json::from_str(body).map_err(|error| SoldrError::Catalogue {
+            message: format!("canonical v2 catalogue did not parse: {error}"),
+        })?;
+    let digest = canonical_catalogue_sha256(body).ok_or_else(|| SoldrError::Catalogue {
+        message: "canonical v2 catalogue could not be canonicalized".into(),
     })?;
     let state_url = &catalogue.publication_state.url;
     let safe_state_url = super::stream_download::safe_asset_url(state_url);
@@ -321,9 +322,9 @@ pub(crate) async fn bind_v2_publication_state(body: &str) -> Result<(), SoldrErr
     if publication_entries_match_state(&catalogue.entries, &state) {
         Ok(())
     } else {
-        Err(SoldrError::Other(
-            "publication state does not bind every catalogue source asset".into(),
-        ))
+        Err(SoldrError::IntegrityVerification {
+            message: "publication state does not bind every catalogue source asset".into(),
+        })
     }
 }
 
@@ -565,9 +566,10 @@ fn valid_source_path(path: &str) -> bool {
 }
 
 pub(super) fn parse_publication_state(body: &str) -> Result<PublicationState, SoldrError> {
-    reject_duplicate_json_keys(body).map_err(SoldrError::Other)?;
-    serde_json::from_str(body)
-        .map_err(|error| SoldrError::Other(format!("publication state did not parse: {error}")))
+    reject_duplicate_json_keys(body).map_err(|message| SoldrError::Catalogue { message })?;
+    serde_json::from_str(body).map_err(|error| SoldrError::Catalogue {
+        message: format!("publication state did not parse: {error}"),
+    })
 }
 
 pub(super) fn validate_publication_state_body(
@@ -579,9 +581,9 @@ pub(super) fn validate_publication_state_body(
     if publication_state_matches(&state, generation, digest) {
         Ok(())
     } else {
-        Err(SoldrError::Other(
-            "publication state does not bind this catalogue generation".into(),
-        ))
+        Err(SoldrError::IntegrityVerification {
+            message: "publication state does not bind this catalogue generation".into(),
+        })
     }
 }
 

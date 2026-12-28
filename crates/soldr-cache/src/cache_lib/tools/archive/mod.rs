@@ -22,6 +22,42 @@ use crate::cache_lib::tools::{
     execute_async, stderr_excerpt, SafePath, SafePathError, ToolRunError,
 };
 
+/// Typed reason an external archive tool classified an input as corrupt or truncated
+/// (soldr#5753).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveCorruptionReason {
+    UnexpectedEof,
+    Truncated,
+    CorruptStream,
+    NotATarArchive,
+    UnknownFrameDescriptor,
+    DataError,
+    CannotOpenAsArchive,
+}
+
+impl ArchiveCorruptionReason {
+    /// Table mapping external tool (`tar`, `zstd`, `7z`) stderr markers to typed
+    /// corruption reasons.
+    const DIAGNOSTIC_MARKERS: &'static [(&'static str, Self)] = &[
+        ("unexpected eof", Self::UnexpectedEof),
+        ("truncated", Self::Truncated),
+        ("corrupt", Self::CorruptStream),
+        ("not a tar archive", Self::NotATarArchive),
+        ("unknown frame descriptor", Self::UnknownFrameDescriptor),
+        ("data error", Self::DataError),
+        ("cannot open the file as archive", Self::CannotOpenAsArchive),
+    ];
+
+    /// Classify a tool stderr excerpt into a typed corruption reason, if matched.
+    #[must_use]
+    pub fn classify_stderr(excerpt: &str) -> Option<Self> {
+        let lower = excerpt.to_ascii_lowercase();
+        Self::DIAGNOSTIC_MARKERS
+            .iter()
+            .find_map(|&(marker, reason)| lower.contains(marker).then_some(reason))
+    }
+}
+
 /// Structured failure from an external archive or compression tool.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveToolError {
@@ -36,9 +72,10 @@ pub enum ArchiveToolError {
     },
     #[error("{context} was cancelled")]
     Cancelled { context: &'static str },
-    #[error("corrupt or truncated archive ({context}): {detail}")]
+    #[error("corrupt or truncated archive ({context}, {reason:?}): {detail}")]
     CorruptArchive {
         context: &'static str,
+        reason: ArchiveCorruptionReason,
         detail: String,
     },
     #[error("partial archive output ({context}): expected output at {path}")]
@@ -399,17 +436,10 @@ fn classify_archive_failure(
     stderr: &[u8],
 ) -> ArchiveToolError {
     let excerpt = stderr_excerpt(stderr);
-    let lower = excerpt.to_ascii_lowercase();
-    if lower.contains("unexpected eof")
-        || lower.contains("truncated")
-        || lower.contains("corrupt")
-        || lower.contains("not a tar archive")
-        || lower.contains("unknown frame descriptor")
-        || lower.contains("data error")
-        || lower.contains("cannot open the file as archive")
-    {
+    if let Some(reason) = ArchiveCorruptionReason::classify_stderr(&excerpt) {
         return ArchiveToolError::CorruptArchive {
             context,
+            reason,
             detail: excerpt,
         };
     }
@@ -423,6 +453,32 @@ fn classify_archive_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_corruption_classifier_maps_known_stderr_markers_and_ignores_generic_exit() {
+        assert_eq!(
+            ArchiveCorruptionReason::classify_stderr("tar: Unexpected EOF in archive"),
+            Some(ArchiveCorruptionReason::UnexpectedEof)
+        );
+        assert_eq!(
+            ArchiveCorruptionReason::classify_stderr(
+                "zstd: /*stdin*\\ : Decoding error : Unknown frame descriptor"
+            ),
+            Some(ArchiveCorruptionReason::UnknownFrameDescriptor)
+        );
+        assert_eq!(
+            ArchiveCorruptionReason::classify_stderr(
+                "7z: ERROR: Can not open the file as archive\ncannot open the file as archive"
+            ),
+            Some(ArchiveCorruptionReason::CannotOpenAsArchive)
+        );
+        assert_eq!(
+            ArchiveCorruptionReason::classify_stderr(
+                "tar: /nope: Cannot open: No such file or directory"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn seven_zip_slt_parser_extracts_entry_paths_only_after_header_separator() {

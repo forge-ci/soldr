@@ -426,15 +426,19 @@ fn catalogue_entry_from_index(
         .url
         .split_once("/assets/")
         .map(|(_, path)| path)
-        .ok_or_else(|| SoldrError::Other("managed LLVM identity has no assets path".into()))?;
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: "managed LLVM identity has no assets path".into(),
+        })?;
     let asset_name = source_path
         .rsplit('/')
         .next()
-        .ok_or_else(|| SoldrError::Other("managed LLVM identity has no asset name".into()))?;
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: "managed LLVM identity has no asset name".into(),
+        })?;
     if index.source != CatalogueSource::CanonicalV2 {
-        return Err(SoldrError::Other(
-            "managed LLVM requires the verified v2 catalogue".into(),
-        ));
+        return Err(SoldrError::Catalogue {
+            message: "managed LLVM requires the verified v2 catalogue".into(),
+        });
     }
     let entry = index
         .entries
@@ -450,17 +454,19 @@ fn catalogue_entry_from_index(
                 && entry.matches_legacy_url(asset.url)
         })
         .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!(
                 "LLVM v{MANAGED_LLVM_VERSION} {} is absent from the verified v2 multipart catalogue",
                 asset.plat_arch
-            ))
+            ),
         })?;
     if entry.sha256 != asset.sha256 {
-        return Err(SoldrError::Other(format!(
-            "LLVM catalogue sha256 mismatch for {}: pinned {}, catalogue {}",
-            asset.plat_arch, asset.sha256, entry.sha256
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "LLVM catalogue sha256 mismatch for {}: pinned {}, catalogue {}",
+                asset.plat_arch, asset.sha256, entry.sha256
+            ),
+        });
     }
     Ok(entry)
 }

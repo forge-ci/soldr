@@ -120,7 +120,9 @@ pub enum ForgeError {
 
 impl From<ForgeError> for SoldrError {
     fn from(e: ForgeError) -> Self {
-        SoldrError::Other(e.to_string())
+        SoldrError::RemoteApi {
+            message: e.to_string(),
+        }
     }
 }
 
@@ -318,8 +320,11 @@ pub async fn poll_forge_run(req: &ForgeRequest, since_iso: &str) -> Result<Actio
             super::stream_download::CONTROL_HEADER_TIMEOUT,
         )
         .await
-        .and_then(|text| serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string())))
-        {
+        .and_then(|text| {
+            serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+                message: e.to_string(),
+            })
+        }) {
             Ok(v) => v,
             Err(_) => continue,
         };

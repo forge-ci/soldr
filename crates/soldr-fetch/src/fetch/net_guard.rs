@@ -52,12 +52,15 @@ pub(crate) fn ensure_network_allowed_with(
     if !no_network_enabled_value(env_val) {
         return Ok(());
     }
-    Err(SoldrError::Other(format!(
-        "{NO_NETWORK_ENV_VAR} is set: refusing to build an HTTP client for {what}. \
-         A test that sets this asserts it performs no network I/O, so this is a \
-         code path reaching for the network that the test did not account for \
-         -- not a flake. See soldr#2159."
-    )))
+    Err(SoldrError::TripwireBlocked {
+        env_var: NO_NETWORK_ENV_VAR,
+        message: format!(
+            "{NO_NETWORK_ENV_VAR} is set: refusing to build an HTTP client for {what}. \
+             A test that sets this asserts it performs no network I/O, so this is a \
+             code path reaching for the network that the test did not account for \
+             -- not a flake. See soldr#2159."
+        ),
+    })
 }
 
 fn no_network_enabled_value(env_val: Option<&str>) -> bool {

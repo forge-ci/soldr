@@ -1,12 +1,13 @@
 //! Bidirectional shrink-only ratchet for `SoldrError::Other(...)` across
-//! workspace crates (soldr#5136, soldr#5549).
+//! workspace crates (soldr#5136, soldr#5549, soldr#5753).
 //!
-//! Ten of the twelve workspace crates (`soldr-agent`, `soldr-cache`,
+//! Eleven of the twelve workspace crates (`soldr-agent`, `soldr-cache`,
 //! `soldr-cli-build`, `soldr-cli-diagnostics`, `soldr-cli-remote`,
-//! `soldr-core`, `soldr-daemon`, `soldr-nextest-wrapper`, `soldr-platform`,
-//! `soldr-ui`) are pinned at `0`. Remaining crates carry exact per-crate
-//! ceilings: the guard fails both when a crate exceeds its ceiling AND when a
-//! crate drops below its ceiling without lowering `MAX_OTHER_PER_CRATE`.
+//! `soldr-core`, `soldr-daemon`, `soldr-fetch`, `soldr-nextest-wrapper`,
+//! `soldr-platform`, `soldr-ui`) are pinned at `0`. Remaining crates carry
+//! exact per-crate ceilings: the guard fails both when a crate exceeds its
+//! ceiling AND when a crate drops below its ceiling without lowering
+//! `MAX_OTHER_PER_CRATE`.
 
 use crate::common;
 use std::collections::BTreeMap;
@@ -20,19 +21,19 @@ use std::path::{Path, PathBuf};
 /// soldr#5500: replacing naive `body.find("#[cfg(test)]")` truncation with
 /// item-aware `strip_cfg_test_items` unmasked pre-existing production sites in
 /// files carrying early `#[cfg(test)]` items (`soldr-cli`: 678 -> 803,
-/// `soldr-fetch`: 131 -> 146). No new `SoldrError::Other` calls were added;
-/// these ceilings reflect the true zero-slack baseline and remain strictly
-/// shrink-only.
+/// `soldr-fetch`: 131 -> 146). soldr#5753 burned `soldr-fetch` from `146 -> 0`
+/// and aligned `soldr-cli` to exact zero-slack (`790 -> 784`, including
+/// `dylint_toolchain_readiness.rs`).
 const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-agent", 0),
     ("soldr-cache", 0),
-    ("soldr-cli", 790),
+    ("soldr-cli", 784),
     ("soldr-cli-build", 0),
     ("soldr-cli-diagnostics", 0),
     ("soldr-cli-remote", 0),
     ("soldr-core", 0),
     ("soldr-daemon", 0),
-    ("soldr-fetch", 146),
+    ("soldr-fetch", 0),
     ("soldr-nextest-wrapper", 0),
     ("soldr-platform", 0),
     ("soldr-ui", 0),

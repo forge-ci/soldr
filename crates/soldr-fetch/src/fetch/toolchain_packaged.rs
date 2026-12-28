@@ -83,10 +83,12 @@ pub(super) async fn try_binary(
         return Ok(None);
     }
     if matches.len() != 1 {
-        return Err(SoldrError::Other(format!(
-            "toolchain catalogue has {} rows for exact asset {asset_name}",
-            matches.len()
-        )));
+        return Err(SoldrError::Catalogue {
+            message: format!(
+                "toolchain catalogue has {} rows for exact asset {asset_name}",
+                matches.len()
+            ),
+        });
     }
     let entry = matches[0];
     let bare_version = version.trim_start_matches('v');
@@ -168,9 +170,11 @@ pub async fn ensure_dylint_driver(
     let driver_root = driver_root.path();
     let target = TargetTriple::host()?;
     let Some(dated_channel) = dated_nightly_prefix(channel) else {
-        return Err(SoldrError::Other(format!(
-            "Dylint driver catalogue lookup requires a dated nightly, got `{channel}`"
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "Dylint driver catalogue lookup requires a dated nightly, got `{channel}`"
+            ),
+        });
     };
     let asset_version = format!("{dylint_version}-{dated_channel}");
     let Some(result) = try_binary(

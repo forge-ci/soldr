@@ -264,8 +264,8 @@ async fn fetch_redirect_manifest(manifest_url: &str) -> Result<(String, Vec<Stri
         let body =
             super::stream_download::read_control_text(response, &safe_url, REDIRECT_FETCH_TIMEOUT)
                 .await?;
-        let origins = parse_redirect_manifest(&body).map_err(|reason| {
-            SoldrError::Other(format!("redirect manifest {safe_url} rejected: {reason}"))
+        let origins = parse_redirect_manifest(&body).map_err(|reason| SoldrError::Catalogue {
+            message: format!("redirect manifest {safe_url} rejected: {reason}"),
         })?;
         Ok((body, origins))
     };
@@ -378,7 +378,9 @@ pub fn write_redirect_cache(
 ) -> Result<(), SoldrError> {
     let parent = cache_file
         .parent()
-        .ok_or_else(|| SoldrError::Other("redirect cache path has no parent".into()))?;
+        .ok_or_else(|| SoldrError::ToolchainInstall {
+            message: "redirect cache path has no parent".into(),
+        })?;
     std::fs::create_dir_all(parent)?;
     let record = serde_json::json!({
         "manifest_url": manifest_url,
@@ -450,9 +452,9 @@ where
     Fut: Future<Output = Result<T, OriginError>>,
 {
     let Some(last_index) = origins.len().checked_sub(1) else {
-        return Err(SoldrError::Other(format!(
-            "no origin configured for {what}"
-        )));
+        return Err(SoldrError::Catalogue {
+            message: format!("no origin configured for {what}"),
+        });
     };
     let mut index = 0;
     loop {

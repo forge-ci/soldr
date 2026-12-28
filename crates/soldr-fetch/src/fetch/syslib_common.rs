@@ -661,13 +661,15 @@ async fn ensure_syslib_bundle_inner(
     let entry = match catalogue_entry_for_source_path(&source_path, &url).await {
         Some(entry) => entry,
         None => {
-            return Err(SoldrError::Other(missing_catalogue_entry_message(
-                lib,
-                version,
-                slug,
-                &url,
-                manifest_lookup::get_or_fetch().await.entries.is_empty(),
-            )));
+            return Err(SoldrError::Catalogue {
+                message: missing_catalogue_entry_message(
+                    lib,
+                    version,
+                    slug,
+                    &url,
+                    manifest_lookup::get_or_fetch().await.entries.is_empty(),
+                ),
+            });
         }
     };
     let resolved_url = manifest_lookup::resolved_download_label(&entry);
