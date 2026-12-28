@@ -9,6 +9,35 @@ use crate::resident_compile_admission::CompileAdmissionGuard;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Typed reason explaining which bound capped the managed frontend width
+/// (soldr#4980, soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrontendLimitReason {
+    Queued,
+    Pressure,
+    Duration,
+    Memory,
+    Capacity,
+}
+
+impl FrontendLimitReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Pressure => "pressure",
+            Self::Duration => "duration",
+            Self::Memory => "memory",
+            Self::Capacity => "capacity",
+        }
+    }
+}
+
+impl std::fmt::Display for FrontendLimitReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
     cpus: usize,
@@ -85,15 +114,15 @@ pub(crate) fn select(
     let ceiling = if pressure { 1 } else { memory.min(runtime) };
     let width = guard.permit.reserve_frontend(cpus, ceiling, queued);
     let reason = if queued > 0 {
-        "queued"
+        FrontendLimitReason::Queued
     } else if pressure {
-        "pressure"
+        FrontendLimitReason::Pressure
     } else if runtime < memory.min(cpus) {
-        "duration"
+        FrontendLimitReason::Duration
     } else if memory < cpus.min(8) {
-        "memory"
+        FrontendLimitReason::Memory
     } else {
-        "capacity"
+        FrontendLimitReason::Capacity
     };
     // The normal daemon subscriber filters INFO. The opt-in trace goes to
     // daemon-spawn.log, separate from the compiler's diagnostic stream.

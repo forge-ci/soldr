@@ -3,6 +3,36 @@
 
 use super::*;
 
+/// Shared typed reader row for `soldr-daemon/lifecycle.jsonl` (soldr#5753).
+///
+/// Covers both [`LifecycleEvent`] and [`DaemonExitRecord`] JSONL entries so
+/// readers inspect typed fields without `serde_json::Value` or raw JSON
+/// substring checks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct LifecycleJournalRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ts_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pid: Option<u32>,
+    pub(crate) event: LifecycleEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_endpoint: Option<String>,
+}
+
+impl LifecycleJournalRow {
+    pub(crate) fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line).ok()
+    }
+
+    pub(crate) const fn mentions_pid(&self, pid: u32) -> bool {
+        matches!(self.pid, Some(p) if p == pid) || matches!(self.target_pid, Some(p) if p == pid)
+    }
+}
+
 /// Rotation rule (soldr#2436 D1): the lifecycle journal is append-only
 /// diagnostics, so bound it at daemon start — over 10,000 lines truncate
 /// to the newest 5,000. Best-effort: a failed rotation never blocks
@@ -95,15 +125,8 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     }
     let journal = fs::read_to_string(daemon_lifecycle_log_path(paths)).unwrap_or_default();
     let has_exit_record = journal.lines().any(|line| {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            return false;
-        };
-        value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(dead_pid))
-            && value
-                .get("event")
-                .and_then(|v| v.as_str())
-                .and_then(super::LifecycleEventKind::parse)
-                .is_some_and(super::LifecycleEventKind::is_exit_record)
+        LifecycleJournalRow::parse(line)
+            .is_some_and(|row| row.pid == Some(dead_pid) && row.event.is_exit_record())
     });
     if has_exit_record {
         return;
@@ -164,4 +187,34 @@ pub fn append_lifecycle_event_with(
             let _ = writeln!(f, "{line}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_journal_row_round_trips_event_and_daemon_exit_rows() {
+        let row = LifecycleJournalRow {
+            ts_ms: Some(1_700_000_000_000),
+            pid: Some(1234),
+            event: LifecycleEventKind::ShutdownPhaseCompileService,
+            target_pid: Some(5678),
+            target_generation: Some(99),
+            target_endpoint: Some("/tmp/d.control.sock".into()),
+        };
+        let encoded = serde_json::to_string(&row).expect("serialize row");
+        let decoded = LifecycleJournalRow::parse(&encoded).expect("parse row");
+        assert_eq!(decoded, row);
+        assert!(decoded.mentions_pid(1234));
+        assert!(decoded.mentions_pid(5678));
+        assert!(!decoded.mentions_pid(9999));
+
+        let exit = DaemonExitRecord::new(4242, DaemonExitReason::IdleTimeout);
+        let exit_json = serde_json::to_string(&exit).expect("serialize exit");
+        let exit_row = LifecycleJournalRow::parse(&exit_json).expect("parse exit row");
+        assert_eq!(exit_row.event, LifecycleEventKind::DaemonExit);
+        assert_eq!(exit_row.pid, Some(4242));
+        assert!(exit_row.event.is_exit_record());
+    }
 }

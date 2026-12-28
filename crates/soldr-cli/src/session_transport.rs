@@ -209,6 +209,18 @@ fn connection_failure_message(
     )
 }
 
+/// Typed `io::Error` source emitted when the SESSION relay closes before
+/// delivering a terminal `Exit` frame (soldr#3377, soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("SESSION relay closed before Exit")]
+pub(crate) struct RelayClosedBeforeExit;
+
+/// Typed `io::Error` source emitted when the broker closes the connection
+/// before sending its `HelloReply` (soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("broker closed before Hello reply")]
+pub(crate) struct BrokerClosedBeforeHelloReply;
+
 /// Did the relay close before the terminal `Exit` frame and before any
 /// compiler output reached this process? Only then is a single retry safe
 /// (soldr#3377, soldr#4603).
@@ -219,7 +231,10 @@ fn relay_lost_before_output(err: &SessionError) -> bool {
             err.source.kind(),
             io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
         ) || (err.source.kind() == io::ErrorKind::UnexpectedEof
-            && err.source.to_string().contains("relay closed before Exit")))
+            && err
+                .source
+                .get_ref()
+                .is_some_and(|cause| cause.is::<RelayClosedBeforeExit>())))
 }
 
 /// Ask the stable broker to materialize one route without starting a SESSION.
@@ -350,8 +365,8 @@ impl SessionError {
 struct SessionCompileOutcome {
     /// The compiler's exit code.
     pub exit_code: i32,
-    /// The daemon's cache outcome discriminant, if reported.
-    pub cache_outcome: Option<i32>,
+    /// The daemon's typed cache outcome, if reported.
+    pub cache_outcome: Option<soldr_daemon::daemon::protocol::CacheOutcome>,
 }
 
 /// Collect and pre-filter compile-relevant environment variables client-side
@@ -508,7 +523,9 @@ fn broker_hello_retryable(error: &io::Error) -> bool {
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::UnexpectedEof
-    ) || error.to_string() == "broker closed before Hello reply"
+    ) || error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<BrokerClosedBeforeHelloReply>())
 }
 
 fn busy_jitter() -> std::time::Duration {
@@ -740,7 +757,7 @@ where
                     "soldr: broker closed before handshake completed ({})",
                     context()
                 );
-                return Err(io::Error::other("broker closed before Hello reply"));
+                return Err(io::Error::other(BrokerClosedBeforeHelloReply));
             }
             Ok(Err(error)) => {
                 eprintln!(
@@ -811,10 +828,6 @@ where
         buf.extend_from_slice(&chunk[..n]);
     }
 }
-
-/// Metadata key on the terminal `Exit` frame carrying the daemon's cache
-/// outcome — matches `soldr_daemon::daemon::session_sink::META_CACHE_OUTCOME`.
-const META_CACHE_OUTCOME: &str = "cache_outcome";
 
 fn mark_relayed_output(bytes: &[u8]) -> bool {
     let marked = !bytes.is_empty();
@@ -908,13 +921,12 @@ where
                         }
                         Some(session_frame::Kind::Exit(exit)) => {
                             probe.on_exit();
-                            let cache_outcome = exit
-                                .metadata
-                                .get(META_CACHE_OUTCOME)
-                                .and_then(|v| v.parse::<i32>().ok());
+                            let meta = soldr_daemon::daemon::session_endpoint::SessionExitMeta::from_wire_map(
+                                &exit.metadata,
+                            );
                             return Ok(SessionCompileOutcome {
                                 exit_code: exit.code,
-                                cache_outcome,
+                                cache_outcome: meta.cache_outcome,
                             });
                         }
                         _ => {}
@@ -931,10 +943,7 @@ where
         if n == 0 {
             return Err(tag(
                 output_started,
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "SESSION relay closed before Exit",
-                ),
+                io::Error::new(io::ErrorKind::UnexpectedEof, RelayClosedBeforeExit),
             ));
         }
         buf.extend_from_slice(&chunk[..n]);

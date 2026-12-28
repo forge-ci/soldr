@@ -28,7 +28,7 @@ use std::path::Path;
 
 use crate::core::SoldrError;
 use crate::core::SoldrPaths;
-use crate::daemon::client::DaemonCompileLimit;
+use crate::daemon::client::{ClientError, DaemonCompileLimit};
 
 /// Run [`start_and_warn_on_jobs_drift`] on a background thread so its
 /// ~740 ms `BuildSessionStart` IPC (soldr#1843) overlaps cargo instead of
@@ -105,9 +105,7 @@ pub(super) fn drift_warning(
     // CPU-affinity widening (soldr#3995) vs the child's inherited affinity
     // mask, not a user override the daemon ignored. Stopping and restarting
     // the daemon would compute the same widened default again.
-    if daemon.source == crate::core::jobs::JobsSource::Default.describe()
-        && local.source == crate::core::jobs::JobsSource::Default
-    {
+    if daemon.source.is_default() && local.source == crate::core::jobs::JobsSource::Default {
         return None;
     }
     Some(format!(
@@ -164,32 +162,35 @@ fn persist_start_fallback(
     );
 }
 
-/// Turn a state-DB (or embedded-zccache) failure into a message that says
-/// what to do, prefixed with `context` (e.g. "open build history",
-/// "embedded zccache checkpoint unavailable") so the same helper serves
-/// every call site's own wording for what failed.
-///
-/// `database is locked` is SQLite's busy-timeout wording, and on its own it
-/// reads like corruption — soldr#2223 was filed on exactly that impression
-/// (against the redb-era equivalent). soldr#3288 corrected two things this
-/// note used to get wrong: the contention is usually **intra-process** (two
-/// connections inside `soldr-daemon`, not a second soldr process), and in
-/// the `SQLITE_BUSY_SNAPSHOT` case *nothing waited* — a WAL read-then-write
-/// upgrade can fail instantly, before `busy_timeout` ever applies. Name
-/// both, and do not claim only a history row was skipped: this helper now
-/// also covers the zccache-checkpoint call site, where that would be false.
-pub(super) fn contention_aware_error(context: &str, error: impl std::fmt::Display) -> SoldrError {
-    let text = error.to_string();
-    if !text.contains("database is locked") && !text.contains("database table is locked") {
-        return SoldrError::Other(format!("{context}: {text}"));
+const CONTENTION_NOTE: &str = "\
+soldr note: this is write contention on the soldr state store (state.sqlite3), not a \
+corrupt database. The colliding writer is usually another connection inside the soldr \
+daemon, and occasionally a concurrent soldr process. It can fail instantly rather than \
+after a timeout (a WAL snapshot conflict, not a slow lock holder). It is safe to retry.";
+
+fn format_contention_error(context: &str, detail: &str, is_contention: bool) -> SoldrError {
+    if is_contention {
+        SoldrError::Other(format!("{context}: {detail}\n{CONTENTION_NOTE}"))
+    } else {
+        SoldrError::Other(format!("{context}: {detail}"))
     }
-    SoldrError::Other(format!(
-        "{context}: {text}\n\
-         soldr note: this is write contention on the soldr state store (state.sqlite3), not a \
-         corrupt database. The colliding writer is usually another connection inside the soldr \
-         daemon, and occasionally a concurrent soldr process. It can fail instantly rather than \
-         after a timeout (a WAL snapshot conflict, not a slow lock holder). It is safe to retry."
-    ))
+}
+
+/// Turn a typed daemon IPC [`ClientError`] into a contention-aware message
+/// without substring matching on error text (soldr#2223, soldr#3288, soldr#5753).
+pub(super) fn contention_aware_client_error(context: &str, error: &ClientError) -> SoldrError {
+    let is_contention = matches!(error, ClientError::Contention(_));
+    format_contention_error(context, &format!("{error:?}"), is_contention)
+}
+
+/// Turn a typed [`RegistryError`] into a contention-aware message using
+/// [`RegistryError::is_busy`] (soldr#2223, soldr#3288, soldr#5753).
+#[cfg(test)]
+pub(super) fn contention_aware_registry_error(
+    context: &str,
+    error: &crate::cache_lib::target_registry::RegistryError,
+) -> SoldrError {
+    format_contention_error(context, &error.to_string(), error.is_busy())
 }
 
 /// Reuses a single `builds.sqlite3` handle for `get_build_in` and
@@ -204,7 +205,7 @@ pub(super) fn persist_start_fallback_inner(
 ) -> Result<(), SoldrError> {
     let builds_path = crate::cache_lib::builds_db(paths);
     let builds_db = crate::daemon::db::open_handle(&builds_path)
-        .map_err(|e| contention_aware_error("open build history", e))?;
+        .map_err(|e| contention_aware_registry_error("open build history", &e))?;
     if crate::daemon::db::get_build_in(&builds_db, session_id)
         .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
         .is_none()
@@ -283,7 +284,7 @@ pub(super) fn persist_build_session_end_fallback_inner(
     let builds_path = crate::cache_lib::builds_db(paths);
     let events_path = crate::cache_lib::events_db(paths);
     let builds_db = crate::daemon::db::open_handle(&builds_path)
-        .map_err(|e| contention_aware_error("open build history", e))?;
+        .map_err(|e| contention_aware_registry_error("open build history", &e))?;
     let mut record = crate::daemon::db::get_build_in(&builds_db, session_id)
         .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
         .unwrap_or_else(|| {
@@ -326,11 +327,12 @@ pub(super) fn persist_build_session_end_fallback_inner(
 mod tests {
     use super::*;
     use crate::core::jobs::{JobsSource, ResolvedJobs};
+    use crate::daemon::client::DaemonJobsSource;
 
     fn daemon(jobs: usize, source: &str) -> DaemonCompileLimit {
         DaemonCompileLimit {
             jobs,
-            source: source.to_string(),
+            source: DaemonJobsSource::parse(source),
         }
     }
 
@@ -362,12 +364,13 @@ mod tests {
     }
 
     // A raw lock string reads like corruption — soldr#2223 was filed on
-    // that impression. Contention must say so.
+    // that impression. Contention must say so via typed ClientError::Contention
+    // without matching strings in build_session.
     #[test]
     fn contention_errors_explain_themselves() {
-        let text = contention_aware_error(
+        let text = contention_aware_client_error(
             "open build history",
-            "sqlite error: database is locked (code 5)",
+            &ClientError::Contention("sqlite error: database is locked (code 5)".into()),
         )
         .to_string();
         assert!(text.starts_with("open build history:"), "{text}");
@@ -382,20 +385,36 @@ mod tests {
             "{text}"
         );
 
-        // An unrelated failure must not be dressed up as contention.
-        let other = contention_aware_error("open build history", "permission denied").to_string();
+        // An untyped Protocol error — even containing "database is locked" —
+        // must not be dressed up as contention without ClientError::Contention.
+        let other = contention_aware_client_error(
+            "open build history",
+            &ClientError::Protocol("permission denied".into()),
+        )
+        .to_string();
         assert!(!other.contains("not a corrupt database"), "{other}");
         assert!(other.starts_with("open build history:"), "{other}");
 
+        let spoofed = contention_aware_client_error(
+            "open build history",
+            &ClientError::Protocol("database is locked".into()),
+        )
+        .to_string();
+        assert!(!spoofed.contains("not a corrupt database"), "{spoofed}");
+
         // Every context uses this helper's own text; it must not be
         // hardcoded to the build-history caller.
-        let zccache_text = contention_aware_error(
+        let zccache_text = contention_aware_client_error(
             "embedded zccache checkpoint unavailable",
-            "database is locked",
+            &ClientError::Contention("wal snapshot conflict".into()),
         )
         .to_string();
         assert!(
             zccache_text.starts_with("embedded zccache checkpoint unavailable:"),
+            "{zccache_text}"
+        );
+        assert!(
+            zccache_text.contains("not a corrupt database"),
             "{zccache_text}"
         );
     }

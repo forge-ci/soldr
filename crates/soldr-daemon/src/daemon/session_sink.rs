@@ -21,6 +21,57 @@ pub(crate) const META_CACHE_OUTCOME: &str = "cache_outcome";
 /// Metadata key: the per-compile id.
 pub(crate) const META_COMPILE_ID: &str = "compile_id";
 
+/// Typed metadata carried on the terminal SESSION `SessionExit` frame
+/// (running-process#934, soldr#5753). Shared codec between `SessionCompileSink`
+/// and `soldr-cli`'s `session_transport` so wire keys and discriminant parsing
+/// live in one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionExitMeta {
+    pub cache_outcome: Option<crate::daemon::protocol::CacheOutcome>,
+    pub compile_id: Option<String>,
+}
+
+impl SessionExitMeta {
+    #[must_use]
+    pub fn new(
+        cache_outcome: crate::daemon::protocol::CacheOutcome,
+        compile_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            cache_outcome: Some(cache_outcome),
+            compile_id: Some(compile_id.into()),
+        }
+    }
+
+    #[must_use]
+    pub fn to_wire_map(&self) -> HashMap<String, String> {
+        let mut metadata = HashMap::new();
+        if let Some(outcome) = self.cache_outcome {
+            metadata.insert(
+                META_CACHE_OUTCOME.to_string(),
+                outcome.to_wire().to_string(),
+            );
+        }
+        if let Some(compile_id) = &self.compile_id {
+            metadata.insert(META_COMPILE_ID.to_string(), compile_id.clone());
+        }
+        metadata
+    }
+
+    #[must_use]
+    pub fn from_wire_map(metadata: &HashMap<String, String>) -> Self {
+        let cache_outcome = metadata
+            .get(META_CACHE_OUTCOME)
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .map(crate::daemon::protocol::CacheOutcome::from_wire);
+        let compile_id = metadata.get(META_COMPILE_ID).cloned();
+        Self {
+            cache_outcome,
+            compile_id,
+        }
+    }
+}
+
 /// A [`CompileOutputSink`] that writes SESSION-lane `SessionFrame`s to `writer`.
 pub(crate) struct SessionCompileSink<'a, W> {
     writer: &'a mut W,
@@ -69,12 +120,7 @@ impl<W: AsyncWrite + Unpin> CompileOutputSink for SessionCompileSink<'_, W> {
     ) -> std::io::Result<()> {
         // `cached` is redundant with `cache_outcome` on this wire; carry the
         // richer discriminant plus the compile id on the terminal frame.
-        let mut metadata = HashMap::new();
-        metadata.insert(
-            META_CACHE_OUTCOME.to_string(),
-            cache_outcome.to_wire().to_string(),
-        );
-        metadata.insert(META_COMPILE_ID.to_string(), compile_id.to_string());
+        let metadata = SessionExitMeta::new(cache_outcome, compile_id).to_wire_map();
         self.write_frame(SessionFrame {
             kind: Some(session_frame::Kind::Exit(SessionExit {
                 code: exit_code,
@@ -128,17 +174,26 @@ mod tests {
                 match &kinds[2] {
                     session_frame::Kind::Exit(e) => {
                         assert_eq!(e.code, 7);
+                        let meta = SessionExitMeta::from_wire_map(&e.metadata);
                         assert_eq!(
-                            e.metadata.get(META_CACHE_OUTCOME).map(String::as_str),
-                            Some("2")
+                            meta.cache_outcome,
+                            Some(crate::daemon::protocol::CacheOutcome::Miss)
                         );
-                        assert_eq!(
-                            e.metadata.get(META_COMPILE_ID).map(String::as_str),
-                            Some("c000000a")
-                        );
+                        assert_eq!(meta.compile_id.as_deref(), Some("c000000a"));
                     }
                     other => panic!("expected Exit, got {other:?}"),
                 }
             });
+    }
+
+    #[test]
+    fn session_exit_meta_round_trips_and_handles_missing_keys() {
+        let meta = SessionExitMeta::new(crate::daemon::protocol::CacheOutcome::Hit, "c001");
+        let wire = meta.to_wire_map();
+        assert_eq!(SessionExitMeta::from_wire_map(&wire), meta);
+
+        let empty = SessionExitMeta::from_wire_map(&HashMap::new());
+        assert_eq!(empty.cache_outcome, None);
+        assert_eq!(empty.compile_id, None);
     }
 }

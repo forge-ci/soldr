@@ -189,9 +189,9 @@ impl CargoCachePlan {
                     // zccache checkpoint itself. If it is still contention-
                     // shaped, say so — "database is locked" alone reads as
                     // corruption — rather than printing a bare `{err:?}`.
-                    return Err(super::build_session::contention_aware_error(
+                    return Err(super::build_session::contention_aware_client_error(
                         "embedded zccache checkpoint unavailable",
-                        format!("{err:?}"),
+                        &err,
                     ));
                 }
             }

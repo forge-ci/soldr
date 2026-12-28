@@ -102,8 +102,11 @@ async fn requests_past_the_in_flight_cap_get_a_loud_error() {
     .expect("refused without waiting for state")
     .expect("read response");
     match response {
-        Response::Error(message) => assert!(message.contains("soldr daemon stop"), "{message}"),
-        other => panic!("expected a busy error, got {other:?}"),
+        Response::TypedError {
+            kind: crate::daemon::protocol::WireErrorKind::Busy,
+            message,
+        } => assert!(message.contains("soldr daemon stop"), "{message}"),
+        other => panic!("expected a typed Busy error, got {other:?}"),
     }
     task.await
         .expect("connection task")

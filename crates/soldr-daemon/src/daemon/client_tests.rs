@@ -286,3 +286,91 @@ fn receipt_deadline_rejects_further_successful_partial_reads() {
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     assert!(!called);
 }
+
+#[test]
+fn client_error_classifies_typed_daemon_handshake_errors_without_string_matching() {
+    let mismatch = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        DaemonHandshakeError::VersionMismatch {
+            peer: 17,
+            expected: 29,
+        },
+    );
+    assert!(matches!(
+        ClientError::from(mismatch),
+        ClientError::VersionMismatch(ref msg) if msg.contains("peer=17, expected=29")
+    ));
+
+    let rejected = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        DaemonHandshakeError::Rejected {
+            reason: "incompatible peer".into(),
+        },
+    );
+    assert!(matches!(
+        ClientError::from(rejected),
+        ClientError::VersionMismatch(ref msg) if msg.contains("incompatible peer")
+    ));
+
+    // A bare stringly InvalidData error without DaemonHandshakeError must stay ClientError::Io.
+    let untyped = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "protocol version mismatch: spoofed",
+    );
+    assert!(matches!(ClientError::from(untyped), ClientError::Io(_)));
+}
+
+#[test]
+fn wire_error_kind_round_trips_into_typed_client_errors() {
+    use crate::daemon::wire::{decode_response, encode_response};
+
+    for (response, expected) in [
+        (Response::busy("saturated"), "busy"),
+        (Response::contention("wal snapshot conflict"), "contention"),
+        (Response::version_mismatch("skew"), "version_mismatch"),
+        (Response::Error("generic".into()), "protocol"),
+    ] {
+        let encoded = encode_response(&response);
+        let decoded = decode_response(&encoded).expect("decode response");
+        let client_err = if let Response::TypedError { kind, message } = decoded {
+            client_error_from_wire(kind, message)
+        } else if let Response::Error(msg) = decoded {
+            ClientError::Protocol(msg)
+        } else {
+            panic!("unexpected decoded response: {decoded:?}");
+        };
+        match expected {
+            "busy" => assert!(matches!(client_err, ClientError::Busy(ref m) if m == "saturated")),
+            "contention" => assert!(
+                matches!(client_err, ClientError::Contention(ref m) if m == "wal snapshot conflict")
+            ),
+            "version_mismatch" => {
+                assert!(matches!(client_err, ClientError::VersionMismatch(ref m) if m == "skew"))
+            }
+            "protocol" => {
+                assert!(matches!(client_err, ClientError::Protocol(ref m) if m == "generic"))
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn daemon_jobs_source_parses_known_and_unknown_wire_values() {
+    use crate::core::jobs::JobsSource;
+    for known in [
+        JobsSource::SoldrJobsEnv,
+        JobsSource::Config,
+        JobsSource::ZccacheCompatEnv,
+        JobsSource::Default,
+    ] {
+        let parsed = DaemonJobsSource::parse(known.describe());
+        assert_eq!(parsed, DaemonJobsSource::Known(known));
+        assert_eq!(parsed.as_str(), known.describe());
+        assert_eq!(parsed.is_default(), known == JobsSource::Default);
+    }
+    let other = DaemonJobsSource::parse("topology");
+    assert_eq!(other, DaemonJobsSource::Other("topology".into()));
+    assert!(!other.is_default());
+    assert_eq!(other.as_str(), "topology");
+}

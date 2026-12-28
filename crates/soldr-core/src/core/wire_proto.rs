@@ -227,6 +227,19 @@ pub struct WireCookTouch {
 
 // -- Response ---------------------------------------------------------
 
+/// Additive typed error classification carried on [`WireResponse::error_kind`]
+/// (soldr#5753). Older daemons omit tag 23, which decodes as `Unspecified` (0)
+/// and maps to `ClientError::Protocol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum WireErrorKind {
+    Unspecified = 0,
+    Protocol = 1,
+    Busy = 2,
+    Contention = 3,
+    VersionMismatch = 4,
+}
+
 #[derive(Clone, PartialEq, Message)]
 pub struct WireResponse {
     #[prost(
@@ -237,6 +250,9 @@ pub struct WireResponse {
         tags = "1,2,3,4,5,6,7,12,14,15,16,17,18,19,20,21,22"
     )]
     pub kind: Option<WireResponseKind>,
+    /// Additive tag 23 (soldr#5753): typed error classification when `kind` is `Error`.
+    #[prost(enumeration = "WireErrorKind", tag = "23")]
+    pub error_kind: i32,
 }
 
 #[derive(Clone, PartialEq, Oneof)]

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::broker_deadlines::BrokerDeadlines;
 use crate::broker_debug::broker_debug_enabled;
+use crate::daemon::session_endpoint::{ControlEndpoint, SessionEndpoint};
 
 pub(crate) fn broker_image_instance_id() -> io::Result<String> {
     let executable = std::env::current_exe()?;
@@ -255,7 +256,7 @@ impl BrokerState {
         instance
     }
 
-    fn private_control_endpoint_for_service(&self, service_name: &str) -> Option<String> {
+    fn private_control_endpoint_for_service(&self, service_name: &str) -> Option<ControlEndpoint> {
         let debug = broker_debug_enabled();
         let started = Instant::now();
         // soldr#5665: do not dial or re-adopt a backend quarantined for
@@ -272,42 +273,41 @@ impl BrokerState {
             registry.prune_stale();
             let endpoint = registry.iter().find_map(|(key, handle)| {
                 (key.service_name == service_name).then(|| {
-                    private_control_endpoint_from_session(&handle.daemon_process.ipc_endpoint.path)
+                    SessionEndpoint::from_host_wire(&handle.daemon_process.ipc_endpoint.path)
+                        .control_endpoint()
                 })
             });
             if let Some(endpoint) = endpoint {
                 if debug {
                     eprintln!(
-                        "soldr broker: control route {service_name} found in registry endpoint={endpoint}"
+                        "soldr broker: control route {service_name} found in registry endpoint={}",
+                        endpoint.logical()
                     );
                 }
                 return Some(endpoint);
             }
         }
-
         if debug {
             eprintln!("soldr broker: re-adopting control route {service_name}");
         }
-
         let adopted = match self
             .launcher
             .adopt_existing_control_route(&self.loader, service_name)
         {
             Ok(adopted) => adopted,
             Err(error) => {
-                if broker_debug_enabled() {
-                    eprintln!(
-                        "soldr broker: control route {service_name} could not be re-adopted: {error}"
-                    );
+                if debug {
+                    eprintln!("soldr broker: control route {service_name} could not be re-adopted: {error}");
                 }
                 None
             }
         }?;
-        let endpoint =
-            private_control_endpoint_from_session(&adopted.1.daemon_process.ipc_endpoint.path);
+        let endpoint = SessionEndpoint::from_host_wire(&adopted.1.daemon_process.ipc_endpoint.path)
+            .control_endpoint();
         if debug {
             eprintln!(
-                "soldr broker: control route {service_name} re-adopted endpoint={endpoint} elapsed={:?}",
+                "soldr broker: control route {service_name} re-adopted endpoint={} elapsed={:?}",
+                endpoint.logical(),
                 started.elapsed()
             );
         }
@@ -322,9 +322,8 @@ impl BrokerState {
     }
 }
 
-fn private_control_endpoint_from_session(session_endpoint: &str) -> String {
-    crate::daemon::session_endpoint::private_control_endpoint_from_session(session_endpoint)
-}
+#[cfg(test)]
+use crate::daemon::session_endpoint::private_control_endpoint_from_session;
 
 struct OpenConnection(Arc<BrokerState>);
 
@@ -807,7 +806,7 @@ async fn handle_daemon_control_tunnel(
             false,
         ))
     } else if let Some(endpoint) = existing_endpoint {
-        dial_control_tunnel_backend(&state, &request.service_name, &endpoint).await
+        dial_control_tunnel_backend(&state, &request.service_name, &endpoint.logical()).await
     } else {
         ControlTunnelDecision::Rejected(DaemonControlTunnelReply::reject(
             format!(
@@ -930,8 +929,9 @@ async fn try_direct_handoff(
     let state = Arc::clone(state);
     let service_name = service_name.to_string();
     let service_version = negotiated.daemon_version.clone();
-    let handoff_endpoint =
-        crate::daemon::session_endpoint::handoff_endpoint_path(&negotiated.backend_pipe);
+    let handoff_endpoint = SessionEndpoint::from_host_wire(&negotiated.backend_pipe)
+        .handoff_endpoint()
+        .logical();
     let reply = reply.clone();
     let transferred = tokio::task::spawn_blocking(move || {
         let context = ServeHandoffContext {

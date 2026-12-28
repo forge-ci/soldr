@@ -28,7 +28,10 @@ fn is_clean_disconnect_error(err: &crate::daemon::client::ClientError) -> bool {
     match err {
         ClientError::NotRunning => true,
         ClientError::Io(io_err) => io_err.kind() == std::io::ErrorKind::UnexpectedEof,
-        ClientError::Protocol(_) | ClientError::VersionMismatch(_) => false,
+        ClientError::Protocol(_)
+        | ClientError::Busy(_)
+        | ClientError::Contention(_)
+        | ClientError::VersionMismatch(_) => false,
     }
 }
 

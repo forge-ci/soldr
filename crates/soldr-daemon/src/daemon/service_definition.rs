@@ -302,14 +302,18 @@ pub fn strip_refused_daemon_env_label_in_dir(
     service_name: &str,
     reason: &str,
 ) -> io::Result<Option<String>> {
-    let Some(key) = parse_refused_daemon_env_label(reason) else {
+    let Some(label) = DaemonEnvLabel::parse_refused(reason) else {
         return Ok(None);
     };
-    let label = format!("{SOLDR_DAEMON_ENV_LABEL_PREFIX}{key}");
+    if label.is_mandatory() {
+        return Ok(None);
+    }
+    let label_key = label.label_key();
+    let key = label.env_name();
     let mut definition = ServiceDefinitionLoader::new(service_root)
         .load(service_name)
         .map_err(servicedef_io_error)?;
-    if definition.labels.remove(&label).is_none() {
+    if definition.labels.remove(&label_key).is_none() {
         return Ok(None);
     }
     write_service_definition_v2_atomic(service_root, &definition)?;

@@ -8,6 +8,44 @@ use std::time::Instant;
 pub const CLIENT_TOKEN: &str = "SOLDR_ADMISSION_CLIENT";
 kernal_api::rt::tokio::task_local! { pub(crate) static CURRENT: u64; }
 
+/// Typed lifecycle phase of an entry in the daemon's admission registry
+/// (soldr#4186, soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AdmissionPhase {
+    /// Registered on entry, before queuing for compiler capacity.
+    Preparing = 0,
+    /// Queued waiting for compiler capacity.
+    Queued = 1,
+    /// Holding compiler capacity and actively compiling.
+    HoldingCapacity = 2,
+    /// Capacity released; finalizing compile.
+    Released = 3,
+}
+
+impl AdmissionPhase {
+    #[must_use]
+    pub const fn to_wire(self) -> u32 {
+        self as u32
+    }
+
+    #[must_use]
+    pub const fn from_wire(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Preparing),
+            1 => Some(Self::Queued),
+            2 => Some(Self::HoldingCapacity),
+            3 => Some(Self::Released),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_waiting(self) -> bool {
+        matches!(self, Self::Preparing | Self::Queued)
+    }
+}
+
 #[derive(Default)]
 struct Registry {
     next: u64,
@@ -27,7 +65,7 @@ struct Entry {
     unit: String,
     held_units: u32,
     since: Instant,
-    phase: u32,
+    phase: AdmissionPhase,
     /// Compiler slots this request asks for (soldr#4331); 1 until weighed.
     weight: u32,
 }
@@ -67,7 +105,11 @@ pub(crate) fn frontend_request(
             let caller = entry.caller?;
             let wait_us = entry.wait_us;
             entry.launched = unit.map(|key| (key.to_owned(), Instant::now()));
-            let queued = r.entries.values().filter(|e| e.phase == 1).count();
+            let queued = r
+                .entries
+                .values()
+                .filter(|e| e.phase == AdmissionPhase::Queued)
+                .count();
             let previous = unit.and_then(|key| r.frontend_ms.get(key).copied());
             Some((caller, queued, previous, wait_us))
         })
@@ -88,7 +130,7 @@ fn register(token: String, unit: String) -> CompileGuard {
             unit,
             held_units: 0,
             since: Instant::now(),
-            phase: 0,
+            phase: AdmissionPhase::Preparing,
             weight: 1,
         },
     );
@@ -110,7 +152,7 @@ impl Drop for CompileGuard {
 pub(crate) fn queued(weight: u32) {
     let _ = CURRENT.try_with(|id| {
         if let Some(entry) = registry().lock().entries.get_mut(id) {
-            entry.phase = 1;
+            entry.phase = AdmissionPhase::Queued;
             entry.since = Instant::now();
             entry.weight = weight;
         }
@@ -124,7 +166,7 @@ pub(crate) fn acquired(units: usize, units_per_slot: usize, full_width: bool) ->
             if let Some(entry) = registry.entries.get_mut(id) {
                 entry.held_units = units as u32;
                 entry.weight = units.div_ceil(units_per_slot) as u32;
-                entry.phase = 2;
+                entry.phase = AdmissionPhase::HoldingCapacity;
                 entry.wait_us = entry.since.elapsed().as_micros();
                 entry.since = Instant::now();
                 let weighted = entry.weight > 1;
@@ -147,7 +189,7 @@ pub(crate) fn frontend_grant(id: u64, units: usize, per_slot: usize) {
 pub(crate) fn release(id: u64) {
     let mut r = registry().lock();
     if let Some(entry) = r.entries.get_mut(&id) {
-        entry.phase = 3;
+        entry.phase = AdmissionPhase::Released;
         entry.held_units = 0;
         entry.since = Instant::now();
         if let Some((key, started)) = entry.launched.take() {
@@ -188,23 +230,31 @@ pub(crate) fn snapshot_with_adaptive(
         .values()
         .map(|entry| {
             let waited_secs = entry.since.elapsed().as_secs();
-            if entry.phase == 2 {
-                running += 1;
-                slots_held += entry.weight;
-                if entry.weight > 1 {
-                    weighted_running += 1;
+            match entry.phase {
+                AdmissionPhase::HoldingCapacity => {
+                    running += 1;
+                    slots_held += entry.weight;
+                    if entry.weight > 1 {
+                        weighted_running += 1;
+                    }
                 }
-            } else if entry.phase < 2 {
-                if entry.phase == 1 && entry.weight > 1 {
-                    weighted_waiting += 1;
+                AdmissionPhase::Preparing | AdmissionPhase::Queued => {
+                    if entry.phase == AdmissionPhase::Queued && entry.weight > 1 {
+                        weighted_waiting += 1;
+                    }
+                    position += 1;
+                    oldest = oldest.max(waited_secs);
                 }
-                position += 1;
-                oldest = oldest.max(waited_secs);
+                AdmissionPhase::Released => {}
             }
             WireCompileWait {
                 token: entry.token.clone(),
-                phase: entry.phase,
-                position: if entry.phase >= 2 { 0 } else { position },
+                phase: entry.phase.to_wire(),
+                position: if entry.phase.is_waiting() {
+                    position
+                } else {
+                    0
+                },
                 waited_secs,
                 unit: entry.unit.clone(),
                 held_units: entry.held_units,
@@ -285,6 +335,49 @@ mod tests {
                     .waits
                     .iter()
                     .any(|w| w.token.starts_with("queue-test-")));
+            });
+    }
+
+    #[test]
+    fn admission_phase_transitions_and_wire_round_trip() {
+        for (phase, wire, waiting) in [
+            (AdmissionPhase::Preparing, 0, true),
+            (AdmissionPhase::Queued, 1, true),
+            (AdmissionPhase::HoldingCapacity, 2, false),
+            (AdmissionPhase::Released, 3, false),
+        ] {
+            assert_eq!(phase.to_wire(), wire);
+            assert_eq!(AdmissionPhase::from_wire(wire), Some(phase));
+            assert_eq!(phase.is_waiting(), waiting);
+        }
+        assert_eq!(AdmissionPhase::from_wire(4), None);
+
+        kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let guard = register("phase-transition-test".into(), "demo".into());
+                let find_phase = || {
+                    snapshot()
+                        .waits
+                        .into_iter()
+                        .find(|w| w.token == "phase-transition-test")
+                        .and_then(|w| AdmissionPhase::from_wire(w.phase))
+                };
+                assert_eq!(find_phase(), Some(AdmissionPhase::Preparing));
+                CURRENT
+                    .scope(guard.0, async {
+                        queued(2);
+                        assert_eq!(find_phase(), Some(AdmissionPhase::Queued));
+                        let id = acquired(2, 1, false).expect("acquired id");
+                        assert_eq!(find_phase(), Some(AdmissionPhase::HoldingCapacity));
+                        release(id);
+                        assert_eq!(find_phase(), Some(AdmissionPhase::Released));
+                    })
+                    .await;
+                drop(guard);
+                assert_eq!(find_phase(), None);
             });
     }
 }

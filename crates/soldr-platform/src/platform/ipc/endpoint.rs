@@ -26,6 +26,24 @@ pub const WINDOWS_PIPE_NAME_LIMIT: usize = 256;
 /// The Windows named-pipe path prefix.
 pub const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 
+/// Typed validation failure when deriving a Windows named pipe from an
+/// executable path (soldr#5753).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WindowsPipePathError {
+    /// Executable path is neither drive-rooted (`C:\...`) nor UNC (`\\server\share\...`).
+    #[error("windows executable path must be absolute: {0}")]
+    NotAbsolute(String),
+    /// Executable path contains an unresolved `..` traversal component.
+    #[error("windows executable path contains unresolved '..': {0}")]
+    ParentComponent(String),
+    /// Executable leaf does not end in `.exe` (ASCII case-insensitive).
+    #[error("windows executable path must end in .exe: {0}")]
+    MissingExeExtension(String),
+    /// Executable path is missing required root components (e.g. incomplete UNC path).
+    #[error("unsupported windows executable path: {0}")]
+    UnsupportedPath(String),
+}
+
 /// Canonicalize and percent-encode a Windows executable path into the
 /// pipe leaf for an endpoint beside it, without relying on host-platform
 /// `Path` parsing — the complete Windows matrix runs under the Linux
@@ -38,7 +56,7 @@ pub fn windows_pipe_from_executable_with_suffix(
     executable: &str,
     socket_suffix: &str,
     overflow_prefix: &str,
-) -> Result<WindowsPipeName, String> {
+) -> Result<WindowsPipeName, WindowsPipePathError> {
     let original = executable.to_string();
     let mut normalized = executable.replace('/', "\\");
 
@@ -57,35 +75,25 @@ pub fn windows_pipe_from_executable_with_suffix(
     } else if let Some(remainder) = normalized.strip_prefix(r"\\") {
         (r"\\".to_string(), remainder, 2_usize)
     } else {
-        return Err(format!(
-            "windows executable path must be absolute: {original}"
-        ));
+        return Err(WindowsPipePathError::NotAbsolute(original));
     };
 
     let mut components = Vec::new();
     for component in remainder.split('\\') {
         match component {
             "" | "." => {}
-            ".." => {
-                return Err(format!(
-                    "windows executable path contains unresolved '..': {original}"
-                ))
-            }
+            ".." => return Err(WindowsPipePathError::ParentComponent(original)),
             value => components.push(value.to_string()),
         }
     }
     if components.len() < minimum_components {
-        return Err(format!("unsupported windows executable path: {original}"));
+        return Err(WindowsPipePathError::UnsupportedPath(original));
     }
     let Some(last) = components.last_mut() else {
-        return Err(format!(
-            "windows executable path must end in .exe: {original}"
-        ));
+        return Err(WindowsPipePathError::MissingExeExtension(original));
     };
     if last.len() < 4 || !last[last.len() - 4..].eq_ignore_ascii_case(".exe") {
-        return Err(format!(
-            "windows executable path must end in .exe: {original}"
-        ));
+        return Err(WindowsPipePathError::MissingExeExtension(original));
     }
     last.truncate(last.len() - 4);
     last.push_str(socket_suffix);
@@ -175,18 +183,42 @@ mod tests {
 
     #[test]
     fn windows_pipe_sanitizer_rejects_relative_and_parent_paths() {
-        assert!(windows_pipe_from_executable_with_suffix(
-            r"Users\me\soldr-broker.exe",
-            ".sock",
-            "soldr-broker"
-        )
-        .is_err());
-        assert!(windows_pipe_from_executable_with_suffix(
-            r"C:\Users\me\..\other\soldr-broker.exe",
-            ".sock",
-            "soldr-broker"
-        )
-        .is_err());
+        assert_eq!(
+            windows_pipe_from_executable_with_suffix(
+                r"Users\me\soldr-broker.exe",
+                ".sock",
+                "soldr-broker"
+            ),
+            Err(WindowsPipePathError::NotAbsolute(
+                r"Users\me\soldr-broker.exe".to_string()
+            ))
+        );
+        assert_eq!(
+            windows_pipe_from_executable_with_suffix(
+                r"C:\Users\me\..\other\soldr-broker.exe",
+                ".sock",
+                "soldr-broker"
+            ),
+            Err(WindowsPipePathError::ParentComponent(
+                r"C:\Users\me\..\other\soldr-broker.exe".to_string()
+            ))
+        );
+        assert_eq!(
+            windows_pipe_from_executable_with_suffix(
+                r"C:\Users\me\soldr-broker",
+                ".sock",
+                "soldr-broker"
+            ),
+            Err(WindowsPipePathError::MissingExeExtension(
+                r"C:\Users\me\soldr-broker".to_string()
+            ))
+        );
+        assert_eq!(
+            windows_pipe_from_executable_with_suffix(r"\\server-only", ".sock", "soldr-broker"),
+            Err(WindowsPipePathError::UnsupportedPath(
+                r"\\server-only".to_string()
+            ))
+        );
     }
 
     #[test]

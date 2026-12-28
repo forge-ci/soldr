@@ -413,13 +413,19 @@ fn cached_placed_image_survives_in_place_upgrade_of_source_binary() {
 
     let launcher = SoldrBackendLauncher::new();
     let placed_fingerprint = file_fingerprint(&placed).expect("placed fingerprint");
-    launcher.placed_images.lock().insert(
-        format!("{}\0{hash}", request.key.service_name),
-        PlacedImage {
-            path: placed.clone(),
-            placed_fingerprint,
-        },
-    );
+    launcher
+        .routes
+        .lock()
+        .entry(RouteName::new(request.key.service_name.clone()))
+        .or_default()
+        .placed_images
+        .insert(
+            hash,
+            PlacedImage {
+                path: placed.clone(),
+                placed_fingerprint,
+            },
+        );
 
     // Overwrite and then delete the registered source binary.
     std::fs::write(&registered, b"soldr-daemon v2 upgraded image").expect("overwrite binary");
@@ -478,17 +484,16 @@ fn single_flight_waiters_can_read_the_spawner_phase_and_pid() {
     assert!(launcher
         .spawner_diagnostic("wanted")
         .contains("daemon_exists=unknown"));
-    launcher.active_launches.lock().insert(
-        "wanted".into(),
-        (
-            LauncherProgress {
-                service_name: "wanted".into(),
-                stage: "readiness-probe",
-                latest_result: "waiting for claim".into(),
-            },
-            Some(std::process::id()),
-        ),
-    );
+    {
+        let mut routes = launcher.routes.lock();
+        let entry = routes.entry(RouteName::new("wanted")).or_default();
+        entry.note_progress(LauncherProgress {
+            service_name: "wanted".into(),
+            stage: "readiness-probe",
+            latest_result: "waiting for claim".into(),
+        });
+        entry.note_spawned(std::process::id());
+    }
     let diagnostic = launcher.spawner_diagnostic("wanted");
     assert!(diagnostic.contains("phase=readiness-probe"), "{diagnostic}");
     assert!(
@@ -496,4 +501,55 @@ fn single_flight_waiters_can_read_the_spawner_phase_and_pid() {
         "{diagnostic}"
     );
     assert!(diagnostic.contains("daemon_exists=true"), "{diagnostic}");
+}
+
+#[test]
+fn route_entry_state_machine_transitions_idle_launching_failed_idle() {
+    let mut entry = RouteEntry::default();
+    assert!(matches!(entry.launch_state(), RouteLaunchState::Idle));
+
+    entry.note_progress(LauncherProgress {
+        service_name: "route-a".into(),
+        stage: "image-verified",
+        latest_result: "ok".into(),
+    });
+    assert!(matches!(
+        entry.launch_state(),
+        RouteLaunchState::Launching {
+            child_pid: None,
+            ..
+        }
+    ));
+
+    entry.note_spawned(4242);
+    assert!(matches!(
+        entry.launch_state(),
+        RouteLaunchState::Launching {
+            child_pid: Some(4242),
+            ..
+        }
+    ));
+
+    // Updating progress while launching preserves the spawned child PID.
+    entry.note_progress(LauncherProgress {
+        service_name: "route-a".into(),
+        stage: "readiness-probe",
+        latest_result: "probing".into(),
+    });
+    assert!(matches!(
+        entry.launch_state(),
+        RouteLaunchState::Launching {
+            child_pid: Some(4242),
+            ..
+        }
+    ));
+
+    entry.finish_launch(Err("spawn failed".into()));
+    assert!(matches!(
+        entry.launch_state(),
+        RouteLaunchState::Failed { ref error } if error == "spawn failed"
+    ));
+
+    entry.finish_launch(Ok(()));
+    assert!(matches!(entry.launch_state(), RouteLaunchState::Idle));
 }
