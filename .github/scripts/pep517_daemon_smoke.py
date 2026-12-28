@@ -33,7 +33,9 @@ OUTER_SOLDR_ENV = (
     "RUSTC_WORKSPACE_WRAPPER",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_INTERNAL_DAEMON_EXE",
-    "ZCCACHE_CACHE_DIR",
+    EnvKey.ZCCACHE_CACHE_DIR.value,
+    EnvKey.SOLDR_FORGE_NODE_CACHE_DIR.value,
+    EnvKey.SOLDR_MANAGED_ZCCACHE_CACHE_DIR.value,
 )
 
 if isinstance(sys.stdout, io.TextIOWrapper):
