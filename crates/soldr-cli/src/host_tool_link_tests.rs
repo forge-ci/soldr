@@ -64,7 +64,7 @@ fn the_rewrite_table() {
             "proc-macro, host cc shim",
             unit("m", "proc-macro", "cc-0123456789abcdef0123"),
             cc(),
-            false,
+            true,
         ),
         (
             "build script, no system cc",
@@ -292,5 +292,70 @@ fn an_x86_64_linux_host_switches_off_rustc_lld_for_host_units() {
     assert!(
         !out.iter().any(|a| a.starts_with("linker-features")),
         "{out:?}"
+    );
+}
+
+// soldr#5766 (BS-02 / META-07): soldr's managed catalogue Linux linkers
+// (`x86_64-conda-linux-gnu-gcc`) and host `cc-<digest>` shims must rewrite to
+// system `cc` + `-C linker-features=-lld` on host build scripts and proc-macros,
+// matching the no-linker (`dylint`) invocation byte-for-byte.
+#[test]
+fn bs_02_catalogue_gnu_linker_and_cc_shim_normalize_to_system_cc() {
+    const CONDA_GCC: &str = "/home/u/.soldr/bin/syslib/gnu-linux-toolchain/\
+        gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/bin/x86_64-conda-linux-gnu-gcc";
+    const CC_SHIM: &str = "/home/u/.soldr/bin/linker-shims/v1/cc-0123456789abcdef0123";
+
+    let build_argv = |name: &str, crate_type: &str, linker: Option<&str>| {
+        let mut argv = args(&[
+            "rustc",
+            "--crate-name",
+            name,
+            "--crate-type",
+            crate_type,
+            "--emit=dep-info,link",
+            "-C",
+            "metadata=0136d59a1ce5ed59",
+        ]);
+        if let Some(linker) = linker {
+            argv.extend(args(&["-C", &format!("linker={linker}")]));
+        }
+        argv
+    };
+
+    for (name, crate_type) in [
+        ("build_script_build", "bin"),
+        ("serde_derive", "proc-macro"),
+    ] {
+        let from_default = rewrite_host_tool_link(
+            &build_argv(name, crate_type, None),
+            cc().as_deref(),
+            X86_LINUX,
+        )
+        .expect("default linker host tool rewrites");
+        let from_conda = rewrite_host_tool_link(
+            &build_argv(name, crate_type, Some(CONDA_GCC)),
+            cc().as_deref(),
+            X86_LINUX,
+        )
+        .expect("BS-02: catalogue conda-gcc host tool must rewrite to system cc");
+        let from_cc_shim = rewrite_host_tool_link(
+            &build_argv(name, crate_type, Some(CC_SHIM)),
+            cc().as_deref(),
+            X86_LINUX,
+        )
+        .expect("META-07: managed cc-<digest> shim host tool must rewrite to system cc");
+
+        assert_eq!(from_conda, from_default, "{name}: conda-gcc vs default");
+        assert_eq!(from_cc_shim, from_default, "{name}: cc-shim vs default");
+    }
+
+    // Final non-host binaries using conda-gcc must still NOT be rewritten.
+    assert_eq!(
+        rewrite_host_tool_link(
+            &build_argv("app", "bin", Some(CONDA_GCC)),
+            cc().as_deref(),
+            X86_LINUX,
+        ),
+        None
     );
 }

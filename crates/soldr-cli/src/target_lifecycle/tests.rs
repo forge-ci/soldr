@@ -215,7 +215,8 @@ fn applying_target_flags_consumes_higher_precedence_globals() {
 
     apply_to_process(&prep).expect("registered target plan");
     let rustflags = crate::core::EnvKey::Rustflags.get_os();
-    let encoded = crate::core::EnvKey::CargoEncodedRustflags.var().unwrap();
+    let encoded = crate::core::EnvKey::CargoEncodedRustflags.get_os();
+    let target_flags = target_key.var().unwrap();
     for (name, value) in names.into_iter().zip(previous) {
         if let Some(value) = value {
             name.set_var(value);
@@ -225,10 +226,19 @@ fn applying_target_flags_consumes_higher_precedence_globals() {
     }
 
     assert!(rustflags.is_none());
-    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
-    assert!(tokens.contains(&"-Dwarnings"));
-    assert!(tokens.contains(&"target-cpu=x86-64-v3"));
-    assert!(tokens.contains(&"link-arg=/LIBPATH:/soldr/sdk"));
+    assert!(
+        encoded.is_none(),
+        "META-02: apply_to_process must keep flags target-scoped instead of promoting to CARGO_ENCODED_RUSTFLAGS: {encoded:?}"
+    );
+    assert!(target_flags.contains("-Dwarnings"), "{target_flags}");
+    assert!(
+        target_flags.contains("target-cpu=x86-64-v3"),
+        "{target_flags}"
+    );
+    assert!(
+        target_flags.contains("link-arg=/LIBPATH:/soldr/sdk"),
+        "{target_flags}"
+    );
 }
 
 #[test]
@@ -678,7 +688,8 @@ fn multi_target_dylint_batches_every_target_like_clippy() {
     use super::clippy_batch::{batches_multiple_targets, supports_clippy_batch_target};
     assert!(batches_multiple_targets(Some("clippy")));
     assert!(batches_multiple_targets(Some("dylint")));
-    for other in [Some("build"), Some("check"), Some("test"), None] {
+    assert!(batches_multiple_targets(Some("check")));
+    for other in [Some("build"), Some("test"), None] {
         assert!(!batches_multiple_targets(other), "{other:?}");
     }
     let args: Vec<String> = "dylint --all -- --workspace --target aarch64-unknown-linux-gnu \
@@ -735,9 +746,11 @@ fn target_scoped_apply_keeps_target_rustflags_out_of_host_builds() {
         }
     }
 
-    assert_eq!(
-        target.as_deref(),
-        Some("-C link-arg=--target=arm64-apple-darwin")
+    assert!(
+        target
+            .as_deref()
+            .is_some_and(|value| value.contains("-C link-arg=--target=arm64-apple-darwin")),
+        "{target:?}"
     );
     assert!(encoded.is_none(), "{encoded:?}");
     assert!(rustflags.is_none(), "{rustflags:?}");
@@ -760,4 +773,239 @@ fn invalid_plan_cannot_partially_replace_the_callers_flags() {
     assert!(error.contains("SOLDR_MISSPELLED_TOOLCHAIN_KEY"));
     assert!(!error.contains("private-value"));
     assert_eq!(key.get_os(), before);
+}
+
+// soldr#5766 (META-01): cargo-dylint Hop-2 invokes nested
+// `soldr cargo check --target T1 --target T2`. `"check"` must route through
+// multi-target batch prep so targets[0] flags never leak into targets[1].
+#[test]
+fn meta_01_dylint_hop2_multi_target_check_batches_every_target() {
+    use super::clippy_batch::{batches_multiple_targets, supports_clippy_batch_target};
+    let hop2_args: Vec<String> =
+        "check --target aarch64-unknown-linux-gnu --target x86_64-unknown-linux-musl"
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+    assert!(cargo_operation_requires_prep(&hop2_args));
+    let subcommand = crate::cargo_front_door::first_cargo_subcommand(&hop2_args);
+    assert_eq!(subcommand, Some("check"));
+    assert!(
+        batches_multiple_targets(subcommand),
+        "META-01: nested cargo check must batch multiple targets"
+    );
+    let targets: Vec<_> = crate::cli_dispatch::cargo_target_options(&hop2_args)
+        .map(|(_, target)| target.to_owned())
+        .collect();
+    assert_eq!(
+        targets,
+        ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+    );
+    assert!(targets.iter().all(|t| supports_clippy_batch_target(t)));
+
+    // Applying batch prep with a workspace .cargo/config.toml preserves
+    // `--cfg tokio_unstable` per target with zero global CARGO_ENCODED_RUSTFLAGS.
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    std::fs::create_dir_all(tmp.path().join(".cargo")).expect("mkdir .cargo");
+    std::fs::write(
+        tmp.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n",
+    )
+    .expect("write config.toml");
+
+    let gnu_key = EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU");
+    let musl_key = EnvFamily::CargoTargetRustflags.with_segment("X86_64_UNKNOWN_LINUX_MUSL");
+    let names: [EnvName; 4] = [
+        (&gnu_key).into(),
+        (&musl_key).into(),
+        EnvKey::Rustflags.into(),
+        EnvKey::CargoEncodedRustflags.into(),
+    ];
+    let previous = names.each_ref().map(EnvName::get_os);
+    for name in &names {
+        name.remove_var();
+    }
+
+    let mut gnu_prep = BlessedPrep::default();
+    gnu_prep.env.push((
+        gnu_key.name().to_string(),
+        "-C link-arg=--sysroot=/gnu/sysroot".to_string(),
+    ));
+    let mut musl_prep = BlessedPrep::default();
+    musl_prep.env.push((
+        musl_key.name().to_string(),
+        "-C link-arg=--sysroot=/musl/sysroot".to_string(),
+    ));
+
+    clippy_batch::apply_clippy_batch_prep_in(hop2_args, &[gnu_prep, musl_prep], Some(tmp.path()))
+        .expect("batch prep");
+    let gnu_val = gnu_key.var().unwrap();
+    let musl_val = musl_key.var().unwrap();
+    let encoded = EnvKey::CargoEncodedRustflags.get_os();
+    for (name, value) in names.into_iter().zip(previous) {
+        if let Some(value) = value {
+            name.set_var(value);
+        } else {
+            name.remove_var();
+        }
+    }
+
+    assert!(
+        encoded.is_none(),
+        "batch prep must not set CARGO_ENCODED_RUSTFLAGS: {encoded:?}"
+    );
+    assert!(gnu_val.contains("--sysroot=/gnu/sysroot"), "{gnu_val}");
+    assert!(gnu_val.contains("--cfg tokio_unstable"), "{gnu_val}");
+    assert!(!gnu_val.contains("/musl/sysroot"), "{gnu_val}");
+    assert!(musl_val.contains("--sysroot=/musl/sysroot"), "{musl_val}");
+    assert!(musl_val.contains("--cfg tokio_unstable"), "{musl_val}");
+    assert!(!musl_val.contains("/gnu/sysroot"), "{musl_val}");
+}
+
+// soldr#5766 (META-02 / LINT-08): apply_to_process must keep target rustflags
+// target-scoped (never promoted into global CARGO_ENCODED_RUSTFLAGS) and merge
+// workspace .cargo/config.toml rustflags so `--cfg tokio_unstable` is preserved.
+#[test]
+fn meta_02_apply_to_process_stays_target_scoped_and_preserves_cargo_config_rustflags() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    std::fs::create_dir_all(tmp.path().join(".cargo")).expect("mkdir .cargo");
+    std::fs::write(
+        tmp.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n",
+    )
+    .expect("write config.toml");
+
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _cwd = CwdGuard(std::env::current_dir().expect("cwd"));
+    std::env::set_current_dir(tmp.path()).expect("chdir");
+
+    let target_key = EnvFamily::CargoTargetRustflags.with_segment("X86_64_UNKNOWN_LINUX_GNU");
+    let names: [EnvName; 3] = [
+        (&target_key).into(),
+        EnvKey::Rustflags.into(),
+        EnvKey::CargoEncodedRustflags.into(),
+    ];
+    let previous = names.each_ref().map(EnvName::get_os);
+    for name in &names {
+        name.remove_var();
+    }
+
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C link-arg=--sysroot=/catalogue/sysroot -C link-self-contained=no".to_string(),
+    ));
+
+    apply_to_process(&prep).expect("apply_to_process");
+    let target = target_key.var().ok();
+    let encoded = EnvKey::CargoEncodedRustflags.get_os();
+    let rustflags = EnvKey::Rustflags.get_os();
+    for (name, value) in names.into_iter().zip(previous) {
+        if let Some(value) = value {
+            name.set_var(value);
+        } else {
+            name.remove_var();
+        }
+    }
+
+    assert!(
+        encoded.is_none(),
+        "META-02: target flags must never be promoted into global CARGO_ENCODED_RUSTFLAGS: {encoded:?}"
+    );
+    assert!(rustflags.is_none(), "{rustflags:?}");
+    let target = target.expect("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS must be set");
+    assert!(
+        target.contains("-C link-arg=--sysroot=/catalogue/sysroot"),
+        "missing sysroot: {target}"
+    );
+    assert!(
+        target.contains("--cfg tokio_unstable"),
+        "META-02/LINT-08: workspace .cargo/config.toml rustflags were dropped: {target}"
+    );
+}
+
+// soldr#5766 (META-03): duplicate CARGO_TARGET_<T>_RUSTFLAGS entries in
+// BlessedPrep.env must be coalesced and merged so resolved_env and
+// encoded_rustflags_for_prep never drop --sysroot or -L.../libuuid.
+#[test]
+fn meta_03_duplicate_target_rustflags_entries_are_merged_not_dropped() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_key = EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_MUSL");
+    let names: [EnvName; 3] = [
+        (&target_key).into(),
+        EnvKey::Rustflags.into(),
+        EnvKey::CargoEncodedRustflags.into(),
+    ];
+    let previous = names.each_ref().map(EnvName::get_os);
+    for name in &names {
+        name.remove_var();
+    }
+
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-Lnative=/syslib/lzma/lib".to_string(),
+    ));
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C link-arg=--sysroot=/catalogue/musl/sysroot -C link-arg=-L/catalogue/libuuid/lib"
+            .to_string(),
+    ));
+
+    let resolved = resolved_env(&prep);
+    let encoded = encoded_rustflags_for_prep(&prep).expect("encoded rustflags");
+    for (name, value) in names.into_iter().zip(previous) {
+        if let Some(value) = value {
+            name.set_var(value);
+        } else {
+            name.remove_var();
+        }
+    }
+
+    let matching: Vec<_> = resolved
+        .iter()
+        .filter(|(k, _)| k == target_key.name())
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "META-03: duplicate CARGO_TARGET_*_RUSTFLAGS entries must be coalesced: {matching:?}"
+    );
+    let merged = &matching[0].1;
+    assert!(merged.contains("-Lnative=/syslib/lzma/lib"), "{merged}");
+    assert!(
+        merged.contains("-C link-arg=--sysroot=/catalogue/musl/sysroot"),
+        "META-03: --sysroot dropped from resolved_env: {merged}"
+    );
+    assert!(
+        merged.contains("-C link-arg=-L/catalogue/libuuid/lib"),
+        "META-03: libuuid search path dropped from resolved_env: {merged}"
+    );
+
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    assert!(tokens.contains(&"-Lnative=/syslib/lzma/lib"), "{tokens:?}");
+    assert!(
+        tokens
+            .windows(2)
+            .any(|pair| pair == ["-C", "link-arg=--sysroot=/catalogue/musl/sysroot"]),
+        "META-03: --sysroot dropped from encoded_rustflags_for_prep: {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|pair| pair == ["-C", "link-arg=-L/catalogue/libuuid/lib"]),
+        "META-03: libuuid search path dropped from encoded_rustflags_for_prep: {tokens:?}"
+    );
 }

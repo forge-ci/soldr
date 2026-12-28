@@ -383,8 +383,11 @@ fn repo_local_cargo_home_binary(
     tool: &str,
     start_dir: Option<&std::path::Path>,
 ) -> Option<std::path::PathBuf> {
-    find_ancestor_dir(start_dir, ".cargo")
-        .and_then(|path| executable_in_dir(&path.join("bin"), tool))
+    let bin_dir = find_ancestor_dir(start_dir, ".cargo")?.join("bin");
+    if cargo_home::is_rustup_proxy_bin_dir(&bin_dir, tool) {
+        return None;
+    }
+    executable_in_dir(&bin_dir, tool)
 }
 
 fn explicit_rustup_toolchain_binary(tool: &str) -> Option<std::path::PathBuf> {

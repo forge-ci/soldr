@@ -1020,3 +1020,42 @@ fn ui_alias_and_cli_are_materialized_from_the_same_soldr_image() {
         std::fs::metadata(cli).unwrap().len()
     );
 }
+
+// soldr#5766 (META-06): explicit_cargo_home_binary must reject rustup proxy
+// binaries (where `rustup` sits alongside `rustc` in `$CARGO_HOME/bin`) so
+// `resolve_toolchain_binary` falls through to `rustup which` and returns the
+// real `<rustup_home>/toolchains/<ch>/bin/<tool>` executable.
+#[test]
+fn meta_06_explicit_cargo_home_binary_rejects_rustup_proxy() {
+    let _lock = TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    std::fs::write(bin_dir.join(format!("rustc{exe_suffix}")), "").expect("write rustc");
+    std::fs::write(bin_dir.join(format!("rustup{exe_suffix}")), "").expect("write rustup");
+
+    let _cargo_home = EnvVarGuard::set(crate::core::EnvKey::CargoHome, tmp.path());
+    let _registry_home = EnvVarGuard::remove(crate::core::EnvKey::SoldrRegistryCargoHome);
+
+    assert_eq!(
+        cargo_home::explicit_cargo_home_binary("rustc"),
+        None,
+        "META-06: must reject $CARGO_HOME/bin/rustc when rustup proxy sits beside it"
+    );
+
+    // Without rustup in the same dir, a standalone toolchain binary is still accepted.
+    let standalone = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let standalone_bin = standalone.path().join("bin");
+    std::fs::create_dir_all(&standalone_bin).expect("mkdir bin");
+    let standalone_rustc = standalone_bin.join(format!("rustc{exe_suffix}"));
+    std::fs::write(&standalone_rustc, "").expect("write standalone rustc");
+    let _cargo_home_standalone =
+        EnvVarGuard::set(crate::core::EnvKey::CargoHome, standalone.path());
+    assert_eq!(
+        cargo_home::explicit_cargo_home_binary("rustc"),
+        Some(standalone_rustc)
+    );
+}

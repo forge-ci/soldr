@@ -202,6 +202,7 @@ pub(crate) fn build_worker_rust_steps(
     dylint_targets: Option<&[crate::cargo_metadata_soldr::DylintTarget]>,
     cross_dylint: bool,
     kernal_api_changed: bool,
+    host_target_mode: crate::cargo_metadata_canonical::CanonicalTarget,
 ) -> Vec<(crate::cargo_metadata_soldr::LintStep, String, Vec<String>)> {
     use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
 
@@ -235,6 +236,7 @@ pub(crate) fn build_worker_rust_steps(
     let inputs = plan_steps::RustCompilePlanInputs {
         ordered: &ordered,
         host,
+        host_target_mode,
         full: false,
         kernal_api_changed,
         dylint_ws_scope: &dylint_ws_scope,
@@ -295,9 +297,17 @@ pub(crate) fn build_plan_with_decision(
             kernal_api_changed,
         } => {
             let (dylint_ws_scope, dylint_ws_flags) = scope::dylint_workspace_scope_from(root)?;
+            let host_target_mode = crate::cargo_metadata_canonical::profile_from(root)
+                .ok()
+                .flatten()
+                .map_or(
+                    crate::cargo_metadata_canonical::CanonicalTarget::Implicit,
+                    |(profile, _)| profile.target,
+                );
             let inputs = plan_steps::RustCompilePlanInputs {
                 ordered: &ordered,
                 host,
+                host_target_mode,
                 full,
                 kernal_api_changed,
                 dylint_ws_scope: &dylint_ws_scope,
