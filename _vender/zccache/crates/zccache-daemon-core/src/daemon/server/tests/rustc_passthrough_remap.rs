@@ -420,7 +420,7 @@ exit 0\n"
             "--crate-type",
             "lib",
             "-l",
-            "dl",
+            "static=missing",
             "src/lib.rs",
         ]
         .into_iter()
@@ -653,5 +653,263 @@ exit 0\n"
         assert_eq!(exit_code, 0);
         assert!(!cached);
         assert_eq!(stdout_lines(&stdout), raw_args);
+    }
+
+    /// soldr#5763 (T2-9): `prepare_dylint_request` failure must still inject
+    /// `--remap-path-prefix` right after the inner rustc when falling back to
+    /// `run_compiler_direct`.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn dylint_prep_failure_preserves_remap_path_prefix() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let worktree = tmp.path().join("wt-dylint");
+        std::fs::create_dir_all(worktree.join(".git")).expect("create .git");
+        std::fs::create_dir_all(worktree.join("src")).expect("create src");
+        std::fs::write(worktree.join("src/lib.rs"), "pub fn linted() {}\n").expect("write lib.rs");
+
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("create bin");
+        let inner_rustc = write_fake_rustc(&bin_dir, true);
+        let dylint_driver = bin_dir.join("dylint-driver");
+        std::fs::write(&dylint_driver, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 0\n")
+            .expect("write fake dylint-driver");
+        std::fs::set_permissions(&dylint_driver, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod dylint-driver");
+
+        let _env_lock = CacheDirEnvGuard::lock();
+        let server = super::super::bind_isolated_server(tmp.path());
+
+        let mut env = auto_remap_env(&worktree);
+        // Point DYLINT_LIBS at a missing library so `prepare_dylint_request` fails closed.
+        let missing_lib = tmp.path().join("missing_lint.so");
+        env.push((
+            "DYLINT_LIBS".to_string(),
+            format!("[\"{}\"]", missing_lib.display()),
+        ));
+
+        let raw_args = vec![
+            inner_rustc.to_string_lossy().into_owned(),
+            "--crate-name".to_string(),
+            "linted".to_string(),
+            "--crate-type".to_string(),
+            "lib".to_string(),
+            "src/lib.rs".to_string(),
+        ];
+
+        let response = handle_compile_ephemeral(
+            &server.state,
+            std::process::id(),
+            &worktree,
+            &dylint_driver,
+            &raw_args,
+            &worktree,
+            Some(env),
+            Vec::new(),
+        )
+        .await;
+
+        let Response::CompileResult {
+            exit_code,
+            cached,
+            stdout,
+            stderr,
+            ..
+        } = response
+        else {
+            panic!("expected CompileResult, got {response:?}");
+        };
+        assert_eq!(exit_code, 0);
+        assert!(!cached);
+        assert!(
+            String::from_utf8_lossy(&stderr).contains("Dylint cache disabled"),
+            "expected dylint prep failure stderr, got: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let received = stdout_lines(&stdout);
+        assert_eq!(received[0], raw_args[0], "inner rustc must remain argv[0]");
+        assert_has_remap_pair(&received, &worktree);
+    }
+
+    /// soldr#5763 (T2-9): `HashSourceOutcome::Fallback` (when a warm context's
+    /// source file disappears before hashing) must still pass `--remap-path-prefix`
+    /// through `rustc_passthrough_args`.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn hash_source_fallback_preserves_remap_path_prefix() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let worktree = tmp.path().join("wt-fallback");
+        std::fs::create_dir_all(worktree.join(".git")).expect("create .git");
+        std::fs::create_dir_all(worktree.join("src")).expect("create src");
+        let src = worktree.join("src/lib.rs");
+        std::fs::write(&src, "pub fn ok() {}\n").expect("write lib.rs");
+        let out_dir = worktree.join("out");
+        std::fs::create_dir_all(&out_dir).expect("create out");
+
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("create bin");
+        let compiler = bin_dir.join("rustc");
+        let script = "#!/bin/sh\n\
+if [ \"$#\" -eq 1 ] && [ \"$1\" = \"-vV\" ]; then\n\
+  printf 'rustc 1.95.0 (fixture 2026-01-01)\\nbinary: rustc\\ncommit-hash: fixture\\ncommit-date: 2026-01-01\\nhost: x86_64-unknown-linux-gnu\\nrelease: 1.95.0\\nLLVM version: 20.1.0\\n'\n\
+  exit 0\n\
+fi\n\
+printf '%s\\n' \"$@\"\n\
+out=''\n\
+prev=''\n\
+for arg in \"$@\"; do\n\
+  if [ \"$prev\" = \"--out-dir\" ]; then out=\"$arg\"; fi\n\
+  prev=\"$arg\"\n\
+done\n\
+if [ -n \"$out\" ]; then\n\
+  mkdir -p \"$out\"\n\
+  printf 'rmeta' > \"$out/libdemo.rmeta\"\n\
+fi\n\
+exit 0\n";
+        std::fs::write(&compiler, script).expect("write fake rustc");
+        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake rustc");
+
+        let _env_lock = CacheDirEnvGuard::lock();
+        let server = super::super::bind_isolated_server(tmp.path());
+
+        let raw_args = vec![
+            "--crate-name".to_string(),
+            "demo".to_string(),
+            "--crate-type".to_string(),
+            "lib".to_string(),
+            "--emit=metadata".to_string(),
+            "--out-dir".to_string(),
+            out_dir.to_string_lossy().into_owned(),
+            "src/lib.rs".to_string(),
+        ];
+
+        // First compile populates a warm context in dep_graph.
+        let first = handle_compile_ephemeral(
+            &server.state,
+            std::process::id(),
+            &worktree,
+            &compiler,
+            &raw_args,
+            &worktree,
+            Some(auto_remap_env(&worktree)),
+            Vec::new(),
+        )
+        .await;
+        assert!(matches!(
+            first,
+            Response::CompileResult { exit_code: 0, .. }
+        ));
+
+        // Remove source so `hash_and_verify` fails on the warm context and
+        // returns `HashSourceOutcome::Fallback`.
+        std::fs::remove_file(&src).expect("remove source");
+        server.state.request_cache.clear();
+        server.state.fast_hit_cache.clear();
+
+        let second = handle_compile_ephemeral(
+            &server.state,
+            std::process::id(),
+            &worktree,
+            &compiler,
+            &raw_args,
+            &worktree,
+            Some(auto_remap_env(&worktree)),
+            Vec::new(),
+        )
+        .await;
+        let Response::CompileResult {
+            exit_code,
+            cached,
+            stdout,
+            ..
+        } = second
+        else {
+            panic!("expected CompileResult, got {second:?}");
+        };
+        assert_eq!(exit_code, 0);
+        assert!(!cached);
+        let received = stdout_lines(&stdout);
+        assert_has_remap_pair(&received, &worktree);
+    }
+
+    /// soldr#5763 (T1-3): `compile_journal` must capture the root-normalized
+    /// `logical_context_key` (`registration.key`), so two sibling worktrees
+    /// compiling the same crate record identical `context_key` values.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn compile_journal_records_logical_context_key_across_worktrees() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("create bin");
+        let compiler = bin_dir.join("rustc");
+        let script = "#!/bin/sh\n\
+if [ \"$#\" -eq 1 ] && [ \"$1\" = \"-vV\" ]; then\n\
+  printf 'rustc 1.95.0 (fixture 2026-01-01)\\nbinary: rustc\\ncommit-hash: fixture\\ncommit-date: 2026-01-01\\nhost: x86_64-unknown-linux-gnu\\nrelease: 1.95.0\\nLLVM version: 20.1.0\\n'\n\
+  exit 0\n\
+fi\n\
+out=''\n\
+prev=''\n\
+for arg in \"$@\"; do\n\
+  if [ \"$prev\" = \"--out-dir\" ]; then out=\"$arg\"; fi\n\
+  prev=\"$arg\"\n\
+done\n\
+if [ -n \"$out\" ]; then\n\
+  mkdir -p \"$out\"\n\
+  printf 'rmeta' > \"$out/libdemo.rmeta\"\n\
+fi\n\
+exit 0\n";
+        std::fs::write(&compiler, script).expect("write fake rustc");
+        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake rustc");
+
+        let _env_lock = CacheDirEnvGuard::lock();
+        let server = super::super::bind_isolated_server(tmp.path());
+
+        let mut recorded_keys = Vec::new();
+        for wt_name in ["wt-one", "wt-two"] {
+            let worktree = tmp.path().join(wt_name);
+            std::fs::create_dir_all(worktree.join(".git")).expect("create .git");
+            std::fs::create_dir_all(worktree.join("src")).expect("create src");
+            std::fs::write(
+                worktree.join("src/lib.rs"),
+                "pub fn shared() -> u32 { 1 }\n",
+            )
+            .expect("write lib.rs");
+            let out_dir = worktree.join("out");
+            std::fs::create_dir_all(&out_dir).expect("create out");
+
+            let raw_args = vec![
+                "--crate-name".to_string(),
+                "demo".to_string(),
+                "--crate-type".to_string(),
+                "lib".to_string(),
+                "--emit=metadata".to_string(),
+                "--out-dir".to_string(),
+                out_dir.to_string_lossy().into_owned(),
+                "src/lib.rs".to_string(),
+            ];
+            server.state.request_cache.clear();
+            let (resp, _reason, ctx_key, _mem) =
+                crate::daemon::compile_journal::capture_miss_reason(Box::pin(
+                    handle_compile_ephemeral(
+                        &server.state,
+                        std::process::id(),
+                        &worktree,
+                        &compiler,
+                        &raw_args,
+                        &worktree,
+                        Some(auto_remap_env(&worktree)),
+                        Vec::new(),
+                    ),
+                ))
+                .await;
+            assert!(matches!(resp, Response::CompileResult { exit_code: 0, .. }));
+            recorded_keys.push(ctx_key.expect("context_key must be recorded"));
+        }
+
+        assert_eq!(
+            recorded_keys[0], recorded_keys[1],
+            "sibling worktrees must record the same logical_context_key in compile_journal"
+        );
     }
 }

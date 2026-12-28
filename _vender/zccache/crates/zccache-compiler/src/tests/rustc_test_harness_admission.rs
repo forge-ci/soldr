@@ -104,16 +104,16 @@ fn ordinary_library_units_are_cacheable_under_either_policy() {
 
 #[test]
 fn non_harness_refusals_are_not_classified_as_harnesses() {
-    let cdylib = args(&[
+    let dylib = args(&[
         "--crate-name",
         "plugin",
         "src/lib.rs",
         "--crate-type",
-        "cdylib",
+        "dylib",
         "--out-dir",
         "/w/target/debug/deps",
     ]);
-    let parsed = parse_invocation_with_admission("rustc", &cdylib, TestHarnessAdmission::All);
+    let parsed = parse_invocation_with_admission("rustc", &dylib, TestHarnessAdmission::All);
     assert!(matches!(parsed, ParsedInvocation::NonCacheable { .. }));
     assert!(!parsed.is_rustc_test_harness());
 }

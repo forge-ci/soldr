@@ -79,6 +79,17 @@ fn native_archive_msvc_spelling_and_ambiguity_use_compiler_target() {
         path
     );
     archive(temp.path(), "native", "libfoo.a");
+    // Byte-identical foo.lib and libfoo.a resolve cleanly to foo.lib (T2-5).
+    assert_eq!(
+        inputs(&args, &raw, temp.path()).expect("identical resolves")[0].path,
+        path
+    );
+    // Distinct bytes fail closed with ambiguous spelling.
+    std::fs::write(
+        temp.path().join("native/libfoo.a"),
+        b"!<arch>\ndifferent archive content",
+    )
+    .expect("distinct archive");
     assert!(inputs(&args, &raw, temp.path()).is_err());
 }
 
@@ -122,8 +133,10 @@ fn metadata_only_does_not_scan_unrelated_files_in_native_search_directories() {
     ];
     let (args, raw) = parsed(&metadata, temp.path());
     let resolved = inputs(&args, &raw, temp.path()).expect("resolved");
-    assert_eq!(resolved.len(), 1);
-    assert_eq!(resolved[0].path, explicit);
+    assert!(
+        resolved.is_empty(),
+        "metadata-only compile skips native archive resolution (T2-4)"
+    );
 
     let link = [metadata[0], metadata[1], "--emit=dep-info,metadata,link"];
     let (args, raw) = parsed(&link, temp.path());
@@ -209,7 +222,7 @@ fn native_search_refuses_indirect_and_unknown_formats() {
         ("libchoice.a", &b"!<thin>\nmember.o"[..]),
         ("libchoice.so", &b"INPUT(/other/libchoice.so)"[..]),
         ("choice.custom", &b"INPUT(/other/libchoice.so)"[..]),
-        ("helper.o", &b"\x7fELFobject"[..]),
+        ("libbad.a", &b"\x7fELFobject"[..]),
     ] {
         let temp = tempfile::tempdir().expect("fixture");
         let path = archive(temp.path(), "native", name);
@@ -323,7 +336,7 @@ fn link_arg_indirect_or_unknown_files_refuse_caching() {
 fn native_search_ignores_build_script_probes_and_sources() {
     let temp = tempfile::tempdir().expect("fixture");
     let lib = archive(temp.path(), "out", "libblake3_sse2.a");
-    let object = relocatable_object(&temp.path().join("out"), "x-blake3_sse2.o");
+    let _object = relocatable_object(&temp.path().join("out"), "x-blake3_sse2.o");
     std::fs::write(temp.path().join("out/flag_check.c"), b"int main(void){}").expect("source");
     let mut exec = vec![0u8; 64];
     exec[..4].copy_from_slice(b"\x7fELF");
@@ -337,7 +350,7 @@ fn native_search_ignores_build_script_probes_and_sources() {
         .into_iter()
         .map(|input| input.path)
         .collect();
-    assert_eq!(paths, vec![lib, object]);
+    assert_eq!(paths, vec![lib]);
 }
 
 #[test]
@@ -537,4 +550,229 @@ async fn add_inputs_async_preserves_inner_refusal_reason() {
         Err("native input format has unmodeled indirect inputs")
     );
     assert!(args.externs.is_empty());
+}
+
+/// soldr#5763 (T2-4 / BS-06): metadata-only compiles never invoke the linker
+/// or read native archives, so `native_inputs::inputs` and `add_inputs_async`
+/// return `Ok([])` immediately without resolving `-l` flags.
+#[tokio::test]
+async fn metadata_only_returns_empty_without_resolving_l_flags() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let lib_path = archive(temp.path(), "msvc", "foo.lib");
+    std::fs::write(temp.path().join("msvc/libfoo.a"), b"!<arch>\ndifferent").expect("diff");
+
+    for raw_flags in [
+        vec!["--crate-type=lib", "--emit=dep-info,metadata", "-l", "dl"],
+        vec![
+            "--crate-type=lib",
+            "--emit=dep-info,metadata",
+            "-l",
+            "static=missing",
+        ],
+        vec![
+            "--crate-type=lib",
+            "--emit=dep-info,metadata",
+            "-Lnative=msvc",
+            "-lstatic=foo",
+        ],
+    ] {
+        let (mut args, raw) = parsed(&raw_flags, temp.path());
+        if raw_flags.contains(&"-Lnative=msvc") {
+            args.target = Some("x86_64-pc-windows-msvc".into());
+        }
+        assert_eq!(
+            inputs(&args, &raw, temp.path()),
+            Ok(Vec::new()),
+            "metadata-only must skip -l resolution: {raw_flags:?}"
+        );
+        assert_eq!(
+            add_inputs_async(&mut args, &raw, temp.path()).await,
+            Ok(()),
+            "add_inputs_async must short-circuit metadata-only: {raw_flags:?}"
+        );
+        assert!(args.externs.is_empty());
+    }
+
+    // Link-emitting compiles keep full validation.
+    let (mut link_args, link_raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=msvc",
+            "-lstatic=foo",
+        ],
+        temp.path(),
+    );
+    link_args.target = Some("x86_64-pc-windows-msvc".into());
+    assert_eq!(
+        inputs(&link_args, &link_raw, temp.path()),
+        Err("ambiguous native archive spelling")
+    );
+    let _ = lib_path;
+}
+
+/// soldr#5763 (T2-5): hardlinked or byte-identical `{name}.lib` and
+/// `lib{name}.a` on MSVC resolve cleanly to `{name}.lib`; distinct bytes
+/// still fail closed with `"ambiguous native archive spelling"`.
+#[test]
+fn msvc_identical_lib_and_a_resolve_to_lib_while_distinct_bytes_fail() {
+    let temp = tempfile::tempdir().expect("fixture");
+
+    // 1. Hardlinked pair.
+    let foo_lib = archive(temp.path(), "hl", "foo.lib");
+    std::fs::hard_link(foo_lib.as_path(), temp.path().join("hl/libfoo.a")).expect("hardlink");
+    let (mut args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=hl",
+            "-lstatic=foo",
+        ],
+        temp.path(),
+    );
+    args.target = Some("x86_64-pc-windows-msvc".into());
+    let resolved = inputs(&args, &raw, temp.path()).expect("hardlinked pair resolves");
+    assert_eq!(resolved[0].path, foo_lib);
+
+    // 2. Byte-identical copy (distinct inodes).
+    let bar_lib = archive(temp.path(), "copy", "bar.lib");
+    archive(temp.path(), "copy", "libbar.a");
+    let (mut args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=copy",
+            "-lstatic=bar",
+        ],
+        temp.path(),
+    );
+    args.target = Some("x86_64-pc-windows-msvc".into());
+    let resolved = inputs(&args, &raw, temp.path()).expect("identical copy resolves");
+    assert_eq!(resolved[0].path, bar_lib);
+
+    // 3. Distinct bytes must still fail closed.
+    archive(temp.path(), "diff", "baz.lib");
+    std::fs::write(
+        temp.path().join("diff/libbaz.a"),
+        b"!<arch>\ndistinct archive bytes",
+    )
+    .expect("distinct archive");
+    let (mut args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=diff",
+            "-lstatic=baz",
+        ],
+        temp.path(),
+    );
+    args.target = Some("x86_64-pc-windows-msvc".into());
+    assert_eq!(
+        inputs(&args, &raw, temp.path()),
+        Err("ambiguous native archive spelling")
+    );
+}
+
+/// soldr#5763 (T2-6): bare `-l <syslib>` skips cleanly when unresolved on
+/// `lib`/`rlib` or empty `-L native=`, while explicit `-l static=<missing>`
+/// and unresolved bare `-l` on `bin` with explicit `-L native=` still fail closed.
+#[test]
+fn bare_system_lib_skips_cleanly_on_rlib_or_empty_native_dirs() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let foo = archive(temp.path(), "out", "libfoo.a");
+
+    // Bare `-l dl` on `lib` with no `-L native=`.
+    let (args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-l",
+            "dl",
+        ],
+        temp.path(),
+    );
+    assert!(inputs(&args, &raw, temp.path())
+        .expect("bare -l dl on lib")
+        .is_empty());
+
+    // Bare `-l uuid` + `-l static=foo` on `lib` with `-L native=out`.
+    let (args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=out",
+            "-l",
+            "uuid",
+            "-l",
+            "static=foo",
+        ],
+        temp.path(),
+    );
+    let paths: Vec<_> = inputs(&args, &raw, temp.path())
+        .expect("bare -l uuid skips while static=foo resolves")
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(paths, vec![foo]);
+
+    // Bare `-l dl` on `bin` with no `-L native=` (pure system lib).
+    let (args, raw) = parsed(
+        &[
+            "--crate-type=bin",
+            "--emit=dep-info,metadata,link",
+            "-l",
+            "dl",
+        ],
+        temp.path(),
+    );
+    assert!(inputs(&args, &raw, temp.path())
+        .expect("bare -l dl with empty dirs")
+        .is_empty());
+
+    // Explicit `-l static=missing` must still fail closed.
+    let (args, raw) = parsed(
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "-Lnative=out",
+            "-l",
+            "static=missing",
+        ],
+        temp.path(),
+    );
+    assert_eq!(
+        inputs(&args, &raw, temp.path()),
+        Err("native archive not resolved in explicit native search paths")
+    );
+}
+
+/// soldr#5763 (T2-7): `native_search_dirs` deduplicates repeated `-L native=`
+/// paths and `add_transitive_archives` ignores `.o`/`.obj` files so cc-rs
+/// intermediate objects do not hit `MAX_NATIVE_SEARCH_INPUTS`.
+#[test]
+fn native_search_deduplicates_dirs_and_ignores_object_files() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let lib = archive(temp.path(), "out", "libfoo.a");
+    let out_dir = temp.path().join("out");
+    for idx in 0..300usize {
+        relocatable_object(&out_dir, &format!("unit_{idx:03}.o"));
+    }
+    let (args, raw) = parsed(
+        &[
+            "--crate-type=bin",
+            "--emit=dep-info,link",
+            "-Lnative=out",
+            "-Lnative=out",
+            "-Lnative=out",
+            "-Lnative=out",
+        ],
+        temp.path(),
+    );
+    assert_eq!(native_search_dirs(&args).len(), 1);
+    let paths: Vec<_> = inputs(&args, &raw, temp.path())
+        .expect("300 .o files alongside libfoo.a must not exceed MAX_NATIVE_SEARCH_INPUTS")
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(paths, vec![lib]);
 }
