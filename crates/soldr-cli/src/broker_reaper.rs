@@ -103,6 +103,10 @@ pub(crate) struct RouteOwners {
     /// whether it is busy (soldr#3815). Reset by any answer and by any new
     /// request; see [`MAX_UNANSWERED_BUSY_PROBES`].
     unanswered_busy_probes: u32,
+    /// Monotonic counter bumped on every [`RouteOwnership::record_request`]
+    /// so the reaper can detect a fresh requester arriving during graceful
+    /// drain and avoid forgetting the route (soldr#5665).
+    request_seq: u64,
 }
 
 impl RouteOwners {
@@ -112,6 +116,7 @@ impl RouteOwners {
             has_unidentified_requester: false,
             last_live_at: now,
             unanswered_busy_probes: 0,
+            request_seq: 1,
         };
         owners.record(first);
         owners
@@ -151,6 +156,10 @@ impl RouteOwners {
 #[derive(Debug, Default)]
 pub(crate) struct RouteOwnership {
     routes: BTreeMap<String, RouteOwners>,
+    /// Routes whose backend daemon has been claimed for graceful shutdown by
+    /// the reaper and must not be served to new clients until exit + prune
+    /// completes (soldr#5665).
+    quarantined: BTreeSet<String>,
 }
 
 impl RouteOwnership {
@@ -182,6 +191,7 @@ impl RouteOwnership {
                 owners.record(key);
                 owners.last_live_at = now;
                 owners.unanswered_busy_probes = 0;
+                owners.request_seq = owners.request_seq.wrapping_add(1);
             }
             None => {
                 self.routes
@@ -264,8 +274,57 @@ impl RouteOwnership {
     }
 
     /// Forget a route once its daemon is gone.
+    #[cfg(test)]
     pub(crate) fn forget(&mut self, service_name: &str) {
         self.routes.remove(service_name);
+        self.quarantined.remove(service_name);
+    }
+
+    /// True while the reaper is draining this route's daemon and new clients
+    /// must not dial the stopping backend (soldr#5665).
+    pub(crate) fn is_quarantined(&self, service_name: &str) -> bool {
+        self.quarantined.contains(service_name)
+    }
+
+    /// Re-verify under lock that `service_name` is still requester-free and
+    /// past `grace`, then quarantine it before stopping its daemon (soldr#5665).
+    /// Returns the claimed `request_seq` token needed for [`Self::finish_reap`].
+    pub(crate) fn claim_reap(
+        &mut self,
+        service_name: &str,
+        now: Instant,
+        grace: Duration,
+    ) -> Option<u64> {
+        let owners = self.routes.get(service_name)?;
+        if owners.has_unidentified_requester
+            || !owners.requesters.is_empty()
+            || now.saturating_duration_since(owners.last_live_at) < grace
+        {
+            return None;
+        }
+        let seq = owners.request_seq;
+        self.quarantined.insert(service_name.to_string());
+        Some(seq)
+    }
+
+    /// Lift quarantine without forgetting `service_name` (panic-safety guard).
+    fn unquarantine(&mut self, service_name: &str) {
+        self.quarantined.remove(service_name);
+    }
+
+    /// Lift quarantine and forget `service_name` ONLY if no fresh requester
+    /// arrived while its daemon was draining (soldr#5665).
+    pub(crate) fn finish_reap(&mut self, service_name: &str, claimed_seq: u64) -> bool {
+        self.quarantined.remove(service_name);
+        let unchanged = self.routes.get(service_name).is_some_and(|owners| {
+            owners.request_seq == claimed_seq
+                && owners.requesters.is_empty()
+                && !owners.has_unidentified_requester
+        });
+        if unchanged {
+            self.routes.remove(service_name);
+        }
+        unchanged
     }
 
     /// Requester table for one route, for diagnostics and tests.
@@ -390,7 +449,8 @@ pub(crate) fn defer_busy_candidates(
             DaemonLoad::Busy => {
                 println!(
                     "soldr broker: route {service_name} has no live requester but its daemon \
-                     has compiles in flight; keeping it (soldr#3815)"
+                     is busy (in-flight compiles, maintenance, or active leases); keeping it \
+                     (soldr#3815, soldr#5665)"
                 );
                 route_owners.lock().mark_live(&service_name, now);
             }
@@ -432,11 +492,24 @@ pub(crate) fn lock_registry(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn daemon_load(compiles: Option<u32>, maintenance: Option<bool>) -> DaemonLoad {
-    match (compiles, maintenance) {
-        (Some(1..), _) | (_, Some(true)) => DaemonLoad::Busy,
-        (Some(0), Some(false)) => DaemonLoad::Idle,
-        // Legacy images did not answer both activity questions.
+fn daemon_load(
+    compiles: Option<u32>,
+    maintenance: Option<bool>,
+    active_resident_leases: Option<u32>,
+    has_active_build_lease: Option<bool>,
+) -> DaemonLoad {
+    match (
+        compiles,
+        maintenance,
+        active_resident_leases,
+        has_active_build_lease,
+    ) {
+        (Some(1..), _, _, _)
+        | (_, Some(true), _, _)
+        | (_, _, Some(1..), _)
+        | (_, _, _, Some(true)) => DaemonLoad::Busy,
+        (Some(0), Some(false), Some(0), Some(false)) => DaemonLoad::Idle,
+        // Legacy images did not answer all activity questions.
         _ => DaemonLoad::Unknown,
     }
 }
@@ -463,7 +536,12 @@ fn probe_daemon_load(
         return DaemonLoad::Idle;
     };
     match status_direct(std::path::Path::new(&endpoint)) {
-        Ok(info) => daemon_load(info.in_flight_compiles, info.maintenance_active),
+        Ok(info) => daemon_load(
+            info.in_flight_compiles,
+            info.maintenance_active,
+            info.active_resident_leases,
+            info.has_active_build_lease,
+        ),
         Err(ClientError::NotRunning) => DaemonLoad::Idle,
         Err(_) => DaemonLoad::Unknown,
     }
@@ -472,10 +550,12 @@ fn probe_daemon_load(
 /// How long the reaper waits for an idle daemon that acknowledged graceful
 /// shutdown to finish flushing before escalating to SIGTERM.
 ///
-/// The daemon aborts its accept loops as soon as it acknowledges `Shutdown`,
-/// so leaving it in `BackendRegistry` while a slow zccache drain drags on
-/// causes the next client to negotiate a dead socket (`Broken pipe`).
-const REAP_GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// Matches `SHUTDOWN_COMPILE_DRAIN` (60s) and sits well above observed
+/// 15.8-27.8s depgraph flushes on loaded hosts so the reaper does not SIGTERM
+/// a flushing daemon mid-checkpoint and lose its depgraph (soldr#5665).
+/// Because the backend is quarantined before `Shutdown` is sent, new clients
+/// never dial its aborted accept loops during this drain window.
+pub(crate) const REAP_GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long the reaper waits for a daemon to exit after `SIGTERM` (which takes
 /// the fast-exit path) before continuing with `BackendRegistry::prune_stale`.
@@ -540,6 +620,125 @@ pub(crate) fn sweep_routes(
         .sweep(now, grace, |key| !dead.contains(&key))
 }
 
+struct ClaimedReap {
+    claimed_seq: u64,
+    daemon: Option<(u32, String)>,
+}
+
+struct QuarantineGuard<'a> {
+    route_owners: &'a Mutex<RouteOwnership>,
+    service_name: &'a str,
+    active: bool,
+}
+
+impl Drop for QuarantineGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.route_owners.lock().unquarantine(self.service_name);
+        }
+    }
+}
+
+/// Atomically re-check `route_owners` under lock, mark `service_name` as
+/// quarantined, and remove/quarantine its backend from `BackendRegistry`
+/// BEFORE sending `Shutdown` (soldr#5665).
+///
+/// Lock order is strictly `route_owners` -> `registry` (in-memory only, zero
+/// IPC or process syscalls under lock).
+fn claim_and_quarantine_idle_backend(
+    route_owners: &Mutex<RouteOwnership>,
+    registry: &std::sync::Mutex<BackendRegistry>,
+    service_name: &str,
+    now: Instant,
+    grace: Duration,
+) -> Option<ClaimedReap> {
+    let mut owners = route_owners.lock();
+    let claimed_seq = owners.claim_reap(service_name, now, grace)?;
+    let mut reg = lock_registry(registry);
+    reg.prune_stale();
+    let daemon = reg.iter().find_map(|(key, handle)| {
+        (key.service_name == service_name).then(|| {
+            (
+                handle.daemon_process.pid,
+                crate::daemon::session_endpoint::private_control_endpoint_from_session(
+                    &handle.daemon_process.ipc_endpoint.path,
+                ),
+            )
+        })
+    });
+    // `BackendRegistry` in `running-process` only exposes `prune_stale()`,
+    // which keeps live PIDs while they flush. When `service_name` is the only
+    // registered route, clear the registry immediately so no new dial can
+    // select the stopping daemon. When other live routes coexist,
+    // `owners.quarantined` blocks `service_name` until its daemon exits and
+    // `prune_stale()` drops the dead entry.
+    if daemon.is_some() && reg.iter().all(|(key, _)| key.service_name == service_name) {
+        *reg = BackendRegistry::new();
+    }
+    Some(ClaimedReap {
+        claimed_seq,
+        daemon,
+    })
+}
+
+/// Reap one idle candidate with injectable stop/wait/terminate hooks so unit
+/// tests can deterministically assert atomic quarantine before `Shutdown` and
+/// concurrent requester arrival during probe or drain (soldr#5665).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "injectable test seam for deterministic reaper ordering (soldr#5665)"
+)]
+pub(crate) fn reap_idle_candidate_with(
+    route_owners: &Mutex<RouteOwnership>,
+    registry: &std::sync::Mutex<BackendRegistry>,
+    service_name: &str,
+    now: Instant,
+    grace: Duration,
+    drain_timeout: Duration,
+    terminate_timeout: Duration,
+    stop_daemon: impl FnOnce(u32, &str) -> bool,
+    wait_exit: impl FnMut(u32, Duration) -> bool,
+    terminate: impl FnMut(u32),
+) -> bool {
+    let Some(claimed) =
+        claim_and_quarantine_idle_backend(route_owners, registry, service_name, now, grace)
+    else {
+        return false;
+    };
+    let mut guard = QuarantineGuard {
+        route_owners,
+        service_name,
+        active: true,
+    };
+    if let Some((pid, endpoint)) = claimed.daemon {
+        let graceful = stop_daemon(pid, &endpoint);
+        // Wait for the stopped daemon to exit before pruning the registry:
+        // `prune_stale` only drops entries whose PID is dead.
+        wait_for_reaped_daemon_exit(
+            pid,
+            graceful,
+            drain_timeout,
+            terminate_timeout,
+            wait_exit,
+            terminate,
+        );
+    }
+    // Drop exited backends while quarantine is still active so waiting clients
+    // never race into a dead entry in a multi-route registry.
+    {
+        let mut reg = lock_registry(registry);
+        reg.prune_stale();
+    }
+    guard.active = false;
+    // Forget the route ONLY if no fresh requester arrived during drain
+    // (soldr#5665). Keeping a newly arrived requester preserves route ownership
+    // for the replacement daemon it is about to launch.
+    route_owners
+        .lock()
+        .finish_reap(service_name, claimed.claimed_seq);
+    true
+}
+
 /// Stop the daemons of routes whose requesters have all exited.
 ///
 /// Returns the service names reaped, for the log line and for tests.
@@ -565,141 +764,34 @@ pub(crate) fn reap_orphaned_routes(
 
     let mut reaped = Vec::new();
     for service_name in candidates {
-        // Read the daemon pid under the registry lock, then release it
-        // before signalling: the signal is a syscall on another process
-        // and must not be holding the lock every route request needs.
-        let daemon: Option<(u32, String)> = {
-            let registry = lock_registry(registry);
-            let found = registry.iter().find_map(|(key, handle)| {
-                (key.service_name == service_name).then(|| {
-                    (
-                        handle.daemon_process.pid,
-                        crate::daemon::session_endpoint::private_control_endpoint_from_session(
-                            &handle.daemon_process.ipc_endpoint.path,
-                        ),
-                    )
-                })
-            });
-            found
-        };
-        if let Some((pid, endpoint)) = daemon {
-            let graceful = stop_idle_daemon(pid, &endpoint, |pid| {
-                let _ = signal_terminate(pid);
-            });
-            // Wait for the stopped daemon to exit before pruning the registry:
-            // `prune_stale` only drops entries whose PID is dead, so pruning
-            // while a graceful drain is still in flight leaves a daemon with
-            // closed listeners registered and causes `Broken pipe` on the next
-            // compile.
-            wait_for_reaped_daemon_exit(
-                pid,
-                graceful,
-                REAP_GRACEFUL_DRAIN_TIMEOUT,
-                REAP_TERMINATE_WAIT_TIMEOUT,
-                crate::daemon::lifecycle::wait_for_daemon_exit,
-                |pid| {
+        let did_reap = reap_idle_candidate_with(
+            route_owners,
+            registry,
+            &service_name,
+            Instant::now(),
+            grace,
+            REAP_GRACEFUL_DRAIN_TIMEOUT,
+            REAP_TERMINATE_WAIT_TIMEOUT,
+            |pid, endpoint| {
+                stop_idle_daemon(pid, endpoint, |pid| {
                     let _ = signal_terminate(pid);
-                },
-            );
+                })
+            },
+            crate::daemon::lifecycle::wait_for_daemon_exit,
+            |pid| {
+                let _ = signal_terminate(pid);
+            },
+        );
+        if did_reap {
+            reaped.push(service_name);
         }
-        // Forget the route either way. With no live requester and no
-        // registry entry there is nothing left to tear down, and keeping
-        // the row would make a long-lived broker accumulate one entry per
-        // fixture that ever ran.
-        route_owners.lock().forget(&service_name);
-        {
-            let mut registry = lock_registry(registry);
-            registry.prune_stale();
-        }
-        reaped.push(service_name);
     }
     reaped
 }
 
-/// Route endpoint sockets this broker owns: `d-<key>.{session,control,handoff}.sock`.
-const ROUTE_ENDPOINT_SUFFIXES: [&str; 3] = [".session.sock", ".control.sock", ".handoff.sock"];
-
-/// Remove endpoint sockets no live daemon is listening on (soldr#3572).
-///
-/// A broker route's three sockets live beside the broker executable, named
-/// `d-<key>.{session,control,handoff}.sock`. A daemon that exits without
-/// unlinking them leaves the filesystem nodes behind, and nothing else removes
-/// them: `claim_control_endpoint_at` only reclaims a stale socket when a *new*
-/// daemon lands on the *same* endpoint, and every route has its own. A
-/// long-lived broker therefore accumulated one dead route per session forever
-/// -- measured 1,725 routes on one host, 1,724 of them with no listener at all.
-///
-/// Liveness is decided by trying to connect, not by age: an endpoint whose
-/// daemon is still up answers, and one whose daemon is gone refuses or is
-/// absent. That makes the sweep safe to run alongside live routes, and means a
-/// route that is merely old is never removed.
-///
-/// Returns the endpoint stems removed, for the log line and for tests.
-pub(crate) fn reap_dead_route_endpoints(broker_dir: &std::path::Path) -> Vec<String> {
-    /// True when something still answers on `path`. Liveness is a platform
-    /// question, so it goes through the platform boundary rather than naming
-    /// `std::os::unix` here.
-    fn is_live(path: &std::path::Path) -> bool {
-        crate::platform::ipc::connect::probe_accepts_connections(&path.to_string_lossy())
-    }
-
-    let Ok(entries) = std::fs::read_dir(broker_dir) else {
-        return Vec::new();
-    };
-    let mut stems: BTreeSet<String> = BTreeSet::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(text) = name.to_str() else { continue };
-        // Only `d-<key>` plus a known route suffix, or that suffix plus its
-        // `.bind.lock`. Never the broker's own `soldr-broker.sock`, the lease
-        // files, or the logs that share this directory. Match the whole suffix
-        // rather than splitting on the last dot: `.session.sock` contains one.
-        // A route whose sockets are already gone is still found through its
-        // bind locks, so its last trace is reclaimed rather than orphaned.
-        let Some(stem) = ROUTE_ENDPOINT_SUFFIXES.iter().find_map(|suffix| {
-            text.strip_suffix(suffix)
-                .or_else(|| text.strip_suffix(&format!("{suffix}.bind.lock")))
-        }) else {
-            continue;
-        };
-        if !stem.starts_with("d-") || stem.contains('.') {
-            continue;
-        }
-        stems.insert(stem.to_owned());
-    }
-
-    let mut removed = Vec::new();
-    for stem in stems {
-        // A route is dead only when *every* one of its sockets is dead. One
-        // live socket means the daemon is still up, so the whole route stays.
-        let paths: Vec<std::path::PathBuf> = ROUTE_ENDPOINT_SUFFIXES
-            .iter()
-            .map(|suffix| broker_dir.join(format!("{stem}{suffix}")))
-            .collect();
-        if paths.iter().any(|path| path.exists() && is_live(path)) {
-            continue;
-        }
-        let mut all_gone = true;
-        for path in &paths {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => all_gone = false,
-            }
-        }
-        // The bind lock each endpoint claims beside itself outlives the socket
-        // it guards: after the sockets go, these are the only thing left of the
-        // route. Remove them on the same pass, or a dead route keeps one file
-        // per endpoint forever (measured: 158 of them on one host).
-        for suffix in ROUTE_ENDPOINT_SUFFIXES {
-            let _ = std::fs::remove_file(broker_dir.join(format!("{stem}{suffix}.bind.lock")));
-        }
-        if all_gone {
-            removed.push(stem);
-        }
-    }
-    removed
-}
+#[path = "broker_reaper_endpoints.rs"]
+mod endpoints;
+pub(crate) use endpoints::reap_dead_route_endpoints;
 
 /// Periodically stop the daemons of routes nobody is left to use.
 ///

@@ -363,6 +363,8 @@ pub fn status_info_to_wire(info: &StatusInfo) -> proto::WireStatusInfo {
         maintenance_active: info.maintenance_active,
         admission: info.admission.clone(),
         package_version: info.package_version.clone(),
+        active_resident_leases: info.active_resident_leases,
+        has_active_build_lease: info.has_active_build_lease,
     }
 }
 
@@ -381,6 +383,8 @@ pub fn status_info_from_wire(wire: proto::WireStatusInfo) -> StatusInfo {
         maintenance_active: wire.maintenance_active,
         admission: wire.admission,
         package_version: wire.package_version,
+        active_resident_leases: wire.active_resident_leases,
+        has_active_build_lease: wire.has_active_build_lease,
     }
 }
 

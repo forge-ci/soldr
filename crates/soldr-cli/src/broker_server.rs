@@ -168,6 +168,20 @@ impl BrokerState {
         peer: running_process::broker::server::PeerIdentity,
     ) -> HelloReply {
         if let Ok(hello) = Hello::decode(frame.payload.as_slice()) {
+            // soldr#5665: never hand a client a backend whose daemon is
+            // currently draining graceful shutdown; retryable refusal lets
+            // `handle_connection` wait cleanly with progress frames until the
+            // stopping daemon exits and is pruned.
+            if self.route_owners.lock().is_quarantined(&hello.service_name) {
+                return refused(
+                    ErrorCode::ErrorRateLimited,
+                    format!(
+                        "backend for route {} is draining graceful shutdown; retrying after exit",
+                        hello.service_name
+                    ),
+                    100,
+                );
+            }
             prune_dead_or_zombie_route(&self.registry, &hello.service_name);
         }
         let router = HelloRouter::with_lifecycle_monitor(&self.loader, &self.registry)
@@ -244,6 +258,11 @@ impl BrokerState {
     fn private_control_endpoint_for_service(&self, service_name: &str) -> Option<String> {
         let debug = broker_debug_enabled();
         let started = Instant::now();
+        // soldr#5665: do not dial or re-adopt a backend quarantined for
+        // graceful shutdown; its accept loops are already aborted.
+        if self.route_owners.lock().is_quarantined(service_name) {
+            return None;
+        }
         prune_dead_or_zombie_route(&self.registry, service_name);
         {
             let mut registry = self
@@ -291,6 +310,9 @@ impl BrokerState {
                 "soldr broker: control route {service_name} re-adopted endpoint={endpoint} elapsed={:?}",
                 started.elapsed()
             );
+        }
+        if self.route_owners.lock().is_quarantined(service_name) {
+            return None;
         }
         self.registry
             .lock()

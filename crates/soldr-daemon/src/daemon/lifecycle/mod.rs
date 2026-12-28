@@ -24,9 +24,10 @@ pub use displacement_policy::{
 };
 pub use event_kind::LifecycleEventKind;
 pub use exit_record::{
-    current_route_name, has_daemon_exit_for_pid, install_daemon_panic_hook, read_last_daemon_exit,
-    read_previous_generation_exit, record_daemon_exit, record_graceful_exit, DaemonExitReason,
-    DaemonExitRecord, ExitIdentity, ShutdownCause, DAEMON_EXIT_EVENT, SIGKILL_OOM_HINT,
+    current_route_name, daemon_lifecycle_shows_clean_shutdown, has_daemon_exit_for_pid,
+    install_daemon_panic_hook, read_last_daemon_exit, read_previous_generation_exit,
+    record_daemon_exit, record_graceful_exit, DaemonExitReason, DaemonExitRecord, ExitIdentity,
+    ShutdownCause, DAEMON_EXIT_EVENT, SIGKILL_OOM_HINT,
 };
 pub use journal_hygiene::{
     append_lifecycle_event, append_lifecycle_event_with, detect_unclean_shutdown,

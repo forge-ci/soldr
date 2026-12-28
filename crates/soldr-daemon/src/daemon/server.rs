@@ -443,6 +443,11 @@ impl State {
             package_version: Some(
                 crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION.to_string(),
             ),
+            active_resident_leases: Some(
+                u32::try_from(self.active_resident_leases.load(Ordering::Acquire))
+                    .unwrap_or(u32::MAX),
+            ),
+            has_active_build_lease: Some(has_active_build_lease(&self.paths)),
         }
     }
 }

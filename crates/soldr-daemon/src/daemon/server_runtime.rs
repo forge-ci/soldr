@@ -615,9 +615,11 @@ async fn finish_graceful_shutdown(
     for handle in watchdogs.into_iter().flatten() {
         handle.abort();
     }
-    // soldr#3377: let running compiles finish before the process goes away,
-    // so their wrappers get an `Exit` frame instead of a closed stream.
-    drain_inflight_compiles(paths, "graceful-shutdown").await;
+    // soldr#3377, soldr#5665: let running compiles and active resident-capacity
+    // leases finish before the process goes away, so wrappers get an `Exit`
+    // frame and resident lease holders get their release ack instead of a
+    // closed stream.
+    drain_inflight_activity(paths, &state.active_resident_leases, "graceful-shutdown").await;
     record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseMaintenance);
     // Cooperative shutdown checks normally let maintenance exit in ms; bound
     // the wait so a single slow blocking syscall under host I/O pressure cannot
@@ -672,22 +674,6 @@ async fn await_maintenance_for_shutdown(
 /// Longest a graceful shutdown waits for running compiles. Kept well under
 /// the shutdown watchdog's grace so a hung compile cannot wedge teardown.
 const SHUTDOWN_COMPILE_DRAIN: Duration = Duration::from_secs(60);
-
-/// Wait (bounded) for in-flight compiles, then record any that will be cut.
-async fn drain_inflight_compiles(paths: &SoldrPaths, reason: &str) {
-    let deadline = std::time::Instant::now() + SHUTDOWN_COMPILE_DRAIN;
-    let waiting = crate::daemon::inflight_compiles::count();
-    if waiting > 0 {
-        eprintln!(
-            "soldr-daemon: {reason}: waiting up to {}s for {waiting} in-flight compile(s)",
-            SHUTDOWN_COMPILE_DRAIN.as_secs()
-        );
-    }
-    while crate::daemon::inflight_compiles::count() > 0 && std::time::Instant::now() < deadline {
-        kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    record_compiles_cut(paths, reason);
-}
 
 /// Name the compiles a shutdown is about to cut (soldr#3377): each wrapper
 /// sees "SESSION relay closed before Exit", and without this the daemon log

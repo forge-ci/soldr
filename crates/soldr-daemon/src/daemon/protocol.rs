@@ -614,6 +614,15 @@ pub struct StatusInfo {
     /// an image that predates the field: unknown, never assumed equal.
     #[serde(default)]
     pub package_version: Option<String>,
+    /// soldr#5665: clients currently queued for or holding a resident-capacity
+    /// lease (`Request::AcquireResidentCapacity`). Absent on legacy daemons:
+    /// consumers must treat absence as unknown, never idle.
+    #[serde(default)]
+    pub active_resident_leases: Option<u32>,
+    /// soldr#5665: whether any front-door build currently holds or waits on
+    /// `BuildRootLease`. Absent on legacy daemons: unknown, never idle.
+    #[serde(default)]
+    pub has_active_build_lease: Option<bool>,
 }
 
 /// Canonical `compile_backend` value emitted by the daemon. The
@@ -745,6 +754,8 @@ mod tests {
             maintenance_active: Some(false),
             admission: None,
             package_version: None,
+            active_resident_leases: Some(0),
+            has_active_build_lease: Some(false),
         };
         assert_eq!(info.cook_stats_or_zero(), CookStats::default());
     }

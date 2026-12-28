@@ -388,6 +388,8 @@ fn status_response_round_trips_with_cook_stats() {
         maintenance_active: Some(false),
         admission: None,
         package_version: Some("0.9.68+patch.afb40697c387".to_string()),
+        active_resident_leases: Some(2),
+        has_active_build_lease: Some(true),
     };
     let resp = Response::Status(info.clone());
     let bytes = encode_response(&resp);
@@ -420,6 +422,8 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
         maintenance_active: Some(false),
         admission: None,
         package_version: None,
+        active_resident_leases: None,
+        has_active_build_lease: None,
     };
     for expected in [None, Some(false), Some(true)] {
         info.maintenance_active = expected;
@@ -434,6 +438,22 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
         let bytes = encode_response(&Response::Status(info.clone()));
         match decode_response(&bytes).expect("decode") {
             Response::Status(decoded) => assert_eq!(decoded.in_flight_compiles, expected),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+    for expected in [None, Some(0), Some(2)] {
+        info.active_resident_leases = expected;
+        let bytes = encode_response(&Response::Status(info.clone()));
+        match decode_response(&bytes).expect("decode") {
+            Response::Status(decoded) => assert_eq!(decoded.active_resident_leases, expected),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+    for expected in [None, Some(false), Some(true)] {
+        info.has_active_build_lease = expected;
+        let bytes = encode_response(&Response::Status(info.clone()));
+        match decode_response(&bytes).expect("decode") {
+            Response::Status(decoded) => assert_eq!(decoded.has_active_build_lease, expected),
             other => panic!("unexpected variant: {other:?}"),
         }
     }

@@ -256,6 +256,59 @@ pub fn server_sock_path(paths: &SoldrPaths) -> PathBuf {
     crate::daemon::client::default_sock_path(paths)
 }
 
+/// Wait (bounded) for in-flight compiles and active resident-capacity leases,
+/// then record any compiles that will be cut (soldr#3377, soldr#5665).
+async fn drain_inflight_activity(
+    paths: &SoldrPaths,
+    active_resident_leases: &AtomicUsize,
+    reason: &str,
+) {
+    let _ = drain_inflight_activity_with(
+        paths,
+        crate::daemon::inflight_compiles::count,
+        || active_resident_leases.load(Ordering::Acquire),
+        SHUTDOWN_COMPILE_DRAIN,
+        Duration::from_millis(100),
+        reason,
+    )
+    .await;
+}
+
+async fn drain_inflight_activity_with(
+    paths: &SoldrPaths,
+    inflight_compiles: impl Fn() -> usize,
+    active_resident_leases: impl Fn() -> usize,
+    budget: Duration,
+    poll_interval: Duration,
+    reason: &str,
+) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    let waiting_compiles = inflight_compiles();
+    let waiting_leases = active_resident_leases();
+    if waiting_compiles > 0 || waiting_leases > 0 {
+        eprintln!(
+            "soldr-daemon: {reason}: waiting up to {}s for {waiting_compiles} in-flight \
+             compile(s) and {waiting_leases} active resident-capacity lease(s)",
+            budget.as_secs()
+        );
+    }
+    while (inflight_compiles() > 0 || active_resident_leases() > 0)
+        && std::time::Instant::now() < deadline
+    {
+        kernal_api::rt::tokio::time::sleep(poll_interval).await;
+    }
+    record_compiles_cut(paths, reason);
+    let remaining_leases = active_resident_leases();
+    if remaining_leases > 0 {
+        eprintln!(
+            "soldr-daemon: {reason}: cutting {remaining_leases} active resident-capacity \
+             lease(s) after {}s drain budget (soldr#5665)",
+            budget.as_secs()
+        );
+    }
+    inflight_compiles() == 0 && remaining_leases == 0
+}
+
 #[cfg(test)]
 mod idle_watchdog_tests {
     use super::*;

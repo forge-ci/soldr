@@ -148,3 +148,64 @@ fn compile_path_future_sizes_stay_bounded() {
          {zccache_compile_streaming_size} exceeds {MAX_EMBEDDED_COMPILE_FUTURE_BYTES} bytes"
     );
 }
+
+/// soldr#5665: graceful shutdown must wait (bounded) for active
+/// resident-capacity leases to release instead of severing them immediately
+/// when `inflight_compiles == 0`.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn drain_inflight_activity_waits_for_active_resident_lease_to_release() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().to_path_buf());
+    let leases = Arc::new(AtomicUsize::new(1));
+    let releaser_leases = Arc::clone(&leases);
+    let releaser = kernal_api::rt::tokio::spawn(async move {
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(50)).await;
+        releaser_leases.store(0, Ordering::Release);
+    });
+
+    let started = Instant::now();
+    let drained = super::drain_inflight_activity_with(
+        &paths,
+        || 0,
+        || leases.load(Ordering::Acquire),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+        "test-graceful-shutdown",
+    )
+    .await;
+    releaser.await.expect("releaser task");
+    assert!(drained, "drain should succeed once resident lease releases");
+    assert!(
+        started.elapsed() >= Duration::from_millis(40),
+        "drain returned before resident lease released: {:?}",
+        started.elapsed()
+    );
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn drain_inflight_activity_bounds_stuck_resident_lease() {
+    use std::time::{Duration, Instant};
+
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().to_path_buf());
+    let started = Instant::now();
+    let drained = super::drain_inflight_activity_with(
+        &paths,
+        || 0,
+        || 1,
+        Duration::from_millis(80),
+        Duration::from_millis(10),
+        "test-bounded-shutdown",
+    )
+    .await;
+    assert!(!drained, "stuck resident lease must hit drain timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "stuck resident lease drain must stay bounded: {:?}",
+        started.elapsed()
+    );
+}

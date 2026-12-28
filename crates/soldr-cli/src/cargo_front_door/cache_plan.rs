@@ -157,6 +157,7 @@ impl CargoCachePlan {
         command_lifetime_shutdown_timeout: Option<std::time::Duration>,
         scoped: Option<crate::daemon::protocol::CompileStatsInfo>,
         cargo_args: &[String],
+        build_succeeded: bool,
     ) -> Result<(), SoldrError> {
         if self.zccache_session().is_none() {
             return Ok(());
@@ -204,7 +205,7 @@ impl CargoCachePlan {
             .is_some();
         if scoped.is_some() || compiling_command {
             if let Some(session) = self.zccache_session() {
-                crate::cache::finalize_build_session_stats(session, scoped);
+                crate::cache::finalize_build_session_stats(session, scoped, build_succeeded);
             }
         }
         Ok(())
