@@ -321,9 +321,9 @@ def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
         body = _step_body(workflow, step_name)
         assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
         assert "bootstrap_wrapper" not in body
-        if stage_flag == "integration-tests":
+        if stage_flag in ("unit-tests", "integration-tests"):
             assert (
-                'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"'
+                f'ci-test --stage {stage_flag} --ci-profile --target "${{{{ inputs.target }}}}"'
                 in body
             )
         else:

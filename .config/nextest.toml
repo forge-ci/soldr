@@ -28,16 +28,18 @@ slow-timeout = { period = "60s" }
 [test-groups.soldr-runtime]
 max-threads = 1
 
-# Unified Linux cold-start group (soldr#3625, raised to 3 in soldr#4621 after
-# broker/SQLite hardening in #4999/#5088). Caps only tests that cold-start a
-# broker/daemon on a fresh `SOLDR_CACHE_DIR` (membership enforced by
-# `tests/test_nextest_cold_start_group.py`); all other tests keep the full pool.
+# Unified Linux cold-start group (soldr#3625, raised 1->3 in soldr#4621 after
+# broker/SQLite hardening in #4999/#5088, and 3->6 in soldr#5692 after SPD-1..4
+# cut cold broker staging 18.1x and wrapper overhead 15.5x while
+# compile_boundaries stopped burning 392s of CPU). Caps only tests that
+# cold-start a broker/daemon on a fresh `SOLDR_CACHE_DIR` (membership enforced
+# by `tests/test_nextest_cold_start_group.py`); all other tests keep the full pool.
 # Do not add `priority`: soldr#3024 measured front-loading regressed Fresh
 # Nextest from 18m11 to 26m14 (guarded by `test_nextest_timeout_wrapper.py`).
 # Non-Linux platforms keep the two 1-thread groups (`soldr-runtime`,
 # `soldr-cargo-cold-builds`).
 [test-groups.soldr-cold-start-linux]
-max-threads = 3
+max-threads = 6
 
 [[profile.default.overrides]]
 filter = '(binary(integration) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(integration) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_offline_holder|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_deleted_cwd_session_compile|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling|fixture_daemon_isolation|wasm32_wasip1_threads_materialization)::/)) + (binary(integration) & test(/^(cook_hydrate_preflight|cook_writes_index|daemon_cook_index)::/)) + (binary(integration) & test(/^(cli_doctor|cli_toolchain_doctor|doctor_standalone_zccache|rustup_tree_reuse)::/)) + (binary(integration) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(integration) & test(/^forge_staticlib_lto::/))'

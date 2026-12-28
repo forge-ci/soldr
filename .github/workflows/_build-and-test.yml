@@ -708,7 +708,7 @@ jobs:
           stage_log="$SOLDR_CACHE_DIR/logs/ci-test-unit.log"
           : > "$stage_log"
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
-            ci-test --stage unit-tests --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            ci-test --stage unit-tests --ci-profile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
             tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
 

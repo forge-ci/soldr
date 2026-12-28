@@ -437,6 +437,7 @@ fn push_unit_test_stages(
     scope_args: &[String],
     nextest_test_threads: &str,
 ) {
+    let compact_ci = invocation.nextest_profile.is_ci();
     let mut unit_lib_bins = vec!["test".into()];
     unit_lib_bins.extend(workspace_selection(&invocation.scope));
     unit_lib_bins.extend([
@@ -449,6 +450,9 @@ fn push_unit_test_stages(
     unit_lib_bins.push("--no-fail-fast".into());
     unit_lib_bins.push("--".into());
     unit_lib_bins.push(format!("--test-threads={nextest_test_threads}"));
+    if compact_ci {
+        unit_lib_bins.push("--quiet".into());
+    }
     unit_lib_bins.extend(unit_lib_bins_skip_args());
     unit_lib_bins.extend(invocation.scope.test_names.iter().cloned());
     unit_lib_bins.extend(invocation.scope.passthrough.iter().cloned());
@@ -475,6 +479,9 @@ fn push_unit_test_stages(
         unit_guards.push("--no-fail-fast".into());
         unit_guards.push("--".into());
         unit_guards.push(format!("--test-threads={nextest_test_threads}"));
+        if compact_ci {
+            unit_guards.push("--quiet".into());
+        }
         unit_guards.extend(unit_guards_skip_args());
         unit_guards.extend(invocation.scope.test_names.iter().cloned());
         unit_guards.extend(invocation.scope.passthrough.iter().cloned());
