@@ -856,8 +856,6 @@ def test_async_github_manifest_golden_argv_and_client_red_to_green(
         "gh",
         "release",
         "create",
-        f"dev-{sha}",
-        "dist/a.tar.zst",
         "--repo",
         "forge-ci/soldr",
         "--draft",
@@ -869,6 +867,9 @@ def test_async_github_manifest_golden_argv_and_client_red_to_green(
         "dev build",
         "--notes",
         "dev notes",
+        "--",
+        f"dev-{sha}",
+        "dist/a.tar.zst",
     )
     assert manifest.render_mutation(
         PublishReleaseRequest(TagName("dev-" + sha), prerelease=True, latest=False)

@@ -20,6 +20,7 @@ from ._async_transport import (
     CancellationToken,
     OutputLimits,
 )
+from ._path_utils import format_git_safe_directory_path
 from .git_manifest import (
     ArchiveTarRequest,
     CatFileCommitExistsRequest,
@@ -177,7 +178,7 @@ class AsyncGitManifest:
         if self._options.trust is RepositoryTrust.WORKSPACE:
             argv.append("-c")
             trust_arg_index = len(argv)
-            argv.append(f"safe.directory={self._root}")
+            argv.append(f"safe.directory={format_git_safe_directory_path(self._root)}")
             deferred_trust_root = self._root
 
         if self._options.locks is OptionalLocks.DISABLED:
@@ -339,7 +340,9 @@ def _render_core_tail(request: _CoreAsyncRequest) -> _RenderedTail:
 def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedTail:
     match request:
         case RevParseRequest(rev=rev):
-            return _RenderedTail("rev_parse", ("rev-parse", rev.value))
+            return _RenderedTail(
+                "rev_parse", ("rev-parse", "--verify", "--end-of-options", rev.value)
+            )
         case RevParseGitCommonDirRequest(absolute=absolute):
             args = (
                 ("rev-parse", "--path-format=absolute", "--git-common-dir")

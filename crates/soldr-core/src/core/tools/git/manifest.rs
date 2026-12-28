@@ -1,5 +1,6 @@
 //! Git invocation grammar. All read-only Git argv are serialized here.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -154,10 +155,9 @@ impl<'a> Manifest<'a> {
         cmd.current_dir(self.root);
         if matches!(self.trust, RepositoryTrust::Workspace) {
             let workspace = resolved_trust.unwrap_or(self.root);
-            cmd.arg("-c").arg(format!(
-                "safe.directory={}",
-                format_git_safe_directory_path(workspace)
-            ));
+            let mut setting = OsString::from("safe.directory=");
+            setting.push(format_git_safe_directory_path(workspace));
+            cmd.arg("-c").arg(setting);
         }
         match self.replace_objects {
             ReplaceObjects::GitDefault => {}
@@ -179,22 +179,25 @@ impl<'a> Manifest<'a> {
 ///
 /// Git for Windows matches `safe.directory` against forward-slash Win32 paths
 /// (`C:/Users/runner/repo` or `//server/share/repo`), rejecting Rust's verbatim
-/// `\\?\` / `\\?\UNC\` canonicalize prefixes and backslashes.
-pub fn format_git_safe_directory_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
+/// `\\?\` / `\\?\UNC\` canonicalize prefixes and backslashes. Non-UTF-8 Unix
+/// paths are returned as OS-native `OsString` bytes without lossy UTF-8 coercion.
+pub fn format_git_safe_directory_path(path: &Path) -> OsString {
+    let Some(raw) = path.to_str() else {
+        return path.as_os_str().to_os_string();
+    };
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
         if rest.len() >= 4
             && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
             && rest.as_bytes()[3] == b'\\'
         {
-            return format!("//{}", rest[4..].replace('\\', "/"));
+            return OsString::from(format!("//{}", rest[4..].replace('\\', "/")));
         }
-        return rest.replace('\\', "/");
+        return OsString::from(rest.replace('\\', "/"));
     }
-    if raw.starts_with(r"\\") || is_windows_drive_path(&raw) {
-        return raw.replace('\\', "/");
+    if raw.starts_with(r"\\") || is_windows_drive_path(raw) {
+        return OsString::from(raw.replace('\\', "/"));
     }
-    raw.into_owned()
+    path.as_os_str().to_os_string()
 }
 
 fn is_windows_drive_path(raw: &str) -> bool {
@@ -373,20 +376,48 @@ mod tests {
         assert_eq!(manifest.deferred_trust_root(), Some(path.as_path()));
         let canonical = path.canonicalize().unwrap();
         let cmd = manifest.render_with_resolved_trust(Request::WorktreeState, Some(&canonical));
-        let expected = format!(
-            "safe.directory={}",
-            format_git_safe_directory_path(&canonical)
-        );
+        let mut expected = OsString::from("safe.directory=");
+        expected.push(format_git_safe_directory_path(&canonical));
         assert_eq!(cmd.get_program(), "git");
         assert_eq!(cmd.get_current_dir(), Some(path.as_path()));
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             [
                 "-c".as_ref(),
-                std::ffi::OsStr::new(&expected),
+                expected.as_os_str(),
                 "--no-optional-locks".as_ref(),
                 "status".as_ref(),
                 "--porcelain".as_ref()
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_trust_preserves_non_utf8_unix_path_bytes_verbatim() {
+        let Some(raw_os) =
+            crate::platform::fs::os_string_from_raw_unix_bytes(b"/tmp/non-utf8-\xff-repo")
+        else {
+            return;
+        };
+        let root = std::path::PathBuf::from(raw_os);
+        let manifest = Manifest::configured(
+            &root,
+            GitOptions {
+                trust: RepositoryTrust::Workspace,
+                ..GitOptions::default()
+            },
+        );
+        let cmd = manifest.render_with_resolved_trust(Request::WorktreeState, Some(&root));
+        let mut expected = OsString::from("safe.directory=");
+        expected.push(root.as_os_str());
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                std::ffi::OsStr::new("-c"),
+                expected.as_os_str(),
+                std::ffi::OsStr::new("--no-optional-locks"),
+                std::ffi::OsStr::new("status"),
+                std::ffi::OsStr::new("--porcelain"),
             ]
         );
     }

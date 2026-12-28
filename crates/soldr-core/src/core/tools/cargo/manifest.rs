@@ -374,6 +374,7 @@ pub(super) fn rendered_args(cmd: &Command) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::tools::cargo::CargoConfigOverride;
     use crate::core::tools::rustup::ToolchainSelector;
 
     fn args_of(cmd: &Command) -> Vec<String> {
@@ -404,7 +405,7 @@ mod tests {
                 no_default_features: true,
                 features: vec!["feat-a".into(), "feat-b".into()],
             },
-            config_overrides: vec!["net.offline=true".into()],
+            config_overrides: vec![CargoConfigOverride::parse("net.offline=true").unwrap()],
         }));
         assert_eq!(cmd.get_program(), "/opt/cargo");
         assert_eq!(cmd.get_current_dir(), Some(Path::new("/repo")));
@@ -597,5 +598,55 @@ mod tests {
         let manifest = Manifest::new(CargoOptions::default());
         let cmd = manifest.render(CargoRequest::GcClean(&req));
         assert_eq!(args_of(&cmd), expected);
+    }
+
+    #[test]
+    fn cargo_config_override_rejects_flag_injection_and_spaced_manifest_paths_stay_intact() {
+        assert!(CargoConfigOverride::parse("net.offline=true").is_ok());
+        assert!(CargoConfigOverride::parse("/tmp/my cfg/config.toml").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "--offline",
+            "-Zunstable-options",
+            "net.offline=true\n--evil",
+            "net.offline=\0",
+            "bare-token-without-equals",
+            "=missing-key",
+            "missing-val=",
+        ] {
+            assert!(
+                CargoConfigOverride::parse(bad).is_err(),
+                "expected invalid CargoConfigOverride: {bad:?}"
+            );
+        }
+
+        let manifest = Manifest::new(CargoOptions {
+            executable: CargoExecutable::Path(Path::new("/opt/dir with spaces/-cargo")),
+            working_dir: Some(Path::new("/tmp/ws with spaces/-member")),
+            ..CargoOptions::default()
+        });
+        let cmd = manifest.render(CargoRequest::Metadata(MetadataRequest {
+            manifest_path: Some(Path::new("/tmp/ws with spaces/-member/Cargo.toml")),
+            config_overrides: vec![CargoConfigOverride::parse("/tmp/cfg dir/extra.toml").unwrap()],
+            ..MetadataRequest::default()
+        }));
+        assert_eq!(cmd.get_program(), "/opt/dir with spaces/-cargo");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-member"))
+        );
+        assert_eq!(
+            args_of(&cmd),
+            vec![
+                "metadata",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                "/tmp/ws with spaces/-member/Cargo.toml",
+                "--config",
+                "/tmp/cfg dir/extra.toml",
+            ]
+        );
     }
 }

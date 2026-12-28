@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import assert_never
 
+from ._path_utils import format_git_safe_directory_path
 from ._transport import InvocationPlan, ToolId
 
 _HEX_OID_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
@@ -128,7 +129,13 @@ class TagName:
 
     def __post_init__(self) -> None:
         raw = self.value
-        if not raw or raw.startswith("-") or _CONTROL_WS_RE.search(raw):
+        if (
+            not raw
+            or raw.startswith("-")
+            or _CONTROL_WS_RE.search(raw)
+            or ".." in raw
+            or any(ch in raw for ch in ("?", "#", "&", "\\"))
+        ):
             raise ValueError(f"invalid Git tag name: {self.value!r}")
 
 
@@ -547,8 +554,7 @@ def _render_diff_names(req: DiffNamesRequest) -> tuple[str, ...]:
         args.append("--no-renames")
     args.extend(_diff_filter_arg(req.diff_filter))
     args.extend(_diff_range_args(req.base, req.target, triple_dot=req.triple_dot))
-    if req.nul_terminated:
-        args.append("--")
+    args.append("--")
     return tuple(args)
 
 
@@ -558,6 +564,7 @@ def _render_diff_name_status(req: DiffNameStatusRequest) -> tuple[str, ...]:
         args.append("-M")
     args.extend(_diff_filter_arg(req.diff_filter))
     args.extend(_diff_range_args(req.base, req.target, triple_dot=False))
+    args.append("--")
     return tuple(args)
 
 
@@ -687,15 +694,19 @@ def _render_rev_parse(request: _RevParseRequest) -> _RenderedGitOp:
                 "current_branch", ("rev-parse", "--abbrev-ref", "HEAD")
             )
         case RevParseRequest(rev=rev):
-            return _RenderedGitOp("rev_parse", ("rev-parse", rev.value))
+            return _RenderedGitOp(
+                "rev_parse", ("rev-parse", "--verify", "--end-of-options", rev.value)
+            )
         case RevParseVerifyRequest(rev=rev):
             return _RenderedGitOp(
-                "rev_parse_verify", ("rev-parse", "--verify", rev.value)
+                "rev_parse_verify",
+                ("rev-parse", "--verify", "--end-of-options", rev.value),
             )
         case RevParseVerifyCommitRequest(rev=rev, quiet=quiet):
             flags = ("--verify", "--quiet") if quiet else ("--verify",)
             return _RenderedGitOp(
-                "verify_commit", ("rev-parse", *flags, f"{rev.value}^{{commit}}")
+                "verify_commit",
+                ("rev-parse", *flags, "--end-of-options", f"{rev.value}^{{commit}}"),
             )
         case _:
             assert_never(request)
@@ -747,7 +758,7 @@ def _render_content(request: _ContentRequest) -> _RenderedGitOp:
         case GrepFilesWithMatchesRequest(pattern=pat, rev=rev, pathspec=spec):
             return _RenderedGitOp(
                 "grep_files",
-                ("grep", "-l", "-z", "-E", pat, rev.value, "--", spec.value),
+                ("grep", "-l", "-z", "-E", "-e", pat, rev.value, "--", spec.value),
                 binary=True,
             )
         case CatFileBatchRequest(oids=oids):
@@ -863,12 +874,14 @@ def _render_mutation(request: _MutationRequest) -> _RenderedGitOp:
             flag = "-B" if force_create else "-b"
             return _RenderedGitOp("checkout_branch", ("checkout", flag, branch.value))
         case StagePathsRequest(paths=paths):
-            return _RenderedGitOp("stage_paths", ("add", *(p.value for p in paths)))
+            return _RenderedGitOp(
+                "stage_paths", ("add", "--", *(p.value for p in paths))
+            )
         case CreateCommitRequest(message=message):
             return _RenderedGitOp("create_commit", ("commit", "-m", message))
         case SetConfigRequest(key=key, value=value):
             return _RenderedGitOp(
-                "set_config", ("config", _git_config_key_wire(key), value)
+                "set_config", ("config", "--", _git_config_key_wire(key), value)
             )
         case _:
             assert_never(request)
@@ -891,14 +904,15 @@ def _render_operation(request: GitRequest) -> _RenderedGitOp:
 
 
 class GitManifest:
-    """Compiled, exhaustive Git invocation manifest bound to one repository root."""
+    """Compiled, exhaustive Git invocation manifest bound to one repository root.
+
+    Pure and side-effect-free: canonicalization for ``RepositoryTrust.WORKSPACE``
+    is declared via ``deferred_trust_root`` and executed inside transport.
+    """
 
     def __init__(self, root: Path, options: GitOptions | None = None) -> None:
         self._root = root
         self._options = options or GitOptions()
-        self._trusted_workspace: Path | None = (
-            root.resolve() if self._options.trust is RepositoryTrust.WORKSPACE else None
-        )
 
     @property
     def root(self) -> Path:
@@ -911,10 +925,17 @@ class GitManifest:
     def render(self, request: GitRequest) -> InvocationPlan:
         """Pure mapping from a typed ``GitRequest`` to an ``InvocationPlan``."""
         prefix: list[str] = ["git"]
+        deferred_trust_root: Path | None = None
+        trust_arg_index: int | None = None
         if self._options.pass_dash_c:
             prefix.extend(("-C", str(self._root)))
-        if self._trusted_workspace is not None:
-            prefix.extend(("-c", f"safe.directory={self._trusted_workspace}"))
+        if self._options.trust is RepositoryTrust.WORKSPACE:
+            prefix.append("-c")
+            trust_arg_index = len(prefix)
+            prefix.append(
+                f"safe.directory={format_git_safe_directory_path(self._root)}"
+            )
+            deferred_trust_root = self._root
         if self._options.locks is OptionalLocks.DISABLED:
             prefix.append("--no-optional-locks")
         rendered = _render_operation(request)
@@ -926,4 +947,6 @@ class GitManifest:
             timeout=_deadline_seconds(self._options.deadline),
             binary_stdout=rendered.binary,
             stdin_data=rendered.stdin_data,
+            deferred_trust_root=deferred_trust_root,
+            trust_arg_index=trust_arg_index,
         )

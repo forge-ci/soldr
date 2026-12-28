@@ -45,14 +45,15 @@ pub fn relaunch_elevated(
         std::env::current_exe().map_err(|e| format!("failed to resolve current binary: {e}"))?;
     let env_name = EnvVarName::parse(helper_output_env)
         .map_err(|e| format!("invalid helper output env name: {e}"))?;
-    let spec = WindowsUacRelaunchSpec {
-        powershell: powershell.to_path_buf(),
-        executable: current,
-        args: args.to_vec(),
-        helper_output_path: helper_output_path.to_path_buf(),
-        helper_output_env: env_name,
-        deadline: crate::platform::wait::LONG_CHILD,
-    };
+    let spec = WindowsUacRelaunchSpec::new(
+        powershell,
+        &current,
+        args.to_vec(),
+        helper_output_path,
+        env_name,
+        crate::platform::wait::LONG_CHILD,
+    )
+    .map_err(|e| format!("invalid Windows UAC relaunch spec: {e}"))?;
     let plan = HostOpsClient::new().plan_windows_uac_relaunch(&spec);
     let output = SystemRunner::new()
         .execute(&plan)

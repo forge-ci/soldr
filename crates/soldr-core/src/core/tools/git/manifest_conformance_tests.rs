@@ -7,10 +7,10 @@
 //!
 //! ```text
 //! RepositoryTrust (2) × OptionalLocks (2) × ReplaceObjects (2)
-//!   × ProbeDeadline (3) × RootPathEdgeCase (6) × GitRequestKind (38)
+//!   × ProbeDeadline (3) × RootPathEdgeCase (6; 7 on Unix w/ non-UTF-8) × GitRequestCase (43)
 //! ```
 //!
-//! (plus `CheckoutManifest`: `RootPathEdgeCase (6) × CheckoutRequestKind (3)`)
+//! (plus `CheckoutManifest`: `RootPathEdgeCase × CheckoutRequestKind (3)`)
 //! and proves five invariants on EVERY state:
 //! 1. **Totality & determinism**: rendering never panics and produces identical
 //!    `(program, args, current_dir, envs, deadline, deferred_trust_root)` across
@@ -36,6 +36,7 @@ use std::process::Command;
 use super::checkout_manifest::{CheckoutManifest, CheckoutRequest};
 use super::manifest::{
     GitOptions, Manifest, OptionalLocks, ProbeDeadline, ReplaceObjects, RepositoryTrust, Request,
+    UntrackedFiles,
 };
 use super::repository::decode_nul_paths;
 use super::{CommitId, CommitMetadata, DiffTarget, Git, GitError, RemoteUrl, Revision};
@@ -124,10 +125,10 @@ impl RenderSnapshot {
     }
 }
 
-/// Finite enumerator covering all 33 `manifest::Request` variants plus
+/// Finite enumerator covering all 35 `manifest::Request` variants plus
 /// adversarial edge payloads (leading-dash pathspecs, spaces, Unicode,
 /// submodule toggles, diff targets, parent limits).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GitRequestCase {
     WorktreeState,
     WorktreeStateStrict { include_submodules: bool },
@@ -138,6 +139,8 @@ enum GitRequestCase {
     WorktreeList,
     WorktreeFiles,
     StagedFiles,
+    LsFilesIndex,
+    StatusPorcelainV1 { untracked: UntrackedFiles },
     AllUntrackedPaths,
     LsRemote,
     RefExists,
@@ -164,6 +167,57 @@ enum GitRequestCase {
     FirstParents(usize),
 }
 
+/// Compile-time exhaustiveness witness coupling `manifest::Request` to
+/// `GitRequestCase`. Adding a new variant to `manifest::Request` fails to
+/// compile until added here and to `ALL_REQUEST_CASES`.
+fn request_to_case_witness(request: &Request<'_>) -> GitRequestCase {
+    match request {
+        Request::WorktreeState => GitRequestCase::WorktreeState,
+        Request::WorktreeStateStrict { include_submodules } => {
+            GitRequestCase::WorktreeStateStrict {
+                include_submodules: *include_submodules,
+            }
+        }
+        Request::HeadState => GitRequestCase::HeadState,
+        Request::HeadTree => GitRequestCase::HeadTree,
+        Request::ShowToplevel => GitRequestCase::ShowToplevel,
+        Request::AbsoluteGitDir => GitRequestCase::AbsoluteGitDir,
+        Request::WorktreeList => GitRequestCase::WorktreeList,
+        Request::WorktreeFiles => GitRequestCase::WorktreeFiles,
+        Request::StagedFiles => GitRequestCase::StagedFiles,
+        Request::LsFilesIndex => GitRequestCase::LsFilesIndex,
+        Request::StatusPorcelainV1 { untracked } => GitRequestCase::StatusPorcelainV1 {
+            untracked: *untracked,
+        },
+        Request::AllUntrackedPaths => GitRequestCase::AllUntrackedPaths,
+        Request::LsRemote { .. } => GitRequestCase::LsRemote,
+        Request::RefExists(_) => GitRequestCase::RefExists,
+        Request::CatFileCommit(_) => GitRequestCase::CatFileCommit,
+        Request::LsTreeRecursive(_) => GitRequestCase::LsTreeRecursive,
+        Request::CatFileBatch => GitRequestCase::CatFileBatch,
+        Request::SymbolicRef(_) => GitRequestCase::SymbolicRef,
+        Request::Resolve(_) => GitRequestCase::Resolve,
+        Request::MergeBaseWithHead(_) => GitRequestCase::MergeBaseWithHead,
+        Request::IsAncestor { .. } => GitRequestCase::IsAncestor,
+        Request::Metadata(_) => GitRequestCase::Metadata,
+        Request::ChangedPaths { to, .. } => match to {
+            DiffTarget::Head => GitRequestCase::ChangedPathsHead,
+            DiffTarget::Worktree => GitRequestCase::ChangedPathsWorktree,
+            DiffTarget::Commit(_) => GitRequestCase::ChangedPathsCommit,
+        },
+        Request::UntrackedPaths(_) => GitRequestCase::UntrackedPaths("src/lib.rs"),
+        Request::AutoCrlf => GitRequestCase::AutoCrlf,
+        Request::AutoCrlfBoolean => GitRequestCase::AutoCrlfBoolean,
+        Request::EndOfLine => GitRequestCase::EndOfLine,
+        Request::OriginUrl => GitRequestCase::OriginUrl,
+        Request::CurrentBranch => GitRequestCase::CurrentBranch,
+        Request::LockfileTracked => GitRequestCase::LockfileTracked,
+        Request::LockfileIgnored => GitRequestCase::LockfileIgnored,
+        Request::HeadInfo => GitRequestCase::HeadInfo,
+        Request::FirstParents(limit) => GitRequestCase::FirstParents(*limit),
+    }
+}
+
 const ALL_REQUEST_CASES: &[GitRequestCase] = &[
     GitRequestCase::WorktreeState,
     GitRequestCase::WorktreeStateStrict {
@@ -179,6 +233,13 @@ const ALL_REQUEST_CASES: &[GitRequestCase] = &[
     GitRequestCase::WorktreeList,
     GitRequestCase::WorktreeFiles,
     GitRequestCase::StagedFiles,
+    GitRequestCase::LsFilesIndex,
+    GitRequestCase::StatusPorcelainV1 {
+        untracked: UntrackedFiles::Normal,
+    },
+    GitRequestCase::StatusPorcelainV1 {
+        untracked: UntrackedFiles::All,
+    },
     GitRequestCase::AllUntrackedPaths,
     GitRequestCase::LsRemote,
     GitRequestCase::RefExists,
@@ -239,14 +300,20 @@ fn all_option_tuples() -> Vec<RenderSnapshot> {
 }
 
 fn path_edge_cases() -> Vec<PathBuf> {
-    vec![
+    let mut paths = vec![
         PathBuf::from("."),
         PathBuf::from("/tmp/repo with spaces/nested dir"),
         PathBuf::from("/tmp/-leading-dash-repo"),
         PathBuf::from("/tmp/répô-ünîcödé/日本語/workspace"),
         PathBuf::from("/tmp/repo's \"quoted\" $HOME;touch pwn"),
         PathBuf::from("a/b/c/deep/nested"),
-    ]
+    ];
+    if let Some(raw) =
+        crate::platform::fs::os_string_from_raw_unix_bytes(b"/tmp/non-utf8-\xff-repo")
+    {
+        paths.push(PathBuf::from(raw));
+    }
+    paths
 }
 
 struct RequestFixtures {
@@ -276,6 +343,10 @@ impl RequestFixtures {
             GitRequestCase::WorktreeList => Request::WorktreeList,
             GitRequestCase::WorktreeFiles => Request::WorktreeFiles,
             GitRequestCase::StagedFiles => Request::StagedFiles,
+            GitRequestCase::LsFilesIndex => Request::LsFilesIndex,
+            GitRequestCase::StatusPorcelainV1 { untracked } => {
+                Request::StatusPorcelainV1 { untracked }
+            }
             GitRequestCase::AllUntrackedPaths => Request::AllUntrackedPaths,
             GitRequestCase::LsRemote => Request::LsRemote {
                 remote_url: "https://example.invalid/org/repo.git",
@@ -476,6 +547,8 @@ fn verify_git_request_boundaries(
         | GitRequestCase::WorktreeList
         | GitRequestCase::WorktreeFiles
         | GitRequestCase::StagedFiles
+        | GitRequestCase::LsFilesIndex
+        | GitRequestCase::StatusPorcelainV1 { .. }
         | GitRequestCase::AllUntrackedPaths
         | GitRequestCase::LsRemote
         | GitRequestCase::RefExists
@@ -618,8 +691,10 @@ fn git_manifest_exhaustive_finite_domain_conformance() {
             let resolved_variants: [Option<&Path>; 2] = [None, Some(root.as_path())];
             for resolved_trust in resolved_variants {
                 for &case in ALL_REQUEST_CASES {
-                    let cmd_a =
-                        manifest.render_with_resolved_trust(fixtures.build(case), resolved_trust);
+                    let built = fixtures.build(case);
+                    let witnessed = request_to_case_witness(&built);
+                    assert!(ALL_REQUEST_CASES.contains(&witnessed));
+                    let cmd_a = manifest.render_with_resolved_trust(built, resolved_trust);
                     let cmd_b =
                         manifest.render_with_resolved_trust(fixtures.build(case), resolved_trust);
 
@@ -646,12 +721,12 @@ fn git_manifest_exhaustive_finite_domain_conformance() {
         }
     }
 
-    // 24 option tuples × >=5 root paths × 2 trust resolutions × 40 request cases >= 9,600 states.
+    // 24 option tuples × >=6 root paths × 2 trust resolutions × 43 request cases >= 12,384 states.
     let expected_states = options.len() * roots.len() * 2 * ALL_REQUEST_CASES.len();
     assert_eq!(states_verified, expected_states);
     assert!(
-        states_verified >= 9_600,
-        "expected >= 9,600 exhaustively checked Git manifest states, got {states_verified}"
+        states_verified >= 12_384,
+        "expected >= 12,384 exhaustively checked Git manifest states, got {states_verified}"
     );
 }
 
@@ -664,15 +739,28 @@ fn git_checkout_manifest_exhaustive_finite_domain_conformance() {
 
     for root in &roots {
         let manifest = CheckoutManifest::new(root);
-        let requests = [
-            CheckoutRequest::Init,
+        let init = manifest.render(CheckoutRequest::Init);
+        assert_eq!(init.get_program(), OsStr::new("git"));
+        let init_args: Vec<OsString> = init.get_args().map(OsStr::to_os_string).collect();
+        assert_eq!(
+            init_args,
+            vec![
+                OsString::from("init"),
+                OsString::from("-q"),
+                OsString::from("--"),
+                root.as_os_str().to_os_string(),
+            ],
+            "CheckoutRequest::Init must terminate options with `--` before OS-native checkout_dir"
+        );
+        states_verified += 1;
+
+        for req in [
             CheckoutRequest::FetchShallow {
                 remote_url: remote.as_str(),
                 rev,
             },
             CheckoutRequest::CheckoutFetchHead,
-        ];
-        for req in requests {
+        ] {
             let cmd = manifest.render(req);
             assert_eq!(cmd.get_program(), OsStr::new("git"));
             let args: Vec<OsString> = cmd.get_args().map(OsStr::to_os_string).collect();
@@ -873,5 +961,53 @@ fn counterexample_catches_silent_probe_failure_coerced_to_success() {
         ConformanceViolation::FalseSuccessOnFailure {
             case: "broken nonzero exit -> Clean",
         }
+    );
+}
+
+#[test]
+fn counterexample_catches_lossy_utf8_safe_directory() {
+    let Some(raw) = crate::platform::fs::os_string_from_raw_unix_bytes(b"/tmp/non-utf8-\xff-repo")
+    else {
+        return;
+    };
+    let non_utf8_root = PathBuf::from(raw);
+    let spec = RenderSnapshot {
+        trust: RepositoryTrust::Workspace,
+        locks: OptionalLocks::Disabled,
+        replace_objects: ReplaceObjects::GitDefault,
+        deadline: ProbeDeadline::Standard,
+    };
+
+    // Deliberately broken renderer coercing non-UTF-8 Unix path via to_string_lossy().
+    let broken = RenderedCommand {
+        program: OsString::from("git"),
+        args: vec![
+            OsString::from("-c"),
+            OsString::from(format!(
+                "safe.directory={}",
+                non_utf8_root.to_string_lossy()
+            )),
+            OsString::from("--no-optional-locks"),
+            OsString::from("status"),
+            OsString::from("--porcelain"),
+        ],
+        cwd: Some(non_utf8_root.clone()),
+        envs: Vec::new(),
+    };
+
+    let violations = verify_git_rendered_command(
+        spec,
+        &non_utf8_root,
+        Some(&non_utf8_root),
+        GitRequestCase::WorktreeState,
+        &broken,
+    )
+    .expect_err("broken lossy UTF-8 safe.directory renderer MUST fail verification");
+    assert!(
+        violations.iter().any(|v| matches!(
+            v,
+            ConformanceViolation::SafeDirectoryMissingOrMismatch { .. }
+        )),
+        "expected SafeDirectoryMissingOrMismatch counterexample, got: {violations:?}"
     );
 }

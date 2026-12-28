@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import assert_never
+from urllib.parse import quote
 
 from ._transport import InvocationPlan, ToolId
 from .git_manifest import CommitId, RepoRelPath, TagName
@@ -127,7 +128,7 @@ class IssueNumber:
 
 @dataclass(frozen=True)
 class GitRef:
-    """Validated branch or ref name passed to GitHub workflow dispatch."""
+    """Validated branch or ref name passed to GitHub workflow dispatch / API."""
 
     value: str
 
@@ -136,6 +137,8 @@ class GitRef:
             not self.value
             or self.value.startswith("-")
             or _CONTROL_WS_RE.search(self.value)
+            or ".." in self.value
+            or any(ch in self.value for ch in ("?", "#", "&", "\\"))
         ):
             raise ValueError(f"invalid GitHub ref: {self.value!r}")
 
@@ -314,6 +317,16 @@ class ApiGetFileContentsRequest:
 
     path: RepoRelPath
     ref: GitRef
+
+    def __post_init__(self) -> None:
+        raw = self.path.value
+        if (
+            raw.startswith("/")
+            or "\\" in raw
+            or any(ch in raw for ch in ("?", "#", "&"))
+            or any(part in ("", "..") for part in raw.split("/"))
+        ):
+            raise ValueError(f"invalid GitHub contents API path: {raw!r}")
 
 
 @dataclass(frozen=True)
@@ -524,8 +537,6 @@ def _render_create_release(repo: str, req: CreateReleaseRequest) -> tuple[str, .
         "gh",
         "release",
         "create",
-        req.tag.value,
-        *(str(asset) for asset in req.assets),
         "--repo",
         repo,
     ]
@@ -541,6 +552,7 @@ def _render_create_release(repo: str, req: CreateReleaseRequest) -> tuple[str, .
     args.extend(("--title", req.title))
     if req.notes is not None:
         args.extend(("--notes", req.notes))
+    args.extend(("--", req.tag.value, *(str(asset) for asset in req.assets)))
     return tuple(args)
 
 
@@ -657,9 +669,10 @@ def _render_actions_or_issue_read(
 def _render_release_read(repo: str, request: _ReleaseRead) -> RenderedGhOp:
     match request:
         case ApiGetTagRefRequest(tag=tag):
+            encoded_tag = quote(tag.value, safe="/")
             return RenderedGhOp(
                 "api_get_tag_ref",
-                ("gh", "api", f"repos/{repo}/git/ref/tags/{tag.value}"),
+                ("gh", "api", f"repos/{repo}/git/ref/tags/{encoded_tag}"),
             )
         case ViewReleaseRequest(tag=tag, json_fields=fields):
             args = ["gh", "release", "view", tag.value, "--repo", repo]
@@ -724,9 +737,17 @@ def _render_cache_or_repo_read(repo: str, request: _CacheOrRepoRead) -> Rendered
                 ("gh", "api", f"repos/{repo}/actions/cache/usage"),
             )
         case ApiGetFileContentsRequest(path=path, ref=ref):
+            encoded_path = "/".join(
+                quote(part, safe="") for part in path.value.split("/")
+            )
+            encoded_ref = quote(ref.value, safe="")
             return RenderedGhOp(
                 "api_get_file_contents",
-                ("gh", "api", f"repos/{repo}/contents/{path.value}?ref={ref.value}"),
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/contents/{encoded_path}?ref={encoded_ref}",
+                ),
             )
         case ApiGetPullStateRequest(pull_number=pull_number):
             return RenderedGhOp(
@@ -866,13 +887,12 @@ def _render_release_mutation(repo: str, request: _ReleaseMutation) -> RenderedGh
                 "gh",
                 "release",
                 "upload",
-                tag.value,
-                *(str(asset) for asset in assets),
                 "--repo",
                 repo,
             ]
             if clobber:
                 args.append("--clobber")
+            args.extend(("--", tag.value, *(str(asset) for asset in assets)))
             return RenderedGhOp("upload_release_assets", tuple(args))
         case PublishReleaseRequest():
             return _render_publish_release(repo, request)

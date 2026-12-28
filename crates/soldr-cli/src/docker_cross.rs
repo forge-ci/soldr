@@ -16,12 +16,10 @@
 //! Linux CI without Docker (CLAUDE.md Agent-Dev rule). All Docker invocations
 //! route through [`soldr_platform::platform::ops::container::ContainerClient`].
 
-use std::path::PathBuf;
-
 use crate::core::SoldrError;
 use crate::platform::ops::container::{
     ContainerClient, ContainerCommand, ContainerEngine, ContainerOptions, ContainerPath,
-    ContainerRunSpec, ImageRef, MountMode, MountSpec, ResourceLimits, VolumeName,
+    ContainerRunSpec, HostMountPath, ImageRef, MountMode, MountSpec, ResourceLimits, VolumeName,
 };
 use crate::platform::ops::{CommandError, CommandRunner, StreamPolicy};
 
@@ -155,7 +153,7 @@ fn docker_run_spec(
         workdir: Some(work_path.clone()),
         mounts: vec![
             MountSpec::Bind {
-                host_path: PathBuf::from(normalize_mount_path(project_dir)),
+                host_path: HostMountPath::parse(normalize_mount_path(project_dir))?,
                 container_path: work_path,
                 mode: MountMode::ReadWrite,
             },

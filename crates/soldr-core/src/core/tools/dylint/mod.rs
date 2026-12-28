@@ -92,7 +92,6 @@ pub struct DylintRunRequest<'a> {
     pub features: FeatureSelection,
     pub offline: OfflinePolicy,
     pub manifest_path: Option<&'a Path>,
-    pub extra_cargo_args: &'a [String],
 }
 
 #[derive(Clone, Debug, Default)]

@@ -143,6 +143,112 @@ impl ContainerPath {
     }
 }
 
+/// Validated host filesystem path for container bind mounts (`-v`).
+///
+/// Rejects empty paths, NUL bytes, and `:` outside a valid Windows drive
+/// prefix (`C:\...`, `C:/...`, `\\?\C:\...`) so `-v host:container[:opts]`
+/// cannot smuggle extra mount options.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HostMountPath(PathBuf);
+
+impl HostMountPath {
+    /// Validate a host bind-mount path.
+    pub fn parse(path: impl Into<PathBuf>) -> Result<Self, CommandError> {
+        let path = path.into();
+        validate_container_host_path(&path, false, "container bind-mount host path")?;
+        Ok(Self(path))
+    }
+
+    /// Borrow the validated host path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Validated host filesystem path for `docker/podman cp`.
+///
+/// Rejects empty paths, NUL bytes, leading `-` (because `docker/podman cp`
+/// lacks `--` protection across all engines), and `:` outside a valid Windows
+/// drive prefix (because Docker interprets `<name>:<path>` as a container
+/// endpoint).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HostCopyPath(PathBuf);
+
+impl HostCopyPath {
+    /// Validate a host copy path.
+    pub fn parse(path: impl Into<PathBuf>) -> Result<Self, CommandError> {
+        let path = path.into();
+        validate_container_host_path(&path, true, "container copy host path")?;
+        Ok(Self(path))
+    }
+
+    /// Borrow the validated host path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+fn is_windows_style_path(raw: &str) -> bool {
+    raw.starts_with(r"\\") || has_windows_drive_prefix(raw)
+}
+
+fn validate_container_host_path(
+    path: &Path,
+    reject_leading_dash: bool,
+    context: &'static str,
+) -> Result<(), CommandError> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return Err(CommandError::InvalidInput {
+            context,
+            detail: "host path must not be empty".to_owned(),
+        });
+    }
+    if bytes.contains(&0) {
+        return Err(CommandError::InvalidInput {
+            context,
+            detail: "host path must not contain NUL bytes".to_owned(),
+        });
+    }
+    if reject_leading_dash && bytes.starts_with(b"-") {
+        return Err(CommandError::InvalidInput {
+            context,
+            detail: "host path must not start with `-`".to_owned(),
+        });
+    }
+    let colon_tail = match path.to_str() {
+        Some(s) => strip_windows_drive_for_colon_check(s).as_bytes(),
+        None => bytes,
+    };
+    if colon_tail.contains(&b':') {
+        return Err(CommandError::InvalidInput {
+            context,
+            detail: "host path must not contain `:` (ambiguous container mount/copy separator)"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn strip_windows_drive_for_colon_check(raw: &str) -> &str {
+    let without_verbatim = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if has_windows_drive_prefix(without_verbatim) {
+        &without_verbatim[2..]
+    } else {
+        without_verbatim
+    }
+}
+
 /// Access mode for a container bind or volume mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MountMode {
@@ -158,8 +264,8 @@ pub enum MountMode {
 pub enum MountSpec {
     /// Host path bind-mounted into `container_path`.
     Bind {
-        /// Host directory or file path (spaces are preserved verbatim).
-        host_path: PathBuf,
+        /// Validated host directory or file path (spaces are preserved verbatim).
+        host_path: HostMountPath,
         /// Destination path inside the container.
         container_path: ContainerPath,
         /// Read-write or read-only mode.
@@ -235,8 +341,8 @@ pub struct ContainerRunSpec {
 pub enum ContainerCopySpec {
     /// Copy `host_path` into `<container>:<container_path>`.
     FromHost {
-        /// Source path on the host.
-        host_path: PathBuf,
+        /// Validated source path on the host.
+        host_path: HostCopyPath,
         /// Target container identifier.
         container: ContainerId,
         /// Destination path inside the container.
@@ -248,8 +354,8 @@ pub enum ContainerCopySpec {
         container: ContainerId,
         /// Source path inside the container.
         container_path: ContainerPath,
-        /// Destination path on the host.
-        host_path: PathBuf,
+        /// Validated destination path on the host.
+        host_path: HostCopyPath,
     },
 }
 
@@ -447,7 +553,7 @@ fn render_mount_arg(mount: &MountSpec) -> OsString {
             container_path,
             mode,
         } => {
-            spec.push(normalize_host_mount_path(host_path));
+            spec.push(normalize_host_mount_path(host_path.as_path()));
             spec.push(":");
             spec.push(container_path.as_str());
             if *mode == MountMode::ReadOnly {
@@ -472,8 +578,8 @@ fn render_mount_arg(mount: &MountSpec) -> OsString {
 
 fn normalize_host_mount_path(path: &Path) -> OsString {
     match path.to_str() {
-        Some(utf8) => OsString::from(utf8.replace('\\', "/")),
-        None => path.as_os_str().to_owned(),
+        Some(utf8) if is_windows_style_path(utf8) => OsString::from(utf8.replace('\\', "/")),
+        _ => path.as_os_str().to_owned(),
     }
 }
 
@@ -489,7 +595,7 @@ fn render_container_copy(
             container_path,
         } => vec![
             OsString::from("cp"),
-            host_path.as_os_str().to_owned(),
+            host_path.as_path().as_os_str().to_owned(),
             OsString::from(format!(
                 "{}:{}",
                 container.as_str(),
@@ -507,7 +613,7 @@ fn render_container_copy(
                 container.as_str(),
                 container_path.as_str()
             )),
-            host_path.as_os_str().to_owned(),
+            host_path.as_path().as_os_str().to_owned(),
         ],
     };
     InvocationPlan::new(

@@ -122,35 +122,51 @@ impl CargoRequestCase {
     }
 }
 
+fn unix_non_utf8_path(raw: &[u8]) -> Option<PathBuf> {
+    crate::platform::fs::os_string_from_raw_unix_bytes(raw).map(PathBuf::from)
+}
+
 fn program_edge_cases() -> Vec<CargoProgram> {
-    vec![
+    let mut programs = vec![
         CargoProgram::PathCargo,
         CargoProgram::Explicit(PathBuf::from("/opt/rust/bin/cargo")),
         CargoProgram::Explicit(PathBuf::from("/tmp/dir with spaces/-cargo-wrapper")),
         CargoProgram::Explicit(PathBuf::from("/opt/ünîcödé/cargo's \"bin\"/cargo")),
-    ]
+    ];
+    if let Some(non_utf8) = unix_non_utf8_path(b"/opt/non-utf8-\xff/cargo") {
+        programs.push(CargoProgram::Explicit(non_utf8));
+    }
+    programs
 }
 
 fn root_path_edge_cases() -> Vec<PathBuf> {
-    vec![
+    let mut roots = vec![
         PathBuf::from("."),
         PathBuf::from("/tmp/ws with spaces/member"),
         PathBuf::from("/tmp/-leading-dash-ws"),
         PathBuf::from("/tmp/wörkspace-日本語"),
         PathBuf::from("/tmp/ws's \"quoted\" $HOME"),
         PathBuf::from("nested/a/b/c"),
-    ]
+    ];
+    if let Some(non_utf8) = unix_non_utf8_path(b"/tmp/non-utf8-\xfe-ws") {
+        roots.push(non_utf8);
+    }
+    roots
 }
 
 fn manifest_path_edge_cases() -> Vec<Option<PathBuf>> {
-    vec![
+    let mut paths = vec![
         None,
         Some(PathBuf::from("Cargo.toml")),
         Some(PathBuf::from("/tmp/ws with spaces/Cargo.toml")),
         Some(PathBuf::from("/tmp/-dash-dir/Cargo.toml")),
         Some(PathBuf::from("/tmp/ünîcödé/日本語/Cargo.toml")),
         Some(PathBuf::from("/tmp/quoted's \"dir\"/Cargo.toml")),
-    ]
+    ];
+    if let Some(non_utf8) = unix_non_utf8_path(b"/tmp/non-utf8-\xfd/Cargo.toml") {
+        paths.push(Some(non_utf8));
+    }
+    paths
 }
 
 fn all_request_cases() -> Vec<CargoRequestCase> {
@@ -752,5 +768,53 @@ fn counterexample_catches_silent_malformed_json_coercion() {
         CargoConformanceViolation::FalseSuccessOnFailure {
             case: "broken malformed JSON -> empty summary",
         }
+    );
+}
+
+#[test]
+fn counterexample_catches_lossy_utf8_program_and_manifest_path() {
+    let (Some(non_utf8_program), Some(non_utf8_root), Some(non_utf8_manifest)) = (
+        unix_non_utf8_path(b"/opt/non-utf8-\xff/cargo"),
+        unix_non_utf8_path(b"/tmp/non-utf8-\xfe-ws"),
+        unix_non_utf8_path(b"/tmp/non-utf8-\xfd/Cargo.toml"),
+    ) else {
+        return;
+    };
+    let options = CargoStreamOptions {
+        program: CargoProgram::Explicit(non_utf8_program.clone()),
+        ..CargoStreamOptions::default()
+    };
+    let case = CargoRequestCase::Tree {
+        manifest_path: Some(non_utf8_manifest.clone()),
+        depth: None,
+    };
+
+    // Deliberately broken renderer coercing non-UTF-8 Unix paths via to_string_lossy().
+    let broken = RenderedCommand {
+        program: OsString::from(non_utf8_program.to_string_lossy().into_owned()),
+        args: vec![
+            OsString::from("tree"),
+            OsString::from("--color"),
+            OsString::from("never"),
+            OsString::from("--manifest-path"),
+            OsString::from(non_utf8_manifest.to_string_lossy().into_owned()),
+        ],
+        cwd: Some(non_utf8_root.clone()),
+    };
+
+    let violations =
+        verify_cargo_rendered_command(&options, &non_utf8_root, &case, options.deadline, &broken)
+            .expect_err("broken lossy UTF-8 cargo_stream renderer MUST fail verification");
+    assert!(
+        violations
+            .iter()
+            .any(|v| matches!(v, CargoConformanceViolation::WrongProgram { .. })),
+        "expected WrongProgram counterexample, got: {violations:?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| matches!(v, CargoConformanceViolation::ManifestPathMismatch { .. })),
+        "expected ManifestPathMismatch counterexample, got: {violations:?}"
     );
 }

@@ -108,12 +108,24 @@ impl SafePath {
     pub fn parse(raw: &str) -> Result<Self, CommandError> {
         if raw.trim().is_empty() || raw.contains(['\0', '\r', '\n']) {
             return Err(CommandError::InvalidInput {
-                context: "Windows Defender exclusion path",
+                context: "PowerShell safe path",
                 detail: "path must be non-empty and contain no NUL or newline characters"
                     .to_owned(),
             });
         }
         Ok(Self(raw.to_owned()))
+    }
+
+    /// Validate an OS [`Path`] as UTF-8 safe for PowerShell single-quoted
+    /// rendering (rejecting non-UTF-8 lossy coercion, empty, NUL, CR, and LF).
+    pub fn from_path(path: &Path) -> Result<Self, CommandError> {
+        let Some(raw) = path.to_str() else {
+            return Err(CommandError::InvalidInput {
+                context: "PowerShell safe path",
+                detail: "path must be valid UTF-8 for PowerShell quoting".to_owned(),
+            });
+        };
+        Self::parse(raw)
     }
 
     /// Borrow the validated path text.
@@ -142,16 +154,48 @@ pub struct DiskSpaceBytes {
 pub struct WindowsUacRelaunchSpec {
     /// Resolved PowerShell executable path.
     pub powershell: PathBuf,
-    /// Current executable to relaunch with `-Verb RunAs`.
-    pub executable: PathBuf,
+    /// Validated executable path to relaunch with `-Verb RunAs`.
+    pub executable: SafePath,
     /// Arguments forwarded to the elevated child.
     pub args: Vec<String>,
-    /// Status output file path communicated via `helper_output_env`.
-    pub helper_output_path: PathBuf,
+    /// Validated status output file path communicated via `helper_output_env`.
+    pub helper_output_path: SafePath,
     /// Validated environment variable name for `helper_output_path`.
     pub helper_output_env: EnvVarName,
     /// Execution deadline (defaults to `wait::LONG_CHILD`).
     pub deadline: Duration,
+}
+
+impl WindowsUacRelaunchSpec {
+    /// Validate and construct a [`WindowsUacRelaunchSpec`], rejecting empty,
+    /// non-UTF-8, NUL, CR, or LF path/argument inputs before PowerShell quoting.
+    pub fn new(
+        powershell: impl Into<PathBuf>,
+        executable: &Path,
+        args: Vec<String>,
+        helper_output_path: &Path,
+        helper_output_env: EnvVarName,
+        deadline: Duration,
+    ) -> Result<Self, CommandError> {
+        let powershell = powershell.into();
+        SafePath::from_path(&powershell)?;
+        let executable = SafePath::from_path(executable)?;
+        let helper_output_path = SafePath::from_path(helper_output_path)?;
+        if args.iter().any(|arg| arg.contains(['\0', '\r', '\n'])) {
+            return Err(CommandError::InvalidInput {
+                context: "Windows UAC relaunch",
+                detail: "relaunch arguments must not contain NUL or newline characters".to_owned(),
+            });
+        }
+        Ok(Self {
+            powershell,
+            executable,
+            args,
+            helper_output_path,
+            helper_output_env,
+            deadline,
+        })
+    }
 }
 
 /// Platform desktop URI/file opener binary selection.
@@ -184,11 +228,17 @@ impl DesktopOpenSpec {
         deadline: Duration,
     ) -> Result<Self, CommandError> {
         let target = target.into();
+        let bytes = target.as_encoded_bytes();
         let text = target.to_string_lossy();
-        if text.trim().is_empty() || text.contains('\0') {
+        if bytes.is_empty()
+            || text.trim().is_empty()
+            || bytes.starts_with(b"-")
+            || bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+        {
             return Err(CommandError::InvalidInput {
                 context: "desktop open request",
-                detail: "target must be non-empty and contain no NUL bytes".to_owned(),
+                detail: "target must be non-empty, not start with `-`, and omit NUL/newlines"
+                    .to_owned(),
             });
         }
         Ok(Self {
@@ -317,7 +367,11 @@ impl PlatformManifest for HostOpsManifest {
             ),
             HostRequest::DiskFree(path) => InvocationPlan::new(
                 "df",
-                vec![OsString::from("-Pk"), path.as_os_str().to_owned()],
+                vec![
+                    OsString::from("-Pk"),
+                    OsString::from("--"),
+                    path.as_os_str().to_owned(),
+                ],
                 wait::PROBE,
                 StreamPolicy::Capture,
                 PrivilegeClass::ReadOnlyProbe,
@@ -325,27 +379,17 @@ impl PlatformManifest for HostOpsManifest {
             ),
             HostRequest::DirectoryUsage(path) => InvocationPlan::new(
                 "du",
-                vec![OsString::from("-sk"), path.as_os_str().to_owned()],
+                vec![
+                    OsString::from("-sk"),
+                    OsString::from("--"),
+                    path.as_os_str().to_owned(),
+                ],
                 wait::PROBE,
                 StreamPolicy::Capture,
                 PrivilegeClass::ReadOnlyProbe,
                 "directory disk usage probe",
             ),
-            HostRequest::LinuxSecretLookup(query) => {
-                let mut args = vec![OsString::from("lookup")];
-                for (key, value) in query.attributes() {
-                    args.push(OsString::from(key));
-                    args.push(OsString::from(value));
-                }
-                InvocationPlan::new(
-                    "secret-tool",
-                    args,
-                    wait::PROBE,
-                    StreamPolicy::Capture,
-                    PrivilegeClass::ReadOnlyProbe,
-                    "Linux secret-tool lookup",
-                )
-            }
+            HostRequest::LinuxSecretLookup(query) => render_linux_secret_lookup(query),
             HostRequest::WindowsUacRelaunch(spec) => render_windows_uac_relaunch(spec),
             HostRequest::DesktopOpen(spec) => render_desktop_open(spec),
             HostRequest::WindowsDefenderStatus {
@@ -377,6 +421,22 @@ impl PlatformManifest for HostOpsManifest {
 enum WindowsDefenderMutation {
     Add,
     Remove,
+}
+
+fn render_linux_secret_lookup(query: &SecretLookupQuery) -> InvocationPlan {
+    let mut args = vec![OsString::from("lookup"), OsString::from("--")];
+    for (key, value) in query.attributes() {
+        args.push(OsString::from(key));
+        args.push(OsString::from(value));
+    }
+    InvocationPlan::new(
+        "secret-tool",
+        args,
+        wait::PROBE,
+        StreamPolicy::Capture,
+        PrivilegeClass::ReadOnlyProbe,
+        "Linux secret-tool lookup",
+    )
 }
 
 fn render_windows_defender_status(powershell: &Path, deadline: Duration) -> InvocationPlan {
@@ -467,8 +527,8 @@ fn render_windows_registry(probe: WindowsRegistryProbe) -> InvocationPlan {
 
 fn render_windows_uac_relaunch(spec: &WindowsUacRelaunchSpec) -> InvocationPlan {
     let arg_list = powershell_arg_array_literal(&spec.args);
-    let exe_quoted = powershell_single_quote(&spec.executable.display().to_string());
-    let output_env_quoted = powershell_single_quote(&spec.helper_output_path.display().to_string());
+    let exe_quoted = powershell_single_quote(spec.executable.as_str());
+    let output_env_quoted = powershell_single_quote(spec.helper_output_path.as_str());
     let script = format!(
         "$env:{env_name}={out_lit}; $p = Start-Process -FilePath {exe} -ArgumentList {args} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
         env_name = spec.helper_output_env.as_str(),

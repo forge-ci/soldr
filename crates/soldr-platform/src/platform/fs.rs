@@ -29,3 +29,10 @@ pub mod writers {
 pub mod reflink {
     pub use kernal_api::platform::fs::reflink_file;
 }
+
+/// Construct an `OsString` from arbitrary raw Unix path bytes (including
+/// non-UTF-8 sequences) on Unix hosts, or `None` on Windows.
+#[must_use]
+pub fn os_string_from_raw_unix_bytes(bytes: &[u8]) -> Option<std::ffi::OsString> {
+    crate::platform_imp::fs::os_string_from_raw_unix_bytes(bytes)
+}

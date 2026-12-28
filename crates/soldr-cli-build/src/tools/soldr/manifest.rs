@@ -314,4 +314,25 @@ mod tests {
             .get_args()
             .eq(["prepare", "--target", "aarch64-unknown-linux-gnu"]));
     }
+
+    #[test]
+    fn soldr_manifest_preserves_spaced_and_leading_dash_binary_and_cwd() {
+        let manifest = Manifest::new(
+            SoldrOptions::new("/opt/dir with spaces/-soldr").with_cwd("/tmp/ws with spaces/-repo"),
+        );
+        let cmd = manifest.render(SoldrRequest::CargoMetadataNoDeps);
+        assert_eq!(cmd.get_program(), "/opt/dir with spaces/-soldr");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-repo"))
+        );
+        assert!(cmd.get_args().eq([
+            "--no-cache",
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+        ]));
+    }
 }

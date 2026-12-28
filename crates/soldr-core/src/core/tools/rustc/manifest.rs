@@ -136,4 +136,20 @@ mod tests {
         assert_eq!(envs.get(OsStr::new("SOLDR_PORCELAIN")), Some(&None));
         assert_eq!(envs.get(OsStr::new("RUSTC_WRAPPER")), Some(&None));
     }
+
+    #[test]
+    fn rustc_preserves_spaced_and_leading_dash_paths() {
+        let manifest = Manifest::new(RustcOptions {
+            executable: RustcExecutable::Path(Path::new("/opt/rust tools/-rustc")),
+            working_dir: Some(Path::new("/tmp/ws with spaces/-dir")),
+            ..RustcOptions::default()
+        });
+        let cmd = manifest.render(Request::VersionLine);
+        assert_eq!(cmd.get_program(), "/opt/rust tools/-rustc");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-dir"))
+        );
+        assert!(cmd.get_args().eq(["-V"]));
+    }
 }

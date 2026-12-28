@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::container::{
     ContainerCleanupMode, ContainerClient, ContainerCommand, ContainerCopySpec, ContainerEngine,
-    ContainerId, ContainerOptions, ContainerPath, ContainerRunSpec, ImageRef, MountMode, MountSpec,
-    ResourceLimits, VolumeName,
+    ContainerId, ContainerOptions, ContainerPath, ContainerRunSpec, HostCopyPath, HostMountPath,
+    ImageRef, MountMode, MountSpec, ResourceLimits, VolumeName,
 };
 use super::host::{
     DesktopOpenLauncher, DesktopOpenSpec, DevDriveState, HostOpsClient, LddFlavor, SafePath,
@@ -169,7 +169,8 @@ fn container_run_preserves_spaces_limits_and_secret_redaction() {
         workdir: Some(ContainerPath::parse("/work").expect("workdir")),
         mounts: vec![
             MountSpec::Bind {
-                host_path: PathBuf::from(r"C:\Users\Alice Smith\My Project"),
+                host_path: HostMountPath::parse(r"C:\Users\Alice Smith\My Project")
+                    .expect("host mount"),
                 container_path: ContainerPath::parse("/work").expect("work"),
                 mode: MountMode::ReadWrite,
             },
@@ -271,7 +272,7 @@ fn container_copy_and_cleanup_render_exact_argv() {
         Arc::clone(&stub),
     );
     let copy_spec = ContainerCopySpec::FromHost {
-        host_path: PathBuf::from("/tmp/dir with spaces/file.txt"),
+        host_path: HostCopyPath::parse("/tmp/dir with spaces/file.txt").expect("host copy"),
         container: ContainerId::parse("build-ctr").expect("id"),
         container_path: ContainerPath::parse("/work/file.txt").expect("dst"),
     };
@@ -306,6 +307,49 @@ fn container_inputs_reject_flag_injection_and_invalid_paths() {
     assert!(VolumeName::parse("bad/volume").is_err());
     assert!(ContainerPath::parse("relative/path").is_err());
     assert!(ContainerPath::parse("/bad:colon").is_err());
+
+    // Host mount paths reject `:` smuggling, empty, and NUL, while allowing Windows drive prefix
+    // and preserving POSIX backslashes verbatim.
+    assert!(HostMountPath::parse("").is_err());
+    assert!(HostMountPath::parse("/tmp/a:b").is_err());
+    assert!(HostMountPath::parse("/tmp/a:/work:ro").is_err());
+    assert!(HostMountPath::parse(r"C:\repo:ro").is_err());
+    assert!(HostMountPath::parse("/tmp/a\0b").is_err());
+    assert!(HostMountPath::parse(r"C:\Users\dev\repo").is_ok());
+
+    let posix_backslash = HostMountPath::parse(r"/tmp/dir\with\backslash").expect("posix mount");
+    let client = ContainerClient::default();
+    let plan = client.plan_run(&ContainerRunSpec {
+        image: ImageRef::parse("alpine:3.20").expect("image"),
+        workdir: None,
+        mounts: vec![MountSpec::Bind {
+            host_path: posix_backslash,
+            container_path: ContainerPath::parse("/work").expect("work"),
+            mode: MountMode::ReadOnly,
+        }],
+        env: Vec::new(),
+        resources: ResourceLimits::default(),
+        remove_on_exit: true,
+        command: ContainerCommand::Exec {
+            program: OsString::from("true"),
+            args: Vec::new(),
+        },
+        stream_policy: StreamPolicy::Capture,
+        deadline: Duration::from_secs(30),
+    });
+    assert!(
+        lossy_args(&plan).contains(&r"/tmp/dir\with\backslash:/work:ro".to_owned()),
+        "POSIX backslashes must not be rewritten to `/`: {:?}",
+        lossy_args(&plan)
+    );
+
+    // Host copy paths reject leading `-`, `:`, empty, and NUL.
+    assert!(HostCopyPath::parse("").is_err());
+    assert!(HostCopyPath::parse("-L").is_err());
+    assert!(HostCopyPath::parse("--archive").is_err());
+    assert!(HostCopyPath::parse("/tmp/foo:bar").is_err());
+    assert!(HostCopyPath::parse("/tmp/foo\0bar").is_err());
+    assert!(HostCopyPath::parse(r"C:\temp\out.bin").is_ok());
 }
 
 // ---------------------------------------------------------------------------
@@ -584,9 +628,17 @@ fn host_storage_and_dev_drive_probes_preserve_spaces() {
     assert_eq!(plans[0].program(), "fsutil");
     assert_eq!(lossy_args(&plans[0]), ["devdrv", "query", "C:"]);
     assert_eq!(plans[2].program(), "df");
-    assert_eq!(lossy_args(&plans[2]), ["-Pk", "/mnt/my dir"]);
+    assert_eq!(lossy_args(&plans[2]), ["-Pk", "--", "/mnt/my dir"]);
     assert_eq!(plans[3].program(), "du");
-    assert_eq!(lossy_args(&plans[3]), ["-sk", "/tmp/dir with spaces"]);
+    assert_eq!(lossy_args(&plans[3]), ["-sk", "--", "/tmp/dir with spaces"]);
+    assert_eq!(
+        lossy_args(&client.plan_disk_free(Path::new("-leading-dash-mnt"))),
+        ["-Pk", "--", "-leading-dash-mnt"]
+    );
+    assert_eq!(
+        lossy_args(&client.plan_directory_usage(Path::new("-leading-dash-dir"))),
+        ["-sk", "--", "-leading-dash-dir"]
+    );
 }
 
 #[test]
@@ -603,14 +655,15 @@ fn privileged_uac_relaunch_desktop_open_and_secret_lookup_enforce_boundaries() {
     assert!(EnvVarName::parse("FOO; whoami").is_err());
     assert!(EnvVarName::parse("123BAD").is_err());
 
-    let uac_spec = WindowsUacRelaunchSpec {
-        powershell: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-        executable: PathBuf::from(r"C:\Program Files\Soldr's Dir\soldr.exe"),
-        args: vec!["optimize".to_owned(), "path with spaces".to_owned()],
-        helper_output_path: PathBuf::from(r"C:\Temp\out's.json"),
-        helper_output_env: EnvVarName::parse("SOLDR_HELPER_OUT").expect("valid env"),
-        deadline: Duration::from_secs(300),
-    };
+    let uac_spec = WindowsUacRelaunchSpec::new(
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        Path::new(r"C:\Program Files\Soldr's Dir\soldr.exe"),
+        vec!["optimize".to_owned(), "path with spaces".to_owned()],
+        Path::new(r"C:\Temp\out's.json"),
+        EnvVarName::parse("SOLDR_HELPER_OUT").expect("valid env"),
+        Duration::from_secs(300),
+    )
+    .expect("valid uac spec");
     let open_spec = DesktopOpenSpec::new(
         DesktopOpenLauncher::WindowsRundll32Url,
         "https://example.test/my docs",
@@ -681,7 +734,55 @@ fn privileged_uac_relaunch_desktop_open_and_secret_lookup_enforce_boundaries() {
 
     assert_eq!(plans[2].privilege(), PrivilegeClass::ReadOnlyProbe);
     assert_eq!(plans[2].program(), "secret-tool");
-    assert_eq!(lossy_args(&plans[2]), ["lookup", "service", "soldr"]);
+    assert_eq!(lossy_args(&plans[2]), ["lookup", "--", "service", "soldr"]);
+}
+
+#[test]
+fn uac_relaunch_and_desktop_open_reject_unsafe_inputs() {
+    let client = HostOpsClient::new();
+    for bad in ["", "   ", "C:\\a\nb.exe", "C:\\a\rb.exe", "C:\\a\0b.exe"] {
+        assert!(
+            WindowsUacRelaunchSpec::new(
+                r"C:\Windows\powershell.exe",
+                Path::new(bad),
+                vec![],
+                Path::new(r"C:\Temp\out.json"),
+                EnvVarName::parse("SOLDR_HELPER_OUT").expect("env"),
+                Duration::from_secs(30),
+            )
+            .is_err(),
+            "UAC executable {bad:?} must be rejected"
+        );
+        assert!(
+            WindowsUacRelaunchSpec::new(
+                r"C:\Windows\powershell.exe",
+                Path::new(r"C:\soldr.exe"),
+                vec![],
+                Path::new(bad),
+                EnvVarName::parse("SOLDR_HELPER_OUT").expect("env"),
+                Duration::from_secs(30),
+            )
+            .is_err(),
+            "UAC helper output path {bad:?} must be rejected"
+        );
+    }
+    assert!(
+        DesktopOpenSpec::new(DesktopOpenLauncher::MacOsOpen, "-a", Duration::from_secs(5)).is_err()
+    );
+    assert!(DesktopOpenSpec::new(
+        DesktopOpenLauncher::LinuxXdgOpen,
+        "--version",
+        Duration::from_secs(5)
+    )
+    .is_err());
+
+    let leading_dash_val_query =
+        SecretLookupQuery::new(vec![("service".to_owned(), "-leading-val".to_owned())])
+            .expect("query");
+    assert_eq!(
+        lossy_args(&client.plan_linux_secret_lookup(&leading_dash_val_query)),
+        ["lookup", "--", "service", "-leading-val"]
+    );
 }
 
 #[test]

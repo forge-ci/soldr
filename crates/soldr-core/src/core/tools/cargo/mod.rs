@@ -152,6 +152,40 @@ pub enum MessageFormat {
     JsonDiagnosticRenderedAnsi,
 }
 
+/// Validated Cargo `--config <KEY=VALUE|PATH.toml>` override entry.
+///
+/// Rejects empty inputs, leading `-` (flag smuggling), NUL/CR/LF control
+/// characters, and bare tokens that are neither a `KEY=VALUE` assignment nor a
+/// `.toml` file path.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CargoConfigOverride(String);
+
+impl CargoConfigOverride {
+    pub fn parse(raw: impl AsRef<str>) -> Result<Self, &'static str> {
+        let raw = raw.as_ref();
+        if raw.trim().is_empty() || raw.starts_with('-') || raw.contains(['\0', '\r', '\n']) {
+            return Err(
+                "cargo --config override must be non-empty, not start with `-`, and contain no NUL/newlines",
+            );
+        }
+        let is_kv = raw
+            .split_once('=')
+            .is_some_and(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty());
+        let is_toml_path = raw.ends_with(".toml");
+        if !is_kv && !is_toml_path {
+            return Err(
+                "cargo --config override must be a `KEY=VALUE` pair or `.toml` config path",
+            );
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MetadataRequest<'a> {
     pub format: MetadataFormat,
@@ -160,7 +194,7 @@ pub struct MetadataRequest<'a> {
     pub manifest_path: Option<&'a Path>,
     pub filter_platform: Option<&'a str>,
     pub features: FeatureSelection,
-    pub config_overrides: Vec<String>,
+    pub config_overrides: Vec<CargoConfigOverride>,
 }
 
 #[derive(Clone, Debug, Default)]
