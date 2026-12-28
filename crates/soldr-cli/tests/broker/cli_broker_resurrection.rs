@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const POLL: Duration = Duration::from_millis(50);
+const POLL: Duration = Duration::from_millis(15);
 /// Wall-clock envelope for one resurrection scenario. Sized for what the
 /// scenario actually contains, not for a hang: the expired-lease case
 /// injects a 30 s pause into the stale owner
@@ -66,6 +66,49 @@ fn front_door_capturing_stderr(home: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     command
+}
+
+/// Resolve the isolated broker lease SQLite database path for `home`, matching
+/// the environment `front_door_capturing_stderr` passes to child processes.
+fn broker_lease_database_path(home: &Path) -> std::path::PathBuf {
+    let _env_guard = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _home = soldr_core::test_util::ScopedEnv::set(soldr_cli::core::EnvKey::Home, home);
+    let _userprofile =
+        soldr_core::test_util::ScopedEnv::set(soldr_cli::core::EnvKey::Userprofile, home);
+    let _cache_dir =
+        soldr_core::test_util::ScopedEnv::remove(soldr_cli::core::EnvKey::SoldrCacheDir);
+    soldr_cli::broker_identity::ResolvedBrokerEndpoint::resolve()
+        .expect("resolve isolated broker endpoint")
+        .lease_database_path
+}
+
+/// Adjust `broker_lease.expires_ms` relative to wall-clock now so lease-expiry
+/// tests exercise the real SQLite expiry/takeover/fencing paths without
+/// sleeping through the full 5s production `LEASE_DURATION`.
+fn set_broker_lease_expiry_from_now(home: &Path, offset_ms: i64) {
+    let lease_db = broker_lease_database_path(home);
+    let conn =
+        soldr_cli::cache_lib::sqlite_open::open_read_write(&lease_db, Duration::from_secs(5))
+            .unwrap_or_else(|e| panic!("open broker lease db {}: {e}", lease_db.display()));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix epoch")
+        .as_millis() as i64;
+    let target_ms = now_ms.saturating_add(offset_ms).max(1) as u64;
+    let updated = conn
+        .execute(
+            "UPDATE broker_lease SET expires_ms = ?1 WHERE singleton = 1",
+            rusqlite::params![target_ms],
+        )
+        .unwrap_or_else(|e| panic!("update broker lease expiry {}: {e}", lease_db.display()));
+    assert_eq!(
+        updated,
+        1,
+        "expected active broker_lease row in {}",
+        lease_db.display()
+    );
 }
 
 fn wait_for_child(child: &mut Child, deadline: Instant) -> Option<std::process::ExitStatus> {
@@ -535,7 +578,7 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
     let stopped_observed = wait_for_path(&stopped, deadline);
     let stale_owner_marked_replacement = replacement_ready.exists();
     if stopped_observed {
-        std::thread::sleep(Duration::from_secs(6));
+        set_broker_lease_expiry_from_now(&home, -100);
     }
 
     let mut replacement_owner = front_door_capturing_stderr(&home);
@@ -746,10 +789,10 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
     let ready = home.join("lease-acquired");
     let stopped_owner_stderr = home.join("stopped-owner.stderr");
     let mut stopped_owner = front_door(&home)
-        // Longer than the five-second lease, but short enough that the
-        // resumed owner reaches its fence check promptly even when the OS
-        // restarts an interrupted sleep with its remaining duration.
-        .env_key(soldr_cli::core::EnvKey::SoldrTestBrokerLeasePauseMs, "6000")
+        // Long enough for the test to observe `ready` and SIGSTOP the owner
+        // before it resumes, while short enough that the resumed owner reaches
+        // its fence check promptly after SIGCONT.
+        .env_key(soldr_cli::core::EnvKey::SoldrTestBrokerLeasePauseMs, "1500")
         .env_key(
             soldr_cli::core::EnvKey::SoldrTestBrokerLeaseReadyFile,
             &ready,
@@ -774,6 +817,10 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
         .status()
         .expect("SIGSTOP lease owner");
     assert!(stop.success(), "could not SIGSTOP lease owner");
+    // Shorten the stopped owner's live lease so the replacement still observes
+    // an unexpired lease (fenced against the live SIGSTOP'd owner) and then
+    // takes over via real wall-clock expiry without waiting a full 5s.
+    set_broker_lease_expiry_from_now(&home, 150);
 
     let mut replacement = front_door(&home)
         .spawn()
@@ -836,19 +883,37 @@ impl Drop for SlowStageBrokerCleanup {
 fn broker_starts_after_uncontended_image_staging_outlives_lease() {
     let home = common::unique_temp_dir("broker-slow-image-stage");
     let cleanup = SlowStageBrokerCleanup(home.clone());
+    let ready = home.join("post-sync-ready");
+    let resume = home.join("post-sync-resume");
     let marker = home.join("post-sync-delay-completed");
     let mut command = front_door_capturing_stderr(&home);
-    command.env_key(
-        soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncPauseMs,
-        "6000",
+    command
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncPauseMs,
+            "60000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncReady,
+            &ready,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncResume,
+            &resume,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncMarker,
+            &marker,
+        );
+    let stager = PausedStager {
+        child: Some(common::tracked_child::spawn_tracked(&mut command).expect("spawn front door")),
+        resume,
+    };
+    assert!(
+        wait_for_path(&ready, Instant::now() + COLD_START_WAIT),
+        "front door never reached post-sync pause"
     );
-    command.env_key(
-        soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncMarker,
-        &marker,
-    );
-    let output = common::tracked_child::spawn_tracked(&mut command)
-        .expect("spawn front door")
-        .wait_bounded(COLD_START_WAIT);
+    set_broker_lease_expiry_from_now(&home, -100);
+    let output = stager.finish();
     let log = wait_for_successful_bind(&home, Instant::now() + Duration::from_secs(15));
     drop(cleanup);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -933,7 +998,7 @@ fn stale_image_stager_does_not_replace_a_successor_after_lease_takeover() {
         wait_for_path(&ready, Instant::now() + Duration::from_secs(60)),
         "first owner never reached stage"
     );
-    std::thread::sleep(Duration::from_secs(6));
+    set_broker_lease_expiry_from_now(&home, -100);
     let mut second = front_door_capturing_stderr(&home);
     let second = common::tracked_child::spawn_tracked(&mut second)
         .expect("spawn successor")

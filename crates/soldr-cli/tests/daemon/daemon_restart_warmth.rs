@@ -361,10 +361,11 @@ fn depgraph_snapshot_mtime(cache_dir: &Path) -> Option<std::time::SystemTime> {
         if name == "depgraph.bin" || name == "depgraph.entries" {
             return true;
         }
-        path.parent()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .is_some_and(|parent| parent == "depgraph.entries")
+        // Incremental depgraph journals live nested under
+        // `depgraph.entries/kv/<namespace>/*.bin`, not directly inside
+        // `depgraph.entries/`.
+        path.components()
+            .any(|component| component.as_os_str() == "depgraph.entries")
     }
     fn newest(dir: &Path, found: &mut Option<std::time::SystemTime>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -391,18 +392,28 @@ fn depgraph_snapshot_mtime(cache_dir: &Path) -> Option<std::time::SystemTime> {
 /// Block until a depgraph save lands, or `budget` elapses.
 ///
 /// "Lands" means the snapshot appears, or an existing one is rewritten with a
-/// newer mtime. Expiry is deliberately not an assertion: when the save already
-/// ran during the preceding build there is no further write to observe, and
-/// the caller's own orphan-count assertion is what decides the outcome either
-/// way.
+/// newer mtime. During a multi-unit build, zccache's 100ms batch poller
+/// (`DEPGRAPH_SAVE_BATCH_POLL`) typically persists incremental entries before
+/// `soldr cargo check` returns; when an artifact is already present on entry,
+/// only wait a short settle window for any trailing post-build flush rather
+/// than burning the full 15s ceiling waiting for a write that already landed.
+/// Expiry is deliberately not an assertion: the caller's own orphan-count
+/// assertion decides the outcome either way.
 fn wait_for_depgraph_save(cache_dir: &Path, budget: Duration) {
+    const POLL: Duration = Duration::from_millis(25);
+    const SETTLE_IF_PRESENT: Duration = Duration::from_millis(500);
+
     let baseline = depgraph_snapshot_mtime(cache_dir);
-    let deadline = Instant::now() + budget;
+    let wait = match baseline {
+        Some(_) => budget.min(SETTLE_IF_PRESENT),
+        None => budget,
+    };
+    let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         match (depgraph_snapshot_mtime(cache_dir), baseline) {
             (Some(_), None) => return,
             (Some(current), Some(before)) if current > before => return,
-            _ => std::thread::sleep(Duration::from_millis(100)),
+            _ => std::thread::sleep(POLL),
         }
     }
 }

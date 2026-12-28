@@ -21,7 +21,19 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<soldr_fetch::SignalWebSocketTransport>;
 const IO_LIMIT: Duration = Duration::from_secs(2);
 
-pub async fn run(config: Config, key: HostKey, mut shutdown: watch::Receiver<bool>) -> Result<()> {
+pub async fn run(config: Config, key: HostKey, shutdown: watch::Receiver<bool>) -> Result<()> {
+    run_with_heartbeat_interval(config, key, shutdown, Duration::from_secs(HEARTBEAT_S)).await
+}
+
+/// Integration-test entry point allowing a shorter heartbeat cadence without
+/// altering the 5s production `HEARTBEAT_S` protocol default.
+#[doc(hidden)]
+pub async fn run_with_heartbeat_interval(
+    config: Config,
+    key: HostKey,
+    mut shutdown: watch::Receiver<bool>,
+    heartbeat_interval: Duration,
+) -> Result<()> {
     let url = config.connect_url()?.to_string();
     std::fs::create_dir_all(&config.state_dir)?;
     let listener = TcpListener::bind(config.health_bind).await?;
@@ -36,7 +48,8 @@ pub async fn run(config: Config, key: HostKey, mut shutdown: watch::Receiver<boo
                 &url,
                 "opening outbound WebSocket",
             )?;
-            let result = session_with_status(&config, &key, &url, &mut backoff).await;
+            let result =
+                session_with_status(&config, &key, &url, &mut backoff, heartbeat_interval).await;
             // Errors contain no received message bodies, signatures or close reasons.
             let detail = result
                 .err()
@@ -71,6 +84,7 @@ async fn session_with_status(
     key: &HostKey,
     url: &str,
     backoff: &mut Backoff,
+    heartbeat_interval: Duration,
 ) -> Result<()> {
     let mut socket = connect(config, key, url).await?;
     Status::write(
@@ -80,10 +94,8 @@ async fn session_with_status(
         "hello sent; signal protocol has no authentication acknowledgement",
     )?;
     let started = kernal_api::rt::tokio::time::Instant::now();
-    let mut interval = kernal_api::rt::tokio::time::interval_at(
-        started + Duration::from_secs(HEARTBEAT_S),
-        Duration::from_secs(HEARTBEAT_S),
-    );
+    let mut interval =
+        kernal_api::rt::tokio::time::interval_at(started + heartbeat_interval, heartbeat_interval);
     interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
     loop {
         kernal_api::rt::tokio::select! {
