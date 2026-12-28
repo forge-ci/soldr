@@ -12,10 +12,7 @@
 //! shim digest in `CARGO_TARGET_*_LINKER` also gives the wrapper cache a
 //! stable identity for its exact content.
 
-use crate::core::{
-    suppress_windows_console_window, CommandTargetEnvExt as _, EnvFamily, SoldrError, SoldrPaths,
-    TargetEnvKey,
-};
+use crate::core::{CommandTargetEnvExt as _, EnvFamily, SoldrError, SoldrPaths, TargetEnvKey};
 use kernal_api::hash::Sha256Hasher;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -653,9 +650,15 @@ fn linker_candidate_identity(injection: &LinkerInjection) -> Vec<u8> {
     for candidate in candidates {
         identity.extend_from_slice(candidate.as_bytes());
         identity.push(0);
-        let mut command = Command::new(&candidate);
-        command.arg("--version");
-        suppress_windows_console_window(&mut command);
+        let Ok(passthrough) = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::LinkerOrCompiler,
+            &candidate,
+        ) else {
+            identity.push(0xff);
+            continue;
+        };
+        let mut command =
+            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, &["--version"]);
         match crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE) {
             Ok(output) => {
                 identity.extend_from_slice(&output.stdout);

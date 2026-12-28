@@ -538,10 +538,15 @@ fn managed_clang_finds_host_runtime(clang: &Path) -> bool {
 /// [`HOST_RUNTIME_PROBES`] file, `Some(false)` when one comes back bare, and
 /// `None` when the compiler could not be run or failed.
 fn probe_host_runtime(compiler: &Path) -> Option<bool> {
+    let passthrough = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LinkerOrCompiler,
+        compiler,
+    )
+    .ok()?;
     for file in HOST_RUNTIME_PROBES {
-        let mut command = std::process::Command::new(compiler);
-        command.arg(format!("-print-file-name={file}"));
-        crate::core::suppress_windows_console_window(&mut command);
+        let arg = format!("-print-file-name={file}");
+        let mut command =
+            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, &[arg.as_str()]);
         let output =
             crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
         if !output.status.success() {

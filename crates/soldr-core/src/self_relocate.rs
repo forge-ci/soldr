@@ -1,12 +1,11 @@
 use crate::core::CommandEnvExt as _;
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths};
 use kernal_api::hash::Sha256Hasher;
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -82,13 +81,18 @@ pub fn maybe_reexec_from_runtime(raw_args: &[String]) -> Result<Option<i32>, Sol
     let relocated_exe = ensure_relocated_exe_in(&runtime_root, &current_exe)?;
     run_periodic_runtime_gc(&paths, Some(&relocated_exe));
 
-    let mut command = Command::new(&relocated_exe);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::MulticallDispatch,
+        &relocated_exe,
+    )?
+    .render_strings(
+        crate::core::ChildEnvPolicy::Passthrough,
+        raw_args.get(1..).unwrap_or_default(),
+    );
     command
-        .args(raw_args.iter().skip(1))
         .env_key(crate::core::EnvKey::SoldrRelocatedExe, "1")
         .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
         .env_key(crate::core::EnvKey::SoldrOriginalExe, &current_exe);
-    suppress_windows_console_window(&mut command);
     let status =
         crate::platform::wait::status_for(&mut command, crate::platform::wait::WHOLE_COMMAND)?;
     Ok(Some(status.code().unwrap_or(1)))

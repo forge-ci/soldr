@@ -295,7 +295,9 @@ pub fn write_fake_tool(dir: &Path, name: &str, stdout: &str, stderr: &str, code:
         std::fs::write(&path, body).expect("write fake tool");
         // `PermissionsExt::set_mode` is unix-only; go through chmod instead
         // of a cfg'd import (platform boundary, soldr#2493).
-        let mut chmod = Command::new("chmod");
+        let mut chmod =
+            crate::core::ManagedCommand::new("chmod", crate::core::ChildEnvPolicy::Probe)
+                .into_command();
         chmod.arg("755").arg(&path);
         let output = command_output_with_timeout(&mut chmod, "chmod 755").expect("chmod");
         assert!(output.status.success(), "chmod 755 {}", path.display());

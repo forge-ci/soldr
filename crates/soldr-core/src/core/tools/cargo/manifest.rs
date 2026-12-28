@@ -8,8 +8,8 @@ use std::time::Duration;
 use super::{
     BuildProfile, BuildRequest, CargoDeadline, CargoEnvKind, CargoExecutable, CargoGcCleanRequest,
     CargoOptions, CargoRequest, CheckRequest, ClippyRequest, FeatureSelection, FetchRequest,
-    InstallCrateSpec, InstallRequest, MessageFormat, MetadataFormat, MetadataRequest,
-    OfflinePolicy, PackageScope, TargetFilter, TestRequest, ToolchainInvocation,
+    InstallCrateSpec, InstallRequest, LocateProjectRequest, MessageFormat, MetadataFormat,
+    MetadataRequest, OfflinePolicy, PackageScope, TargetFilter, TestRequest, ToolchainInvocation,
 };
 use crate::core::tools::ToolManifest;
 use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand};
@@ -341,6 +341,16 @@ fn render_fetch(cmd: &mut Command, req: &FetchRequest<'_>) {
     push_manifest_path(cmd, req.manifest_path);
 }
 
+fn render_locate_project(cmd: &mut Command, req: LocateProjectRequest) {
+    cmd.arg("locate-project");
+    if req.workspace {
+        cmd.arg("--workspace");
+    }
+    if req.plain {
+        cmd.args(["--message-format", "plain"]);
+    }
+}
+
 fn render_request_args(cmd: &mut Command, request: &CargoRequest<'_>) {
     match request {
         CargoRequest::Metadata(req) => render_metadata(cmd, req),
@@ -350,6 +360,7 @@ fn render_request_args(cmd: &mut Command, request: &CargoRequest<'_>) {
         CargoRequest::Clippy(req) => render_clippy(cmd, req),
         CargoRequest::Install(req) => render_install(cmd, req),
         CargoRequest::Fetch(req) => render_fetch(cmd, req),
+        CargoRequest::LocateProject(req) => render_locate_project(cmd, *req),
         CargoRequest::GcClean(req) => {
             cmd.args(render_gc_clean_args(req));
         }
@@ -538,6 +549,15 @@ mod tests {
                 "/tmp/stage",
                 "--force",
             ]
+        );
+
+        let locate_cmd = manifest.render(CargoRequest::LocateProject(LocateProjectRequest {
+            workspace: true,
+            plain: true,
+        }));
+        assert_eq!(
+            args_of(&locate_cmd),
+            vec!["locate-project", "--workspace", "--message-format", "plain"]
         );
     }
 

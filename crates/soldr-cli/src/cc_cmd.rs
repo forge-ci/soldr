@@ -7,9 +7,8 @@
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths};
 
 #[derive(Debug, Clone, clap::Args)]
 #[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
@@ -169,14 +168,19 @@ pub(crate) async fn run(args: CcArgs, language: Language) -> Result<i32, SoldrEr
         Language::C => &tools.cc,
         Language::Cxx => &tools.cxx,
     };
-    let mut command = Command::new(compiler);
-    command.args(&tools.compiler_args);
-    command.args(&args.args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LinkerOrCompiler,
+        compiler,
+    )?
+    .render_prefixed_strings(
+        crate::core::ChildEnvPolicy::Passthrough,
+        &tools.compiler_args,
+        &args.args,
+    );
     command.env_key(
         crate::core::EnvKey::Path,
         path_with_prepend(&tools.bin_dir)?,
     );
-    suppress_windows_console_window(&mut command);
 
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|error| {

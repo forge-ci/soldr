@@ -109,6 +109,12 @@ pub enum ChildEnvPolicy<'a> {
     /// - preserves caller environment intentionally (porcelain, wrappers, etc.)
     /// - suppresses Windows console windows
     GlobalDelegation,
+    /// Reviewed transparent passthrough (e.g. multicall shims, linkers/compilers,
+    /// `soldr exec`, Cargo front-door, broker daemon, remote test harnesses)
+    /// constructed through `core::tools::passthrough`:
+    /// - preserves caller environment intentionally
+    /// - suppresses Windows console windows (`CREATE_NO_WINDOW`)
+    Passthrough,
 }
 
 /// A [`std::process::Command`] constructed with an explicit [`ChildEnvPolicy`].
@@ -250,6 +256,9 @@ fn apply_policy(command: &mut Command, policy: ChildEnvPolicy<'_>) {
         }
         ChildEnvPolicy::GlobalDelegation => {
             command.env_key(EnvKey::SoldrGlobalDelegating, "1");
+            suppress_windows_console_window(command);
+        }
+        ChildEnvPolicy::Passthrough => {
             suppress_windows_console_window(command);
         }
     }
@@ -415,5 +424,15 @@ mod tests {
             },
         )
         .expect("acquire rustup lock");
+    }
+
+    #[test]
+    fn passthrough_policy_preserves_caller_env_without_mutations() {
+        let cmd = ManagedCommand::new("clang", ChildEnvPolicy::Passthrough);
+        let envs = env_map(&cmd);
+        assert!(
+            envs.is_empty(),
+            "Passthrough must not inject or scrub caller env vars: {envs:?}"
+        );
     }
 }

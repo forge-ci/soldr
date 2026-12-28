@@ -27,7 +27,8 @@ struct FrontDoorBuildSession {
 
 impl FrontDoorBuildSession {
     fn begin(
-        prepared: &mut PreparedCargo,
+        prepared: &PreparedCargo,
+        command: &mut std::process::Command,
         profile: &mut crate::startup_profile::WrapperProfile,
     ) -> Result<Self, SoldrError> {
         // Start session correlation only after every fallible pre-cargo
@@ -36,7 +37,7 @@ impl FrontDoorBuildSession {
         // BuildSessionEnd and clear build_active, so a rejected preflight cannot
         // strand daemon maintenance in the "build active" state.
         let session_id = generate_build_session_id();
-        prepared.command.env_key(
+        command.env_key(
             crate::core::EnvKey::SoldrBuildSessionId,
             session_id.to_string(),
         );
@@ -178,12 +179,15 @@ impl FrontDoorBuildSession {
     }
 }
 
-fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> CargoRunResult {
+fn run_child_cargo(
+    mut command: std::process::Command,
+    prepared: &PreparedCargo,
+    setup: &FrontDoorSetup,
+) -> CargoRunResult {
     // soldr#2924: one nested-Cargo guard, shared by whichever mode spawns Cargo.
     let guard = NestedCargoGuard::for_front_door(setup.nested_cargo_mode);
     let guard = guard.as_ref();
     let cargo_wait_timeout = setup.cargo_wait_timeout;
-    let command = &mut prepared.command;
     if prepared.porcelain {
         // `--porcelain` / `SOLDR_PORCELAIN` takes precedence over every other
         // capture mode: its whole contract is that the child's bytes never
@@ -196,7 +200,7 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
             .unwrap_or_else(|| disk::cargo_disk_space_probe_path(&prepared.args));
         let label = porcelain::command_string(&prepared.args);
         run_command_capturing_porcelain(
-            command,
+            &mut command,
             &target_dir,
             cargo_wait_timeout,
             guard,
@@ -211,7 +215,7 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
             .target_dir_for_hooks(&prepared.args)
             .unwrap_or_else(|| disk::cargo_disk_space_probe_path(&prepared.args));
         run_command_capturing_cargo_json(
-            command,
+            &mut command,
             &target_dir,
             cargo_wait_timeout,
             guard,
@@ -225,7 +229,7 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
         // observed inherited-stdio spawn instead because its Job Object
         // discovery must be wired at spawn.
         run_command_capturing_diagnostic_tail(
-            command,
+            &mut command,
             cargo_wait_timeout,
             guard,
             &prepared.fresh_units,
@@ -647,9 +651,9 @@ fn emit_final_reports(
     porcelain_report: Option<&porcelain::PorcelainReport>,
 ) {
     if status.success() {
-        install_notice::report(
+        install_notice::report_with_root(
             &prepared.args,
-            &prepared.command,
+            prepared.install_root.as_deref(),
             started_at_ms,
             prepared.porcelain,
         );

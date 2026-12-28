@@ -1,6 +1,5 @@
 //! Dispatch supported ordinary builds to the signed-in Forge CI worker.
 
-use crate::core::CommandEnvExt as _;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,6 +9,9 @@ use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 
 use super::wire::{Action, Blob, Capabilities, Start};
 use super::{artifacts, control, snapshot, Client};
+use crate::core::tools::cargo::{Cargo, CargoRequest, LocateProjectRequest};
+use crate::core::tools::passthrough::{PassthroughCommand, PassthroughKind};
+use crate::core::ChildEnvPolicy;
 
 pub(crate) mod remote_only;
 mod test_local;
@@ -221,8 +223,10 @@ async fn try_run_remote(
     finish_client_timing(&root, &session.id, started, attestation_ms, true);
     // Keep the downloaded executable alive until the user's program exits.
     crate::exit_guard::mark_spoke();
-    let status = kernal_api::rt::tokio::process::Command::new(&executable)
-        .args(&parsed.trailing)
+    let std_cmd = PassthroughCommand::from_program(PassthroughKind::RemoteTestHarness, &executable)
+        .map_err(io::Error::other)?
+        .render_strings(ChildEnvPolicy::Passthrough, &parsed.trailing);
+    let status = kernal_api::rt::tokio::process::Command::from(std_cmd)
         .status()
         .await;
     Ok(Some(match status {
@@ -836,13 +840,11 @@ async fn workspace_subdirectory(root: &Path, cwd: &Path) -> Option<String> {
         .replace(std::path::MAIN_SEPARATOR, "/");
     snapshot::relative_path(&relative).ok()?;
     let tool = crate::binaries::resolve_toolchain_binary("cargo").ok()?;
-    let mut probe = std::process::Command::new(&tool);
+    let mut probe = Cargo::new(&tool).render_request(CargoRequest::LocateProject(
+        LocateProjectRequest::WORKSPACE_PLAIN,
+    ));
+    probe.current_dir(cwd);
     crate::binaries::apply_resolved_toolchain_homes(&mut probe, &tool);
-    probe
-        .args(["locate-project", "--workspace", "--message-format", "plain"])
-        .env_remove_key(crate::core::EnvKey::Makeflags)
-        .env_remove_key(crate::core::EnvKey::CargoMakeflags)
-        .current_dir(cwd);
     let result = kernal_api::rt::tokio::process::Command::from(probe)
         .output()
         .await

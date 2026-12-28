@@ -122,8 +122,17 @@ async fn run_downloaded_tests(
     for (executable, cwd) in tests {
         let path = output.join(&executable);
         eprintln!("Running {}", executable);
-        let mut command = kernal_api::rt::tokio::process::Command::new(path);
-        command.current_dir(cwd).args(test_args);
+        let std_cmd = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
+            &path,
+        )
+        .map_err(io::Error::other)?
+        .render_request(crate::core::tools::passthrough::PassthroughRequest {
+            env_policy: crate::core::ChildEnvPolicy::Passthrough,
+            forwarded: crate::core::tools::passthrough::ForwardedArgv::Strings(test_args),
+            working_dir: Some(&cwd),
+        });
+        let mut command = kernal_api::rt::tokio::process::Command::from(std_cmd);
         crate::exit_guard::mark_spoke();
         let status = command.status().await?;
         if !status.success() {

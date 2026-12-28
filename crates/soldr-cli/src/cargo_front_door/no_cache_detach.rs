@@ -13,7 +13,7 @@
 //! directory entry without changing the shared file attributes.
 
 use crate::core::CommandEnvExt as _;
-use crate::core::{command_output_with_timeout, suppress_windows_console_window, SoldrError};
+use crate::core::{command_output_with_timeout, SoldrError};
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
@@ -119,13 +119,21 @@ fn build_no_cache_metadata_probe(
     args: &[String],
     child_command: &std::process::Command,
 ) -> std::process::Command {
-    let mut probe = std::process::Command::new(tool);
-    probe.args(["metadata", "--format-version", "1", "--no-deps"]);
+    let mut probe = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        tool,
+    )
+    .map(|cmd| {
+        cmd.render_str_slices(
+            crate::core::ChildEnvPolicy::Probe,
+            &["metadata", "--format-version", "1", "--no-deps"],
+        )
+    })
+    .unwrap_or_else(|_| {
+        crate::core::ManagedCommand::new(tool, crate::core::ChildEnvPolicy::Probe).into_command()
+    });
     probe.args(cargo_metadata_passthrough_args(args));
     crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
-    suppress_windows_console_window(&mut probe);
-    probe.env_remove_key(crate::core::EnvKey::Makeflags);
-    probe.env_remove_key(crate::core::EnvKey::CargoMakeflags);
 
     // Match the already-prepared child environment. This carries the selected
     // toolchain, SDK variables, and explicit removals without forwarding the
@@ -727,7 +735,12 @@ mod probe_scrub_tests {
 
     #[test]
     fn no_cache_metadata_probe_scrubs_inherited_wrappers_and_porcelain() {
-        let mut child = std::process::Command::new("/usr/bin/cargo");
+        let mut child = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+            "/usr/bin/cargo",
+        )
+        .expect("cargo passthrough")
+        .render_empty(crate::core::ChildEnvPolicy::Passthrough);
         child
             .env_key(crate::core::EnvKey::RustcWrapper, "/broken/wrapper")
             .env_key(crate::core::EnvKey::RustcWorkspaceWrapper, "/broken/ws")

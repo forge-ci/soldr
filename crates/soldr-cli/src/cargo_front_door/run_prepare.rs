@@ -12,7 +12,7 @@ struct PreparedCargo {
     explicit_toolchain: Option<String>,
     paths: SoldrPaths,
     cargo: PathBuf,
-    command: std::process::Command,
+    install_root: Option<PathBuf>,
     cache_plan: CargoCachePlan,
     subcommand_kind: subcommand::CargoSubcommandKind,
     build_like_cargo: bool,
@@ -87,7 +87,7 @@ async fn prepare_child_cargo(
     normalized: &NormalizedArgs,
     cache_enabled: bool,
     profile: &mut crate::startup_profile::WrapperProfile,
-) -> Result<PreparedCargo, SoldrError> {
+) -> Result<(PreparedCargo, std::process::Command), SoldrError> {
     let explicit = normalized.explicit_toolchain.as_deref();
     let ResolvedCargoToolchain {
         build_like_cargo,
@@ -206,7 +206,7 @@ fn assemble_prepared_cargo(
     library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
     dylint_nested_library_build: Option<crate::dylint_library_store::NestedLibraryBuildGuard>,
     profile: &mut crate::startup_profile::WrapperProfile,
-) -> Result<PreparedCargo, SoldrError> {
+) -> Result<(PreparedCargo, std::process::Command), SoldrError> {
     let capture_cargo_artifacts = run_pre_spawn_checks(
         &mut command,
         &cache_plan,
@@ -224,31 +224,35 @@ fn assemble_prepared_cargo(
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
         zthreads_fallback::environment_mentions_zthreads(),
     );
-    Ok(PreparedCargo {
-        args,
-        explicit_toolchain: normalized.explicit_toolchain.clone(),
-        paths,
-        cargo,
+    let install_root = install_notice::resolve_root(&args, &command);
+    Ok((
+        PreparedCargo {
+            args,
+            explicit_toolchain: normalized.explicit_toolchain.clone(),
+            paths,
+            cargo,
+            install_root,
+            cache_plan,
+            subcommand_kind,
+            build_like_cargo,
+            cache_enabled_for_cargo: cache_enabled,
+            dylint_entrypoint,
+            dylint_dependency_cook: normalized.dylint_dependency_cook,
+            dylint_plan,
+            cargo_job_budget,
+            capture_cargo_artifacts,
+            fresh_units,
+            capture_for_diagnostics,
+            porcelain: porcelain::enabled(),
+            unrecorded_debug_warning: child_path.unrecorded_debug_warning,
+            _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
+            _dylint_shim_guard: child_path.dylint_shim_guard,
+            _dylint_library_handoff: library_handoff,
+            _dylint_published_libraries: published_libraries,
+            dylint_nested_library_build,
+        },
         command,
-        cache_plan,
-        subcommand_kind,
-        build_like_cargo,
-        cache_enabled_for_cargo: cache_enabled,
-        dylint_entrypoint,
-        dylint_dependency_cook: normalized.dylint_dependency_cook,
-        dylint_plan,
-        cargo_job_budget,
-        capture_cargo_artifacts,
-        fresh_units,
-        capture_for_diagnostics,
-        porcelain: porcelain::enabled(),
-        unrecorded_debug_warning: child_path.unrecorded_debug_warning,
-        _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
-        _dylint_shim_guard: child_path.dylint_shim_guard,
-        _dylint_library_handoff: library_handoff,
-        _dylint_published_libraries: published_libraries,
-        dylint_nested_library_build,
-    })
+    ))
 }
 
 /// A Dylint library build may use the nightly already prepared by its parent
@@ -474,7 +478,11 @@ fn build_child_cargo_command(
     // `compute_subcommand_env_overrides` for the full rule set.
     let subcommand_env_overrides = compute_subcommand_env_overrides(args);
 
-    let mut command = std::process::Command::new(spec.cargo);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        spec.cargo,
+    )?
+    .render_empty(crate::core::ChildEnvPolicy::Passthrough);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
     let runner = if spec.test_admission.is_enabled() {
         crate::test_capacity_runner::config_option(&command, args)?

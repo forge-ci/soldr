@@ -94,19 +94,28 @@ pub(super) fn notice_line(binary: &Path, on_path: bool) -> String {
     }
 }
 
+/// Pre-compute the `cargo install` root from the child command before spawning,
+/// so moving the `Command` into an observed runner never loses `CARGO_HOME`.
+pub(super) fn resolve_root(args: &[String], command: &std::process::Command) -> Option<PathBuf> {
+    if super::subcommand::first_cargo_subcommand(args) != Some("install") {
+        return None;
+    }
+    let child_env = |key: crate::core::EnvKey| child_env_var(command, key);
+    install_root(args, &child_env)
+}
+
 /// After a successful `cargo install`, name each binary it wrote (stderr), or
 /// record them for the porcelain JSON.
-pub(super) fn report(
+pub(super) fn report_with_root(
     args: &[String],
-    command: &std::process::Command,
+    root: Option<&Path>,
     started_at_ms: i64,
     porcelain: bool,
 ) {
     if super::subcommand::first_cargo_subcommand(args) != Some("install") {
         return;
     }
-    let child_env = |key: crate::core::EnvKey| child_env_var(command, key);
-    let Some(root) = install_root(args, &child_env) else {
+    let Some(root) = root else {
         return;
     };
     let bin_dir = root.join("bin");

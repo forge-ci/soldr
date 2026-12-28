@@ -336,12 +336,21 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
             .expect("broker executable has a parent");
         let log_file = open_append(&broker_dir.join("broker-spawn.log"))
             .ok_or_else(|| "could not open stable broker spawn log".to_string())?;
-        let mut command = std::process::Command::new(&endpoint.executable_path);
-        command.args(["broker", "serve"]);
-        // soldr#4763: detach the long-lived broker from the caller's ephemeral
-        // workspace directory before exec so removing that workspace cannot
-        // leave the broker with an ENOENT cwd (or block deletion on Windows).
-        command.current_dir(broker_dir);
+        let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::BrokerDaemon,
+            &endpoint.executable_path,
+        )
+        .map_err(|error| error.to_string())?
+        .render_request(crate::core::tools::passthrough::PassthroughRequest {
+            env_policy: crate::core::ChildEnvPolicy::Passthrough,
+            forwarded: crate::core::tools::passthrough::ForwardedArgv::StrSlices(&[
+                "broker", "serve",
+            ]),
+            // soldr#4763: detach the long-lived broker from the caller's ephemeral
+            // workspace directory before exec so removing that workspace cannot
+            // leave the broker with an ENOENT cwd (or block deletion on Windows).
+            working_dir: Some(broker_dir),
+        });
         for (name, value) in broker_spawn_env() {
             crate::core::env::DaemonEnvKey::broker(&name)
                 .expect("filtered broker environment")

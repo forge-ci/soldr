@@ -116,7 +116,7 @@ fn observed_spawn_round_trips_non_unicode_argv() {
     let mut command = std::process::Command::new(&script);
     command.arg(raw);
     let status = run_observed_inheriting_stdio(
-        &mut command,
+        command,
         "non-unicode fixture",
         Some(std::time::Duration::from_secs(30)),
         std::time::Duration::from_secs(10),
@@ -184,7 +184,7 @@ fn observed_spawn_round_trips_non_unicode_env() {
     let mut command = std::process::Command::new(&script);
     command.env_key(crate::core::EnvKey::SoldrNonUnicodeFixture, raw);
     let status = run_observed_inheriting_stdio(
-        &mut command,
+        command,
         "non-unicode env fixture",
         Some(std::time::Duration::from_secs(30)),
         std::time::Duration::from_secs(10),

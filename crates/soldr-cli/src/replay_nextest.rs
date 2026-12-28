@@ -149,8 +149,11 @@ pub(crate) fn run(
             runner.display()
         )));
     }
-    let mut command = Command::new(runner);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
+        runner,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
     inherited.restore_to(&mut command);
     // The runner inherits our output streams and explains its own failure.
     crate::exit_guard::mark_spoke();
@@ -178,7 +181,12 @@ mod tests {
             pid: Some("123".into()),
             role: Some("front-door".into()),
         };
-        let mut command = std::process::Command::new("unused");
+        let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
+            "soldr-replay-nextest-test-runner",
+        )
+        .expect("replay test runner passthrough")
+        .render_empty(crate::core::ChildEnvPolicy::Passthrough);
         inherited.restore_to(&mut command);
         let vars: Vec<_> = command.get_envs().collect();
         assert!(vars.iter().any(

@@ -174,12 +174,14 @@ pub(crate) fn spawn_probe_command(
     args: &[String],
     apply_toolchain_homes: bool,
 ) -> Result<CachedProbeOutput, SoldrError> {
-    let mut command = std::process::Command::new(tool_path);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::ToolchainTrampoline,
+        tool_path,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Probe, args);
     if apply_toolchain_homes {
         crate::binaries::apply_resolved_toolchain_homes(&mut command, tool_path);
     }
-    crate::core::suppress_windows_console_window(&mut command);
     let raw = crate::core::tool_output::run_small_tool(
         &mut command,
         &format!("{} probe", tool_path.display()),

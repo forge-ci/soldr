@@ -472,9 +472,14 @@ fn path_dylint_matches_pin_with_stderr(
     let mut reported = None;
     let mut buffered_stderr = Vec::new();
     for args in [&["dylint", "--version"][..], &["--version"][..]] {
-        let mut command = std::process::Command::new(binary);
-        command.args(args);
-        suppress_windows_console_window(&mut command);
+        let Ok(passthrough) = crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+            binary,
+        ) else {
+            break;
+        };
+        let mut command =
+            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, args);
         let mut attempt_stderr = Vec::new();
         let outcome = crate::core::tool_output::capture_small_tool_with_sinks(
             &mut command,
@@ -540,10 +545,13 @@ fn validate_dylint_path_binary_with_stderr(
     };
     let mut failures = Vec::new();
     let mut buffered_stderr = Vec::new();
+    let passthrough = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        binary,
+    )?;
     for args in probes {
-        let mut command = std::process::Command::new(binary);
-        command.args(*args);
-        suppress_windows_console_window(&mut command);
+        let mut command =
+            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, args);
         let label = args.join(" ");
         let mut attempt_stderr = Vec::new();
         // soldr#3382 / soldr#5012: bounded, output-capturing probe (same 2 s
@@ -605,19 +613,22 @@ fn validate_dylint_link_path_binary_with_stderr(
 ) -> Result<(), SoldrError> {
     let mut failures = Vec::new();
     let mut buffered_stderr = Vec::new();
+    let passthrough = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        binary,
+    )?;
     for argument in [
         "--version",
         crate::fetch::smoke_help_argument("dylint-link"),
     ] {
-        let mut command = std::process::Command::new(binary);
-        command.arg(argument);
+        let mut command =
+            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, &[argument]);
         if let Some(toolchain) = crate::fetch::smoke_rustup_toolchain("dylint-link", host) {
             // Identical to the string this branch set inline before
             // soldr#3274 (`nightly-<host triple>`), now sourced from the one
             // function that defines it.
             command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
         }
-        suppress_windows_console_window(&mut command);
         let mut attempt_stderr = Vec::new();
         // Bounded, output-capturing probe. `command_output_with_timeout_duration`
         // is soldr's sanctioned wall-clock containment for small host probes:

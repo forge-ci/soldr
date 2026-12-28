@@ -7,9 +7,12 @@ crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects raw `std::process::Command::new` calls in production code under
-    /// `crates/soldr-cli/src/`, `crates/soldr-cli-build/src/`, and
-    /// `crates/soldr-fetch/src/` outside the shrinking legacy migration allowlist
-    /// (soldr#5133).
+    /// `crates/soldr-cli/src/`, `crates/soldr-cli-build/src/`,
+    /// `crates/soldr-fetch/src/`, `crates/soldr-core/src/`,
+    /// `crates/soldr-cache/src/`, `crates/soldr-cli-remote/src/`,
+    /// `crates/soldr-daemon/src/`, and `crates/soldr-agent/src/` outside the
+    /// registered `ManagedCommand` owner and shrinking legacy migration
+    /// allowlist (soldr#5133, soldr#5662).
     ///
     /// ### Why is this bad?
     ///
@@ -30,39 +33,13 @@ const BANNED_COMMAND_NEWS: &[&[&str]] = &[
     &["tokio", "process", "Command", "new"],
 ];
 
-/// Shrink-only allowlist of legacy production files not yet migrated to
-/// `ManagedCommand` (soldr#5133). New files and already-migrated files must
-/// NEVER be added here; remove entries as files migrate.
-const UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST: &[&str] = &[
-    "crates/soldr-cli/src/blaze_cmd.rs",
-    "crates/soldr-cli/src/broker_spawn.rs",
-    "crates/soldr-cli/src/cargo_front_door/debug_trace.rs",
-    "crates/soldr-cli/src/cargo_front_door/history_and_timeout.rs",
-    "crates/soldr-cli/src/cargo_front_door/no_cache_detach.rs",
-    "crates/soldr-cli/src/cargo_front_door/output_capture.rs",
-    "crates/soldr-cli/src/cargo_front_door/run_prepare.rs",
-    "crates/soldr-cli/src/cargo_front_door/subcommand_bootstrap.rs",
-    "crates/soldr-cli/src/cc_cmd.rs",
-    "crates/soldr-cli/src/exec_cmd.rs",
-    "crates/soldr-cli/src/ld_cmd.rs",
-    "crates/soldr-cli/src/linker.rs",
-    "crates/soldr-cli/src/linker_shim.rs",
-    "crates/soldr-cli/src/multicall.rs",
-    "crates/soldr-cli/src/probe_cache.rs",
-    "crates/soldr-cli/src/remote_build/auto.rs",
-    "crates/soldr-cli/src/remote_build/auto/test_local.rs",
-    "crates/soldr-cli/src/remote_build/auto/test_runtime.rs",
-    "crates/soldr-cli/src/remote_build/server.rs",
-    "crates/soldr-cli/src/replay_nextest.rs",
-    "crates/soldr-cli/src/soldr_main_external.rs",
-    "crates/soldr-cli/src/toolchain.rs",
-    "crates/soldr-cli/src/toolchain_doctor.rs",
-    "crates/soldr-cli/src/toolchain_ensure.rs",
-    "crates/soldr-cli/src/toolchain_run.rs",
-    "crates/soldr-cli/src/trampoline.rs",
-    "crates/soldr-cli/src/version_trampoline.rs",
-    "crates/soldr-cli/src/wrapper.rs",
-];
+/// Drained legacy migration allowlist (soldr#5133, soldr#5662).
+/// Must remain empty (`0` entries): all workspace production crates route
+/// subprocesses through `ManagedCommand` or typed `ToolManifest` owners.
+const UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST: &[&str] = &[];
+
+/// Registered low-level owner of `ManagedCommand::new`.
+const REGISTERED_COMMAND_OWNERS: &[&str] = &["crates/soldr-core/src/core/managed_command.rs"];
 
 pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
     if ctx.is_test_crate || !filename_is_in_scope(&ctx.file) {
@@ -98,10 +75,21 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     if is_ui_fixture {
         return true;
     }
+    if REGISTERED_COMMAND_OWNERS
+        .iter()
+        .any(|owner| normalized == *owner || normalized.ends_with(&format!("/{owner}")))
+    {
+        return false;
+    }
     let in_target_crate = [
         "crates/soldr-cli/src/",
         "crates/soldr-cli-build/src/",
         "crates/soldr-fetch/src/",
+        "crates/soldr-core/src/",
+        "crates/soldr-cache/src/",
+        "crates/soldr-cli-remote/src/",
+        "crates/soldr-daemon/src/",
+        "crates/soldr-agent/src/",
     ]
     .iter()
     .any(|prefix| normalized.starts_with(prefix) || normalized.contains(&format!("/{prefix}")));
@@ -169,12 +157,52 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
         "crates/soldr-cli/src/pair_cmd.rs",
         "crates/soldr-cli/src/tailnet_cmd.rs",
         "crates/soldr-cli/src/wheel_bundle.rs",
+        "crates/soldr-cli/src/blaze_cmd.rs",
+        "crates/soldr-cli/src/broker_spawn.rs",
+        "crates/soldr-cli/src/cargo_front_door/debug_trace.rs",
+        "crates/soldr-cli/src/cargo_front_door/history_and_timeout.rs",
+        "crates/soldr-cli/src/cargo_front_door/no_cache_detach.rs",
+        "crates/soldr-cli/src/cargo_front_door/output_capture.rs",
+        "crates/soldr-cli/src/cargo_front_door/run_prepare.rs",
+        "crates/soldr-cli/src/cargo_front_door/subcommand_bootstrap.rs",
+        "crates/soldr-cli/src/cc_cmd.rs",
+        "crates/soldr-cli/src/exec_cmd.rs",
+        "crates/soldr-cli/src/ld_cmd.rs",
+        "crates/soldr-cli/src/linker.rs",
+        "crates/soldr-cli/src/linker_shim.rs",
+        "crates/soldr-cli/src/multicall.rs",
+        "crates/soldr-cli/src/probe_cache.rs",
+        "crates/soldr-cli/src/remote_build/auto.rs",
+        "crates/soldr-cli/src/remote_build/auto/test_local.rs",
+        "crates/soldr-cli/src/remote_build/auto/test_runtime.rs",
+        "crates/soldr-cli/src/remote_build/server.rs",
+        "crates/soldr-cli/src/replay_nextest.rs",
+        "crates/soldr-cli/src/soldr_main_external.rs",
+        "crates/soldr-cli/src/toolchain.rs",
+        "crates/soldr-cli/src/toolchain_doctor.rs",
+        "crates/soldr-cli/src/toolchain_ensure.rs",
+        "crates/soldr-cli/src/toolchain_run.rs",
+        "crates/soldr-cli/src/trampoline.rs",
+        "crates/soldr-cli/src/version_trampoline.rs",
+        "crates/soldr-cli/src/wrapper.rs",
+        "crates/soldr-core/src/core/env.rs",
+        "crates/soldr-core/src/core/tool_output.rs",
+        "crates/soldr-core/src/defender.rs",
+        "crates/soldr-core/src/self_relocate.rs",
+        "crates/soldr-core/src/test_util.rs",
+        "crates/soldr-cli-remote/src/attest_snapshot.rs",
+        "crates/soldr-daemon/src/daemon/breach_forensics.rs",
+        "crates/soldr-agent/src/checks.rs",
     ] {
         assert!(
             !UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST.contains(&migrated),
             "migrated file `{migrated}` must never be allowlisted"
         );
     }
+    assert!(
+        UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST.is_empty(),
+        "BAN_RAW_COMMAND_NEW allowlist is drained to 0; never re-add legacy entries (soldr#5662)"
+    );
     for entry in UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST {
         let full = repo_root.join(entry);
         let text = std::fs::read_to_string(&full)
@@ -196,4 +224,35 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
             "stale allowlist entry `{entry}` no longer uses raw Command::new; remove it!"
         );
     }
+}
+
+#[test]
+fn scope_covers_all_workspace_production_crates_except_registered_owners() {
+    for covered in [
+        "crates/soldr-cli/src/wrapper.rs",
+        "crates/soldr-cli-build/src/msvc_host.rs",
+        "crates/soldr-fetch/src/fetch/mod.rs",
+        "crates/soldr-core/src/self_relocate.rs",
+        "crates/soldr-cache/src/cache_lib/save.rs",
+        "crates/soldr-cli-remote/src/attest_snapshot.rs",
+        "crates/soldr-daemon/src/daemon/breach_forensics.rs",
+        "crates/soldr-agent/src/checks.rs",
+    ] {
+        assert!(
+            filename_is_in_scope(covered),
+            "production crate file `{covered}` must be in BAN_RAW_COMMAND_NEW scope"
+        );
+    }
+    assert!(
+        !filename_is_in_scope("crates/soldr-core/src/core/managed_command.rs"),
+        "ManagedCommand owner must be exempted"
+    );
+    assert!(
+        !filename_is_in_scope("crates/soldr-platform/src/platform/ops/mod.rs"),
+        "platform owner crate must remain exempted"
+    );
+    assert!(
+        !filename_is_in_scope("crates/soldr-core/src/core/tool_output_tests.rs"),
+        "test files must remain exempted"
+    );
 }

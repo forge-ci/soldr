@@ -479,8 +479,19 @@ fn exe_filename(binary: &str) -> String {
 /// Run `binary` as the current process: Unix execs (replacing this image),
 /// Windows spawns and waits. Only the failure path returns here on Unix.
 fn exec_with_argv(binary: &Path, args: &[OsString]) -> i32 {
-    let mut command = std::process::Command::new(binary);
-    command.args(args);
+    let mut command = match crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::MulticallDispatch,
+        binary,
+    ) {
+        Ok(passthrough) => {
+            passthrough.render_os_strings(crate::core::ChildEnvPolicy::Passthrough, args)
+        }
+        Err(err) => {
+            eprintln!("clang shim: {err}");
+            crate::exit_guard::mark_spoke();
+            return 126;
+        }
+    };
     match crate::platform::process::spawn::exec_or_status(&mut command) {
         Ok(status) => status.code().map(normalize_exit_code).unwrap_or(1),
         Err(err) => {

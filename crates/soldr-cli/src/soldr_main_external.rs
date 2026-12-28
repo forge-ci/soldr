@@ -134,7 +134,11 @@ async fn run_fetched_tool(
         tool_args
     };
     let mut final_tool_args = tool_args.to_vec();
-    let mut command = std::process::Command::new(&result.binary_path);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::UserExec,
+        &result.binary_path,
+    )?
+    .render_empty(crate::core::ChildEnvPolicy::Passthrough);
     let maturin = if crate_name == "maturin" {
         Some(
             prepare_maturin_child(&mut command, tool_args, &mut final_tool_args, cache_enabled)

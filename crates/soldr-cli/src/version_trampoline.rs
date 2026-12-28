@@ -10,7 +10,7 @@
 //! binary trampoline (#342) and shares only the name.
 
 use crate::core::CommandEnvExt as _;
-use crate::core::{suppress_windows_console_window, SoldrError};
+use crate::core::SoldrError;
 use crate::fetch::VersionSpec;
 
 pub(crate) async fn run(version: &str, args: &[String]) -> Result<i32, SoldrError> {
@@ -41,12 +41,15 @@ pub(crate) async fn run(version: &str, args: &[String]) -> Result<i32, SoldrErro
         );
     }
 
-    let mut command = std::process::Command::new(&result.binary_path);
-    command.args(args).env_key(
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::MulticallDispatch,
+        &result.binary_path,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
+    command.env_key(
         crate::core::EnvKey::SoldrTrampolining,
         env!("CARGO_PKG_VERSION"),
     );
-    suppress_windows_console_window(&mut command);
     // soldr#2024: the pinned soldr inherits our stdio and owns the
     // outcome; this process only relays its exit code.
     crate::exit_guard::mark_spoke();

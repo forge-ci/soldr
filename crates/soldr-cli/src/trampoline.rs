@@ -820,8 +820,11 @@ pub(crate) use config::{cargo_config_digest, discover_cargo_config_files};
 /// Run `binary` as the current process: Unix execs (replacing this image),
 /// Windows spawns and waits. Only the failure path returns here on Unix.
 fn exec_binary(binary: &Path, args: &[String]) -> Result<i32, SoldrError> {
-    let mut command = std::process::Command::new(binary);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::MulticallDispatch,
+        binary,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
     match crate::platform::process::spawn::exec_or_status(&mut command) {
         Ok(status) => Ok(status.code().unwrap_or(1)),
         Err(err) => {

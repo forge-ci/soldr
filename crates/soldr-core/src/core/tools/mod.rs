@@ -14,6 +14,7 @@ pub mod cargo;
 pub mod cargo_stream;
 pub mod dylint;
 pub mod git;
+pub mod passthrough;
 pub mod rustc;
 pub mod rustup;
 pub mod tailscale;

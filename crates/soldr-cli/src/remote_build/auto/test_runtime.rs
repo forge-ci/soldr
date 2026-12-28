@@ -129,11 +129,18 @@ async fn run_request(
         request.sha256,
     )
     .await?;
-    let mut command = kernal_api::rt::tokio::process::Command::new(&executable);
-    command
-        .current_dir(cwd)
-        .args(request.args)
-        .kill_on_drop(true);
+    let std_cmd = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
+        &executable,
+    )
+    .map_err(io::Error::other)?
+    .render_request(crate::core::tools::passthrough::PassthroughRequest {
+        env_policy: crate::core::ChildEnvPolicy::Passthrough,
+        forwarded: crate::core::tools::passthrough::ForwardedArgv::Strings(&request.args),
+        working_dir: Some(&cwd),
+    });
+    let mut command = kernal_api::rt::tokio::process::Command::from(std_cmd);
+    command.kill_on_drop(true);
     test_runtime_env::apply(&mut command, root, request.package_environment)?;
     if request.merged_doctest {
         command.env_key(crate::core::EnvKey::RustdocDoctestBinPath, &executable);
