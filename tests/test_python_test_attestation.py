@@ -386,6 +386,9 @@ def test_ci_yml_python_tests_wires_skip_python_tests_and_keeps_sdist_hosted() ->
     assert ci_mode_out["plan"] == "${{ steps.plan.outputs.plan }}"
     py_job = ci_doc["jobs"]["python-tests"]
     assert "if" not in py_job, "python-tests must stay always-concluding for ci-summary"
+    assert py_job["runs-on"] == "ubuntu-24.04", (
+        "python-tests must stay off saturated Rust forge-pool slots (soldr#5692)"
+    )
     steps = {step.get("name"): step for step in py_job["steps"] if step.get("name")}
     assert (
         steps["Attested Python tests (GATE-008)"]["if"]

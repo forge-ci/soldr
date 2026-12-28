@@ -63,7 +63,7 @@ EXPECTED = {
         "lint-pool": CI_ROUTED_QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": CI_ROUTED,
-        "python-tests": CI_ROUTED,
+        "python-tests": "ubuntu-24.04",
         "windows-e2e-policy": CI_ROUTED_QUICK,
         "e2e-cross-bootstrap-soldr": CI_ROUTED,
         "wheel-cross-policy": CI_ROUTED_QUICK,
@@ -152,6 +152,10 @@ HOSTED_LINUX_EXCEPTIONS = {
         "ci.yml",
         "pr-attest",
     ): "SEC-002 (soldr#5579): external/fork PR attestation must execute strictly on ephemeral GitHub-hosted ubuntu-24.04, never self-hosted runners",
+    (
+        "ci.yml",
+        "python-tests",
+    ): "soldr#5692: pure Python pytest + ripgrep + maturin sdist exceeds forge-quick's 256 MiB / allowlist envelope (RUN-004); offload onto hosted ubuntu-24.04 so scarce 16-vCPU Rust forge-pool Dell slots stay free for compile/test throughput",
 }
 
 

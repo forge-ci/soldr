@@ -718,10 +718,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # soldr#5692: route Python tests off heavy Rust `forge-pool` Dell slots onto
+  # ephemeral `ubuntu-24.04` (matching `pr-attest` above; pytest + apt ripgrep +
+  # maturin sdist exceed `forge-quick`'s 256 MiB / allowlist envelope under RUN-004).
   python-tests:
     name: Python tests
     needs: [ci-mode]
-    runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
