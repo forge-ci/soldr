@@ -450,10 +450,12 @@ struct Running {
     pid: libc::pid_t,
     group: bool,
     kill_on_close: bool,
+    killed: bool,
     reply: Option<OwnedFd>,
 }
 
-fn kill_child(child: &Running) {
+fn kill_child(child: &mut Running) {
+    child.killed = true;
     // SAFETY: the helper has not reaped `pid`, so neither the pid nor its
     // process group id can have been reused.
     unsafe {
@@ -461,6 +463,52 @@ fn kill_child(child: &Running) {
             libc::killpg(child.pid, libc::SIGKILL);
         }
         libc::kill(child.pid, libc::SIGKILL);
+    }
+}
+
+fn drain_reply(child: &mut Running, peer_gone_hint: bool) {
+    loop {
+        let Some(fd) = child.reply.as_ref().map(AsRawFd::as_raw_fd) else {
+            return;
+        };
+        let mut byte = [0u8; 1];
+        // SAFETY: reading one byte into a local buffer.
+        let read = unsafe { libc::recv(fd, byte.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) };
+        if read == 1 {
+            if byte[0] == KILL_BYTE {
+                kill_child(child);
+            } else if byte[0] == TERM_BYTE && child.group {
+                // SAFETY: unreaped leader, so the group id is ours.
+                unsafe { libc::killpg(child.pid, libc::SIGTERM) };
+            }
+        } else if read == 0 {
+            // The caller went away. A bounded run asked for its tree to go
+            // with it; a detached session reaps naturally.
+            if child.kill_on_close {
+                kill_child(child);
+            }
+            child.reply = None;
+            return;
+        } else {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if error.kind() == io::ErrorKind::WouldBlock {
+                if peer_gone_hint {
+                    if child.kill_on_close {
+                        kill_child(child);
+                    }
+                    child.reply = None;
+                }
+                return;
+            }
+            if child.kill_on_close {
+                kill_child(child);
+            }
+            child.reply = None;
+            return;
+        }
     }
 }
 
@@ -563,26 +611,8 @@ fn helper_main(owner: libc::pid_t) -> i32 {
             if revents == 0 {
                 continue;
             }
-            let child = &mut running[*index];
-            let mut byte = [0u8; 1];
-            let fd = child.reply.as_ref().map_or(-1, AsRawFd::as_raw_fd);
-            // SAFETY: reading one byte into a local buffer.
-            let read = unsafe { libc::recv(fd, byte.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) };
-            if read == 1 && byte[0] == KILL_BYTE {
-                kill_child(child);
-            } else if read == 1 && byte[0] == TERM_BYTE {
-                if child.group {
-                    // SAFETY: unreaped leader, so the group id is ours.
-                    unsafe { libc::killpg(child.pid, libc::SIGTERM) };
-                }
-            } else if read == 0 || (read == -1 && revents & (libc::POLLHUP | libc::POLLERR) != 0) {
-                // The caller went away. A bounded run asked for its tree to
-                // go with it; a detached session reaps naturally.
-                if child.kill_on_close {
-                    kill_child(child);
-                }
-                child.reply = None;
-            }
+            let peer_gone_hint = revents & (libc::POLLHUP | libc::POLLERR) != 0;
+            drain_reply(&mut running[*index], peer_gone_hint);
         }
         // Reap.
         if pollfds[1].revents != 0 {
@@ -593,17 +623,60 @@ fn helper_main(owner: libc::pid_t) -> i32 {
             {}
         }
         loop {
-            let mut status = 0;
-            // SAFETY: reaping our own children.
-            let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+            // Peek exited children without reaping (`WNOWAIT`) so the leader's
+            // PID/PGID cannot be reused while we drain any last-instant kill
+            // request and run a final `killpg` sweep against grandchildren
+            // whose `fork()` raced with the first `killpg` (soldr#5711).
+            // SAFETY: zeroed POD out-parameter for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: nonblocking waitid peeking our own children.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_ALL,
+                    0,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == -1 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            // SAFETY: `si_pid` is initialized by waitid when it returns 0;
+            // 0 means no waitable child has exited.
+            let pid = unsafe { info.si_pid() };
             if pid <= 0 {
                 break;
             }
             if let Some(position) = running.iter().position(|child| child.pid == pid) {
-                let child = running.swap_remove(position);
-                if let Some(reply) = child.reply {
-                    let _ = send_with_fds(reply.as_raw_fd(), &status.to_ne_bytes(), &[]);
+                drain_reply(&mut running[position], false);
+                if running[position].killed && running[position].group {
+                    // Leader is already a zombie (cannot fork again) and still
+                    // unreaped (PGID cannot be reused).
+                    // SAFETY: unreaped leader, so the group id is ours.
+                    unsafe { libc::killpg(pid, libc::SIGKILL) };
                 }
+                let mut status = 0;
+                // SAFETY: reaping the specific exited child we just peeked.
+                let reaped = loop {
+                    let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                    if r == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break r;
+                };
+                if reaped == pid {
+                    let child = running.swap_remove(position);
+                    if let Some(reply) = child.reply {
+                        let _ = send_with_fds(reply.as_raw_fd(), &status.to_ne_bytes(), &[]);
+                    }
+                }
+            } else {
+                let mut status = 0;
+                // SAFETY: reaping an untracked child so it never stays a zombie.
+                let _ = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
             }
         }
         // New requests.
@@ -730,14 +803,15 @@ fn serve(
     } else {
         send_with_fds(reply.as_raw_fd(), &out, &[])
     };
-    let child = Running {
+    let mut child = Running {
         pid,
         group: request.flags & FLAG_PGROUP != 0,
         kill_on_close: request.flags & FLAG_KILL_ON_CLOSE != 0,
+        killed: false,
         reply: Some(reply),
     };
     if sent.is_err() {
-        kill_child(&child);
+        kill_child(&mut child);
         return Some(Running {
             reply: None,
             ..child
@@ -839,10 +913,16 @@ struct Launched {
 
 impl Launched {
     fn kill(&self) {
-        if let Some(pidfd) = &self.pidfd {
-            pidfd_kill(pidfd, libc::SIGKILL);
+        // Ask the helper to SIGKILL the entire process group before the leader
+        // can be reaped. Killing only the leader via `pidfd` first races with
+        // helper reaping on SIGCHLD/REAP_POLL_MS, skipping `killpg` and
+        // stranding grandchildren (soldr#5711). Fall back to direct
+        // `pidfd_kill` only when the helper socket cannot accept the request.
+        if !try_signal_request(&self.reply, KILL_BYTE) {
+            if let Some(pidfd) = &self.pidfd {
+                pidfd_kill(pidfd, libc::SIGKILL);
+            }
         }
-        signal_request(&self.reply, KILL_BYTE);
     }
 
     fn read_status(&mut self) -> Result<(), ProcessError> {
@@ -858,11 +938,19 @@ impl Launched {
             match poll_one(self.reply.as_raw_fd(), deadline) {
                 Ok(true) => {
                     if self.read_status().is_err() {
+                        if let Some(pidfd) = &self.pidfd {
+                            pidfd_kill(pidfd, libc::SIGKILL);
+                        }
                         return;
                     }
                 }
                 Ok(false) => {}
-                Err(_) => return,
+                Err(_) => break,
+            }
+        }
+        if self.status.is_none() {
+            if let Some(pidfd) = &self.pidfd {
+                pidfd_kill(pidfd, libc::SIGKILL);
             }
         }
     }
@@ -991,8 +1079,7 @@ pub(crate) fn exit_status(reply: &OwnedFd) -> io::Result<i32> {
     Ok(i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-/// Ask the helper to signal the child's group (`KILL_BYTE` / `TERM_BYTE`).
-pub(crate) fn signal_request(reply: &OwnedFd, byte: u8) {
+fn try_signal_request(reply: &OwnedFd, byte: u8) -> bool {
     // SAFETY: one byte from a local buffer; nonblocking best effort.
     unsafe {
         libc::send(
@@ -1000,8 +1087,13 @@ pub(crate) fn signal_request(reply: &OwnedFd, byte: u8) {
             [byte].as_ptr().cast(),
             1,
             libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        )
-    };
+        ) == 1
+    }
+}
+
+/// Ask the helper to signal the child's group (`KILL_BYTE` / `TERM_BYTE`).
+pub(crate) fn signal_request(reply: &OwnedFd, byte: u8) {
+    let _ = try_signal_request(reply, byte);
 }
 
 pub(crate) fn pidfd_kill(pidfd: &OwnedFd, signal: libc::c_int) {

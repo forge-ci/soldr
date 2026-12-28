@@ -129,22 +129,73 @@ fn missing_program_is_a_spawn_error() {
 fn bounded_timeout_kills_the_child_and_its_group() {
     enable();
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let pidfile_tmp = dir.path().join("grandchild.pid.tmp");
     let pidfile = dir.path().join("grandchild.pid");
-    let script = format!("sleep 600 & echo $! > {}; wait", pidfile.display());
     let started = Instant::now();
     let error = run_bounded_command(
-        SpawnSpec::new("sh").args(["-c", &script]),
-        Duration::from_millis(500),
+        SpawnSpec::new("sh")
+            .arg("-c")
+            .arg("sleep 600 & printf '%s\\n' \"$!\" > \"$1\" && mv \"$1\" \"$2\"; wait")
+            .arg("_")
+            .arg(&pidfile_tmp)
+            .arg(&pidfile),
+        // Generous timeout so loaded ARM64 runners always fork the grandchild
+        // and publish its PID atomically before the deadline fires (soldr#5711).
+        Duration::from_millis(1500),
         1024,
     )
     .expect_err("must time out");
     assert!(matches!(error, BoundedProcessError::TimedOut), "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(15));
     let grandchild = read_pid(&pidfile, Duration::from_secs(5));
-    assert!(
-        wait_gone(grandchild, Duration::from_secs(5)),
-        "group member {grandchild} survived"
-    );
+    if !wait_gone(grandchild, Duration::from_secs(5)) {
+        // SAFETY: clean up leaked grandchild before failing the assertion.
+        unsafe { libc::kill(grandchild as libc::pid_t, libc::SIGKILL) };
+        panic!("group member {grandchild} survived");
+    }
+}
+
+#[test]
+fn concurrent_bounded_timeouts_kill_all_group_members() {
+    // Regression for soldr#5711: simultaneous timeouts through the shared
+    // spawn helper must never race leader reaping against `killpg` and strand
+    // grandchildren.
+    enable();
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let handles: Vec<_> = (0..8)
+        .map(|worker| {
+            let base = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                for round in 0..2 {
+                    let tmp = base.join(format!("gc-{worker}-{round}.pid.tmp"));
+                    let pidfile = base.join(format!("gc-{worker}-{round}.pid"));
+                    let error = run_bounded_command(
+                        SpawnSpec::new("sh")
+                            .arg("-c")
+                            .arg(
+                                "sleep 600 & printf '%s\\n' \"$!\" > \"$1\" && mv \"$1\" \"$2\"; wait",
+                            )
+                            .arg("_")
+                            .arg(&tmp)
+                            .arg(&pidfile),
+                        Duration::from_millis(750),
+                        1024,
+                    )
+                    .expect_err("must time out");
+                    assert!(matches!(error, BoundedProcessError::TimedOut), "{error:?}");
+                    let grandchild = read_pid(&pidfile, Duration::from_secs(5));
+                    if !wait_gone(grandchild, Duration::from_secs(5)) {
+                        // SAFETY: clean up leaked grandchild before failing.
+                        unsafe { libc::kill(grandchild as libc::pid_t, libc::SIGKILL) };
+                        panic!("worker {worker} round {round}: group member {grandchild} survived");
+                    }
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("worker thread panicked");
+    }
 }
 
 #[test]
