@@ -9,6 +9,7 @@ resolved inside the async execution layer, never inside ``render``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import assert_never
@@ -39,9 +40,12 @@ from .git_manifest import (
     Revision,
     RevParseAbsoluteGitDirRequest,
     RevParseGitCommonDirRequest,
+    RevParseGitDirRequest,
     RevParseRequest,
     ShowBlobRequest,
 )
+
+_NUL_NL_RE = re.compile(r"[\x00\r\n]")
 
 
 def _deadline_seconds(deadline: ProbeDeadline) -> float:
@@ -131,6 +135,62 @@ class CommitMetadataRequest:
     commit: CommitId
 
 
+@dataclass(frozen=True)
+class CloneUrl:
+    """Validated Git clone source URL or local repository path."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        raw = self.value
+        if not raw or raw.startswith("-") or _NUL_NL_RE.search(raw):
+            raise ValueError(f"invalid Git clone source: {self.value!r}")
+
+
+def _validate_fs_path(path: Path, label: str) -> None:
+    raw = str(path)
+    if not raw or raw.startswith("-") or _NUL_NL_RE.search(raw):
+        raise ValueError(f"invalid {label}: {path!r}")
+
+
+@dataclass(frozen=True)
+class CloneRequest:
+    """Clone ``source`` into ``dest`` via ``git clone``."""
+
+    source: CloneUrl
+    dest: Path
+    depth: int | None = None
+    quiet: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.dest, "clone destination")
+        if self.depth is not None and (isinstance(self.depth, bool) or self.depth <= 0):
+            raise ValueError(f"clone depth must be positive, got {self.depth!r}")
+
+
+@dataclass(frozen=True)
+class WorktreeAddRequest:
+    """Create a linked worktree via ``git worktree add``."""
+
+    path: Path
+    ref: Revision | None = None
+    detach: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.path, "worktree path")
+
+
+@dataclass(frozen=True)
+class WorktreeRemoveRequest:
+    """Remove a linked worktree via ``git worktree remove``."""
+
+    path: Path
+    force: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.path, "worktree path")
+
+
 AsyncGitRequest = (
     WorktreeStateRequest
     | HeadStateRequest
@@ -140,6 +200,7 @@ AsyncGitRequest = (
     | ChangedPathsRequest
     | CommitMetadataRequest
     | RevParseRequest
+    | RevParseGitDirRequest
     | RevParseGitCommonDirRequest
     | RevParseAbsoluteGitDirRequest
     | MergeBaseRequest
@@ -150,6 +211,9 @@ AsyncGitRequest = (
     | FetchRefRequest
     | LsRemoteRefRequest
     | RestorePathsRequest
+    | CloneRequest
+    | WorktreeAddRequest
+    | WorktreeRemoveRequest
 )
 
 
@@ -290,6 +354,7 @@ _CoreAsyncRequest = (
 
 _ExtendedAsyncReadRequest = (
     RevParseRequest
+    | RevParseGitDirRequest
     | RevParseGitCommonDirRequest
     | RevParseAbsoluteGitDirRequest
     | MergeBaseRequest
@@ -299,7 +364,14 @@ _ExtendedAsyncReadRequest = (
     | LogTimestampsAuthorsRequest
 )
 
-_ExtendedAsyncOpRequest = FetchRefRequest | LsRemoteRefRequest | RestorePathsRequest
+_ExtendedAsyncOpRequest = (
+    FetchRefRequest
+    | LsRemoteRefRequest
+    | RestorePathsRequest
+    | CloneRequest
+    | WorktreeAddRequest
+    | WorktreeRemoveRequest
+)
 
 
 def _render_core_tail(request: _CoreAsyncRequest) -> _RenderedTail:
@@ -340,6 +412,8 @@ def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedT
     match request:
         case RevParseRequest(rev=rev):
             return _RenderedTail("rev_parse", ("rev-parse", rev.value))
+        case RevParseGitDirRequest():
+            return _RenderedTail("rev_parse_git_dir", ("rev-parse", "--git-dir"))
         case RevParseGitCommonDirRequest(absolute=absolute):
             args = (
                 ("rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -370,6 +444,34 @@ def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedT
             assert_never(request)
 
 
+def _render_clone_tail(request: CloneRequest) -> tuple[str, ...]:
+    args: list[str] = ["clone"]
+    if request.quiet:
+        args.append("--quiet")
+    if request.depth is not None:
+        args.extend(("--depth", str(request.depth)))
+    args.extend(("--", request.source.value, str(request.dest)))
+    return tuple(args)
+
+
+def _render_worktree_add_tail(request: WorktreeAddRequest) -> tuple[str, ...]:
+    args: list[str] = ["worktree", "add"]
+    if request.detach:
+        args.append("--detach")
+    args.append(str(request.path))
+    if request.ref is not None:
+        args.append(request.ref.value)
+    return tuple(args)
+
+
+def _render_worktree_remove_tail(request: WorktreeRemoveRequest) -> tuple[str, ...]:
+    args: list[str] = ["worktree", "remove"]
+    if request.force:
+        args.append("--force")
+    args.append(str(request.path))
+    return tuple(args)
+
+
 def _render_extended_op_tail(request: _ExtendedAsyncOpRequest) -> _RenderedTail:
     match request:
         case FetchRefRequest():
@@ -379,6 +481,14 @@ def _render_extended_op_tail(request: _ExtendedAsyncOpRequest) -> _RenderedTail:
         case RestorePathsRequest(paths=paths):
             return _RenderedTail(
                 "restore_paths", ("restore", "--", *(p.value for p in paths))
+            )
+        case CloneRequest():
+            return _RenderedTail("clone", _render_clone_tail(request))
+        case WorktreeAddRequest():
+            return _RenderedTail("worktree_add", _render_worktree_add_tail(request))
+        case WorktreeRemoveRequest():
+            return _RenderedTail(
+                "worktree_remove", _render_worktree_remove_tail(request)
             )
         case _:
             assert_never(request)

@@ -16,26 +16,38 @@ Set ``LLVM_NM``/``LLVM_SYMBOLIZER`` (or ``SOLDR_LLVM_DIR``) when LLVM is not
 on PATH.  The temporary project and all build output are deleted automatically.
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _bootstrap_dir in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_bootstrap_dir) not in sys.path:
+        sys.path.insert(0, str(_bootstrap_dir))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBenchClient,
+    AsyncBenchError,
+    BenchCommandResult,
+    DarwinTarget,
+    ExecutablePath,
+    HexAddress,
 )
+
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 DEFAULT_TARGET = "x86_64-apple-darwin"
 
 
-def tool(name: str, key: EnvKey) -> str:
+def tool(name: str, key: EnvKey) -> ExecutablePath:
     override = _env.get(key)
     candidates = [override] if override else []
     llvm_dir = _env.get(EnvKey.SOLDR_LLVM_DIR)
@@ -58,42 +70,55 @@ def tool(name: str, key: EnvKey) -> str:
         candidates.append(found)
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            return candidate
+            return ExecutablePath(Path(candidate))
     raise RuntimeError(
         f"{name} is required; install LLVM or set LLVM_* / SOLDR_LLVM_DIR"
     )
 
 
-def run(command: list[str], *, cwd: Path) -> str:
-    print("+", " ".join(command))
-    result = run_captured(command, cwd=cwd, text=True, capture_output=True)
-    if result.returncode:
+def _require_ok(result: BenchCommandResult) -> str:
+    print("+", " ".join(result.argv))
+    if result.returncode != 0:
         sys.stderr.write(result.stdout)
         sys.stderr.write(result.stderr)
-        raise RuntimeError(f"command failed ({result.returncode}): {command[0]}")
+        prog = result.argv[0] if result.argv else "<unknown>"
+        raise RuntimeError(f"command failed ({result.returncode}): {prog}")
     return result.stdout + result.stderr
 
 
-def check_target(target: str) -> None:
+async def check_target(
+    target: DarwinTarget,
+    *,
+    client: AsyncBenchClient | None = None,
+) -> None:
+    bench_client = client or AsyncBenchClient()
     with tempfile.TemporaryDirectory(prefix="soldr-darwin-symbols-") as raw:
         project = Path(raw)
         (project / "Cargo.toml").write_text(
-            """[package]\nname = \"darwin-symbol-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = \"line-tables-only\"\nsplit-debuginfo = \"packed\"\n""",
+            '[package]\nname = "darwin-symbol-probe"\nversion = "0.0.0"\n'
+            'edition = "2021"\n\n[profile.release]\ndebug = "line-tables-only"\n'
+            'split-debuginfo = "packed"\n',
             encoding="utf-8",
         )
         src = project / "src"
         src.mkdir()
         (src / "main.rs").write_text(
-            """#[no_mangle]\n#[inline(never)]\npub extern \"C\" fn symbol_probe(value: u64) -> u64 {\n    value.wrapping_mul(37).wrapping_add(11)\n}\n\nfn main() {\n    println!(\"{}\", symbol_probe(7));\n}\n""",
+            '#[no_mangle]\n#[inline(never)]\npub extern "C" fn symbol_probe(value: u64) -> u64 {\n'
+            "    value.wrapping_mul(37).wrapping_add(11)\n}\n\n"
+            'fn main() {\n    println!("{}", symbol_probe(7));\n}\n',
             encoding="utf-8",
         )
 
-        run(["soldr", "build", "--release", "--target", target], cwd=project)
-        binary = project / "target" / target / "release" / "darwin-symbol-probe"
+        try:
+            _require_ok(await bench_client.soldr_darwin_release_build(project, target))
+        except AsyncBenchError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+        binary = project / "target" / target.value / "release" / "darwin-symbol-probe"
         if not binary.is_file():
             raise RuntimeError(f"cross-build did not produce {binary}")
 
-        # The test is specifically executable-only.  Remove all sidecars and
+        # The test is specifically executable-only. Remove all sidecars and
         # object files before inspecting the Mach-O.
         for path in project.rglob("*"):
             if path.is_dir() and path.name.endswith(".dSYM"):
@@ -101,17 +126,19 @@ def check_target(target: str) -> None:
             elif path.is_file() and path.suffix in {".o", ".dwo"}:
                 path.unlink()
 
-        nm = run(
-            [
-                tool("llvm-nm", EnvKey.LLVM_NM),
-                "--defined-only",
-                "--demangle",
-                "--numeric-sort",
-                str(binary),
-            ],
-            cwd=project,
-        )
-        address = next(
+        binary_path = ExecutablePath(binary)
+        try:
+            nm = _require_ok(
+                await bench_client.llvm_nm_defined(
+                    tool("llvm-nm", EnvKey.LLVM_NM),
+                    binary_path,
+                    project,
+                )
+            )
+        except AsyncBenchError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+        address_raw = next(
             (
                 line.split()[0]
                 for line in nm.splitlines()
@@ -119,35 +146,46 @@ def check_target(target: str) -> None:
             ),
             None,
         )
-        if not address:
-            raise RuntimeError(f"{target}: llvm-nm could not find symbol_probe")
-        symbolized = run(
-            [
-                tool("llvm-symbolizer", EnvKey.LLVM_SYMBOLIZER),
-                "--inlining=false",
-                f"--obj={binary}",
-                address,
-            ],
-            cwd=project,
-        )
+        if not address_raw:
+            raise RuntimeError(f"{target.value}: llvm-nm could not find symbol_probe")
+
+        try:
+            symbolized = _require_ok(
+                await bench_client.llvm_symbolizer_address(
+                    tool("llvm-symbolizer", EnvKey.LLVM_SYMBOLIZER),
+                    binary_path,
+                    HexAddress(address_raw),
+                    project,
+                )
+            )
+        except (AsyncBenchError, ValueError) as exc:
+            raise RuntimeError(str(exc)) from exc
+
         if "main.rs" not in symbolized:
             raise RuntimeError(
-                f"{target}: embedded DWARF did not resolve symbol_probe to main.rs"
+                f"{target.value}: embedded DWARF did not resolve symbol_probe to main.rs"
             )
-        print(f"PASS {target}: embedded DWARF resolves symbol_probe in {binary}")
+        print(f"PASS {target.value}: embedded DWARF resolves symbol_probe in {binary}")
 
 
-def main() -> int:
-    targets = [
+async def _main_async() -> int:
+    raw_targets = [
         value.strip()
         for value in _env.get(EnvKey.DARWIN_TARGETS, DEFAULT_TARGET).split(",")
         if value.strip()
     ]
-    for target in targets:
-        if not target.endswith("-apple-darwin"):
-            raise SystemExit(f"invalid Darwin target: {target}")
-        check_target(target)
+    client = AsyncBenchClient()
+    for raw in raw_targets:
+        try:
+            target = DarwinTarget(raw)
+        except ValueError as exc:
+            raise SystemExit(f"invalid Darwin target: {raw}") from exc
+        await check_target(target, client=client)
     return 0
+
+
+def main() -> int:
+    return asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

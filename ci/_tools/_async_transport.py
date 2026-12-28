@@ -29,6 +29,7 @@ from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import
     AsyncCommandStream,
     CancellationToken,
     CleanupState,
+    EnvOverride,
     OutputLimits,
     OutputStream,
     PartialOutputStatus,
@@ -63,6 +64,11 @@ class AsyncToolId(Enum):
     GIT = "git"
     GH = "gh"
     CARGO = "cargo"
+    HOST_PROBE = "host-probe"
+    SOLDR = "soldr"
+    DOCKER = "docker"
+    LLVM_NM = "llvm-nm"
+    LLVM_SYMBOLIZER = "llvm-symbolizer"
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,7 @@ __all__ = [
     "AsyncToolId",
     "CancellationToken",
     "CleanupState",
+    "EnvOverride",
     "OutputLimits",
     "OutputStream",
     "PartialOutputStatus",

@@ -37,36 +37,45 @@ Exit code is non-zero if the lint command itself fails on a non-expect-fail
 scenario, or if --expect-fail does not observe the expected failure.
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
+from typing import Protocol
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+for _bootstrap_dir in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_bootstrap_dir) not in sys.path:
+        sys.path.insert(0, str(_bootstrap_dir))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBenchClient,
+    AsyncBenchError,
+    AsyncCommandTransport,
+    BenchCommandResult,
+    ContainerName,
+    ContainerPath,
+)
+
 FIXTURE_DIR = Path(__file__).resolve().parent / "dylint_fixture"
 APP_MAIN = FIXTURE_DIR / "app" / "src" / "main.rs"
 VIOLATION_FILE = FIXTURE_DIR / "app" / "src" / "violation.rs.disabled"
 
-DYLINT_CMD = ["soldr", "cargo", "dylint", "--all", "--workspace"]
+DYLINT_CMD = ("soldr", "cargo", "dylint", "--all", "--workspace")
 
 # Where `ensure_soldr` puts the binary under test inside the container.
 SOLDR_BIN_DIR = "/target/debug"
+SOLDR_BIN = f"{SOLDR_BIN_DIR}/soldr"
 
 # What `cold` clears, and where. Docker defaults match the paths the
 # soldr-perf-local container actually uses (root home, named /root/.soldr
@@ -112,7 +121,7 @@ class TimedRun:
     """One timed lint invocation."""
 
     elapsed: float
-    result: subprocess.CompletedProcess[str]
+    result: BenchCommandResult
 
 
 @dataclass(frozen=True)
@@ -123,116 +132,119 @@ class Scenario:
     elapsed: float
 
 
-class HostRunner:
-    """Runs the lint command directly on the host."""
+class DylintRunner(Protocol):
+    """Typed execution interface shared by host and Docker runners."""
 
-    def __init__(self) -> None:
+    def display_paths(self, soldr_home: str, driver_dir: str) -> DisplayPaths: ...
+
+    async def run_dylint(self) -> BenchCommandResult: ...
+
+    async def clear_cold_state(self, soldr_home: str, driver_dir: str) -> None: ...
+
+    async def clear_target_only(self) -> None: ...
+
+
+class HostRunner:
+    """Runs the lint command directly on the host via ``AsyncBenchClient``."""
+
+    def __init__(self, *, client: AsyncBenchClient | None = None) -> None:
         self.target_dir = FIXTURE_DIR / "target"
+        self._client = client or AsyncBenchClient()
 
     def display_paths(self, soldr_home: str, driver_dir: str) -> DisplayPaths:
         return DisplayPaths(str(self.target_dir), soldr_home, driver_dir)
 
-    def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        env = _env.child_env(values={EnvKey.CARGO_TARGET_DIR: str(self.target_dir)})
-        return run_captured(
-            argv,
-            cwd=FIXTURE_DIR,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    async def run_dylint(self) -> BenchCommandResult:
+        return await self._client.soldr_dylint_workspace(FIXTURE_DIR, self.target_dir)
 
     @staticmethod
     def _rm_rf(path: Path) -> None:
         if path.exists():
             shutil.rmtree(path, ignore_errors=True)
 
-    def clear_cold_state(self, soldr_home: str, driver_dir: str) -> None:
+    async def clear_cold_state(self, soldr_home: str, driver_dir: str) -> None:
         self._rm_rf(self.target_dir)
         self._rm_rf(Path(os.path.expanduser(soldr_home)))
         self._rm_rf(Path(os.path.expanduser(driver_dir)))
 
-    def clear_target_only(self) -> None:
+    async def clear_target_only(self) -> None:
         self._rm_rf(self.target_dir)
 
 
 class DockerRunner:
-    """Runs the lint command inside the soldr-perf-local container."""
+    """Runs the lint command inside the soldr-perf-local container via direct ``docker exec``."""
 
-    def __init__(self, perf_local: ModuleType, source_root: Path) -> None:
+    def __init__(
+        self,
+        perf_local: ModuleType,
+        source_root: Path,
+        *,
+        client: AsyncBenchClient | None = None,
+    ) -> None:
         self.perf_local = perf_local
         self.source_root = source_root
         # Runners are per-checkout-root since #1835, so the container name has
         # to be derived rather than read off a module-level constant.
-        self.container = perf_local.runner_for(source_root).container
-        self.container_fixture_dir = perf_local.container_workdir(
-            source_root, FIXTURE_DIR
+        self.container: str = str(perf_local.runner_for(source_root).container)
+        self.container_name = ContainerName(self.container)
+        self.container_fixture_dir: str = str(
+            perf_local.container_workdir(source_root, FIXTURE_DIR)
         )
+        self.container_fixture_path = ContainerPath(self.container_fixture_dir)
         self.target_dir = f"{self.container_fixture_dir}/target"
+        self.target_path = ContainerPath(self.target_dir)
+        self.soldr_bin = ContainerPath(SOLDR_BIN)
+        self._client = client or AsyncBenchClient()
 
     def display_paths(self, soldr_home: str, driver_dir: str) -> DisplayPaths:
         return DisplayPaths(self.target_dir, soldr_home, driver_dir)
 
-    def _exec(
-        self,
-        argv: list[str],
-        extra_env: dict[str, str] | None = None,
-        workdir: str | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        command = ["docker", "exec"]
-        for key, value in (extra_env or {}).items():
-            command.extend(["-e", f"{key}={value}"])
-        # Put the freshly-built soldr first on PATH. Prepending inside a shell
-        # rather than passing `-e PATH=...` keeps the image's own PATH (cargo,
-        # rustup) intact instead of forcing us to restate it here.
-        wrapped = ["sh", "-c", f'PATH="{SOLDR_BIN_DIR}:$PATH"; exec "$@"', "sh", *argv]
-        command.extend(
-            ["-w", workdir or self.container_fixture_dir, self.container, *wrapped]
-        )
-        return run_captured(command, capture_output=True, text=True, check=False)
-
-    def ensure_soldr(self) -> None:
+    async def ensure_soldr(self) -> None:
         """Build the soldr under test into the container's target volume.
 
         The soldr-cook-dev image ships a bare Rust toolchain and perf_local
-        only ever invokes `cargo`, so nothing puts `soldr` on PATH -- the
-        benchmark's `soldr cargo dylint` died with exit 127. Build it once,
-        before any timed scenario: soldr is the tool under test, not part of
-        the workload being measured.
-
-        This lands in /target (the runner's cargo target volume), which the
-        cold scenario does not clear -- cold wipes the fixture's target, the
-        soldr state root, and the driver cache.
+        only ever invokes `cargo`, so nothing puts `soldr` on PATH. Build it
+        once, before any timed scenario, and invoke `/target/debug/soldr`
+        directly without any shell wrapper.
         """
         print("[setup] building soldr in container (one-time)...", file=sys.stderr)
-        result = self._exec(
-            ["cargo", "build", "-p", "soldr-cli", "--bin", "soldr"],
-            extra_env={"CARGO_TARGET_DIR": "/target"},
-            workdir="/repo",
-        )
+        try:
+            result = await self._client.docker_build_soldr(self.container_name)
+        except AsyncBenchError as exc:
+            raise RuntimeError(
+                f"failed to build soldr in the container: {exc}"
+            ) from exc
         if result.returncode != 0:
             raise RuntimeError(
                 "failed to build soldr in the container "
                 f"(exit {result.returncode})\n{result.stdout}\n{result.stderr}"
             )
 
-    def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        return self._exec(argv, extra_env={"CARGO_TARGET_DIR": self.target_dir})
+    async def run_dylint(self) -> BenchCommandResult:
+        return await self._client.docker_soldr_dylint(
+            self.container_name,
+            self.container_fixture_path,
+            self.target_path,
+            soldr_bin=self.soldr_bin,
+        )
 
-    def _rm_rf(self, container_path: str) -> None:
-        self._exec(["rm", "-rf", container_path])
+    async def _rm_rf(self, container_path: str) -> None:
+        await self._client.docker_remove_path(
+            self.container_name,
+            self.container_fixture_path,
+            ContainerPath(container_path),
+        )
 
-    def detect_soldr_home(self) -> str | None:
-        """Ask the in-container soldr for its actual state root.
-
-        Official builds use ~/.soldr, development builds ~/.soldr-dev, so
-        guessing is wrong half the time — and passing an explicit
-        `--soldr-home /root/...` from Git Bash on Windows gets mangled by
-        MSYS path conversion (`C:/Program Files/Git/root/...`). Asking the
-        binary sidesteps both problems.
-        """
-        result = self._exec(["soldr", "status"])
+    async def detect_soldr_home(self) -> str | None:
+        """Ask the in-container soldr for its actual state root."""
+        try:
+            result = await self._client.docker_soldr_status(
+                self.container_name,
+                self.container_fixture_path,
+                soldr_bin=self.soldr_bin,
+            )
+        except AsyncBenchError:
+            return None
         if result.returncode != 0:
             return None
         for line in result.stdout.splitlines():
@@ -242,24 +254,24 @@ class DockerRunner:
                     return root
         return None
 
-    def clear_cold_state(self, soldr_home: str, driver_dir: str) -> None:
-        self._rm_rf(self.target_dir)
-        self._rm_rf(soldr_home)
-        self._rm_rf(driver_dir)
+    async def clear_cold_state(self, soldr_home: str, driver_dir: str) -> None:
+        await self._rm_rf(self.target_dir)
+        await self._rm_rf(soldr_home)
+        await self._rm_rf(driver_dir)
 
-    def clear_target_only(self) -> None:
-        self._rm_rf(self.target_dir)
+    async def clear_target_only(self) -> None:
+        await self._rm_rf(self.target_dir)
 
 
-def _run_and_time(runner, label: str) -> TimedRun:
+async def _run_and_time(runner: DylintRunner, label: str) -> TimedRun:
     print(f"[{label}] running: {' '.join(DYLINT_CMD)}", file=sys.stderr)
     start = time.monotonic()
-    result = runner.run(DYLINT_CMD)
+    result = await runner.run_dylint()
     elapsed = time.monotonic() - start
     return TimedRun(elapsed, result)
 
 
-def _fail(label: str, result: subprocess.CompletedProcess[str]) -> int:
+def _fail(label: str, result: BenchCommandResult) -> int:
     print(
         f"error: [{label}] soldr cargo dylint failed (exit {result.returncode})",
         file=sys.stderr,
@@ -269,8 +281,11 @@ def _fail(label: str, result: subprocess.CompletedProcess[str]) -> int:
     return 1
 
 
-def run_bench(
-    runner, soldr_home: str, driver_dir: str, include_warm_clean_target: bool
+async def run_bench(
+    runner: DylintRunner,
+    soldr_home: str,
+    driver_dir: str,
+    include_warm_clean_target: bool,
 ) -> int:
     paths = runner.display_paths(soldr_home, driver_dir)
     scenarios: list[Scenario] = []
@@ -279,15 +294,14 @@ def run_bench(
         f"[cold] clearing: {paths.target_dir}, {paths.soldr_home}, {paths.driver_dir}",
         file=sys.stderr,
     )
-    runner.clear_cold_state(soldr_home, driver_dir)
-    timed = _run_and_time(runner, "cold")
+    await runner.clear_cold_state(soldr_home, driver_dir)
+    timed = await _run_and_time(runner, "cold")
     result = timed.result
     if result.returncode != 0:
         return _fail("cold", result)
     scenarios.append(Scenario("cold", timed.elapsed))
 
-    timed = _run_and_time(runner, "warm")
-
+    timed = await _run_and_time(runner, "warm")
     result = timed.result
     if result.returncode != 0:
         return _fail("warm", result)
@@ -295,8 +309,8 @@ def run_bench(
 
     if include_warm_clean_target:
         print(f"[warm-clean-target] clearing: {paths.target_dir}", file=sys.stderr)
-        runner.clear_target_only()
-        timed = _run_and_time(runner, "warm-clean-target")
+        await runner.clear_target_only()
+        timed = await _run_and_time(runner, "warm-clean-target")
         result = timed.result
         if result.returncode != 0:
             return _fail("warm-clean-target", result)
@@ -320,12 +334,12 @@ def print_table(scenarios: list[Scenario]) -> None:
         print(f"\ncold/warm ratio: {cold / warm:.2f}x")
 
 
-def run_expect_fail(runner) -> int:
-    original = APP_MAIN.read_text()
-    violation = VIOLATION_FILE.read_text()
+async def run_expect_fail(runner: DylintRunner) -> int:
+    original = APP_MAIN.read_text(encoding="utf-8")
+    violation = VIOLATION_FILE.read_text(encoding="utf-8")
     try:
-        APP_MAIN.write_text(violation)
-        timed = _run_and_time(runner, "expect-fail")
+        APP_MAIN.write_text(violation, encoding="utf-8")
+        timed = await _run_and_time(runner, "expect-fail")
         result = timed.result
         combined = f"{result.stdout}\n{result.stderr}"
         if result.returncode == 0:
@@ -351,7 +365,7 @@ def run_expect_fail(runner) -> int:
         print(combined)
         return 0
     finally:
-        APP_MAIN.write_text(original)
+        APP_MAIN.write_text(original, encoding="utf-8")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -393,9 +407,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str]) -> int:
+async def _main_async(
+    argv: list[str],
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> int:
     args = parse_args(argv)
     use_docker = not args.host
+    client = AsyncBenchClient(transport=transport)
 
     if use_docker:
         if not shutil.which("docker"):
@@ -405,26 +424,23 @@ def main(argv: list[str]) -> int:
             return 2
         perf_local = load_perf_local()
         source_root = perf_local.shared_source_root(REPO_ROOT)
-        soldr_home = args.soldr_home or DOCKER_DEFAULT_SOLDR_HOME
-        driver_dir = args.dylint_driver_dir or DOCKER_DEFAULT_DYLINT_DRIVER_DIR
+        soldr_home: str = args.soldr_home or DOCKER_DEFAULT_SOLDR_HOME
+        driver_dir: str = args.dylint_driver_dir or DOCKER_DEFAULT_DYLINT_DRIVER_DIR
         with perf_local.runner_lock(source_root):
             try:
                 image_id = perf_local.ensure_image(REPO_ROOT)
             except RuntimeError as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
-            # ensure_runner takes the Runner descriptor, not the root path
-            # (#1835). Passing the Path fails deep inside with a confusing
-            # "'WindowsPath' object has no attribute 'source_root'".
             perf_local.ensure_runner(perf_local.runner_for(source_root), image_id)
-            runner = DockerRunner(perf_local, source_root)
+            runner = DockerRunner(perf_local, source_root, client=client)
             try:
-                runner.ensure_soldr()
+                await runner.ensure_soldr()
             except RuntimeError as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
             if args.soldr_home is None:
-                detected = runner.detect_soldr_home()
+                detected = await runner.detect_soldr_home()
                 if detected:
                     soldr_home = detected
                     print(
@@ -432,15 +448,25 @@ def main(argv: list[str]) -> int:
                         file=sys.stderr,
                     )
             if args.expect_fail:
-                return run_expect_fail(runner)
-            return run_bench(runner, soldr_home, driver_dir, args.warm_clean_target)
+                return await run_expect_fail(runner)
+            return await run_bench(
+                runner, soldr_home, driver_dir, args.warm_clean_target
+            )
 
-    runner = HostRunner()
+    host_runner = HostRunner(client=client)
     soldr_home = args.soldr_home or HOST_DEFAULT_SOLDR_HOME
     driver_dir = args.dylint_driver_dir or HOST_DEFAULT_DYLINT_DRIVER_DIR
     if args.expect_fail:
-        return run_expect_fail(runner)
-    return run_bench(runner, soldr_home, driver_dir, args.warm_clean_target)
+        return await run_expect_fail(host_runner)
+    return await run_bench(host_runner, soldr_home, driver_dir, args.warm_clean_target)
+
+
+def main(
+    argv: list[str],
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> int:
+    return asyncio.run(_main_async(argv, transport=transport))
 
 
 if __name__ == "__main__":

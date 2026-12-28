@@ -45,7 +45,10 @@ RAW_TOOL_SCAN_DIRS: tuple[str, ...] = (
     ".github/scripts",
     "tools",
     ".claude/hooks",
+    ".claude/skills",
+    "bench",
 )
+RAW_TOOL_EXTRA_FILES: tuple[str, ...] = ("push",)
 
 # Bidirectional zero-slack baselines for raw `git` and `gh` subprocess calls
 # outside `ci/_tools/*_manifest.py`. Pinned at 0/0 (soldr#5659).
@@ -87,6 +90,8 @@ _SUBPROCESS_ARGV_CALLEES: frozenset[str] = frozenset(
         "Popen",
         "run",
         "run_captured",
+        "_run_captured_process",
+        "run_streaming",
         "checked_output",
         "execute_async",
         "AsyncCommandStream.spawn",
@@ -102,6 +107,8 @@ _SUBPROCESS_ARGV_CALLEES: frozenset[str] = frozenset(
 _SUBPROCESS_ARGV_ATTR_TAILS: frozenset[str] = frozenset(
     {
         "run_captured",
+        "_run_captured_process",
+        "run_streaming",
         "checked_output",
         "execute_async",
     }
@@ -116,7 +123,7 @@ _EXEC_VARARG_CALLEES: frozenset[str] = frozenset(
 
 _GIT_BINARIES: frozenset[str] = frozenset({"git", "git.exe"})
 _GH_BINARIES: frozenset[str] = frozenset({"gh", "gh.exe"})
-_ARGS_KW_NAMES: frozenset[str] = frozenset({"args", "argv", "cmd"})
+_ARGS_KW_NAMES: frozenset[str] = frozenset({"args", "argv", "cmd", "command"})
 _PYCACHE_DIRS: frozenset[str] = frozenset({"__pycache__"})
 
 
@@ -196,13 +203,14 @@ def _is_argv_exec_callee(name: str) -> bool:
     return tail in _SUBPROCESS_ARGV_ATTR_TAILS
 
 
-def _extract_argv_arg(call: ast.Call) -> ast.expr | None:
-    if call.args:
-        return call.args[0]
+def _iter_argv_candidate_exprs(call: ast.Call) -> list[ast.expr]:
+    candidates: list[ast.expr] = list(call.args)
     for kw in call.keywords:
         if kw.arg is not None and kw.arg in _ARGS_KW_NAMES:
-            return kw.value
-    return None
+            candidates.append(kw.value)
+        elif isinstance(kw.value, (ast.List, ast.Tuple)):
+            candidates.append(kw.value)
+    return candidates
 
 
 def _scope_bindings(scope: ast.AST) -> tuple[_LocalArgvBinding, ...]:
@@ -240,7 +248,10 @@ def is_manifest_exempt_path(rel_path: str) -> bool:
 
 
 def is_production_scan_path(rel_path: str) -> bool:
-    """Return True for production Python files (keeps ``ci/workspace_test.py``)."""
+    """Return True for production Python files (keeps ``ci/workspace_test.py``
+    and runnable scripts under ``bench/``, including ``bench/test_darwin_symbols.py``)."""
+    if rel_path.startswith("bench/"):
+        return True
     name = PurePosixPath(rel_path).name
     if name.startswith("test_"):
         return False
@@ -264,11 +275,12 @@ def _scan_call_for_raw_tool(
     if callee in _EXEC_VARARG_CALLEES and node.args:
         tool = _classify_program_literal(node.args[0])
     elif _is_argv_exec_callee(callee):
-        arg0 = _extract_argv_arg(node)
-        if arg0 is not None:
-            tool = _classify_argv_expr(arg0)
-            if tool is None and isinstance(arg0, ast.Name):
-                tool = _lookup_binding(bindings, arg0.id)
+        for candidate in _iter_argv_candidate_exprs(node):
+            tool = _classify_argv_expr(candidate)
+            if tool is None and isinstance(candidate, ast.Name):
+                tool = _lookup_binding(bindings, candidate.id)
+            if tool is not None:
+                break
     if tool is None:
         return None
     return RawToolFinding(path=rel_path, line=node.lineno, tool=tool, callee=callee)
@@ -343,6 +355,10 @@ def production_python_files(root: Path = ROOT) -> list[Path]:
             rel = path.relative_to(root).as_posix()
             if is_production_scan_path(rel):
                 files.append(path)
+    for rel_file in RAW_TOOL_EXTRA_FILES:
+        extra = root / rel_file
+        if extra.is_file():
+            files.append(extra)
     return files
 
 

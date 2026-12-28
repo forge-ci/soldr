@@ -33,16 +33,17 @@ pushes with a lease and opens the PR. CI runs the test suites.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import io
 import os
 import re
 import shutil
-import subprocess
 import sys
-import tempfile
-import threading
+import tarfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 PROOFT = (
     "git+https://github.com/forge-ci/prooft@f49ecb6cc4b727617890e00305ec1ca4ecd05d9e"
@@ -51,6 +52,22 @@ EX_TEMPFAIL = 75
 BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
 PIPELINE_GUARD_SKIP_FLAGS = frozenset({"-h", "--help", "--dry-run", "--prove-only"})
 PUSH_ONLY_FLAGS = frozenset({"--local", "--pipeline-fix"})
+
+
+def _load_push_async() -> Any | None:
+    repo_root = Path(__file__).resolve().parent
+    ci_dir = repo_root / "ci"
+    if not (ci_dir / "push_async.py").is_file():
+        return None
+    for sub in ("src", "ci"):
+        candidate = repo_root / sub
+        if candidate.is_dir() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+    try:
+        import push_async
+    except ImportError:
+        return None
+    return push_async
 
 
 def linter_pin(repo_root: Path) -> str:
@@ -65,67 +82,50 @@ def linter_pin(repo_root: Path) -> str:
     return pin[1]
 
 
-def _run_captured_process(
-    argv: Sequence[str],
+async def _run_child_async(
+    cmd: Sequence[str],
     *,
-    timeout: float = 30,
-) -> tuple[int, str]:
-    """Run `argv` capturing stdout via `soldr._process.run_captured` (PY-003),
-    falling back to file-backed capture when `./push` runs standalone."""
-    src_dir = Path(__file__).resolve().parent / "src"
-    if src_dir.is_dir() and str(src_dir) not in sys.path:
-        sys.path.insert(0, str(src_dir))
-    try:
-        from soldr._process import run_captured
-    except ImportError:
-        with (
-            tempfile.TemporaryFile() as out_file,
-            tempfile.TemporaryFile() as err_file,
-        ):
-            proc = subprocess.run(
-                list(argv),
-                stdin=subprocess.DEVNULL,
-                stdout=out_file,
-                stderr=err_file,
-                timeout=timeout,
-                check=False,
+    cwd: Path | None = None,
+    child_env: Mapping[str, str] | None = None,
+) -> int:
+    helper = _load_push_async()
+    if helper is not None:
+        mapped = helper.env_overrides_for(child_env)
+        if mapped.supported:
+            return int(
+                await helper.stream_to_stdio(cmd, cwd=cwd, overrides=mapped.overrides)
             )
-            out_file.seek(0)
-            return proc.returncode, out_file.read().decode("utf-8", errors="replace")
-    proc = run_captured(
-        list(argv),
-        stdin=subprocess.DEVNULL,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        timeout=timeout,
-        check=False,
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=dict(child_env) if child_env is not None else None,
     )
-    return proc.returncode, proc.stdout or ""
-
-
-def _git_out(root: Path, *args: str, timeout: float = 30) -> str | None:
     try:
-        returncode, stdout = _run_captured_process(
-            ["git", "-C", str(root), *args],
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return stdout.strip() if returncode == 0 else None
+        return await proc.wait()
+    except asyncio.CancelledError:
+        proc.terminate()
+        await proc.wait()
+        raise
 
 
 def _main_repo_parent(
     repo_root: Path,
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> Path | None:
     """Resolve the parent directory of the main checkout for a linked Git worktree
     (soldr#5614) so worktrees outside the main repo's parent still locate sibling
     checkouts like `gh-runner`."""
-    common_dir_raw = git(repo_root, "rev-parse", "--git-common-dir")
-    if not common_dir_raw:
+    common_dir: Path | None
+    if git is not None:
+        common_dir_raw = git(repo_root, "rev-parse", "--git-common-dir")
+        common_dir = Path(common_dir_raw) if common_dir_raw else None
+    else:
+        helper = _load_push_async()
+        if helper is None:
+            return None
+        common_dir = asyncio.run(helper.git_common_dir(repo_root))
+    if common_dir is None:
         return None
-    common_dir = Path(common_dir_raw)
     if not common_dir.is_absolute():
         common_dir = repo_root / common_dir
     resolved_common = common_dir.resolve()
@@ -138,7 +138,7 @@ def _main_repo_parent(
 def find_remote_gate(
     repo_root: Path,
     env: Mapping[str, str],
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> Path | None:
     """Locate `gh-runner/scripts/remote-gate.py` via `GH_RUNNER_ROOT`, sibling checkout,
     or the main checkout's sister directory when running in a linked Git worktree."""
@@ -240,10 +240,43 @@ def _evict_old_snapshots(cache: Path, keep_snapshot: Path) -> bool:
         lock_handle.close()
 
 
+def _extract_tar_bytes(tar_bytes: bytes, dest: Path) -> None:
+    """Extract an uncompressed git-archive tarball safely via stdlib ``tarfile``."""
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as archive:
+        archive.extractall(path=dest, filter="data")
+
+
+def _resolve_remote_gate_sha(
+    root: Path,
+    ref: str,
+    git: Callable[..., str | None] | None,
+    helper: Any | None,
+) -> tuple[bool, str | None]:
+    """Return ``(is_git_repo, sha_or_none)`` for ``root`` at ``ref``."""
+    if git is not None:
+        if git(root, "rev-parse", "--git-dir") is None:
+            return False, None
+        if (
+            ref == "origin/main"
+            and git(root, "fetch", "--quiet", "origin", "main", timeout=60) is None
+        ):
+            print(
+                f"push: could not fetch {root} origin/main; using the last fetched one",
+                file=sys.stderr,
+            )
+        return True, git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    if not (root / ".git").exists() or helper is None:
+        return False, None
+    resolved = asyncio.run(helper.resolve_remote_gate_commit(root, ref))
+    if resolved == "":
+        return False, None
+    return True, resolved
+
+
 def fresh_remote_gate(
     worktree_gate: Path,
     env: Mapping[str, str],
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> Path:
     """Run remote-gate from a snapshot of gh-runner `origin/main`, not its working tree.
 
@@ -255,17 +288,14 @@ def fresh_remote_gate(
     """
     root = worktree_gate.parent.parent
     ref = env.get("SOLDR_REMOTE_GATE_REF", "").strip() or "origin/main"
-    if ref == "worktree" or git(root, "rev-parse", "--git-dir") is None:
+    if ref == "worktree":
         return worktree_gate
-    if (
-        ref == "origin/main"
-        and git(root, "fetch", "--quiet", "origin", "main", timeout=60) is None
-    ):
-        print(
-            f"push: could not fetch {root} origin/main; using the last fetched one",
-            file=sys.stderr,
-        )
-    sha = git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    helper = _load_push_async()
+    is_git_repo, sha = _resolve_remote_gate_sha(root, ref, git, helper)
+    if not is_git_repo:
+        return worktree_gate
+
     if not sha:
         print(
             f"push: cannot resolve {ref} in {root}; running its working tree as-is "
@@ -287,20 +317,12 @@ def fresh_remote_gate(
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
     try:
-        archive = subprocess.run(
-            ["git", "-C", str(root), "archive", "--format=tar", sha],
-            capture_output=True,
-            timeout=120,
-            check=True,
-        )
-        subprocess.run(
-            ["tar", "-x", "-C", str(staging)],
-            input=archive.stdout,
-            timeout=120,
-            check=True,
-        )
+        if helper is None:
+            raise OSError("ci/push_async.py is unavailable")
+        tar_bytes = asyncio.run(helper.archive_commit_tar(root, sha))
+        _extract_tar_bytes(tar_bytes, staging)
         staging.rename(snapshot)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
         if not gate.is_file():
             print(
@@ -386,7 +408,7 @@ def soldr_is_paired(env: Mapping[str, str]) -> bool:
 
 
 def _default_run(cmd: list[str]) -> int:
-    return subprocess.run(cmd, check=False).returncode
+    return asyncio.run(_run_child_async(cmd))
 
 
 def run_concurrent_fail_fast(
@@ -399,39 +421,45 @@ def run_concurrent_fail_fast(
     (soldr#4811).
 
     If either process exits non-zero (except remote exit 75, which triggers
-    local fallback), the sibling process is terminated immediately.
+    local fallback), the sibling process is cancelled immediately.
     Returns `(remote_rc, test_rc)`.
     """
-    remote_proc = subprocess.Popen(remote_cmd, cwd=cwd)
-    test_proc = subprocess.Popen(local_test_cmd, cwd=cwd)
-    done = threading.Event()
-    codes: dict[str, int] = {}
+    helper = _load_push_async()
+    if helper is not None:
+        res = asyncio.run(
+            helper.run_concurrent_fail_fast(
+                remote_cmd, local_test_cmd, ex_tempfail=EX_TEMPFAIL, cwd=cwd
+            )
+        )
+        return int(res.remote_rc), int(res.test_rc)
 
-    def _wait(
-        name: str, proc: subprocess.Popen[bytes], peer: subprocess.Popen[bytes]
-    ) -> None:
-        rc = proc.wait()
-        codes[name] = rc
-        if rc != 0 and not (name == "remote" and rc == EX_TEMPFAIL):
-            if peer.poll() is None:
-                peer.terminate()
-            done.set()
+    async def _fallback() -> tuple[int, int]:
+        cwd_str = str(cwd) if cwd is not None else None
+        remote_proc = await asyncio.create_subprocess_exec(*remote_cmd, cwd=cwd_str)
+        test_proc = await asyncio.create_subprocess_exec(*local_test_cmd, cwd=cwd_str)
 
-    t_remote = threading.Thread(
-        target=_wait, args=("remote", remote_proc, test_proc), daemon=True
-    )
-    t_test = threading.Thread(
-        target=_wait, args=("test", test_proc, remote_proc), daemon=True
-    )
-    t_remote.start()
-    t_test.start()
-    t_remote.join()
-    t_test.join()
-    return codes.get("remote", 1), codes.get("test", 1)
+        async def _wait_peer(
+            name: str,
+            proc: asyncio.subprocess.Process,
+            peer: asyncio.subprocess.Process,
+        ) -> int:
+            rc = await proc.wait()
+            if rc != 0 and not (name == "remote" and rc == EX_TEMPFAIL):
+                if peer.returncode is None:
+                    peer.terminate()
+            return rc
+
+        remote_rc, test_rc = await asyncio.gather(
+            _wait_peer("remote", remote_proc, test_proc),
+            _wait_peer("test", test_proc, remote_proc),
+        )
+        return remote_rc, test_rc
+
+    return asyncio.run(_fallback())
 
 
 def _default_exec(cmd: list[str], child_env: Mapping[str, str]) -> int:
-    os.execvpe(cmd[0], cmd, dict(child_env))
+    return asyncio.run(_run_child_async(cmd, child_env=child_env))
 
 
 def _can_skip_remote_for_rust_unchanged(
@@ -591,17 +619,26 @@ def _python_inputs_changed(
     root: Path,
     base: str,
     remote: str,
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> bool:
     """True when any Python source or Python lint config/baseline changed vs base."""
-    diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
-    if diff is None:
-        return True
-    status = git(root, "status", "--porcelain") or ""
-    paths = [line.strip() for line in diff.splitlines() if line.strip()]
-    for line in status.splitlines():
-        if len(line) > 3:
-            paths.append(line[3:].strip())
+    paths: list[str] | None
+    if git is not None:
+        diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
+        if diff is None:
+            return True
+        status = git(root, "status", "--porcelain") or ""
+        paths = [line.strip() for line in diff.splitlines() if line.strip()]
+        for line in status.splitlines():
+            if len(line) > 3:
+                paths.append(line[3:].strip())
+    else:
+        helper = _load_push_async()
+        if helper is None:
+            return True
+        paths = asyncio.run(helper.changed_paths(root, base, remote))
+        if paths is None:
+            return True
     for raw in paths:
         if (
             raw.endswith((".py", ".pyi"))
@@ -635,7 +672,7 @@ class LocalGateFailureSummary:
 class CapturedCommandRun:
     """Return code and combined output captured without pipes."""
 
-    __slots__ = ("returncode", "output")
+    __slots__ = ("output", "returncode")
 
     def __init__(self, returncode: int, output: str) -> None:
         self.returncode = returncode
@@ -670,22 +707,31 @@ def parse_local_gate_failures(output: str) -> LocalGateFailureSummary:
 
 
 def _run_capturing_output(cmd: list[str], cwd: Path) -> CapturedCommandRun:
-    """Run `cmd` capturing output via a temp file (no pipe deadlock) and echo it."""
-    with tempfile.TemporaryFile() as out:
-        proc = subprocess.run(
-            cmd,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            check=False,
+    """Run `cmd` asynchronously capturing bounded stdout+stderr and echo it."""
+    helper = _load_push_async()
+    if helper is not None:
+        res = asyncio.run(helper.run_capturing_output(cmd, cwd))
+        return CapturedCommandRun(returncode=res.returncode, output=res.output)
+
+    async def _fallback() -> CapturedCommandRun:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(cwd),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
-        out.seek(0)
-        text = out.read().decode("utf-8", errors="replace")
-    if text:
-        sys.stdout.write(text)
-        sys.stdout.flush()
-    return CapturedCommandRun(returncode=proc.returncode, output=text)
+        raw_out, _ = await proc.communicate()
+        text = raw_out.decode("utf-8", errors="replace")
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        return CapturedCommandRun(
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            output=text,
+        )
+
+    return asyncio.run(_fallback())
 
 
 def local_python_preflight_argv() -> list[str]:
@@ -709,7 +755,7 @@ def run_local_python_preflight(
     remote: str,
     environ: Mapping[str, str],
     runner: Callable[[list[str]], int] = _default_run,
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> int:
     """Fail fast locally on Ruff, basedpyright 1.40.0, and PY-002/PY-003 before
     offloading to Dell or pushing into CI."""
@@ -766,7 +812,7 @@ def run_local_fast_guards_preflight(
     remote: str,
     environ: Mapping[str, str],
     runner: Callable[[list[str]], int] | None = None,
-    git: Callable[..., str | None] = _git_out,
+    git: Callable[..., str | None] | None = None,
 ) -> int:
     """Run `<2.5s` static guards (and path-scoped target-run ownership tests)
     locally before offloading to Dell or pushing into CI (soldr#5463)."""
@@ -808,7 +854,7 @@ def _run_pipeline_guard(
     ]
     if "--pipeline-fix" in raw_argv:
         cmd.append("--pipeline-fix")
-    return subprocess.run(cmd, env=dict(environ), check=False).returncode
+    return asyncio.run(_run_child_async(cmd, child_env=environ))
 
 
 def main(

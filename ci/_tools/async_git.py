@@ -17,9 +17,12 @@ from typing import assert_never
 
 from ._async_transport import (
     AsyncCommandOutcome,
+    AsyncCommandStream,
     AsyncCommandTransport,
+    AsyncStreamTransport,
     PartialOutputStatus,
     TerminationReason,
+    default_async_stream_transport,
     default_async_transport,
     redact_sensitive,
 )
@@ -31,6 +34,8 @@ from .async_git_manifest import (
     AsyncGitRequest,
     CatFileCommitExistsRequest,
     ChangedPathsRequest,
+    CloneRequest,
+    CloneUrl,
     CommitId,
     CommitMetadataRequest,
     DiffFilter,
@@ -47,9 +52,12 @@ from .async_git_manifest import (
     Revision,
     RevParseAbsoluteGitDirRequest,
     RevParseGitCommonDirRequest,
+    RevParseGitDirRequest,
     RevParseRequest,
     ShowBlobRequest,
     SymbolicRefRequest,
+    WorktreeAddRequest,
+    WorktreeRemoveRequest,
     WorktreeStateRequest,
 )
 from .git import CommitMetadata, HeadState, WorktreeState
@@ -176,9 +184,13 @@ class AsyncGitClient:
         options: AsyncGitOptions | None = None,
         *,
         transport: AsyncCommandTransport | None = None,
+        stream_transport: AsyncStreamTransport | None = None,
     ) -> None:
         self._manifest = AsyncGitManifest(root, options)
         self._transport: AsyncCommandTransport = transport or default_async_transport
+        self._stream_transport: AsyncStreamTransport = (
+            stream_transport or default_async_stream_transport
+        )
 
     @classmethod
     def for_attestation(
@@ -225,6 +237,10 @@ class AsyncGitClient:
         """Return ``WorktreeState.CLEAN`` or ``WorktreeState.DIRTY``."""
         text = await self._run_text(WorktreeStateRequest())
         return WorktreeState.CLEAN if not text else WorktreeState.DIRTY
+
+    async def worktree_status_raw(self) -> str:
+        """Return raw ``git status --porcelain`` text."""
+        return await self._run_text(WorktreeStateRequest())
 
     async def head_state(self) -> HeadState:
         """Return ``HeadState.ATTACHED`` or ``HeadState.DETACHED``."""
@@ -332,6 +348,14 @@ class AsyncGitClient:
             )
         return value
 
+    async def git_dir(self) -> Path | None:
+        """Resolve ``--git-dir`` or return ``None`` when not a Git repository."""
+        run = await self._run(RevParseGitDirRequest())
+        if run.returncode != 0:
+            return None
+        raw = _decode_utf8("rev_parse_git_dir", run.outcome.stdout).strip()
+        return Path(raw) if raw else None
+
     async def git_common_dir(self, *, absolute: bool = False) -> Path | None:
         """Resolve the shared ``--git-common-dir`` path or ``None`` if absent."""
         run = await self._run(RevParseGitCommonDirRequest(absolute=absolute))
@@ -429,4 +453,59 @@ class AsyncGitClient:
     async def restore_paths(self, paths: Sequence[RepoRelPath]) -> bool:
         """Restore working-tree paths; returns True when exit code is 0."""
         run = await self._run(RestorePathsRequest(paths=tuple(paths)))
+        return run.returncode == 0
+
+    async def clone(
+        self,
+        source: CloneUrl,
+        dest: Path,
+        *,
+        depth: int | None = None,
+        quiet: bool = False,
+    ) -> None:
+        """Clone ``source`` into ``dest``."""
+        await self._run_text(
+            CloneRequest(source=source, dest=dest, depth=depth, quiet=quiet)
+        )
+
+    async def clone_stream(
+        self,
+        source: CloneUrl,
+        dest: Path,
+        *,
+        depth: int | None = None,
+        quiet: bool = False,
+    ) -> AsyncCommandStream:
+        """Stream ``git clone`` output as an ``AsyncCommandStream``."""
+        plan = self._manifest.render(
+            CloneRequest(source=source, dest=dest, depth=depth, quiet=quiet)
+        )
+        return await self._stream_transport(plan)
+
+    async def worktree_add(
+        self,
+        path: Path,
+        *,
+        ref: Revision | None = None,
+        detach: bool = False,
+    ) -> None:
+        """Create a linked Git worktree at ``path``."""
+        await self._run_text(WorktreeAddRequest(path=path, ref=ref, detach=detach))
+
+    async def worktree_add_stream(
+        self,
+        path: Path,
+        *,
+        ref: Revision | None = None,
+        detach: bool = False,
+    ) -> AsyncCommandStream:
+        """Stream ``git worktree add`` output as an ``AsyncCommandStream``."""
+        plan = self._manifest.render(
+            WorktreeAddRequest(path=path, ref=ref, detach=detach)
+        )
+        return await self._stream_transport(plan)
+
+    async def worktree_remove(self, path: Path, *, force: bool = False) -> bool:
+        """Remove a linked Git worktree; returns True when exit code is 0."""
+        run = await self._run(WorktreeRemoveRequest(path=path, force=force))
         return run.returncode == 0

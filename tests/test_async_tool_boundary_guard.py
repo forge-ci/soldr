@@ -35,6 +35,19 @@ def test_live_repository_passes_zero_zero_raw_git_gh_and_audits_async_github() -
     assert "ci/_tools/async_github_manifest.py" in migrated_rels
     assert "ci/_tools/async_git.py" in migrated_rels
     assert "ci/_tools/async_git_manifest.py" in migrated_rels
+    assert "ci/_tools/async_bench.py" in migrated_rels
+    assert "ci/_tools/async_bench_manifest.py" in migrated_rels
+
+    prod_rels = {
+        path.relative_to(ROOT).as_posix()
+        for path in guard.production_python_files(ROOT)
+    }
+    assert "push" in prod_rels
+    assert "bench/parent_cache_bench.py" in prod_rels
+    assert "bench/dylint_perf.py" in prod_rels
+    assert "bench/test_darwin_symbols.py" in prod_rels
+    assert ".claude/skills/pr-wait-fast/pr_wait_fast.py" in prod_rels
+
     assert guard.RAW_GIT_BASELINE == {}
     assert guard.RAW_GH_BASELINE == {}
     assert guard.check_tree(ROOT) == []
@@ -91,7 +104,50 @@ def test_only_manifest_modules_are_exempt_and_clients_are_not() -> None:
     assert len(guard.scan_raw_git_gh_source("ci/_tools/git.py", snippet)) == 1
     assert len(guard.scan_raw_git_gh_source("ci/_tools/async_github.py", snippet)) == 1
     assert guard.is_production_scan_path("ci/workspace_test.py") is True
+    assert guard.is_production_scan_path("bench/test_darwin_symbols.py") is True
     assert guard.is_production_scan_path(".github/scripts/test_demo.py") is False
+
+
+def test_blindspot_surfaces_and_multiarg_wrappers_red_to_green(tmp_path: Path) -> None:
+    """soldr#5720: extensionless `push`, `bench/` (incl. `test_darwin_symbols.py`),
+    `.claude/skills/`, and multi-arg wrappers fail RED and pass GREEN once cleaned."""
+    push_file = tmp_path / "push"
+    push_file.write_text(
+        'def _git_out():\n    return _run_captured_process(["git", "status"])\n',
+        encoding="utf-8",
+    )
+    bench_dir = tmp_path / "bench"
+    bench_dir.mkdir()
+    bench_parent = bench_dir / "parent_cache_bench.py"
+    bench_parent.write_text(
+        'run_streaming("clone", ["git", "clone", "--depth", "1", "u", "d"])\n',
+        encoding="utf-8",
+    )
+    bench_darwin = bench_dir / "test_darwin_symbols.py"
+    bench_darwin.write_text(
+        'run(["git", "rev-parse", "HEAD"])\n',
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / ".claude" / "skills" / "pr-wait-fast"
+    skill_dir.mkdir(parents=True)
+    skill_file = skill_dir / "pr_wait_fast.py"
+    skill_file.write_text(
+        'run_captured(["gh", "pr", "checks", "123"])\n',
+        encoding="utf-8",
+    )
+
+    red = guard.check_raw_git_gh_tree(tmp_path)
+    assert any("push:" in v and "raw `git`" in v for v in red), red
+    assert any("bench/parent_cache_bench.py:" in v for v in red), red
+    assert any("bench/test_darwin_symbols.py:" in v for v in red), red
+    assert any(
+        ".claude/skills/pr-wait-fast/pr_wait_fast.py:" in v and "raw `gh`" in v
+        for v in red
+    ), red
+
+    for clean_path in (push_file, bench_parent, bench_darwin, skill_file):
+        clean_path.write_text("# migrated to typed async client\n", encoding="utf-8")
+    assert guard.check_raw_git_gh_tree(tmp_path) == []
 
 
 def test_synthetic_tree_red_to_green_and_bidirectional_ratchet(tmp_path: Path) -> None:
