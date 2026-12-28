@@ -32,9 +32,9 @@ fn make_key(seed: u8) -> CookKey {
     CookKey {
         recipe_hash: [seed; 32],
         target_triple: soldr_cli::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
-        profile: "release".into(),
-        channel: "1.94.1".into(),
-        rustc_version: "rustc 1.94.1 (test)".into(),
+        profile: soldr_core::cargo_args::CargoProfile::Release,
+        channel: Some(soldr_cli::core::ToolchainChannel::parse("1.94.1").unwrap()),
+        rustc_version: soldr_cli::core::RustcVersionLine::parse("rustc 1.94.1 (test)").unwrap(),
     }
 }
 

@@ -22,7 +22,8 @@ use crate::cache_lib::cook_archive::{
 use crate::core::git::{branch_lineage, origin_url};
 use crate::core::tool_output;
 use crate::core::{
-    read_rust_toolchain_manifest, CookConfig, SoldrConfig, SoldrPaths, TargetTriple,
+    read_rust_toolchain_manifest, CookConfig, RustcVersionLine, SoldrConfig, SoldrPaths,
+    TargetTriple, ToolchainChannel,
 };
 use crate::daemon::client::{self, CookLookupOutcome};
 use kernal_api::log::tracing;
@@ -189,9 +190,10 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
     // front door in the same tree -- each `soldr ci-test` stage, for one --
     // would otherwise verify and walk the whole archive to add zero files,
     // about 10 s a time in CI (soldr#3117).
+    let profile = hydrate_profile(args);
     if target_already_cooked(
         &resolve_target_dir(&manifest_dir, args),
-        profile_dir_name(&hydrate_profile_name(args)),
+        profile.target_dir_name(),
     ) {
         return None;
     }
@@ -213,11 +215,10 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
 
     let recipe_hash = compute_recipe_hash_proxy(&manifest_dir)?;
     let triple = resolve_target_triple(&manifest_dir, args)?;
-    let profile_name = hydrate_profile_name(args);
-    let channel = read_rust_toolchain_manifest(&manifest_dir)
+    let channel: Option<ToolchainChannel> = read_rust_toolchain_manifest(&manifest_dir)
         .ok()
         .and_then(|m| m.channel)
-        .unwrap_or_default();
+        .and_then(|raw| ToolchainChannel::parse(&raw).ok());
     let rustc_version = rustc_version_for_hydrate(rustc)?;
     let (origin, lineage) =
         kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir));
@@ -225,9 +226,12 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
         &sock,
         recipe_hash,
         triple,
-        cook_index_profile_name(&profile_name).to_string(),
-        channel,
-        rustc_version,
+        profile.cook_index_name().to_string(),
+        channel
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        rustc_version.into_inner(),
         origin,
         lineage,
     )
@@ -450,9 +454,14 @@ fn resolve_target_triple(manifest_dir: &Path, args: &[String]) -> Option<String>
         .map(|t| t.to_string())
 }
 
+fn hydrate_profile(args: &[String]) -> CargoProfile {
+    let raw = hydrate_profile_name(args);
+    CargoProfile::parse(&raw).unwrap_or(CargoProfile::Dev)
+}
+
 /// cargo profile NAME (the same string cargo passes through to
 /// `[profile.<NAME>]`). Maps to a directory name via
-/// [`profile_dir_name`].
+/// [`CargoProfile::target_dir_name`].
 pub(super) fn resolve_profile_name(args: &[String]) -> String {
     ParsedCargoInvocation::parse(args)
         .effective_profile()
@@ -466,8 +475,10 @@ pub(super) fn resolve_profile_name(args: &[String]) -> String {
 /// `target/release/`; a custom profile uses its own name.
 pub(crate) fn profile_dir_name(profile: &str) -> &str {
     match CargoProfile::parse(profile) {
-        Some(CargoProfile::Dev | CargoProfile::Test) => "debug",
-        Some(CargoProfile::Release | CargoProfile::Bench) => "release",
+        Some(CargoProfile::Dev | CargoProfile::Test) => CargoProfile::Dev.target_dir_name(),
+        Some(CargoProfile::Release | CargoProfile::Bench) => {
+            CargoProfile::Release.target_dir_name()
+        }
         Some(CargoProfile::Custom(_)) | None => profile,
     }
 }
@@ -477,8 +488,10 @@ pub(crate) fn profile_dir_name(profile: &str) -> &str {
 /// finds a `release` one (soldr#4108).
 pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
     match CargoProfile::parse(profile) {
-        Some(CargoProfile::Dev | CargoProfile::Test) => "dev",
-        Some(CargoProfile::Release | CargoProfile::Bench) => "release",
+        Some(CargoProfile::Dev | CargoProfile::Test) => CargoProfile::Dev.cook_index_name(),
+        Some(CargoProfile::Release | CargoProfile::Bench) => {
+            CargoProfile::Release.cook_index_name()
+        }
         Some(CargoProfile::Custom(_)) | None => profile,
     }
 }
@@ -546,7 +559,7 @@ fn explicit_target_scope(args: &[String]) -> Option<String> {
 
 /// `rustc -V` for the cook-index key. A failure is not silent: the hydrate
 /// lookup degrades to a miss, but only after saying why (soldr#3381).
-pub(crate) fn rustc_version_for_hydrate(rustc: &Path) -> Option<String> {
+pub(crate) fn rustc_version_for_hydrate(rustc: &Path) -> Option<RustcVersionLine> {
     let mut stderr = std::io::stderr();
     rustc_version_for_hydrate_with(rustc, &mut stderr, tool_output::default_log_path())
 }
@@ -555,12 +568,12 @@ pub(crate) fn rustc_version_for_hydrate_with(
     rustc: &Path,
     warn: &mut dyn std::io::Write,
     log_path: Option<PathBuf>,
-) -> Option<String> {
+) -> Option<RustcVersionLine> {
     let sinks = tool_output::ToolSinks {
         stderr: &mut *warn,
         log_path,
     };
-    match tool_output::rustc_version_line_with_sinks(rustc, sinks) {
+    match tool_output::rustc_version_line_validated_with_sinks(rustc, sinks) {
         Ok(version) => Some(version),
         Err(error) => {
             let _ = writeln!(

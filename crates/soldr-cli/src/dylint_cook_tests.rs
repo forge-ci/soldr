@@ -32,7 +32,7 @@ fn parses_check_shaped_dylint_cook_scope() {
         "nightly-2026-04-16",
     ]))
     .expect("parse");
-    assert!(parsed.json && parsed.plan_only && parsed.release);
+    assert!(parsed.json && parsed.plan_only && parsed.profile == CargoProfile::Release);
     assert_eq!(parsed.target.as_deref(), Some("aarch64-unknown-linux-gnu"));
     assert!(parsed.workspace && parsed.all_targets);
     assert_eq!(parsed.packages, ["demo"]);

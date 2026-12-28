@@ -438,7 +438,8 @@ mod retention_cap_tests {
         let locked_nested = ns(temp.path(), "locked-nested", 40 * 24 * 3600);
         let unlocked_stale = ns(temp.path(), "unlocked-stale", 40 * 24 * 3600);
 
-        let top_lock_path = locked_top.join(".cargo-lock");
+        let top_lock_path =
+            locked_top.join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name());
         let top_file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -448,7 +449,9 @@ mod retention_cap_tests {
             .unwrap();
         let _top_guard = kernal_api::platform::fs::try_lock_exclusive_owned(top_file).unwrap();
 
-        let nested_lock_path = locked_nested.join("x86_64-unknown-linux-gnu/debug/.cargo-lock");
+        let nested_lock_path = locked_nested
+            .join("x86_64-unknown-linux-gnu/debug")
+            .join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name());
         std::fs::create_dir_all(nested_lock_path.parent().unwrap()).unwrap();
         let nested_file = std::fs::OpenOptions::new()
             .create(true)
@@ -461,14 +464,20 @@ mod retention_cap_tests {
             kernal_api::platform::fs::try_lock_exclusive_owned(nested_file).unwrap();
 
         // Stale unlocked `.cargo-lock` left behind by a finished build.
-        std::fs::write(unlocked_stale.join(".cargo-lock"), b"").unwrap();
+        std::fs::write(
+            unlocked_stale
+                .join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name()),
+            b"",
+        )
+        .unwrap();
         let old = kernal_api::fs::FileTime::from_system_time(
             SystemTime::now() - Duration::from_secs(40 * 24 * 3600),
         );
         for dir in [&locked_top, &locked_nested, &unlocked_stale] {
             for p in [
-                dir.join(".cargo-lock"),
-                dir.join("x86_64-unknown-linux-gnu/debug/.cargo-lock"),
+                dir.join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name()),
+                dir.join("x86_64-unknown-linux-gnu/debug")
+                    .join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name()),
                 dir.join("x86_64-unknown-linux-gnu/debug"),
                 dir.join("x86_64-unknown-linux-gnu"),
                 dir.to_path_buf(),
@@ -496,5 +505,45 @@ mod retention_cap_tests {
             !unlocked_stale.exists(),
             "unlocked stale target must be reclaimed"
         );
+    }
+
+    #[test]
+    fn held_build_and_artifact_locks_protect_pep517_target_without_target_lock() {
+        for kind in [
+            crate::cache_lib::cargo_lock::CargoLockKind::BuildLock,
+            crate::cache_lib::cargo_lock::CargoLockKind::ArtifactLock,
+        ] {
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let paths = SoldrPaths::with_root(temp.path().to_path_buf());
+            let locked = ns(temp.path(), "locked-modern", 40 * 24 * 3600);
+            let lock_path = locked.join("debug").join(kind.file_name());
+            std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)
+                .unwrap();
+            let old = kernal_api::fs::FileTime::from_system_time(
+                SystemTime::now() - Duration::from_secs(40 * 24 * 3600),
+            );
+            for p in [&lock_path, lock_path.parent().unwrap(), locked.as_path()] {
+                let _ = kernal_api::fs::set_file_mtime(p, old);
+            }
+            let guard = kernal_api::platform::fs::try_lock_exclusive_owned(file).unwrap();
+
+            let report = sweep(&paths, SystemTime::now(), ABSOLUTE_MAX_AGE);
+            assert_eq!(report.removed, 0, "{kind}: {report:?}");
+            assert!(
+                locked.join("blob.bin").exists(),
+                "{kind} must protect target"
+            );
+
+            drop(guard);
+            let after = sweep(&paths, SystemTime::now(), ABSOLUTE_MAX_AGE);
+            assert_eq!(after.removed, 1, "{kind}: {after:?}");
+            assert!(!locked.exists(), "unlocked {kind} target must be reclaimed");
+        }
     }
 }

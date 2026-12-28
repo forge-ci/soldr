@@ -99,21 +99,13 @@ fn walk_for_deps_dirs(
 /// yet, so it looks exactly like an orphan; the lock is the only signal that
 /// separates the two. A missing lock file means no cargo ever built here, so
 /// there is nothing to protect.
-fn lock_profile_dir_for_prune(deps_dir: &std::path::Path) -> Option<Option<std::fs::File>> {
-    let lock_path = deps_dir.parent()?.join(".cargo-lock");
-    let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-    else {
-        return Some(None);
-    };
-    match file.try_lock() {
-        Ok(()) => Some(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => None,
-        // An unsupported or failing lock cannot vouch that no build is
-        // running, so keep every file.
-        Err(std::fs::TryLockError::Error(_)) => None,
+fn lock_profile_dir_for_prune(
+    deps_dir: &std::path::Path,
+) -> Option<crate::cache_lib::cargo_lock::CargoLockGuard> {
+    let profile_dir = deps_dir.parent()?;
+    match crate::cache_lib::cargo_lock::probe_dir_shallow(profile_dir) {
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => Some(guard),
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(_)) | Err(_) => None,
     }
 }
 

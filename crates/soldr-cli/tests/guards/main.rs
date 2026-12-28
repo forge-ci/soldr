@@ -15,6 +15,7 @@ mod canonical_profile_plan;
 mod canonical_targets_parity;
 mod canonical_targets_sync;
 mod cargo_args_parser_guard;
+mod cargo_lock_kind_guard;
 mod cfg_test_strip;
 mod cli_ci_test;
 mod cli_lint;

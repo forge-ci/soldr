@@ -35,6 +35,8 @@ use crate::cache_lib::target_registry::RegistryError;
 use crate::core::wire::{prost_tagged_bytes, proto, WireDecodeError, REDB_TAG_PROST};
 use prost::Message;
 use rusqlite::{params, OptionalExtension};
+use soldr_core::cargo_args::CargoProfile;
+use soldr_core::core::{RustcVersionLine, TargetSpec, ToolchainChannel};
 use std::path::Path;
 
 /// Lookup key for the cook artifact index. Cross-target sharing is
@@ -44,10 +46,46 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CookKey {
     pub recipe_hash: [u8; 32],
-    pub target_triple: soldr_core::core::TargetSpec,
-    pub profile: String,
-    pub channel: String,
-    pub rustc_version: String,
+    pub target_triple: TargetSpec,
+    pub profile: CargoProfile,
+    /// Toolchain channel from `rust-toolchain.toml`, or `None` when no
+    /// channel was declared (never a `""` sentinel).
+    pub channel: Option<ToolchainChannel>,
+    pub rustc_version: RustcVersionLine,
+}
+
+impl CookKey {
+    /// Validate wire/RPC string fields into a typed [`CookKey`].
+    ///
+    /// Rejects empty or whitespace-only `profile` / `rustc_version` so
+    /// sentinel `""` keys can never enter or match `cook_index_v2`.
+    pub fn from_wire_fields(
+        recipe_hash: [u8; 32],
+        target_triple: &str,
+        profile: &str,
+        channel: &str,
+        rustc_version: &str,
+    ) -> Result<Self, WireDecodeError> {
+        let profile =
+            CargoProfile::parse(profile.trim()).ok_or(WireDecodeError::MissingField("profile"))?;
+        let channel = if channel.trim().is_empty() {
+            None
+        } else {
+            Some(
+                ToolchainChannel::parse(channel)
+                    .map_err(|_| WireDecodeError::MissingField("channel"))?,
+            )
+        };
+        let rustc_version = RustcVersionLine::parse(rustc_version)
+            .map_err(|_| WireDecodeError::MissingField("rustc_version"))?;
+        Ok(Self {
+            recipe_hash,
+            target_triple: TargetSpec::from_stored(target_triple),
+            profile,
+            channel,
+            rustc_version,
+        })
+    }
 }
 
 /// Stored value for a cook artifact entry. `soldr cook` writes these via
@@ -111,9 +149,13 @@ fn cook_key_to_wire(key: &CookKey) -> proto::WireCookKey {
     proto::WireCookKey {
         recipe_hash: key.recipe_hash.to_vec(),
         target_triple: key.target_triple.triple(),
-        profile: key.profile.clone(),
-        channel: key.channel.clone(),
-        rustc_version: key.rustc_version.clone(),
+        profile: key.profile.cook_index_name().to_string(),
+        channel: key
+            .channel
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        rustc_version: key.rustc_version.as_str().to_string(),
     }
 }
 
@@ -123,13 +165,13 @@ fn cook_key_from_wire(wire: proto::WireCookKey) -> Result<CookKey, WireDecodeErr
     }
     let mut recipe_hash = [0u8; 32];
     recipe_hash.copy_from_slice(&wire.recipe_hash);
-    Ok(CookKey {
+    CookKey::from_wire_fields(
         recipe_hash,
-        target_triple: soldr_core::core::TargetSpec::from_stored(&wire.target_triple),
-        profile: wire.profile,
-        channel: wire.channel,
-        rustc_version: wire.rustc_version,
-    })
+        &wire.target_triple,
+        &wire.profile,
+        &wire.channel,
+        &wire.rustc_version,
+    )
 }
 
 fn cook_entry_to_wire(entry: &CookEntry) -> proto::WireCookEntry {
@@ -385,7 +427,7 @@ fn key_matches_origin_matrix(stored: &CookKey, miss: &CookKey) -> bool {
         return false;
     }
     stored.target_triple == miss.target_triple
-        && stored.profile == miss.profile
+        && stored.profile.cook_index_name() == miss.profile.cook_index_name()
         && stored.channel == miss.channel
         && stored.rustc_version == miss.rustc_version
 }
@@ -514,9 +556,9 @@ mod tests {
         CookKey {
             recipe_hash: [recipe_byte; 32],
             target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
-            profile: "release".into(),
-            channel: "1.94.1".into(),
-            rustc_version: "rustc 1.94.1 (abcdef0)".into(),
+            profile: CargoProfile::Release,
+            channel: Some(ToolchainChannel::parse("1.94.1").unwrap()),
+            rustc_version: RustcVersionLine::parse("rustc 1.94.1 (abcdef0)").unwrap(),
         }
     }
 
@@ -576,15 +618,70 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("cook.sqlite3");
         let mut release = sample_key(4);
-        release.profile = "release".into();
+        release.profile = CargoProfile::Release;
         let mut debug = sample_key(4);
-        debug.profile = "dev".into();
+        debug.profile = CargoProfile::Dev;
         upsert(&path, &release, &sample_entry(0xCC, 500, None)).expect("upsert rel");
         upsert(&path, &debug, &sample_entry(0xDD, 600, None)).expect("upsert dev");
         assert_ne!(
             lookup(&path, &release).expect("a").expect("hit").sha256,
             lookup(&path, &debug).expect("b").expect("hit").sha256
         );
+    }
+
+    #[test]
+    fn cook_key_normalizes_shared_profiles_and_rejects_empty_sentinels() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("cook.sqlite3");
+        let mut dev_key = sample_key(9);
+        dev_key.profile = CargoProfile::Dev;
+        dev_key.channel = None;
+        upsert(&path, &dev_key, &sample_entry(0x11, 128, None)).expect("upsert dev");
+
+        let mut test_key = dev_key.clone();
+        test_key.profile = CargoProfile::Test;
+        let hit = lookup(&path, &test_key)
+            .expect("lookup test")
+            .expect("test profile must normalize to dev cook index key");
+        assert_eq!(hit.sha256, [0x11; 32]);
+
+        let mut rel_key = sample_key(10);
+        rel_key.profile = CargoProfile::Release;
+        upsert(&path, &rel_key, &sample_entry(0x22, 256, None)).expect("upsert release");
+        let mut bench_key = rel_key.clone();
+        bench_key.profile = CargoProfile::Bench;
+        let bench_hit = lookup(&path, &bench_key)
+            .expect("lookup bench")
+            .expect("bench profile must normalize to release cook index key");
+        assert_eq!(bench_hit.sha256, [0x22; 32]);
+
+        // Empty profile or empty rustc_version sentinels must fail validation.
+        assert!(CookKey::from_wire_fields(
+            [1; 32],
+            "x86_64-unknown-linux-gnu",
+            "",
+            "1.94.1",
+            "rustc 1.94.1",
+        )
+        .is_err());
+        assert!(CookKey::from_wire_fields(
+            [1; 32],
+            "x86_64-unknown-linux-gnu",
+            "dev",
+            "1.94.1",
+            "   ",
+        )
+        .is_err());
+        // Empty wire channel maps cleanly to `None` (no `""` sentinel in Rust).
+        let unchanneled = CookKey::from_wire_fields(
+            [1; 32],
+            "x86_64-unknown-linux-gnu",
+            "dev",
+            "",
+            "rustc 1.94.1",
+        )
+        .expect("empty wire channel decodes as None");
+        assert_eq!(unchanneled.channel, None);
     }
 
     #[test]

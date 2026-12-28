@@ -844,7 +844,9 @@ fn find_active_cargo_lock(target_dir: &std::path::Path) -> Option<std::path::Pat
     match crate::cache_lib::cargo_lock::probe(target_dir) {
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(path)) => Some(path),
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_)) => None,
-        Err(_) => Some(target_dir.join(".cargo-lock")),
+        Err(_) => Some(
+            target_dir.join(crate::cache_lib::cargo_lock::CargoLockKind::TargetLock.file_name()),
+        ),
     }
 }
 
