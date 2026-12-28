@@ -21,6 +21,7 @@ static NEXT_TRASH: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct DetachedStagedTrash {
     artifact_dir: NormalizedPath,
     paths: Vec<NormalizedPath>,
+    in_place_reclaimed_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -35,6 +36,7 @@ impl DetachedStagedTrash {
         Self {
             artifact_dir: NormalizedPath::new(artifact_dir),
             paths: Vec::new(),
+            in_place_reclaimed_bytes: 0,
         }
     }
 
@@ -114,9 +116,50 @@ impl DetachedStagedTrash {
             .as_nanos();
         let destination = trash.join(format!("{}-{nanos}-{id}", std::process::id()));
         // Never overwrite another process's pending trash, even after restart.
-        crate::platform::fs::replace::rename_without_replace(path, &destination)?;
-        self.paths.push(destination);
-        Ok(())
+        let rename_result = (|| -> io::Result<()> {
+            #[cfg(test)]
+            super::fault::inject(
+                &self.artifact_dir,
+                super::StagedFaultPoint::TrashRenameExdev,
+            )?;
+            crate::platform::fs::replace::rename_without_replace(path, &destination)
+        })();
+        match rename_result {
+            Ok(()) => {
+                self.paths.push(destination);
+                Ok(())
+            }
+            Err(error) if is_cross_device_error(&error) => {
+                // On Linux overlayfs (shared lower-layer node caches, soldr#5671),
+                // `rename(2)` of a lower-layer or merged directory returns EXDEV
+                // (`os error 18`) even when source and `.trash` live on the same
+                // mountpoint. Fall back to safe, non-symlink-following in-place
+                // removal (which creates overlayfs whiteouts) rather than failing
+                // retirement or disk trim.
+                tracing::debug!(
+                    path = %path.display(),
+                    destination = %destination.display(),
+                    %error,
+                    "staged detach hit EXDEV; falling back to safe in-place removal"
+                );
+                let deadline = sweep_deadline(crate::core::wait::PROBE)?;
+                let mut report = StagedSweepReport::default();
+                remove_tree(path, deadline, &mut report);
+                self.in_place_reclaimed_bytes = self
+                    .in_place_reclaimed_bytes
+                    .saturating_add(report.reclaimed_bytes);
+                if report.failures > 0 || report.deferred {
+                    return Err(io::Error::other(format!(
+                        "EXDEV in-place staged removal incomplete for {} (failures={}, deferred={})",
+                        path.display(),
+                        report.failures,
+                        report.deferred
+                    )));
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Explicitly retain the durable trash for the next maintenance/restart.
@@ -130,7 +173,10 @@ impl DetachedStagedTrash {
     }
 
     fn sweep_until(self, deadline: Instant) -> io::Result<StagedSweepReport> {
-        let mut report = StagedSweepReport::default();
+        let mut report = StagedSweepReport {
+            reclaimed_bytes: self.in_place_reclaimed_bytes,
+            ..StagedSweepReport::default()
+        };
         if !validate_staged_artifact_root(&self.artifact_dir)? {
             return Ok(report);
         }
@@ -220,6 +266,17 @@ pub(crate) fn sweep_staged_trash_for(
     let mut report = detached.sweep_until(deadline)?;
     report.deferred |= enumeration_deferred;
     Ok(report)
+}
+
+fn is_cross_device_error(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(18) {
+        return true;
+    }
+    false
 }
 
 fn sweep_deadline(bound: Duration) -> io::Result<Instant> {

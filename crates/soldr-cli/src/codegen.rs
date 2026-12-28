@@ -37,11 +37,24 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
     }
     // `soldr cook` runs `cargo chef cook`; it selects like the build after it,
     // or every cooked code-generating unit is rebuilt by that build.
+    // `clippy` and `check` also compile host `[build-dependencies]` libraries
+    // (such as `kernal_api` for `soldr-fetch/build.rs`) with `--emit=...,link`;
+    // selecting the same backend keeps those units fresh into `nextest-compile`
+    // / `build` while leaving metadata-only units untouched (`codegen_unit`
+    // requires `link`/`obj`/`asm`, soldr#5671).
     let cook = verb == "chef" && args.first().is_some_and(|a| a == "cook");
     if !cook
         && !matches!(
             verb,
-            "build" | "test" | "nextest" | "bench" | "run" | "rustc" | "install"
+            "build"
+                | "check"
+                | "clippy"
+                | "test"
+                | "nextest"
+                | "bench"
+                | "run"
+                | "rustc"
+                | "install"
         )
     {
         return Ok(false);

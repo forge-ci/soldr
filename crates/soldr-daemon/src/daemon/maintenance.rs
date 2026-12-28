@@ -305,25 +305,7 @@ struct RunOnceOutcome {
 }
 
 fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
-    status.zccache_error.is_none()
-        && [
-            &status.cook,
-            &status.history,
-            &status.pep517_targets,
-            &status.pep517_wheels,
-            &status.trash,
-            &status.workspace_targets,
-            &status.daemon_events,
-            &status.verdicts,
-            &status.legacy_zccache,
-            &status.toolchain_store,
-            &status.dylint_libraries,
-            &status.cargo_targets,
-            &status.retired_versions,
-            &status.eager_prune,
-        ]
-        .iter()
-        .all(|component| component.error.is_none())
+    status.failed_components().is_empty()
 }
 
 fn stopped_outcome(mut status: MaintenanceStatus) -> RunOnceOutcome {
@@ -518,7 +500,20 @@ fn apply_local_outcomes(
             status.last_full_at_ms = Some(unix_millis(now));
         }
     } else {
-        status.deferred_reason = Some("one_or_more_components_failed".to_string());
+        let failures = status.failed_components();
+        let detail = status
+            .format_failed_components()
+            .unwrap_or_else(|| "unknown_component_error".to_string());
+        for (component, error) in &failures {
+            tracing::warn!(
+                event = "maintenance_component_failed",
+                component = *component,
+                error = *error,
+                owning_root = %status.owning_root,
+                "cache maintenance component failed"
+            );
+        }
+        status.deferred_reason = Some(format!("one_or_more_components_failed ({detail})"));
     }
 }
 

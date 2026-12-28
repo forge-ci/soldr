@@ -81,6 +81,13 @@ class BudgetStatus(Enum):
     FAIL = "fail"
 
 
+class AlignmentBackend(Enum):
+    """Codegen backend recorded in `codegen-plugin-alignment.json`."""
+
+    FORGE = "forge"
+    LLVM = "llvm"
+
+
 @dataclass(frozen=True)
 class CompileCacheSnapshot:
     """Eagerly parsed compile-budget & zccache metrics for one CI job."""
@@ -199,14 +206,15 @@ class BudgetCliArgs:
     summary_json: Path | None
     build_log: Path | None
     ci_test_log: Path | None
-    build_wall_seconds: float | None
-    nextest_compile_wall_seconds: float | None
-    bootstrap_plugin_sha256: str | None
-    source_plugin_sha256: str | None
-    mode: BudgetMode
-    policy: CompileBudgetPolicy
-    json_out: Path | None
-    summary_md_out: Path | None
+    alignment_json: Path | None = None
+    build_wall_seconds: float | None = None
+    nextest_compile_wall_seconds: float | None = None
+    bootstrap_plugin_sha256: str | None = None
+    source_plugin_sha256: str | None = None
+    mode: BudgetMode = BudgetMode.REPORT_ONLY
+    policy: CompileBudgetPolicy = CompileBudgetPolicy()
+    json_out: Path | None = None
+    summary_md_out: Path | None = None
 
 
 # stringly: edge
@@ -222,6 +230,21 @@ def _reason_wire(reason: BudgetReason) -> str:
 # stringly: edge
 def _status_wire(status: BudgetStatus) -> str:
     return status.value
+
+
+# stringly: edge
+def _alignment_backend_wire(backend: AlignmentBackend) -> str:
+    return backend.value
+
+
+def _parse_alignment_backend(raw: object) -> AlignmentBackend | None:
+    if not isinstance(raw, str):
+        return None
+    normalized = raw.strip().lower()
+    for candidate in AlignmentBackend:
+        if _alignment_backend_wire(candidate) == normalized:
+            return candidate
+    return None
 
 
 def parse_budget_mode(raw: str) -> BudgetMode:
@@ -504,9 +527,11 @@ def parse_log_signals(
             duplicate_identities = len(_DUPLICATE_IDENTITY_RE.findall(clean_ci))
             shas = _extract_plugin_shas(clean_ci)
             if shas:
+                # ci-test.log is produced strictly by `$source_soldr`; never copy
+                # one of its SHA lines into `bootstrap_sha` when `driver-build.log`
+                # lacked a Forge line, or LLVM-vs-Forge / missing-bootstrap drift
+                # is silently masked as aligned (soldr#5671).
                 source_sha = shas[-1]
-                if bootstrap_sha is None and len(shas) > 1:
-                    bootstrap_sha = shas[0]
 
     return ParsedLogSignals(
         build_soldr_wall_seconds=build_wall,
@@ -515,6 +540,23 @@ def parse_log_signals(
         source_plugin_sha256=source_sha,
         duplicate_identities_count=duplicate_identities,
     )
+
+
+def _parse_alignment_json_bootstrap_sha(alignment_path: Path) -> str | None:
+    """Read bootstrap Forge plugin sha256 from `codegen-plugin-alignment.json`."""
+    try:
+        loaded: object = json.loads(alignment_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    data = _as_json_object(loaded)
+    if not isinstance(loaded, dict):
+        return None
+    bootstrap = _as_json_object(data.get("bootstrap"))
+    if _parse_alignment_backend(bootstrap.get("backend")) is AlignmentBackend.FORGE:
+        raw_sha = bootstrap.get("plugin_sha256")
+        if isinstance(raw_sha, str):
+            return _normalize_sha256(raw_sha)
+    return None
 
 
 def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
@@ -528,6 +570,11 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
             notes.append(parsed_journal.error)
 
     signals = parse_log_signals(cli.build_log, cli.ci_test_log)
+    alignment_bootstrap_sha = (
+        _parse_alignment_json_bootstrap_sha(cli.alignment_json)
+        if cli.alignment_json is not None and cli.alignment_json.is_file()
+        else None
+    )
     build_wall = (
         cli.build_wall_seconds
         if cli.build_wall_seconds is not None
@@ -541,7 +588,11 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
     bootstrap_sha = _normalize_sha256(
         cli.bootstrap_plugin_sha256
         if cli.bootstrap_plugin_sha256 is not None
-        else signals.bootstrap_plugin_sha256
+        else (
+            signals.bootstrap_plugin_sha256
+            if signals.bootstrap_plugin_sha256 is not None
+            else alignment_bootstrap_sha
+        )
     )
     source_sha = _normalize_sha256(
         cli.source_plugin_sha256
@@ -759,6 +810,12 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         help="Path to ci-test.log (for nextest-compile wall time + source plugin sha256).",
     )
     parser.add_argument(
+        "--alignment-json",
+        type=Path,
+        default=None,
+        help="Optional path to codegen-plugin-alignment.json (bootstrap plugin sha256 fallback).",
+    )
+    parser.add_argument(
         "--build-wall-seconds",
         type=float,
         default=None,
@@ -836,6 +893,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         summary_json=ns.summary_json,
         build_log=ns.build_log,
         ci_test_log=ns.ci_test_log,
+        alignment_json=ns.alignment_json,
         build_wall_seconds=ns.build_wall_seconds,
         nextest_compile_wall_seconds=ns.nextest_compile_wall_seconds,
         bootstrap_plugin_sha256=ns.bootstrap_plugin_sha256,

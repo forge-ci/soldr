@@ -26,6 +26,7 @@ pub(in crate::daemon::server) enum StagedFaultPoint {
     MaterializeHardlinkRegistration,
     MaterializeCopy,
     TrashDelete,
+    TrashRenameExdev,
 }
 
 struct ActiveFaults {
@@ -99,6 +100,12 @@ pub(in crate::daemon::server) fn inject(
             .position(|candidate| *candidate == point)
         {
             faults.points.remove(index);
+            if matches!(point, StagedFaultPoint::TrashRenameExdev) {
+                return Err(io::Error::new(
+                    io::ErrorKind::CrossesDevices,
+                    "injected staged EXDEV fault (os error 18)",
+                ));
+            }
             return Err(io::Error::other(format!(
                 "injected staged fault: {point:?}"
             )));

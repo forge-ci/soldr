@@ -105,8 +105,12 @@ pub(super) async fn prepare_request_arguments(
     {
         return Err(response);
     }
-    let request_cache_key_root =
-        request_key_root(compiler_path, &effective_args, worktree_root.as_ref());
+    let request_cache_key_root = request_key_root(
+        compiler_path,
+        &effective_args,
+        worktree_root.as_ref(),
+        client_env.as_deref(),
+    );
     if let Some(response) = bypass_time_macro_request(
         state,
         &sid,

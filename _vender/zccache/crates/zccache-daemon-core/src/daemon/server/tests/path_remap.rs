@@ -548,3 +548,119 @@ fn in_tree_out_dir_root_depends_on_where_the_source_lives() {
     let staged_source = args(&out_dir.join("src/unit.c"));
     assert!(build_script_out_dir_root(cc, &pkg, &staged_source, Some(&env), Some(&root)).is_some());
 }
+
+/// soldr#5671 (ZC-01): when `ZCCACHE_PATH_REMAP=auto` is active, rustc contexts
+/// across different runner slot directories (`s2` vs `s7`) must retain a
+/// non-None `rustc_key_root` and rebase onto the warm sibling context even when
+/// `remap_path_prefixes` has no explicit `--remap-path-prefix` or carries an
+/// ancestor prefix covering the worktree root. When `ZCCACHE_PATH_REMAP` is off,
+/// missing `--remap-path-prefix` stays conservative (`None`).
+#[test]
+fn cross_slot_rustc_context_key_root_rebases_under_path_remap_auto() {
+    let slot_s2 = NormalizedPath::new("/var/lib/obs-runner/dyn/forge-ci/s2/_work/soldr/soldr");
+    let slot_s7 = NormalizedPath::new("/var/lib/obs-runner/dyn/forge-ci/s7/_work/soldr/soldr");
+
+    // Conservative mode (`path_remap_auto = false`) still requires an explicit remap.
+    assert!(
+        rustc::rustc_context_key_root_for_request(&[], Some(&slot_s2), false).is_none(),
+        "without ZCCACHE_PATH_REMAP=auto and without --remap-path-prefix, key root must be None"
+    );
+
+    // Ancestor remap covering the worktree root satisfies both the gate and key root.
+    let ancestor_remaps = vec!["/var/lib/obs-runner/dyn/forge-ci/s2/_work/soldr=/src".to_string()];
+    assert_eq!(
+        rust_remap_gate(&ancestor_remaps, Some(&slot_s2)),
+        RustRemapGate::Ok
+    );
+    assert_eq!(
+        rustc::rustc_context_key_root_for_request(&ancestor_remaps, Some(&slot_s2), false),
+        Some(slot_s2.clone())
+    );
+
+    // Under ZCCACHE_PATH_REMAP=auto, both slots get their respective worktree root
+    // even if remap_path_prefixes is empty, so logical context keys match and s7
+    // rebases onto s2's warm context instead of missing with context_not_found.
+    let root_s2 = rustc::rustc_context_key_root_for_request(&[], Some(&slot_s2), true)
+        .expect("s2 must resolve rustc key root under ZCCACHE_PATH_REMAP=auto");
+    let root_s7 = rustc::rustc_context_key_root_for_request(&[], Some(&slot_s7), true)
+        .expect("s7 must resolve rustc key root under ZCCACHE_PATH_REMAP=auto");
+    assert_eq!(root_s2, slot_s2);
+    assert_eq!(root_s7, slot_s7);
+
+    let compiler_hash = crate::hash::hash_bytes(b"rustc-1.100.1-soldr-5671");
+    let make_ctx = |slot: &NormalizedPath| {
+        let args = vec![
+            "--crate-name".to_string(),
+            "demo".to_string(),
+            "--crate-type".to_string(),
+            "lib".to_string(),
+            "--emit=dep-info,metadata,link".to_string(),
+            slot.join("crates/demo/src/lib.rs")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        let parsed = crate::depgraph::parse_rustc_args(&args, slot.as_path());
+        let rustc_ctx =
+            crate::depgraph::RustcCompileContext::from_parsed_args(&parsed, &[], compiler_hash);
+        let compat_ctx = crate::depgraph::CompileContext {
+            source_file: parsed.source_file,
+            include_search: Default::default(),
+            defines: Vec::new(),
+            undefines: Vec::new(),
+            flags: Vec::new(),
+            force_includes: Vec::new(),
+            unknown_flags: Vec::new(),
+            compiler_hash,
+        };
+        (rustc_ctx, compat_ctx)
+    };
+
+    let (rustc_s2, compat_s2) = make_ctx(&slot_s2);
+    let (rustc_s7, compat_s7) = make_ctx(&slot_s7);
+    let key_s2 = rustc_s2.context_key_with_root(Some(root_s2.as_path()));
+    let key_s7 = rustc_s7.context_key_with_root(Some(root_s7.as_path()));
+    assert_eq!(
+        key_s2, key_s7,
+        "identical crate across Dell slots s2 and s7 must share the same logical context key"
+    );
+
+    let graph = crate::depgraph::DepGraph::new();
+    let reg_s2 = graph.register_rustc_with_key_and_root_result(
+        key_s2,
+        compat_s2,
+        Some(root_s2),
+        Vec::new(),
+        None,
+    );
+    let fixed_hash = |_path: &Path| Some(crate::hash::hash_bytes(b"pub fn demo() {}"));
+    let artifact = graph
+        .update(
+            &reg_s2.map_key,
+            crate::depgraph::ScanResult {
+                resolved: Vec::new(),
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            fixed_hash,
+        )
+        .expect("s2 update produces artifact key");
+
+    let reg_s7 = graph.register_rustc_with_key_and_root_result(
+        key_s7,
+        compat_s7,
+        Some(root_s7),
+        Vec::new(),
+        None,
+    );
+    assert!(
+        reg_s7.rebased_from_equivalent_root,
+        "s7 must rebase from s2's equivalent root context"
+    );
+    assert!(
+        matches!(
+            graph.check(&reg_s7.map_key, |_| true, fixed_hash),
+            crate::depgraph::CacheVerdict::Hit { artifact_key } if artifact_key == artifact
+        ),
+        "s7 must hit s2's warm artifact instead of missing with context_not_found"
+    );
+}

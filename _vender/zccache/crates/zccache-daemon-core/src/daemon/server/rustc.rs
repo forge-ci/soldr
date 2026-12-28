@@ -1126,6 +1126,32 @@ pub(super) fn rust_remap_value_matches_old(value: &str, old: &Path) -> bool {
     existing_old.is_absolute() && same_key_path(existing_old, old)
 }
 
+pub(super) fn rust_remap_value_covers_root(value: &str, root: &Path) -> bool {
+    let Some((existing_old, _)) = value.split_once('=') else {
+        return false;
+    };
+    let existing_old = Path::new(existing_old);
+    if !existing_old.is_absolute() {
+        return false;
+    }
+    if same_key_path(existing_old, root) {
+        return true;
+    }
+    let old_key = crate::core::path::normalize_for_key(existing_old);
+    let old_trimmed = old_key.trim_end_matches('/');
+    let root_key = crate::core::path::normalize_for_key(root);
+    if !old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")) {
+        return true;
+    }
+    if let (Ok(canon_old), Ok(canon_root)) = (
+        std::fs::canonicalize(existing_old),
+        std::fs::canonicalize(root),
+    ) {
+        return same_key_path(&canon_old, &canon_root) || canon_root.starts_with(&canon_old);
+    }
+    false
+}
+
 /// Does any user `--remap-path-prefix` source contain `path` or lie beneath
 /// it? Rustc applies the last matching remap, so an overlapping user remap
 /// decides the spelling and an injected one must stay out of its way.
@@ -1163,15 +1189,6 @@ pub(super) fn rust_args_have_remap_overlapping(args: &[String], path: &Path) -> 
     })
 }
 
-pub(super) fn rust_remap_values_have_old<'a>(
-    values: impl IntoIterator<Item = &'a String>,
-    old: &Path,
-) -> bool {
-    values
-        .into_iter()
-        .any(|value| rust_remap_value_matches_old(value, old))
-}
-
 pub(super) fn rust_args_have_remap_for_old(args: &[String], old: &Path) -> bool {
     let mut i = 0;
     while i < args.len() {
@@ -1195,25 +1212,75 @@ pub(super) fn rust_args_have_remap_for_old(args: &[String], old: &Path) -> bool 
     false
 }
 
+pub(super) fn rust_remap_values_cover_root<'a>(
+    values: impl IntoIterator<Item = &'a String>,
+    root: &Path,
+) -> bool {
+    values
+        .into_iter()
+        .any(|value| rust_remap_value_covers_root(value, root))
+}
+
+pub(super) fn rust_args_cover_root(args: &[String], root: &Path) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--remap-path-prefix" {
+            if let Some(value) = args.get(i + 1) {
+                if rust_remap_value_covers_root(value, root) {
+                    return true;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--remap-path-prefix=") {
+            if rust_remap_value_covers_root(value, root) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(super) fn compiler_is_rustc_like(compiler_path: &Path) -> bool {
     crate::compiler::detect_family(&compiler_path.to_string_lossy())
         == crate::compiler::CompilerFamily::Rustc
 }
 
-pub(super) fn rustc_request_key_root(
+pub(super) fn rustc_request_key_root_for_request(
     args: &[String],
     worktree_root: Option<&NormalizedPath>,
+    path_remap_auto: bool,
 ) -> Option<NormalizedPath> {
     let root = worktree_root?;
-    rust_args_have_remap_for_old(args, root.as_path()).then(|| root.clone())
+    (path_remap_auto || rust_args_cover_root(args, root.as_path())).then(|| root.clone())
 }
 
+#[cfg(test)]
 pub(super) fn rustc_context_key_root(
     remap_path_prefixes: &[String],
     worktree_root: Option<&NormalizedPath>,
 ) -> Option<NormalizedPath> {
+    rustc_context_key_root_for_request(remap_path_prefixes, worktree_root, false)
+}
+
+/// Resolve the root used to normalize project-local paths for a rustc context key.
+///
+/// When `path_remap_auto` (`ZCCACHE_PATH_REMAP=auto`) is active, the daemon
+/// guarantees checkout-relative path remapping for `worktree_root`, so the root
+/// is preserved even if `--remap-path-prefix` was elided or normalized away
+/// before reaching context registration (soldr#5671). When `path_remap_auto` is
+/// false, an explicit `--remap-path-prefix` covering `worktree_root` is required.
+pub(super) fn rustc_context_key_root_for_request(
+    remap_path_prefixes: &[String],
+    worktree_root: Option<&NormalizedPath>,
+    path_remap_auto: bool,
+) -> Option<NormalizedPath> {
     let root = worktree_root?;
-    rust_remap_values_have_old(remap_path_prefixes.iter(), root.as_path()).then(|| root.clone())
+    (path_remap_auto || rust_remap_values_cover_root(remap_path_prefixes.iter(), root.as_path()))
+        .then(|| root.clone())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1258,7 +1325,10 @@ pub(super) fn rust_remap_gate(
             continue;
         }
         let old_key = crate::core::path::normalize_for_key(old_path);
-        if old_key == root_key {
+        let old_trimmed = old_key.trim_end_matches('/');
+        if old_key == root_key
+            || (!old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")))
+        {
             return RustRemapGate::Ok;
         }
         if !old_key.starts_with(&root_child_prefix) {

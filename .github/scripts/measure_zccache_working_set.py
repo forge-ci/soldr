@@ -357,6 +357,7 @@ def trial_trim(
             "maintain_seconds": round(time.monotonic() - started, 1),
             "exit_code": proc.returncode,
             "report": (status or {}).get("zccache"),
+            "zccache_error": (status or {}).get("zccache_error"),
             "deferred_reason": (status or {}).get("deferred_reason"),
             "stderr_tail": proc.stderr[-800:],
         }
@@ -398,6 +399,7 @@ def trim_store(store: pathlib.Path, soldr: pathlib.Path, cap_bytes: int) -> dict
             "maintain_seconds": round(time.monotonic() - started, 1),
             "exit_code": proc.returncode,
             "report": (status or {}).get("zccache"),
+            "zccache_error": (status or {}).get("zccache_error"),
             "deferred_reason": (status or {}).get("deferred_reason"),
             "stderr_tail": proc.stderr[-800:],
         }
@@ -470,6 +472,8 @@ def render(  # noqa: C901
                 "expired_artifacts_removed",
             ):
                 lines.append(f"| {field} | {report.get(field, 'n/a')} |")
+            if trial.get("zccache_error"):
+                lines.append(f"\nzccache_error: {trial['zccache_error']}")
             if trial.get("deferred_reason"):
                 lines.append(f"\ndeferred: {trial['deferred_reason']}")
     if trim is not None:
@@ -494,6 +498,8 @@ def render(  # noqa: C901
                 "expired_artifacts_removed",
             ):
                 lines.append(f"| {field} | {report.get(field, 'n/a')} |")
+            if trim.get("zccache_error"):
+                lines.append(f"\nzccache_error: {trim['zccache_error']}")
             if trim.get("deferred_reason"):
                 lines.append(f"\ndeferred: {trim['deferred_reason']}")
     return "\n".join(lines) + "\n"

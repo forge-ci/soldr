@@ -417,3 +417,69 @@ fn clear_expired_enumeration_budget_keeps_live_names() {
         "expired enumeration must not detach live names"
     );
 }
+
+/// soldr#5671 (ZC-02): on Linux overlayfs shared node caches, renaming a
+/// lower-layer staged generation or key directory into `.trash` returns
+/// `EXDEV` (`os error 18`) even though both paths share the same mountpoint.
+/// Both generation retirement and maintenance eviction must fall back cleanly
+/// to safe in-place removal without returning an error or stranding files.
+#[test]
+fn detach_generation_and_eviction_fall_back_cleanly_on_exdev() {
+    use super::super::{
+        load_staged_artifact_paths, persist_staged_artifact_paths, StagedFaultGuard,
+        StagedFaultPoint,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let artifact_dir = directory.path().join("artifacts");
+    fs::create_dir_all(&artifact_dir).unwrap();
+    let source = directory.path().join("payload.rlib");
+    fs::write(&source, vec![0x5a; 8192]).unwrap();
+    let key = "d".repeat(64);
+    persist_staged_artifact_paths(&artifact_dir, &key, &[source.clone().into()]).unwrap();
+
+    // 1) Simulate EXDEV during retired generation detachment (`publish.rs`).
+    let stale_gen = "1".repeat(64);
+    let stale_dir = super::super::generation_dir(&artifact_dir, &key, &stale_gen);
+    fs::create_dir_all(&stale_dir).unwrap();
+    let stale_blob = stale_dir.join("output-0");
+    fs::write(&stale_blob, vec![0x33; 4096]).unwrap();
+    crate::platform::fs::permissions::seal_cache_blob(&stale_blob).unwrap();
+    let fault = StagedFaultGuard::arm(&artifact_dir, [StagedFaultPoint::TrashRenameExdev]);
+    let detached = detach_generation_if_unreferenced_for(
+        &artifact_dir,
+        &key,
+        &stale_gen,
+        Duration::from_secs(2),
+    )
+    .expect("EXDEV during generation retirement must fall back to safe in-place removal");
+    fault.assert_all_consumed();
+    let report = detached.sweep_for(Duration::from_secs(2)).unwrap();
+    assert_eq!(report.failures, 0);
+    assert!(
+        !stale_dir.exists(),
+        "retired generation dir must be removed on EXDEV"
+    );
+    // The live generation must remain intact and readable.
+    let live_paths = load_staged_artifact_paths(&artifact_dir, &key, &[8192])
+        .unwrap()
+        .expect("live generation stays intact");
+    assert_eq!(fs::read(&live_paths[0]).unwrap(), vec![0x5a; 8192]);
+
+    // 2) Simulate EXDEV during maintenance eviction (`Measure, prune and trim`).
+    let scanned = scan_staged_disk_artifacts(&artifact_dir).unwrap();
+    let expected = HashMap::from([(key.clone(), scanned[0].generation.clone())]);
+    let fault = StagedFaultGuard::arm(
+        &artifact_dir,
+        [
+            StagedFaultPoint::TrashRenameExdev,
+            StagedFaultPoint::TrashRenameExdev,
+        ],
+    );
+    let evicted = evict_staged_artifact_keys_if_unchanged(&artifact_dir, &expected)
+        .expect("EXDEV during disk trim eviction must succeed cleanly");
+    fault.assert_all_consumed();
+    assert_eq!(evicted, HashSet::from([key.clone()]));
+    assert!(!staged_root(&artifact_dir).join(&key).exists());
+    assert!(!pointer_path(&artifact_dir, &key).exists());
+}

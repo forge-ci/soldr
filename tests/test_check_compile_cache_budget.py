@@ -262,3 +262,112 @@ def test_eager_parser_builds_snapshot_from_journal_json_and_logs(
     verdict = evaluate_compile_cache_budget(snapshot, cli.policy)
     assert verdict.status is BudgetStatus.FAIL
     assert verdict.exit_code == 1
+
+
+def test_missing_bootstrap_sha_is_never_masked_by_ci_test_log_shas(
+    tmp_path: Path,
+) -> None:
+    """soldr#5671 (ZC-03): multiple Forge lines in ci-test.log must never populate bootstrap_sha."""
+    build_log = tmp_path / "driver-build.log"
+    build_log.write_text(
+        (
+            "soldr: info: codegen backend=llvm (explicit selection)\n"
+            "driver_build_wall_seconds=45.0\n"
+        ),
+        encoding="utf-8",
+    )
+    ci_test_log = tmp_path / "ci-test.log"
+    ci_test_log.write_text(
+        (
+            "soldr: info: codegen backend=forge (auto, x86_64-unknown-linux-gnu, "
+            f"rustc deadbeef, plugin sha256={SOURCE_PLUGIN_SHA})\n"
+            "soldr: info: codegen backend=forge (auto, x86_64-unknown-linux-gnu, "
+            f"rustc deadbeef, plugin sha256={SOURCE_PLUGIN_SHA})\n"
+            "soldr ci-test: stage `nextest-compile` completed in 20000 ms\n"
+        ),
+        encoding="utf-8",
+    )
+
+    cli = parse_cli_args(
+        [
+            "--build-log",
+            str(build_log),
+            "--ci-test-log",
+            str(ci_test_log),
+        ]
+    )
+    snapshot = parse_compile_cache_snapshot(cli).snapshot
+    assert snapshot.bootstrap_plugin_sha256 is None
+    assert snapshot.source_plugin_sha256 == SOURCE_PLUGIN_SHA
+
+    verdict = evaluate_compile_cache_budget(snapshot, cli.policy)
+    console = "\n".join(format_verdict_console(verdict))
+    markdown = format_verdict_markdown(verdict)
+    assert "aligned" not in console.lower()
+    assert "single-stage" in console
+    assert "single-stage" in markdown
+
+
+def test_alignment_json_supplies_bootstrap_sha_without_masking_llvm(
+    tmp_path: Path,
+) -> None:
+    """soldr#5671 (ZC-03): --alignment-json surfaces bootstrap Forge SHA and keeps LLVM as None."""
+    ci_test_log = tmp_path / "ci-test.log"
+    ci_test_log.write_text(
+        (
+            "soldr: info: codegen backend=forge (auto, x86_64-unknown-linux-gnu, "
+            f"rustc deadbeef, plugin sha256={SOURCE_PLUGIN_SHA})\n"
+        ),
+        encoding="utf-8",
+    )
+
+    drift_alignment = tmp_path / "alignment-forge.json"
+    drift_alignment.write_text(
+        json.dumps(
+            {
+                "status": "drift_plugin_sha256",
+                "bootstrap": {
+                    "backend": "forge",
+                    "plugin_sha256": BOOTSTRAP_PLUGIN_SHA,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_drift = parse_cli_args(
+        [
+            "--ci-test-log",
+            str(ci_test_log),
+            "--alignment-json",
+            str(drift_alignment),
+            "--enforce",
+        ]
+    )
+    snap_drift = parse_compile_cache_snapshot(cli_drift).snapshot
+    assert snap_drift.bootstrap_plugin_sha256 == BOOTSTRAP_PLUGIN_SHA
+    assert snap_drift.source_plugin_sha256 == SOURCE_PLUGIN_SHA
+    verdict_drift = evaluate_compile_cache_budget(snap_drift, cli_drift.policy)
+    assert verdict_drift.status is BudgetStatus.FAIL
+    assert BudgetReason.PLUGIN_SHA_DRIFT in verdict_drift.reasons
+
+    llvm_alignment = tmp_path / "alignment-llvm.json"
+    llvm_alignment.write_text(
+        json.dumps(
+            {
+                "status": "drift_backend",
+                "bootstrap": {"backend": "llvm", "plugin_sha256": None},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_llvm = parse_cli_args(
+        [
+            "--ci-test-log",
+            str(ci_test_log),
+            "--alignment-json",
+            str(llvm_alignment),
+        ]
+    )
+    snap_llvm = parse_compile_cache_snapshot(cli_llvm).snapshot
+    assert snap_llvm.bootstrap_plugin_sha256 is None
+    assert snap_llvm.source_plugin_sha256 == SOURCE_PLUGIN_SHA

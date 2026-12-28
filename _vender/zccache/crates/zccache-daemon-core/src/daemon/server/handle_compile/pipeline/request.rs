@@ -7,15 +7,14 @@ use super::{
     maybe_store_rustc_error_artifact, miss_reason_for_verdict, parse_single_compile_request,
     prepare_request_arguments, record_context_key, record_dylint_input_hash, record_miss_reason,
     record_native_cpu_family, record_session_stat, request_cache_input_paths, run_compile_exec,
-    run_compiler_direct, rust_remap_gate, rustc_context_key_root, rustc_env_dep_value,
-    rustc_expected_output_paths, store_successful_compile, try_depgraph_cached_hit, try_fast_hit,
-    try_request_cache_hit, wait_for_startup_depgraph_load, write_session_log, Arc,
-    BuildContextResult, CachedHitFailure, CachedHitPhases, CompileExecOutcome, CompileExecRequest,
-    CompileExecResult, CompileRequest, DependencyDiscoveryMode, DepgraphHitProbe, FastHitProbe,
-    HashSourceOutcome, HashVerifyInput, HashVerifyOutcome, NormalizedPath,
-    OwnedCachedHitMaterializeRequest, ParsedRequestArguments, ParsedSingleRequest, Path,
-    RequestCacheHitProbe, Response, RustRemapGate, StagedCompilePlan, StoreOutcomeRequest,
-    SystemIncludesOutcome, UserDepFlags, RUST_MISS_PROFILE_ENV,
+    run_compiler_direct, rust_remap_gate, rustc_env_dep_value, rustc_expected_output_paths,
+    store_successful_compile, try_depgraph_cached_hit, try_fast_hit, try_request_cache_hit,
+    wait_for_startup_depgraph_load, write_session_log, Arc, BuildContextResult, CachedHitFailure,
+    CachedHitPhases, CompileExecOutcome, CompileExecRequest, CompileExecResult, CompileRequest,
+    DependencyDiscoveryMode, DepgraphHitProbe, FastHitProbe, HashSourceOutcome, HashVerifyInput,
+    HashVerifyOutcome, NormalizedPath, OwnedCachedHitMaterializeRequest, ParsedRequestArguments,
+    ParsedSingleRequest, Path, RequestCacheHitProbe, Response, RustRemapGate, StagedCompilePlan,
+    StoreOutcomeRequest, SystemIncludesOutcome, UserDepFlags, RUST_MISS_PROFILE_ENV,
 };
 
 /// Handle a Compile request: parse args, check depgraph, run compiler or return cached.
@@ -223,6 +222,8 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             rustc_args,
             ..
         } => {
+            let path_remap_auto =
+                super::super::super::path_remap_auto_enabled(client_env.as_deref());
             let remap_gate =
                 rust_remap_gate(&rustc_args.remap_path_prefixes, worktree_root.as_ref());
             write_session_log(
@@ -230,8 +231,11 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 &sid,
                 &format!("[DIAG] {}", remap_gate.as_str()),
             );
-            let rustc_key_root =
-                rustc_context_key_root(&rustc_args.remap_path_prefixes, worktree_root.as_ref());
+            let rustc_key_root = super::super::super::rustc::rustc_context_key_root_for_request(
+                &rustc_args.remap_path_prefixes,
+                worktree_root.as_ref(),
+                path_remap_auto,
+            );
             if crate::compiler::is_dylint_driver(&compiler_path.to_string_lossy()) {
                 super::super::super::inner_trace::record_ns(
                     match rust_remap_gate(&rustc_args.remap_path_prefixes, worktree_root.as_ref()) {

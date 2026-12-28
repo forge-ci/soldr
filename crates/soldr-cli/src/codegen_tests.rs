@@ -241,3 +241,33 @@ fn chef_cook_selects_like_the_build_that_follows() {
     assert!(candidate("auto", "chef", HOST, &cook).unwrap());
     assert!(!candidate("auto", "chef", HOST, &["prepare".to_string()]).unwrap());
 }
+
+/// soldr#5671 (FLAKE-04): `clippy` and `check` compile host `[build-dependencies]`
+/// libraries (such as `kernal_api` for `soldr-fetch/build.rs`) with
+/// `--emit=dep-info,metadata,link`. Selecting the same backend as `nextest` /
+/// `build` keeps those units fresh across `clippy` -> `nextest-compile`, while
+/// metadata-only check units (`--emit=dep-info,metadata`) still skip the plugin.
+#[test]
+fn clippy_and_check_select_same_backend_as_nextest_without_touching_metadata_units() {
+    for verb in ["clippy", "check"] {
+        assert!(candidate("auto", verb, HOST, &[]).unwrap(), "{verb}");
+        assert!(!candidate("llvm", verb, HOST, &[]).unwrap(), "{verb}");
+        assert!(candidate("forge", verb, HOST, &[]).unwrap(), "{verb}");
+    }
+
+    let mut metadata_only = lib_unit(&[]);
+    let emit_idx = metadata_only
+        .iter()
+        .position(|arg| arg.starts_with("--emit="))
+        .expect("emit flag");
+    metadata_only[emit_idx] = "--emit=dep-info,metadata".into();
+    let (args, unit) = inject_with(Cow::Owned(metadata_only), Some(PLUGIN), HOST);
+    assert!(
+        !args.iter().any(|arg| arg.contains("codegen-backend")),
+        "metadata-only units must never load the Forge plugin: {args:?}"
+    );
+    assert!(
+        unit.is_none(),
+        "metadata-only units must not stamp SOLDR_CODEGEN_IDENTITY"
+    );
+}

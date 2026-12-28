@@ -98,7 +98,16 @@ pub(super) fn compile_worktree_root(
     client_env: Option<&[(String, String)]>,
 ) -> Option<NormalizedPath> {
     if client_env_value(client_env, WORKTREE_ROOT_ENV).is_some() {
-        return resolve_worktree_root(cwd, client_env);
+        if let Some(root) = resolve_worktree_root(cwd, client_env) {
+            return Some(root);
+        }
+        // If ZCCACHE_WORKTREE_ROOT pointed at a non-existent or stale path
+        // while ZCCACHE_PATH_REMAP=auto is active, fall back to cwd rather
+        // than silently disabling cross-slot rebasing (soldr#5671).
+        if path_remap_auto_enabled(client_env) {
+            return Some(cwd.into());
+        }
+        return None;
     }
 
     let cwd_normalized: NormalizedPath = cwd.into();
@@ -388,9 +397,10 @@ pub(super) fn request_key_root(
     compiler_path: &Path,
     args: &[String],
     worktree_root: Option<&NormalizedPath>,
+    client_env: Option<&[(String, String)]>,
 ) -> Option<NormalizedPath> {
     if compiler_is_rustc_like(compiler_path) {
-        rustc_request_key_root(args, worktree_root)
+        rustc_request_key_root_for_request(args, worktree_root, path_remap_auto_enabled(client_env))
     } else {
         worktree_root.cloned()
     }

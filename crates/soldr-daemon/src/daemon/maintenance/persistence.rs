@@ -139,3 +139,51 @@ pub(super) fn unix_millis(now: SystemTime) -> i64 {
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
 }
+
+impl MaintenanceStatus {
+    /// Return every failing maintenance component as `(component_name, error_message)`
+    /// in deterministic order so diagnostics never hide behind an unattributed summary
+    /// (soldr#5671).
+    pub fn failed_components(&self) -> Vec<(&'static str, &str)> {
+        let mut failures = Vec::new();
+        if let Some(error) = self.zccache_error.as_deref() {
+            failures.push(("zccache", error));
+        }
+        for (name, outcome) in [
+            ("cook", &self.cook),
+            ("history", &self.history),
+            ("pep517_targets", &self.pep517_targets),
+            ("pep517_wheels", &self.pep517_wheels),
+            ("trash", &self.trash),
+            ("workspace_targets", &self.workspace_targets),
+            ("daemon_events", &self.daemon_events),
+            ("verdicts", &self.verdicts),
+            ("legacy_zccache", &self.legacy_zccache),
+            ("toolchain_store", &self.toolchain_store),
+            ("dylint_libraries", &self.dylint_libraries),
+            ("cargo_targets", &self.cargo_targets),
+            ("retired_versions", &self.retired_versions),
+            ("eager_prune", &self.eager_prune),
+        ] {
+            if let Some(error) = outcome.error.as_deref() {
+                failures.push((name, error));
+            }
+        }
+        failures
+    }
+
+    /// Format failing components as `"<name>: <error>; ..."`, or `None` if all succeeded.
+    pub fn format_failed_components(&self) -> Option<String> {
+        let failures = self.failed_components();
+        if failures.is_empty() {
+            return None;
+        }
+        Some(
+            failures
+                .into_iter()
+                .map(|(name, error)| format!("{name}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+}
