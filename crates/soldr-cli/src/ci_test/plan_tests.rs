@@ -244,6 +244,25 @@ fn unit_and_integration_stage_plans_form_exact_union() {
         &stage_invocation(Some(CiTestStageGroup::UnitTests), auto, false),
     );
     assert_eq!(stage_names(&unit), ["unit-lib-bins", "unit-guards"]);
+    assert!(
+        unit.stages[0].depends_on.is_empty(),
+        "unit-lib-bins must have no upstream dependencies"
+    );
+    assert!(
+        unit.stages[1].depends_on.is_empty(),
+        "unit-guards must be independent of unit-lib-bins so unit binaries run in parallel"
+    );
+    let mut serial_unit = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::UnitTests), auto, false),
+    );
+    serial_unit.stages[1].depends_on = vec!["unit-lib-bins".into()];
+    let serial_err = super::super::executor_contract::validate_executor_contract(&serial_unit)
+        .expect_err("serial unit-guards dependency on unit-lib-bins must be rejected");
+    assert!(
+        serial_err.to_string().contains("unit-guards"),
+        "{serial_err}"
+    );
     let unit_cmd = &unit.stages[0].command;
     assert!(unit_cmd.contains(&"--lib".to_string()) && unit_cmd.contains(&"--bins".to_string()));
     for heavy in HEAVY_LIB_TEST_FILTERS {
@@ -368,4 +387,39 @@ fn lint_stage_plan_includes_only_lint_and_dylint_stages() {
         ]
     );
     assert_eq!(CiTestStageGroup::ALL.len(), 5);
+}
+
+/// soldr#5655: `cargo-machete` must only pass `--skip ./_vender/zccache` when
+/// that vendored directory actually exists in the workspace root; external
+/// repositories without `_vender/zccache` otherwise exit 2.
+#[test]
+fn cargo_machete_skips_vendored_zccache_only_when_directory_exists() {
+    let dir = fixture_stage_workspace();
+    let auto = super::super::model::NextestProfileMode::Auto;
+
+    let without_vendor = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Policy), auto, false),
+    );
+    let machete_without = without_vendor
+        .stages
+        .iter()
+        .find(|s| s.name == "cargo-machete")
+        .expect("cargo-machete stage");
+    assert_eq!(machete_without.command, ["soldr", "cargo", "machete"]);
+
+    std::fs::create_dir_all(dir.path().join("_vender/zccache")).expect("mkdir _vender/zccache");
+    let with_vendor = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Policy), auto, false),
+    );
+    let machete_with = with_vendor
+        .stages
+        .iter()
+        .find(|s| s.name == "cargo-machete")
+        .expect("cargo-machete stage");
+    assert_eq!(
+        machete_with.command,
+        ["soldr", "cargo", "machete", "--skip", "./_vender/zccache"]
+    );
 }

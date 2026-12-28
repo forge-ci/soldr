@@ -16,6 +16,8 @@ mod stage_group;
 use stage_group::*;
 #[path = "execute_supervise.rs"]
 mod supervise;
+#[path = "execute_unit_runner.rs"]
+mod unit_runner;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -585,6 +587,24 @@ impl StageCommandFactory {
     }
 
     fn spawn(&self, stage: &Stage) -> Result<Child, SoldrError> {
+        let mut command = self.build_stage_command(stage)?;
+        command.stderr(std::process::Stdio::piped());
+        self.spawn_configured(stage, &mut command)
+    }
+
+    pub(super) fn spawn_with_piped_stdout(&self, stage: &Stage) -> Result<Child, SoldrError> {
+        let mut command = self.build_stage_command(stage)?;
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        self.spawn_configured(stage, &mut command)
+    }
+
+    fn spawn_configured(&self, stage: &Stage, command: &mut Command) -> Result<Child, SoldrError> {
+        spawn_ci_test_command(command, &format!("stage `{}`", stage.name))
+    }
+
+    fn build_stage_command(&self, stage: &Stage) -> Result<Command, SoldrError> {
         let mut command = self.stage_command(stage);
         apply_stage_resource_limits(
             &mut command,
@@ -682,15 +702,15 @@ impl StageCommandFactory {
         }
         crate::cargo_front_door::configure_cargo_child_for_timeout(&mut command);
         command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
-        command.stderr(std::process::Stdio::piped());
-        crate::exit_guard::mark_spoke();
-        let _spawn = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
-        command.spawn().map_err(|error| {
-            SoldrError::Other(format!(
-                "soldr ci-test: failed to start stage `{}`: {error}",
-                stage.name
-            ))
-        })
+        Ok(command)
+    }
+
+    pub(super) fn unit_test_runner_prefix(&self) -> Result<Vec<PathBuf>, SoldrError> {
+        resolve_unit_test_runner_prefix(
+            &self.workspace_root,
+            self.stable_target_dir.as_deref(),
+            self.nextest_test_cargo_runner.as_deref(),
+        )
     }
 
     fn dylint_test_target_dir(&self, stage: &Stage) -> Result<String, SoldrError> {
@@ -706,6 +726,26 @@ impl StageCommandFactory {
                 ))
             })
     }
+}
+
+pub(super) fn spawn_unit_binary_command(
+    command: &mut Command,
+    executable: &std::path::Path,
+) -> Result<Child, SoldrError> {
+    spawn_ci_test_command(
+        command,
+        &format!("unit test binary {}", executable.display()),
+    )
+}
+
+fn spawn_ci_test_command(command: &mut Command, label: &str) -> Result<Child, SoldrError> {
+    crate::exit_guard::mark_spoke();
+    let _spawn = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
+    command
+        .spawn()
+        .map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("soldr ci-test: failed to start {label}: {error}"),
+        })
 }
 
 pub(super) fn is_unit_test_stage(stage: &Stage) -> bool {
@@ -736,13 +776,11 @@ fn configure_test_stage_runner(
     configure_nextest_test_cargo_runner(command, stage, host_triple, runner)
 }
 
-fn configure_unit_test_cargo_runner(
-    command: &mut Command,
-    host_triple: &str,
+fn resolve_unit_test_runner_prefix(
     workspace_root: &std::path::Path,
     stable_target_dir: Option<&std::path::Path>,
     runner: Option<&std::path::Path>,
-) -> Result<(), SoldrError> {
+) -> Result<Vec<PathBuf>, SoldrError> {
     if let Some(runner) = runner {
         if !runner.is_absolute() || !runner.is_file() {
             return Err(SoldrError::InvalidConfiguration {
@@ -766,15 +804,30 @@ fn configure_unit_test_cargo_runner(
     } else {
         None
     };
-    let effective = match (wrapper, runner) {
-        (Some(wrapper), Some(runner)) => {
-            Some(format!("{} {}", wrapper.display(), runner.display()))
-        }
-        (Some(wrapper), None) => Some(wrapper.display().to_string()),
-        (None, Some(runner)) => Some(runner.display().to_string()),
-        (None, None) => None,
-    };
-    if let Some(effective) = effective {
+    let mut prefix = Vec::with_capacity(2);
+    if let Some(wrapper) = wrapper {
+        prefix.push(wrapper);
+    }
+    if let Some(runner) = runner {
+        prefix.push(runner.to_path_buf());
+    }
+    Ok(prefix)
+}
+
+fn configure_unit_test_cargo_runner(
+    command: &mut Command,
+    host_triple: &str,
+    workspace_root: &std::path::Path,
+    stable_target_dir: Option<&std::path::Path>,
+    runner: Option<&std::path::Path>,
+) -> Result<(), SoldrError> {
+    let prefix = resolve_unit_test_runner_prefix(workspace_root, stable_target_dir, runner)?;
+    if !prefix.is_empty() {
+        let effective = prefix
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
         command.env_target(
             &crate::core::EnvFamily::CargoTargetRunner.target(host_triple),
             effective,

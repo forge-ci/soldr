@@ -498,16 +498,7 @@ async fn run_stage_unit_tests(
         lease: None,
         pressure: None,
     };
-    let lib_bins =
-        run_stage_with_hooks(factory, stage_named(plan, "unit-lib-bins")?, &mut hooks).await?;
-    let mut final_code = failure_code(lib_bins).unwrap_or(0);
-    if let Ok(guards) = stage_named(plan, "unit-guards") {
-        let guards_code = run_stage_with_hooks(factory, guards, &mut hooks).await?;
-        if final_code == 0 {
-            final_code = failure_code(guards_code).unwrap_or(0);
-        }
-    }
-    Ok(final_code)
+    super::unit_runner::run_unit_tests(factory, plan, &mut hooks).await
 }
 
 async fn run_stage_integration_tests(
