@@ -53,13 +53,19 @@ async fn freeze_in(
             "soldr ci-test: no executor registered for target {target}; use `soldr ci-test --no-run --target {target}` to compile and archive without executing target tests"
         )));
     }
-    let manifest = crate::core::read_rust_toolchain_manifest(root)?;
-    let stable_toolchain = manifest.channel.ok_or_else(|| {
-        SoldrError::Other(format!(
-            "soldr ci-test: {} has no pinned [toolchain].channel",
-            root.join("rust-toolchain.toml").display()
-        ))
-    })?;
+    let stable_toolchain = if let Some(channel) =
+        crate::toolchain_floating::resolve_effective_workspace_channel(root)?
+    {
+        channel
+    } else {
+        let manifest = crate::core::read_rust_toolchain_manifest(root)?;
+        manifest.channel.ok_or_else(|| {
+            SoldrError::Other(format!(
+                "soldr ci-test: {} has no pinned [toolchain].channel",
+                root.join("rust-toolchain.toml").display()
+            ))
+        })?
+    };
     let include_lint_stages = match invocation.stage {
         None => !invocation.skip_attested_lint,
         Some(CiTestStageGroup::Lint) => true,
@@ -68,7 +74,7 @@ async fn freeze_in(
     let include_compile_stage = matches!(invocation.stage, None | Some(CiTestStageGroup::Compile));
     let include_policy_stages = matches!(invocation.stage, None | Some(CiTestStageGroup::Policy));
     let nightly = if include_lint_stages {
-        Some(resolve_dylint_plan(root, &host).await?)
+        Some(resolve_dylint_plan(root, &host, invocation.explain).await?)
     } else {
         None
     };
@@ -493,6 +499,7 @@ fn wrapper_identity(cache_enabled: bool) -> String {
 async fn resolve_dylint_plan(
     root: &Path,
     host: &str,
+    explain_only: bool,
 ) -> Result<crate::dylint_toolchain::DylintToolchainPlan, SoldrError> {
     let (channel, libraries) = match crate::dylint_libraries::toolchain_state(root)? {
         crate::dylint_libraries::LibraryToolchainState::NoLibraries => {
@@ -533,7 +540,11 @@ async fn resolve_dylint_plan(
             )));
         }
     }
-    let plan = crate::dylint_toolchain::resolve_plan(Some(&channel), root).await?;
+    let plan = if explain_only {
+        crate::dylint_toolchain::resolve_plan_offline(Some(&channel), root).await?
+    } else {
+        crate::dylint_toolchain::resolve_plan(Some(&channel), root).await?
+    };
     if canonical_channel(&plan.channel, host) != canonical_channel(&channel, host) {
         return Err(SoldrError::Other(format!(
             "soldr ci-test: configured Dylint toolchain {} conflicts with the {library_count} lint libraries resolved to {channel}",

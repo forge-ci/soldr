@@ -596,6 +596,9 @@ pub struct SoldrConfig {
     /// Unset defaults to `fast`, which resolves to reld (soldr#3262).
     #[serde(default)]
     pub linker: Option<crate::core::LinkerKind>,
+    /// Optional GNU/Linux sysroot override (mirrors `SOLDR_GNU_LINUX_SYSROOT`, soldr#5657).
+    #[serde(default, alias = "gnu-linux-sysroot")]
+    pub gnu_linux_sysroot: Option<String>,
     /// Cross-repo shared `soldr cook` artifact cache (issue #578, meta
     /// #579).
     #[serde(default)]

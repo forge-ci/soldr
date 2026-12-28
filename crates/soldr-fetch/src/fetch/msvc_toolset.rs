@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// MSVC toolset version pinned by the soldr-toolchain `msvc-<shape>`
@@ -28,24 +29,17 @@ use crate::core::{SoldrError, SoldrPaths};
 /// See soldr#2292.
 pub const MANAGED_MSVC_VERSION: &str = "14.44.35207";
 
-/// Host triple → catalogue shape slug. MSVC is a host tool, so the table keys
-/// on the host triple rather than `--target` (same convention as
-/// [`super::cmake_tools::CMAKE_TOOL_HOSTS`]). Unlisted hosts (such as
-/// `aarch64-pc-windows-msvc`) return an unsupported-host error.
-pub const MSVC_TOOL_HOSTS: &[(&str, &str)] = &[("x86_64-pc-windows-msvc", "windows-x64")];
-
 /// Catalogue slug for a host triple, if the host is supported.
 pub fn host_slug_for(host_triple: &str) -> Option<&'static str> {
-    MSVC_TOOL_HOSTS
-        .iter()
-        .find(|(rust, _)| *rust == host_triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Msvc
+        .slug_for_triple(host_triple)
+        .map(CatalogueSlug::as_str)
 }
 
 /// Assets-branch URL for the MSVC toolset bundle. Catalogue layout:
 /// `msvc/<version>/<slug>/bundle.tar.zst`.
 pub fn msvc_asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("msvc", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Msvc.as_str(), version, slug)
 }
 
 /// Materialize the managed MSVC toolset bundle for `host_triple`.
@@ -56,15 +50,14 @@ pub async fn ensure_msvc_bundle(
     paths: &SoldrPaths,
     host_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = host_slug_for(host_triple).ok_or_else(|| unsupported_host(host_triple))?;
-    super::syslib_common::ensure_syslib_bundle(paths, "msvc", MANAGED_MSVC_VERSION, slug).await
-}
-
-fn unsupported_host(host_triple: &str) -> SoldrError {
-    SoldrError::UnsupportedPlatform(format!(
-        "no managed msvc bundle for host {host_triple}; supported: {:?}",
-        MSVC_TOOL_HOSTS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-    ))
+    let slug = SyslibKind::Msvc
+        .slug_for_triple(host_triple)
+        .ok_or_else(|| SyslibKind::Msvc.unsupported_platform_error("host", host_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Msvc, MANAGED_MSVC_VERSION, slug),
+    )
+    .await
 }
 
 /// Path to `cl.exe` inside a materialized bundle root, following the

@@ -14,7 +14,7 @@ fn seed_sdk_dir(dir: &Path, selection: &AppleSdkSelection) -> PathBuf {
 fn lower_sdk_dir_resolves_flat_and_mirrored_layouts_via_bin_candidates() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let selection = AppleSdkSelection {
-        version: "14.5".into(),
+        version: AppleSdkVersion::V14_5,
         shape: AppleSdkShape::ThinX86_64,
     };
     let paths = SoldrPaths::with_root(tmp.path().join("job"));

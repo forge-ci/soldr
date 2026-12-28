@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 pub const LLVM_HOST_LIBS_VERSION: &str = "libxml2-2.13.9-zlib-1.3.1";
@@ -31,25 +32,21 @@ const GLIBC_CORE: &[&str] = &[
 
 /// The catalogue slug for an LLVM host triple, `None` off Linux GNU.
 pub fn catalogue_slug_for(host_triple: &str) -> Option<&'static str> {
-    match crate::core::TargetTriple::from_triple(host_triple).ok()? {
-        crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU => Some("linux-x64-gnu"),
-        crate::core::TargetTriple::AARCH64_UNKNOWN_LINUX_GNU => Some("linux-arm64-gnu"),
-        _ => None,
-    }
+    SyslibKind::LlvmHostLibs
+        .slug_for_triple(host_triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub async fn ensure_llvm_host_libs(
     paths: &SoldrPaths,
     host_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(host_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!("no llvm-host-libs row for host {host_triple}"))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(
+    let slug = SyslibKind::LlvmHostLibs
+        .slug_for_triple(host_triple)
+        .ok_or_else(|| SyslibKind::LlvmHostLibs.unsupported_platform_error("host", host_triple))?;
+    ensure_bundle(
         paths,
-        "llvm-host-libs",
-        LLVM_HOST_LIBS_VERSION,
-        slug,
+        CatalogueBundle::new(SyslibKind::LlvmHostLibs, LLVM_HOST_LIBS_VERSION, slug),
     )
     .await
 }

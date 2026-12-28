@@ -5,11 +5,12 @@
 //!   1. `SDKROOT` pointing at an existing directory.
 //!   2. `xcrun --show-sdk-path` on macOS hosts with Xcode installed.
 //!   3. A managed SDK row from the soldr-toolchain catalogue, selected
-//!      by `(SDK version, SDK shape)` and sha256-verified before
-//!      extraction.
+//!      by typed `(AppleSdkVersion, AppleSdkShape)` and sha256-verified
+//!      before extraction.
 
 use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,19 +19,135 @@ use crate::core::{SoldrError, SoldrPaths};
 use super::manifest_lookup;
 use super::tar_extract::unpack_tar_filtered;
 
+/// Closed enum of Apple macOS SDK versions published in the `soldr-toolchain`
+/// catalogue (soldr#5499). Encodes all legacy `11.3` vs modern `13.3+` layout
+/// differences directly on the enum rather than scattered `version == "11.3"`
+/// string checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppleSdkVersion {
+    V11_3,
+    V13_3,
+    V14_5,
+    V15_2,
+    V26_5,
+}
+
+impl AppleSdkVersion {
+    /// Default managed macOS SDK version when `SOLDR_APPLE_SDK_VERSION` is unset.
+    pub const DEFAULT: Self = Self::V14_5;
+
+    /// Every supported macOS SDK version in the toolchain catalogue.
+    pub const ALL: [Self; 5] = [
+        Self::V11_3,
+        Self::V13_3,
+        Self::V14_5,
+        Self::V15_2,
+        Self::V26_5,
+    ];
+
+    /// Canonical version string (e.g. `"14.5"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V11_3 => "11.3",
+            Self::V13_3 => "13.3",
+            Self::V14_5 => "14.5",
+            Self::V15_2 => "15.2",
+            Self::V26_5 => "26.5",
+        }
+    }
+
+    /// Parse a supported macOS SDK version string at the config/env boundary.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "11.3" => Some(Self::V11_3),
+            "13.3" => Some(Self::V13_3),
+            "14.5" => Some(Self::V14_5),
+            "15.2" => Some(Self::V15_2),
+            "26.5" => Some(Self::V26_5),
+            _ => None,
+        }
+    }
+
+    /// Whether this historical SDK row only ships `darwin-universal2` (no
+    /// per-arch thin rows) when shape selection is `auto`.
+    #[must_use]
+    pub const fn is_universal_only_in_auto(self) -> bool {
+        matches!(self, Self::V11_3)
+    }
+
+    /// Archive filename in the catalogue (`sdk.tar.zstd` for historical 11.3,
+    /// `sdk.tar.zst` for modern rows).
+    #[must_use]
+    pub const fn archive_name(self) -> &'static str {
+        match self {
+            Self::V11_3 => "sdk.tar.zstd",
+            Self::V13_3 | Self::V14_5 | Self::V15_2 | Self::V26_5 => "sdk.tar.zst",
+        }
+    }
+
+    /// Catalogue version path segment (`MacOSX11.3` for historical 11.3, bare
+    /// version string for modern rows).
+    #[must_use]
+    pub const fn catalogue_version_segment(self) -> &'static str {
+        match self {
+            Self::V11_3 => "MacOSX11.3",
+            Self::V13_3 | Self::V14_5 | Self::V15_2 | Self::V26_5 => self.as_str(),
+        }
+    }
+
+    /// Expected extracted SDK directory basename (e.g. `MacOSX14.5.sdk`).
+    #[must_use]
+    pub fn sdk_dirname(self) -> String {
+        format!("MacOSX{}.sdk", self.as_str())
+    }
+
+    /// Automatic packaging shape for `target_triple` under this SDK version.
+    #[must_use]
+    pub fn auto_shape_for_target(self, target_triple: Option<&str>) -> AppleSdkShape {
+        if self.is_universal_only_in_auto() {
+            AppleSdkShape::Universal2
+        } else {
+            auto_shape_for_target(target_triple)
+        }
+    }
+
+    /// Catalogue `source_path` for `(self, shape)`.
+    #[must_use]
+    pub fn source_path(self, shape: AppleSdkShape) -> String {
+        format!(
+            "apple-sdk/{}/{}/{}",
+            self.catalogue_version_segment(),
+            shape.catalogue_slug(),
+            self.archive_name()
+        )
+    }
+
+    /// Canonical legacy assets-branch URL for `(self, shape)`.
+    #[must_use]
+    pub fn asset_url(self, shape: AppleSdkShape) -> String {
+        format!(
+            "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/{}",
+            self.source_path(shape)
+        )
+    }
+}
+
+impl fmt::Display for AppleSdkVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Pinned macOS SDK version used when the caller does not set
 /// `SOLDR_APPLE_SDK_VERSION`.
-///
-/// 14.5 is the first catalogue generation with per-arch thin SDK rows
-/// (`darwin-x86_64`, `darwin-aarch64`) as well as `darwin-universal2`.
-pub const MANAGED_APPLE_SDK_VERSION: &str = "14.5";
+pub const MANAGED_APPLE_SDK_VERSION: &str = AppleSdkVersion::DEFAULT.as_str();
 
 /// Directory basename expected inside the default SDK tarball.
 pub const MANAGED_APPLE_SDK_DIRNAME: &str = "MacOSX14.5.sdk";
 
-/// Compatibility constant for code/tests that check the managed SDK URL
-/// shape. Runtime fetches are target-aware and call [`asset_url_for`]
-/// instead of using this universal2 URL directly.
+/// Compatibility constant for code/tests that check the managed SDK URL shape.
 pub const MANAGED_APPLE_SDK_URL: &str =
     "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/apple-sdk/14.5/darwin-universal2/sdk.tar.zst";
 
@@ -39,7 +156,6 @@ pub const MANAGED_APPLE_SDK_URL: &str =
 pub const MANAGED_APPLE_SDK_SHA256: &str =
     "6f9dec0ac082309c4a2ee25733c2c40324f5d059e89b1e073db53462d62d2ff4";
 
-const LEGACY_APPLE_SDK_VERSION: &str = "11.3";
 const APPLE_SDK_EXTRACTION_FORMAT: &str = "apple-sdk-extract-v2";
 
 /// Env var that pins the Apple SDK version soldr fetches.
@@ -52,7 +168,7 @@ pub const APPLE_SDK_SHAPE_ENV_VAR: &str = "SOLDR_APPLE_SDK_SHAPE";
 pub const SUPPORTED_APPLE_SDK_VERSIONS: &[&str] = &["11.3", "13.3", "14.5", "15.2", "26.5"];
 
 /// Apple SDK packaging shapes a consumer can ask for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppleSdkShape {
     /// `darwin-universal2` - fat artifact carrying both macOS slices.
     Universal2,
@@ -65,7 +181,8 @@ pub enum AppleSdkShape {
 impl AppleSdkShape {
     /// Catalogue-path slug matching the soldr-toolchain layout:
     /// `apple-sdk/<version>/<slug>/sdk.tar.zst`.
-    pub fn catalogue_slug(&self) -> &'static str {
+    #[must_use]
+    pub const fn catalogue_slug(self) -> &'static str {
         match self {
             AppleSdkShape::Universal2 => "darwin-universal2",
             AppleSdkShape::ThinX86_64 => "darwin-x86_64",
@@ -75,9 +192,9 @@ impl AppleSdkShape {
 }
 
 /// Concrete managed SDK row soldr will fetch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AppleSdkSelection {
-    pub version: String,
+    pub version: AppleSdkVersion,
     pub shape: AppleSdkShape,
 }
 
@@ -125,13 +242,13 @@ pub fn resolve_apple_sdk_shape(target_triple: Option<&str>) -> AppleSdkShape {
     }
 }
 
-/// Resolve the Apple SDK version soldr should fetch.
-pub fn resolve_apple_sdk_version() -> String {
+/// Resolve the typed [`AppleSdkVersion`] soldr should fetch.
+pub fn resolve_apple_sdk_version() -> AppleSdkVersion {
     if let Ok(value) = soldr_core::core::EnvKey::SoldrAppleSdkVersion.var() {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
-            if SUPPORTED_APPLE_SDK_VERSIONS.contains(&trimmed) {
-                return trimmed.to_string();
+            if let Some(version) = AppleSdkVersion::parse(trimmed) {
+                return version;
             }
             eprintln!(
                 "soldr: warning: {APPLE_SDK_VERSION_ENV_VAR}={trimmed:?} not in supported set \
@@ -139,78 +256,56 @@ pub fn resolve_apple_sdk_version() -> String {
             );
         }
     }
-    MANAGED_APPLE_SDK_VERSION.to_string()
+    AppleSdkVersion::DEFAULT
 }
 
 /// Resolve the SDK row soldr should fetch for `target`.
-///
-/// The legacy 11.3 catalogue only has `darwin-universal2`, so auto mode
-/// intentionally keeps that shape for 11.3. Explicit shape overrides are
-/// still honored and will surface a catalogue miss if the row does not
-/// exist.
 pub fn resolve_apple_sdk_selection(target_triple: Option<&str>) -> AppleSdkSelection {
     let version = resolve_apple_sdk_version();
     let shape = match parse_shape_env() {
         ShapeEnv::Explicit(shape) => shape,
-        ShapeEnv::Auto if version == LEGACY_APPLE_SDK_VERSION => AppleSdkShape::Universal2,
-        ShapeEnv::Auto => auto_shape_for_target(target_triple),
+        ShapeEnv::Auto => version.auto_shape_for_target(target_triple),
     };
     AppleSdkSelection { version, shape }
 }
 
-/// URL substring identifying the catalogue row for a given
-/// `(version, shape)`.
-pub fn catalogue_url_substr(version: &str, shape: AppleSdkShape) -> String {
+/// URL substring identifying the catalogue row for `(version, shape)`.
+pub fn catalogue_url_substr(version: AppleSdkVersion, shape: AppleSdkShape) -> String {
     format!(
         "/apple-sdk/{}/{}/",
-        catalogue_version_segment(version),
+        version.catalogue_version_segment(),
         shape.catalogue_slug()
     )
 }
 
-/// Archive filename for the SDK row. The historical 11.3 row was
-/// published as `.tar.zstd`; newer rows are `.tar.zst`.
-pub fn sdk_archive_name(version: &str) -> &'static str {
-    if version == LEGACY_APPLE_SDK_VERSION {
-        "sdk.tar.zstd"
-    } else {
-        "sdk.tar.zst"
-    }
+/// Archive filename for the SDK row.
+pub const fn sdk_archive_name(version: AppleSdkVersion) -> &'static str {
+    version.archive_name()
 }
 
-/// Catalogue version path segment. The historical row lives under
-/// `MacOSX11.3`; modern rows use the bare version string.
-pub fn catalogue_version_segment(version: &str) -> String {
-    if version == LEGACY_APPLE_SDK_VERSION {
-        "MacOSX11.3".to_string()
-    } else {
-        version.to_string()
-    }
+/// Catalogue version path segment for `version`.
+pub const fn catalogue_version_segment(version: AppleSdkVersion) -> &'static str {
+    version.catalogue_version_segment()
 }
 
-pub fn sdk_dirname_for_version(version: &str) -> String {
-    format!("MacOSX{version}.sdk")
+pub fn sdk_dirname_for_version(version: AppleSdkVersion) -> String {
+    version.sdk_dirname()
 }
 
-pub fn asset_url_for(version: &str, shape: AppleSdkShape) -> String {
-    format!(
-        "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/apple-sdk/{}/{}/{}",
-        catalogue_version_segment(version),
-        shape.catalogue_slug(),
-        sdk_archive_name(version)
-    )
+pub fn asset_url_for(version: AppleSdkVersion, shape: AppleSdkShape) -> String {
+    version.asset_url(shape)
 }
 
 pub fn install_dir_for_selection(paths: &SoldrPaths, selection: &AppleSdkSelection) -> PathBuf {
     paths
         .bin
         .join("apple-sdk")
-        .join(&selection.version)
+        .join(selection.version.as_str())
         .join(selection.shape.catalogue_slug())
 }
 
 pub fn sdk_dir_for_selection(paths: &SoldrPaths, selection: &AppleSdkSelection) -> PathBuf {
-    install_dir_for_selection(paths, selection).join(sdk_dirname_for_version(&selection.version))
+    install_dir_for_selection(paths, selection).join(selection.version.sdk_dirname())
 }
 
 pub fn sdk_dir_for_target(paths: &SoldrPaths, target_triple: Option<&str>) -> PathBuf {
@@ -221,7 +316,7 @@ pub fn sdk_dir_for_target(paths: &SoldrPaths, target_triple: Option<&str>) -> Pa
 fn expected_cache_stamp(selection: &AppleSdkSelection) -> String {
     format!(
         "{APPLE_SDK_EXTRACTION_FORMAT} {} {}",
-        selection.version,
+        selection.version.as_str(),
         selection.shape.catalogue_slug()
     )
 }
@@ -262,9 +357,6 @@ fn sdk_from_env_var() -> Option<PathBuf> {
     }
 }
 
-/// On macOS hosts with Xcode installed, `xcrun --show-sdk-path` returns
-/// the SDK path Apple's tooling expects. Use it when present so we do
-/// not redundantly fetch our own copy on developer macs.
 async fn sdk_from_xcrun() -> Option<PathBuf> {
     super::tools::xcrun::XcrunTool::new(super::tools::xcrun::XcrunOptions::default())
         .show_sdk_path(super::tools::xcrun::AppleSdkPlatform::Default)
@@ -289,7 +381,7 @@ fn lower_sdk_dir_with_lower(
 ) -> Option<PathBuf> {
     for lower_dir in super::toolchain_lower::bin_candidates_with_lower(paths, install_dir, lower) {
         if cache_stamp_is_current(&lower_dir.join(BUNDLE_STAMP), selection) {
-            let expected = lower_dir.join(format!("MacOSX{}.sdk", selection.version));
+            let expected = lower_dir.join(selection.version.sdk_dirname());
             if let Ok(found) = find_extracted_sdk_dir(&lower_dir, &expected) {
                 if validate_extracted_sdk(&found).is_ok() {
                     return Some(found);
@@ -297,7 +389,12 @@ fn lower_sdk_dir_with_lower(
             }
         }
     }
-    super::toolchain_lower::record_lower_miss(paths, "apple-sdk", &selection.version, install_dir);
+    super::toolchain_lower::record_lower_miss(
+        paths,
+        "apple-sdk",
+        selection.version.as_str(),
+        install_dir,
+    );
     None
 }
 
@@ -319,7 +416,11 @@ async fn fetch_managed_sdk(
         }
     }
 
-    let lock_key = format!("{}-{}", selection.version, selection.shape.catalogue_slug());
+    let lock_key = format!(
+        "{}-{}",
+        selection.version.as_str(),
+        selection.shape.catalogue_slug()
+    );
     let _install_lock =
         super::syslib_common::acquire_install_lock(&paths.bin.join("apple-sdk"), &lock_key)?;
     if cache_stamp_is_current(&stamp, &selection) {
@@ -330,13 +431,8 @@ async fn fetch_managed_sdk(
         }
     }
 
-    let url = asset_url_for(&selection.version, selection.shape);
-    let source_path = format!(
-        "apple-sdk/{}/{}/{}",
-        catalogue_version_segment(&selection.version),
-        selection.shape.catalogue_slug(),
-        sdk_archive_name(&selection.version)
-    );
+    let url = selection.version.asset_url(selection.shape);
+    let source_path = selection.version.source_path(selection.shape);
     let entry = catalogue_entry_for_source_path(&source_path)
         .await
         .ok_or_else(|| {
@@ -354,10 +450,6 @@ async fn fetch_managed_sdk(
         selection.shape.catalogue_slug()
     );
 
-    // Extract into a unique sibling first.  In particular, never delete a
-    // previously-good SDK before the new archive has been completely
-    // validated: a failed download/extraction must not leave a partial
-    // canonical directory behind (Windows retries otherwise become fragile).
     let parent = install_dir
         .parent()
         .ok_or_else(|| SoldrError::Archive("Apple SDK install path has no parent".into()))?;
@@ -392,10 +484,6 @@ async fn fetch_managed_sdk(
             .to_path_buf();
         std::fs::write(staging.join(BUNDLE_STAMP), expected_cache_stamp(&selection))?;
 
-        // Promote only after extraction and validation have succeeded.  A
-        // pre-existing install is moved aside rather than synchronously
-        // deleted, which keeps retries safe on Windows where files may still
-        // be held open by a compiler process.
         if install_dir.exists() {
             let backup = parent.join(format!(".previous-{}-{}", std::process::id(), nonce));
             std::fs::rename(&install_dir, &backup)?;
@@ -480,10 +568,6 @@ fn is_apple_sdk_dir(path: &Path) -> bool {
         return true;
     }
 
-    // The thin 14.5 catalogue archives are Conan-style packages:
-    // `package/sdk/{SDKSettings.plist,SDKSettings.json,System,usr}`.
-    // Accept that SDK root even though the directory name is not
-    // `MacOSX*.sdk`.
     (path.join("SDKSettings.plist").is_file() || path.join("SDKSettings.json").is_file())
         && path.join("System").is_dir()
         && path.join("usr").is_dir()
@@ -510,9 +594,6 @@ fn validate_extracted_sdk(sdk_dir: &Path) -> Result<(), SoldrError> {
         ))
     })?;
 
-    // Framework Headers is a chained directory-link path in Apple's SDKs:
-    // Headers -> Versions/Current/Headers and Current -> A. Traversal proves
-    // both target separator normalization and NTFS directory-link flavor.
     let framework_headers =
         sdk_dir.join("System/Library/Frameworks/CoreFoundation.framework/Headers");
     if !framework_headers.is_dir() {
@@ -570,405 +651,8 @@ fn validate_archive_path(path: &Path) -> Result<(), SoldrError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_MUTEX;
-
-    type EnvVarGuard = soldr_core::test_util::ScopedEnv;
-
-    #[test]
-    fn env_var_overrides_when_pointing_at_real_dir() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let fake_sdk = tmp.path().join("FakeMacOSX.sdk");
-        std::fs::create_dir_all(&fake_sdk).expect("mk");
-        let _guard = EnvVarGuard::set(soldr_core::core::EnvKey::Sdkroot, &fake_sdk);
-        let resolved = sdk_from_env_var();
-        assert_eq!(resolved.as_deref(), Some(fake_sdk.as_path()));
-    }
-
-    #[test]
-    fn env_var_ignored_when_path_is_missing() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _guard = EnvVarGuard::set(
-            soldr_core::core::EnvKey::Sdkroot,
-            "/definitely/not/a/real/path/3819237",
-        );
-        let resolved = sdk_from_env_var();
-        assert!(
-            resolved.is_none(),
-            "missing dir should be ignored: {resolved:?}"
-        );
-    }
-
-    #[test]
-    fn constants_are_well_formed() {
-        assert_eq!(MANAGED_APPLE_SDK_VERSION, "14.5");
-        assert_eq!(MANAGED_APPLE_SDK_DIRNAME, "MacOSX14.5.sdk");
-        assert!(MANAGED_APPLE_SDK_URL.starts_with("https://"));
-        assert!(MANAGED_APPLE_SDK_URL.ends_with(".tar.zst"));
-        assert_eq!(MANAGED_APPLE_SDK_SHA256.len(), 64);
-        assert!(MANAGED_APPLE_SDK_SHA256
-            .chars()
-            .all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn shape_slugs_match_catalogue_layout() {
-        assert_eq!(
-            AppleSdkShape::Universal2.catalogue_slug(),
-            "darwin-universal2"
-        );
-        assert_eq!(AppleSdkShape::ThinX86_64.catalogue_slug(), "darwin-x86_64");
-        assert_eq!(
-            AppleSdkShape::ThinAArch64.catalogue_slug(),
-            "darwin-aarch64"
-        );
-    }
-
-    #[test]
-    fn catalogue_url_substr_format() {
-        assert_eq!(
-            catalogue_url_substr("14.5", AppleSdkShape::Universal2),
-            "/apple-sdk/14.5/darwin-universal2/"
-        );
-        assert_eq!(
-            catalogue_url_substr("14.5", AppleSdkShape::ThinX86_64),
-            "/apple-sdk/14.5/darwin-x86_64/"
-        );
-        assert_eq!(
-            catalogue_url_substr("11.3", AppleSdkShape::Universal2),
-            "/apple-sdk/MacOSX11.3/darwin-universal2/"
-        );
-    }
-
-    #[test]
-    fn asset_url_layout_matches_live_catalogue_rows() {
-        assert_eq!(
-            asset_url_for("14.5", AppleSdkShape::ThinX86_64),
-            "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/apple-sdk/14.5/darwin-x86_64/sdk.tar.zst"
-        );
-        assert_eq!(
-            asset_url_for("14.5", AppleSdkShape::ThinAArch64),
-            "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/apple-sdk/14.5/darwin-aarch64/sdk.tar.zst"
-        );
-        assert_eq!(
-            asset_url_for("11.3", AppleSdkShape::Universal2),
-            "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/apple-sdk/MacOSX11.3/darwin-universal2/sdk.tar.zstd"
-        );
-    }
-
-    #[test]
-    fn selection_defaults_to_target_specific_14_5_rows() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
-        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
-
-        assert_eq!(
-            resolve_apple_sdk_selection(Some("x86_64-apple-darwin")),
-            AppleSdkSelection {
-                version: "14.5".to_string(),
-                shape: AppleSdkShape::ThinX86_64,
-            }
-        );
-        assert_eq!(
-            resolve_apple_sdk_selection(Some("aarch64-apple-darwin")),
-            AppleSdkSelection {
-                version: "14.5".to_string(),
-                shape: AppleSdkShape::ThinAArch64,
-            }
-        );
-    }
-
-    #[test]
-    fn sdk_cache_path_includes_version_and_shape() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
-        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
-
-        let x86 = sdk_dir_for_target(&paths, Some("x86_64-apple-darwin"));
-        assert!(
-            x86.ends_with("apple-sdk/14.5/darwin-x86_64/MacOSX14.5.sdk")
-                || x86.ends_with("apple-sdk\\14.5\\darwin-x86_64\\MacOSX14.5.sdk")
-        );
-
-        let _version_113 = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "11.3");
-        let legacy = sdk_dir_for_target(&paths, Some("x86_64-apple-darwin"));
-        assert!(
-            legacy.ends_with("apple-sdk/11.3/darwin-universal2/MacOSX11.3.sdk")
-                || legacy.ends_with("apple-sdk\\11.3\\darwin-universal2\\MacOSX11.3.sdk")
-        );
-        assert_ne!(x86, legacy);
-    }
-
-    #[test]
-    fn picker_env_var_behaviour_serial() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
-        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
-
-        assert_eq!(
-            resolve_apple_sdk_shape(Some("x86_64-apple-darwin")),
-            AppleSdkShape::ThinX86_64
-        );
-        assert_eq!(
-            resolve_apple_sdk_shape(Some("aarch64-apple-darwin")),
-            AppleSdkShape::ThinAArch64
-        );
-        assert_eq!(
-            resolve_apple_sdk_shape(Some("x86_64-unknown-linux-gnu")),
-            AppleSdkShape::Universal2,
-            "non-darwin target falls back to universal2"
-        );
-        assert_eq!(
-            resolve_apple_sdk_shape(None),
-            AppleSdkShape::Universal2,
-            "missing target falls back to universal2"
-        );
-
-        for (env_value, expected) in [
-            ("universal2", AppleSdkShape::Universal2),
-            ("thin-x86_64", AppleSdkShape::ThinX86_64),
-            ("thin-aarch64", AppleSdkShape::ThinAArch64),
-            ("Universal2", AppleSdkShape::Universal2),
-            ("thin_x86_64", AppleSdkShape::ThinX86_64),
-        ] {
-            let _shape_override =
-                EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkShape, env_value);
-            assert_eq!(
-                resolve_apple_sdk_shape(Some("aarch64-apple-darwin")),
-                expected,
-                "{env_value} should override target-arch detection"
-            );
-        }
-
-        let _auto = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkShape, "auto");
-        assert_eq!(
-            resolve_apple_sdk_shape(Some("x86_64-apple-darwin")),
-            AppleSdkShape::ThinX86_64
-        );
-
-        let _version_145 = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "14.5");
-        assert_eq!(resolve_apple_sdk_version(), "14.5");
-        drop(_version_145);
-
-        let _version_bad =
-            EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "99.99");
-        assert_eq!(
-            resolve_apple_sdk_version(),
-            MANAGED_APPLE_SDK_VERSION,
-            "unsupported version falls back to default"
-        );
-        drop(_version_bad);
-
-        assert_eq!(resolve_apple_sdk_version(), MANAGED_APPLE_SDK_VERSION);
-    }
-
-    #[test]
-    fn legacy_11_3_auto_keeps_universal2_shape() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
-        let _version = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "11.3");
-
-        assert_eq!(
-            resolve_apple_sdk_selection(Some("x86_64-apple-darwin")),
-            AppleSdkSelection {
-                version: "11.3".to_string(),
-                shape: AppleSdkShape::Universal2,
-            }
-        );
-    }
-
-    #[test]
-    fn supported_versions_include_default() {
-        assert!(SUPPORTED_APPLE_SDK_VERSIONS.contains(&MANAGED_APPLE_SDK_VERSION));
-    }
-
-    #[test]
-    fn cache_stamp_requires_current_extraction_format() {
-        let selection = AppleSdkSelection {
-            version: "14.5".to_string(),
-            shape: AppleSdkShape::ThinX86_64,
-        };
-        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stamp = temp.path().join(".complete");
-        std::fs::write(&stamp, "14.5 darwin-x86_64").expect("write legacy stamp");
-        assert!(
-            !cache_stamp_is_current(&stamp, &selection),
-            "legacy extraction stamps must trigger self-healing"
-        );
-        std::fs::write(&stamp, expected_cache_stamp(&selection)).expect("write current stamp");
-        assert!(cache_stamp_is_current(&stamp, &selection));
-    }
-
-    #[test]
-    fn validate_extracted_sdk_requires_readable_header_and_framework_dir() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let sdk = temp.path().join("MacOSX14.5.sdk");
-        let pthread = sdk.join("usr/include/pthread.h");
-        let headers = sdk.join("System/Library/Frameworks/CoreFoundation.framework/Headers");
-        std::fs::create_dir_all(headers).expect("create framework headers");
-        std::fs::create_dir_all(pthread.parent().expect("header parent"))
-            .expect("create include dir");
-        std::fs::write(&pthread, "header").expect("write pthread header");
-        assert!(validate_extracted_sdk(&sdk).is_ok());
-
-        std::fs::remove_file(&pthread).expect("remove pthread header");
-        let err = validate_extracted_sdk(&sdk).expect_err("missing header must fail validation");
-        assert!(err.to_string().contains("pthread.h"));
-    }
-
-    #[test]
-    fn find_extracted_sdk_dir_accepts_single_sdk_dir() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let expected = tmp.path().join("MacOSX14.5.sdk");
-        let fallback = tmp.path().join("SomeOtherName.sdk");
-        std::fs::create_dir_all(&fallback).expect("sdk dir");
-        assert_eq!(
-            find_extracted_sdk_dir(tmp.path(), &expected).expect("single sdk fallback"),
-            fallback
-        );
-    }
-
-    #[test]
-    fn find_extracted_sdk_dir_accepts_nested_sdk_dir() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let expected = tmp.path().join("MacOSX14.5.sdk");
-        let nested = tmp
-            .path()
-            .join("package")
-            .join("payload")
-            .join("MacOSX14.5.sdk");
-        std::fs::create_dir_all(&nested).expect("sdk dir");
-        assert_eq!(
-            find_extracted_sdk_dir(tmp.path(), &expected).expect("nested sdk fallback"),
-            nested
-        );
-    }
-
-    #[test]
-    fn find_extracted_sdk_dir_accepts_conan_package_sdk_root() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let expected = tmp.path().join("MacOSX14.5.sdk");
-        let sdk = tmp.path().join("package").join("sdk");
-        std::fs::create_dir_all(sdk.join("System")).expect("System dir");
-        std::fs::create_dir_all(sdk.join("usr")).expect("usr dir");
-        std::fs::write(sdk.join("SDKSettings.plist"), "<plist/>").expect("SDKSettings");
-        assert_eq!(
-            find_extracted_sdk_dir(tmp.path(), &expected).expect("package sdk fallback"),
-            sdk
-        );
-    }
-
-    #[test]
-    fn find_extracted_sdk_dir_prefers_expected_name_when_nested() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let expected = tmp.path().join("MacOSX14.5.sdk");
-        let wanted = tmp.path().join("thin").join("MacOSX14.5.sdk");
-        let other = tmp.path().join("other").join("MacOSX15.2.sdk");
-        std::fs::create_dir_all(&wanted).expect("wanted sdk dir");
-        std::fs::create_dir_all(&other).expect("other sdk dir");
-        assert_eq!(
-            find_extracted_sdk_dir(tmp.path(), &expected).expect("expected name wins"),
-            wanted
-        );
-    }
-
-    #[test]
-    fn extract_skips_windows_invalid_manpage_names() {
-        let mut raw = Vec::new();
-        {
-            let encoder = streaming::ZstdEncoder::new(&mut raw, 1).expect("zstd");
-            let mut builder = streaming::TarBuilder::new(encoder);
-            let mut header = streaming::TarHeader::new_gnu();
-            header.set_size(3);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    "package/sdk/usr/share/man/foo:bar",
-                    &b"man"[..],
-                )
-                .expect("manpage");
-            for dir in [
-                "package/",
-                "package/sdk/",
-                "package/sdk/usr/",
-                "package/sdk/usr/lib/",
-            ] {
-                let mut header = streaming::TarHeader::new_gnu();
-                header.set_entry_type(streaming::TarEntryType::Directory);
-                header.set_size(0);
-                header.set_mode(0o755);
-                header.set_cksum();
-                builder
-                    .append_data(&mut header, dir, std::io::empty())
-                    .expect("directory");
-            }
-            let mut header = streaming::TarHeader::new_gnu();
-            header.set_size(3);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    "package/sdk/usr/lib/libSystem.tbd",
-                    &b"lib"[..],
-                )
-                .expect("library");
-            let encoder = builder.into_inner().expect("finish tar");
-            encoder.finish().expect("finish zstd");
-        }
-        let dest = kernal_api::fs::TemporaryDirectory::new().expect("dest");
-        extract_tar_zst_tree(std::io::Cursor::new(raw), dest.path()).expect("extract");
-        assert!(!dest
-            .path()
-            .join("package/sdk/usr/share/man/foo:bar")
-            .exists());
-        assert!(dest
-            .path()
-            .join("package/sdk/usr/lib/libSystem.tbd")
-            .is_file());
-    }
-
-    #[test]
-    fn extract_rejects_invalid_paths_outside_optional_man_tree() {
-        let mut raw = Vec::new();
-        {
-            let encoder = streaming::ZstdEncoder::new(&mut raw, 1).expect("zstd");
-            let mut builder = streaming::TarBuilder::new(encoder);
-            let mut header = streaming::TarHeader::new_gnu();
-            header.set_size(3);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "package/sdk/usr/lib/bad:name", &b"bad"[..])
-                .expect("entry");
-            let encoder = builder.into_inner().expect("finish tar");
-            encoder.finish().expect("finish zstd");
-        }
-        let dest = kernal_api::fs::TemporaryDirectory::new().expect("dest");
-        let err =
-            extract_tar_zst_tree(std::io::Cursor::new(raw), dest.path()).expect_err("must reject");
-        assert!(err.to_string().contains("unsafe path"));
-    }
-}
+#[path = "apple_sdk_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "apple_sdk_lower_tests.rs"]

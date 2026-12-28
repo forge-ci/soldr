@@ -126,7 +126,7 @@ pub mod zig;
 pub mod zlib_ng_sysroot;
 pub mod zstd_sysroot;
 
-pub use apple_sdk::{ensure_apple_sdk, MANAGED_APPLE_SDK_VERSION};
+pub use apple_sdk::{ensure_apple_sdk, AppleSdkShape, AppleSdkVersion, MANAGED_APPLE_SDK_VERSION};
 pub use llvm::{ensure_llvm_toolchain, MANAGED_LLVM_VERSION};
 pub use llvm_background::{
     check_managed_llvm_host, llvm_fetch_wait_from_env, llvm_install_complete, managed_llvm_bin_dir,
@@ -134,16 +134,20 @@ pub use llvm_background::{
     wait_for_managed_llvm, LLVM_FETCH_WAIT_ENV_VAR,
 };
 pub use manifest_lookup::{
-    fetch_verified_catalogue_asset, supports_min_client_version, AssetTransport, ManifestEntry,
-    ManifestIndex, Part, CATALOGUE_CAPABILITY, CATALOGUE_DOC_NAME, CATALOGUE_V2_DOC_NAME,
-    DEFAULT_TOOLCHAIN_ORIGIN, MANIFEST_DISABLE_ENV_VAR, MANIFEST_FETCH_TIMEOUT,
-    TOOLCHAIN_CATALOGUE_URL_ENV_VAR, TOOLCHAIN_CATALOGUE_V2_URL_ENV_VAR, TOOLCHAIN_ORIGIN_ENV_VAR,
+    fetch_catalogue_asset, fetch_verified_catalogue_asset, supports_min_client_version,
+    AssetTransport, ManifestEntry, ManifestIndex, Part, CATALOGUE_CAPABILITY, CATALOGUE_DOC_NAME,
+    CATALOGUE_V2_DOC_NAME, DEFAULT_TOOLCHAIN_ORIGIN, MANIFEST_DISABLE_ENV_VAR,
+    MANIFEST_FETCH_TIMEOUT, TOOLCHAIN_CATALOGUE_URL_ENV_VAR, TOOLCHAIN_CATALOGUE_V2_URL_ENV_VAR,
+    TOOLCHAIN_ORIGIN_ENV_VAR,
 };
 pub use manifest_v6::{
     embedded_manifest, embedded_manifest_bytes, is_stable_version_tag, ManifestV6, V6Asset, V6Hit,
     V6Leaf,
 };
 pub use reld::{ensure_reld, MANAGED_RELD_VERSION, RELD_BIN_ENV_VAR};
+pub use syslib_common::{
+    CatalogueAsset, CatalogueAssetCoords, CatalogueBundle, CatalogueSlug, SyslibKind,
+};
 pub use zig::{ensure_zig, MANAGED_ZIG_VERSION};
 
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};

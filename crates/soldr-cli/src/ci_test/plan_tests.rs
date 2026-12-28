@@ -425,3 +425,77 @@ fn cargo_machete_skips_vendored_crates_only_when_directory_exists() {
         ["soldr", "cargo", "machete", "--skip", "./_vender"]
     );
 }
+
+/// soldr#5499 / #5753 item #6: `soldr ci-test --explain-plan --format json`
+/// must never fail offline on a missing/disabled `rust-nightly-versions.v1.json`
+/// catalogue asset when no local nightly is installed.
+#[test]
+fn explain_plan_offline_resolves_declared_nightly_without_catalogue_asset_error() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n[workspace.metadata.dylint]\n\
+         libraries = [{ path = \"dylints/soldr_dylints\" }]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").expect("write Cargo.lock");
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .expect("write rust-toolchain.toml");
+    let dylint_dir = dir.path().join("dylints/soldr_dylints");
+    std::fs::create_dir_all(&dylint_dir).expect("mkdir dylint");
+    std::fs::write(
+        dylint_dir.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly-2026-11-13\"\n",
+    )
+    .expect("write dylint toolchain");
+
+    let empty_home = kernal_api::fs::TemporaryDirectory::new().expect("empty home");
+    let _env_lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g_disable = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
+    let _g_home = crate::EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        empty_home.path().to_str().unwrap(),
+    );
+    let _g_root = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrRoot,
+        empty_home.path().to_str().unwrap(),
+    );
+    let _g_tc = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _g_cfg_tc = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredToolchain);
+    let _g_cfg_rel =
+        crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredRustcRelease);
+    let _g_cfg_sha =
+        crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredRustcCommitHash);
+    let _g_prep = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintPreparedIdentity);
+
+    let mut invocation = stage_invocation(
+        Some(CiTestStageGroup::Lint),
+        super::super::model::NextestProfileMode::Auto,
+        false,
+    );
+    invocation.explain = true;
+
+    let plan = kernal_api::rt::tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(freeze_in(dir.path(), &invocation, true))
+        .expect("--explain-plan must succeed offline without catalogue network access");
+    let dylint_domain = plan
+        .domains
+        .iter()
+        .find(|d| d.id == "dylint-libraries")
+        .expect("dylint-libraries domain");
+    assert!(
+        dylint_domain.toolchain.starts_with("nightly-2026-11-13"),
+        "expected nightly-2026-11-13, got {}",
+        dylint_domain.toolchain
+    );
+    assert!(
+        dylint_domain.compiler_release.is_some(),
+        "compiler_release should be populated"
+    );
+}

@@ -1,32 +1,514 @@
-//! Shared download and extraction helper for prebuilt `*-sys` C library
-//! catalogue bundles.
+//! Shared download, extraction, and typed catalogue registry for prebuilt
+//! `*-sys` C library and host-tool bundles (soldr#5499).
 //!
-//! Each `<lib>_sysroot.rs` consumer calls [`ensure_syslib_bundle`] with its
-//! `(lib_name, version, slug)` tuple. The helper:
-//!
-//! 1. Resolves the catalogue URL via [`asset_url_for`].
-//! 2. Looks up the matching `sha256` in the process-wide toolchain catalogue
-//!    ([`super::manifest_lookup`]); if absent, returns a catalogue-miss error
-//!    so callers can fall back to the crate's vendored build.
-//! 3. Downloads, SHA-256-verifies, and extracts the `tar.zst` bundle into
-//!    `~/.soldr/bin/syslib/<lib>/<version>/<slug>/` behind a `.complete`
-//!    sentinel so subsequent calls are a stat check.
-//! 4. Returns the extracted sysroot root (`lib/`, `include/`,
-//!    `lib/pkgconfig/`).
+//! All catalogue-backed syslib/tool bundles are addressed by the closed typed
+//! [`CatalogueBundle`] (`SyslibKind`, `version`, [`CatalogueSlug`]) instead of
+//! duplicated `(&str, &str)` slug tables and magic library-name comparisons.
 
 use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::manifest_lookup;
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 
 pub const SYSLIB_ASSET_ORIGIN_ENV_VAR: &str = "SOLDR_SYSLIB_ASSET_ORIGIN";
 const DEFAULT_SYSLIB_ASSET_ORIGIN: &str =
     "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets";
+
+/// Canonical catalogue platform slug for `soldr-toolchain` syslib & tool
+/// bundles (`<lib>/<version>/<slug>/bundle.tar.zst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogueSlug {
+    WindowsX64,
+    WindowsX64Gnu,
+    WindowsArm64,
+    DarwinX64,
+    DarwinArm64,
+    LinuxX64Gnu,
+    LinuxArm64Gnu,
+    LinuxX64Musl,
+    LinuxArm64Musl,
+}
+
+impl CatalogueSlug {
+    /// All nine canonical catalogue platform slugs.
+    pub const ALL: [Self; 9] = [
+        Self::WindowsX64,
+        Self::WindowsX64Gnu,
+        Self::WindowsArm64,
+        Self::DarwinX64,
+        Self::DarwinArm64,
+        Self::LinuxX64Gnu,
+        Self::LinuxArm64Gnu,
+        Self::LinuxX64Musl,
+        Self::LinuxArm64Musl,
+    ];
+
+    /// Canonical `(rust_triple, catalogue_slug)` slice for compatibility with
+    /// tests that inspect the 9-target syslib matrix.
+    pub const ALL_TARGET_SLUGS: &'static [(&'static str, &'static str)] = &[
+        ("x86_64-pc-windows-msvc", "windows-x64"),
+        ("x86_64-pc-windows-gnu", "windows-x64-gnu"),
+        ("aarch64-pc-windows-msvc", "windows-arm64"),
+        ("x86_64-apple-darwin", "darwin-x64"),
+        ("aarch64-apple-darwin", "darwin-arm64"),
+        ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
+        ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
+        ("x86_64-unknown-linux-musl", "linux-x64-musl"),
+        ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
+    ];
+
+    /// Catalogue path segment (e.g. `"linux-x64-gnu"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WindowsX64 => "windows-x64",
+            Self::WindowsX64Gnu => "windows-x64-gnu",
+            Self::WindowsArm64 => "windows-arm64",
+            Self::DarwinX64 => "darwin-x64",
+            Self::DarwinArm64 => "darwin-arm64",
+            Self::LinuxX64Gnu => "linux-x64-gnu",
+            Self::LinuxArm64Gnu => "linux-arm64-gnu",
+            Self::LinuxX64Musl => "linux-x64-musl",
+            Self::LinuxArm64Musl => "linux-arm64-musl",
+        }
+    }
+
+    /// Parse a canonical catalogue slug string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "windows-x64" => Some(Self::WindowsX64),
+            "windows-x64-gnu" => Some(Self::WindowsX64Gnu),
+            "windows-arm64" => Some(Self::WindowsArm64),
+            "darwin-x64" => Some(Self::DarwinX64),
+            "darwin-arm64" => Some(Self::DarwinArm64),
+            "linux-x64-gnu" => Some(Self::LinuxX64Gnu),
+            "linux-arm64-gnu" => Some(Self::LinuxArm64Gnu),
+            "linux-x64-musl" => Some(Self::LinuxX64Musl),
+            "linux-arm64-musl" => Some(Self::LinuxArm64Musl),
+            _ => None,
+        }
+    }
+
+    /// Map a canonical Rust [`TargetTriple`] to its standard catalogue slug.
+    #[must_use]
+    pub const fn for_target(target: TargetTriple) -> Option<Self> {
+        match target {
+            TargetTriple::X86_64_PC_WINDOWS_MSVC => Some(Self::WindowsX64),
+            TargetTriple::X86_64_PC_WINDOWS_GNU => Some(Self::WindowsX64Gnu),
+            TargetTriple::AARCH64_PC_WINDOWS_MSVC => Some(Self::WindowsArm64),
+            TargetTriple::X86_64_APPLE_DARWIN => Some(Self::DarwinX64),
+            TargetTriple::AARCH64_APPLE_DARWIN => Some(Self::DarwinArm64),
+            TargetTriple::X86_64_UNKNOWN_LINUX_GNU => Some(Self::LinuxX64Gnu),
+            TargetTriple::AARCH64_UNKNOWN_LINUX_GNU => Some(Self::LinuxArm64Gnu),
+            TargetTriple::X86_64_UNKNOWN_LINUX_MUSL => Some(Self::LinuxX64Musl),
+            TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL => Some(Self::LinuxArm64Musl),
+            _ => None,
+        }
+    }
+
+    /// Canonical Rust [`TargetTriple`] represented by this slug.
+    #[must_use]
+    pub const fn target_triple(self) -> TargetTriple {
+        match self {
+            Self::WindowsX64 => TargetTriple::X86_64_PC_WINDOWS_MSVC,
+            Self::WindowsX64Gnu => TargetTriple::X86_64_PC_WINDOWS_GNU,
+            Self::WindowsArm64 => TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+            Self::DarwinX64 => TargetTriple::X86_64_APPLE_DARWIN,
+            Self::DarwinArm64 => TargetTriple::AARCH64_APPLE_DARWIN,
+            Self::LinuxX64Gnu => TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+            Self::LinuxArm64Gnu => TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+            Self::LinuxX64Musl => TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+            Self::LinuxArm64Musl => TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+        }
+    }
+}
+
+impl fmt::Display for CatalogueSlug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+const ALL_NINE_TARGETS: &[TargetTriple] = &[
+    TargetTriple::X86_64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_PC_WINDOWS_GNU,
+    TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_APPLE_DARWIN,
+    TargetTriple::AARCH64_APPLE_DARWIN,
+    TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+    TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+];
+
+const PYTHON_EIGHT_TARGETS: &[TargetTriple] = &[
+    TargetTriple::X86_64_PC_WINDOWS_MSVC,
+    TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_APPLE_DARWIN,
+    TargetTriple::AARCH64_APPLE_DARWIN,
+    TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+    TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+];
+
+const GLIBC_AND_NATIVE_SIX_HOSTS: &[TargetTriple] = &[
+    TargetTriple::X86_64_PC_WINDOWS_MSVC,
+    TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_APPLE_DARWIN,
+    TargetTriple::AARCH64_APPLE_DARWIN,
+    TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+];
+
+const LINUX_GNU_TWO_TARGETS: &[TargetTriple] = &[
+    TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+];
+
+const LINUX_MUSL_TWO_TARGETS: &[TargetTriple] = &[
+    TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+];
+
+const WINDOWS_MSVC_TWO_TARGETS: &[TargetTriple] = &[
+    TargetTriple::X86_64_PC_WINDOWS_MSVC,
+    TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+];
+
+const WINDOWS_X64_MSVC_ONLY: &[TargetTriple] = &[TargetTriple::X86_64_PC_WINDOWS_MSVC];
+const WINDOWS_X64_GNU_ONLY: &[TargetTriple] = &[TargetTriple::X86_64_PC_WINDOWS_GNU];
+const LINUX_X64_GNU_ONLY: &[TargetTriple] = &[TargetTriple::X86_64_UNKNOWN_LINUX_GNU];
+
+/// Closed enum of every catalogue-backed syslib and host-tool bundle fetched
+/// through `syslib_common`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SyslibKind {
+    Bzip2,
+    Mimalloc,
+    Lzma,
+    ZlibNg,
+    Zstd,
+    OpenSsl,
+    Sqlite,
+    Libuuid,
+    Python,
+    Nodelib,
+    Cmake,
+    Ninja,
+    Uv,
+    LlvmTools,
+    Msvc,
+    LlvmHostLibs,
+    MingwW64Gcc,
+    MingwW64Sysroot,
+    MingwW64Cross,
+    GnuLinuxToolchain,
+    MuslLinuxToolchain,
+    CompilerRt,
+    Widl,
+    LibdmgHfsplus,
+}
+
+impl SyslibKind {
+    /// Every registered [`SyslibKind`].
+    pub const ALL: [Self; 24] = [
+        Self::Bzip2,
+        Self::Mimalloc,
+        Self::Lzma,
+        Self::ZlibNg,
+        Self::Zstd,
+        Self::OpenSsl,
+        Self::Sqlite,
+        Self::Libuuid,
+        Self::Python,
+        Self::Nodelib,
+        Self::Cmake,
+        Self::Ninja,
+        Self::Uv,
+        Self::LlvmTools,
+        Self::Msvc,
+        Self::LlvmHostLibs,
+        Self::MingwW64Gcc,
+        Self::MingwW64Sysroot,
+        Self::MingwW64Cross,
+        Self::GnuLinuxToolchain,
+        Self::MuslLinuxToolchain,
+        Self::CompilerRt,
+        Self::Widl,
+        Self::LibdmgHfsplus,
+    ];
+
+    /// Catalogue directory / library name segment.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bzip2 => "bzip2",
+            Self::Mimalloc => "mimalloc",
+            Self::Lzma => "lzma",
+            Self::ZlibNg => "zlib-ng",
+            Self::Zstd => "zstd",
+            Self::OpenSsl => "openssl",
+            Self::Sqlite => "sqlite",
+            Self::Libuuid => "libuuid",
+            Self::Python => "python",
+            Self::Nodelib => "nodelib",
+            Self::Cmake => "cmake",
+            Self::Ninja => "ninja",
+            Self::Uv => "uv",
+            Self::LlvmTools => "llvm-tools",
+            Self::Msvc => "msvc",
+            Self::LlvmHostLibs => "llvm-host-libs",
+            Self::MingwW64Gcc => "mingw-w64-gcc",
+            Self::MingwW64Sysroot => "mingw-w64-sysroot",
+            Self::MingwW64Cross => "mingw-w64-cross",
+            Self::GnuLinuxToolchain => "gnu-linux-toolchain",
+            Self::MuslLinuxToolchain => "musl-linux-toolchain",
+            Self::CompilerRt => "compiler-rt",
+            Self::Widl => "widl",
+            Self::LibdmgHfsplus => "libdmg-hfsplus",
+        }
+    }
+
+    /// Parse a catalogue library name segment into [`SyslibKind`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "bzip2" => Some(Self::Bzip2),
+            "mimalloc" => Some(Self::Mimalloc),
+            "lzma" => Some(Self::Lzma),
+            "zlib-ng" => Some(Self::ZlibNg),
+            "zstd" => Some(Self::Zstd),
+            "openssl" => Some(Self::OpenSsl),
+            "sqlite" => Some(Self::Sqlite),
+            "libuuid" => Some(Self::Libuuid),
+            "python" => Some(Self::Python),
+            "nodelib" => Some(Self::Nodelib),
+            "cmake" => Some(Self::Cmake),
+            "ninja" => Some(Self::Ninja),
+            "uv" => Some(Self::Uv),
+            "llvm-tools" => Some(Self::LlvmTools),
+            "msvc" => Some(Self::Msvc),
+            "llvm-host-libs" => Some(Self::LlvmHostLibs),
+            "mingw-w64-gcc" => Some(Self::MingwW64Gcc),
+            "mingw-w64-sysroot" => Some(Self::MingwW64Sysroot),
+            "mingw-w64-cross" => Some(Self::MingwW64Cross),
+            "gnu-linux-toolchain" => Some(Self::GnuLinuxToolchain),
+            "musl-linux-toolchain" => Some(Self::MuslLinuxToolchain),
+            "compiler-rt" => Some(Self::CompilerRt),
+            "widl" => Some(Self::Widl),
+            "libdmg-hfsplus" => Some(Self::LibdmgHfsplus),
+            _ => None,
+        }
+    }
+
+    /// Whether this bundle seals its `.complete` marker with a full SHA-256
+    /// directory inventory (replaces raw `lib == "gnu-linux-toolchain"` checks).
+    #[must_use]
+    pub const fn uses_inventory_seal(self) -> bool {
+        matches!(self, Self::GnuLinuxToolchain)
+    }
+
+    /// Canonical Rust target/host triples supported by this bundle.
+    #[must_use]
+    pub const fn supported_targets(self) -> &'static [TargetTriple] {
+        match self {
+            Self::Bzip2
+            | Self::Mimalloc
+            | Self::Lzma
+            | Self::ZlibNg
+            | Self::Zstd
+            | Self::OpenSsl
+            | Self::Sqlite
+            | Self::Uv => ALL_NINE_TARGETS,
+            Self::Python => PYTHON_EIGHT_TARGETS,
+            Self::Cmake | Self::Ninja => GLIBC_AND_NATIVE_SIX_HOSTS,
+            Self::Libuuid | Self::LlvmHostLibs | Self::GnuLinuxToolchain => LINUX_GNU_TWO_TARGETS,
+            Self::MuslLinuxToolchain => LINUX_MUSL_TWO_TARGETS,
+            Self::Nodelib => WINDOWS_MSVC_TWO_TARGETS,
+            Self::Msvc | Self::CompilerRt => WINDOWS_X64_MSVC_ONLY,
+            Self::MingwW64Gcc | Self::MingwW64Sysroot => WINDOWS_X64_GNU_ONLY,
+            Self::LlvmTools | Self::MingwW64Cross | Self::Widl | Self::LibdmgHfsplus => {
+                LINUX_X64_GNU_ONLY
+            }
+        }
+    }
+
+    /// Resolve the [`CatalogueSlug`] for a typed [`TargetTriple`].
+    #[must_use]
+    pub fn slug_for_target(self, target: TargetTriple) -> Option<CatalogueSlug> {
+        if !self.supported_targets().contains(&target) {
+            return None;
+        }
+        // Upstream `uv` ships a single `windows-x64` host binary for both MSVC
+        // and GNU Windows hosts.
+        if matches!(self, Self::Uv) && target == TargetTriple::X86_64_PC_WINDOWS_GNU {
+            return Some(CatalogueSlug::WindowsX64);
+        }
+        CatalogueSlug::for_target(target)
+    }
+
+    /// Parse a target/host triple string at the edge and look up its
+    /// [`CatalogueSlug`].
+    #[must_use]
+    pub fn slug_for_triple(self, triple: &str) -> Option<CatalogueSlug> {
+        let target = TargetTriple::from_triple(triple).ok()?;
+        // Reject non-canonical forms like glibc-floored triples if they do not
+        // equal the canonical spelling.
+        if target.as_str() != triple {
+            return None;
+        }
+        self.slug_for_target(target)
+    }
+
+    /// Build a consistent [`SoldrError::UnsupportedPlatform`] naming this
+    /// bundle's supported triples.
+    #[must_use]
+    pub fn unsupported_platform_error(self, role: &str, triple: &str) -> SoldrError {
+        let supported: Vec<&'static str> = self
+            .supported_targets()
+            .iter()
+            .copied()
+            .map(TargetTriple::as_str)
+            .collect();
+        SoldrError::UnsupportedPlatform(format!(
+            "no {} recipe for {role} {triple}; supported: {supported:?}",
+            self.as_str()
+        ))
+    }
+}
+
+impl fmt::Display for SyslibKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Typed address of one `soldr-toolchain` archive bundle
+/// (`<kind>/<version>/<slug>/bundle.tar.zst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CatalogueBundle<'a> {
+    pub kind: SyslibKind,
+    pub version: &'a str,
+    pub slug: CatalogueSlug,
+}
+
+impl<'a> CatalogueBundle<'a> {
+    #[must_use]
+    pub const fn new(kind: SyslibKind, version: &'a str, slug: CatalogueSlug) -> Self {
+        Self {
+            kind,
+            version,
+            slug,
+        }
+    }
+
+    /// Immutable catalogue `source_path` (`<lib>/<version>/<slug>/bundle.tar.zst`).
+    #[must_use]
+    pub fn source_path(self) -> String {
+        format!(
+            "{}/{}/{}/bundle.tar.zst",
+            self.kind.as_str(),
+            self.version,
+            self.slug.as_str()
+        )
+    }
+
+    /// Install directory relative to `<soldr_root>` (`bin/syslib/<lib>/<version>/<slug>`).
+    #[must_use]
+    pub fn install_rel_path(self) -> String {
+        format!(
+            "bin/syslib/{}/{}/{}",
+            self.kind.as_str(),
+            self.version,
+            self.slug.as_str()
+        )
+    }
+
+    /// Canonical legacy assets-branch URL for this bundle.
+    #[must_use]
+    pub fn asset_url(self) -> String {
+        asset_url_for(self.kind.as_str(), self.version, self.slug.as_str())
+    }
+}
+
+/// Coordinates of a non-archive metadata asset in the `soldr-toolchain`
+/// catalogue (`(owner, repo, tag, asset)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CatalogueAssetCoords {
+    pub owner: &'static str,
+    pub repo: &'static str,
+    pub tag: &'static str,
+    pub asset: &'static str,
+}
+
+/// Closed registry of non-archive metadata assets fetched from the
+/// `soldr-toolchain` catalogue (replaces raw 4-string tuples).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogueAsset {
+    /// Rust stable-train -> dated Dylint nightly map (`rust-nightly-versions.v1.json`).
+    RustNightlyVersions,
+    /// Fleet floating toolchain channel manifest (`toolchain-channels.v1.json`).
+    ToolchainChannels,
+}
+
+impl CatalogueAsset {
+    /// Every registered non-archive [`CatalogueAsset`].
+    pub const ALL: [Self; 2] = [Self::RustNightlyVersions, Self::ToolchainChannels];
+
+    /// Primary catalogue coordinates for this asset.
+    #[must_use]
+    pub const fn coords(self) -> CatalogueAssetCoords {
+        match self {
+            Self::RustNightlyVersions => CatalogueAssetCoords {
+                owner: "zackees",
+                repo: "soldr-toolchain",
+                tag: "assets",
+                asset: "rust-nightly-versions.v1.json",
+            },
+            Self::ToolchainChannels => CatalogueAssetCoords {
+                owner: "forge-ci",
+                repo: "soldr-toolchain",
+                tag: "assets",
+                asset: "toolchain-channels.v1.json",
+            },
+        }
+    }
+
+    /// Ordered candidate coordinates (primary + legacy owner fallback).
+    #[must_use]
+    pub const fn candidate_coords(self) -> &'static [CatalogueAssetCoords] {
+        match self {
+            Self::RustNightlyVersions => &[CatalogueAssetCoords {
+                owner: "zackees",
+                repo: "soldr-toolchain",
+                tag: "assets",
+                asset: "rust-nightly-versions.v1.json",
+            }],
+            Self::ToolchainChannels => &[
+                CatalogueAssetCoords {
+                    owner: "forge-ci",
+                    repo: "soldr-toolchain",
+                    tag: "assets",
+                    asset: "toolchain-channels.v1.json",
+                },
+                CatalogueAssetCoords {
+                    owner: "zackees",
+                    repo: "soldr-toolchain",
+                    tag: "assets",
+                    asset: "toolchain-channels.v1.json",
+                },
+            ],
+        }
+    }
+}
 
 /// Build the canonical assets-branch URL for a `(lib, version, slug)`
 /// tuple. Mirrors the layout `forge_to_catalogue.py` writes:
@@ -99,8 +581,8 @@ pub fn seal_gnu_linux_bundle(root: &Path) -> io::Result<()> {
     )
 }
 
-fn bundle_hit(lib: &str, package: &Path, stamp: &Path) -> bool {
-    if lib != "gnu-linux-toolchain" {
+fn bundle_hit(uses_inventory_seal: bool, package: &Path, stamp: &Path) -> bool {
+    if !uses_inventory_seal {
         return stamp.is_file() && package.is_dir();
     }
     fs::read_to_string(stamp).is_ok_and(|manifest| {
@@ -109,16 +591,42 @@ fn bundle_hit(lib: &str, package: &Path, stamp: &Path) -> bool {
     })
 }
 
+/// Materialize a typed [`CatalogueBundle`] on disk and return its `package/`
+/// sysroot root.
+pub async fn ensure_bundle(
+    paths: &SoldrPaths,
+    bundle: CatalogueBundle<'_>,
+) -> Result<PathBuf, SoldrError> {
+    ensure_syslib_bundle_inner(
+        paths,
+        bundle.kind.as_str(),
+        bundle.version,
+        bundle.slug.as_str(),
+        bundle.kind.uses_inventory_seal(),
+    )
+    .await
+}
+
 /// Materialize a syslib bundle on disk and return the sysroot root.
 ///
-/// The returned path is what `blessed_build::prepare`'s env injection
-/// expects: the directory whose children are `lib/`, `include/`, and
-/// (for pkg-config-style libs) `lib/pkgconfig/`.
+/// Compatibility wrapper over [`ensure_bundle`] that classifies `lib` through
+/// [`SyslibKind::parse`] to determine sealing semantics.
 pub async fn ensure_syslib_bundle(
     paths: &SoldrPaths,
     lib: &str,
     version: &str,
     slug: &str,
+) -> Result<PathBuf, SoldrError> {
+    let uses_inventory_seal = SyslibKind::parse(lib).is_some_and(SyslibKind::uses_inventory_seal);
+    ensure_syslib_bundle_inner(paths, lib, version, slug, uses_inventory_seal).await
+}
+
+async fn ensure_syslib_bundle_inner(
+    paths: &SoldrPaths,
+    lib: &str,
+    version: &str,
+    slug: &str,
+    uses_inventory_seal: bool,
 ) -> Result<PathBuf, SoldrError> {
     let install_root = paths.bin.join("syslib").join(lib).join(version).join(slug);
     // soldr#4319: a complete stamped bundle in the read-only lower is served
@@ -126,7 +634,7 @@ pub async fn ensure_syslib_bundle(
     for lower_root in super::toolchain_lower::bin_candidates(paths, &install_root) {
         let lower_sysroot = lower_root.join("package");
         let lower_stamp = lower_root.join(BUNDLE_STAMP);
-        if bundle_hit(lib, &lower_sysroot, &lower_stamp) {
+        if bundle_hit(uses_inventory_seal, &lower_sysroot, &lower_stamp) {
             return Ok(lower_sysroot);
         }
     }
@@ -137,35 +645,22 @@ pub async fn ensure_syslib_bundle(
     let sysroot = install_root.join("package");
     let stamp = install_root.join(BUNDLE_STAMP);
 
-    if bundle_hit(lib, &sysroot, &stamp) {
+    if bundle_hit(uses_inventory_seal, &sysroot, &stamp) {
         return Ok(sysroot);
     }
 
-    // Cross-process install guard: cargo fans out build scripts and CI
-    // fans out jobs, so several soldr processes can miss the stamp
-    // simultaneously and race the staged promotion below.
-    // Blocking exclusive lock — the winner installs, waiters re-check
-    // the stamp after acquiring and short-circuit. Held (via the
-    // returned handle) until this function returns.
     let _install_lock = acquire_install_lock(
         &paths.bin.join("syslib"),
         &format!("{lib}-{version}-{slug}"),
     )?;
-    if bundle_hit(lib, &sysroot, &stamp) {
+    if bundle_hit(uses_inventory_seal, &sysroot, &stamp) {
         return Ok(sysroot);
     }
 
-    // Resolve sha256 from the toolchain catalogue. The catalogue is cached
-    // per resolved configuration (soldr#2951); the first call under a given
-    // configuration fetches the document, subsequent ones hit that entry.
     let source_path = format!("{lib}/{version}/{slug}/bundle.tar.zst");
     let entry = match catalogue_entry_for_source_path(&source_path, &url).await {
         Some(entry) => entry,
         None => {
-            // soldr#2132 item 4: two very different causes used to produce the
-            // same message. "Not yet ingested" is a real state, but so is "the
-            // catalogue never loaded", and blaming ingestion for a network
-            // failure sends the reader to the wrong repository.
             return Err(SoldrError::Other(missing_catalogue_entry_message(
                 lib,
                 version,
@@ -205,7 +700,7 @@ pub async fn ensure_syslib_bundle(
         )));
     }
 
-    if lib == "gnu-linux-toolchain" {
+    if uses_inventory_seal {
         seal_gnu_linux_bundle(staging.path())?;
     } else {
         fs::write(
@@ -221,7 +716,7 @@ pub async fn ensure_syslib_bundle(
             if matches!(
                 err.kind(),
                 io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
-            ) && bundle_hit(lib, &sysroot, &stamp) => {}
+            ) && bundle_hit(uses_inventory_seal, &sysroot, &stamp) => {}
         Err(err) => return Err(err),
     }
     if !crate::core::quiet::diagnostics_suppressed() {
@@ -231,10 +726,6 @@ pub async fn ensure_syslib_bundle(
 }
 
 /// Staging directory prefix inside `install_parent` (`.../syslib/<lib>/<version>`).
-///
-/// Repeating `{lib}-{version}-{slug}` inflated Windows staging paths close to
-/// `MAX_PATH` for deep toolchains like `mingw-w64-gcc` (soldr#5401). Keep the
-/// `.staging-` prefix shared with the rest of `soldr-fetch`.
 pub(crate) fn staging_dir_prefix() -> &'static str {
     ".staging-"
 }
@@ -242,10 +733,6 @@ pub(crate) fn staging_dir_prefix() -> &'static str {
 /// Ensure `dir` exists as a writable directory, healing any stale dangling
 /// symlink or non-directory entry that would cause `create_dir_all` to fail
 /// with `EEXIST` (`os error 17`, soldr#5476).
-///
-/// Only inspects/heals path components strictly at or below `boundary` (when
-/// `dir` is under `boundary`), or `dir` itself otherwise. Never follows
-/// symlinks to delete external targets.
 pub(crate) fn ensure_writable_dir_under(boundary: &Path, dir: &Path) -> Result<(), SoldrError> {
     const MAX_ATTEMPTS: usize = 4;
     let mut last_err: Option<io::Error> = None;
@@ -302,9 +789,6 @@ fn heal_blocking_non_dir_component(boundary: &Path, dir: &Path) -> io::Result<bo
         }
         match fs::symlink_metadata(&path) {
             Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
-                // Dangling symlink or symlink to a non-directory blocks
-                // `create_dir_all` with `EEXIST`. Unlink the link itself
-                // without touching any external target.
                 crate::platform::fs::links::remove_if_exists(&path)?;
                 healed = true;
             }
@@ -322,14 +806,7 @@ fn heal_blocking_non_dir_component(boundary: &Path, dir: &Path) -> io::Result<bo
 }
 
 /// Acquire a **blocking** exclusive cross-process lock for an install
-/// keyed by `key`, creating `lock_dir` if needed. The lock lives in a
-/// dotfile next to the install tree and releases when the returned
-/// handle drops. Callers MUST re-check their completion stamp after
-/// acquiring — a waiter usually finds the winner already finished.
-///
-/// Blocking (not `try_lock`) on purpose: the right behavior for a
-/// second `soldr` process is to wait for the first install to finish
-/// and then reuse it, not to fail or duplicate the download.
+/// keyed by `key`, creating `lock_dir` if needed.
 pub fn acquire_install_lock(lock_dir: &Path, key: &str) -> Result<std::fs::File, SoldrError> {
     ensure_writable_dir(lock_dir)?;
     let lock_path = lock_dir.join(format!(".{key}.lock"));
@@ -347,12 +824,6 @@ pub fn acquire_install_lock(lock_dir: &Path, key: &str) -> Result<std::fs::File,
     Ok(file)
 }
 
-/// Look up a catalogue entry whose `url` field exactly matches `url`.
-/// The v1 catalogue is keyed by `(owner, repo, tag, asset)` but the
-/// asset names for our bundles collide across libs (`bundle.tar.zst`),
-/// so we filter by URL substring instead. Returns `None` when the
-/// catalogue is empty (network failure / disabled) or the URL hasn't
-/// been ingested yet.
 async fn catalogue_entry_for_source_path(
     source_path: &str,
     legacy_url: &str,
@@ -368,13 +839,6 @@ async fn catalogue_entry_for_source_path(
         .cloned()
 }
 
-/// The error for a syslib bundle with no catalogue entry.
-///
-/// soldr#2132 item 4. `catalogue_empty` distinguishes the two causes that used
-/// to share one message: an index that loaded but does not list this asset
-/// (a genuine ingestion gap) versus an index that never loaded at all (a
-/// network failure several steps earlier, already warned about by
-/// `manifest_lookup::get_or_fetch`).
 fn missing_catalogue_entry_message(
     lib: &str,
     version: &str,
@@ -402,209 +866,9 @@ pub(super) fn extract_tar_zst<R: std::io::Read>(reader: R, dest: &Path) -> Resul
     let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
     let mut archive = streaming::TarArchive::new(zst);
-    // soldr#2300: symlink-aware unpack — on Windows, dir symlinks such as
-    // the GNU/Linux sysroot's `usr/lib -> lib64` must be created with the
-    // directory flavor (or copied) to be traversable.
     super::tar_extract::unpack_tar(&mut archive, dest)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn partial_gnu_linux_bundle_misses_with_stamp_and_siblings_present() {
-        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let package = root.path().join("package");
-        let bin = package.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let linker = bin.join("x86_64-conda-linux-gnu-ld");
-        let compiler = bin.join("x86_64-conda-linux-gnu-gcc");
-        fs::write(&linker, b"linker").unwrap();
-        fs::write(&compiler, b"compiler").unwrap();
-        let stamp = root.path().join(".complete");
-        fs::write(&stamp, "legacy sentinel").unwrap();
-        assert!(!bundle_hit("gnu-linux-toolchain", &package, &stamp));
-
-        seal_gnu_linux_bundle(root.path()).unwrap();
-        assert!(bundle_hit("gnu-linux-toolchain", &package, &stamp));
-        fs::remove_file(&linker).unwrap();
-        assert!(compiler.is_file() && stamp.is_file());
-        assert!(!bundle_hit("gnu-linux-toolchain", &package, &stamp));
-    }
-
-    #[test]
-    fn asset_url_layout() {
-        let u = asset_url_for("zstd", "1.5.7", "linux-x64-gnu");
-        assert!(
-            u.contains("/zstd/1.5.7/linux-x64-gnu/bundle.tar.zst"),
-            "{u}"
-        );
-        assert!(u.starts_with("https://media.githubusercontent.com/"));
-    }
-
-    #[test]
-    fn slug_distinct_per_target() {
-        let a = asset_url_for("sqlite", "3.46.0", "windows-x64");
-        let b = asset_url_for("sqlite", "3.46.0", "linux-arm64-musl");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn large_binary_download_uses_shared_idle_timeout() {
-        assert_eq!(
-            super::super::stream_download::ASSET_IDLE_TIMEOUT,
-            Duration::from_secs(120)
-        );
-    }
-
-    #[test]
-    fn install_lock_serializes_racing_threads() {
-        // 8 threads race the same install key and each performs a
-        // deliberately non-atomic read-modify-write on a shared file
-        // inside the critical section. Without mutual exclusion the
-        // lost-update race makes the final count < 8; with the lock
-        // it is exactly 8. (Native advisory locks are per-handle, so
-        // same-process threads contend just like separate processes.)
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let lock_dir = tmp.path().to_path_buf();
-        let counter = tmp.path().join("counter");
-        std::fs::write(&counter, "0").unwrap();
-
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let lock_dir = lock_dir.clone();
-                let counter = counter.clone();
-                std::thread::spawn(move || {
-                    let _lock = acquire_install_lock(&lock_dir, "race-key").expect("lock");
-                    let n: u32 = std::fs::read_to_string(&counter)
-                        .unwrap()
-                        .trim()
-                        .parse()
-                        .unwrap();
-                    // Widen the race window so a broken lock actually
-                    // loses updates rather than passing by luck.
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    std::fs::write(&counter, format!("{}", n + 1)).unwrap();
-                })
-            })
-            .collect();
-        for t in threads {
-            t.join().unwrap();
-        }
-
-        let final_count: u32 = std::fs::read_to_string(&counter)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(final_count, 8, "install lock must serialize writers");
-    }
-
-    #[test]
-    fn missing_entry_message_names_the_real_cause() {
-        // An index that loaded but does not list the asset: a genuine
-        // ingestion gap, and the tracking issue is the right pointer.
-        let ingestion_gap =
-            missing_catalogue_entry_message("zstd", "1.5.6", "linux-x64-gnu", "https://x/y", false);
-        assert!(
-            ingestion_gap.contains("not yet ingested"),
-            "expected the ingestion wording: {ingestion_gap}"
-        );
-        assert!(ingestion_gap.contains("issues/1064"));
-
-        // An index that never loaded: a fetch failure several steps earlier.
-        // Blaming ingestion here sends the reader to the wrong repository,
-        // which is what soldr#2132 item 4 is about.
-        let never_loaded =
-            missing_catalogue_entry_message("zstd", "1.5.6", "linux-x64-gnu", "https://x/y", true);
-        assert!(
-            never_loaded.contains("catalogue is empty"),
-            "expected the fetch-failure wording: {never_loaded}"
-        );
-        assert!(
-            never_loaded.contains("not a missing asset"),
-            "must say plainly that the asset is not the problem: {never_loaded}"
-        );
-        assert!(
-            !never_loaded.contains("not yet ingested"),
-            "must NOT blame ingestion for a fetch failure: {never_loaded}"
-        );
-
-        // Both name the asset, so the message is actionable either way.
-        for message in [&ingestion_gap, &never_loaded] {
-            assert!(message.contains("zstd/1.5.6/linux-x64-gnu"), "{message}");
-        }
-    }
-
-    #[test]
-    fn staging_dir_prefix_does_not_duplicate_syslib_tuple() {
-        let lib = "mingw-w64-gcc";
-        let version = "15.3.0posix-14.0.0-msvcrt-r1";
-        let slug = "windows-x64-gnu";
-        let legacy = format!(".{lib}-{version}-{slug}.staging-");
-        let prefix = staging_dir_prefix();
-        assert!(
-            prefix.starts_with(".staging-"),
-            "staging prefix must remain compatible with .staging-* sweepers: {prefix}"
-        );
-        assert!(!prefix.contains(lib), "must not duplicate lib: {prefix}");
-        assert!(
-            !prefix.contains(version),
-            "must not duplicate version: {prefix}"
-        );
-        assert!(!prefix.contains(slug), "must not duplicate slug: {prefix}");
-        assert!(
-            prefix.len() < legacy.len(),
-            "staging prefix must be strictly shorter than legacy {legacy} ({} >= {})",
-            prefix.len(),
-            legacy.len()
-        );
-    }
-
-    #[test]
-    fn install_lock_heals_blocking_dangling_symlink_and_file_without_eexist() {
-        // soldr#5476 RED -> GREEN: reproduces job 160834942598's exact
-        // `IO error: File exists (os error 17)` for bzip2, ninja, uv, and libuuid
-        // when `<bin>/syslib` is a dangling symlink or stray file.
-        for (tool, version, slug) in [
-            (
-                "bzip2",
-                super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION,
-                "linux-x64-gnu",
-            ),
-            (
-                "ninja",
-                super::super::cmake_tools::MANAGED_NINJA_VERSION,
-                "linux-x64-gnu",
-            ),
-            (
-                "libuuid",
-                super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION,
-                "linux-x64-gnu",
-            ),
-        ] {
-            let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-            let syslib_dir = tmp.path().join("bin").join("syslib");
-            fs::create_dir_all(syslib_dir.parent().unwrap()).unwrap();
-            crate::platform::fs::links::create("/nonexistent/stale/syslib", &syslib_dir, true)
-                .expect("create dangling symlink");
-            let key = format!("{tool}-{version}-{slug}");
-            let lock = acquire_install_lock(&syslib_dir, &key)
-                .unwrap_or_else(|e| panic!("{tool}: dangling symlink must not EEXIST: {e}"));
-            drop(lock);
-            assert!(syslib_dir.is_dir(), "{tool}: syslib dir must be healed");
-
-            // Also test a regular file blocking `bin/syslib`.
-            let tmp2 = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir2");
-            let syslib_dir2 = tmp2.path().join("bin").join("syslib");
-            fs::create_dir_all(syslib_dir2.parent().unwrap()).unwrap();
-            fs::write(&syslib_dir2, b"stray").unwrap();
-            let lock2 = acquire_install_lock(&syslib_dir2, &key)
-                .unwrap_or_else(|e| panic!("{tool}: stray file must not EEXIST: {e}"));
-            drop(lock2);
-            assert!(syslib_dir2.is_dir(), "{tool}: syslib dir must replace file");
-        }
-    }
-}
+#[path = "syslib_common_tests.rs"]
+mod tests;

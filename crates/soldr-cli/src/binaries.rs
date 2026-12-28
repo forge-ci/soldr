@@ -36,6 +36,14 @@ pub(crate) fn resolve_toolchain_binary(tool: &str) -> Result<std::path::PathBuf,
     }
 
     let start_dir = std::env::current_dir().ok();
+    // soldr#5657: `[workspace.metadata.soldr.toolchain]` / `SOLDR_TOOLCHAIN_CHANNEL`
+    // outranks `rust-toolchain.toml` when `RUSTUP_TOOLCHAIN` is unset.
+    if let Some(dir) = start_dir.as_deref() {
+        if let Some(channel) = crate::toolchain_floating::resolve_effective_workspace_channel(dir)?
+        {
+            return resolve_toolchain_binary_for_channel(tool, Some(&channel));
+        }
+    }
     if let Some(path) = probe_direct_toolchain_binary(tool, start_dir.as_deref()) {
         return Ok(path);
     }

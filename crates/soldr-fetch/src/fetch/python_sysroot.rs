@@ -11,6 +11,7 @@ use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::PathBuf;
 
 use super::manifest_lookup::{self, ManifestIndex};
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// Exact Python compatibility-bundle version override. When unset, soldr
@@ -29,26 +30,11 @@ impl PythonSysroot {
     }
 }
 
-/// The 8 canonical target triples soldr ships sysroot recipes for.
-/// First element = Rust target triple (the soldr-side name). Second
-/// element = catalogue slug (`recipes/python-<slug>/`).
-pub const PYTHON_SYSROOT_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-    ("x86_64-apple-darwin", "darwin-x64"),
-    ("aarch64-apple-darwin", "darwin-arm64"),
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-    ("x86_64-unknown-linux-musl", "linux-x64-musl"),
-    ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
-];
-
 /// Look up the catalogue slug for a Rust target triple.
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    PYTHON_SYSROOT_TARGETS
-        .iter()
-        .find(|(rust_triple, _)| *rust_triple == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Python
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 /// Construct the expected `assets`-branch URL for a Python sysroot
@@ -63,7 +49,7 @@ pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
 /// tracked blobs follow their pointer files to the actual bytes —
 /// matching the apple-sdk fetcher's pattern.
 pub fn asset_url_for(py_version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("python", py_version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Python.as_str(), py_version, slug)
 }
 
 /// Return an explicit version override, if one was supplied.
@@ -160,18 +146,15 @@ pub async fn ensure_python_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PythonSysroot, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no python sysroot recipe for target {target_triple}; \
-             supported: {:?}",
-            PYTHON_SYSROOT_TARGETS
-                .iter()
-                .map(|(t, _)| *t)
-                .collect::<Vec<_>>()
-        ))
-    })?;
-    let version = resolve_python_version_for_slug(paths, slug).await?;
-    let root = super::syslib_common::ensure_syslib_bundle(paths, "python", &version, slug).await?;
+    let slug = SyslibKind::Python
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::Python.unsupported_platform_error("target", target_triple))?;
+    let version = resolve_python_version_for_slug(paths, slug.as_str()).await?;
+    let root = ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Python, &version, slug),
+    )
+    .await?;
     Ok(PythonSysroot { root, version })
 }
 
@@ -181,10 +164,11 @@ mod tests {
 
     #[test]
     fn catalogue_covers_all_canonical_targets() {
-        for (triple, _slug) in PYTHON_SYSROOT_TARGETS {
+        for &target in SyslibKind::Python.supported_targets() {
             assert!(
-                crate::core::canonical_targets::is_canonical(triple),
-                "{triple} not in canonical target list"
+                crate::core::canonical_targets::is_canonical(target.as_str()),
+                "{} not in canonical target list",
+                target.as_str()
             );
         }
         for canonical in crate::core::canonical_targets::canonical_targets() {

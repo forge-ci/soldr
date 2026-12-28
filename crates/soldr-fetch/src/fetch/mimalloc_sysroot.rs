@@ -15,6 +15,7 @@
 
 use std::path::PathBuf;
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// Pinned mimalloc version vendored by `libmimalloc-sys` 0.1.49.
@@ -22,42 +23,30 @@ use crate::core::{SoldrError, SoldrPaths};
 /// 30302, i.e. upstream mimalloc 3.3.2.
 pub const MANAGED_MIMALLOC_VERSION: &str = "3.3.2";
 
-pub const MIMALLOC_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("x86_64-pc-windows-gnu", "windows-x64-gnu"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-    ("x86_64-apple-darwin", "darwin-x64"),
-    ("aarch64-apple-darwin", "darwin-arm64"),
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-    ("x86_64-unknown-linux-musl", "linux-x64-musl"),
-    ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
-];
+pub const MIMALLOC_TARGETS: &[(&str, &str)] = CatalogueSlug::ALL_TARGET_SLUGS;
 
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    MIMALLOC_TARGETS
-        .iter()
-        .find(|(rust, _)| *rust == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Mimalloc
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub fn asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("mimalloc", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Mimalloc.as_str(), version, slug)
 }
 
 pub async fn ensure_mimalloc_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no mimalloc sysroot recipe for target {target_triple}; \
-             supported: {:?}",
-            MIMALLOC_TARGETS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(paths, "mimalloc", MANAGED_MIMALLOC_VERSION, slug)
-        .await
+    let slug = SyslibKind::Mimalloc
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::Mimalloc.unsupported_platform_error("target", target_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Mimalloc, MANAGED_MIMALLOC_VERSION, slug),
+    )
+    .await
 }
 
 #[cfg(test)]

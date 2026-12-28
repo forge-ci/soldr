@@ -24,6 +24,7 @@
 
 use std::path::PathBuf;
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// Pinned Node.js version the soldr-toolchain `nodelib-windows-*`
@@ -34,20 +35,14 @@ pub const MANAGED_NODE_VERSION: &str = "22.10.0";
 /// projects targeting an LTS line different from the bundled default.
 pub const NODE_VERSION_ENV_VAR: &str = "SOLDR_NODE_VERSION";
 
-pub const NODELIB_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-];
-
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    NODELIB_TARGETS
-        .iter()
-        .find(|(rust, _)| *rust == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Nodelib
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub fn asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("nodelib", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Nodelib.as_str(), version, slug)
 }
 
 pub fn resolve_node_version() -> String {
@@ -64,15 +59,15 @@ pub async fn ensure_nodelib_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no nodelib recipe for target {target_triple}; \
-             supported: {:?}",
-            NODELIB_TARGETS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-        ))
-    })?;
+    let slug = SyslibKind::Nodelib
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::Nodelib.unsupported_platform_error("target", target_triple))?;
     let version = resolve_node_version();
-    super::syslib_common::ensure_syslib_bundle(paths, "nodelib", &version, slug).await
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Nodelib, &version, slug),
+    )
+    .await
 }
 
 #[cfg(test)]

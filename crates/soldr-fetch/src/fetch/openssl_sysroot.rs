@@ -25,6 +25,7 @@
 
 use std::path::PathBuf;
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// Pinned OpenSSL version the soldr-toolchain `openssl-*` recipes build
@@ -33,45 +34,33 @@ pub const MANAGED_OPENSSL_VERSION: &str = "3.5.8";
 
 /// Catalogue layout: Rust target triple → recipe slug. Same nine shapes as
 /// every other `*-sys` syslib.
-pub const OPENSSL_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("x86_64-pc-windows-gnu", "windows-x64-gnu"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-    ("x86_64-apple-darwin", "darwin-x64"),
-    ("aarch64-apple-darwin", "darwin-arm64"),
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-    ("x86_64-unknown-linux-musl", "linux-x64-musl"),
-    ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
-];
+pub const OPENSSL_TARGETS: &[(&str, &str)] = CatalogueSlug::ALL_TARGET_SLUGS;
 
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    OPENSSL_TARGETS
-        .iter()
-        .find(|(rust, _)| *rust == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::OpenSsl
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 /// Construct the expected `assets`-branch URL via the shared
 /// `syslib_common` helper. Layout:
 /// `https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/openssl/<version>/<slug>/bundle.tar.zst`.
 pub fn asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("openssl", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::OpenSsl.as_str(), version, slug)
 }
 
 pub async fn ensure_openssl_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no openssl sysroot recipe for target {target_triple}; \
-             supported: {:?}",
-            OPENSSL_TARGETS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(paths, "openssl", MANAGED_OPENSSL_VERSION, slug)
-        .await
+    let slug = SyslibKind::OpenSsl
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::OpenSsl.unsupported_platform_error("target", target_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::OpenSsl, MANAGED_OPENSSL_VERSION, slug),
+    )
+    .await
 }
 
 #[cfg(test)]

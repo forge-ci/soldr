@@ -61,11 +61,18 @@ pub(crate) fn installed_toolchain_dir_name(rustup_home: &Path, toolchain: &str) 
     matches.next().is_none().then_some(first)
 }
 
-/// Export the `rust-toolchain.toml` channel of the current directory as the
-/// command's `RUSTUP_TOOLCHAIN` (soldr#836). A missing or channel-less manifest
-/// exports nothing.
+/// Export the effective workspace toolchain channel (`[workspace.metadata.soldr.toolchain]`
+/// or `rust-toolchain.toml`) as the command's `RUSTUP_TOOLCHAIN` (soldr#836, soldr#5657).
 pub(crate) fn export_manifest_channel(command: &mut Command) {
     let manifest_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if let Ok(Some(channel)) =
+        crate::toolchain_floating::resolve_effective_workspace_channel(&manifest_dir)
+    {
+        if !channel.trim().is_empty() {
+            command.env_key(crate::core::EnvKey::RustupToolchain, channel);
+            return;
+        }
+    }
     let Ok(manifest) = crate::core::read_rust_toolchain_manifest_from_ancestors(&manifest_dir)
     else {
         return;
@@ -106,6 +113,15 @@ fn carry_toolchain_into_probe_with(
             command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
         }
         None => {
+            if let Ok(Some(channel)) =
+                crate::toolchain_floating::resolve_effective_workspace_channel(workspace_root)
+            {
+                if !channel.trim().is_empty() {
+                    command.env_key(crate::core::EnvKey::RustupToolchain, channel);
+                    apply_installed_toolchain_dir_name(command);
+                    return;
+                }
+            }
             if let Ok(manifest) =
                 crate::core::read_rust_toolchain_manifest_from_ancestors(workspace_root)
             {
