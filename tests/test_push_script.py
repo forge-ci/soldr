@@ -54,7 +54,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
     } | {"general/all/lint-policy", "rust/all/ci-static", "rust/all/unchanged"}
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
-    for check in ("basedpyright", "ruff-check", "ruff-format"):
+    for check in ("pyrighter", "ruff-check", "ruff-format"):
         assert policy["gates"][f"python/all/{check}"] == {"lane": "py-static"}
     assert policy["gates"]["python/all/unchanged"] == {"lane": "py-static"}
 

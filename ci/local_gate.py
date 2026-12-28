@@ -227,25 +227,24 @@ PYTHON_LINT_CHECKS = (
         (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
     ),
     (
-        "Python types (basedpyright)",
+        "Python types (pyrighter)",
         (
             *PY,
             "--with",
-            # Pinned to 1.40.0 (soldr#5131): 1.40.1+ embeds pyright 1.1.414,
-            # which unconditionally appends `**/.*` even with explicit `exclude`
-            # and silently skips all `.github/` and `.claude/` Python files.
-            "basedpyright==1.40.0",
+            # pyrighter 0.3.0 fixes the upstream pyright 1.1.414 dot-dir include
+            # regression (forge-ci/pyrighter#9) and enforces anti-hazard typing rules.
+            "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
             "--with",
             "pytest>=8.0",
             "--with",
             "PyYAML",
             "--with",
             "types-PyYAML",
-            "basedpyright",
+            "pyrighter",
             "--threads",
             str(basedpyright_threads()),
             "--baselinemode",
-            "discard",
+            "lock" if (ROOT / ".pyrighter" / "baseline.json").is_file() else "discard",
         ),
     ),
     (

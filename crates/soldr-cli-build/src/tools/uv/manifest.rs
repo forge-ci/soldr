@@ -7,13 +7,15 @@ use std::time::Duration;
 use soldr_core::core::{ChildEnvPolicy, EnvKey, ManagedCommand};
 
 use crate::tools::{
-    ExactPin, GitHubPin, OfflinePolicy, PythonVersion, TimeoutProfile, ToolManifest,
+    ExactPin, GitHubPin, OfflinePolicy, PythonVersion, TimeoutProfile, ToolManifest, ToolSource,
+    WheelUrl,
 };
 
 /// Package dependency passed via `--with` to `uv run`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackageReq<'a> {
     Pinned(&'a ExactPin),
+    WheelUrl(&'a WheelUrl),
     MinVersion { name: &'a str, min: &'a str },
     Bare(&'a str),
 }
@@ -22,6 +24,7 @@ impl PackageReq<'_> {
     fn render_spec(self) -> String {
         match self {
             Self::Pinned(pin) => pin.requirement_spec(),
+            Self::WheelUrl(wheel) => wheel.as_str().to_owned(),
             Self::MinVersion { name, min } => format!("{name}>={min}"),
             Self::Bare(name) => name.to_owned(),
         }
@@ -34,6 +37,22 @@ pub enum RuffSelectMode {
     DefaultOnly,
     ExtendSelectImports,
     SelectOnlyImports,
+}
+
+/// How `pyrighter` handles baseline files (`--baselinemode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaselineMode {
+    Discard,
+    Lock,
+}
+
+impl BaselineMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discard => "discard",
+            Self::Lock => "lock",
+        }
+    }
 }
 
 /// Closed set of pinned Python linter/formatter operations invoked through `uv`.
@@ -60,6 +79,12 @@ pub enum PinnedToolOp<'a> {
         baseline_discard: bool,
         paths: &'a [PathBuf],
     },
+    Pyrighter {
+        threads: usize,
+        project: Option<&'a Path>,
+        baseline_mode: BaselineMode,
+        paths: &'a [PathBuf],
+    },
 }
 
 impl PinnedToolOp<'_> {
@@ -67,6 +92,7 @@ impl PinnedToolOp<'_> {
         match self {
             Self::RuffIsortFix { .. } | Self::RuffFormat { .. } | Self::RuffCheck { .. } => "ruff",
             Self::Basedpyright { .. } => "basedpyright",
+            Self::Pyrighter { .. } => "pyrighter",
         }
     }
 
@@ -144,6 +170,21 @@ impl PinnedToolOp<'_> {
                     cmd.arg(path);
                 }
             }
+            Self::Pyrighter {
+                threads,
+                project,
+                baseline_mode,
+                paths,
+            } => {
+                cmd.arg("--threads").arg(threads.max(1).to_string());
+                if let Some(project_path) = project {
+                    cmd.arg("--project").arg(project_path);
+                }
+                cmd.args(["--baselinemode", baseline_mode.as_str()]);
+                for path in paths {
+                    cmd.arg(path);
+                }
+            }
         }
     }
 }
@@ -214,6 +255,14 @@ pub enum UvRequest<'a> {
     /// `uv [--offline] [--no-config] tool run [--isolated] --from <pin> [--with <dep>...] <op...>`
     PinnedToolRun {
         pin: &'a ExactPin,
+        with_deps: &'a [String],
+        isolated: bool,
+        no_config: bool,
+        op: PinnedToolOp<'a>,
+    },
+    /// `uv [--offline] [--no-config] tool run [--isolated] --from <source> [--with <dep>...] <op...>`
+    PinnedToolSourceRun {
+        source: &'a ToolSource,
         with_deps: &'a [String],
         isolated: bool,
         no_config: bool,
@@ -373,6 +422,27 @@ impl ToolManifest for Manifest {
                     managed.arg("--isolated");
                 }
                 managed.arg("--from").arg(pin.requirement_spec());
+                for dep in with_deps {
+                    managed.arg("--with").arg(dep);
+                }
+                op.append_args(&mut managed);
+            }
+            UvRequest::PinnedToolSourceRun {
+                source,
+                with_deps,
+                isolated,
+                no_config,
+                op,
+            } => {
+                self.append_offline(&mut managed);
+                if no_config {
+                    managed.arg("--no-config");
+                }
+                managed.args(["tool", "run"]);
+                if isolated {
+                    managed.arg("--isolated");
+                }
+                managed.arg("--from").arg(source.requirement_spec());
                 for dep in with_deps {
                     managed.arg("--with").arg(dep);
                 }

@@ -422,6 +422,7 @@ impl LintPlan {
                     .iter()
                     .filter(|command| {
                         lint_python::invokes(command, "ruff")
+                            || lint_python::invokes(command, "pyrighter")
                             || lint_python::invokes(command, "basedpyright")
                     })
                     .cloned()

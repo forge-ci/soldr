@@ -54,6 +54,7 @@ MANDATORY_PYTHON_TEST_FILES: frozenset[str] = frozenset(
         "ruff.toml",
         ".ruff.toml",
         "pyrightconfig.json",
+        ".pyrighter/baseline.json",
         "ci/py-lint-baseline.json",
         "ci/python-stringly-baseline.json",
         "ci-attestations.yml",

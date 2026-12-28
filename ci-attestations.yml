@@ -23,11 +23,11 @@ gates:
   rust/all/ci-static: {lane: rust}          # fmt, all-target Check/Clippy/Dylint, lint workspaces
   rust/all/unchanged: {lane: rust}          # fail-closed fast-path: 0 Rust inputs changed vs verified base
   general/all/lint-policy: {lane: rust}    # static guards and PY-002/PY-003
-  python/all/basedpyright: {lane: py-static}
+  python/all/pyrighter: {lane: py-static}
   python/all/ruff-check: {lane: py-static}
   python/all/ruff-format: {lane: py-static}
   python/all/unchanged: {lane: py-static}
-  python/all/static: {lane: py-static}     # Ruff and basedpyright
+  python/all/static: {lane: py-static}     # Ruff and pyrighter
   python/all/guards: {lane: guards}        # repository guards and PY-002/PY-003
   python/all/pytest: {lane: guards}        # full Python test suite (ci/local_gate.py --lane python-tests)
   python/all/pytest-unchanged: {lane: guards} # fail-closed fast-path: 0 Python/workflow/test inputs changed vs verified base
@@ -142,7 +142,7 @@ surfaces:
     cmd: [soldr, lint, --only, python]
     stage: lint
     proves-domains: [python_static]
-    proves-gates: [python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
+    proves-gates: [python/all/pyrighter, python/all/ruff-check, python/all/ruff-format]
   soldr-lint-guards:
     cmd: [soldr, lint, --only, guards]
     stage: lint
@@ -159,7 +159,7 @@ surfaces:
     stage: lint
     proves-domains: [rust_workspace, python_static, repo_all]
     proves-jobs: [ci.yml:lint]
-    proves-gates: [general/all/lint-policy, rust/all/ci-static, python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
+    proves-gates: [general/all/lint-policy, rust/all/ci-static, python/all/pyrighter, python/all/ruff-check, python/all/ruff-format]
   soldr-ci-test:
     cmd: [soldr, ci-test]
     stage: test

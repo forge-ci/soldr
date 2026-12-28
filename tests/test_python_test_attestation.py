@@ -269,7 +269,7 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
     py_lint_gates = (
         SimpleNamespace(path="python/all/ruff-format"),
         SimpleNamespace(path="python/all/ruff-check"),
-        SimpleNamespace(path="python/all/basedpyright"),
+        SimpleNamespace(path="python/all/pyrighter"),
     )
     monkeypatch.setitem(
         sys.modules, "prooft", SimpleNamespace(open=lambda _: FakeRepo())
@@ -317,7 +317,7 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
             "rust/all/unchanged",
             "python/all/ruff-format",
             "python/all/ruff-check",
-            "python/all/basedpyright",
+            "python/all/pyrighter",
             "python/all/pytest",
         ]
     ]
@@ -352,7 +352,7 @@ def test_verifier_rejects_python_tests_unchanged_when_python_changed(
             ("general/all/lint-policy", "rust"),
             ("python/all/ruff-format", "py-static"),
             ("python/all/ruff-check", "py-static"),
-            ("python/all/basedpyright", "py-static"),
+            ("python/all/pyrighter", "py-static"),
             ("python/all/pytest-unchanged", "guards"),
         )
     ]
@@ -369,7 +369,7 @@ def test_verifier_rejects_python_tests_unchanged_when_python_changed(
             ("general/all/lint-policy", "rust"),
             ("python/all/ruff-format", "py-static"),
             ("python/all/ruff-check", "py-static"),
-            ("python/all/basedpyright", "py-static"),
+            ("python/all/pyrighter", "py-static"),
             ("python/all/pytest", "guards"),
         )
     ]

@@ -971,7 +971,7 @@ def verify(
     attest = importlib.import_module("ci_lint.attestations")
     python = importlib.import_module("ci_lint.python_attestation")
     python_gates = (
-        python.PYTHON_LINT
+        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
         if python.python_changed(repo, base, head)
         else (python.PYTHON_UNCHANGED,)
     )

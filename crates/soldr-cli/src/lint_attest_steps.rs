@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use soldr_cli_build::tools::soldr::{SoldrOptions, SoldrRequest, SoldrTool};
 use soldr_cli_build::tools::uv::{
-    PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
+    BaselineMode, PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
 };
-use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion};
+use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion, WheelUrl};
 
 use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind, PY_DIRS};
 use crate::core::TargetTriple;
@@ -330,11 +330,10 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
     let uv = UvTool::new(UvOptions::default());
     let py_dirs: Vec<PathBuf> = PY_DIRS.iter().map(PathBuf::from).collect();
     let ruff_pin = ExactPin::parse_version("ruff", "0.12.12").expect("static ruff pin");
-    let basedpyright_pin =
-        ExactPin::parse_version("basedpyright", "1.40.0").expect("static basedpyright pin");
+    let pyrighter_wheel = WheelUrl::for_pyrighter_release(&semver::Version::new(0, 3, 0));
     let ruff_pkg = [PackageReq::Pinned(&ruff_pin)];
-    let basedpyright_pkgs = [
-        PackageReq::Pinned(&basedpyright_pin),
+    let pyrighter_pkgs = [
+        PackageReq::WheelUrl(&pyrighter_wheel),
         PackageReq::MinVersion {
             name: "pytest",
             min: "8.0",
@@ -369,19 +368,24 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
         })
         .to_utf8_argv()
         .expect("static ruff check argv");
-    let basedpyright_argv = uv
+    let baseline_mode = if root.join(".pyrighter/baseline.json").is_file() {
+        BaselineMode::Lock
+    } else {
+        BaselineMode::Discard
+    };
+    let pyrighter_argv = uv
         .plan_argv(UvRequest::RunPinnedWithPython {
             python: PythonVersion::Py313,
-            with_packages: &basedpyright_pkgs,
-            op: PinnedToolOp::Basedpyright {
+            with_packages: &pyrighter_pkgs,
+            op: PinnedToolOp::Pyrighter {
                 threads: crate::lint_python::basedpyright_threads(),
                 project: None,
-                baseline_discard: true,
+                baseline_mode,
                 paths: &[],
             },
         })
         .to_utf8_argv()
-        .expect("static basedpyright argv");
+        .expect("static pyrighter argv");
     let py_policy_argv = uv
         .plan_argv(UvRequest::UvxCiLintPyLint {
             pin: ci_lint_pin.as_ref(),
@@ -395,7 +399,7 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
     vec![
         ("python/all/ruff-format", "ruff-format", ruff_format_argv),
         ("python/all/ruff-check", "ruff-check", ruff_check_argv),
-        ("python/all/basedpyright", "basedpyright", basedpyright_argv),
+        ("python/all/pyrighter", "pyrighter", pyrighter_argv),
         ("python/all/py-policy", "ci-lint", py_policy_argv),
         ("python/all/lint-stringly", "lint-stringly", stringly_argv),
     ]

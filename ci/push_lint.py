@@ -94,7 +94,8 @@ RUST_CI_STATIC_GATE = GateId("rust", "all", "ci-static")
 RUST_UNCHANGED_GATE = GateId("rust", "all", "unchanged")
 PYTHON_RUFF_FORMAT_GATE = GateId("python", "all", "ruff-format")
 PYTHON_RUFF_CHECK_GATE = GateId("python", "all", "ruff-check")
-PYTHON_BASEDPYRIGHT_GATE = GateId("python", "all", "basedpyright")
+PYTHON_PYRIGHTER_GATE = GateId("python", "all", "pyrighter")
+PYTHON_BASEDPYRIGHT_GATE = PYTHON_PYRIGHTER_GATE
 PYTHON_PY_POLICY_GATE = GateId("python", "all", "py-policy")
 PYTHON_LINT_STRINGLY_GATE = GateId("python", "all", "lint-stringly")
 PYTHON_TESTS_GATE = GateId("python", "all", "tests")
@@ -557,7 +558,7 @@ def _required_plan_gates(
             {
                 PYTHON_RUFF_FORMAT_GATE.wire(),
                 PYTHON_RUFF_CHECK_GATE.wire(),
-                PYTHON_BASEDPYRIGHT_GATE.wire(),
+                PYTHON_PYRIGHTER_GATE.wire(),
                 PYTHON_PY_POLICY_GATE.wire(),
                 PYTHON_LINT_STRINGLY_GATE.wire(),
             }
@@ -748,7 +749,10 @@ def main() -> int:
     if repo.commit().sha != head.sha or not repo.git.is_clean():
         raise ValueError("lint changed the commit or worktree")
     gates: tuple[_HasPath, ...] = (
-        cast(tuple[_HasPath, ...], rule.PYTHON_LINT)
+        cast(
+            tuple[_HasPath, ...],
+            getattr(rule, "PYTHON_LINT_PYRIGHTER", rule.PYTHON_LINT),
+        )
         if changed
         else (cast(_HasPath, rule.PYTHON_UNCHANGED),)
     )

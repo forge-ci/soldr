@@ -51,10 +51,9 @@ dev = [
     "PyYAML>=6.0,<7",
     "types-PyYAML>=6.0,<7",
     "ruff>=0.12,<0.13",
-    # Pinned to 1.40.0 (soldr#5131): 1.40.1+ embeds pyright 1.1.414, which
-    # unconditionally appends `**/.*` even when `exclude` is set and silently
-    # skips all 178 Python files under `.github/` and `.claude/`.
-    "basedpyright==1.40.0",
+    # pyrighter 0.3.0+ fixes the upstream pyright 1.1.414 dot-dir include regression
+    # (forge-ci/pyrighter#9) and enforces anti-hazard typing rules natively.
+    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
     "matplotlib>=3.10,<4",
 ]
 
@@ -173,7 +172,7 @@ allowed-confusables = ["×"]
 # CI tooling runs on Python 3.13, while the shipped package supports 3.10.
 extra-standard-library = ["tomllib"]
 
-[tool.basedpyright]
+[tool.pyrighter]
 typeCheckingMode = "basic"
 pythonVersion = "3.13"
 reportMatchNotExhaustive = "error"
@@ -182,6 +181,6 @@ exclude = ["_vender", "target", ".venv", ".git", "**/__pycache__", "**/node_modu
 extraPaths = ["src", "ci", ".github/scripts", ".github/actions/setup-soldr", "bench"]
 executionEnvironments = [{ root = "src", pythonVersion = "3.10" }]
 
-[tool.soldr.lint.basedpyright]
+[tool.soldr.lint.pyrighter]
 # Keep `soldr lint python` in lockstep with `ci/local_gate.py` and `lint_attest_steps.rs` (soldr#5629).
 with = ["pytest>=8.0", "PyYAML", "types-PyYAML"]

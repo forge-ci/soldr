@@ -127,7 +127,7 @@ def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
     assert defn.version == 1
     assert defn.gate("rust/all/ci-static") is not None
     assert defn.gate("rust/all/unchanged") is not None
-    assert defn.gate("python/all/basedpyright") is not None
+    assert defn.gate("python/all/pyrighter") is not None
     assert defn.job("ci.yml:lint") is not None
     # Additive v3 domains and surfaces parse cleanly.
     policy = defn.proof_policy

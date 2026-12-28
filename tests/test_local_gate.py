@@ -512,7 +512,7 @@ def test_basedpyright_uses_bounded_threads_and_uvx_ci_lint_is_unified() -> None:
     assert GATE.basedpyright_threads(64) == 8
 
     all_checks = {c.name: c.argv for c in GATE.checks()}
-    bp_argv = all_checks["Python types (basedpyright)"]
+    bp_argv = all_checks["Python types (pyrighter)"]
     assert "--threads" in bp_argv
     threads_val = int(bp_argv[bp_argv.index("--threads") + 1])
     assert 1 <= threads_val <= 8
