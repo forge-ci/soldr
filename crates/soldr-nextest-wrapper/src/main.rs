@@ -46,6 +46,9 @@ const FORBID_TARGET_CONTAINING_ENV: EnvKey = EnvKey::SoldrTestForbidTargetContai
 /// An explicit path to this binary for `nextest_wrapper.sh`; never inherited
 /// by the test, so a nested Nextest inside a test resolves its own wrapper.
 const NATIVE_WRAPPER_ENV: EnvKey = EnvKey::SoldrNextestNativeWrapper;
+/// Cargo executable path restored as `CARGO` on the child, folding
+/// `soldr-ci-test-runner` into this wrapper (soldr#5689). Never inherited.
+const RESTORE_CARGO_ENV: EnvKey = EnvKey::SoldrNextestRestoreCargo;
 /// Exit status when the test cannot be isolated (as `nextest_wrapper.sh`).
 const ISOLATION_REFUSED: i32 = 97;
 const OUTPUT_IDLE_LIMIT: Duration = Duration::from_secs(300);
@@ -119,11 +122,13 @@ fn private_dir() -> std::io::Result<PrivateDir> {
     Err(last.unwrap_or_else(|| std::io::Error::other("no free private directory name")))
 }
 
-fn remove_private_dir(private: &PrivateDir) {
-    // soldr#3739: stop daemons the test auto-started before deleting the
-    // directory their state lives in. Only a private TMPDIR identifies them.
+fn remove_private_dir(private: &PrivateDir, cgroup_dir: Option<&std::path::Path>) {
+    // soldr#3739 / soldr#5689: stop daemons the test auto-started before
+    // deleting the directory their state lives in. Prefer the per-test
+    // cgroup v2 leaf or clean-root fast path to avoid a host-wide `/proc`
+    // scan on every test.
     if private.is_tmpdir {
-        reap::reap_tmpdir_holders(private.path.as_os_str());
+        reap::reap_private_root(&private.path, cgroup_dir);
     }
     if !KEEP_TMPDIR_ENV.flag() {
         let _ = std::fs::remove_dir_all(&private.path);
@@ -199,7 +204,11 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
         .env_remove_key(EnvKey::SoldrNextestOutputIdleSecs)
         .env_remove_key(EnvKey::SoldrNextestDaemonAdmission)
         .env_remove_key(EnvKey::SoldrNextestStageCapacityRoot);
-    for name in CONTROL_ENVS.iter().chain([&NATIVE_WRAPPER_ENV]) {
+    let restore_cargo = RESTORE_CARGO_ENV.get_os().filter(|value| !value.is_empty());
+    for name in CONTROL_ENVS
+        .iter()
+        .chain([&NATIVE_WRAPPER_ENV, &RESTORE_CARGO_ENV])
+    {
         child_command.env_remove_key(*name);
     }
     // soldr#3516: the test never runs against the caller's soldr state.
@@ -215,6 +224,9 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
             return ISOLATION_REFUSED;
         }
     };
+    if let Some(cargo) = restore_cargo {
+        child_command.env_key(EnvKey::Cargo, cargo);
+    }
     if private.is_tmpdir {
         child_command.env_key(EnvKey::Tmpdir, &private.path);
     }
@@ -242,7 +254,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let mut child = match child_command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            remove_private_dir(&private);
+            remove_private_dir(&private, None);
             return guard.spawn_failed(&error);
         }
     };
@@ -302,6 +314,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let mut returncode = None;
     loop {
         termination.poll(pid, &last_output, idle_limit);
+        guard.maybe_start_monitor();
         let slice = match termination.remaining(grace) {
             Some(remaining) if remaining.is_zero() => {
                 write_stderr("nextest timeout: child ignored termination; forcing exit\n");
@@ -358,7 +371,11 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     {
         write_stderr(&diagnostic);
     }
-    remove_private_dir(&private);
+    // Terminate any non-detached descendants still in the test's process
+    // group so the clean-root fast path only needs to scan for detached
+    // daemons (soldr#5689).
+    test_child::signal_group(pid, TestSignal::Kill);
+    remove_private_dir(&private, guard.joined_cgroup_dir());
     let returncode = if termination.idle {
         OUTPUT_IDLE_EXIT
     } else {

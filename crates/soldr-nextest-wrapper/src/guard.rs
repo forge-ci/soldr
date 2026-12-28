@@ -46,6 +46,9 @@ pub const INFRA_EXIT_CODE: i32 = 75;
 const DEFAULT_MAX_WAIT_SECS: f64 = 30.0;
 const RESUME_SPACING: Duration = Duration::from_millis(500);
 const GATE_POLL: Duration = Duration::from_millis(100);
+/// Wait this long before spawning the `TreeMonitor` thread so fast tests
+/// avoid per-test thread creation and `/proc/<pid>/statm` walks (soldr#5689).
+const MONITOR_START_DELAY: Duration = Duration::from_millis(200);
 
 const MEMORY_SIGNATURES: [&str; 5] = [
     "Cannot allocate memory",
@@ -319,6 +322,7 @@ pub struct ProcessGuard {
     own_pid: u32,
     at_admission: Option<MemoryObservation>,
     slot: Option<ActiveSlot>,
+    pending_monitor: Option<(u32, Option<u64>, Instant)>,
     monitor: Option<TreeMonitor>,
     cgroup: Option<CgroupCeiling>,
     pub stdout_tail: OutputTail,
@@ -333,6 +337,7 @@ impl ProcessGuard {
             own_pid: std::process::id(),
             at_admission: None,
             slot: None,
+            pending_monitor: None,
             monitor: None,
             cgroup: None,
             stdout_tail: OutputTail::default(),
@@ -344,8 +349,18 @@ impl ProcessGuard {
         if !self.config.enabled() {
             return;
         }
+        let paused_present = self
+            .config
+            .admission_dir
+            .as_ref()
+            .is_some_and(|dir| dir.join(PAUSED_FLAG).exists());
         await_admission(&self.config, self.own_pid);
-        self.at_admission = Some(observe_memory());
+        // Only pay the 6 `/proc`+cgroup reads (or macOS `vm_stat`) when the
+        // admission controller actually signalled pressure; failure reports
+        // still take a live snapshot in `report()` (soldr#5689).
+        if paused_present {
+            self.at_admission = Some(observe_memory());
+        }
         self.slot = Some(ActiveSlot::new(
             self.config.admission_dir.as_deref(),
             self.own_pid,
@@ -358,6 +373,14 @@ impl ProcessGuard {
     /// The `cgroup.procs` file the child joins before exec, if any.
     pub fn cgroup_procs(&self) -> Option<PathBuf> {
         self.cgroup.as_ref().map(CgroupCeiling::procs_path)
+    }
+
+    /// The confirmed per-test cgroup v2 leaf directory, if the child joined it.
+    pub fn joined_cgroup_dir(&self) -> Option<&Path> {
+        self.cgroup
+            .as_ref()
+            .filter(|cgroup| cgroup.joined)
+            .map(|cgroup| cgroup.path.as_path())
     }
 
     pub fn after_spawn(&mut self, pid: u32) {
@@ -374,12 +397,27 @@ impl ProcessGuard {
                 );
             }
         }
-        self.monitor = Some(TreeMonitor::start(pid, sampled_ceiling));
+        self.pending_monitor = Some((pid, sampled_ceiling, Instant::now()));
+    }
+
+    /// Spawn the deferred `TreeMonitor` once the child has been running for
+    /// at least `MONITOR_START_DELAY` (soldr#5689).
+    pub fn maybe_start_monitor(&mut self) {
+        if self.monitor.is_some() {
+            return;
+        }
+        if let Some((pid, sampled_ceiling, started_at)) = self.pending_monitor {
+            if started_at.elapsed() >= MONITOR_START_DELAY {
+                self.pending_monitor = None;
+                self.monitor = Some(TreeMonitor::start(pid, sampled_ceiling));
+            }
+        }
     }
 
     /// Classify the exited test; return the status the wrapper reports. A
     /// test Nextest itself terminated (its timeout) keeps Nextest's verdict.
     pub fn finish(&mut self, returncode: i32, terminated: bool) -> i32 {
+        self.pending_monitor = None;
         let monitor = self.monitor.take().map(TreeMonitor::stop);
         let outcome = self.cgroup.as_ref().map(CgroupCeiling::outcome);
         let cause = if terminated {

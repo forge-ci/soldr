@@ -541,6 +541,7 @@ env_keys! {
     SoldrNextestMaxThreads = "SOLDR_NEXTEST_MAX_THREADS": Int, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_MAX_THREADS`.";
     SoldrNextestNativeWrapper = "SOLDR_NEXTEST_NATIVE_WRAPPER": String, owned, public, "Soldr configuration variable `SOLDR_NEXTEST_NATIVE_WRAPPER`.";
     SoldrNextestOutputIdleSecs = "SOLDR_NEXTEST_OUTPUT_IDLE_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_OUTPUT_IDLE_SECS`.";
+    SoldrNextestRestoreCargo = "SOLDR_NEXTEST_RESTORE_CARGO": Path, owned, internal, "Cargo executable path restored as CARGO on the test child by soldr-nextest-wrapper (soldr#5689).";
     SoldrNextestStageCapacityRoot = "SOLDR_NEXTEST_STAGE_CAPACITY_ROOT": Path, owned, internal, "Cache root whose Nextest stage is supervised by soldr ci-test (soldr#4218).";
     SoldrNextestTestMemoryCeilingBytes = "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES": Int, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES`.";
     SoldrNextestWrapperNoLazyBuild = "SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD": String, owned, internal, "Soldr internal variable `SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD` (tests and child plumbing).";

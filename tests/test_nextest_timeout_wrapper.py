@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -897,3 +898,126 @@ def test_every_test_process_names_its_binary_for_the_target_tripwire() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == os.path.abspath(sys.executable)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the wrapper runs Unix tests only")
+def test_restore_cargo_sets_child_cargo_and_strips_control_var(tmp_path: Path) -> None:
+    """soldr#5689: SOLDR_NEXTEST_RESTORE_CARGO folds soldr-ci-test-runner into the wrapper."""
+
+    allowed_cargo = str(tmp_path / "soldr-ci-cargo")
+    env = _env.child_env(
+        values={
+            EnvKey.CARGO: str(tmp_path / "trap" / "cargo"),
+            EnvKey.SOLDR_NEXTEST_RESTORE_CARGO: allowed_cargo,
+        }
+    )
+    child = (
+        "import os\n"
+        "print(os.environ.get('CARGO', '<unset>'))\n"
+        "print('SOLDR_NEXTEST_RESTORE_CARGO' in os.environ)\n"
+    )
+    result = run_captured(
+        [*nextest_wrapper_argv(), sys.executable, "-c", child],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [allowed_cargo, "False"]
+
+    # Empty value strips SOLDR_NEXTEST_RESTORE_CARGO without clobbering CARGO.
+    existing_cargo = str(tmp_path / "existing-cargo")
+    empty_env = _env.child_env(
+        values={
+            EnvKey.CARGO: existing_cargo,
+            EnvKey.SOLDR_NEXTEST_RESTORE_CARGO: "",
+        }
+    )
+    empty_result = run_captured(
+        [*nextest_wrapper_argv(), sys.executable, "-c", child],
+        capture_output=True,
+        text=True,
+        env=empty_env,
+        timeout=60,
+        check=False,
+    )
+    assert empty_result.returncode == 0, empty_result.stderr
+    assert empty_result.stdout.splitlines() == [existing_cargo, "False"]
+
+
+def _assert_pid_gone(pid: int, timeout: float = 3.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"process {pid} is still alive after wrapper exit")
+
+
+@_LINUX_ONLY
+@pytest.mark.parametrize("dirty_target", ["soldr", "runtime"])
+def test_clean_root_fast_path_reaps_leaked_daemons_and_background_children(
+    tmp_path: Path, dirty_target: str
+) -> None:
+    """soldr#5689: clean-root fast path still reaps leaked setsid daemons and pgid children."""
+
+    # 1. A leaked setsid daemon that wrote state into $HOME/.soldr or
+    #    $XDG_RUNTIME_DIR must still be reaped 100%.
+    if dirty_target == "soldr":
+        marker_code = "pathlib.Path(os.environ['HOME'], '.soldr', 'daemon.lock').write_text('live')"
+    else:
+        marker_code = "pathlib.Path(os.environ['XDG_RUNTIME_DIR'], 'broker.sock').write_text('live')"
+    daemon_child = (
+        "import os, pathlib, subprocess\n"
+        f"{marker_code}\n"
+        "p = subprocess.Popen(\n"
+        "    ['sleep', '300'],\n"
+        "    start_new_session=True,\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "print(p.pid, flush=True)\n"
+    )
+    env = _env.child_env(values={EnvKey.TMPDIR: str(tmp_path)})
+    env.pop("SOLDR_NEXTEST_KEEP_TMPDIR", None)
+    daemon_run = run_captured(
+        [*nextest_wrapper_argv(), sys.executable, "-c", daemon_child],
+        capture_output=True,
+        text=True,
+        env=_env.child_env(env),
+        timeout=60,
+        check=False,
+    )
+    assert daemon_run.returncode == 0, daemon_run.stderr
+    leaked_pid = int(daemon_run.stdout.strip().splitlines()[-1])
+    assert "nextest wrapper: test left" in daemon_run.stderr
+    _assert_pid_gone(leaked_pid)
+
+    # 2. A non-detached background child on a clean private root (no .soldr/r
+    #    writes) is still killed via process-group cleanup without /proc scan.
+    bg_child = (
+        "import subprocess\n"
+        "p = subprocess.Popen(\n"
+        "    ['sleep', '300'],\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "print(p.pid, flush=True)\n"
+    )
+    bg_run = run_captured(
+        [*nextest_wrapper_argv(), sys.executable, "-c", bg_child],
+        capture_output=True,
+        text=True,
+        env=_env.child_env(env),
+        timeout=60,
+        check=False,
+    )
+    assert bg_run.returncode == 0, bg_run.stderr
+    bg_pid = int(bg_run.stdout.strip().splitlines()[-1])
+    _assert_pid_gone(bg_pid)

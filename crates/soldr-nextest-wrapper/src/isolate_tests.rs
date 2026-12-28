@@ -196,3 +196,29 @@ fn variables_naming_a_program_in_the_callers_root_are_recognized() {
     assert!(!names("1"));
     assert!(!names("soldr-managed"));
 }
+
+#[test]
+fn env_inspection_fast_path_skips_plain_metadata_and_keeps_tools_and_paths() {
+    let inspect = |key: &str, value: &str| should_inspect_env(OsStr::new(key), OsStr::new(value));
+    // Metadata vars without path separators skip PATH lookups completely.
+    assert!(!inspect("GITHUB_ACTIONS", "true"));
+    assert!(!inspect("CARGO_PKG_NAME", "soldr-cli"));
+    assert!(!inspect("RUNNER_OS", "Linux"));
+    assert!(!inspect("NEXTEST_TEST_NAME", "unit::fast"));
+    assert!(!inspect("PATH", "/usr/bin:/bin"));
+
+    // Tool override keys are inspected even for bare binary names.
+    assert!(inspect("CC", "clang-afe5f3c59276da8fcce9"));
+    assert!(inspect("CXX", "clang++"));
+    assert!(inspect("AR", "llvm-ar"));
+    assert!(inspect(
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+        "clang-afe5f3c59276da8fcce9"
+    ));
+    assert!(inspect("RUSTC_WRAPPER", "sccache"));
+    assert!(inspect("CARGO", "cargo"));
+
+    // Any key whose value contains a path separator is still inspected.
+    assert!(inspect("CUSTOM_TOOL", "/home/user/.soldr/bin/tool"));
+    assert!(inspect("WIN_TOOL", r"C:\soldr\bin\tool.exe"));
+}

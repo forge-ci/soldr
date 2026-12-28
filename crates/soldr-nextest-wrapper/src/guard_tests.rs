@@ -78,3 +78,31 @@ fn output_tail_keeps_only_the_most_recent_bytes() {
     tail.feed(b"defg");
     assert_eq!(tail.bytes(), b"defg");
 }
+
+#[test]
+fn lazy_tree_monitor_waits_for_delay_before_spawning() {
+    let mut guard = ProcessGuard::new(&["fixture".into()]);
+    let own = std::process::id();
+    guard.pending_monitor = Some((own, None, Instant::now()));
+    guard.maybe_start_monitor();
+    assert!(
+        guard.monitor.is_none(),
+        "monitor must stay lazy before MONITOR_START_DELAY"
+    );
+
+    // Backdate past MONITOR_START_DELAY so the next tick spawns TreeMonitor.
+    guard.pending_monitor = Some((
+        own,
+        None,
+        Instant::now()
+            .checked_sub(MONITOR_START_DELAY + Duration::from_millis(10))
+            .expect("backdated instant"),
+    ));
+    guard.maybe_start_monitor();
+    assert!(
+        guard.monitor.is_some(),
+        "monitor must start once child outlives MONITOR_START_DELAY"
+    );
+    assert!(guard.pending_monitor.is_none());
+    let _ = guard.finish(0, false);
+}
