@@ -16,9 +16,9 @@ pub(crate) enum CompilingVerb {
 impl CompilingVerb {
     pub(crate) fn from_args(args: &[String]) -> Option<Self> {
         use soldr_core::cargo_args::{
-            BuiltinCargoVerb, CargoSubcommand, NextestVerb, ParsedCargoInvocation,
+            BuiltinCargoVerb, CargoInvocation, CargoSubcommand, NextestVerb,
         };
-        match ParsedCargoInvocation::parse(args).subcommand? {
+        match CargoInvocation::parse(args).subcommand? {
             CargoSubcommand::Builtin(BuiltinCargoVerb::Check) => Some(Self::Check),
             CargoSubcommand::Builtin(BuiltinCargoVerb::Clippy) => Some(Self::Clippy),
             CargoSubcommand::Builtin(BuiltinCargoVerb::Test) => Some(Self::Test),
@@ -86,134 +86,51 @@ impl Selection {
     }
 
     fn parse(verb: CompilingVerb, args: &[String], members: &[String], build_target: bool) -> Self {
+        let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
         let members = sorted(members.to_vec());
-        let mut selection = Self {
-            features: CanonicalFeatures::Explicit(Vec::new()),
-            default_features: true,
-            packages: CanonicalPackages::Explicit(Vec::new()),
-            exclude: Vec::new(),
-            dev_targets: false,
-            target_explicit: build_target,
-            clippy_args: Vec::new(),
-            verb,
-            doc_tests: false,
-            members,
+        let features = if parsed.features.all_features {
+            CanonicalFeatures::All
+        } else {
+            CanonicalFeatures::Explicit(sorted(parsed.features.split_feature_names()))
         };
-        let mut features = Vec::new();
-        let mut packages = Vec::new();
-        let mut target_selector = false;
-        let mut iter = args.iter();
-        while let Some(arg) = iter.next() {
-            if arg == "--" {
-                if verb == CompilingVerb::Clippy {
-                    selection.clippy_args = iter.cloned().collect();
-                }
-                break;
-            }
-            let (key, inline) = arg
-                .split_once('=')
-                .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
-            match key {
-                "--all-features" => selection.features = CanonicalFeatures::All,
-                "--no-default-features" => selection.default_features = false,
-                "--workspace" | "--all" => selection.packages = CanonicalPackages::Workspace,
-                "--all-targets" | "--tests" | "--benches" | "--examples" => {
-                    selection.dev_targets = true;
-                    target_selector = true;
-                }
-                "--lib" | "--bins" => target_selector = true,
-                "--doc" if verb == CompilingVerb::Test => {
-                    selection.doc_tests = true;
-                    target_selector = true;
-                }
-                "--features" | "-F" | "--package" | "-p" | "--exclude" | "--target" | "--bin"
-                | "--test" | "--bench" | "--example" => {
-                    let value = inline.or_else(|| iter.next().map(String::as_str));
-                    selection.take_value(
-                        key,
-                        value,
-                        &mut features,
-                        &mut packages,
-                        &mut target_selector,
-                    );
-                }
-                _ if arg.starts_with("-p") && arg.len() > 2 => packages.push(arg[2..].to_owned()),
-                _ if arg.starts_with("-F") && arg.len() > 2 => {
-                    split_features(&arg[2..], &mut features)
-                }
-                // Consume values that might otherwise look like selection flags.
-                "--manifest-path"
-                | "--target-dir"
-                | "--config"
-                | "--profile"
-                | "--jobs"
-                | "-j"
-                | "--message-format"
-                | "--color"
-                | "--exclude-from-test"
-                | "-E"
-                | "--filter-expr"
-                    if inline.is_none() =>
-                {
-                    iter.next();
-                }
-                _ => {}
-            }
-        }
-        if selection.features != CanonicalFeatures::All {
-            selection.features = CanonicalFeatures::Explicit(sorted(features));
-        }
-        let packages = sorted(packages);
-        if !packages.is_empty() {
-            selection.packages = if packages == selection.members {
+        let explicit_packages = sorted(parsed.packages.packages.clone());
+        let packages = if !explicit_packages.is_empty() {
+            if explicit_packages == members {
                 CanonicalPackages::Workspace
             } else {
-                CanonicalPackages::Explicit(packages)
-            };
-        } else if selection.members.len() == 1 {
-            selection.packages = CanonicalPackages::Workspace;
-        }
-        selection.exclude = sorted(selection.exclude);
+                CanonicalPackages::Explicit(explicit_packages)
+            }
+        } else if parsed.packages.workspace || members.len() == 1 {
+            CanonicalPackages::Workspace
+        } else {
+            CanonicalPackages::Explicit(Vec::new())
+        };
+        let doc_tests = verb == CompilingVerb::Test && parsed.target_kinds.doc();
+        let target_selector = parsed.target_kinds.has_non_doc_selector() || doc_tests;
         // Breadth, not dev-dependency activation: a test verb with no target
         // selector builds every test target, exactly like `--all-targets`
         // does for the other verbs. (Dev-dependencies are on for *any* test
         // verb, so they cannot distinguish these two shapes -- but they are
         // the reason the difference costs a rebuild.)
-        selection.dev_targets |= verb.tests() && !target_selector;
-        selection
-    }
-
-    fn take_value(
-        &mut self,
-        key: &str,
-        value: Option<&str>,
-        features: &mut Vec<String>,
-        packages: &mut Vec<String>,
-        selector: &mut bool,
-    ) {
-        match key {
-            "--features" | "-F" => {
-                if let Some(value) = value {
-                    split_features(value, features);
-                }
-            }
-            "--package" | "-p" => {
-                if let Some(value) = value {
-                    packages.push(value.to_owned());
-                }
-            }
-            "--exclude" => {
-                if let Some(value) = value {
-                    self.exclude.push(value.to_owned());
-                }
-            }
-            "--target" => self.target_explicit = true,
-            // A single-target selector (`--bin`, `--test`, `--bench`,
-            // `--example`) narrows the run, so it never widens `dev_targets`:
-            // that field means "the dev target kinds are selected", i.e.
-            // `--all-targets` or a test verb with no narrowing at all. It is
-            // the same axis `soldr cargo` prints as `--all-targets`.
-            _ => *selector = true,
+        let dev_targets =
+            parsed.target_kinds.selects_dev_target_kinds() || (verb.tests() && !target_selector);
+        let clippy_args = if verb == CompilingVerb::Clippy {
+            parsed.passthrough_args(args).to_vec()
+        } else {
+            Vec::new()
+        };
+        let target_explicit = build_target || parsed.has_explicit_target_flag();
+        Self {
+            features,
+            default_features: !parsed.features.no_default_features,
+            packages,
+            exclude: sorted(parsed.packages.excludes),
+            dev_targets,
+            target_explicit,
+            clippy_args,
+            verb,
+            doc_tests,
+            members,
         }
     }
 
@@ -323,15 +240,6 @@ impl Selection {
     }
 }
 
-fn split_features(value: &str, features: &mut Vec<String>) {
-    features.extend(
-        value
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-    );
-}
-
 fn target_description(explicit: bool) -> &'static str {
     if explicit {
         "explicit-host"
@@ -410,62 +318,8 @@ pub(crate) fn scoped_args(
     host: &str,
     scope: &[String],
 ) -> Vec<String> {
-    let mut args = args(profile, verb, host);
-    let has = |flags: &[&str]| {
-        scope.iter().any(|arg| {
-            let key = arg.split('=').next().unwrap_or(arg);
-            flags.contains(&key)
-                || (flags.contains(&"-p") && arg.starts_with("-p") && arg.len() > 2)
-                || (flags.contains(&"-F") && arg.starts_with("-F") && arg.len() > 2)
-        })
-    };
-    let packages = has(&["--workspace", "--all", "--package", "-p"]);
-    let exclude = has(&["--exclude"]);
-    let features = has(&["--all-features", "--features", "-F"]);
-    let target = has(&["--target"]);
-    let defaults = has(&["--no-default-features"]);
-    let breadth = has(&[
-        "--all-targets",
-        "--lib",
-        "--bins",
-        "--bin",
-        "--tests",
-        "--test",
-        "--benches",
-        "--bench",
-        "--examples",
-        "--example",
-    ]);
-    let mut skip_value = false;
-    let mut tail = false;
-    args.retain(|arg| {
-        if skip_value {
-            skip_value = false;
-            return false;
-        }
-        tail |= arg == "--";
-        if tail {
-            return true;
-        }
-        if (packages && arg == "-p")
-            || ((packages || exclude) && arg == "--exclude")
-            || (features && arg == "--features")
-            || (target && arg == "--target")
-        {
-            skip_value = true;
-            return false;
-        }
-        !((defaults && arg == "--no-default-features")
-            || (packages && arg == "--workspace")
-            || (features && arg == "--all-features")
-            || (breadth && matches!(arg.as_str(), "--all-targets" | "--lib" | "--bins")))
-    });
-    let tail = args
-        .iter()
-        .position(|arg| arg == "--")
-        .unwrap_or(args.len());
-    args.splice(tail..tail, scope.iter().cloned());
-    args
+    let base = args(profile, verb, host);
+    soldr_core::cargo_args::apply_canonical_scope(&base, scope)
 }
 
 pub(crate) fn command(profile: &CanonicalProfile, verb: CompilingVerb, host: &str) -> String {

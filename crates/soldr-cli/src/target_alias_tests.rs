@@ -468,3 +468,51 @@ fn target_surface_all_has_nine_distinct_verbs() {
         TargetSurface::ALL.iter().map(|s| s.verb()).collect();
     assert_eq!(verbs.len(), 9, "verbs must be pairwise distinct");
 }
+
+/// forge-ci/soldr#5753: `args_without_glibc_floor` and
+/// `strip_glibc_floor_in_args` must never mutate arguments after `--`.
+#[test]
+fn issue_5753_glibc_floor_strip_stops_at_double_dash() {
+    let args: Vec<String> = [
+        "run",
+        "--",
+        "--target",
+        "x86_64-unknown-linux-gnu.2.17",
+        "--target=aarch64-unknown-linux-gnu.2.17",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let stripped = args_without_glibc_floor(&args);
+    assert!(
+        matches!(stripped, std::borrow::Cow::Borrowed(_)),
+        "only post-`--` targets should not allocate"
+    );
+    assert_eq!(stripped.as_ref(), args.as_slice());
+
+    let mut mixed: Vec<String> = [
+        "run",
+        "--target",
+        "x86_64-unknown-linux-gnu.2.17",
+        "--",
+        "--target",
+        "x86_64-unknown-linux-gnu.2.17",
+        "--target=aarch64-unknown-linux-gnu.2.17",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    strip_glibc_floor_in_args(&mut mixed);
+    assert_eq!(
+        mixed,
+        vec![
+            "run",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--",
+            "--target",
+            "x86_64-unknown-linux-gnu.2.17",
+            "--target=aarch64-unknown-linux-gnu.2.17",
+        ]
+    );
+}

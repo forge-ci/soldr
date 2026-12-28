@@ -597,3 +597,33 @@ fn extension_module_bin_is_an_extension_build_not_ambiguous() {
     );
     assert_eq!(detect(&["abi3-py310"]).shape, BuildShape::Ambiguous);
 }
+
+/// forge-ci/soldr#5753: `normalize_explicit_target_args` must never rewrite
+/// `--target` tokens passed to the child binary after `--`.
+#[test]
+fn issue_5753_normalize_explicit_target_args_stops_at_double_dash() {
+    let args: Vec<String> = [
+        "run",
+        "--target",
+        "win-x64",
+        "--",
+        "--target",
+        "mac-arm64",
+        "--target=linux-x64-musl",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        normalize_explicit_target_args(&args),
+        vec![
+            "run",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--",
+            "--target",
+            "mac-arm64",
+            "--target=linux-x64-musl",
+        ]
+    );
+}

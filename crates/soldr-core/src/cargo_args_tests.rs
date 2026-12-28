@@ -206,3 +206,281 @@ fn non_compiling_commands_and_separator_adjacent_flags_stay_safe() {
         ParsedCargoInvocation::parse(&argv(&["nextest", "run", "--profile", "--", "--release"]));
     assert_eq!(nextest_sep.effective_profile(), Some(CargoProfile::Test));
 }
+
+#[test]
+fn cargo_invocation_parses_packages_features_and_target_kinds() {
+    let args = argv(&[
+        "test",
+        "--workspace",
+        "-p",
+        "alpha",
+        "--package=beta",
+        "-pgamma",
+        "--exclude",
+        "delta",
+        "--exclude=epsilon",
+        "-F",
+        "feat1",
+        "-Ffeat2,feat3",
+        "--features=feat4",
+        "--all-features",
+        "--no-default-features",
+        "--lib",
+        "--bins",
+        "--bin=cli",
+        "--tests",
+        "--test",
+        "integration",
+        "--benches",
+        "--bench=micro",
+        "--examples",
+        "--example",
+        "demo",
+        "--all-targets",
+        "--doc",
+        "--",
+        "-p",
+        "post-sep-pkg",
+        "-Fpost-sep-feat",
+    ]);
+
+    let inv = CargoInvocation::parse(&args);
+    assert_eq!(
+        inv.subcommand,
+        Some(CargoSubcommand::Builtin(BuiltinCargoVerb::Test))
+    );
+    assert!(inv.packages.workspace);
+    assert_eq!(inv.packages.packages, vec!["alpha", "beta", "gamma"]);
+    assert_eq!(inv.packages.excludes, vec!["delta", "epsilon"]);
+    assert!(inv.features.all_features);
+    assert!(inv.features.no_default_features);
+    assert_eq!(inv.features.features, vec!["feat1", "feat2,feat3", "feat4"]);
+    assert_eq!(
+        inv.features.split_feature_names(),
+        vec!["feat1", "feat2", "feat3", "feat4"]
+    );
+    assert!(inv.target_kinds.lib());
+    assert!(inv.target_kinds.bins());
+    assert_eq!(inv.target_kinds.bin_names, vec!["cli"]);
+    assert!(inv.target_kinds.tests());
+    assert_eq!(inv.target_kinds.test_names, vec!["integration"]);
+    assert!(inv.target_kinds.benches());
+    assert_eq!(inv.target_kinds.bench_names, vec!["micro"]);
+    assert!(inv.target_kinds.examples());
+    assert_eq!(inv.target_kinds.example_names, vec!["demo"]);
+    assert!(inv.target_kinds.all_targets());
+    assert!(inv.target_kinds.doc());
+}
+
+#[test]
+fn cargo_invocation_parses_paths_offline_format_and_separator() {
+    let args = argv(&[
+        "+nightly",
+        "-C",
+        "subdir",
+        "--manifest-path=app/Cargo.toml",
+        "--target-dir",
+        "/tmp/out",
+        "--config",
+        "build.jobs=4",
+        "test",
+        "--offline",
+        "--locked",
+        "--frozen",
+        "--message-format=json-render-diagnostics",
+        "--color",
+        "always",
+        "--no-cache",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-r",
+        "--",
+        "--target=aarch64-apple-darwin",
+        "--config=net.offline=false",
+        "--release",
+        "--no-cache",
+        "--offline",
+        "--message-format=short",
+    ]);
+
+    let inv = CargoInvocation::parse(&args);
+    assert_eq!(inv.toolchain.as_deref(), Some("nightly"));
+    assert_eq!(inv.change_dir.as_deref(), Some(Path::new("subdir")));
+    assert_eq!(
+        inv.manifest_path.as_deref(),
+        Some(Path::new("app/Cargo.toml"))
+    );
+    assert_eq!(inv.target_dir.as_deref(), Some(Path::new("/tmp/out")));
+    assert_eq!(inv.config_overrides, vec!["build.jobs=4"]);
+    assert!(inv.offline.offline);
+    assert!(inv.offline.locked);
+    assert!(inv.offline.frozen);
+    assert_eq!(
+        inv.message_format,
+        Some(CargoMessageFormat::JsonRenderDiagnostics)
+    );
+    assert_eq!(inv.color, Some(CargoColorChoice::Always));
+    assert!(inv.no_cache);
+    assert_eq!(inv.explicit_profile, Some(CargoProfile::Release));
+    assert_eq!(inv.effective_profile(), Some(CargoProfile::Release));
+    assert_eq!(
+        inv.targets,
+        vec![crate::core::TargetSpec::parse("x86_64-unknown-linux-gnu").unwrap()]
+    );
+    let sep = args.iter().position(|a| a == "--").unwrap();
+    assert_eq!(inv.passthrough_separator, Some(sep));
+    assert_eq!(inv.passthrough_args(&args), &args[sep + 1..]);
+}
+
+#[test]
+fn span_indexed_target_rewriters_never_cross_double_dash() {
+    let args = argv(&[
+        "run",
+        "--target",
+        "win-x64",
+        "--target=mac-arm64",
+        "--",
+        "--target",
+        "win-x64",
+        "--target=mac-arm64",
+    ]);
+    let rewritten = rewrite_targets(&args, |raw| match raw {
+        "win-x64" => Some("x86_64-pc-windows-msvc".into()),
+        "mac-arm64" => Some("aarch64-apple-darwin".into()),
+        _ => None,
+    });
+    assert_eq!(
+        rewritten.as_ref(),
+        &argv(&[
+            "run",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--target=aarch64-apple-darwin",
+            "--",
+            "--target",
+            "win-x64",
+            "--target=mac-arm64",
+        ])
+    );
+
+    let post_only = argv(&["run", "--", "--target=x86_64-unknown-linux-gnu.2.17"]);
+    let stripped = strip_glibc_floors(&post_only);
+    assert!(matches!(stripped, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(stripped.as_ref(), post_only.as_slice());
+
+    let mixed = argv(&[
+        "run",
+        "--target",
+        "x86_64-unknown-linux-gnu.2.17",
+        "--",
+        "--target",
+        "x86_64-unknown-linux-gnu.2.17",
+    ]);
+    assert_eq!(
+        strip_glibc_floors(&mixed).as_ref(),
+        &argv(&[
+            "run",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--",
+            "--target",
+            "x86_64-unknown-linux-gnu.2.17",
+        ])
+    );
+}
+
+#[test]
+fn span_indexed_splice_and_config_helpers_never_cross_double_dash() {
+    let (cleaned, changed) = strip_flag(
+        &argv(&[
+            "run",
+            "--no-cache",
+            "--color",
+            "always",
+            "--",
+            "--no-cache",
+            "--color",
+            "never",
+        ]),
+        "--no-cache",
+        false,
+    );
+    assert!(changed);
+    assert_eq!(
+        cleaned,
+        argv(&[
+            "run",
+            "--color",
+            "always",
+            "--",
+            "--no-cache",
+            "--color",
+            "never"
+        ])
+    );
+    let (cleaned_val, changed_val) = strip_flag(&cleaned, "--color", true);
+    assert!(changed_val);
+    assert_eq!(
+        cleaned_val,
+        argv(&["run", "--", "--no-cache", "--color", "never"])
+    );
+
+    let (rest, configs) = extract_config_args(&argv(&[
+        "run",
+        "--config",
+        "build.jobs=2",
+        "--config=net.offline=true",
+        "--",
+        "--config",
+        "app.toml",
+        "--config=user",
+    ]));
+    assert_eq!(
+        rest,
+        argv(&["run", "--", "--config", "app.toml", "--config=user"])
+    );
+    assert_eq!(
+        configs,
+        argv(&["--config", "build.jobs=2", "--config=net.offline=true"])
+    );
+
+    let inserted = insert_before_separator(
+        &argv(&["clippy", "--", "-D", "warnings"]),
+        &argv(&["--workspace"]),
+    );
+    assert_eq!(
+        inserted,
+        argv(&["clippy", "--workspace", "--", "-D", "warnings"])
+    );
+
+    let with_fmt = with_message_format(
+        &argv(&["clippy", "--", "--message-format=short"]),
+        &CargoMessageFormat::JsonRenderDiagnostics,
+    );
+    assert_eq!(
+        with_fmt,
+        argv(&[
+            "clippy",
+            "--message-format=json-render-diagnostics",
+            "--",
+            "--message-format=short",
+        ])
+    );
+    let already_has_fmt = with_message_format(
+        &argv(&["clippy", "--message-format=short", "--", "-D", "warnings"]),
+        &CargoMessageFormat::JsonRenderDiagnostics,
+    );
+    assert_eq!(
+        already_has_fmt,
+        argv(&["clippy", "--message-format=short", "--", "-D", "warnings"])
+    );
+
+    let nextest_inserted = insert_global_args(
+        &argv(&["nextest", "run", "--workspace"]),
+        &argv(&["--config", "build.jobs=2"]),
+    );
+    assert_eq!(
+        nextest_inserted,
+        argv(&["nextest", "run", "--config", "build.jobs=2", "--workspace"])
+    );
+}
