@@ -1414,3 +1414,66 @@ fn declared_nightly_prefers_map_identity() {
     .expect("map hit");
     assert_eq!(plan.channel, "nightly-2026-01-18");
 }
+
+/// soldr#5667 (DY-02): `plan_from_installed_explicit_nightly_at` must acquire
+/// `with_dylint_rustup_lock` before checking readiness so a sibling worker
+/// mid-install (when the toolchain directory is still partial) makes this
+/// caller wait for install completion instead of hard-failing with `Partial`.
+#[test]
+fn explicit_nightly_readiness_waits_for_rustup_lock_instead_of_failing_partial() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let _g = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _proc_env = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
+    let channel = "nightly-2026-11-13";
+    let fake_rustc = home.path().join("fake-rustc");
+    std::fs::write(
+        &fake_rustc,
+        format!(
+            "#!/bin/sh\nprintf 'rustc 1.102.0-nightly\\nrelease: 1.102.0-nightly\\ncommit-hash: {COMMIT}\\nhost: x86_64-unknown-linux-gnu\\n'\n"
+        ),
+    )
+    .expect("write fake rustc");
+    crate::platform::fs::permissions::make_executable(&fake_rustc).expect("chmod fake rustc");
+    let _rustc = EnvVarGuard::set(EnvKey::SoldrTestRustcBin, &fake_rustc);
+    let _no_cache = EnvVarGuard::set(EnvKey::SoldrToolchainBinCache, "off");
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let home_path = home.path().to_path_buf();
+    let installer = std::thread::spawn(move || {
+        crate::dylint_target::with_dylint_rustup_lock(
+            &home_path,
+            "simulated sibling nightly install",
+            |guard| {
+                // Mid-install state: directory exists but manifest & rustc are missing.
+                let partial = stub_partial_toolchain(guard.home(), channel);
+                locked_tx.send(()).expect("signal partial state");
+                std::thread::sleep(Duration::from_millis(250));
+                // Complete the install before releasing the rustup lock.
+                write_ready_toolchain(&partial);
+                Ok(())
+            },
+        )
+        .expect("installer thread lock");
+    });
+
+    locked_rx.recv().expect("wait for partial state");
+    let begun = std::time::Instant::now();
+    let plan = plan_from_installed_explicit_nightly_at(home.path(), channel)
+        .expect("must wait for sibling install instead of failing Partial")
+        .expect("must observe completed toolchain once lock is released");
+    let elapsed = begun.elapsed();
+
+    installer.join().expect("join installer thread");
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "readiness check must serialize behind sibling rustup lock, took {elapsed:?}"
+    );
+    assert_eq!(plan.channel, channel);
+    assert_eq!(plan.compiler_release, "1.102.0-nightly");
+    assert_eq!(plan.compiler_commit, COMMIT);
+}

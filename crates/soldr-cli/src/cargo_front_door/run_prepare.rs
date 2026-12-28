@@ -35,6 +35,9 @@ struct PreparedCargo {
     _dylint_library_handoff: Option<crate::dylint_library_store::LeaseHandoff>,
     /// The library copies a nested Dylint check loads.
     _dylint_published_libraries: Option<crate::dylint_library_store::PublishedLibraries>,
+    /// Per-store lock(s) and deferred post-build freshness stamps for a nested
+    /// Dylint lint-library build (soldr#5667).
+    dylint_nested_library_build: Option<crate::dylint_library_store::NestedLibraryBuildGuard>,
 }
 
 async fn prepare_tool_bootstrap_and_args(
@@ -42,7 +45,14 @@ async fn prepare_tool_bootstrap_and_args(
     args: &[String],
     early_bootstrap: Option<SubcommandToolBootstrap>,
     dylint: DylintCacheScope,
-) -> Result<(SubcommandToolBootstrap, Vec<String>), SoldrError> {
+) -> Result<
+    (
+        SubcommandToolBootstrap,
+        Vec<String>,
+        Option<crate::dylint_library_store::NestedLibraryBuildGuard>,
+    ),
+    SoldrError,
+> {
     let mut bootstrap = match early_bootstrap {
         Some(bootstrap) => bootstrap,
         None => ensure_known_subcommand_tool(args, paths).await?,
@@ -53,11 +63,13 @@ async fn prepare_tool_bootstrap_and_args(
     } else {
         insert_cargo_global_args(args, &bootstrap.cargo_args)
     };
-    let final_args = (!dylint.dependency_cook)
-        .then(|| crate::dylint_library_store::prepare_nested_library_target_args(paths, &merged, dylint.active))
+    let (final_args, nested_library_build) = (!dylint.dependency_cook)
+        .then(|| {
+            crate::dylint_library_store::prepare_nested_library_build(paths, &merged, dylint.active)
+        })
         .flatten()
-        .unwrap_or(merged);
-    Ok((bootstrap, final_args))
+        .map_or((merged, None), |(rewritten, guard)| (rewritten, Some(guard)));
+    Ok((bootstrap, final_args, nested_library_build))
 }
 
 /// The toolchain the child cargo runs under.
@@ -96,7 +108,7 @@ async fn prepare_child_cargo(
     let (dylint_requested, dylint_entrypoint, dylint_plan, early_bootstrap, library_key_lease) =
         dylint.into_parts();
     let scope = DylintCacheScope::new(dylint_plan.is_some(), normalized.dylint_dependency_cook);
-    let (tool_bootstrap, args) =
+    let (tool_bootstrap, args, nested_library_build) =
         prepare_tool_bootstrap_and_args(&paths, &normalized.args, early_bootstrap, scope).await?;
     let fresh_units = fresh_units::FreshUnits::for_front_door(&args, cache_enabled);
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
@@ -170,6 +182,7 @@ async fn prepare_child_cargo(
         fresh_units,
         child_path,
         library_key_lease,
+        nested_library_build,
         profile,
     )
 }
@@ -191,6 +204,7 @@ fn assemble_prepared_cargo(
     fresh_units: fresh_units::FreshUnits,
     child_path: ChildPathOutcome,
     library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
+    dylint_nested_library_build: Option<crate::dylint_library_store::NestedLibraryBuildGuard>,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<PreparedCargo, SoldrError> {
     let capture_cargo_artifacts = run_pre_spawn_checks(
@@ -233,6 +247,7 @@ fn assemble_prepared_cargo(
         _dylint_shim_guard: child_path.dylint_shim_guard,
         _dylint_library_handoff: library_handoff,
         _dylint_published_libraries: published_libraries,
+        dylint_nested_library_build,
     })
 }
 
@@ -362,6 +377,11 @@ async fn prepare_dylint_scope(
         let early_bootstrap = ensure_known_subcommand_tool(args, paths).await?;
         let plan =
             crate::dylint_toolchain::resolve_plan(explicit_toolchain, &workspace_root).await?;
+        let store_channel = plan.channel.clone();
+        // Ensure the nightly toolchain is installed under the rustup lock
+        // before probing the prebuilt driver so concurrent cold workers never
+        // observe missing rustc and evict a healthy driver (soldr#5435, #5667).
+        let plan = crate::dylint_toolchain::prepare_resolved(plan)?;
         crate::dylint_driver::ensure_prebuilt_driver(&plan, paths).await?;
         let target_dir = crate::core::cargo_target_dir::resolve_cargo_target_dir(
             &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(
@@ -373,10 +393,9 @@ async fn prepare_dylint_scope(
             paths,
             &workspace_root,
             target_dir.as_deref(),
-            &plan.channel,
+            &store_channel,
             args,
         );
-        let plan = crate::dylint_toolchain::prepare_resolved(plan)?;
         crate::dylint_target::ensure_targets(&plan.channel, &dylint_targets)?;
         return Ok(DylintExecution::Entrypoint {
             plan,

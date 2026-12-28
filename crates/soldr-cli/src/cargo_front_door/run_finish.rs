@@ -687,6 +687,11 @@ fn publish_cargo_outputs(
                     .map(|plan| plan.channel.as_str()),
             );
         }
+        // soldr#5667: only stamp `.soldr-source-digest-<pkg>` after Cargo exits
+        // 0 and the built `.so`/`.dylib`/`.dll` is verified present on disk.
+        if let Some(guard) = prepared.dylint_nested_library_build.as_ref() {
+            guard.commit_freshness_stamps();
+        }
         if let Some(paths) = cargo_artifact_paths {
             darwin_embed::embed_packed_dwarf_for_artifacts(
                 prepared

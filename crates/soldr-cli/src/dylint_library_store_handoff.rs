@@ -36,6 +36,7 @@ use crate::platform::wait::{self, WaitError};
 const KEEP_PUBLISHED: usize = 8;
 const LAST_USED: &str = ".last-used";
 const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+const EXCLUSIVE_STORE_FILE: &str = "exclusive-store";
 
 /// Holds a [`LibraryStoreKeyLease`] until the check has its own libraries.
 pub(crate) struct LeaseHandoff {
@@ -50,13 +51,33 @@ impl LeaseHandoff {
     pub(crate) fn start(lease: LibraryStoreKeyLease, command: &mut Command) -> Self {
         let signal_dir = kernal_api::fs::TemporaryDirectory::new().ok();
         let signal = signal_dir.as_ref().map(|dir| dir.path().join("published"));
+        let exclusive_store = if lease.exclusive {
+            signal_dir.as_ref().and_then(|dir| {
+                let path = dir.path().join(EXCLUSIVE_STORE_FILE);
+                let canonical = lease
+                    .store
+                    .canonicalize()
+                    .unwrap_or_else(|_| lease.store.clone());
+                std::fs::write(&path, canonical.to_string_lossy().as_bytes())
+                    .ok()
+                    .map(|()| path)
+            })
+        } else {
+            None
+        };
         match &signal {
             Some(path) => command.env_key(EnvKey::SoldrDylintLibraryHandoff, path),
             None => command.env_remove_key(EnvKey::SoldrDylintLibraryHandoff),
         };
         let (stop, stopped) = std::sync::mpsc::sync_channel(1);
-        let watcher =
-            std::thread::spawn(move || hold_until_taken_over(lease, signal.as_deref(), &stopped));
+        let watcher = std::thread::spawn(move || {
+            hold_until_taken_over(
+                lease,
+                signal.as_deref(),
+                exclusive_store.as_deref(),
+                &stopped,
+            );
+        });
         Self {
             stop: Some(stop),
             watcher: Some(watcher),
@@ -80,6 +101,7 @@ impl Drop for LeaseHandoff {
 fn hold_until_taken_over(
     lease: LibraryStoreKeyLease,
     signal: Option<&Path>,
+    exclusive_store: Option<&Path>,
     stopped: &Receiver<()>,
 ) {
     while matches!(
@@ -95,7 +117,34 @@ fn hold_until_taken_over(
             break;
         }
     }
+    if let Some(path) = exclusive_store {
+        let _ = std::fs::remove_file(path);
+    }
     drop(lease);
+}
+
+/// Whether this process's parent `soldr cargo dylint` entrypoint currently
+/// holds an exclusive per-store lock for `canonical_store` via [`LeaseHandoff`]
+/// (soldr#5667).
+///
+/// When `true`, nested `cargo build` children are already serialized under the
+/// parent's exclusive lock and must not re-acquire the same `flock` (which
+/// would self-deadlock). When `false` (standalone nested build, `--no-build`
+/// shared parent, or after hand-off), the nested build acquires its own
+/// exclusive per-store lock across reconcile + build + post-build digest stamp.
+pub(super) fn parent_holds_exclusive_store_lock(canonical_store: &Path) -> bool {
+    let Some(signal) = EnvKey::SoldrDylintLibraryHandoff.get_os() else {
+        return false;
+    };
+    let Some(signal_dir) = Path::new(&signal).parent() else {
+        return false;
+    };
+    let Ok(recorded) = std::fs::read_to_string(signal_dir.join(EXCLUSIVE_STORE_FILE)) else {
+        return false;
+    };
+    let recorded_path = Path::new(recorded.trim());
+    recorded_path == canonical_store
+        || recorded_path.canonicalize().ok().as_deref() == Some(canonical_store)
 }
 
 /// Library copies one check loads. They are not pruned while this lives.

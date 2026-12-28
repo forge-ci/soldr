@@ -88,19 +88,89 @@ pub(super) fn reconcile_store_libraries(
     }
 }
 
+/// Post-build freshness stamp recorded during pre-build reconciliation and
+/// committed ONLY after Cargo succeeds and a built `.so`/`.dylib`/`.dll`
+/// artifact is verified present (soldr#5667).
+#[derive(Debug, Clone)]
+pub(super) struct PendingFreshnessStamp {
+    target_dir: PathBuf,
+    pkg_name: String,
+    lib_name: String,
+    digest: String,
+}
+
+impl PendingFreshnessStamp {
+    pub(super) fn commit_if_artifact_present(&self) -> bool {
+        if !is_real_dir(&self.target_dir)
+            || !has_compiled_cdylib_artifact(&self.target_dir, &self.lib_name)
+        {
+            return false;
+        }
+        let marker_path = digest_marker_path(&self.target_dir, &self.pkg_name);
+        write_digest_marker(&self.target_dir, &marker_path, &self.digest).is_ok()
+    }
+}
+
+/// Active per-store locks and deferred freshness stamps held across a nested
+/// Dylint lint-library Cargo build (soldr#5667).
+///
+/// The locks stay held until `PreparedCargo` drops (after build + artifact
+/// pre-placement + post-build digest stamping) so concurrent worktrees cannot
+/// unlink `fingerprint/*` or `.so`/`.rlib` outputs mid-compile or mid-`dlopen`.
+pub(crate) struct NestedLibraryBuildGuard {
+    freshness_stamps: Vec<PendingFreshnessStamp>,
+    _store_locks: Vec<super::gc::LockFile>,
+}
+
+impl NestedLibraryBuildGuard {
+    pub(super) fn new(
+        freshness_stamps: Vec<PendingFreshnessStamp>,
+        store_locks: Vec<super::gc::LockFile>,
+    ) -> Self {
+        Self {
+            freshness_stamps,
+            _store_locks: store_locks,
+        }
+    }
+
+    /// Write pending `.soldr-source-digest-<pkg>` markers after a successful
+    /// Cargo build, verifying that each target directory contains a compiled
+    /// `.so`/`.dylib`/`.dll` artifact before stamping.
+    pub(crate) fn commit_freshness_stamps(&self) -> usize {
+        self.freshness_stamps
+            .iter()
+            .filter(|stamp| stamp.commit_if_artifact_present())
+            .count()
+    }
+}
+
 /// Reconcile a canonical `<closure>/<crate>` target directory for a nested
 /// `cargo build` invocation.
-pub(super) fn reconcile_nested_build(canonical_dir: &Path, args: &[String]) -> ReconcileOutcome {
+///
+/// Does NOT write `.soldr-source-digest-<pkg>` pre-build: when invalidated,
+/// returns a [`PendingFreshnessStamp`] for the caller to commit only after
+/// Cargo exits 0 and the built cdylib artifact is verified present (soldr#5667).
+pub(super) fn reconcile_nested_build(
+    canonical_dir: &Path,
+    args: &[String],
+) -> (ReconcileOutcome, Option<PendingFreshnessStamp>) {
     let Some(library_dir) = resolve_manifest_dir(args) else {
-        return ReconcileOutcome::Skipped;
+        return (ReconcileOutcome::Skipped, None);
     };
     let Some(identity) = compute_source_identity(&library_dir) else {
-        return ReconcileOutcome::Skipped;
+        return (ReconcileOutcome::Skipped, None);
     };
     if !dir_matches_crate(canonical_dir, &identity.root) {
-        return ReconcileOutcome::Skipped;
+        return (ReconcileOutcome::Skipped, None);
     }
-    reconcile_target_dir(canonical_dir, &identity)
+    let outcome = reconcile_target_dir(canonical_dir, &identity);
+    let stamp = (outcome == ReconcileOutcome::Invalidated).then(|| PendingFreshnessStamp {
+        target_dir: canonical_dir.to_path_buf(),
+        pkg_name: identity.root.pkg_name,
+        lib_name: identity.root.lib_name,
+        digest: identity.digest,
+    });
+    (outcome, stamp)
 }
 
 fn dir_matches_crate(canonical_dir: &Path, crate_names: &LibraryCrateNames) -> bool {
@@ -288,27 +358,74 @@ fn collect_tree_entries(
     Some(())
 }
 
+fn digest_marker_path(target_dir: &Path, pkg_name: &str) -> PathBuf {
+    target_dir.join(format!("{SOURCE_DIGEST_PREFIX}{pkg_name}"))
+}
+
+fn has_compiled_cdylib_artifact(target_dir: &Path, lib_name: &str) -> bool {
+    for profile in ["release", "debug"] {
+        let profile_dir = target_dir.join(profile);
+        if !is_real_dir(&profile_dir) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&profile_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_cdylib_artifact_file(&name, lib_name) {
+                continue;
+            }
+            if std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| {
+                meta.is_file() && !crate::platform::fs::links::is_link_or_reparse(&meta)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_cdylib_artifact_file(file_name: &str, lib_name: &str) -> bool {
+    let is_cdylib_ext = matches!(
+        Path::new(file_name)
+            .extension()
+            .and_then(|ext| ext.to_str()),
+        Some("so" | "dylib" | "dll")
+    );
+    if !is_cdylib_ext {
+        return false;
+    }
+    let stem = file_name.strip_prefix("lib").unwrap_or(file_name);
+    stem.strip_prefix(lib_name)
+        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('@'))
+}
+
 fn reconcile_target_dir(target_dir: &Path, identity: &LibrarySourceIdentity) -> ReconcileOutcome {
     if !is_real_dir(target_dir) {
         return ReconcileOutcome::Skipped;
     }
-    let marker_path = target_dir.join(format!("{SOURCE_DIGEST_PREFIX}{}", identity.root.pkg_name));
+    let marker_path = digest_marker_path(target_dir, &identity.root.pkg_name);
     if std::fs::read_to_string(&marker_path)
         .ok()
         .is_some_and(|recorded| recorded.trim() == identity.digest)
+        && has_compiled_cdylib_artifact(target_dir, &identity.root.lib_name)
     {
         return ReconcileOutcome::Fresh;
     }
 
-    // Crash-safe ordering: drop the old marker before scrubbing so an
-    // interrupted invalidation forces a clean scrub on the next run.
+    // Crash-safe ordering: drop any old marker and scrub stale crate outputs
+    // before Cargo runs. The new digest marker is ONLY written post-build via
+    // `PendingFreshnessStamp::commit_if_artifact_present` after Cargo exits 0
+    // and the built `.so`/`.dylib`/`.dll` is verified on disk (soldr#5667).
     let _ = std::fs::remove_file(&marker_path);
 
     for crate_names in std::iter::once(&identity.root).chain(identity.path_deps.iter()) {
         invalidate_crate_in_target_dir(target_dir, crate_names);
     }
 
-    let _ = write_digest_marker(target_dir, &marker_path, &identity.digest);
     ReconcileOutcome::Invalidated
 }
 

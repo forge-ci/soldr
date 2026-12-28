@@ -368,10 +368,8 @@ pub(crate) struct LibraryStoreKeyLease {
     _lock: gc::LockFile,
     /// How many lint libraries this store entry is published for.
     libraries: usize,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "retained for LibraryStoreKeyLease::store tests")
-    )]
+    /// True for publishers (exclusive lock); false for `--no-build` readers.
+    exclusive: bool,
     store: PathBuf,
 }
 
@@ -394,29 +392,33 @@ pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
 
 static RETIRING_VARIANT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Prepare `--target-dir` arguments for a nested `cargo` invocation inside an
-/// active Dylint scope (soldr#5202, soldr#5243, soldr#5642).
+/// Prepare `--target-dir` arguments, per-store locks, and post-build freshness
+/// stamps for a nested `cargo` invocation inside an active Dylint scope
+/// (soldr#5202, soldr#5243, soldr#5642, soldr#5667).
 ///
-/// Upstream `cargo-dylint` 6.6+ builds each path lint library into
-/// `<libraries_dir>/<pkg>-<16-hex>/`. Inside a Soldr-managed closure store,
-/// this converges worktrees onto `<closure>/<crate>/`, links
-/// `<crate>-<16-hex>` -> `<crate>`, reconciles source-content digests so older
-/// sibling worktrees never reuse stale `.so` artifacts, and rewrites
-/// `--target-dir` to `<closure>/<crate>`. Active real variant dirs holding
-/// `.cargo-lock` and escaping canonical symlinks are left untouched.
-pub(crate) fn prepare_nested_library_target_args(
+/// Acquires the per-store lock (`gc::lock_key`) around aliasing,
+/// `reconcile_nested_build`, and the Cargo build itself unless the parent
+/// `soldr cargo dylint` already holds an exclusive lease on that store.
+pub(crate) fn prepare_nested_library_build(
     paths: &crate::core::SoldrPaths,
     args: &[String],
     in_dylint_scope: bool,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, NestedLibraryBuildGuard)> {
     let building_libraries = crate::dylint_library_cache::explicit_building_libraries_env();
     if !crate::dylint_library_cache::is_nested_library_build_with_scope(args, in_dylint_scope) {
-        return building_libraries
-            .then(|| crate::dylint_library_cache::canonical_target_args(args));
+        return building_libraries.then(|| {
+            (
+                crate::dylint_library_cache::canonical_target_args(args),
+                NestedLibraryBuildGuard::new(Vec::new(), Vec::new()),
+            )
+        });
     }
 
     let mut rewritten = args.to_vec();
     let mut changed = false;
+    let mut locked_stores: Vec<PathBuf> = Vec::new();
+    let mut store_locks: Vec<gc::LockFile> = Vec::new();
+    let mut stamps: Vec<freshness::PendingFreshnessStamp> = Vec::new();
     let mut index = 0;
     while index < rewritten.len() {
         if rewritten[index] == "--" {
@@ -424,16 +426,26 @@ pub(crate) fn prepare_nested_library_target_args(
         }
         if rewritten[index] == "--target-dir" {
             if let Some(value) = rewritten.get_mut(index + 1) {
-                if let Some(aliased) = alias_variant_target_dir(paths, value, args) {
+                if let Some((aliased, stamp)) = alias_variant_target_dir(
+                    paths,
+                    value,
+                    args,
+                    &mut locked_stores,
+                    &mut store_locks,
+                ) {
                     *value = aliased;
                     changed = true;
+                    stamps.extend(stamp);
                 }
             }
             index += 2;
         } else if let Some(value) = rewritten[index].strip_prefix("--target-dir=") {
-            if let Some(aliased) = alias_variant_target_dir(paths, value, args) {
+            if let Some((aliased, stamp)) =
+                alias_variant_target_dir(paths, value, args, &mut locked_stores, &mut store_locks)
+            {
                 rewritten[index] = format!("--target-dir={aliased}");
                 changed = true;
+                stamps.extend(stamp);
             }
             index += 1;
         } else {
@@ -441,22 +453,35 @@ pub(crate) fn prepare_nested_library_target_args(
         }
     }
 
+    let guard = NestedLibraryBuildGuard::new(stamps, store_locks);
     if building_libraries {
-        Some(crate::dylint_library_cache::canonical_target_args(
-            &rewritten,
+        Some((
+            crate::dylint_library_cache::canonical_target_args(&rewritten),
+            guard,
         ))
     } else if changed {
-        Some(rewritten)
+        Some((rewritten, guard))
     } else {
         None
     }
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_nested_library_target_args(
+    paths: &crate::core::SoldrPaths,
+    args: &[String],
+    in_dylint_scope: bool,
+) -> Option<Vec<String>> {
+    prepare_nested_library_build(paths, args, in_dylint_scope).map(|(args, _)| args)
 }
 
 fn alias_variant_target_dir(
     paths: &crate::core::SoldrPaths,
     raw_target: &str,
     args: &[String],
-) -> Option<String> {
+    locked_stores: &mut Vec<PathBuf>,
+    store_locks: &mut Vec<gc::LockFile>,
+) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
     let crate_name = crate::cache_lib::dylint_libraries_gc::variant_crate_name(entry_name)?;
@@ -473,6 +498,14 @@ fn alias_variant_target_dir(
     {
         return None;
     }
+
+    let already_locked = locked_stores.contains(&canonical_parent)
+        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
+    let acquired_lock = if already_locked {
+        None
+    } else {
+        Some(gc::lock_key(&canonical_parent).ok()?)
+    };
 
     let variant_path = canonical_parent.join(entry_name);
     let canonical_dir = canonical_parent.join(crate_name);
@@ -501,8 +534,12 @@ fn alias_variant_target_dir(
         ),
         Ok(_) | Err(_) => None,
     }?;
-    freshness::reconcile_nested_build(Path::new(&aliased), args);
-    Some(aliased)
+    let (_, stamp) = freshness::reconcile_nested_build(Path::new(&aliased), args);
+    if let Some(lock) = acquired_lock {
+        locked_stores.push(canonical_parent);
+        store_locks.push(lock);
+    }
+    Some((aliased, stamp))
 }
 
 /// Ensure `<closure>/<crate>` is either absent or a real directory inside
@@ -521,107 +558,14 @@ fn sanitize_canonical_dir(canonical_parent: &Path, canonical_dir: &Path) -> bool
             // link to itself here.
             let self_link = std::fs::read_link(canonical_dir)
                 .is_ok_and(|target| canonical_dir.file_name() == Some(target.as_os_str()));
-            if !self_link && !is_strictly_internal_link_chain(canonical_parent, canonical_dir) {
+            if !self_link && !swap::is_strictly_internal_link_chain(canonical_parent, canonical_dir)
+            {
                 return false;
             }
             crate::platform::fs::links::remove(canonical_dir).is_ok()
         }
         Ok(_) => false,
     }
-}
-
-enum LinkWalkSegment {
-    Normal(std::ffi::OsString),
-    Parent,
-}
-
-/// Walk `start_link` component-by-component under `canonical_parent` with a
-/// bounded hop cap. Returns `true` only when every resolved hop is relative,
-/// stays inside `canonical_parent`, avoids non-`NotFound` metadata errors, and
-/// terminates within the hop limit.
-fn is_strictly_internal_link_chain(canonical_parent: &Path, start_link: &Path) -> bool {
-    const MAX_HOPS: usize = 16;
-    let Ok(initial_rel) = start_link.strip_prefix(canonical_parent) else {
-        return false;
-    };
-    let mut pending = std::collections::VecDeque::new();
-    for component in initial_rel.components() {
-        match component {
-            std::path::Component::Normal(part) => {
-                pending.push_back(LinkWalkSegment::Normal(part.to_os_string()));
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => return false,
-        }
-    }
-    if pending.is_empty() {
-        return false;
-    }
-
-    let mut resolved_parts: Vec<std::ffi::OsString> = Vec::new();
-    let mut missing_depth = 0usize;
-    let mut hops = 0usize;
-
-    while let Some(segment) = pending.pop_front() {
-        match segment {
-            LinkWalkSegment::Parent => {
-                if resolved_parts.pop().is_none() {
-                    return false;
-                }
-                missing_depth = missing_depth.saturating_sub(1);
-            }
-            LinkWalkSegment::Normal(part) => {
-                resolved_parts.push(part);
-                if missing_depth > 0 {
-                    missing_depth += 1;
-                    continue;
-                }
-                let mut current = canonical_parent.to_path_buf();
-                for segment in &resolved_parts {
-                    current.push(segment);
-                }
-                match std::fs::symlink_metadata(&current) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        missing_depth = 1;
-                    }
-                    Err(_) => return false,
-                    Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
-                        hops += 1;
-                        if hops > MAX_HOPS {
-                            return false;
-                        }
-                        let Ok(raw_target) = std::fs::read_link(&current) else {
-                            return false;
-                        };
-                        resolved_parts.pop();
-                        let mut target_segments = Vec::new();
-                        for component in raw_target.components() {
-                            match component {
-                                std::path::Component::Normal(part) => {
-                                    target_segments
-                                        .push(LinkWalkSegment::Normal(part.to_os_string()));
-                                }
-                                std::path::Component::CurDir => {}
-                                std::path::Component::ParentDir => {
-                                    target_segments.push(LinkWalkSegment::Parent);
-                                }
-                                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                                    return false
-                                }
-                            }
-                        }
-                        for next in target_segments.into_iter().rev() {
-                            pending.push_front(next);
-                        }
-                    }
-                    Ok(_) => {}
-                }
-            }
-        }
-    }
-    true
 }
 
 fn create_variant_alias(
@@ -881,7 +825,8 @@ pub(crate) fn share_library_build(
         if let Err(error) = gc::prune(&store_root, 4, false) {
             eprintln!("soldr: could not prune the Dylint library store ({error})");
         }
-        let retained_lock = if dylint_args_skip_library_build(args) {
+        let skip_build = dylint_args_skip_library_build(args);
+        let retained_lock = if skip_build {
             drop(key_lock);
             gc::lock_key_shared(&store)?
         } else {
@@ -891,6 +836,7 @@ pub(crate) fn share_library_build(
         Ok(Some(LibraryStoreKeyLease {
             _lock: retained_lock,
             libraries: inputs.libraries.len(),
+            exclusive: !skip_build,
             store,
         }))
     })();
@@ -984,6 +930,7 @@ mod metadata;
 mod seed;
 #[path = "dylint_library_store_swap.rs"]
 mod swap;
+pub(crate) use freshness::NestedLibraryBuildGuard;
 pub(crate) use gc::run;
 pub(crate) use handoff::{take_over, LeaseHandoff, PublishedLibraries};
 
