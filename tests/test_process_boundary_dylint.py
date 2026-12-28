@@ -23,8 +23,10 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         encoding="utf-8"
     )
 
-    assert host_workflow.count("- name: Run prescribed host validation") == 1
-    assert 'ci-test --target "${{ inputs.target }}"' in host_workflow
+    assert (
+        host_workflow.count("- name: 1. Lint & Dylint (preflight, Clippy, Dylint)") == 1
+    )
+    assert 'ci-test --stage lint --target "${{ inputs.target }}"' in host_workflow
     assert "Enforce daemon process-creation boundary" not in lint_workflow
     assert "Build Soldr Dylint front door" not in lint_workflow
     assert '"dylint-test-soldr_dylints"' in plan

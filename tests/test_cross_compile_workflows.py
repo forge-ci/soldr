@@ -438,7 +438,16 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     # source wrapper remains explicit so compiler identity cannot flip inside
     # the validation DAG or leak an old daemon route into nested tests.
     flattened = " ".join(build_and_test.split())
-    assert build_and_test.count("name: Run prescribed host validation") == 1
+    assert build_and_test.count("name: Prepare CI Cargo guard") == 1
+    for step_name in (
+        "1. Lint & Dylint (preflight, Clippy, Dylint)",
+        "2. Compile test binaries (nextest-compile)",
+        "3. Unit & Guard tests (--lib, guards)",
+        "4. Integration tests (Nextest [profile.ci])",
+        "5. Dependency policy checks (deny, audit, machete)",
+        "6. Render test timing & failure summary",
+    ):
+        assert build_and_test.count(f"name: {step_name}") == 1
     # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
     # so `soldr ci-test` auto-sizes from CPUs, cgroup/host memory, and host
     # runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells) while
@@ -452,13 +461,20 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in flattened
     assert "bootstrap_wrapper" not in flattened
     handoff = build_and_test.index("name: Hand off bootstrap broker to source revision")
-    validation = build_and_test.index("name: Run prescribed host validation")
+    validation = build_and_test.index("name: Prepare CI Cargo guard")
     assert handoff < validation
     assert "soldr broker remove" in build_and_test[handoff:validation]
     assert '"$source_soldr" daemon start' in build_and_test[handoff:validation]
     assert '"$source_soldr" broker remove || true' in build_and_test
     assert 'soldr-source-driver/${{ inputs.target }}/debug/soldr"' in flattened
-    assert 'ci-test --target "${{ inputs.target }}"' in flattened
+    for stage_cmd in (
+        'ci-test --stage lint --target "${{ inputs.target }}"',
+        'ci-test --stage compile --target "${{ inputs.target }}"',
+        'ci-test --stage unit-tests --target "${{ inputs.target }}"',
+        'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"',
+        'ci-test --stage policy --target "${{ inputs.target }}"',
+    ):
+        assert stage_cmd in flattened
     assert "nextest run --no-run" not in build_and_test
     assert "- name: Run CLI smoke tests" not in build_and_test
     assert "soldr cargo test" not in build_and_test

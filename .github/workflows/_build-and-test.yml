@@ -618,18 +618,18 @@ jobs:
       # this lane. `check_cache_ownership.py` R8 rejects a new appending
       # prefix-fallback cache that has no registered prune step.
 
-      # soldr#2868: one source-owned verb now covers rustfmt, lint-ci, Clippy,
-      # all Dylint domains, one Nextest test-profile compilation plus its
-      # Fresh execution, and the dependency-policy fanout. Use the
-      # source binary as its own explicit
-      # rustc wrapper: nested tests override SOLDR_CACHE_DIR and must not inherit
-      # an older bootstrap wrapper whose daemon route is unavailable there.
-      # Preserve the real rustup Cargo before shadowing its bare name. Code that
-      # intentionally launches nested Cargo must honor $CARGO, whose distinct
-      # shim re-enters this source revision through the Soldr front door. Cargo
-      # overwrites CARGO for build children, so ci-test also installs the
-      # generated target runner at the final Nextest test-process boundary.
-      - name: Run prescribed host validation
+      # soldr#2868 / soldr#5690 (SPD-6): split the source-owned validation DAG
+      # into 6 discrete, fast-rendering GitHub Actions steps on the same runner
+      # and target directory. Preserve the real rustup Cargo before shadowing
+      # its bare name, and scope the guard environment via a generated file
+      # sourced only by the 5 validation stages (never leaking onto GITHUB_ENV
+      # or GITHUB_PATH). `SOLDR_NEXTEST_RESTORE_CARGO` (soldr#5689) lets
+      # `soldr-nextest-wrapper` restore `CARGO` directly without spawning the
+      # `/bin/sh` `soldr-ci-test-runner`, and Steps 3–4 point
+      # `CARGO_TARGET_<TRIPLE>_RUNNER` directly at the compiled
+      # `soldr-nextest-wrapper` binary so `[profile.ci]` bypasses
+      # `.github/scripts/nextest_wrapper.sh` too (zero `/bin/sh` forks per test).
+      - name: Prepare CI Cargo guard
         shell: bash
         run: |
           set -euo pipefail
@@ -644,39 +644,136 @@ jobs:
             --source-soldr "$source_soldr" \
             --real-cargo "$real_cargo" \
             --output-dir "$cargo_guard"
-          export SOLDR_REAL_CARGO="$real_cargo"
-          export CARGO="$(<"$cargo_guard/allowed-cargo-path")"
-          export SOLDR_CI_TEST_CARGO_RUNNER="$(<"$cargo_guard/test-runner-path")"
-          export PATH="$cargo_guard/trap:$PATH"
-          # Keep Cargo's fingerprint stderr separate for the journal analysis.
-          # Merge both streams for the early artifact and stream test results
-          # into the step summary without copying the full compiler log.
+          allowed_cargo="$(<"$cargo_guard/allowed-cargo-path")"
+          {
+            printf 'unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS SOLDR_CI_TEST_CARGO_RUNNER\n'
+            printf 'export SOLDR_REAL_CARGO=%q\n' "$real_cargo"
+            printf 'export CARGO=%q\n' "$allowed_cargo"
+            printf 'export SOLDR_NEXTEST_RESTORE_CARGO=%q\n' "$allowed_cargo"
+            printf 'export PATH=%q:"$PATH"\n' "$cargo_guard/trap"
+          } > "$cargo_guard/stage-env.sh"
           mkdir -p "$SOLDR_CACHE_DIR/logs"
+          : > "$SOLDR_CACHE_DIR/logs/ci-test.log"
+
+      - name: 1. Lint & Dylint (preflight, Clippy, Dylint)
+        if: inputs.skip_attested_lint != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           ci_test_extra_args=()
-          if [[ "${{ inputs.skip_attested_lint }}" == "true" ]]; then
-            ci_test_extra_args+=(--skip-attested-lint)
-          fi
           if [[ "${{ inputs.headless }}" == "true" ]]; then
             ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
           fi
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-lint.log"
+          : > "$stage_log"
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
-            ci-test --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            ci-test --stage lint --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
-            tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |
-            awk -v summary="$GITHUB_STEP_SUMMARY" '
-              {
-                print
-                fflush()
-                line = $0
-                gsub(/\033\[[0-9;]*[[:alpha:]]/, "", line)
-                sub(/^[[:space:]]*[0-9]+\.[0-9]+[[:space:]]+/, "", line)
-                if (line ~ /^[[:space:]]*(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|Summary|FAILURES|failures:|test result:|error:)([[:space:]]|$)/ && count < 120) {
-                  if (count++ == 0) print "### Host validation results\n" >> summary
-                  print "    " substr(line, 1, 1000) >> summary
-                  fflush(summary)
-                }
-              }
-            '
+            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
+
+      - name: 2. Compile test binaries (nextest-compile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          ci_test_extra_args=()
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
+          fi
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-compile.log"
+          : > "$stage_log"
+          SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
+            ci-test --stage compile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
+            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
+
+      - name: 3. Unit & Guard tests (--lib, guards)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          native_wrapper="${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr-nextest-wrapper"
+          if [[ -x "$native_wrapper" ]]; then
+            runner_var="CARGO_TARGET_$(printf '%s' "${{ inputs.target }}" | tr '[:lower:]-' '[:upper:]_')_RUNNER"
+            export "${runner_var}=${native_wrapper}"
+          fi
+          ci_test_extra_args=()
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
+          fi
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-unit.log"
+          : > "$stage_log"
+          SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
+            ci-test --stage unit-tests --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
+            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
+
+      - name: 4. Integration tests (Nextest [profile.ci])
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          native_wrapper="${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr-nextest-wrapper"
+          if [[ -x "$native_wrapper" ]]; then
+            runner_var="CARGO_TARGET_$(printf '%s' "${{ inputs.target }}" | tr '[:lower:]-' '[:upper:]_')_RUNNER"
+            export "${runner_var}=${native_wrapper}"
+          fi
+          ci_test_extra_args=()
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
+          fi
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-integration.log"
+          : > "$stage_log"
+          SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
+            ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
+            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
+
+      - name: 5. Dependency policy checks (deny, audit, machete)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          ci_test_extra_args=()
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
+          fi
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-policy.log"
+          : > "$stage_log"
+          SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
+            ci-test --stage policy --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
+            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
+
+      - name: 6. Render test timing & failure summary
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary_args=(
+            --junit "$GITHUB_WORKSPACE/target/nextest/ci/junit-ci.xml"
+            --summary-file "$GITHUB_STEP_SUMMARY"
+            --append
+            --title "Host Validation Summary (${{ inputs.target }})"
+          )
+          for stage_log in \
+            "$SOLDR_CACHE_DIR/logs/ci-test-lint.log" \
+            "$SOLDR_CACHE_DIR/logs/ci-test-compile.log" \
+            "$SOLDR_CACHE_DIR/logs/ci-test-unit.log" \
+            "$SOLDR_CACHE_DIR/logs/ci-test-integration.log" \
+            "$SOLDR_CACHE_DIR/logs/ci-test-policy.log"; do
+            if [[ -f "$stage_log" ]]; then
+              summary_args+=(--stage-log "$stage_log")
+            fi
+          done
+          python3 .github/scripts/render_nextest_summary.py "${summary_args[@]}"
 
       - name: Upload prescribed host validation output
         if: always() && steps.host_ci_cache.outcome == 'success'
@@ -685,7 +782,10 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: host-validation-${{ inputs.target }}
-          path: ${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log
+          path: |
+            ${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log
+            ${{ env.SOLDR_CACHE_DIR }}/logs/ci-test-*.log
+            target/nextest/ci/junit-ci.xml
           if-no-files-found: ignore
           include-hidden-files: true
 

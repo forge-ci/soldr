@@ -44,8 +44,8 @@ def test_network_dylint_and_ci_gate_exist() -> None:
     assert lint.is_file()
     assert "fetch::stream_download" in lint.read_text(encoding="utf-8")
     assert '"dylint-test-soldr_dylints"' in plan
-    assert workflow.count("name: Run prescribed host validation") == 1
-    assert "ci-test --target" in workflow
+    assert workflow.count("name: 1. Lint & Dylint (preflight, Clippy, Dylint)") == 1
+    assert "ci-test --stage lint --target" in workflow
 
 
 def test_blessed_boundary_documents_all_timeout_layers() -> None:
