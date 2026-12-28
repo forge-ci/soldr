@@ -57,17 +57,9 @@ fn add_static_links_override(
     // `-llzma` emitted by lzma-sys resolves the catalogue's static archive.
     // target_lifecycle promotes this value into CARGO_ENCODED_RUSTFLAGS, which
     // preserves paths containing spaces and gives it Cargo's highest priority.
-    let rustflags_key = format!(
-        "CARGO_TARGET_{}_RUSTFLAGS",
-        target_triple.replace('-', "_").to_ascii_uppercase()
-    );
-    let link_search = format!("-Lnative={}", lib_dir.display());
-    if let Some((_, rustflags)) = prep.env.iter_mut().find(|(key, _)| key == &rustflags_key) {
-        rustflags.push(' ');
-        rustflags.push_str(&link_search);
-    } else {
-        prep.env.push((rustflags_key, link_search));
-    }
+    let mut rustflags = crate::core::RustFlags::new();
+    rustflags.push_flag(format!("-Lnative={}", lib_dir.display()));
+    prep.merge_target_rustflags(target_triple, &rustflags);
 
     prep.cargo_args.extend([
         "--config".to_string(),

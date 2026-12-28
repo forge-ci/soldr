@@ -761,3 +761,220 @@ fn invalid_plan_cannot_partially_replace_the_callers_flags() {
     assert!(!error.contains("private-value"));
     assert_eq!(key.get_os(), before);
 }
+
+// ── soldr#5753 Item #1a: RED->GREEN regressions ──────────────────────────
+
+#[test]
+fn duplicate_target_rustflags_entries_do_not_drop_sysroot_or_libuuid() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_key = EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu");
+    let _g_target = crate::EnvVarGuard::remove(&target_key);
+    let _g_global = crate::EnvVarGuard::remove(EnvKey::Rustflags);
+    let _g_encoded = crate::EnvVarGuard::remove(EnvKey::CargoEncodedRustflags);
+
+    // Simulates Linux + lzma-sys (pushed first by blessed_build) followed by
+    // catalogue GNU sysroot + libuuid (pushed second by target_lifecycle).
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-Lnative=/catalogue/lzma/lib".to_string(),
+    ));
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C link-arg=--sysroot=/catalogue/sysroot -C link-arg=-L/catalogue/uuid/lib".to_string(),
+    ));
+
+    let encoded = encoded_rustflags_for_prep(&prep).expect("encoded rustflags");
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    assert!(
+        tokens.contains(&"-Lnative=/catalogue/lzma/lib"),
+        "missing lzma -Lnative in {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=--sysroot=/catalogue/sysroot"]),
+        "duplicate target rustflags dropped --sysroot from {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=-L/catalogue/uuid/lib"]),
+        "duplicate target rustflags dropped libuuid -L from {tokens:?}"
+    );
+
+    let resolved = resolved_env(&prep);
+    let target_entries: Vec<_> = resolved
+        .iter()
+        .filter(|(k, _)| k == target_key.name())
+        .collect();
+    assert_eq!(
+        target_entries.len(),
+        1,
+        "resolved_env must coalesce duplicate target rustflags entries: {resolved:?}"
+    );
+    assert!(target_entries[0].1.contains("-Lnative=/catalogue/lzma/lib"));
+    assert!(target_entries[0]
+        .1
+        .contains("link-arg=--sysroot=/catalogue/sysroot"));
+    assert!(target_entries[0]
+        .1
+        .contains("link-arg=-L/catalogue/uuid/lib"));
+}
+
+#[test]
+fn encoded_rustflags_preserve_repeated_two_token_flags_and_do_not_glue_lnative_into_c() {
+    let repeated = merge_encoded_rustflags(
+        "",
+        "",
+        None,
+        Some("--cfg a --cfg b -L /a -L /b -l foo -l bar -D warnings -D unused"),
+    );
+    let tokens: Vec<_> = repeated.split('\u{1f}').collect();
+    assert_eq!(
+        tokens,
+        vec![
+            "--cfg", "a", "--cfg", "b", "-L", "/a", "-L", "/b", "-l", "foo", "-l", "bar", "-D",
+            "warnings", "-D", "unused"
+        ],
+        "repeated two-token flags must retain both flag names"
+    );
+
+    let with_lnative = merge_encoded_rustflags(
+        "",
+        "-C link-arg=--sysroot=/catalogue/sysroot -Lnative=/catalogue/lzma/lib",
+        None,
+        None,
+    );
+    let tokens: Vec<_> = with_lnative.split('\u{1f}').collect();
+    assert_eq!(
+        tokens,
+        vec![
+            "-C",
+            "link-arg=--sysroot=/catalogue/sysroot",
+            "-Lnative=/catalogue/lzma/lib"
+        ],
+        "-Lnative must not be glued inside the preceding -C option"
+    );
+}
+
+#[test]
+fn merge_flag_values_keeps_short_flag_alongside_longer_prefix_and_preserves_encoded_spaces() {
+    let merged = merge_flag_values("-O2", None, Some("-O"));
+    let tokens: Vec<_> = merged.split_ascii_whitespace().collect();
+    assert!(
+        tokens.contains(&"-O2") && tokens.contains(&"-O"),
+        "substring dedup must not drop -O when -O2 is present: {merged:?}"
+    );
+
+    // Mirrors prepare_github_env::exported_env_pairs: resolved_env ->
+    // apply_plan_env -> encoded_rustflags_for_prep with a path containing spaces
+    // in ambient CARGO_ENCODED_RUSTFLAGS.
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_key = EnvFamily::CargoTargetRustflags.target("x86_64-pc-windows-msvc");
+    let _g_target = crate::EnvVarGuard::remove(&target_key);
+    let _g_global = crate::EnvVarGuard::remove(EnvKey::Rustflags);
+    let _g_encoded = crate::EnvVarGuard::set(
+        EnvKey::CargoEncodedRustflags,
+        "-C\u{1f}link-arg=/LIBPATH:/my sdk/lib",
+    );
+
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C linker-flavor=lld-link".to_string(),
+    ));
+
+    let pairs = resolved_env(&prep);
+    apply_plan_env(&pairs).expect("apply resolved plan");
+    let encoded = encoded_rustflags_for_prep(&prep).expect("encoded rustflags");
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=/LIBPATH:/my sdk/lib"]),
+        "space-bearing encoded rustflag path was corrupted: {tokens:?}"
+    );
+}
+
+#[test]
+fn cargo_feature_flags_extracts_short_f_flags() {
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-F", "a,b"])),
+        ["--features", "a,b"]
+    );
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-Fa,b"])),
+        ["--features=a,b"]
+    );
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-F=a,b"])),
+        ["--features=a,b"]
+    );
+}
+
+#[test]
+fn migrated_files_ban_raw_cargo_target_formatting_and_raw_0x1f_splicing() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("workspace root");
+    let migrated_files = [
+        "crates/soldr-cli/src/target_lifecycle.rs",
+        "crates/soldr-cli/src/target_lifecycle/clippy_batch.rs",
+        "crates/soldr-cli/src/blessed_build.rs",
+        "crates/soldr-cli/src/blessed_build/lzma_override.rs",
+        "crates/soldr-cli/src/blessed_build/openssl_override.rs",
+        "crates/soldr-cli/src/blessed_build_crt.rs",
+        "crates/soldr-cli/src/cargo_front_door/zthreads_fallback.rs",
+        "crates/soldr-cli-build/src/native_cc.rs",
+    ];
+    let forbidden_patterns = [
+        "\"CARGO_TARGET_",
+        "\\x1f",
+        "\\u{1f}",
+        "format!(\"CC_",
+        "format!(\"CXX_",
+        "format!(\"AR_",
+        "format!(\"RANLIB_",
+        "format!(\"CFLAGS_",
+        "format!(\"CXXFLAGS_",
+        "format!(\"PKG_CONFIG_PATH_",
+    ];
+
+    let mut violations = Vec::new();
+    for rel in migrated_files {
+        let content = std::fs::read_to_string(workspace_root.join(rel))
+            .unwrap_or_else(|err| panic!("failed to read {rel}: {err}"));
+        // Strip inline `#[cfg(test)] mod tests { ... }` suffix when present.
+        let production = content.split("\n#[cfg(test)]\n").next().unwrap_or(&content);
+        for (line_no, line) in production.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for pattern in forbidden_patterns {
+                if line.contains(pattern) {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden `{pattern}` in `{trimmed}`",
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "migrated files must use RustFlags / TargetEnvPlan / EnvFamily instead of raw string formatting or \\x1f splicing:\n{}",
+        violations.join("\n")
+    );
+}

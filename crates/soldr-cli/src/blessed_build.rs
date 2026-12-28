@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::core::CommandEnvExt as _;
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{EnvFamily, EnvKey, EnvName, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan};
 
 pub(crate) mod darwin_arch;
 mod links_provider;
@@ -81,6 +81,44 @@ impl BlessedPrep {
             .chain(self.path_dirs.iter().cloned())
             .collect()
     }
+
+    /// Associatively merge a typed [`TargetEnvPlan`] into `self.env` so
+    /// flag-bearing keys (`CARGO_TARGET_*_RUSTFLAGS`, `CFLAGS_*`,
+    /// `CXXFLAGS_*`) combine structurally instead of duplicating or shadowing.
+    pub(crate) fn merge_env_plan(&mut self, incoming: &TargetEnvPlan) {
+        let (mut combined, unknown) = TargetEnvPlan::from_raw_entries_lossy(&self.env);
+        combined.merge_plan(incoming);
+        self.env = combined.to_pairs();
+        self.env.extend(unknown);
+    }
+
+    /// Associatively merge raw `(key, value)` pairs into `self.env`.
+    pub(crate) fn merge_raw_env(&mut self, entries: &[(String, String)]) {
+        let (mut combined, mut unknown) = TargetEnvPlan::from_raw_entries_lossy(&self.env);
+        let (incoming, incoming_unknown) = TargetEnvPlan::from_raw_entries_lossy(entries);
+        combined.merge_plan(&incoming);
+        unknown.extend(incoming_unknown);
+        self.env = combined.to_pairs();
+        self.env.extend(unknown);
+    }
+
+    /// Associatively merge structured [`RustFlags`] into
+    /// `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`.
+    pub(crate) fn merge_target_rustflags(&mut self, target: &str, flags: &RustFlags) {
+        if flags.is_empty() {
+            return;
+        }
+        let mut plan = TargetEnvPlan::new();
+        plan.merge_target_rustflags(target, flags);
+        self.merge_env_plan(&plan);
+    }
+
+    /// Set or associatively merge one typed environment entry.
+    pub(crate) fn set_env_entry(&mut self, key: impl Into<EnvName>, value: impl Into<String>) {
+        let mut plan = TargetEnvPlan::new();
+        plan.set(key, value);
+        self.merge_env_plan(&plan);
+    }
 }
 
 /// Prepare the blessed sysroot for `target`. Returns `Ok(prep)` on
@@ -113,9 +151,6 @@ pub async fn prepare(
     if should_prepare_xwin_for_target(target_triple) {
         // Keep the shim for ring's literal `clang` calls. cc-rs gets the
         // SDK-configured, targeted clang-cl driver after provisioning.
-        let target_u = target_triple.replace('-', "_");
-        let target_u_upper = target_u.to_uppercase();
-
         let shim_dir = install_clang_shim(paths)?;
         prep.shim_path_dir = Some(shim_dir);
 
@@ -140,14 +175,7 @@ pub async fn prepare(
         .await?;
         let _ = apply_llvm_toolchain_result(&mut prep, target_triple, llvm_result);
 
-        configure_msvc_sdk(
-            &mut prep,
-            target_triple,
-            &target_u,
-            &target_u_upper,
-            xwin_result,
-            &resource,
-        )?;
+        configure_msvc_sdk(&mut prep, target_triple, xwin_result, &resource)?;
         let tools = crate::cc_clang_cross::prepare(paths, target_triple).await?;
         let driver = tools.cc.with_file_name(format!(
             "{target_triple}-clang-cl{}",
@@ -161,7 +189,7 @@ pub async fn prepare(
         let (mingw_bin, mingw_env) =
             crate::fetch::mingw_w64_gcc::prepare_win_gnu_env(paths, target_triple).await?;
         prep.path_dirs.insert(0, mingw_bin);
-        prep.env.extend(mingw_env);
+        prep.merge_raw_env(&mingw_env);
     }
 
     // ------------------------------ Apple Darwin -----------------------------
@@ -208,7 +236,6 @@ pub async fn prepare(
             Ok(sdk) => {
                 let sdk_str = sdk.to_string_lossy().into_owned();
                 prep.sdkroot = Some(sdk.clone());
-                prep.env.push(("SDKROOT".to_string(), sdk_str.clone()));
 
                 // Surface the COMPLETE Apple SDK to every C/C++ build
                 // script in the dep tree by overriding cc-rs's per-
@@ -226,8 +253,6 @@ pub async fn prepare(
                 // -L / -F flags to satisfy darwin framework references
                 // (Security, CoreFoundation, etc.) from the SDK's
                 // System/Library/Frameworks/.
-                let target_u = target_triple.replace('-', "_");
-                let target_u_upper = target_u.to_uppercase();
                 // Both per-arch — see `darwin_arch` for why the
                 // deployment target was not (soldr#2146).
                 let clang_arch_target = darwin_arch::clang_target(target_triple);
@@ -268,40 +293,35 @@ pub async fn prepare(
                     "--target={clang_arch_target} -isysroot {sdk_str} \
                      -mmacosx-version-min={min_os} -stdlib=libc++{lld_flag}"
                 );
-                let mut rustflags = format!(
-                    "-C link-arg=--target={clang_arch_target} \
-                     -C link-arg=-isysroot \
-                     -C link-arg={sdk_str} \
-                     -C link-arg=-mmacosx-version-min={min_os}"
-                );
+                let mut rustflags = RustFlags::new();
+                rustflags
+                    .push_link_arg(format!("--target={clang_arch_target}"))
+                    .push_link_arg("-isysroot")
+                    .push_link_arg(&sdk_str)
+                    .push_link_arg(format!("-mmacosx-version-min={min_os}"));
                 if use_lld_linker {
-                    rustflags.push_str(" -C link-arg=-fuse-ld=lld");
+                    rustflags.push_link_arg("-fuse-ld=lld");
                 }
                 if !dsymutil_available {
-                    rustflags.push_str(" -C split-debuginfo=off");
+                    rustflags.push_codegen("split-debuginfo=off");
                 }
                 let (ar_tool, ranlib_tool) = if use_lld_linker {
                     ("llvm-ar", "llvm-ranlib")
                 } else {
                     ("ar", "ranlib")
                 };
-                prep.env
-                    .push((format!("CC_{target_u}"), clang_base.clone()));
-                prep.env.push((format!("CXX_{target_u}"), clangxx_base));
-                prep.env
-                    .push((format!("AR_{target_u}"), ar_tool.to_string()));
-                prep.env
-                    .push((format!("RANLIB_{target_u}"), ranlib_tool.to_string()));
-                prep.env.push((format!("CFLAGS_{target_u}"), cflags));
-                prep.env.push((format!("CXXFLAGS_{target_u}"), cxxflags));
-                prep.env.push((
-                    format!("CARGO_TARGET_{target_u_upper}_LINKER"),
-                    "clang".to_string(),
-                ));
-                prep.env.push((
-                    format!("CARGO_TARGET_{target_u_upper}_RUSTFLAGS"),
-                    rustflags,
-                ));
+                let mut darwin_env = TargetEnvPlan::new();
+                darwin_env
+                    .set_key(EnvKey::Sdkroot, sdk_str)
+                    .set_target_underscored(EnvFamily::Cc, target_triple, clang_base)
+                    .set_target_underscored(EnvFamily::Cxx, target_triple, clangxx_base)
+                    .set_target_underscored(EnvFamily::Ar, target_triple, ar_tool)
+                    .set_target_underscored(EnvFamily::Ranlib, target_triple, ranlib_tool)
+                    .set_target_underscored(EnvFamily::Cflags, target_triple, cflags)
+                    .set_target_underscored(EnvFamily::Cxxflags, target_triple, cxxflags)
+                    .set_target(EnvFamily::CargoTargetLinker, target_triple, "clang")
+                    .merge_target_rustflags(target_triple, &rustflags);
+                prep.merge_env_plan(&darwin_env);
             }
             Err(e) => {
                 eprintln!("soldr build: apple SDK unavailable for {target_triple}: {e}");
@@ -334,8 +354,6 @@ pub async fn prepare(
 fn configure_msvc_sdk(
     prep: &mut BlessedPrep,
     target_triple: &str,
-    target_u: &str,
-    target_u_upper: &str,
     xwin_result: Result<crate::core::BundleLocation, SoldrError>,
     resource: &std::path::Path,
 ) -> Result<(), SoldrError> {
@@ -343,38 +361,38 @@ fn configure_msvc_sdk(
         Ok(xwin_location) => {
             let cache_dir = xwin_location.as_path();
             prep.xwin_cache_dir = Some(cache_dir.to_path_buf());
-            prep.env.push((
-                crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR.to_string(),
+            let mut msvc_env = TargetEnvPlan::new();
+            msvc_env.set_key(
+                EnvKey::XwinCacheDir,
                 cache_dir.to_string_lossy().into_owned(),
-            ));
+            );
 
             // cc-rs forwards these flags to the target's clang-cl (soldr#1036).
             let cflags = xwin_msvc_resource_cflags(&xwin_location, resource);
             if !cflags.is_empty() {
-                prep.env
-                    .push((format!("CFLAGS_{target_u}"), cflags.clone()));
-                prep.env.push((format!("CXXFLAGS_{target_u}"), cflags));
+                msvc_env
+                    .set_target_underscored(EnvFamily::Cflags, target_triple, cflags.clone())
+                    .set_target_underscored(EnvFamily::Cxxflags, target_triple, cflags);
             }
 
             // Read the caller's CRT policy at dispatch (soldr#2794).
             let linkage = requested_crt_linkage(target_triple);
-            let mut link_args = xwin_msvc_link_args(&xwin_location, target_triple, linkage)?;
+            let link_args = xwin_msvc_link_args(&xwin_location, target_triple, linkage)?;
+            let mut rustflags = RustFlags::from_whitespace(&link_args);
             if crate::core::TargetTriple::from_triple(target_triple).ok()
                 == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
             {
-                link_args.push_str(&format!(
-                    " -C link-arg={}",
+                rustflags.push_link_arg(
                     resource
                         .join("lib/windows/clang_rt.builtins-x86_64.lib")
                         .display()
-                ));
+                        .to_string(),
+                );
             }
-            if !link_args.is_empty() {
-                prep.env.push((
-                    format!("CARGO_TARGET_{target_u_upper}_RUSTFLAGS"),
-                    link_args,
-                ));
+            if !rustflags.is_empty() {
+                msvc_env.merge_target_rustflags(target_triple, &rustflags);
             }
+            prep.merge_env_plan(&msvc_env);
         }
         Err(e) => {
             eprintln!("soldr build: catalogue xwin-cache unavailable for {target_triple}: {e}");
@@ -388,19 +406,14 @@ fn configure_msvc_sdk(
 }
 
 fn add_msvc_tool_env(prep: &mut BlessedPrep, target: &str, driver: &Path) {
-    let target_u = target.replace('-', "_");
-    let target_u_upper = target_u.to_uppercase();
     // Keeps an explicit CC/CXX, replaces another soldr root's cc-driver.
-    prep.env
-        .extend(crate::cc_clang_cross::msvc_compiler_env_from_process(
-            target, driver,
-        ));
-    prep.env
-        .push((format!("AR_{target_u}"), "llvm-lib".to_string()));
-    prep.env.push((
-        format!("CARGO_TARGET_{target_u_upper}_LINKER"),
-        "lld-link".to_string(),
-    ));
+    let compiler_env = crate::cc_clang_cross::msvc_compiler_env_from_process(target, driver);
+    prep.merge_raw_env(&compiler_env);
+    let mut tool_env = TargetEnvPlan::new();
+    tool_env
+        .set_target_underscored(EnvFamily::Ar, target, "llvm-lib")
+        .set_target(EnvFamily::CargoTargetLinker, target, "lld-link");
+    prep.merge_env_plan(&tool_env);
 }
 
 fn darwin_should_use_lld(managed_llvm_available: bool) -> bool {
@@ -613,10 +626,7 @@ pub async fn inject_cmake_tooling(paths: &SoldrPaths, prep: &mut BlessedPrep) {
         return;
     }
 
-    prep.env.push((
-        "CMAKE".to_string(),
-        cmake_bin.to_string_lossy().into_owned(),
-    ));
+    prep.set_env_entry(EnvKey::Cmake, cmake_bin.to_string_lossy().into_owned());
     prep.path_dirs.push(cmake_root.join("bin"));
 
     // Ninja is the generator upgrade, but the managed cmake alone is
@@ -650,8 +660,7 @@ pub async fn inject_cmake_tooling(paths: &SoldrPaths, prep: &mut BlessedPrep) {
         }
     };
     if let Some(ninja_bin) = ninja_bin {
-        prep.env
-            .push(("CMAKE_GENERATOR".to_string(), "Ninja".to_string()));
+        prep.set_env_entry(EnvKey::CmakeGenerator, "Ninja");
         if let Some(dir) = ninja_bin.parent() {
             prep.path_dirs.push(dir.to_path_buf());
         }
@@ -859,15 +868,14 @@ fn prepend_pkg_config_path_for_target(
     target_triple: &str,
     sysroot: &std::path::Path,
 ) {
-    let var_name = format!("PKG_CONFIG_PATH_{target_triple}");
+    let key = EnvFamily::PkgConfigPath.target(target_triple);
     let pkgconfig_dir = sysroot.join("lib").join("pkgconfig");
     let new_entry = pkgconfig_dir.to_string_lossy().into_owned();
-    if let Some(existing) = prep.env.iter_mut().find(|(name, _)| name == &var_name) {
-        let sep = crate::platform::host::facts::path_list_separator();
-        existing.1 = format!("{new_entry}{sep}{}", existing.1);
-    } else {
-        prep.env.push((var_name, new_entry));
-    }
+    let sep = crate::platform::host::facts::path_list_separator();
+    let (mut plan, unknown) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
+    plan.prepend_path_list(key, &new_entry, sep);
+    prep.env = plan.to_pairs();
+    prep.env.extend(unknown);
 }
 
 fn toml_string(value: &str) -> String {

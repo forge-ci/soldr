@@ -258,19 +258,25 @@ fn caller_owned_openssl_key(target_triple: &str) -> Option<String> {
 /// `target_triple`: `TARGET.to_uppercase().replace('-', "_")`
 /// (openssl-sys 0.9.117 `build/main.rs:43`).
 pub(crate) fn openssl_env_prefix(target_triple: &str) -> String {
-    target_triple.to_uppercase().replace('-', "_")
+    let dir_key = crate::core::EnvFamily::OpensslDir.target(target_triple);
+    dir_key
+        .name()
+        .strip_suffix("_OPENSSL_DIR")
+        .unwrap_or_else(|| dir_key.name())
+        .to_owned()
 }
 
 fn add_openssl_env(prep: &mut BlessedPrep, target_triple: &str, sysroot: &Path) {
-    let prefix = openssl_env_prefix(target_triple);
-    prep.env.push((
-        format!("{prefix}_OPENSSL_DIR"),
+    use crate::core::{EnvFamily, TargetEnvPlan};
+    let mut plan = TargetEnvPlan::new();
+    plan.set_target(
+        EnvFamily::OpensslDir,
+        target_triple,
         sysroot.to_string_lossy().into_owned(),
-    ));
-    prep.env
-        .push((format!("{prefix}_OPENSSL_NO_VENDOR"), "1".to_string()));
-    prep.env
-        .push((format!("{prefix}_OPENSSL_STATIC"), "1".to_string()));
+    )
+    .set_target(EnvFamily::OpensslNoVendor, target_triple, "1")
+    .set_target(EnvFamily::OpensslStatic, target_triple, "1");
+    prep.merge_env_plan(&plan);
     // openssl-sys never runs pkg-config for windows-msvc, and the MSVC
     // bundle's `.lib` archives are not pkg-config consumers either.
     if !crate::core::TargetTriple::from_triple(target_triple)
