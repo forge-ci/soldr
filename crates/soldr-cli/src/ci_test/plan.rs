@@ -1,9 +1,14 @@
 use super::model::{
-    CiTestPlan, CompileDomain, CompilerExecutionGroup, CookDecision, DylintTargetTrees, Invocation,
-    ResourceLimits, Stage, SubsumedStep, WorkspaceMetadata, PLAN_SCHEMA_VERSION,
+    CiTestPlan, CiTestStageGroup, CompilerExecutionGroup, CookDecision, DylintTargetTrees,
+    Invocation, ResourceLimits, Stage, WorkspaceMetadata, PLAN_SCHEMA_VERSION,
 };
 use crate::core::{SoldrError, TargetTriple};
 use std::path::{Path, PathBuf};
+
+#[path = "plan_stages.rs"]
+mod stages;
+pub(super) use stages::integration_tests_filter_expr;
+use stages::*;
 
 const DYLINT_LIBRARY_STAGE: &str = "dylint-library-soldr_dylints";
 const DYLINT_TEST_STAGE: &str = "dylint-test-soldr_dylints";
@@ -55,15 +60,22 @@ async fn freeze_in(
             root.join("rust-toolchain.toml").display()
         ))
     })?;
-    let nightly = if invocation.skip_attested_lint {
-        None
-    } else {
+    let include_lint_stages = match invocation.stage {
+        None => !invocation.skip_attested_lint,
+        Some(CiTestStageGroup::Lint) => true,
+        Some(_) => false,
+    };
+    let include_compile_stage = matches!(invocation.stage, None | Some(CiTestStageGroup::Compile));
+    let include_policy_stages = matches!(invocation.stage, None | Some(CiTestStageGroup::Policy));
+    let nightly = if include_lint_stages {
         Some(resolve_dylint_plan(root, &host).await?)
+    } else {
+        None
     };
     let target_root = cargo_target_root(root)?;
     let stable_target =
         super::canonical_profile::stable_target_dir(root, invocation, &target_root, &target)?;
-    let archive_file = invocation.no_run.then(|| {
+    let archive_file = (invocation.no_run && include_compile_stage).then(|| {
         target_root
             .join("ci-test")
             .join(format!("{target}-tests.tar.zst"))
@@ -103,134 +115,23 @@ async fn freeze_in(
     let scope_args = invocation.scope.cargo_args();
     let mut stages = Vec::new();
     if dylint_trees.is_some() {
-        let mut fmt = vec!["fmt".into()];
-        if invocation.scope.packages.is_empty() {
-            fmt.push("--all".into());
-        }
-        fmt.extend(fmt_scope(&invocation.scope));
-        fmt.extend(["--".into(), "--check".into()]);
-        stages.push(stage(
-            "rustfmt",
-            "stable",
-            PREFLIGHT,
-            cargo_command(&fmt, &[]),
-            &[],
-            root,
-        ));
-        // soldr#4347 / soldr#5629: `lint-ci` is strictly the scan-only CI
-        // policy preflight (`--ci-only`); bare `soldr lint` would run the full
-        // multi-target Rust + Python lint suite inside `lint-ci`.
-        stages.push(stage(
-            "lint-ci",
-            "policy",
-            PREFLIGHT,
-            vec!["soldr".into(), "lint".into(), "--ci-only".into()],
-            &[],
-            root,
-        ));
+        push_preflight_stages(&mut stages, root, invocation);
     }
-    let policy_dependencies = policy_preflight_dependencies(invocation.skip_attested_lint);
-    for (name, args) in [
-        (
-            "cargo-deny-bans",
-            vec!["deny", "check", "-D", "warnings", "bans"],
-        ),
-        ("cargo-audit", vec!["audit", "--deny", "unsound"]),
-        // The vendored zccache workspace runs its own dependency checks upstream.
-        (
-            "cargo-machete",
-            vec!["machete", "--skip", "./_vender/zccache"],
-        ),
-    ] {
-        stages.push(stage(
-            name,
-            "policy",
-            POLICY,
-            cargo_command(&args, &[]),
-            policy_dependencies,
-            root,
-        ));
+    if include_policy_stages {
+        push_policy_stages(&mut stages, root, invocation);
     }
     if let Some((ref dylint_key, ref dylint_libraries, _, ref dylint_tests)) = dylint_trees {
-        let mut clippy = vec!["clippy".into()];
-        clippy.extend(workspace_selection(&invocation.scope));
-        clippy.extend(["--all-targets".into(), "--target".into(), target.clone()]);
-        clippy.extend(scope_args.clone());
-        clippy.extend(["--".into(), "-D".into(), "warnings".into()]);
-        stages.push(stage(
-            "clippy",
-            "stable",
-            COMPILER,
-            cargo_command(&clippy, &[]),
-            &POLICY_STAGES,
+        push_compiler_lint_stages(
+            &mut stages,
             root,
-        ));
-        let lint_root = root.join("dylints/soldr_dylints");
-        stages.push(stage(
-            DYLINT_LIBRARY_STAGE,
-            "dylint-libraries",
-            COMPILER,
-            cargo_command(
-                &[
-                    "build",
-                    "--manifest-path",
-                    "Cargo.toml",
-                    "--target-dir",
-                    dylint_libraries.to_string_lossy().as_ref(),
-                    "--profile",
-                    "release",
-                ],
-                &[],
-            ),
-            &["clippy"],
-            &lint_root,
-        ));
-        // soldr#5466: `soldr_dylints` UI tests run via lightweight
-        // `compiletest_rs` consuming the already-built `dylint-library`
-        // cdylib (`SOLDR_DYLINT_PREBUILT_LIB`), so the `dylint-cook-*` stage
-        // is retired and `dylint-workspace` follows `dylint-library` directly.
-        // Dylint 6.6 discovers packages in a hashed directory. Point it at
-        // the exact library our separate, nightly-keyed build just produced.
-        let library = dylint_libraries.join("release").join(
-            crate::dylint_library_uplift::suffixed_library_filename("soldr_dylints", dylint_key),
-        );
-        let mut dylint = vec![
-            "dylint".into(),
-            "--no-build".into(),
-            "--lib-path".into(),
-            library.display().to_string(),
-            "--".into(),
-        ];
-        dylint.extend(workspace_selection(&invocation.scope));
-        dylint.extend(dylint_target_args(root)?);
-        dylint.extend(scope_args.clone());
-        stages.push(stage(
-            "dylint-workspace",
-            "dylint-analysis",
-            COMPILER,
-            cargo_command(&dylint, &[]),
-            &[DYLINT_LIBRARY_STAGE],
-            root,
-        ));
-        if !invocation.no_run {
-            stages.push(stage(
-                DYLINT_TEST_STAGE,
-                "dylint-ui-tests",
-                COMPILER,
-                cargo_command(
-                    &[
-                        "test",
-                        "--manifest-path",
-                        "Cargo.toml",
-                        "--target-dir",
-                        dylint_tests.to_string_lossy().as_ref(),
-                    ],
-                    &[],
-                ),
-                &["dylint-workspace"],
-                &lint_root,
-            ));
-        }
+            invocation,
+            &target,
+            &scope_args,
+            dylint_key,
+            dylint_libraries,
+            dylint_tests,
+            include_policy_stages,
+        )?;
     }
     let mut nextest_args = workspace_selection(&invocation.scope);
     nextest_args.extend([
@@ -240,178 +141,53 @@ async fn freeze_in(
         target.clone(),
     ]);
     nextest_args.extend(scope_args.clone());
-    // Compile the selected test binaries before executing or archiving them.
-    // soldr#5437: do not pass `--test-threads` to `--no-run` (nextest warns
-    // `ignoring --test-threads because --no-run was specified`).
-    let mut nextest_compile = vec!["nextest".into(), "run".into(), "--no-run".into()];
-    nextest_compile.extend(nextest_args.clone());
-    let nextest_compile_deps: &[&str] = if invocation.skip_attested_lint {
-        &POLICY_STAGES
-    } else {
-        &["clippy"]
-    };
-    stages.push(stage(
-        "nextest-compile",
-        "stable",
-        COMPILER,
-        cargo_command(&nextest_compile, &[]),
-        nextest_compile_deps,
+    if include_compile_stage {
+        push_nextest_compile_stage(
+            &mut stages,
+            root,
+            &nextest_args,
+            include_lint_stages,
+            include_policy_stages,
+        );
+    }
+    push_test_execution_stages(
+        &mut stages,
         root,
-    ));
-    // soldr#3100: one red test must not hide the rest of the suite. Nextest's
-    // default fail-fast stopped scheduling after the first failure, so a red
-    // run reported only the tests executed until then. The run stage keeps
-    // going; it still exits non-zero when any test failed. `--no-run` makes
-    // `--no-fail-fast` and `--test-threads` meaningless on the compile stage,
-    // so they belong only on the run stage.
-    if !invocation.no_run {
-        let mut nextest = vec!["nextest".into(), "run".into(), "--no-fail-fast".into()];
-        nextest.extend(nextest_args);
-        nextest.extend(["--test-threads".into(), nextest_test_threads.clone()]);
-        nextest.extend(invocation.scope.nextest_filter_args());
-        stages.push(stage(
-            "nextest",
-            "stable",
-            TEST,
-            cargo_command(&nextest, &[]),
-            &["nextest-compile"],
+        invocation,
+        &target,
+        &scope_args,
+        &nextest_args,
+        &nextest_test_threads,
+    );
+    if invocation.no_run && include_compile_stage {
+        push_nextest_archive_stage(
+            &mut stages,
             root,
-        ));
+            invocation,
+            &target,
+            &scope_args,
+            archive_file.as_deref(),
+            include_lint_stages,
+        );
     }
-    if invocation.no_run {
-        let mut archive = vec!["nextest".into(), "archive".into()];
-        archive.extend(workspace_selection(&invocation.scope));
-        archive.extend(["--lib".into(), "--tests".into()]);
-        archive.extend(["--target".into(), target.clone()]);
-        archive.extend(scope_args.clone());
-        archive.extend([
-            "--archive-file".into(),
-            archive_file.clone().expect("no-run has archive path"),
-            "--archive-format".into(),
-            "tar-zst".into(),
-        ]);
-        let archive_deps: &[&str] = if invocation.skip_attested_lint {
-            &["nextest-compile"]
-        } else {
-            &["nextest-compile", "dylint-workspace"]
-        };
-        stages.push(stage(
-            "nextest-archive",
-            "stable",
-            COMPILER,
-            cargo_command(&archive, &[]),
-            archive_deps,
-            root,
-        ));
-    }
-    let mut domains = vec![CompileDomain {
-        id: "stable",
-        family: "stable",
-        toolchain: stable_toolchain.clone(),
-        compiler_release: None,
-        compiler_commit: None,
-        target_triple: crate::core::TargetSpec::from_stored(&target),
-        target_directory: stable_target.display().to_string(),
-        profile: "test",
-        rustflags: rustflags.clone(),
-        cargo_config: config.clone(),
-        wrapper_identity: wrapper.clone(),
-    }];
-    if let (Some(nightly), Some((_, dylint_libraries, dylint_analysis, dylint_tests))) =
-        (&nightly, &dylint_trees)
-    {
-        domains.extend([
-            CompileDomain {
-                id: "dylint-libraries",
-                family: "dylint-nightly",
-                toolchain: nightly.channel.clone(),
-                compiler_release: Some(nightly.compiler_release.clone()),
-                compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: crate::core::TargetSpec::from_stored(&host),
-                target_directory: dylint_libraries.display().to_string(),
-                profile: "release",
-                rustflags: rustflags.clone(),
-                cargo_config: config.clone(),
-                wrapper_identity: wrapper.clone(),
-            },
-            CompileDomain {
-                id: "dylint-analysis",
-                family: "dylint-nightly",
-                toolchain: nightly.channel.clone(),
-                compiler_release: Some(nightly.compiler_release.clone()),
-                compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: crate::core::TargetSpec::from_stored(&host),
-                target_directory: dylint_analysis.display().to_string(),
-                profile: "dev/check",
-                rustflags: rustflags.clone(),
-                cargo_config: config.clone(),
-                wrapper_identity: wrapper.clone(),
-            },
-        ]);
-        if !invocation.no_run {
-            domains.push(CompileDomain {
-                id: "dylint-ui-tests",
-                family: "dylint-nightly",
-                toolchain: nightly.channel.clone(),
-                compiler_release: Some(nightly.compiler_release.clone()),
-                compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: crate::core::TargetSpec::from_stored(&host),
-                target_directory: dylint_tests.display().to_string(),
-                profile: "test",
-                rustflags: rustflags.clone(),
-                cargo_config: config.clone(),
-                wrapper_identity: wrapper.clone(),
-            });
-        }
-    }
-    let mut compiler_execution_groups = Vec::new();
-    if !invocation.skip_attested_lint {
-        compiler_execution_groups.extend([
-            group("stable-clippy", "stable", vec!["clippy".into()]),
-            group(
-                "dylint-libraries",
-                "dylint-libraries",
-                vec![DYLINT_LIBRARY_STAGE.into()],
-            ),
-            group(
-                "dylint-workspace",
-                "dylint-analysis",
-                vec!["dylint-workspace".into()],
-            ),
-        ]);
-        if !invocation.no_run {
-            compiler_execution_groups.push(group(
-                "dylint-ui-tests",
-                "dylint-ui-tests",
-                vec![DYLINT_TEST_STAGE.into()],
-            ));
-        }
-    }
-    compiler_execution_groups.push(group(
-        "nextest-compile",
-        "stable",
-        vec!["nextest-compile".into()],
-    ));
-    if invocation.no_run {
-        compiler_execution_groups.push(group(
-            "nextest-archive",
-            "stable",
-            vec!["nextest-archive".into()],
-        ));
-    }
-    let subsumed_steps = if invocation.skip_attested_lint {
-        vec![SubsumedStep {
-            name: "rustfmt, lint-ci, clippy, dylint",
-            subsumed_by: "attested-lint",
-            reason: "already verified by owner attestation or hosted Lint (--skip-attested-lint)",
-        }]
-    } else {
-        vec![SubsumedStep {
-            name: "cargo check",
-            subsumed_by: "clippy",
-            reason: "clippy covers the selected workspace/all-targets target scope",
-        }]
-    };
+    let domains = build_compile_domains(
+        &stable_toolchain,
+        &host,
+        &target,
+        &stable_target,
+        &rustflags,
+        &config,
+        &wrapper,
+        nightly.as_ref(),
+        dylint_trees.as_ref(),
+        invocation.no_run,
+    );
+    let compiler_execution_groups = build_compiler_execution_groups(
+        include_lint_stages,
+        include_compile_stage,
+        invocation.no_run,
+    );
+    let subsumed_steps = build_subsumed_steps(invocation, include_lint_stages);
     let dylint_target_trees = match &dylint_trees {
         Some((_, libraries, analysis, tests)) => DylintTargetTrees {
             libraries: libraries.display().to_string(),
@@ -427,6 +203,7 @@ async fn freeze_in(
     Ok(CiTestPlan {
         schema_version: PLAN_SCHEMA_VERSION,
         command: "ci-test",
+        stage: invocation.stage,
         workspace_root: root.display().to_string(),
         workspace_metadata: WorkspaceMetadata {
             manifest_path: root.join("Cargo.toml").display().to_string(),
@@ -476,6 +253,102 @@ pub(super) fn policy_preflight_dependencies(skip_attested_lint: bool) -> &'stati
     } else {
         &PREFLIGHT_STAGES
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stage builder mirrors frozen plan fields"
+)]
+fn push_compiler_lint_stages(
+    stages: &mut Vec<Stage>,
+    root: &Path,
+    invocation: &Invocation,
+    target: &str,
+    scope_args: &[String],
+    dylint_key: &str,
+    dylint_libraries: &Path,
+    dylint_tests: &Path,
+    include_policy_stages: bool,
+) -> Result<(), SoldrError> {
+    let mut clippy = vec!["clippy".into()];
+    clippy.extend(workspace_selection(&invocation.scope));
+    clippy.extend(["--all-targets".into(), "--target".into(), target.into()]);
+    clippy.extend(scope_args.iter().cloned());
+    clippy.extend(["--".into(), "-D".into(), "warnings".into()]);
+    let clippy_deps: &[&str] = if include_policy_stages {
+        &POLICY_STAGES
+    } else {
+        &PREFLIGHT_STAGES
+    };
+    stages.push(stage(
+        "clippy",
+        "stable",
+        COMPILER,
+        cargo_command(&clippy, &[]),
+        clippy_deps,
+        root,
+    ));
+    let lint_root = root.join("dylints/soldr_dylints");
+    stages.push(stage(
+        DYLINT_LIBRARY_STAGE,
+        "dylint-libraries",
+        COMPILER,
+        cargo_command(
+            &[
+                "build",
+                "--manifest-path",
+                "Cargo.toml",
+                "--target-dir",
+                dylint_libraries.to_string_lossy().as_ref(),
+                "--profile",
+                "release",
+            ],
+            &[],
+        ),
+        &["clippy"],
+        &lint_root,
+    ));
+    let library = dylint_libraries.join("release").join(
+        crate::dylint_library_uplift::suffixed_library_filename("soldr_dylints", dylint_key),
+    );
+    let mut dylint = vec![
+        "dylint".into(),
+        "--no-build".into(),
+        "--lib-path".into(),
+        library.display().to_string(),
+        "--".into(),
+    ];
+    dylint.extend(workspace_selection(&invocation.scope));
+    dylint.extend(dylint_target_args(root)?);
+    dylint.extend(scope_args.iter().cloned());
+    stages.push(stage(
+        "dylint-workspace",
+        "dylint-analysis",
+        COMPILER,
+        cargo_command(&dylint, &[]),
+        &[DYLINT_LIBRARY_STAGE],
+        root,
+    ));
+    if !invocation.no_run {
+        stages.push(stage(
+            DYLINT_TEST_STAGE,
+            "dylint-ui-tests",
+            COMPILER,
+            cargo_command(
+                &[
+                    "test",
+                    "--manifest-path",
+                    "Cargo.toml",
+                    "--target-dir",
+                    dylint_tests.to_string_lossy().as_ref(),
+                ],
+                &[],
+            ),
+            &["dylint-workspace"],
+            &lint_root,
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -756,146 +629,5 @@ fn reject_non_host_target(root: &Path) -> Result<(), SoldrError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonical_channel_adds_the_host_once() {
-        assert_eq!(
-            canonical_channel("nightly-2026-05-28", "x86_64-unknown-linux-gnu"),
-            "nightly-2026-05-28-x86_64-unknown-linux-gnu"
-        );
-        assert_eq!(
-            canonical_channel(
-                "nightly-2026-05-28-x86_64-unknown-linux-gnu",
-                "x86_64-unknown-linux-gnu"
-            ),
-            "nightly-2026-05-28-x86_64-unknown-linux-gnu"
-        );
-    }
-
-    #[test]
-    fn policy_preflight_dependencies_follow_skip_attested_lint_mode() {
-        assert_eq!(policy_preflight_dependencies(false), ["rustfmt", "lint-ci"]);
-        assert!(policy_preflight_dependencies(true).is_empty());
-    }
-
-    /// soldr#4776: the ci-test Dylint stage checks the targets the manifest
-    /// declares, the same key `soldr lint` and `./push` read.
-    #[test]
-    fn dylint_stage_targets_follow_the_manifest() {
-        // The nextest wrapper gives each test a private TMPDIR.
-        let dir = std::env::temp_dir().join(format!("dylint-scope-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let manifest = dir.join("Cargo.toml");
-        std::fs::write(&manifest, "[workspace]\nmembers = []\n").expect("write manifest");
-        assert_eq!(
-            dylint_target_args(&dir).expect("default scope"),
-            ["--all-targets"]
-        );
-        std::fs::write(
-            &manifest,
-            "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\n\
-             dylint_targets = [\"lib\", \"bins\"]\n",
-        )
-        .expect("write manifest");
-        assert_eq!(
-            dylint_target_args(&dir).expect("declared scope"),
-            ["--lib", "--bins"]
-        );
-    }
-
-    #[test]
-    fn this_workspace_dylints_only_libraries_and_binaries() {
-        let dir = std::env::temp_dir().join(format!("dylint-workspace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        std::fs::write(
-            dir.join("Cargo.toml"),
-            include_str!("../../../../Cargo.toml"),
-        )
-        .expect("write workspace manifest");
-        let args = dylint_target_args(&dir).expect("workspace scope");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(args, ["--lib", "--bins"]);
-    }
-
-    #[test]
-    fn skip_attested_lint_plan_runs_policy_preflight_before_nextest_compile() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp workspace");
-        std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .expect("write Cargo.toml");
-        std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").expect("write Cargo.lock");
-        std::fs::write(
-            dir.path().join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"1.100.1\"\n",
-        )
-        .expect("write rust-toolchain.toml");
-
-        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
-        let invocation = Invocation {
-            explain: true,
-            format: super::super::model::OutputFormat::Json,
-            scope: super::super::model::Scope::default(),
-            requested_target: None,
-            no_run: false,
-            skip_attested_lint: true,
-        };
-        let plan = runtime
-            .block_on(freeze_in(dir.path(), &invocation, true))
-            .expect("freeze --skip-attested-lint plan");
-        super::super::executor_contract::validate_executor_contract(&plan)
-            .expect("executor contract accepts --skip-attested-lint plan");
-        let names: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "cargo-deny-bans",
-                "cargo-audit",
-                "cargo-machete",
-                "nextest-compile",
-                "nextest",
-            ]
-        );
-        for policy in &plan.stages[..3] {
-            assert!(policy.depends_on.is_empty());
-        }
-        assert_eq!(
-            plan.stages[3].depends_on,
-            ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
-        );
-        assert_eq!(plan.stages[4].depends_on, ["nextest-compile"]);
-        assert_eq!(
-            plan.domains.iter().map(|d| d.id).collect::<Vec<_>>(),
-            ["stable"]
-        );
-
-        let no_run_invocation = Invocation {
-            no_run: true,
-            ..invocation
-        };
-        let no_run_plan = runtime
-            .block_on(freeze_in(dir.path(), &no_run_invocation, true))
-            .expect("freeze --no-run --skip-attested-lint plan");
-        super::super::executor_contract::validate_executor_contract(&no_run_plan)
-            .expect("executor contract accepts --no-run --skip-attested-lint plan");
-        let names: Vec<&str> = no_run_plan.stages.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "cargo-deny-bans",
-                "cargo-audit",
-                "cargo-machete",
-                "nextest-compile",
-                "nextest-archive",
-            ]
-        );
-        for policy in &no_run_plan.stages[..3] {
-            assert!(policy.depends_on.is_empty());
-        }
-        assert_eq!(
-            no_run_plan.stages[3].depends_on,
-            ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
-        );
-        assert_eq!(no_run_plan.stages[4].depends_on, ["nextest-compile"]);
-    }
-}
+#[path = "plan_tests.rs"]
+mod tests;

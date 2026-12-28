@@ -285,3 +285,21 @@ store-failure-output = true
 # Run explicitly with `soldr cargo nextest run --profile perf --test integration --run-ignored ignored-only -E 'test(/_perf::/)'`.
 [profile.perf]
 fail-fast = false
+
+# Compact CI profile (soldr#5688, SPD-5): inherits [profile.default] timeout
+# budgets, test groups, and timeout-diagnostics wrapper while suppressing
+# per-test PASS lines (>90% log volume reduction) and emitting JUnit XML for
+# `.github/scripts/render_nextest_summary.py` ($GITHUB_STEP_SUMMARY).
+[profile.ci]
+fail-fast = false
+status-level = "fail"
+final-status-level = "slow"
+failure-output = "immediate-final"
+success-output = "never"
+hide-progress-bar = true
+
+[profile.ci.junit]
+path = "junit-ci.xml"
+report-name = "soldr-ci"
+store-success-output = false
+store-failure-output = true

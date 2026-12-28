@@ -1,0 +1,347 @@
+use super::*;
+
+#[test]
+fn canonical_channel_adds_the_host_once() {
+    assert_eq!(
+        canonical_channel("nightly-2026-05-28", "x86_64-unknown-linux-gnu"),
+        "nightly-2026-05-28-x86_64-unknown-linux-gnu"
+    );
+    assert_eq!(
+        canonical_channel(
+            "nightly-2026-05-28-x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+        ),
+        "nightly-2026-05-28-x86_64-unknown-linux-gnu"
+    );
+}
+
+#[test]
+fn policy_preflight_dependencies_follow_skip_attested_lint_mode() {
+    assert_eq!(policy_preflight_dependencies(false), ["rustfmt", "lint-ci"]);
+    assert!(policy_preflight_dependencies(true).is_empty());
+}
+
+/// soldr#4776: the ci-test Dylint stage checks the targets the manifest
+/// declares, the same key `soldr lint` and `./push` read.
+#[test]
+fn dylint_stage_targets_follow_the_manifest() {
+    // The nextest wrapper gives each test a private TMPDIR.
+    let dir = std::env::temp_dir().join(format!("dylint-scope-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let manifest = dir.join("Cargo.toml");
+    std::fs::write(&manifest, "[workspace]\nmembers = []\n").expect("write manifest");
+    assert_eq!(
+        dylint_target_args(&dir).expect("default scope"),
+        ["--all-targets"]
+    );
+    std::fs::write(
+        &manifest,
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\n\
+         dylint_targets = [\"lib\", \"bins\"]\n",
+    )
+    .expect("write manifest");
+    assert_eq!(
+        dylint_target_args(&dir).expect("declared scope"),
+        ["--lib", "--bins"]
+    );
+}
+
+#[test]
+fn this_workspace_dylints_only_libraries_and_binaries() {
+    let dir = std::env::temp_dir().join(format!("dylint-workspace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        include_str!("../../../../Cargo.toml"),
+    )
+    .expect("write workspace manifest");
+    let args = dylint_target_args(&dir).expect("workspace scope");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(args, ["--lib", "--bins"]);
+}
+
+#[test]
+fn skip_attested_lint_plan_runs_policy_preflight_before_nextest_compile() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp workspace");
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .expect("write Cargo.toml");
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").expect("write Cargo.lock");
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .expect("write rust-toolchain.toml");
+
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
+    let invocation = Invocation {
+        explain: true,
+        format: super::super::model::OutputFormat::Json,
+        scope: super::super::model::Scope::default(),
+        requested_target: None,
+        no_run: false,
+        skip_attested_lint: true,
+        stage: None,
+        nextest_profile: super::super::model::NextestProfileMode::Auto,
+    };
+    let plan = runtime
+        .block_on(freeze_in(dir.path(), &invocation, true))
+        .expect("freeze --skip-attested-lint plan");
+    super::super::executor_contract::validate_executor_contract(&plan)
+        .expect("executor contract accepts --skip-attested-lint plan");
+    let names: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "cargo-deny-bans",
+            "cargo-audit",
+            "cargo-machete",
+            "nextest-compile",
+            "nextest",
+        ]
+    );
+    for policy in &plan.stages[..3] {
+        assert!(policy.depends_on.is_empty());
+    }
+    assert_eq!(
+        plan.stages[3].depends_on,
+        ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
+    );
+    assert_eq!(plan.stages[4].depends_on, ["nextest-compile"]);
+    assert_eq!(
+        plan.domains.iter().map(|d| d.id).collect::<Vec<_>>(),
+        ["stable"]
+    );
+
+    let no_run_invocation = Invocation {
+        no_run: true,
+        ..invocation
+    };
+    let no_run_plan = runtime
+        .block_on(freeze_in(dir.path(), &no_run_invocation, true))
+        .expect("freeze --no-run --skip-attested-lint plan");
+    super::super::executor_contract::validate_executor_contract(&no_run_plan)
+        .expect("executor contract accepts --no-run --skip-attested-lint plan");
+    let names: Vec<&str> = no_run_plan.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "cargo-deny-bans",
+            "cargo-audit",
+            "cargo-machete",
+            "nextest-compile",
+            "nextest-archive",
+        ]
+    );
+    for policy in &no_run_plan.stages[..3] {
+        assert!(policy.depends_on.is_empty());
+    }
+    assert_eq!(
+        no_run_plan.stages[3].depends_on,
+        ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
+    );
+    assert_eq!(no_run_plan.stages[4].depends_on, ["nextest-compile"]);
+}
+
+fn fixture_stage_workspace() -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp workspace");
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\
+         [workspace.metadata.soldr.cargo]\n\
+         packages = 'workspace'\n\
+         dev-targets = true\n\
+         target = 'explicit-host'\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").expect("write Cargo.lock");
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .expect("write rust-toolchain.toml");
+    let guards_main = dir.path().join("crates/soldr-cli/tests/guards/main.rs");
+    std::fs::create_dir_all(guards_main.parent().expect("guards dir")).expect("mkdir guards");
+    std::fs::write(&guards_main, "fn main() {}\n").expect("write guards main");
+    dir
+}
+
+fn stage_invocation(
+    stage: Option<CiTestStageGroup>,
+    nextest_profile: super::super::model::NextestProfileMode,
+    no_run: bool,
+) -> Invocation {
+    Invocation {
+        explain: true,
+        format: super::super::model::OutputFormat::Json,
+        scope: super::super::model::Scope::default(),
+        requested_target: None,
+        no_run,
+        skip_attested_lint: false,
+        stage,
+        nextest_profile,
+    }
+}
+
+fn freeze_valid(dir: &Path, invocation: &Invocation) -> CiTestPlan {
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
+    let plan = rt
+        .block_on(freeze_in(dir, invocation, true))
+        .expect("freeze plan");
+    super::super::executor_contract::validate_executor_contract(&plan).expect("executor contract");
+    plan
+}
+
+fn stage_names(plan: &CiTestPlan) -> Vec<&str> {
+    plan.stages.iter().map(|s| s.name.as_str()).collect()
+}
+
+#[test]
+fn compile_and_policy_stage_plans_validate_contract_and_preserve_bare_json() {
+    let dir = fixture_stage_workspace();
+    let auto = super::super::model::NextestProfileMode::Auto;
+
+    let compile = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Compile), auto, false),
+    );
+    assert_eq!(compile.stage, Some(CiTestStageGroup::Compile));
+    assert_eq!(stage_names(&compile), ["nextest-compile"]);
+    assert!(compile.stages[0].depends_on.is_empty());
+
+    let archive = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Compile), auto, true),
+    );
+    assert_eq!(
+        stage_names(&archive),
+        ["nextest-compile", "nextest-archive"]
+    );
+
+    let policy = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Policy), auto, false),
+    );
+    assert_eq!(stage_names(&policy), POLICY_STAGES);
+    assert!(policy.stages.iter().all(|s| s.depends_on.is_empty()));
+
+    let bare_skip = Invocation {
+        skip_attested_lint: true,
+        ..stage_invocation(None, auto, false)
+    };
+    let bare = freeze_valid(dir.path(), &bare_skip);
+    let json = serde_json::to_value(&bare).expect("serialize bare plan");
+    assert!(json.get("stage").is_none());
+}
+
+#[test]
+fn unit_and_integration_stage_plans_form_exact_union() {
+    let dir = fixture_stage_workspace();
+    let auto = super::super::model::NextestProfileMode::Auto;
+    let ci = super::super::model::NextestProfileMode::Ci;
+
+    let unit = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::UnitTests), auto, false),
+    );
+    assert_eq!(stage_names(&unit), ["unit-lib-bins", "unit-guards"]);
+    let unit_cmd = &unit.stages[0].command;
+    assert!(unit_cmd.contains(&"--lib".to_string()) && unit_cmd.contains(&"--bins".to_string()));
+    for heavy in HEAVY_LIB_TEST_FILTERS {
+        assert!(unit_cmd
+            .windows(2)
+            .any(|p| p[0] == "--skip" && p[1] == *heavy));
+    }
+    let guards_cmd = &unit.stages[1].command;
+    assert!(guards_cmd
+        .windows(2)
+        .any(|p| p == ["--package", "soldr-cli"]));
+    assert!(guards_cmd.windows(2).any(|p| p == ["--test", "guards"]));
+    for guard in PROCESS_ISOLATED_GUARDS_TEST_FILTERS {
+        assert!(guards_cmd
+            .windows(2)
+            .any(|p| p[0] == "--skip" && p[1] == *guard));
+    }
+
+    let int = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::IntegrationTests), ci, false),
+    );
+    assert_eq!(stage_names(&int), ["nextest"]);
+    let int_cmd = &int.stages[0].command;
+    assert!(int_cmd.windows(2).any(|p| p == ["--profile", "ci"]));
+    let pos = int_cmd.iter().position(|a| a == "-E").expect("-E filter");
+    let expr = &int_cmd[pos + 1];
+    assert!(expr.contains("kind(test) & !binary(guards)"));
+    for guard in PROCESS_ISOLATED_GUARDS_TEST_FILTERS {
+        assert!(expr.contains(guard));
+    }
+    for heavy in HEAVY_LIB_TEST_FILTERS {
+        assert!(expr.contains(heavy));
+    }
+}
+
+#[test]
+fn lint_stage_plan_includes_only_lint_and_dylint_stages() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp workspace");
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\
+         [workspace.metadata.dylint]\n\
+         libraries = [{ path = \"dylints/soldr_dylints\" }]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").expect("write Cargo.lock");
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .expect("write rust-toolchain.toml");
+    let dylint_dir = dir.path().join("dylints/soldr_dylints");
+    std::fs::create_dir_all(&dylint_dir).expect("mkdir dylint");
+    let channel = "nightly-2026-11-13";
+    std::fs::write(
+        dylint_dir.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel = \"{channel}\"\n"),
+    )
+    .expect("write dylint toolchain");
+
+    let host = TargetTriple::host().expect("host triple").triple();
+    let qualified = canonical_channel(channel, &host);
+    let _g1 = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrDylintConfiguredToolchain,
+        &qualified,
+    );
+    let _g2 = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrDylintConfiguredRustcRelease,
+        "1.95.0-nightly",
+    );
+    let _g3 = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrDylintConfiguredRustcCommitHash,
+        "0123456789abcdef0123456789abcdef01234567",
+    );
+    let _g4 = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrDylintPreparedIdentity,
+        format!("{qualified}|1.95.0-nightly|0123456789abcdef0123456789abcdef01234567"),
+    );
+
+    let lint = freeze_valid(
+        dir.path(),
+        &stage_invocation(
+            Some(CiTestStageGroup::Lint),
+            super::super::model::NextestProfileMode::Auto,
+            false,
+        ),
+    );
+    assert_eq!(
+        stage_names(&lint),
+        [
+            "rustfmt",
+            "lint-ci",
+            "clippy",
+            "dylint-library-soldr_dylints",
+            "dylint-workspace",
+            "dylint-test-soldr_dylints",
+        ]
+    );
+    assert_eq!(CiTestStageGroup::ALL.len(), 5);
+}

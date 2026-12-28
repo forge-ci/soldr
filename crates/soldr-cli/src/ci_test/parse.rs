@@ -1,4 +1,6 @@
-use crate::ci_test::model::{Invocation, OutputFormat, Scope};
+use crate::ci_test::model::{
+    CiTestStageGroup, Invocation, NextestProfileMode, OutputFormat, Scope,
+};
 use crate::core::SoldrError;
 
 pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
@@ -8,6 +10,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
     let mut requested_target = None;
     let mut no_run = false;
     let mut skip_attested_lint = false;
+    let mut stage = None;
+    let mut nextest_profile = NextestProfileMode::Auto;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -21,28 +25,13 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
             "--explain-plan" => explain = true,
             "--no-run" => no_run = true,
             "--skip-attested-lint" => skip_attested_lint = true,
-            "--format" => {
-                let value = next("--format", &mut index)?;
-                format = parse_format(&value)?;
-            }
-            value if value.starts_with("--format=") => format = parse_format(&value[9..])?,
+            "--ci-profile" => nextest_profile = NextestProfileMode::Ci,
+            "--stage" => set_stage(&mut stage, &next("--stage", &mut index)?)?,
+            "--format" => format = parse_format(&next("--format", &mut index)?)?,
             "--package" | "-p" => scope.packages.push(next("--package", &mut index)?),
-            value if value.starts_with("--package=") => scope.packages.push(value[10..].into()),
             "--exclude" => add_exclude(&mut scope.exclude, next("--exclude", &mut index)?)?,
-            value if value.strip_prefix("--exclude=").is_some() => {
-                let pkg = value.strip_prefix("--exclude=").unwrap_or_default();
-                add_exclude(&mut scope.exclude, pkg.into())?;
-            }
-            "-E" | "--filter-expr" => {
-                scope.filter_exprs.push(next("--filter-expr", &mut index)?);
-            }
-            value if value.starts_with("--filter-expr=") => {
-                scope.filter_exprs.push(value[14..].into());
-            }
+            "-E" | "--filter-expr" => scope.filter_exprs.push(next("--filter-expr", &mut index)?),
             "--features" => add_features(&mut scope.features, &next("--features", &mut index)?),
-            value if value.starts_with("--features=") => {
-                add_features(&mut scope.features, &value[11..])
-            }
             "--all-features" => scope.all_features = true,
             "--no-default-features" => scope.no_default_features = true,
             "--all-targets" | "--workspace" => {
@@ -50,34 +39,20 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
                 // spellings makes a copied CI command explain the same plan.
             }
             "--target" => set_target(&mut requested_target, next("--target", &mut index)?)?,
-            value if value.starts_with("--target=") => {
-                set_target(&mut requested_target, value[9..].into())?
-            }
-            "--target-dir" | "--profile" | "--toolchain" | "--manifest-path" => {
-                return Err(incompatible_override(arg));
-            }
-            value
-                if value.starts_with("--target-dir=")
-                    || value.starts_with("--profile=")
-                    || value.starts_with("--toolchain=")
-                    || value.starts_with("--manifest-path=")
-                    || value.starts_with('+')
-                    || value == "--release" =>
-            {
-                return Err(incompatible_override(arg))
-            }
             "--" => {
                 scope.passthrough.extend(args[index + 1..].iter().cloned());
                 break;
             }
-            value if !value.starts_with('-') => {
+            value if !value.starts_with('-') && !value.starts_with('+') => {
                 scope.test_names.push(value.to_string());
             }
-            _ => {
-                return Err(SoldrError::Other(format!(
-                    "soldr test: unsupported option {arg:?}; supported options include --target, --no-run, --skip-attested-lint, --package/-p, --exclude, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
-                )));
-            }
+            _ => parse_inline_or_reject(
+                arg,
+                &mut format,
+                &mut scope,
+                &mut requested_target,
+                &mut stage,
+            )?,
         }
         index += 1;
     }
@@ -86,6 +61,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
             "soldr ci-test: --format is only valid with --explain-plan".into(),
         ));
     }
+    validate_stage_flags(stage, no_run, skip_attested_lint)?;
     finalize_scope(&mut scope)?;
     Ok(Invocation {
         explain,
@@ -94,7 +70,103 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
         requested_target,
         no_run,
         skip_attested_lint,
+        stage,
+        nextest_profile,
     })
+}
+
+fn parse_inline_or_reject(
+    arg: &str,
+    format: &mut OutputFormat,
+    scope: &mut Scope,
+    requested_target: &mut Option<String>,
+    stage: &mut Option<CiTestStageGroup>,
+) -> Result<(), SoldrError> {
+    if let Some(raw) = arg.strip_prefix("--stage=") {
+        return set_stage(stage, raw);
+    }
+    if let Some(raw) = arg.strip_prefix("--format=") {
+        *format = parse_format(raw)?;
+        return Ok(());
+    }
+    if let Some(raw) = arg.strip_prefix("--package=") {
+        scope.packages.push(raw.into());
+        return Ok(());
+    }
+    if let Some(raw) = arg.strip_prefix("--exclude=") {
+        return add_exclude(&mut scope.exclude, raw.into());
+    }
+    if let Some(raw) = arg.strip_prefix("--filter-expr=") {
+        scope.filter_exprs.push(raw.into());
+        return Ok(());
+    }
+    if let Some(raw) = arg.strip_prefix("--features=") {
+        add_features(&mut scope.features, raw);
+        return Ok(());
+    }
+    if let Some(raw) = arg.strip_prefix("--target=") {
+        return set_target(requested_target, raw.into());
+    }
+    if matches!(
+        arg,
+        "--target-dir" | "--profile" | "--toolchain" | "--manifest-path" | "--release"
+    ) || arg.starts_with("--target-dir=")
+        || arg.starts_with("--profile=")
+        || arg.starts_with("--toolchain=")
+        || arg.starts_with("--manifest-path=")
+        || arg.starts_with('+')
+    {
+        return Err(incompatible_override(arg));
+    }
+    Err(SoldrError::Other(format!(
+        "soldr test: unsupported option {arg:?}; supported options include --stage, --ci-profile, --target, --no-run, --skip-attested-lint, --package/-p, --exclude, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
+    )))
+}
+
+fn set_stage(slot: &mut Option<CiTestStageGroup>, raw: &str) -> Result<(), SoldrError> {
+    if slot.is_some() {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: only one --stage is allowed per invocation".into(),
+        });
+    }
+    let parsed = CiTestStageGroup::parse(raw).ok_or_else(|| SoldrError::InvalidConfiguration {
+        message: format!(
+            "soldr ci-test: unknown --stage {raw:?}; expected one of: lint, compile, unit-tests, integration-tests, policy"
+        ),
+    })?;
+    *slot = Some(parsed);
+    Ok(())
+}
+
+fn validate_stage_flags(
+    stage: Option<CiTestStageGroup>,
+    no_run: bool,
+    skip_attested_lint: bool,
+) -> Result<(), SoldrError> {
+    let Some(stage) = stage else {
+        return Ok(());
+    };
+    if stage == CiTestStageGroup::Lint && skip_attested_lint {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: --stage lint conflicts with --skip-attested-lint".into(),
+        });
+    }
+    if no_run
+        && matches!(
+            stage,
+            CiTestStageGroup::UnitTests
+                | CiTestStageGroup::IntegrationTests
+                | CiTestStageGroup::Policy
+        )
+    {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: --no-run is incompatible with --stage {}; use `--stage compile --no-run` instead",
+                stage.as_str()
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn add_exclude(exclude: &mut Vec<String>, package: String) -> Result<(), SoldrError> {
@@ -290,5 +362,47 @@ mod tests {
 
         let empty = parse(&strings(&["--exclude="])).unwrap_err();
         assert!(empty.to_string().contains("non-empty package name"));
+    }
+
+    #[test]
+    fn parses_all_stage_groups_and_ci_profile_flag() {
+        let bare = parse(&strings(&[])).unwrap();
+        assert_eq!(bare.stage, None);
+        assert_eq!(bare.nextest_profile, NextestProfileMode::Auto);
+
+        for (raw, expected) in [
+            ("lint", CiTestStageGroup::Lint),
+            ("compile", CiTestStageGroup::Compile),
+            ("unit-tests", CiTestStageGroup::UnitTests),
+            ("integration-tests", CiTestStageGroup::IntegrationTests),
+            ("policy", CiTestStageGroup::Policy),
+        ] {
+            let split = parse(&strings(&["--stage", raw])).unwrap();
+            assert_eq!(split.stage, Some(expected));
+            let joined = parse(&strings(&[&format!("--stage={raw}"), "--ci-profile"])).unwrap();
+            assert_eq!(joined.stage, Some(expected));
+            assert_eq!(joined.nextest_profile, NextestProfileMode::Ci);
+        }
+
+        let unknown = parse(&strings(&["--stage", "bogus"])).unwrap_err();
+        assert!(unknown.to_string().contains("unknown --stage"));
+
+        let duplicate = parse(&strings(&["--stage", "lint", "--stage", "compile"])).unwrap_err();
+        assert!(duplicate.to_string().contains("only one --stage"));
+
+        let lint_conflict =
+            parse(&strings(&["--stage", "lint", "--skip-attested-lint"])).unwrap_err();
+        assert!(lint_conflict
+            .to_string()
+            .contains("conflicts with --skip-attested-lint"));
+
+        for no_run_invalid in ["unit-tests", "integration-tests", "policy"] {
+            let err = parse(&strings(&["--stage", no_run_invalid, "--no-run"])).unwrap_err();
+            assert!(err.to_string().contains("--no-run is incompatible"));
+        }
+
+        let compile_archive = parse(&strings(&["--stage", "compile", "--no-run"])).unwrap();
+        assert_eq!(compile_archive.stage, Some(CiTestStageGroup::Compile));
+        assert!(compile_archive.no_run);
     }
 }

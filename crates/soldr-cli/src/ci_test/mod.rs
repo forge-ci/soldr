@@ -34,7 +34,10 @@ pub(crate) async fn run(
         .soldr
         .as_ref()
         .and_then(|s| s.test.as_ref());
-    let fingerprint_guard = if !invocation.explain && !invocation.no_run {
+    let fingerprint_guard = if !invocation.explain
+        && !invocation.no_run
+        && invocation.stage.is_none()
+    {
         let channel = toolchain_manifest.channel.as_deref().unwrap_or("");
         match fingerprint::check(&workspace_root, args, channel, test_config)? {
             fingerprint::FingerprintCheck::Skip => {
@@ -67,12 +70,16 @@ pub(crate) async fn run(
         render(&plan, invocation.format)?;
         return Ok(0);
     }
-    let mut code = if invocation.scope.has_test_filter() && !plan.no_run {
+    let mut code = if plan.stage.is_none() && invocation.scope.has_test_filter() && !plan.no_run {
         execute::run_filtered_subset(&plan, policy).await?
     } else {
         execute::run(&plan, policy).await?
     };
-    if code == 0 && !invocation.no_run && !invocation.scope.has_test_filter() {
+    if code == 0
+        && plan.stage.is_none()
+        && !invocation.no_run
+        && !invocation.scope.has_test_filter()
+    {
         if let Some(python_cmd) = test_config.and_then(|cfg| cfg.python.as_deref()) {
             code = python_suite::run(&workspace_root, python_cmd)?;
         }
@@ -98,6 +105,9 @@ fn render(plan: &model::CiTestPlan, format: OutputFormat) -> Result<(), SoldrErr
             println!("  workspace: {}", plan.workspace_root);
             println!("  host: {}", plan.host_triple);
             println!("  target: {}", plan.target_triple);
+            if let Some(stage) = plan.stage {
+                println!("  stage: {}", stage.as_str());
+            }
             if plan.skip_attested_lint {
                 println!("  skip-attested-lint: true");
             }

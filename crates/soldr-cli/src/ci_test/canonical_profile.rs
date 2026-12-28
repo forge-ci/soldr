@@ -1,5 +1,5 @@
 //! Profile selection for the host plan. Unconfigured plans are untouched.
-use super::model::{Invocation, PlanScope, Stage};
+use super::model::{CiTestStageGroup, Invocation, PlanScope, Stage};
 use crate::cargo_front_door::canonical::{self, CompilingVerb, Selection};
 use crate::cargo_metadata_canonical::{
     profile_from, CanonicalFeatures, CanonicalPackages, CanonicalTarget,
@@ -32,7 +32,15 @@ pub(super) fn apply(
         profile.target = CanonicalTarget::ExplicitHost;
     }
     let explicit = scope.cargo_args();
+    let implicit_host =
+        invocation.requested_target.is_none() && profile.target == CanonicalTarget::Implicit;
     for stage in stages {
+        if matches!(stage.name.as_str(), "unit-lib-bins" | "unit-guards") {
+            if implicit_host {
+                strip_target_flag(&mut stage.command);
+            }
+            continue;
+        }
         let verb = match stage.name.as_str() {
             "clippy" => CompilingVerb::Clippy,
             "nextest" | "nextest-compile" => CompilingVerb::NextestRun,
@@ -67,6 +75,13 @@ pub(super) fn apply(
             "clippy" => {}
             "nextest" => {
                 args.extend(execution_args(&stage.command));
+                if invocation.stage == Some(CiTestStageGroup::IntegrationTests) {
+                    let include_guards = scope.include_guards_target(root);
+                    args.extend([
+                        "-E".into(),
+                        super::plan::integration_tests_filter_expr(include_guards),
+                    ]);
+                }
                 args.extend(scope.nextest_filter_args());
             }
             _ => args.extend(execution_args(&stage.command)),
@@ -111,13 +126,34 @@ pub(super) fn stable_target_dir(
     })
 }
 
+fn strip_target_flag(command: &mut Vec<String>) {
+    let mut filtered = Vec::with_capacity(command.len());
+    let mut iter = std::mem::take(command).into_iter();
+    let mut past_sep = false;
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            past_sep = true;
+            filtered.push(arg);
+            continue;
+        }
+        if !past_sep && arg == "--target" {
+            let _ = iter.next();
+            continue;
+        }
+        filtered.push(arg);
+    }
+    *command = filtered;
+}
+
 fn execution_args(command: &[String]) -> Vec<String> {
     let mut execution = Vec::new();
     let mut iter = command.iter().take_while(|arg| arg.as_str() != "--");
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--no-run" | "--no-fail-fast" => execution.push(arg.clone()),
-            "--test-threads" | "--archive-file" | "--archive-format" => {
+            value if value.starts_with("--no-tests=") => execution.push(arg.clone()),
+            "--test-threads" | "--archive-file" | "--archive-format" | "--profile"
+            | "--no-tests" => {
                 execution.push(arg.clone());
                 execution.extend(iter.next().cloned());
             }
@@ -158,6 +194,8 @@ mod tests {
             requested_target: None,
             no_run: false,
             skip_attested_lint: false,
+            stage: None,
+            nextest_profile: super::super::model::NextestProfileMode::Auto,
         }
     }
 

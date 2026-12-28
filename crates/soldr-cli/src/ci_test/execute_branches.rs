@@ -255,7 +255,7 @@ impl<C: nextest_resident_lease::ResidentLeaseController> PeerStageHooks
     for NextestExecutionHooks<'_, C>
 {
     fn before_spawn(&mut self, stage: &Stage) -> Result<(), SoldrError> {
-        if stage.name != "nextest" {
+        if !is_test_execution_stage(stage) {
             return Ok(());
         }
         self.pressure = Some(self.admission.start()?);
@@ -264,7 +264,7 @@ impl<C: nextest_resident_lease::ResidentLeaseController> PeerStageHooks
     }
 
     fn after_exit(&mut self, stage: &Stage) {
-        if stage.name != "nextest" {
+        if !is_test_execution_stage(stage) {
             return;
         }
         if let Some(lease) = self.lease.take() {
@@ -370,4 +370,172 @@ pub(super) async fn run_skip_attested_lint_stages(
     } else {
         run_stage_with_hooks(spawner, stage_named(plan, "nextest")?, hooks).await
     }
+}
+
+/// Execute a single modular `--stage <group>` plan (soldr#5688).
+pub(super) async fn run_stage_group_mode(
+    factory: &mut StageCommandFactory,
+    plan: &CiTestPlan,
+    stage_group: CiTestStageGroup,
+) -> Result<i32, SoldrError> {
+    match stage_group {
+        CiTestStageGroup::Lint => run_stage_lint(factory, plan).await,
+        CiTestStageGroup::Compile => run_stage_compile(factory, plan).await,
+        CiTestStageGroup::UnitTests => run_stage_unit_tests(factory, plan).await,
+        CiTestStageGroup::IntegrationTests => run_stage_integration_tests(factory, plan).await,
+        CiTestStageGroup::Policy => run_stage_policy(factory, plan).await,
+    }
+}
+
+async fn run_stage_lint(
+    factory: &mut StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let preflight = run_group(factory, plan, &["rustfmt", "lint-ci"]).await?;
+    if let Some(failure) = failure_code(preflight) {
+        return Ok(failure);
+    }
+    let dylint_plan = factory
+        .dylint
+        .clone()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: missing Dylint toolchain plan".into(),
+        })?;
+    let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
+    let clippy = run_group(factory, plan, &["clippy"]).await;
+    let prepared = preparing
+        .await
+        .map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("soldr ci-test: Dylint preparation task failed: {error}"),
+        })?;
+    if let Some(failure) = failure_code(clippy?) {
+        return Ok(failure);
+    }
+    factory.apply_prepared_dylint(prepared?);
+    let dylint_ref = factory
+        .dylint
+        .as_ref()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: missing prepared Dylint toolchain plan".into(),
+        })?;
+    let library_decision = dylint_library_marker::decide(plan, dylint_ref)?;
+    let verifier = PlanDylintVerifier {
+        plan,
+        report_path: &factory.ci_test_report_path,
+    };
+    let mut branch = if plan.no_run {
+        DylintBranch::compilation_from_plan(plan, library_decision.skip, &verifier)?
+    } else {
+        DylintBranch::full_from_plan(plan, library_decision.skip, &verifier)?
+    };
+    while let Some(stage) = branch.current() {
+        let started = Instant::now();
+        let code = run_stage_group(factory, &[stage]).await?;
+        eprintln!(
+            "soldr ci-test: stage `{}` completed in {} ms",
+            stage.name,
+            started.elapsed().as_millis()
+        );
+        if let Some(failure) = failure_code(code) {
+            return Ok(failure);
+        }
+        let _ = branch.advance(&verifier)?;
+    }
+    if branch.libraries_built {
+        dylint_library_marker::finish(&library_decision);
+    }
+    Ok(0)
+}
+
+async fn run_stage_compile(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let compile = run_group(factory, plan, &["nextest-compile"]).await?;
+    if let Some(failure) = failure_code(compile) {
+        return Ok(failure);
+    }
+    if !plan.no_run {
+        return Ok(0);
+    }
+    let archive_file =
+        plan.archive_file
+            .as_ref()
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: "soldr ci-test: compile-only plan has no archive path".into(),
+            })?;
+    let parent = std::path::Path::new(archive_file).parent().ok_or_else(|| {
+        SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: archive path has no parent directory".into(),
+        }
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let archive = run_group(factory, plan, &["nextest-archive"]).await?;
+    if let Some(failure) = failure_code(archive) {
+        return Ok(failure);
+    }
+    if !std::fs::metadata(archive_file)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+    {
+        return Err(SoldrError::Archive(format!(
+            "soldr ci-test: Nextest archive stage succeeded without a non-empty archive at {archive_file}"
+        )));
+    }
+    println!("soldr ci-test: archive: {archive_file}");
+    Ok(0)
+}
+
+async fn run_stage_unit_tests(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let mut hooks = NextestExecutionHooks {
+        admission: &factory.nextest_admission,
+        lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
+            permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
+            enabled: factory.policy.cache_enabled(),
+        },
+        lease: None,
+        pressure: None,
+    };
+    let lib_bins =
+        run_stage_with_hooks(factory, stage_named(plan, "unit-lib-bins")?, &mut hooks).await?;
+    let mut final_code = failure_code(lib_bins).unwrap_or(0);
+    if let Ok(guards) = stage_named(plan, "unit-guards") {
+        let guards_code = run_stage_with_hooks(factory, guards, &mut hooks).await?;
+        if final_code == 0 {
+            final_code = failure_code(guards_code).unwrap_or(0);
+        }
+    }
+    Ok(final_code)
+}
+
+async fn run_stage_integration_tests(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let mut hooks = NextestExecutionHooks {
+        admission: &factory.nextest_admission,
+        lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
+            permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
+            enabled: factory.policy.cache_enabled(),
+        },
+        lease: None,
+        pressure: None,
+    };
+    run_stage_with_hooks(factory, stage_named(plan, "nextest")?, &mut hooks).await
+}
+
+async fn run_stage_policy(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let policy_prefetch = super::super::policy_prefetch::PolicyPrefetch::start(&plan.stages);
+    policy_prefetch.join().await;
+    run_group(
+        factory,
+        plan,
+        &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
+    )
+    .await
 }

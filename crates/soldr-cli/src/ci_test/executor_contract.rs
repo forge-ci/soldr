@@ -2,11 +2,14 @@
 //! plan. Split out of `execute.rs` for the 1,000-line production ceiling.
 
 use super::execute::stage_named;
-use super::model::{CiTestPlan, Stage};
+use super::model::{CiTestPlan, CiTestStageGroup, Stage};
 use crate::core::SoldrError;
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    if let Some(stage_group) = plan.stage {
+        return validate_stage_group_contract(plan, stage_group);
+    }
     if plan.skip_attested_lint {
         return validate_skip_attested_lint_contract(plan);
     }
@@ -242,6 +245,196 @@ fn validate_skip_attested_lint_contract(plan: &CiTestPlan) -> Result<(), SoldrEr
                 message: "soldr ci-test: Nextest execution must not rebuild its planned test profile after nextest-compile; nested compiler fixtures launched by tests remain allowed".into(),
             });
         }
+    }
+    Ok(())
+}
+
+fn validate_prior_dependencies(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    for (index, stage) in plan.stages.iter().enumerate() {
+        for dependency in &stage.depends_on {
+            if !plan.stages[..index]
+                .iter()
+                .any(|candidate| candidate.name == *dependency)
+            {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "soldr ci-test: stage `{}` has missing or non-prior dependency `{dependency}`",
+                        stage.name
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_stage_group_contract(
+    plan: &CiTestPlan,
+    stage_group: CiTestStageGroup,
+) -> Result<(), SoldrError> {
+    match stage_group {
+        CiTestStageGroup::Lint => validate_lint_stage_contract(plan),
+        CiTestStageGroup::Compile => validate_compile_stage_contract(plan),
+        CiTestStageGroup::UnitTests => validate_unit_tests_stage_contract(plan),
+        CiTestStageGroup::IntegrationTests => validate_integration_tests_stage_contract(plan),
+        CiTestStageGroup::Policy => validate_policy_stage_contract(plan),
+    }
+}
+
+fn validate_lint_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let mut expected = vec!["rustfmt", "lint-ci", "clippy"];
+    expected.extend(
+        plan.stages
+            .iter()
+            .filter(|stage| stage.name.starts_with("dylint-library-"))
+            .map(|stage| stage.name.as_str()),
+    );
+    expected.push("dylint-workspace");
+    expected.extend(
+        plan.stages
+            .iter()
+            .filter(|stage| stage.name.starts_with("dylint-test-"))
+            .map(|stage| stage.name.as_str()),
+    );
+    let actual: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    if actual != expected {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--stage lint): expected {expected:?}, got {actual:?}"
+            ),
+        });
+    }
+    validate_prior_dependencies(plan)?;
+    require_dependencies(stage_named(plan, "rustfmt")?, &[])?;
+    require_dependencies(stage_named(plan, "lint-ci")?, &[])?;
+    require_dependencies(stage_named(plan, "clippy")?, &["rustfmt", "lint-ci"])?;
+    let libraries: Vec<_> = plan
+        .stages
+        .iter()
+        .filter(|stage| stage.name.starts_with("dylint-library-"))
+        .collect();
+    let last_library = libraries
+        .last()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: --stage lint has no Dylint libraries".into(),
+        })?
+        .name
+        .as_str();
+    for (index, stage) in libraries.iter().enumerate() {
+        let dep = if index == 0 {
+            "clippy"
+        } else {
+            libraries[index - 1].name.as_str()
+        };
+        require_dependencies(stage, &[dep])?;
+    }
+    require_dependencies(stage_named(plan, "dylint-workspace")?, &[last_library])?;
+    let ui_tests: Vec<_> = plan
+        .stages
+        .iter()
+        .filter(|stage| stage.name.starts_with("dylint-test-"))
+        .collect();
+    if plan.no_run && !ui_tests.is_empty() {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: --stage lint --no-run must not execute Dylint UI tests".into(),
+        });
+    }
+    for (index, stage) in ui_tests.iter().enumerate() {
+        let dep = if index == 0 {
+            "dylint-workspace"
+        } else {
+            ui_tests[index - 1].name.as_str()
+        };
+        require_dependencies(stage, &[dep])?;
+    }
+    Ok(())
+}
+
+fn validate_compile_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let mut expected = vec!["nextest-compile"];
+    if plan.no_run {
+        expected.push("nextest-archive");
+    }
+    let actual: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    if actual != expected {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--stage compile): expected {expected:?}, got {actual:?}"
+            ),
+        });
+    }
+    validate_prior_dependencies(plan)?;
+    require_dependencies(stage_named(plan, "nextest-compile")?, &[])?;
+    if plan.no_run {
+        require_dependencies(stage_named(plan, "nextest-archive")?, &["nextest-compile"])?;
+    }
+    Ok(())
+}
+
+fn validate_unit_tests_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let mut expected = vec!["unit-lib-bins"];
+    if plan.stages.iter().any(|s| s.name == "unit-guards") {
+        expected.push("unit-guards");
+    }
+    let actual: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    if actual != expected {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--stage unit-tests): expected {expected:?}, got {actual:?}"
+            ),
+        });
+    }
+    validate_prior_dependencies(plan)?;
+    let lib_bins = stage_named(plan, "unit-lib-bins")?;
+    require_dependencies(lib_bins, &[])?;
+    if lib_bins.executes_compiler {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: unit-lib-bins must not classify as a compiler stage".into(),
+        });
+    }
+    if let Ok(guards) = stage_named(plan, "unit-guards") {
+        require_dependencies(guards, &["unit-lib-bins"])?;
+        if guards.executes_compiler {
+            return Err(SoldrError::InvalidConfiguration {
+                message: "soldr ci-test: unit-guards must not classify as a compiler stage".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_integration_tests_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let actual: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    if actual != ["nextest"] {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--stage integration-tests): expected [\"nextest\"], got {actual:?}"
+            ),
+        });
+    }
+    let nextest = stage_named(plan, "nextest")?;
+    require_dependencies(nextest, &[])?;
+    if nextest.executes_compiler {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: Nextest execution must not rebuild its planned test profile"
+                .into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_policy_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let expected = ["cargo-deny-bans", "cargo-audit", "cargo-machete"];
+    let actual: Vec<&str> = plan.stages.iter().map(|s| s.name.as_str()).collect();
+    if actual != expected {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--stage policy): expected {expected:?}, got {actual:?}"
+            ),
+        });
+    }
+    for name in expected {
+        require_dependencies(stage_named(plan, name)?, &[])?;
     }
     Ok(())
 }

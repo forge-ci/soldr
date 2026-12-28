@@ -1163,6 +1163,7 @@ pub(super) fn fixture_plan_with_dylint_trees(
     CiTestPlan {
         schema_version: PLAN_SCHEMA_VERSION,
         command: "ci-test",
+        stage: None,
         workspace_root: workspace_root.display().to_string(),
         workspace_metadata: WorkspaceMetadata {
             manifest_path: workspace_root.join("Cargo.toml").display().to_string(),

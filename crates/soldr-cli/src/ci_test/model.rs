@@ -17,6 +17,49 @@ pub(crate) const PLAN_SCHEMA_VERSION: u32 = 6;
 
 pub(crate) use crate::core::OutputFormat;
 
+/// Modular execution stage group for `soldr ci-test --stage <group>` (soldr#5688).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum CiTestStageGroup {
+    Lint,
+    Compile,
+    UnitTests,
+    IntegrationTests,
+    Policy,
+}
+
+impl CiTestStageGroup {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Lint,
+        Self::Compile,
+        Self::UnitTests,
+        Self::IntegrationTests,
+        Self::Policy,
+    ];
+
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "lint" => Some(Self::Lint),
+            "compile" => Some(Self::Compile),
+            "unit-tests" => Some(Self::UnitTests),
+            "integration-tests" => Some(Self::IntegrationTests),
+            "policy" => Some(Self::Policy),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lint => "lint",
+            Self::Compile => "compile",
+            Self::UnitTests => "unit-tests",
+            Self::IntegrationTests => "integration-tests",
+            Self::Policy => "policy",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub(crate) packages: Vec<String>,
@@ -53,6 +96,37 @@ impl Scope {
         args
     }
 
+    /// Feature flags only (`--features`, `--all-features`, `--no-default-features`),
+    /// used for single-package unit targets such as `soldr-cli --test guards`.
+    pub(crate) fn feature_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if !self.features.is_empty() {
+            args.extend(["--features".into(), self.features.join(",")]);
+        }
+        if self.all_features {
+            args.push("--all-features".into());
+        }
+        if self.no_default_features {
+            args.push("--no-default-features".into());
+        }
+        args
+    }
+
+    /// True when this workspace carries `crates/soldr-cli/tests/guards/main.rs`
+    /// and the current package/exclude selection includes `soldr-cli`.
+    pub(crate) fn include_guards_target(&self, workspace_root: &std::path::Path) -> bool {
+        if !workspace_root
+            .join("crates/soldr-cli/tests/guards/main.rs")
+            .is_file()
+        {
+            return false;
+        }
+        if self.exclude.iter().any(|pkg| pkg == "soldr-cli") {
+            return false;
+        }
+        self.packages.is_empty() || self.packages.iter().any(|pkg| pkg == "soldr-cli")
+    }
+
     /// True when the caller narrowed execution to a specific test subset
     /// (`-E`/`--filter-expr`, positional test filter, or `-- <args>`).
     pub(crate) fn has_test_filter(&self) -> bool {
@@ -74,6 +148,26 @@ impl Scope {
     }
 }
 
+/// Nextest profile selection mode for `--stage integration-tests` (soldr#5688).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NextestProfileMode {
+    /// Use `[profile.ci]` under `GITHUB_ACTIONS=true`, `[profile.default]` locally.
+    #[default]
+    Auto,
+    /// Explicitly select `[profile.ci]` (`--ci-profile`).
+    Ci,
+}
+
+impl NextestProfileMode {
+    pub(crate) fn profile_name(self) -> &'static str {
+        match self {
+            Self::Ci => "ci",
+            Self::Auto if crate::core::foreign_flag("GITHUB_ACTIONS") => "ci",
+            Self::Auto => "default",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Invocation {
     pub(crate) explain: bool,
@@ -82,12 +176,16 @@ pub(crate) struct Invocation {
     pub(crate) requested_target: Option<String>,
     pub(crate) no_run: bool,
     pub(crate) skip_attested_lint: bool,
+    pub(crate) stage: Option<CiTestStageGroup>,
+    pub(crate) nextest_profile: NextestProfileMode,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct CiTestPlan {
     pub(crate) schema_version: u32,
     pub(crate) command: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stage: Option<CiTestStageGroup>,
     pub(crate) workspace_root: String,
     pub(crate) workspace_metadata: WorkspaceMetadata,
     pub(crate) host_triple: crate::core::TargetSpec,

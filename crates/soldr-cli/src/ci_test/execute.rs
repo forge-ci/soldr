@@ -2,7 +2,7 @@ use super::dylint_library_marker;
 use super::execute_report::{
     format_duplicate_warning, summarize_compiler_report, write_compiler_run_report,
 };
-use super::model::{CiTestPlan, Stage};
+use super::model::{CiTestPlan, CiTestStageGroup, Stage};
 use super::nextest_resident_lease;
 use crate::core::CommandEnvExt as _;
 use crate::core::CommandTargetEnvExt as _;
@@ -54,6 +54,9 @@ pub(crate) async fn run(
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
     let mut factory = StageCommandFactory::new(plan, policy)?;
+    if let Some(stage_group) = plan.stage {
+        return run_stage_group_mode(&mut factory, plan, stage_group).await;
+    }
     if plan.skip_attested_lint {
         return run_skip_attested_lint(&factory, plan).await;
     }
@@ -427,6 +430,8 @@ fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
 struct StageCommandFactory {
     soldr: PathBuf,
     policy: crate::front_door_policy::FrontDoorPolicy,
+    workspace_root: PathBuf,
+    stable_target_dir: Option<PathBuf>,
     cargo_build_jobs: Option<String>,
     soldr_jobs: Option<String>,
     host_triple: crate::core::TargetSpec,
@@ -473,7 +478,7 @@ impl StageCommandFactory {
         plan: &CiTestPlan,
         policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Result<Self, SoldrError> {
-        let dylint = if plan.skip_attested_lint {
+        let dylint = if !plan.domains.iter().any(|d| d.id == "dylint-libraries") {
             None
         } else {
             let dylint_domain = plan
@@ -522,12 +527,19 @@ impl StageCommandFactory {
             "soldr ci-test: compiler-unit report will be written to {}",
             ci_test_report_path.display()
         );
+        let stable_target_dir = plan
+            .domains
+            .iter()
+            .find(|domain| domain.id == "stable")
+            .map(|domain| PathBuf::from(&domain.target_directory));
         Ok(Self {
             soldr: crate::current_soldr_binary()?,
             // The parent `--no-cache` choice is process-local. It needs to be
             // repeated for child Soldr commands, otherwise the plan would
             // silently switch wrapper identity at its first stage.
             policy,
+            workspace_root: PathBuf::from(&plan.workspace_root),
+            stable_target_dir,
             cargo_build_jobs,
             soldr_jobs,
             host_triple: plan.host_triple.clone(),
@@ -599,10 +611,12 @@ impl StageCommandFactory {
             },
         );
         configure_stage_cache_lifecycle(&mut command);
-        configure_nextest_test_cargo_runner(
+        configure_test_stage_runner(
             &mut command,
             stage,
             &self.host_triple,
+            &self.workspace_root,
+            self.stable_target_dir.as_deref(),
             self.nextest_test_cargo_runner.as_deref(),
         )?;
         configure_nextest_admission(&mut command, stage, &self.nextest_admission);
@@ -612,7 +626,14 @@ impl StageCommandFactory {
             // `ignoring --test-threads because --no-run is specified`.
             command.env_remove_key(crate::core::EnvKey::NextestTestThreads);
         }
-        if stage.name == "nextest" {
+        if is_unit_test_stage(stage) {
+            // soldr#5688: `--stage unit-tests` runs `--lib --bins` and
+            // `--package soldr-cli --test guards` against the binaries already
+            // built by the canonical compile stage; silence canonical-drift
+            // warnings so StderrTap (#5437) only trips on real diagnostics.
+            command.env_key(crate::core::EnvKey::SoldrCanonical, "off");
+        }
+        if is_test_execution_stage(stage) {
             let paths = crate::core::SoldrPaths::new()?;
             command.env_key(
                 crate::core::EnvKey::SoldrNextestStageCapacityRoot,
@@ -687,6 +708,81 @@ impl StageCommandFactory {
     }
 }
 
+pub(super) fn is_unit_test_stage(stage: &Stage) -> bool {
+    matches!(stage.name.as_str(), "unit-lib-bins" | "unit-guards")
+}
+
+pub(super) fn is_test_execution_stage(stage: &Stage) -> bool {
+    stage.name == "nextest" || is_unit_test_stage(stage)
+}
+
+fn configure_test_stage_runner(
+    command: &mut Command,
+    stage: &Stage,
+    host_triple: &str,
+    workspace_root: &std::path::Path,
+    stable_target_dir: Option<&std::path::Path>,
+    runner: Option<&std::path::Path>,
+) -> Result<(), SoldrError> {
+    if is_unit_test_stage(stage) {
+        return configure_unit_test_cargo_runner(
+            command,
+            host_triple,
+            workspace_root,
+            stable_target_dir,
+            runner,
+        );
+    }
+    configure_nextest_test_cargo_runner(command, stage, host_triple, runner)
+}
+
+fn configure_unit_test_cargo_runner(
+    command: &mut Command,
+    host_triple: &str,
+    workspace_root: &std::path::Path,
+    stable_target_dir: Option<&std::path::Path>,
+    runner: Option<&std::path::Path>,
+) -> Result<(), SoldrError> {
+    if let Some(runner) = runner {
+        if !runner.is_absolute() || !runner.is_file() {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "soldr ci-test: {CI_TEST_CARGO_RUNNER_ENV} must name an absolute runner file: {}",
+                    runner.display()
+                ),
+            });
+        }
+    }
+    let is_unix =
+        crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows;
+    let wrapper = if is_unix {
+        let built_wrapper = stable_target_dir
+            .map(|dir| dir.join("debug").join("soldr-nextest-wrapper"))
+            .filter(|path| path.is_file());
+        built_wrapper.or_else(|| {
+            let shim = workspace_root.join(".github/scripts/nextest_wrapper.sh");
+            shim.is_file().then_some(shim)
+        })
+    } else {
+        None
+    };
+    let effective = match (wrapper, runner) {
+        (Some(wrapper), Some(runner)) => {
+            Some(format!("{} {}", wrapper.display(), runner.display()))
+        }
+        (Some(wrapper), None) => Some(wrapper.display().to_string()),
+        (None, Some(runner)) => Some(runner.display().to_string()),
+        (None, None) => None,
+    };
+    if let Some(effective) = effective {
+        command.env_target(
+            &crate::core::EnvFamily::CargoTargetRunner.target(host_triple),
+            effective,
+        );
+    }
+    Ok(())
+}
+
 fn configure_nextest_test_cargo_runner(
     command: &mut Command,
     stage: &Stage,
@@ -716,14 +812,14 @@ fn configure_nextest_test_cargo_runner(
     Ok(())
 }
 
-/// soldr#2885: only Nextest *execution* runs tests, so only it receives the
+/// soldr#2885: only test *execution* runs tests, so only it receives the
 /// admission directory, the per-test ceiling, and the admission summary.
 fn configure_nextest_admission(
     command: &mut Command,
     stage: &Stage,
     admission: &super::test_pressure::NextestAdmission,
 ) {
-    if stage.name != "nextest" {
+    if !is_test_execution_stage(stage) {
         return;
     }
     for (key, value) in admission.stage_env() {
