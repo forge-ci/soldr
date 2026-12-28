@@ -771,6 +771,10 @@ mod tests {
     /// streams. The generic output watchdog must treat either stream as
     /// progress; a true wall-clock probe uses a separate test above.
     fn chatty_command(chunks: usize, gap_secs: u64) -> Command {
+        chatty_command_ms(chunks, gap_secs * 1000)
+    }
+
+    fn chatty_command_ms(chunks: usize, gap_ms: u64) -> Command {
         if host_is_windows() {
             let mut command = Command::new("powershell.exe");
             command.args([
@@ -778,14 +782,19 @@ mod tests {
                 "-NonInteractive",
                 "-Command",
                 &format!(
-                    "1..{chunks} | ForEach-Object {{ Write-Output stdout-progress; [Console]::Error.WriteLine('stderr-progress'); Start-Sleep -Seconds {gap_secs} }}; Write-Output done"
+                    "1..{chunks} | ForEach-Object {{ Write-Output stdout-progress; [Console]::Error.WriteLine('stderr-progress'); Start-Sleep -Milliseconds {gap_ms} }}; Write-Output done"
                 ),
             ]);
             command
         } else {
+            let gap_str = if gap_ms.is_multiple_of(1000) {
+                format!("{}", gap_ms / 1000)
+            } else {
+                format!("{:.3}", gap_ms as f64 / 1000.0)
+            };
             let mut command = Command::new("sh");
             command.arg("-c").arg(format!(
-                "i=0; while [ $i -lt {chunks} ]; do echo stdout-progress; echo stderr-progress >&2; sleep {gap_secs}; i=$((i+1)); done; echo done"
+                "i=0; while [ $i -lt {chunks} ]; do echo stdout-progress; echo stderr-progress >&2; sleep {gap_str}; i=$((i+1)); done; echo done"
             ));
             command
         }
@@ -799,11 +808,11 @@ mod tests {
             // regression rather than a tiny timing assertion.
             Duration::from_secs(10)
         } else {
-            // Give Unix >3s of scheduling slack per 1s progress chunk (5s
-            // budget, 7 chunks) so heavy concurrent Nextest + Dylint load does
-            // not falsely trip the silence watchdog while still proving
-            // `started.elapsed() > budget` (soldr#5007).
-            Duration::from_secs(5)
+            // On Unix, emit progress every 100 ms under a 2 s silence budget
+            // (1.9 s continuous scheduling slack per chunk, vs 1.0 s pre-#5007)
+            // so heavy concurrent load does not falsely trip the watchdog while
+            // keeping the total test runtime ~2.3 s instead of 7 s.
+            Duration::from_secs(2)
         }
     }
 
@@ -816,8 +825,13 @@ mod tests {
         let budget = generic_chatty_inactivity_budget();
         let budget_secs = budget.as_secs().to_string();
         let _guard = EnvGuard::timeout(&budget_secs);
-        let chunks = usize::try_from(budget.as_secs() + 2).expect("short test budget");
-        let mut command = chatty_command(chunks, 1);
+        let mut command = if host_is_windows() {
+            let chunks = usize::try_from(budget.as_secs() + 2).expect("short test budget");
+            chatty_command(chunks, 1)
+        } else {
+            // 23 * 100 ms = 2.3 s > 2 s budget, with 1.9 s slack per tick.
+            chatty_command_ms(23, 100)
+        };
         let started = Instant::now();
         let output = command_output_with_timeout(&mut command, "chatty probe")
             .expect("a continuously-progressing command must not be killed");

@@ -340,17 +340,15 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
 
 /// Fake-broker half of one `SCM_RIGHTS` handoff: sends the descriptor plus
 /// token prelude, writes the framed `HandoffOffer`, and reports how long the
-/// daemon took to acknowledge -- or `None` when no ACK arrived inside the
-/// broker's [`DEFAULT_HANDOFF_ACK_DEADLINE`].
-///
-/// [`DEFAULT_HANDOFF_ACK_DEADLINE`]: running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE
-fn broker_handoff_ack_latency(
+/// daemon took to acknowledge -- or `None` when no ACK arrived inside `deadline`.
+fn broker_handoff_ack_latency_within(
     handoff_endpoint: &str,
+    deadline: std::time::Duration,
 ) -> std::io::Result<Option<std::time::Duration>> {
     use prost::Message as _;
     use running_process::broker::protocol::{HandoffAck, HandoffOffer};
     use running_process::broker::server::handoff::handoff_offer_frame;
-    use running_process::broker::server::{DEFAULT_HANDOFF_ACK_DEADLINE, HANDOFF_TOKEN_BYTES};
+    use running_process::broker::server::HANDOFF_TOKEN_BYTES;
     use std::io::{Read as _, Write as _};
 
     let token = [7u8; HANDOFF_TOKEN_BYTES];
@@ -390,7 +388,7 @@ fn broker_handoff_ack_latency(
             }
         }
     });
-    match ack_rx.recv_timeout(DEFAULT_HANDOFF_ACK_DEADLINE) {
+    match ack_rx.recv_timeout(deadline) {
         Ok(frame) => {
             let ack = HandoffAck::decode(frame.payload.as_slice()).expect("decode ack");
             assert!(
@@ -446,7 +444,7 @@ fn saturate_runtime_workers(
     }
     let parked = ParkedWorkers { release };
     let probe = runtime.spawn(async {});
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(
         !probe.is_finished(),
         "premise: the compile runtime's workers must all be parked for this test to mean anything"
@@ -514,8 +512,11 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
         compile_runtime.handle().clone(),
     ));
     let parked = saturate_runtime_workers(&compile_runtime, WORKERS);
+    // Negative control: workers are barrier-parked, so a short bounded wait
+    // proves no ACK arrives without stalling the test for the full 5s deadline.
     let shared_latency =
-        broker_handoff_ack_latency(&shared_endpoint).expect("drive shared handoff");
+        broker_handoff_ack_latency_within(&shared_endpoint, std::time::Duration::from_millis(300))
+            .expect("drive shared handoff");
     assert!(
         shared_latency.is_none(),
         "control: a handoff served on the saturated compile runtime must miss the \
@@ -537,9 +538,10 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
         compile_runtime.handle().clone(),
     )
     .expect("bind control-plane handoff endpoint");
-    let latency = broker_handoff_ack_latency(&isolated_endpoint)
-        .expect("drive isolated handoff")
-        .expect("the control plane must acknowledge inside the broker's ACK deadline");
+    let latency =
+        broker_handoff_ack_latency_within(&isolated_endpoint, DEFAULT_HANDOFF_ACK_DEADLINE)
+            .expect("drive isolated handoff")
+            .expect("the control plane must acknowledge inside the broker's ACK deadline");
     assert!(
         latency < DEFAULT_HANDOFF_ACK_DEADLINE / 2,
         "ACK latency {latency:?} must not track the compile runtime stall"
@@ -628,8 +630,9 @@ fn session_probe_does_not_wait_for_a_saturated_compile_runtime() {
         Arc::clone(&mux),
     ));
     let parked = saturate_runtime_workers(&compile_runtime, WORKERS);
+    let negative_probe_budget = std::time::Duration::from_millis(300);
     assert!(
-        !session_probe_answered_within(&shared, probe_budget),
+        !session_probe_answered_within(&shared, negative_probe_budget),
         "control: a SESSION endpoint served on the saturated compile runtime must not answer"
     );
 

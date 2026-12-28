@@ -313,6 +313,60 @@ fn write_breach_dump_with_usage(
     peak_rss_bytes: u64,
     usage: Option<crate::platform::host::resources::ProcessMemoryUsage>,
 ) -> std::io::Result<BreachSummary> {
+    use crate::daemon::breach_forensics as forensics;
+    write_breach_dump_with_forensics(
+        paths,
+        role,
+        pid,
+        ceiling_bytes,
+        last_rss_bytes,
+        peak_rss_bytes,
+        usage,
+        forensics::capture_on_cpu_profile,
+        forensics::capture_off_cpu_approximation,
+    )
+}
+
+#[cfg(test)]
+fn write_breach_dump_for_test(
+    paths: &SoldrPaths,
+    role: ProcessRole,
+    pid: u32,
+    ceiling_bytes: u64,
+    last_rss_bytes: u64,
+    peak_rss_bytes: u64,
+) -> std::io::Result<BreachSummary> {
+    use crate::daemon::breach_forensics as forensics;
+    write_breach_dump_with_forensics(
+        paths,
+        role,
+        pid,
+        ceiling_bytes,
+        last_rss_bytes,
+        peak_rss_bytes,
+        crate::platform::host::resources::process_memory_usage(pid),
+        |dir| forensics::capture_on_cpu_profile_with(dir, None),
+        |dir| {
+            forensics::capture_off_cpu_approximation_with_window(
+                dir,
+                std::time::Duration::from_millis(10),
+            )
+        },
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal forensics seam")]
+fn write_breach_dump_with_forensics(
+    paths: &SoldrPaths,
+    role: ProcessRole,
+    pid: u32,
+    ceiling_bytes: u64,
+    last_rss_bytes: u64,
+    peak_rss_bytes: u64,
+    usage: Option<crate::platform::host::resources::ProcessMemoryUsage>,
+    capture_on_cpu: impl FnOnce(&Path) -> crate::daemon::breach_forensics::ArtifactOutcome,
+    capture_off_cpu: impl FnOnce(&Path) -> crate::daemon::breach_forensics::ArtifactOutcome,
+) -> std::io::Result<BreachSummary> {
     let created_at_ms = unix_millis();
     let dir = breach_dir(paths, created_at_ms, pid);
     std::fs::create_dir_all(&dir)?;
@@ -354,8 +408,8 @@ fn write_breach_dump_with_usage(
     .map(|_| kill_dest);
 
     use crate::daemon::breach_forensics as forensics;
-    let on_cpu_profile = Some(forensics::capture_on_cpu_profile(&dir));
-    let off_cpu_profile = Some(forensics::capture_off_cpu_approximation(&dir));
+    let on_cpu_profile = Some(capture_on_cpu(&dir));
+    let off_cpu_profile = Some(capture_off_cpu(&dir));
     #[cfg(not(feature = "tokio-console"))]
     let task_inventory = Some(forensics::capture_task_inventory(&dir));
     #[cfg(feature = "tokio-console")]

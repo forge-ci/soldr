@@ -204,7 +204,7 @@ fn write_breach_dump_produces_every_promised_artifact() {
     let paths = SoldrPaths::with_root(dir.path().to_path_buf());
     let pid = std::process::id();
 
-    let summary = write_breach_dump(
+    let summary = write_breach_dump_for_test(
         &paths,
         ProcessRole::Daemon,
         pid,
@@ -312,7 +312,7 @@ fn breach_dump_names_the_compiles_that_were_in_flight() {
         Some("rss_ceiling_fixture".to_string()),
     );
 
-    let summary = write_breach_dump(&paths, ProcessRole::Daemon, pid, 1, 2, 3)
+    let summary = write_breach_dump_for_test(&paths, ProcessRole::Daemon, pid, 1, 2, 3)
         .expect("write_breach_dump must succeed under a writable tempdir");
     let cgroup_body =
         std::fs::read_to_string(summary.cgroup_path.expect("cgroup.json must be written"))
@@ -333,7 +333,7 @@ fn breach_dump_names_the_compiles_that_were_in_flight() {
 
     drop(_guard);
 
-    let summary2 = write_breach_dump(&paths, ProcessRole::Daemon, pid, 1, 2, 3)
+    let summary2 = write_breach_dump_for_test(&paths, ProcessRole::Daemon, pid, 1, 2, 3)
         .expect("write_breach_dump must succeed under a writable tempdir");
     let cgroup_body2 =
         std::fs::read_to_string(summary2.cgroup_path.expect("cgroup.json must be written"))
