@@ -430,3 +430,119 @@ fn detect_packed_cargo_home_reads_dep_info_files() {
         Some(PathBuf::from("/opt/custom-cargo"))
     );
 }
+
+#[test]
+fn mat08_detect_packed_cargo_home_reads_depth_6_build_dir_new_layout_dep_info() {
+    let dir = TempDir::new().expect("tempdir");
+    // Depth 6: debug / build / serde / abc123 / out / serde-abc123.d
+    write_file(
+        &dir.path()
+            .join("debug/build/serde/abc123/out/serde-abc123.d"),
+        b"/wt/target/debug/build/serde/abc123/out/libserde-abc123.rlib: /opt/deep-cargo/registry/src/index.crates.io-123/serde-1.0.230/src/lib.rs\n",
+    );
+    assert_eq!(
+        detect_packed_cargo_home(dir.path()),
+        Some(PathBuf::from("/opt/deep-cargo"))
+    );
+}
+
+#[test]
+fn mat08_hydrate_via_unpacked_reflink_rewrites_out_dir_and_dep_info_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let src_target = dir.path().join("wt-cook/target");
+    let source = src_target.join("debug");
+    let out_dir_str = source.join("build/serde/run111/out").display().to_string();
+
+    let root_output = source.join("build/serde/run111/run/root-output");
+    let run_stdout = source.join("build/serde/run111/run/stdout");
+    let dep_info = source.join("build/serde/lib222/out/serde-lib222.d");
+    let fp_json = source.join("build/serde/run111/fingerprint/run-build-script.json");
+
+    write_file(&root_output, format!("{out_dir_str}\n").as_bytes());
+    write_file(
+        &run_stdout,
+        format!("cargo:rustc-link-search=native={out_dir_str}\n").as_bytes(),
+    );
+    write_file(
+        &dep_info,
+        format!(
+            "{}/build/serde/lib222/out/libserde.rmeta: {out_dir_str}/gen.rs\n",
+            source.display()
+        )
+        .as_bytes(),
+    );
+    write_file(
+        &fp_json,
+        format!("{{\"deps\":[\"{out_dir_str}/gen.rs\"]}}\n").as_bytes(),
+    );
+    let expected_mtime = kernal_api::fs::FileTime::from_unix_time(1_700_000_555, 222_333_400);
+    kernal_api::fs::set_file_mtime(&root_output, expected_mtime).expect("set mtime");
+
+    let cook_dir = dir.path().join("cook");
+    let packed = pack_cook_archive(&source, &cook_dir).expect("pack");
+
+    let dst_target = dir.path().join("wt-fresh/target");
+    std::fs::create_dir_all(&dst_target).unwrap();
+    // Pre-existing file must not be overwritten.
+    let preexisting = dst_target.join("debug/build/serde/run111/run/stdout");
+    write_file(&preexisting, b"EXISTING_USER_STDOUT\n");
+
+    let (unpacked_base, _report) =
+        hydrate_via_unpacked_reflink(&packed.path, &cook_dir, &packed.sha256, &dst_target)
+            .expect("hydrate");
+
+    let dst_norm = std::fs::canonicalize(&dst_target).unwrap_or(dst_target.clone());
+    let dst_norm_str = dst_norm.to_string_lossy().to_string();
+    let src_str = src_target.to_string_lossy().to_string();
+
+    let got_root_out =
+        std::fs::read_to_string(dst_target.join("debug/build/serde/run111/run/root-output"))
+            .expect("read root-output");
+    assert!(
+        got_root_out.contains(&dst_norm_str),
+        "root-output must be rewritten to dest target: {got_root_out}"
+    );
+    assert!(
+        !got_root_out.contains(&src_str),
+        "root-output must not retain cook source target: {got_root_out}"
+    );
+
+    let got_d =
+        std::fs::read_to_string(dst_target.join("debug/build/serde/lib222/out/serde-lib222.d"))
+            .expect("read .d");
+    assert!(
+        got_d.contains(&dst_norm_str) && !got_d.contains(&src_str),
+        ".d must be rewritten to dest target: {got_d}"
+    );
+
+    let got_fp = std::fs::read_to_string(
+        dst_target.join("debug/build/serde/run111/fingerprint/run-build-script.json"),
+    )
+    .expect("read fp json");
+    assert!(
+        got_fp.contains(&dst_norm_str) && !got_fp.contains(&src_str),
+        "fingerprint json must be rewritten to dest target: {got_fp}"
+    );
+
+    // Pre-existing destination file must remain untouched.
+    assert_eq!(
+        std::fs::read_to_string(&preexisting).unwrap(),
+        "EXISTING_USER_STDOUT\n"
+    );
+
+    // Sealed unpacked base must stay untouched (not mutated).
+    let base_root_out =
+        std::fs::read_to_string(unpacked_base.join("debug/build/serde/run111/run/root-output"))
+            .expect("read base root-output");
+    assert!(
+        base_root_out.contains(&src_str),
+        "sealed unpacked base must never be mutated: {base_root_out}"
+    );
+
+    // Exact nanosecond mtime preserved after rewrite.
+    let restored_mtime = kernal_api::fs::FileTime::from_last_modification_time(
+        &std::fs::metadata(dst_target.join("debug/build/serde/run111/run/root-output"))
+            .expect("metadata"),
+    );
+    assert_eq!(restored_mtime, expected_mtime);
+}

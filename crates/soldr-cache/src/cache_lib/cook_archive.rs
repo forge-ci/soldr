@@ -111,6 +111,11 @@ pub fn ensure_unpacked_cook_base(
 /// Hydrate `dest_root` (`target/`) by unpacking `<sha256>.tar.zst` once into
 /// `<cook_dir>/unpacked/<sha256>/` and parallel-reflinking (with regular-copy
 /// fallback, never hardlinking) with `skip_existing = true` (soldr#4707).
+///
+/// Rewrites packed `OUT_DIR` / target prefixes in newly materialized
+/// `run/{root-output,stdout,stderr,output}`, `build/*/{root-output,output}`,
+/// `out/*.d`, `deps/*.d`, and `fingerprint/*.json` files without mutating the
+/// sealed unpacked base or pre-existing destination files (soldr#5765).
 pub fn hydrate_via_unpacked_reflink(
     archive_path: &Path,
     cook_dir: &Path,
@@ -118,6 +123,8 @@ pub fn hydrate_via_unpacked_reflink(
     dest_root: &Path,
 ) -> Result<(PathBuf, ExtractReport), RegistryError> {
     let (base_dir, _outcome) = ensure_unpacked_cook_base(archive_path, cook_dir, sha256)?;
+    let (packed_target_root, rewritable_rel_paths) =
+        scan_unpacked_for_target_rewrite(&base_dir, dest_root);
     let report = crate::cache_lib::reflink_tree::materialize_tree_reflink_or_copy(
         &base_dir,
         dest_root,
@@ -125,6 +132,25 @@ pub fn hydrate_via_unpacked_reflink(
             skip_existing: true,
         },
     )?;
+    if let Some(packed_prefix) = packed_target_root {
+        let dest_norm =
+            std::fs::canonicalize(dest_root).unwrap_or_else(|_| dest_root.to_path_buf());
+        let dest_str = dest_norm.to_string_lossy();
+        if packed_prefix != dest_str.as_ref() {
+            for rel in rewritable_rel_paths {
+                let dst_file = dest_root.join(&rel);
+                if let Err(error) =
+                    rewrite_hydrated_target_prefix(&dst_file, &packed_prefix, &dest_str)
+                {
+                    kernal_api::log::tracing::debug!(
+                        path = %dst_file.display(),
+                        error = %error,
+                        "failed to rewrite hydrated cook target prefix"
+                    );
+                }
+            }
+        }
+    }
     Ok((
         base_dir,
         ExtractReport {
@@ -133,6 +159,176 @@ pub fn hydrate_via_unpacked_reflink(
             dirs_created: report.dirs_created,
         },
     ))
+}
+
+fn is_cook_rewritable_path(rel: &Path) -> bool {
+    if rel.extension().and_then(|e| e.to_str()) == Some("d") {
+        return true;
+    }
+    let file_name = rel.file_name().and_then(|n| n.to_str());
+    if matches!(
+        file_name,
+        Some("root-output" | "stdout" | "stderr" | "output")
+    ) {
+        return true;
+    }
+    rel.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && rel
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("fingerprint")
+}
+
+fn extract_target_prefix_from_root_output(rel: &Path, text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let parent = rel.parent()?;
+    let out_rel = if parent.file_name().and_then(|n| n.to_str()) == Some("run") {
+        parent.parent()?.join("out")
+    } else {
+        parent.join("out")
+    };
+    let out_slash = out_rel.to_string_lossy().replace('\\', "/");
+    for sep in ['/', '\\'] {
+        let suffix = if sep == '/' {
+            format!("/{out_slash}")
+        } else {
+            format!("\\{}", out_slash.replace('/', "\\"))
+        };
+        if let Some(prefix) = line.strip_suffix(&suffix) {
+            if !prefix.is_empty() {
+                return Some(prefix.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_target_prefix_from_dep_info(rel: &Path, text: &str) -> Option<String> {
+    let parent_rel = rel.parent()?;
+    let parent_slash = parent_rel.to_string_lossy().replace('\\', "/");
+    let markers = [
+        format!("/{parent_slash}/"),
+        format!("\\{}\\", parent_slash.replace('/', "\\")),
+    ];
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_end_matches(':');
+        for marker in &markers {
+            if let Some(idx) = trimmed.find(marker.as_str()) {
+                if idx > 0 {
+                    return Some(trimmed[..idx].to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scan_unpacked_for_target_rewrite(
+    base_dir: &Path,
+    dest_root: &Path,
+) -> (Option<String>, Vec<PathBuf>) {
+    let mut from_root_output: Option<String> = None;
+    let mut from_dep_info: Option<String> = None;
+    let mut rewritable = Vec::new();
+    for entry in kernal_api::fs::DirectoryWalk::new(base_dir.to_path_buf())
+        .max_depth(7)
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
+        .walk()
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                kernal_api::log::tracing::debug!(
+                    root = %base_dir.display(),
+                    error = %error,
+                    "skipping unreadable entry while scanning unpacked cook base for rewrite"
+                );
+                continue;
+            }
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let path = entry.into_path();
+        let Ok(rel) = path.strip_prefix(base_dir).map(Path::to_path_buf) else {
+            continue;
+        };
+        if !is_cook_rewritable_path(&rel) {
+            continue;
+        }
+        if !dest_root.join(&rel).exists() {
+            rewritable.push(rel.clone());
+        }
+        if from_root_output.is_none()
+            && rel.file_name().and_then(|n| n.to_str()) == Some("root-output")
+        {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                from_root_output = extract_target_prefix_from_root_output(&rel, &text);
+            }
+        } else if from_root_output.is_none()
+            && from_dep_info.is_none()
+            && rel.extension().and_then(|e| e.to_str()) == Some("d")
+        {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                from_dep_info = extract_target_prefix_from_dep_info(&rel, &text);
+            }
+        }
+    }
+    (from_root_output.or(from_dep_info), rewritable)
+}
+
+fn rewrite_hydrated_target_prefix(
+    dst_file: &Path,
+    packed_prefix: &str,
+    dest_prefix: &str,
+) -> io::Result<()> {
+    let meta = std::fs::metadata(dst_file)?;
+    let src_mode = soldr_platform::fs::permissions::mode(dst_file);
+    let src_mtime = meta
+        .modified()
+        .ok()
+        .map(zccache::core::mtime::FileTime::from_system_time);
+    let Ok(text) = std::fs::read_to_string(dst_file) else {
+        return Ok(());
+    };
+    let mut updated = text.clone();
+    if updated.contains(packed_prefix) {
+        updated = updated.replace(packed_prefix, dest_prefix);
+    }
+    let is_json = dst_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if is_json && packed_prefix.contains('\\') {
+        let escaped_from = packed_prefix.replace('\\', "\\\\");
+        if updated.contains(&escaped_from) {
+            let escaped_to = dest_prefix.replace('\\', "\\\\");
+            updated = updated.replace(&escaped_from, &escaped_to);
+        }
+    }
+    if updated == text {
+        return Ok(());
+    }
+    let mut tmp_name = dst_file.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".{}.cook-rewrite", std::process::id()));
+    let tmp_path = dst_file.with_file_name(tmp_name);
+    if let Err(err) = std::fs::write(&tmp_path, updated.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    let writable_mode = src_mode.map(|bits| (bits & 0o777) | 0o200);
+    let _ = crate::platform::fs::permissions::restore_mode(&tmp_path, writable_mode);
+    if let Some(mtime) = src_mtime {
+        let _ = zccache::core::mtime::stamp_mtime(&tmp_path, mtime);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, dst_file) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Best-effort detection of the `CARGO_HOME` path recorded in dependency `.d`
@@ -144,7 +340,7 @@ pub fn hydrate_via_unpacked_reflink(
 pub fn detect_packed_cargo_home(unpacked_base: &Path) -> Option<PathBuf> {
     const MARKERS: [&str; 2] = ["/registry/src/", "\\registry\\src\\"];
     for entry in kernal_api::fs::DirectoryWalk::new(unpacked_base.to_path_buf())
-        .max_depth(4)
+        .max_depth(7)
         .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
         .walk()
     {
