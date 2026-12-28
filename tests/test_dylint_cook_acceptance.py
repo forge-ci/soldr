@@ -79,3 +79,18 @@ def test_dylint_cook_workflow_passes_github_token_to_setup_uv() -> None:
     ]
     assert len(uv_steps) == 1
     assert uv_steps[0].get("with", {}).get("github-token") == "${{ github.token }}"
+
+
+def test_cook_harness_deletes_intermediate_tarballs_and_disables_incremental() -> None:
+    """Reclaim multi-GiB tarballs immediately after extraction so real_dylint
+    never trips the 5 GiB free-space block threshold."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "export CARGO_INCREMENTAL=0" in source
+    assert "rm -f /tmp/dylint-cook/restored.tar" in source
+    assert "rm -f /tmp/dylint-cook/restored-tests.tar" in source
+    assert source.index("tar -xf /tmp/dylint-cook/restored.tar") < source.index(
+        "rm -f /tmp/dylint-cook/restored.tar"
+    )
+    assert source.index("tar -xf /tmp/dylint-cook/restored-tests.tar") < source.index(
+        "rm -f /tmp/dylint-cook/restored-tests.tar"
+    )

@@ -36,9 +36,14 @@ BASH = r"""
 set -euo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export CARGO_HOME=/root/.cargo
+export CARGO_INCREMENTAL=0
 export SOLDR_CACHE_DIR=/tmp/dylint-acceptance/cache
 export SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS=120000
 export SOLDR_FORCE_MANAGED_CARGO_SUBCOMMANDS=1
+# This acceptance matrix verifies zccache object-cache hits across clean
+# targets and sibling worktrees; keep Dylint verdict replay disabled so the
+# verdict layer does not short-circuit sibling_worktree before zccache runs.
+export SOLDR_VERDICTS=off
 rm -rf /tmp/dylint-acceptance
 mkdir -p /tmp/dylint-acceptance/diagnostics
 SOLDR=/target/debug/soldr

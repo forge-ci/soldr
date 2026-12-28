@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH = r"""
 set -euo pipefail
 export CARGO_HOME=/root/.cargo
+export CARGO_INCREMENTAL=0
 # The copied fixture is a separate workspace and cannot inherit Soldr's dev profile.
 export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export CARGO_PROFILE_DEV_STRIP=none
@@ -150,6 +151,7 @@ tar -cf /tmp/dylint-cook/restored.tar target/dylint
 rm -rf target
 mkdir target
 tar -xf /tmp/dylint-cook/restored.tar
+rm -f /tmp/dylint-cook/restored.tar
 run_case warm_restored_target --workspace --all-targets
 
 rm -rf target
@@ -164,6 +166,7 @@ tar -cf /tmp/dylint-cook/restored-tests.tar target/dylint
 rm -rf target
 mkdir target
 tar -xf /tmp/dylint-cook/restored-tests.tar
+rm -f /tmp/dylint-cook/restored-tests.tar
 run_case tests_warm_restored_target --workspace --tests --tree tests
 
 # tests_object_cache_only MUST miss - a warm per-unit object store is not

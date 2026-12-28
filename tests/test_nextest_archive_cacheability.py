@@ -201,6 +201,32 @@ def test_clean_warm_run_passes() -> None:
     assert evaluate_warm_result(warm(hits=900, misses=0), [], FIRST_PARTY) == []
 
 
+def test_harness_reclaims_disk_and_disables_incremental_artifacts() -> None:
+    """Prevent ENOSPC (os error 28) during cold nextest archive builds."""
+    script = cacheability.BASH_SCRIPT
+    assert "export CARGO_INCREMENTAL=0" in script
+    assert "CARGO_PROFILE_DEV_DEBUG=line-tables-only" in script
+    assert "rm -rf /root/.soldr/bootstrap-target" in script
+    assert 'rm -f "$ARCHIVE_DIR/cold-tests.tar.zst"' in script
+    assert "df -h" in script
+
+
+def test_nextest_cacheability_workflow_passes_github_token_to_setup_uv() -> None:
+    """Sibling sweep of soldr#5400: authenticate setup-uv against GitHub API."""
+    import yaml
+
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "nextest-cacheability.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["nextest-cacheability"]["steps"]
+    uv_steps = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert len(uv_steps) == 1
+    assert uv_steps[0].get("with", {}).get("github-token") == "${{ github.token }}"
+
+
 # --------------------------------------------------------------------------
 # The Docker acceptance
 # --------------------------------------------------------------------------

@@ -138,3 +138,12 @@ def test_killed_symbol_smoke_never_races_first_toolchain_acquisition() -> None:
         "the watchdog symbol smoke kills its soldr process; it must run after "
         "the cold case has installed the pinned toolchain"
     )
+
+
+def test_zccache_matrix_disables_verdict_short_circuit_and_incremental() -> None:
+    """The cache acceptance matrix asserts zccache object-cache hits across
+    sibling worktrees; SOLDR_VERDICTS=off prevents the verdict layer from
+    short-circuiting sibling_worktree before zccache executes."""
+    script = dylint_acceptance.BASH
+    assert "export SOLDR_VERDICTS=off" in script
+    assert "export CARGO_INCREMENTAL=0" in script
