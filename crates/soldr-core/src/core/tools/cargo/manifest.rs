@@ -87,6 +87,8 @@ impl ToolManifest for Manifest<'_> {
 pub(crate) fn render_gc_clean_args(req: &CargoGcCleanRequest) -> Vec<String> {
     let mut args = vec!["-Zgc".to_owned(), "clean".to_owned(), "gc".to_owned()];
     for (flag, value) in [
+        ("--max-src-age", req.max_src_age.as_deref()),
+        ("--max-crate-age", req.max_crate_age.as_deref()),
         ("--max-index-age", req.max_index_age.as_deref()),
         ("--max-git-co-age", req.max_git_co_age.as_deref()),
         ("--max-git-db-age", req.max_git_db_age.as_deref()),
@@ -537,5 +539,43 @@ mod tests {
                 "--force",
             ]
         );
+    }
+
+    #[test]
+    fn gc_clean_renders_all_age_size_and_dry_run_flags() {
+        let req = CargoGcCleanRequest {
+            max_src_age: Some("7 days".into()),
+            max_crate_age: Some("14 days".into()),
+            max_index_age: Some("30 days".into()),
+            max_git_co_age: Some("7 days".into()),
+            max_git_db_age: Some("60 days".into()),
+            max_download_age: Some("90 days".into()),
+            max_src_size: Some("1G".into()),
+            max_crate_size: Some("2G".into()),
+            max_git_size: Some("3G".into()),
+            max_download_size: Some("4G".into()),
+            dry_run: true,
+        };
+        let expected = vec![
+            "-Zgc",
+            "clean",
+            "gc",
+            "--max-src-age=7 days",
+            "--max-crate-age=14 days",
+            "--max-index-age=30 days",
+            "--max-git-co-age=7 days",
+            "--max-git-db-age=60 days",
+            "--max-download-age=90 days",
+            "--max-src-size=1G",
+            "--max-crate-size=2G",
+            "--max-git-size=3G",
+            "--max-download-size=4G",
+            "--dry-run",
+        ];
+        assert_eq!(req.rendered_args(), expected);
+
+        let manifest = Manifest::new(CargoOptions::default());
+        let cmd = manifest.render(CargoRequest::GcClean(&req));
+        assert_eq!(args_of(&cmd), expected);
     }
 }

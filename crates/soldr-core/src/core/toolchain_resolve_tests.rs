@@ -544,3 +544,19 @@ fn detect_runtime_rustc_triple_accepts_real_host_rustc() {
         "unexpected real rustc host-tuple: {triple}"
     );
 }
+
+#[test]
+fn resolve_runtime_rustc_returns_none_when_rustup_is_missing_and_toolchain_is_explicit() {
+    let _env_lock = lock_env();
+    let empty_dir = TemporaryDirectory::new().unwrap();
+
+    let _path = EnvVarGuard::set(
+        crate::core::EnvKey::Path,
+        std::env::join_paths([empty_dir.path()]).unwrap(),
+    );
+    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
+    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+    let _rustup_toolchain = EnvVarGuard::set(crate::core::EnvKey::RustupToolchain, "stable");
+
+    assert_eq!(resolve_runtime_rustc(None), None);
+}

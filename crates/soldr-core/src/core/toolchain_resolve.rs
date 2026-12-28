@@ -458,13 +458,12 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
         tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
         toolchain: None,
     });
-    if let Ok(output) = crate::core::command_output_with_timeout(&mut rustup, "rustup which rustc")
-    {
-        if output.status.success() {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Some(PathBuf::from(path));
-            }
+    let output =
+        crate::core::command_output_with_timeout(&mut rustup, "rustup which rustc").ok()?;
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
         }
     }
 
