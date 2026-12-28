@@ -180,13 +180,63 @@ fn memory_cap(target: Target, available: u64, memory_limit: Option<u64>) -> (usi
     (usize::try_from(slots).unwrap_or(usize::MAX), input)
 }
 
+/// Maximum effective LLVM worker parallelism priced by [`codegen_cost`] for
+/// incremental debug builds (soldr#5768, T6-9). Cargo passes `-C incremental=`
+/// without `-C codegen-units`, which defaults rustc to 256 small incremental
+/// shards; charging all 128 cores (18 units / 9 slots) starved 128-core hosts
+/// down to 7 concurrent compiles. Capping incremental builds to 16 effective
+/// workers yields `<= 4` units (2 slots; `<= 6` even with LTO), matching
+/// non-incremental defaults while measured unit memory history still weights
+/// genuinely heavy crates.
+const MAX_INCREMENTAL_CODEGEN_WORKERS: usize = 16;
+
+/// Sustained `full` memory PSI percentage required to block growth or shrink
+/// when the host has no binding cgroup memory cap and abundant `MemAvailable`
+/// (>= 25% of effective memory limit, soldr#5768 T6-9).
+const ABUNDANT_MEMORY_PSI_FULL_THRESHOLD: f64 = 5.0;
+
+fn abundant_unbounded_memory(signals: HostPressure) -> bool {
+    if signals.available_is_cgroup {
+        return false;
+    }
+    let (Some(available), Some(limit)) = (
+        signals.available_bytes,
+        signals.effective_memory_limit_bytes.filter(|&b| b > 0),
+    ) else {
+        return false;
+    };
+    available >= limit / 4
+}
+
+fn memory_psi_blocks_growth(
+    signals: HostPressure,
+    psi: crate::platform::host::pressure::Pressure,
+) -> bool {
+    if abundant_unbounded_memory(signals) {
+        psi.full >= ABUNDANT_MEMORY_PSI_FULL_THRESHOLD
+    } else {
+        psi.at_least(1.0, 0.25)
+    }
+}
+
+fn memory_psi_saturates(
+    signals: HostPressure,
+    psi: crate::platform::host::pressure::Pressure,
+) -> bool {
+    if abundant_unbounded_memory(signals) {
+        psi.full >= ABUNDANT_MEMORY_PSI_FULL_THRESHOLD
+    } else {
+        psi.at_least(4.0, 1.0)
+    }
+}
+
 fn growth_blocker(signals: HostPressure) -> Option<&'static str> {
     if signals
         .cgroup_memory
-        .is_some_and(|psi| psi.at_least(1.0, 0.25))
+        .is_some_and(|psi| memory_psi_blocks_growth(signals, psi))
     {
         Some("cgroup memory PSI")
-    } else if signals.memory.at_least(1.0, 0.25) {
+    } else if memory_psi_blocks_growth(signals, signals.memory) {
         Some("host memory PSI")
     } else if signals.io.at_least(5.0, 1.0) {
         Some("I/O pressure")
@@ -237,10 +287,10 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     }
     let cgroup_memory_pressure = signals
         .cgroup_memory
-        .is_some_and(|psi| psi.at_least(4.0, 1.0));
+        .is_some_and(|psi| memory_psi_saturates(signals, psi));
     let saturation = if cgroup_memory_pressure {
         Some("cgroup memory PSI")
-    } else if signals.memory.at_least(4.0, 1.0) {
+    } else if memory_psi_saturates(signals, signals.memory) {
         Some("host memory PSI")
     } else if signals.io.at_least(12.0, 3.0) {
         Some("I/O pressure")
@@ -290,7 +340,12 @@ pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool 
 
 pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
     let options = crate::memory_estimate::codegen_options(args);
-    let workers = options.units().max(1) as usize;
+    let raw_workers = options.units().max(1) as usize;
+    let workers = if options.incremental() {
+        raw_workers.min(MAX_INCREMENTAL_CODEGEN_WORKERS)
+    } else {
+        raw_workers
+    };
     let lto_extra = match options.lto() {
         crate::memory_estimate::LtoMode::Off => 0,
         crate::memory_estimate::LtoMode::Thin => 1,

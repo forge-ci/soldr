@@ -14,8 +14,9 @@ use crate::cache_lib::gc_policy::{
     DAEMON_EVENTS_PRESSURE_AGE,
 };
 use crate::cache_lib::state_store::{
-    idle_wal_checkpoint_passive_in, open_db, reclaim_state_db_pages_in, BuildsDomain,
-    CliStateDomain, CookDomain, DbDomain, DbPath, EventsDomain, StateDbHandle, TargetsDomain,
+    idle_wal_checkpoint_passive_in, idle_wal_truncate_if_oversized, open_db,
+    reclaim_state_db_pages_in, BuildsDomain, CliStateDomain, CookDomain, DbDomain, DbPath,
+    EventsDomain, StateDbHandle, TargetsDomain, IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
 };
 use crate::core::SoldrPaths;
 use crate::daemon::db_prune::{prune_builds_chunk_in, prune_events_chunk_in, PruneBudget};
@@ -29,6 +30,7 @@ fn unix_millis(now: SystemTime) -> i64 {
 
 fn purge_one_telemetry_store<D: DbDomain>(
     db: &StateDbHandle<D>,
+    db_path: &DbPath<D>,
     label: &str,
     prune: impl FnOnce(&StateDbHandle<D>) -> Result<u64, String>,
     should_yield: &impl Fn() -> bool,
@@ -52,6 +54,17 @@ fn purge_one_telemetry_store<D: DbDomain>(
     if !should_yield() {
         if let Err(error) = idle_wal_checkpoint_passive_in(db, should_yield) {
             errors.push(format!("{label}_wal_checkpoint: {error}"));
+        }
+    }
+    if !should_yield() {
+        // soldr#5768 (T6-2): confirmed-idle pass shrinks any dead high-water
+        // `-wal` tail > 32 MiB via the single centralized truncate boundary.
+        if let Err(error) = idle_wal_truncate_if_oversized(
+            db_path.as_path(),
+            IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
+            should_yield,
+        ) {
+            errors.push(format!("{label}_wal_truncate: {error}"));
         }
     }
 }
@@ -104,6 +117,7 @@ pub(super) fn run_idle_state_db_purge(
         match open_db::<EventsDomain>(&events_db_path) {
             Ok(db) => purge_one_telemetry_store(
                 &db,
+                &events_db_path,
                 "events",
                 |db| {
                     prune_events_chunk_in(
@@ -128,6 +142,7 @@ pub(super) fn run_idle_state_db_purge(
         match open_db::<BuildsDomain>(builds_db_path) {
             Ok(db) => purge_one_telemetry_store(
                 &db,
+                builds_db_path,
                 "builds",
                 |db| {
                     prune_builds_chunk_in(
@@ -183,9 +198,8 @@ fn checkpoint_auxiliary_wal_store<D: DbDomain>(
     outcome: &mut ComponentOutcome,
     errors: &mut Vec<String>,
 ) {
-    // soldr#5081: passively checkpoint and reclaim freed pages on the remaining
-    // WAL stores (`targets.sqlite3`, `cook.sqlite3`, `state.sqlite3`) so their
-    // `-wal` files stay bounded when `wal_autocheckpoint=0` is active.
+    // soldr#5081, soldr#5768 (T6-2): passively checkpoint, reclaim freed pages,
+    // and truncate oversized dead WAL tails (> 32 MiB) when confirmed idle.
     if db_path.exists() && !should_yield() {
         match open_db::<D>(db_path) {
             Ok(db) => {
@@ -197,9 +211,65 @@ fn checkpoint_auxiliary_wal_store<D: DbDomain>(
                 if let Err(error) = idle_wal_checkpoint_passive_in(&db, should_yield) {
                     errors.push(format!("{label}_wal_checkpoint: {error}"));
                 }
+                drop(db);
+                if !should_yield() {
+                    if let Err(error) = idle_wal_truncate_if_oversized(
+                        db_path.as_path(),
+                        IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
+                        should_yield,
+                    ) {
+                        errors.push(format!("{label}_wal_truncate: {error}"));
+                    }
+                }
             }
             Err(error) => errors.push(format!("{label}: {error}")),
         }
+    }
+}
+
+/// Build-safe non-blocking `PRAGMA wal_checkpoint(PASSIVE)` across every
+/// existing SQLite state store (soldr#5768, T6-1).
+///
+/// `PASSIVE` checkpoints never acquire exclusive locks and yield natively to
+/// active WAL readers in SQLite, making them safe to run inside `build_safe_gc`
+/// while builds hold `build_active`.
+pub(super) fn checkpoint_all_wal_stores_passive(
+    paths: &SoldrPaths,
+    builds_db_path: &DbPath<BuildsDomain>,
+    should_yield: &dyn Fn() -> bool,
+) -> ComponentOutcome {
+    let mut errors = Vec::new();
+    let events_db_path = crate::cache_lib::events_db(paths);
+    let targets_db_path = crate::cache_lib::targets_db(paths);
+    let cook_db_path = crate::cache_lib::cook_db(paths);
+    let cli_state_db_path = crate::cache_lib::cli_state_db(paths);
+    checkpoint_one_passive("events", &events_db_path, should_yield, &mut errors);
+    checkpoint_one_passive("builds", builds_db_path, should_yield, &mut errors);
+    checkpoint_one_passive("targets", &targets_db_path, should_yield, &mut errors);
+    checkpoint_one_passive("cook", &cook_db_path, should_yield, &mut errors);
+    checkpoint_one_passive("state", &cli_state_db_path, should_yield, &mut errors);
+    ComponentOutcome {
+        error: (!errors.is_empty()).then(|| errors.join("; ")),
+        ..ComponentOutcome::default()
+    }
+}
+
+fn checkpoint_one_passive<D: DbDomain>(
+    label: &str,
+    db_path: &DbPath<D>,
+    should_yield: &dyn Fn() -> bool,
+    errors: &mut Vec<String>,
+) {
+    if !db_path.exists() || should_yield() {
+        return;
+    }
+    match open_db::<D>(db_path) {
+        Ok(db) => {
+            if let Err(error) = idle_wal_checkpoint_passive_in(&db, should_yield) {
+                errors.push(format!("{label}_wal_checkpoint: {error}"));
+            }
+        }
+        Err(error) => errors.push(format!("{label}: {error}")),
     }
 }
 

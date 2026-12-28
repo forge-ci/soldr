@@ -21,7 +21,8 @@
 
 use super::sqlite_open::{self, ReadOnlyConn, WalReadWriteConn};
 pub use super::sqlite_open::{
-    describe_sqlite_error, idle_wal_checkpoint_passive_in, is_busy, retry_write_txn,
+    describe_sqlite_error, idle_wal_checkpoint_passive_in, idle_wal_truncate_if_oversized, is_busy,
+    retry_write_txn, IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
 };
 use crate::core::SoldrPaths;
 use kernal_api::log::tracing;
@@ -33,6 +34,15 @@ use std::time::Duration;
 
 /// Default mmap size for high-throughput daemon event/build WAL handles (256 MiB).
 pub const DAEMON_MMAP_SIZE_BYTES: i64 = 268_435_456;
+
+/// Upper bound on SQLite `-wal` file size retained after reset/truncation (16 MiB,
+/// soldr#5768 T6-2).
+pub const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
+
+/// Bounded non-blocking PASSIVE auto-checkpoint threshold in WAL pages
+/// (~8 MiB at SQLite's 4 KiB default page size, soldr#5768 T6-1). Keeps `-wal`
+/// bounded under sustained `build_active` writes without stalling readers.
+pub const WAL_AUTOCHECKPOINT_PAGES: i64 = 2_000;
 
 /// Typed per-domain schema version bitmask stored in `PRAGMA user_version`
 /// (soldr#5096, soldr#5130).
@@ -436,9 +446,20 @@ fn apply_connection_local_pragmas(
 ) -> rusqlite::Result<()> {
     use soldr_platform::durability::DurabilityMode;
     if DurabilityMode::current() == DurabilityMode::Strict {
-        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        conn.execute_batch(&format!(
+            "PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT_BYTES};"
+        ))?;
     } else {
-        conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")?;
+        // soldr#5768 (T6-1, T6-2): bound WAL growth even under sustained
+        // `build_active` writes via non-blocking PASSIVE auto-checkpointing
+        // (~8 MiB) and cap retained WAL tails to 16 MiB via journal_size_limit,
+        // while keeping `NO_CKPT_ON_CLOSE` so short-lived opens never stall on
+        // close.
+        conn.execute_batch(&format!(
+            "PRAGMA synchronous=OFF; \
+             PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}; \
+             PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT_BYTES};"
+        ))?;
         conn.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,

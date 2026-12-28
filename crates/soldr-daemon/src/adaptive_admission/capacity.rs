@@ -11,11 +11,30 @@ use crate::core::wire::proto::WireAdaptiveAdmission;
 use crate::platform::sync::Mutex;
 use kernal_api::rt::tokio::sync::Notify;
 
+/// Maximum consecutive lint-tier compile grants while an ordinary waiter is
+/// queued before guaranteeing an ordinary turn (soldr#5768, T6-9).
+const MAX_CONSECUTIVE_LINT_GRANTS: u32 = 3;
+
+/// Wait age after which an ordinary waiter is promoted into the high-priority
+/// tier so ordinary builds can never starve behind lint bursts (soldr#5768, T6-9).
+const ORDINARY_PROMOTION_AGE: Duration = Duration::from_secs(15);
+
+/// Maximum smaller backfill grants that may bypass a blocked heavy head waiter
+/// before holding free units to guarantee bounded progress (soldr#5768, T6-9).
+const MAX_BACKFILLS_PER_HEAD: u32 = 8;
+
+/// Wait age after which a blocked heavy head waiter reserves free capacity so
+/// running compiles drain and admit it promptly (soldr#5768, T6-9).
+const HEAVY_RESERVATION_AGE: Duration = Duration::from_secs(10);
+
 #[derive(Debug)]
 struct CompileWaiter {
     id: u64,
     session: String,
     lint: bool,
+    demand: Demand,
+    enqueued_at: Instant,
+    backfills_bypassed: u32,
     notify: Arc<Notify>,
 }
 
@@ -86,46 +105,12 @@ struct State {
     quiet_since: Option<Instant>,
     active_by_session: HashMap<String, usize>,
     next_waiter_id: u64,
+    consecutive_lint_grants: u32,
     compile_waiters: Vec<CompileWaiter>,
     resident_waiters: Vec<ResidentWaiter>,
 }
 
 impl State {
-    /// Choose the next compile waiter: lint-priority waiters always rank ahead
-    /// of ordinary waiters (soldr#4218); within each tier, apply per-session
-    /// fair share (soldr#3814) by picking the FIFO head of each distinct
-    /// session with the fewest active compile units.
-    fn pick_next_waiter_index(&self) -> Option<usize> {
-        let pick_tier = |want_lint: bool| -> Option<usize> {
-            let mut seen_sessions = HashSet::new();
-            let mut best: Option<(usize, usize)> = None;
-            for (idx, waiter) in self.compile_waiters.iter().enumerate() {
-                if waiter.lint != want_lint {
-                    continue;
-                }
-                if !seen_sessions.insert(waiter.session.as_str()) {
-                    continue;
-                }
-                let active = self
-                    .active_by_session
-                    .get(&waiter.session)
-                    .copied()
-                    .unwrap_or(0);
-                if best.is_none_or(|(_, best_active)| active < best_active) {
-                    best = Some((idx, active));
-                }
-            }
-            best.map(|(idx, _)| idx)
-        };
-        pick_tier(true).or_else(|| pick_tier(false))
-    }
-
-    fn wake_next_compile_waiter(&self) {
-        if let Some(idx) = self.pick_next_waiter_index() {
-            self.compile_waiters[idx].notify.notify_one();
-        }
-    }
-
     fn pick_next_resident_waiter_index(&self) -> Option<usize> {
         self.resident_waiters
             .iter()
@@ -153,7 +138,8 @@ impl Drop for CompileWaiterGuard {
         }
         let mut state = self.capacity.state.lock();
         state.compile_waiters.retain(|w| w.id != self.id);
-        state.wake_next_compile_waiter();
+        self.capacity
+            .wake_next_compile_waiter_locked(&state, Instant::now());
     }
 }
 
@@ -189,9 +175,110 @@ impl Capacity {
                 quiet_since: None,
                 active_by_session: HashMap::new(),
                 next_waiter_id: 1,
+                consecutive_lint_grants: 0,
                 compile_waiters: Vec::new(),
                 resident_waiters: Vec::new(),
             }),
+        }
+    }
+
+    /// Units a compile waiter would actually reserve at `state`'s current limit
+    /// (matching [`Self::try_acquire_locked`]).
+    fn effective_compile_units(&self, state: &State, demand: Demand) -> usize {
+        let total = state.limit.slots() * self.units_per_slot();
+        let requested = demand.units(total, self.ceiling_units());
+        requested.min(total.saturating_sub(state.resident).max(1))
+    }
+
+    /// Choose the next compile waiter with:
+    /// 1. Bounded lint-priority fairness + age promotion (soldr#4218, soldr#5768 T6-9):
+    ///    lint ranks ahead of ordinary work by default, but after
+    ///    [`MAX_CONSECUTIVE_LINT_GRANTS`] consecutive lint admissions while an
+    ///    ordinary waiter is queued — or once an ordinary waiter has waited
+    ///    `>= ORDINARY_PROMOTION_AGE` — ordinary work is promoted so it can
+    ///    never starve.
+    /// 2. Per-session fair share within each tier (soldr#3814).
+    /// 3. Non-HOL backfilling (soldr#5768 T6-9): if the highest-priority head
+    ///    waiter does not fit in currently free units and has not yet hit its
+    ///    reservation threshold ([`MAX_BACKFILLS_PER_HEAD`] or
+    ///    [`HEAVY_RESERVATION_AGE`]), select the highest-priority waiter that
+    ///    fits, returning `Some(head.id)` so its bypass counter advances on
+    ///    admission and heavy waiters retain bounded progress.
+    fn pick_next_waiter_index_locked(
+        &self,
+        state: &State,
+        now: Instant,
+    ) -> Option<(usize, Option<u64>)> {
+        if state.compile_waiters.is_empty() {
+            return None;
+        }
+        let total = state.limit.slots() * self.units_per_slot();
+        let free_units = total.saturating_sub(self.held_units(state));
+        let can_admit = state.running < self.target.ceiling;
+        let has_ordinary = state.compile_waiters.iter().any(|w| !w.lint);
+        let force_ordinary =
+            has_ordinary && state.consecutive_lint_grants >= MAX_CONSECUTIVE_LINT_GRANTS;
+
+        let is_high_tier = |waiter: &CompileWaiter| -> bool {
+            if force_ordinary {
+                !waiter.lint
+            } else {
+                waiter.lint
+                    || now.saturating_duration_since(waiter.enqueued_at) >= ORDINARY_PROMOTION_AGE
+            }
+        };
+
+        let pick_tier = |want_high: bool, only_fitting: bool| -> Option<usize> {
+            let mut seen_sessions = HashSet::new();
+            let mut best: Option<(usize, usize)> = None;
+            for (idx, waiter) in state.compile_waiters.iter().enumerate() {
+                if is_high_tier(waiter) != want_high {
+                    continue;
+                }
+                if only_fitting
+                    && (!can_admit
+                        || self.effective_compile_units(state, waiter.demand) > free_units)
+                {
+                    continue;
+                }
+                if !seen_sessions.insert(waiter.session.as_str()) {
+                    continue;
+                }
+                let active = state
+                    .active_by_session
+                    .get(&waiter.session)
+                    .copied()
+                    .unwrap_or(0);
+                if best.is_none_or(|(_, best_active)| active < best_active) {
+                    best = Some((idx, active));
+                }
+            }
+            best.map(|(idx, _)| idx)
+        };
+
+        let head_idx = pick_tier(true, false).or_else(|| pick_tier(false, false))?;
+        if !can_admit {
+            return Some((head_idx, None));
+        }
+        let head = &state.compile_waiters[head_idx];
+        let head_units = self.effective_compile_units(state, head.demand);
+        if head_units <= free_units {
+            return Some((head_idx, None));
+        }
+        let head_reserving = head.backfills_bypassed >= MAX_BACKFILLS_PER_HEAD
+            || now.saturating_duration_since(head.enqueued_at) >= HEAVY_RESERVATION_AGE;
+        if head_reserving {
+            return Some((head_idx, None));
+        }
+        if let Some(fit_idx) = pick_tier(true, true).or_else(|| pick_tier(false, true)) {
+            return Some((fit_idx, Some(head.id)));
+        }
+        Some((head_idx, None))
+    }
+
+    fn wake_next_compile_waiter_locked(&self, state: &State, now: Instant) {
+        if let Some((idx, _)) = self.pick_next_waiter_index_locked(state, now) {
+            state.compile_waiters[idx].notify.notify_one();
         }
     }
 
@@ -270,61 +357,76 @@ impl Capacity {
         lint: bool,
     ) -> Permit {
         let demand = demand.into();
+        if resident {
+            return self.acquire_resident_permit(demand, lint).await;
+        }
+        self.acquire_compile_permit(demand, session, lint).await
+    }
+
+    async fn acquire_resident_permit(self: &Arc<Self>, demand: Demand, lint: bool) -> Permit {
         // Resident reservations stay on their own queue so a waiting lease
         // cannot block compilers submitted by an existing lease, while still
         // letting lint-priority leases overtake queued ordinary leases.
-        if resident {
-            let (waiter_id, notify) = {
+        let (waiter_id, notify) = {
+            let mut state = self.state.lock();
+            if state.resident_waiters.is_empty() {
+                if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "") {
+                    return permit;
+                }
+            }
+            let id = state.next_waiter_id;
+            state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
+            let notify = Arc::new(Notify::new());
+            state.resident_waiters.push(ResidentWaiter {
+                id,
+                lint,
+                notify: notify.clone(),
+            });
+            state.wake_next_resident_waiter();
+            (id, notify)
+        };
+
+        let mut guard = ResidentWaiterGuard {
+            capacity: self.clone(),
+            id: waiter_id,
+            armed: true,
+        };
+        loop {
+            {
                 let mut state = self.state.lock();
-                if state.resident_waiters.is_empty() {
+                let is_selected = state
+                    .pick_next_resident_waiter_index()
+                    .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
+                if is_selected {
                     if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "") {
+                        state.resident_waiters.retain(|w| w.id != waiter_id);
+                        state.wake_next_resident_waiter();
+                        guard.armed = false;
                         return permit;
                     }
                 }
-                let id = state.next_waiter_id;
-                state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
-                let notify = Arc::new(Notify::new());
-                state.resident_waiters.push(ResidentWaiter {
-                    id,
-                    lint,
-                    notify: notify.clone(),
-                });
-                state.wake_next_resident_waiter();
-                (id, notify)
-            };
-
-            let mut guard = ResidentWaiterGuard {
-                capacity: self.clone(),
-                id: waiter_id,
-                armed: true,
-            };
-            loop {
-                {
-                    let mut state = self.state.lock();
-                    let is_selected = state
-                        .pick_next_resident_waiter_index()
-                        .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
-                    if is_selected {
-                        if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "")
-                        {
-                            state.resident_waiters.retain(|w| w.id != waiter_id);
-                            state.wake_next_resident_waiter();
-                            guard.armed = false;
-                            return permit;
-                        }
-                    }
-                }
-                notify.notified().await;
             }
+            notify.notified().await;
         }
+    }
 
+    async fn acquire_compile_permit(
+        self: &Arc<Self>,
+        demand: Demand,
+        session: Option<&str>,
+        lint: bool,
+    ) -> Permit {
         let session_key = session.filter(|s| !s.is_empty()).unwrap_or("").to_string();
         let (waiter_id, notify) = {
             let mut state = self.state.lock();
+            let now = Instant::now();
             if state.compile_waiters.is_empty() {
                 if let Some(permit) =
                     self.try_acquire_locked(&mut state, demand, false, &session_key)
                 {
+                    if !lint {
+                        state.consecutive_lint_grants = 0;
+                    }
                     return permit;
                 }
             }
@@ -335,9 +437,12 @@ impl Capacity {
                 id,
                 session: session_key.clone(),
                 lint,
+                demand,
+                enqueued_at: now,
+                backfills_bypassed: 0,
                 notify: notify.clone(),
             });
-            state.wake_next_compile_waiter();
+            self.wake_next_compile_waiter_locked(&state, now);
             (id, notify)
         };
 
@@ -349,22 +454,55 @@ impl Capacity {
         loop {
             {
                 let mut state = self.state.lock();
-                let is_selected = state
-                    .pick_next_waiter_index()
-                    .is_some_and(|idx| state.compile_waiters[idx].id == waiter_id);
-                if is_selected {
-                    if let Some(permit) =
-                        self.try_acquire_locked(&mut state, demand, false, &session_key)
-                    {
-                        state.compile_waiters.retain(|w| w.id != waiter_id);
-                        state.wake_next_compile_waiter();
-                        guard.armed = false;
-                        return permit;
+                let now = Instant::now();
+                if let Some((idx, bypassed_head_id)) =
+                    self.pick_next_waiter_index_locked(&state, now)
+                {
+                    if state.compile_waiters[idx].id == waiter_id {
+                        if let Some(permit) =
+                            self.try_acquire_locked(&mut state, demand, false, &session_key)
+                        {
+                            self.complete_compile_waiter_locked(
+                                &mut state,
+                                waiter_id,
+                                lint,
+                                bypassed_head_id,
+                                now,
+                            );
+                            guard.armed = false;
+                            return permit;
+                        }
                     }
                 }
             }
             notify.notified().await;
         }
+    }
+
+    fn complete_compile_waiter_locked(
+        &self,
+        state: &mut State,
+        waiter_id: u64,
+        lint: bool,
+        bypassed_head_id: Option<u64>,
+        now: Instant,
+    ) {
+        if let Some(head_id) = bypassed_head_id {
+            if let Some(head) = state.compile_waiters.iter_mut().find(|w| w.id == head_id) {
+                head.backfills_bypassed = head.backfills_bypassed.saturating_add(1);
+            }
+        }
+        let other_ordinary_waiting = state
+            .compile_waiters
+            .iter()
+            .any(|w| w.id != waiter_id && !w.lint);
+        if lint && other_ordinary_waiting {
+            state.consecutive_lint_grants = state.consecutive_lint_grants.saturating_add(1);
+        } else {
+            state.consecutive_lint_grants = 0;
+        }
+        state.compile_waiters.retain(|w| w.id != waiter_id);
+        self.wake_next_compile_waiter_locked(state, now);
     }
 
     fn try_acquire_locked(
@@ -485,7 +623,7 @@ impl Capacity {
         if decision.limit != state.limit {
             state.limit = decision.limit;
             state.changed = now;
-            state.wake_next_compile_waiter();
+            self.wake_next_compile_waiter_locked(&state, now);
             state.wake_next_resident_waiter();
         }
     }
@@ -564,7 +702,8 @@ impl Drop for Permit {
         if let Some(request) = self.request {
             crate::admission_progress::release(request);
         }
-        state.wake_next_compile_waiter();
+        self.capacity
+            .wake_next_compile_waiter_locked(&state, Instant::now());
         state.wake_next_resident_waiter();
     }
 }
@@ -978,5 +1117,209 @@ mod tests {
             .expect("next task ok");
         drop(permit);
         assert_eq!(capacity.available_permits(), 1);
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-9): a continuous stream of lint waiters
+    /// must not starve a queued ordinary waiter — after bounded consecutive
+    /// lint grants (`MAX_CONSECUTIVE_LINT_GRANTS`), the ordinary waiter is
+    /// promoted and admitted promptly.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn ordinary_waiter_is_not_starved_behind_continuous_lint_stream() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 1,
+            ceiling: 1,
+            memory: Default::default(),
+            logical_cpus: 1,
+        }));
+        let mut holder = capacity
+            .acquire_for_session_with_priority(1, false, Some("init"), false)
+            .await;
+
+        let ordinary = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            async move {
+                capacity
+                    .acquire_for_session_with_priority(1, false, Some("ordinary"), false)
+                    .await
+            }
+        });
+        kernal_api::rt::tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
+
+        // Continuously enqueue fresh lint waiters on every release.
+        let mut lint_grants = 0usize;
+        let mut ordinary_admitted = false;
+        let mut pending_lints = Vec::new();
+        for round in 0..10 {
+            let cap = capacity.clone();
+            let sess = format!("lint-{round}");
+            pending_lints.push(kernal_api::rt::tokio::spawn(async move {
+                cap.acquire_for_session_with_priority(1, false, Some(&sess), true)
+                    .await
+            }));
+            kernal_api::rt::tokio::task::yield_now().await;
+            kernal_api::rt::tokio::task::yield_now().await;
+
+            drop(holder);
+            kernal_api::rt::tokio::task::yield_now().await;
+            kernal_api::rt::tokio::task::yield_now().await;
+
+            if ordinary.is_finished() {
+                let p = ordinary.await.expect("ordinary task ok");
+                drop(p);
+                ordinary_admitted = true;
+                break;
+            }
+            // One of the lint tasks got the slot; drain whichever finished and
+            // treat it as the next holder.
+            let pos = pending_lints
+                .iter()
+                .position(|h| h.is_finished())
+                .expect("a lint task must have acquired the freed slot");
+            holder = pending_lints.swap_remove(pos).await.expect("lint task ok");
+            lint_grants += 1;
+        }
+        assert!(
+            ordinary_admitted,
+            "ordinary waiter must be admitted despite continuous lint arrivals"
+        );
+        assert!(
+            lint_grants <= MAX_CONSECUTIVE_LINT_GRANTS as usize,
+            "ordinary waiter should wait at most {MAX_CONSECUTIVE_LINT_GRANTS} lint grants, waited {lint_grants}"
+        );
+        for h in pending_lints {
+            h.abort();
+            let _ = h.await;
+        }
+        assert_eq!(capacity.available_permits(), 1);
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-9): an ordinary waiter aged past
+    /// `ORDINARY_PROMOTION_AGE` is promoted into the high-priority tier even
+    /// before `MAX_CONSECUTIVE_LINT_GRANTS` elapse.
+    #[test]
+    fn aged_ordinary_waiter_is_promoted_to_high_priority_tier() {
+        let capacity = Capacity::new(Target {
+            floor: 1,
+            ceiling: 1,
+            memory: Default::default(),
+            logical_cpus: 1,
+        });
+        let now = Instant::now();
+        let mut state = capacity.state.lock();
+        state.compile_waiters.push(CompileWaiter {
+            id: 1,
+            session: "ordinary".into(),
+            lint: false,
+            demand: Demand::from(1),
+            enqueued_at: now - ORDINARY_PROMOTION_AGE - Duration::from_secs(1),
+            backfills_bypassed: 0,
+            notify: Arc::new(Notify::new()),
+        });
+        state.compile_waiters.push(CompileWaiter {
+            id: 2,
+            session: "lint".into(),
+            lint: true,
+            demand: Demand::from(1),
+            enqueued_at: now,
+            backfills_bypassed: 0,
+            notify: Arc::new(Notify::new()),
+        });
+        let (idx, bypassed) = capacity
+            .pick_next_waiter_index_locked(&state, now)
+            .expect("selected waiter");
+        assert_eq!(state.compile_waiters[idx].id, 1);
+        assert_eq!(bypassed, None);
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-9): a small 1-unit metadata waiter
+    /// backfills immediately when 12 of 132 units are free behind a queued
+    /// 18-unit heavy waiter, while the heavy waiter stops being bypassed after
+    /// `MAX_BACKFILLS_PER_HEAD` so it still makes bounded progress.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn small_waiter_backfills_behind_heavy_waiter_while_preserving_heavy_progress() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 66,
+            ceiling: 512,
+            memory: Default::default(),
+            logical_cpus: 128,
+        }));
+        // Hold 120 of 132 units -> 12 units free.
+        let mut holders = Vec::new();
+        for _ in 0..60 {
+            holders.push(capacity.acquire(2, false).await);
+        }
+        assert_eq!(capacity.status().unwrap().held_units, 120);
+
+        // Queue an 18-unit waiter ahead of a 1-unit metadata waiter.
+        let heavy = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            async move {
+                capacity
+                    .acquire_for_session_with_priority(18, false, Some("heavy"), false)
+                    .await
+            }
+        });
+        kernal_api::rt::tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
+        assert!(
+            !heavy.is_finished(),
+            "18-unit waiter does not fit in 12 units"
+        );
+
+        // 1-unit metadata waiter must backfill immediately without HOL blocking!
+        let small = kernal_api::rt::tokio::time::timeout(
+            Duration::from_secs(2),
+            capacity.acquire_for_session_with_priority(1, false, Some("meta"), false),
+        )
+        .await
+        .expect("1-unit metadata waiter must backfill immediately around blocked 18-unit waiter");
+        assert_eq!(small.units, 1);
+        drop(small);
+
+        // Once the heavy head has been bypassed `MAX_BACKFILLS_PER_HEAD` times,
+        // further small waiters must NOT starve it — releasing running permits
+        // admits the heavy waiter next.
+        for _ in 1..MAX_BACKFILLS_PER_HEAD {
+            let p = kernal_api::rt::tokio::time::timeout(
+                Duration::from_secs(2),
+                capacity.acquire_for_session_with_priority(1, false, Some("meta"), false),
+            )
+            .await
+            .expect("backfill within cap");
+            drop(p);
+        }
+        let mut blocked_small = std::pin::pin!(capacity.acquire_for_session_with_priority(
+            1,
+            false,
+            Some("meta-after-cap"),
+            false,
+        ));
+        assert!(
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                std::task::Poll::Ready(blocked_small.as_mut().poll(cx).is_pending())
+            })
+            .await,
+            "small waiter must yield once heavy waiter reaches its backfill cap"
+        );
+
+        // Free 6 more units (total 18 free) -> heavy waiter acquires immediately!
+        for _ in 0..3 {
+            holders.pop();
+        }
+        let heavy_permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), heavy)
+            .await
+            .expect("heavy waiter must make bounded progress once 18 units are free")
+            .expect("heavy task ok");
+        assert_eq!(heavy_permit.units, 18);
+        drop(heavy_permit);
+
+        let after_heavy =
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), blocked_small)
+                .await
+                .expect("small waiter proceeds after heavy waiter");
+        drop((after_heavy, holders));
+        assert_eq!(capacity.status().unwrap().held_units, 0);
     }
 }

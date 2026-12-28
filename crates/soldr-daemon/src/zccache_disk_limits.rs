@@ -8,7 +8,8 @@ pub(crate) const CACHE_SIZE_BYTES_ENV: &str = "ZCCACHE_CACHE_SIZE_BYTES";
 pub(crate) const CACHE_SIZE_PERCENT_ENV: &str = "ZCCACHE_CACHE_SIZE_PERCENT";
 
 /// Resolve the artifact budget: env override, then `config.toml`
-/// `[zccache].max_size_gb`, then soldr's fixed default (soldr#4028).
+/// `[zccache].max_size_gb`, then zccache's volume-aware dynamic budget
+/// (soldr#4028, soldr#5768).
 pub(super) fn disk_cache_limits_from_env(
     config_max_bytes: Option<u64>,
 ) -> Result<(DiskCacheLimits, EmbeddedDiskPolicy), EmbeddedServiceError> {
@@ -130,5 +131,31 @@ mod disk_limit_tests {
         let (limits, policy) = disk_cache_limits_from_config(None);
         assert_eq!(limits.max_cache_bytes, None);
         assert_eq!(policy.source, "dynamic_5_percent_clamped_40_200_gib");
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-7): an empty `config.toml` delegates
+    /// to zccache's volume-aware dynamic default (`None`, 5% clamped to
+    /// 40–200 GiB) rather than crushing large disks to 25 GiB, while an
+    /// explicit `max_size_gb` in `config.toml` still takes precedence.
+    #[test]
+    fn empty_config_delegates_to_dynamic_volume_budget_while_explicit_cap_wins() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
+        std::fs::create_dir_all(&paths.root).expect("root");
+
+        let default_cfg = paths.load_config().unwrap_or_default();
+        let (limits, policy) = disk_cache_limits_from_config(default_cfg.zccache.max_size_bytes());
+        assert_eq!(limits.max_cache_bytes, None);
+        assert_eq!(policy.source, "dynamic_5_percent_clamped_40_200_gib");
+
+        std::fs::write(
+            paths.root.join("config.toml"),
+            "[zccache]\nmax_size_gb = 64\n",
+        )
+        .expect("write config");
+        let explicit = paths.load_config().expect("parse config");
+        let (limits, policy) = disk_cache_limits_from_config(explicit.zccache.max_size_bytes());
+        assert_eq!(limits.max_cache_bytes, Some(64 << 30));
+        assert_eq!(policy.source, "config_max_size_gb");
     }
 }

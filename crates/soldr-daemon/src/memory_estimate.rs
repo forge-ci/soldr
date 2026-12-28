@@ -36,6 +36,24 @@ const MIB: u64 = 1024 * 1024;
 /// single input. Placeholder until fitted.
 const BASE_BYTES: u64 = 256 * MIB;
 
+/// Maximum size of `admission-estimate.jsonl` before rotating to `.1`
+/// (10 MiB, soldr#5768 T6-6). Bounds disk usage when opt-in logging is enabled.
+pub(crate) const ESTIMATE_LOG_MAX_BYTES: u64 = 10 * MIB;
+
+/// Whether shadow-mode `admission-estimate.jsonl` logging is explicitly opted
+/// in (soldr#5768 T6-6). Disabled by default so hot-path admission never pays
+/// synchronous `--extern` `stat()` + SHA-256 + `open(O_APPEND)` I/O or grows
+/// an unrotated gigabyte log file.
+pub(crate) fn estimate_log_enabled() -> bool {
+    let trace_opt_in = |key: soldr_core::core::EnvKey| {
+        key.var()
+            .ok()
+            .is_some_and(|raw| !raw.trim().is_empty() && !crate::core::is_off_value(&raw))
+    };
+    trace_opt_in(soldr_core::core::EnvKey::SoldrDaemonTrace)
+        || trace_opt_in(soldr_core::core::EnvKey::SoldrLintAdmissionTrace)
+}
+
 /// Weight on the summed bytes of every `--extern` rlib. Placeholder.
 const EXTERN_SUM_WEIGHT: u64 = 2;
 
@@ -132,6 +150,10 @@ impl CodegenOptions {
 
     pub(crate) fn lto(&self) -> LtoMode {
         self.lto
+    }
+
+    pub(crate) fn incremental(&self) -> bool {
+        self.incremental
     }
 }
 
@@ -343,6 +365,29 @@ pub(crate) fn record_with_history(
     exclusive: bool,
     history: Option<crate::daemon::unit_memory_history::UnitMemory>,
 ) {
+    record_with_history_capped(
+        log,
+        args,
+        features,
+        estimate_bytes,
+        exclusive,
+        history,
+        ESTIMATE_LOG_MAX_BYTES,
+    );
+}
+
+/// Bounded rotating appender for `admission-estimate.jsonl` (soldr#5768 T6-6).
+/// When `log` reaches `max_bytes`, rotates it to `<log>.1` (replacing any prior
+/// backup) so total retained shadow telemetry stays bounded at `<= 2 * max_bytes`.
+pub(crate) fn record_with_history_capped(
+    log: &Path,
+    args: &[String],
+    features: &UnitFeatures,
+    estimate_bytes: u64,
+    exclusive: bool,
+    history: Option<crate::daemon::unit_memory_history::UnitMemory>,
+    max_bytes: u64,
+) {
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -369,10 +414,26 @@ pub(crate) fn record_with_history(
     }) else {
         return;
     };
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if max_bytes > 0 {
+        if let Ok(meta) = std::fs::metadata(log) {
+            if meta.len().saturating_add(line.len() as u64 + 1) > max_bytes {
+                let mut rotated = log.as_os_str().to_os_string();
+                rotated.push(".1");
+                let _ = std::fs::rename(log, PathBuf::from(rotated));
+            }
+        }
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log) {
+    let opened = match OpenOptions::new().create(true).append(true).open(log) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = log.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            OpenOptions::new().create(true).append(true).open(log)
+        }
+        Err(error) => Err(error),
+    };
+    if let Ok(mut file) = opened {
         let _ = writeln!(file, "{line}");
     }
 }
