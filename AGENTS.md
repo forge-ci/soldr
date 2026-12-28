@@ -57,7 +57,7 @@ soldr cargo build -p soldr-cli  # Build CLI binary (always route cargo via soldr
 soldr test  # Prescribed host-validation DAG (Clippy + Nextest + Dylint + doctests)
 soldr test -p soldr-cli -- guards  # Scoped Rust guard tests
 soldr lint && soldr lint gate run  # Full Rust + Python lint & static guards (host-only, never bosn)
-./lint  # Python ruff + basedpyright lint
+./lint  # zccache fp cached soldr lint (default: python --check; pass rust|all for Rust)
 uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py -k name  # Named Python test
 ./push  # Lint, prooft-attest, push --force-with-lease, open/reuse PR
 ```
@@ -66,6 +66,7 @@ uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py
 
 - **Draft-PR-First ([`org:forge-ci` `SOUL.md`](https://github.com/forge-ci/.github/blob/main/SOUL.md)):** as soon as you start coding in a worktree, push an initial WIP commit (`--allow-empty` if before first edit) and open a Draft PR (`gh pr create --draft`); keep it Draft until verified and attested (`./push`), then mark Ready (`gh pr ready`).
 - **All Rust & Python commands go through `soldr` / `uv`:** never run bare `cargo`, `rustc`, `rustfmt`, `clippy-driver`, `python`, `python3`, `pip`, or `pip3` in agent shells (enforced by `.clud/settings.json` and `.claude/hooks/tool_guard.py`).
+- **`soldr lint`-only mandate (`forge-ci/ci.yml#775`):** all Rust and Python linting MUST run exclusively through `soldr lint` (no alternative linting strategy); warm SLA `< 120s` (`~12s` target), cached client-side via `zccache fp` (`zccache::fingerprint::TwoLayerCache`).
 - **Toolchain & MSRV:** Rust `1.100.1`, edition 2021, **MSRV 1.100** (two-component train matching `[workspace.package].rust-version`; guarded by `crates/soldr-cli/tests/guards/msrv_doc_matches_manifest.rs`). Dylint `6.6.0` uses the nightly declared in `dylints/soldr_dylints/rust-toolchain.toml` (`nightly-2026-11-13`) — never derived from stable (#2945, #4957). Python `>=3.10`; PyO3 extensions always use `abi3-py310`.
 - **One shipped executable (`argv[0]` multicall):** every shipped binary is the same `soldr` image dispatched by `crates/soldr-cli/src/multicall.rs`; never add a shipped `[[bin]]` (`multicall_bin_layout.rs`; 3 non-shipped test/demo/diag exceptions documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 - **Two build paths (#1010):** `soldr build --target X` is the blessed catalogue-SDK surface (no legacy env opt-out, #2519); `soldr cargo build --target X` is the verbatim legacy passthrough. MSVC is always the Windows default at runtime.
