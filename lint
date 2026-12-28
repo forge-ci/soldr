@@ -1,34 +1,89 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+# Client-side zccache fp (TwoLayerCache) cached wrapper over `soldr lint` (forge-ci/ci.yml#775).
+# All Rust and Python linting runs exclusively through `soldr lint`.
+set -euo pipefail
 
-./install
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-PY_DIRS=(src tests .github/scripts .github/actions ci tools .claude/hooks)
+NO_CACHE="${LINT_NO_CACHE:-0}"
+FIX_MODE=0
+SUITE=""
+SOLDR_ARGS=()
 
-echo Checking platform cfg boundary
-uv run --no-sync python .github/scripts/platform_cfg_boundary_ratchet.py
+for arg in "$@"; do
+    case "$arg" in
+        --no-cache)
+            NO_CACHE=1
+            ;;
+        --fix)
+            FIX_MODE=1
+            SOLDR_ARGS+=("$arg")
+            ;;
+        python|rust|all|deps)
+            if [[ -z "${SUITE}" ]]; then
+                SUITE="$arg"
+            fi
+            SOLDR_ARGS+=("$arg")
+            ;;
+        *)
+            SOLDR_ARGS+=("$arg")
+            ;;
+    esac
+done
 
-echo Running Ruff lint and import order
-uv run --no-sync ruff check --fix --extend-select I "${PY_DIRS[@]}"
-
-echo Running Ruff formatter
-uv run --no-sync ruff format --line-length 88 "${PY_DIRS[@]}"
-uv run --no-sync ruff format --check --line-length 88 "${PY_DIRS[@]}"
-
-echo Running basedpyright
-NPROC="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-BASEDPYRIGHT_THREADS=$((NPROC > 8 ? 8 : (NPROC < 1 ? 1 : NPROC)))
-uv run --no-sync basedpyright --threads "${BASEDPYRIGHT_THREADS}" --baselinemode discard
-uv run --no-sync basedpyright --threads "${BASEDPYRIGHT_THREADS}" --baselinemode discard bench/benchmark_models.py bench/render_benchmark_trend.py bench/render_comparison_bars.py
-
-echo Running ShellCheck
-mapfile -t SHELL_FILES < <(
-    git ls-files '*.sh' '*.bash' install lint test clean \
-        ':!:_vender/**' ':!:tests/**' ':!:**/tests/**' ':!:**/fixtures/**'
-)
-if ((${#SHELL_FILES[@]} > 0)); then
-    uvx --from shellcheck-py==0.11.0.1 shellcheck -S info "${SHELL_FILES[@]}"
+if [[ -z "${SUITE}" ]]; then
+    SUITE="python"
+    SOLDR_ARGS=("python" "${SOLDR_ARGS[@]}")
 fi
 
-echo Linting complete!
-exit 0
+if (( FIX_MODE == 0 )) && [[ " ${SOLDR_ARGS[*]} " != *" --check "* ]]; then
+    SOLDR_ARGS+=(--check)
+fi
+
+CACHE_FILE="${REPO_ROOT}/.cache/soldr-lint-${SUITE}.fp.json"
+cd "${REPO_ROOT}"
+
+FP_EXT_ARGS=(--ext py --ext toml --ext json)
+if [[ "${SUITE}" != "python" ]]; then
+    FP_EXT_ARGS+=(--ext rs --ext sh --ext proto --ext yml --ext yaml)
+fi
+
+USE_FP=0
+if (( NO_CACHE == 0 && FIX_MODE == 0 )) && command -v zccache >/dev/null 2>&1; then
+    USE_FP=1
+    mkdir -p "$(dirname "${CACHE_FILE}")"
+    fp_rc=0
+    zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer check \
+        --root "${REPO_ROOT}" \
+        "${FP_EXT_ARGS[@]}" \
+        --exclude .git \
+        --exclude .venv \
+        --exclude .cache \
+        --exclude target \
+        --exclude _vender \
+        --exclude node_modules \
+        --exclude .pytest_cache \
+        --exclude .ruff_cache \
+        --exclude __pycache__ \
+        --exclude .act-cache \
+        --exclude .act-artifacts \
+        --exclude .perf-local \
+        --exclude .published-dylint-state || fp_rc=$?
+    if (( fp_rc == 1 )); then
+        echo "lint (${SUITE}): up to date (zccache fp cache hit)"
+        exit 0
+    fi
+fi
+
+lint_rc=0
+soldr lint "${SOLDR_ARGS[@]}" || lint_rc=$?
+
+if (( USE_FP == 1 )); then
+    if (( lint_rc == 0 )); then
+        zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer mark-success
+    else
+        zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer mark-failure || true
+    fi
+fi
+
+exit "${lint_rc}"

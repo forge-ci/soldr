@@ -90,6 +90,12 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 
 `soldr` scales in complexity as a polyglot compiler and build orchestrator across Rust (`crates/`), Python (`src/`, `ci/`, `.github/scripts/`), and GitHub Actions YAML. With precompiled nightlies, `OrthogonalBatched` execution (`#5587`), embedded `zccache` adoption (`#5583`), and the zero-dependency Dylint ABI (`ui_harness.rs`, `#5494`), running the full Dylint + static-lint loop is fast (`~12s` warm, `< 120s` hard ceiling). Every bug that slips past local verification is a signal to permanently strengthen our static proofs rather than merely patching one call site.
 
+### 4.0 Unified `soldr lint`-Only Mandate & Client-Side `zccache fp` Caching (`forge-ci/ci.yml#775`)
+
+- **Exclusive lint front door:** **all Rust and Python linting MUST run exclusively through `soldr lint`** (`soldr lint`, `soldr lint rust`, `soldr lint python`, or `./lint`) — **no other linting strategy** (no standalone `ruff`, `basedpyright`, `flake8`, `mypy`, `pylint`, `cargo clippy`, `cargo fmt`, or `cargo dylint` invocations in local wrappers or CI workflows).
+- **Warm lint SLA:** warm `soldr lint` MUST complete in **`< 120s`** with a **`~12s` target**.
+- **Client-side fingerprint caching:** local wrappers (`./lint`) MUST cache clean lint results client-side via **`zccache fp`** (`zccache::fingerprint::TwoLayerCache`, `--cache-type two-layer`, `check` / `mark-success` / `mark-failure`) so unchanged trees short-circuit in milliseconds without re-running linters.
+
 For the post-Wave-2 typed tool manifest qualification evidence bundle feeding `forge-ci/ci.yml#738` and `#5461`, see [`docs/TYPED_TOOLS_PILOT_QUALIFICATION.md`](TYPED_TOOLS_PILOT_QUALIFICATION.md).
 
 ### 4.1 Escape-to-Rule Trigger (Mandatory Lint & Attestation Escape Post-Mortem)
@@ -176,8 +182,11 @@ See [`docs/knowledge/decentralized-agent-docs.md`](knowledge/decentralized-agent
 ## 6. Local Verification Commands
 
 ```bash
-# Full local lint gate (Rust Clippy/Dylint, Python ruff/basedpyright, all static guards)
-soldr lint
+# Full local lint gate (exclusive Rust + Python lint surface, <120s warm SLA, ~12s target)
+soldr lint --check
+soldr lint python --check
+./lint                      # zccache fp (TwoLayerCache) cached `soldr lint python --check`
+./lint rust                 # zccache fp (TwoLayerCache) cached `soldr lint rust --check`
 soldr lint gate run
 
 # Fast Python static & guard lanes (mirrors CI Lint)
