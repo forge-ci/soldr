@@ -53,12 +53,14 @@ fn front_door(home: &Path) -> Command {
 }
 
 /// Same front door, but with stderr left capturable — soldr#2549's broker
-/// image-mismatch warning is a stderr diagnostic.
+/// image-mismatch warning is a stderr diagnostic. Uses `session-start`
+/// because read-only verbs like `version` intentionally skip eager broker
+/// spawning (`soldr#5683`).
 fn front_door_capturing_stderr(home: &Path) -> Command {
     let mut command = Command::new(common::soldr_bin());
     common::scrub_outer_soldr_env(&mut command);
     command
-        .arg("version")
+        .arg("session-start")
         .env_key(soldr_cli::core::EnvKey::Home, home)
         .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
@@ -623,7 +625,7 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
     );
     assert!(
         stale_status.is_some_and(|status| status.success()),
-        "the non-compiling version front door must preserve its exit contract: {stale_status:?}\n{diagnostics}"
+        "the session-start front door must preserve its exit contract: {stale_status:?}\n{diagnostics}"
     );
     let record = stale_stderr
         .lines()

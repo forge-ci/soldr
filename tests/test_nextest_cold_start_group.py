@@ -43,7 +43,7 @@ _STRING = re.compile(r'"([^"\n]*)"')
 # Cargo verbs that invoke rustc, so the compile reaches Soldr's RUSTC_WRAPPER
 # shim and with it the broker's SESSION route.
 _COMPILE_VERBS = frozenset(
-    {"build", "check", "test", "clippy", "doc", "run", "dylint", "fmt", "bench"}
+    {"build", "check", "test", "clippy", "doc", "run", "dylint", "bench"}
 )
 # Soldr verbs that run a nested cargo through the same route.
 _NESTED_CARGO_VERBS = frozenset({"maturin", "wheel", "rust-analyzer"})
@@ -188,6 +188,7 @@ def test_the_argv_classifier_separates_routed_compiles_from_cache_off_ones() -> 
     assert not routes_a_cached_compile(["--no-cache", "cargo", "build"])
     # Commands that compile nothing.
     assert not routes_a_cached_compile(["cargo", "metadata"])
+    assert not routes_a_cached_compile(["cargo", "fmt", "--", "--check"])
     assert not routes_a_cached_compile(["status", "--json"])
     assert not routes_a_cached_compile(["toolchain", "prepare"])
     assert not has_cold_start_shape('Command::new("cargo").args(["cargo", "build"])')

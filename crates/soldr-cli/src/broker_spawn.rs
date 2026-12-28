@@ -104,120 +104,16 @@ pub(crate) fn filter_daemon_home_identity_env(
         .collect()
 }
 
-/// Pure predicate: should this top-level invocation attempt to spawn the
-/// broker as its allowlisted exception? `raw_args` is the full argv
-/// (`raw_args[0]` is the program name), matching `run_main`'s shape.
-///
-/// Kept separate from the actual spawn so the wrapper-exclusion and
-/// self-recursion-exclusion rules are unit-testable without spawning a
-/// process.
-pub(crate) fn front_door_broker_spawn_eligible(raw_args: &[String]) -> bool {
-    broker_enabled() && front_door_command_shape(raw_args)
-}
-
-/// The argv half of [`front_door_broker_spawn_eligible`]: does this
-/// invocation have the shape of a command the front door serves? Shared with
-/// the soldr#3193 leak notice, which follows the same shape rules but must
-/// still fire when [`BROKER_AUTOSPAWN_ENV`] has switched the spawn off.
-pub(crate) fn front_door_command_shape(raw_args: &[String]) -> bool {
-    let Some(first_positional) = first_command_positional(raw_args) else {
-        return false;
-    };
-    // A flag-shaped first argument (`--version`, `--help`, `-V`, `--as ...`)
-    // is not a command; it either prints-and-exits or gets peeled off before
-    // dispatch. Booting broker infrastructure for it is never right, and one
-    // shape is actively harmful: `global_upgrade::probe_version` runs
-    // `<global soldr> --version` as a child of EVERY invocation in a
-    // `prefer_newer_global` checkout, so an eligible `--version` made even
-    // read-only probes (`soldr broker status` under an isolated test HOME)
-    // stage a broker image into that HOME, spawn `broker serve`, and then
-    // find "a broker" running -- the target-run broker-absent test failures
-    // on Windows (#2521 D). An `--as`-pinned invocation loses nothing: the
-    // pinned soldr the trampoline execs applies this predicate to its own
-    // argv, where the real command is the first positional again.
-    if first_positional.starts_with('-') {
-        return false;
-    }
-    // Explicit compiler paths are callbacks. Bare names are also native
-    // commands; run_main captures verified callback lineage before its guard
-    // stamps the environment and returns before this module for those calls.
-    if crate::wrapper_role::explicit_callback(first_positional) {
-        return false;
-    }
-    // Don't spawn a broker to service a direct `soldr broker ...`
-    // invocation -- that command IS the broker; spawning another one to
-    // watch it start would just race its own singleton bind pointlessly.
-    // Lint can delegate the whole operation. Local lint starts the broker
-    // through its Cargo child when a local step actually needs it.
-    if matches!(
-        first_positional.as_str(),
-        "broker" | "replay-nextest" | "lint" | "attestation" | "proxy" | "ui"
-    ) {
-        return false;
-    }
-    true
-}
-
-/// The first argument that names a command, skipping the global pre-verb
-/// flags clap accepts before it.
-///
-/// `soldr --debug cargo build` (cold cache root) used to be the failure:
-/// `raw_args[1]` was `--debug`, the flag-shaped check below declared the
-/// invocation broker-free, no broker ever started, and every cacheable
-/// wrapper compile hard-failed with "soldr broker is unreachable". Any
-/// leading global flag (`--trust-inherited-soldr-env`, `--allow-unpinned`,
-/// …) had the same effect. Only KNOWN global flags are skipped: an
-/// unrecognized flag (`--version`, `-V`, `--help`) keeps the deliberate
-/// no-spawn behavior the flag-shaped rule exists for.
-///
-/// `--zccache-mode <MODE>` and `--porcelain` were missing here (they are in
-/// `replay_nextest::is_invocation`'s copy of this list), so
-/// `soldr --zccache-mode copy cargo build` against a cold root read
-/// `--zccache-mode` as the command, started no broker, and every compile
-/// failed with "could not connect to the soldr daemon".
-pub(crate) fn first_command_positional(raw_args: &[String]) -> Option<&String> {
-    let mut iter = raw_args.iter().skip(1);
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--no-cache"
-            | "--trust-inherited-soldr-env"
-            | "--allow-unpinned"
-            | "--timestamp-lines"
-            | "--no-timestamp-lines"
-            | "--no-cache-states"
-            | "--porcelain"
-            | "--debug" => continue,
-            "--zccache" | "--jobs" | "--zccache-mode" => {
-                let _ = iter.next();
-                continue;
-            }
-            value
-                if value.starts_with("--zccache=")
-                    || value.starts_with("--jobs=")
-                    || value.starts_with("--zccache-mode=") =>
-            {
-                continue
-            }
-            _ => return Some(arg),
-        }
-    }
-    None
-}
-
-fn is_teardown_command(raw_args: &[String]) -> bool {
-    let Some(command) = raw_args.get(1).and_then(|first| match first.as_str() {
-        "cache" => Some("shutdown"),
-        "daemon" => Some("stop"),
-        _ => None,
-    }) else {
-        return false;
-    };
-    raw_args
-        .iter()
-        .skip(2)
-        .filter(|arg| !arg.starts_with('-'))
-        .any(|arg| arg == command)
-}
+#[path = "broker_spawn_allowlist.rs"]
+mod allowlist;
+#[cfg(test)]
+use allowlist::front_door_broker_need;
+use allowlist::is_live_daemon_recovery_command;
+pub(crate) use allowlist::{
+    first_command_positional, front_door_broker_spawn_eligible, front_door_toast_eligible,
+};
+#[cfg(test)]
+pub(crate) use allowlist::{front_door_command_shape, BrokerFrontDoorNeed};
 
 /// Governs every stdout/stderr diagnostic `maybe_spawn_broker_front_door`
 /// might emit -- not just the CI endpoint banner its name refers to. A caller
@@ -244,22 +140,24 @@ pub(crate) fn ci_endpoint_diagnostics_eligible(raw_args: &[String]) -> bool {
 /// not finish. A later cacheable compile uses the mandatory broker route and
 /// reports an attributed hard failure if that route is still unavailable.
 pub(crate) fn maybe_spawn_broker_front_door(raw_args: &[String]) {
+    // Only allowlisted compiling / bring-up commands eagerly stage and spawn
+    // the broker. Daemon-control and teardown commands (`daemon stop`,
+    // `daemon status`, `cache shutdown`, `cache flush`, `cache gc`) skip cold
+    // broker spawns when no daemon is claimed, but resurrect a killed broker
+    // when a live claimed daemon occupies this root's route so the broker can
+    // re-adopt or flush it cleanly.
     if !front_door_broker_spawn_eligible(raw_args) {
-        return;
-    }
-    // An idempotent teardown must observe an absent daemon as already stopped,
-    // not spend the cold-start budget staging a broker solely to ask it the
-    // same question. A live daemon is different: resurrect the broker so it
-    // can re-adopt the backend and flush it gracefully before shutdown.
-    if is_teardown_command(raw_args)
-        && crate::core::SoldrPaths::new()
-            .ok()
-            .and_then(|paths| {
-                soldr_daemon::daemon::lifecycle::claimed_daemon_occupies_route(&paths)
-            })
-            .is_none()
-    {
-        return;
+        let recover_live_daemon = broker_enabled()
+            && is_live_daemon_recovery_command(raw_args)
+            && crate::core::SoldrPaths::new()
+                .ok()
+                .and_then(|paths| {
+                    soldr_daemon::daemon::lifecycle::claimed_daemon_occupies_route(&paths)
+                })
+                .is_some();
+        if !recover_live_daemon {
+            return;
+        }
     }
     let diagnostics_eligible = ci_endpoint_diagnostics_eligible(raw_args);
     if diagnostics_eligible {

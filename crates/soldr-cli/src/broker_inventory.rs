@@ -325,7 +325,7 @@ fn toast_wanted(raw_args: &[String]) -> bool {
         _ if !std::io::stderr().is_terminal() => return false,
         _ => {}
     }
-    crate::broker_spawn::front_door_command_shape(raw_args)
+    crate::broker_spawn::front_door_toast_eligible(raw_args)
         && crate::broker_spawn::ci_endpoint_diagnostics_eligible(raw_args)
 }
 

@@ -126,8 +126,9 @@ pub(crate) use inputs::{build_env_inputs, stable_hash_json};
 pub(crate) use subcommand::cargo_args_specify_target;
 pub(crate) use subcommand::{
     cargo_args_are_cacheable, cargo_args_may_compile_unmediated,
-    cargo_args_should_apply_rustfmt_shim, cargo_args_use_reserved_no_cache, first_cargo_subcommand,
-    first_cargo_subcommand_index,
+    cargo_args_should_apply_rustfmt_shim, cargo_args_use_reserved_no_cache,
+    classify_subcommand_kind, first_cargo_subcommand, first_cargo_subcommand_index,
+    CargoSubcommandKind,
 };
 
 /// 64-bit build session id: high 32 bits = unix-ms truncated, low 32
