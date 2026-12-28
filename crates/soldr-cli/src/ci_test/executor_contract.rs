@@ -393,7 +393,7 @@ fn validate_unit_tests_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrErro
         });
     }
     if let Ok(guards) = stage_named(plan, "unit-guards") {
-        require_dependencies(guards, &["unit-lib-bins"])?;
+        require_dependencies(guards, &[])?;
         if guards.executes_compiler {
             return Err(SoldrError::InvalidConfiguration {
                 message: "soldr ci-test: unit-guards must not classify as a compiler stage".into(),
