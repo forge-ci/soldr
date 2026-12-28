@@ -47,7 +47,8 @@ fn nested_workspace(label: &str, build_rs: &str) -> (PathBuf, PathBuf) {
     fs::write(
         workspace.join("Cargo.toml"),
         "[package]\nname = \"nested_outer\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-         build = \"build.rs\"\n\n[workspace]\nmembers = [\"helper\"]\n",
+         build = \"build.rs\"\n\n[workspace]\nmembers = [\"helper\"]\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n",
     )
     .expect("root manifest");
     fs::write(workspace.join("src/lib.rs"), "pub fn outer() {}\n").expect("root lib");
@@ -57,13 +58,14 @@ fn nested_workspace(label: &str, build_rs: &str) -> (PathBuf, PathBuf) {
     )
     .expect("helper manifest");
     fs::write(workspace.join("helper/src/lib.rs"), "pub fn helper() {}\n").expect("helper lib");
-    // The helper's own build script keeps a nested build of it alive for a
-    // couple of seconds, so an isolated nested build is still running when
-    // the guard samples the tree instead of racing it to completion.
+    // The helper's own build script keeps a nested build of it alive past
+    // multiple GUARD_TICK (100ms) windows, so an isolated nested build is
+    // still running when the guard samples the tree instead of racing it to
+    // completion.
     fs::write(
         workspace.join("helper/build.rs"),
         "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n    \
-         std::thread::sleep(std::time::Duration::from_secs(2));\n}\n",
+         std::thread::sleep(std::time::Duration::from_millis(600));\n}\n",
     )
     .expect("helper build.rs");
     fs::write(workspace.join("build.rs"), build_rs).expect("build.rs");
@@ -125,6 +127,7 @@ fn run_outer_build(
         .current_dir(workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         // Keep Cargo in the group that spawn_tracked terminates on timeout.
         .env_key(
             soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup,
@@ -304,27 +307,54 @@ fn env_only_target_override_requires_the_scoped_permit() {
         return;
     }
     let marker_root = unique_temp_dir("nested-cargo-env-marker");
-    let marker = marker_root.join("nested-started-ms");
-    let isolated_target = marker_root.join("env-target");
+    let rejected_marker = marker_root.join("nested-started-ms-rejected");
+    let permitted_marker = marker_root.join("nested-started-ms-permitted");
+    let rejected_target = marker_root.join("env-target-rejected");
+    let permitted_target = marker_root.join("env-target-permitted");
     // Isolated in fact — but only through `CARGO_TARGET_DIR`, which the
     // process observer cannot read portably, so it is not guessed as safe.
-    let env_value = format!("{:?}", isolated_target.display().to_string());
-    let build_rs = build_script(
-        &marker,
+    let rejected_env = format!("{:?}", rejected_target.display().to_string());
+    let permitted_env = format!("{:?}", permitted_target.display().to_string());
+    let rejected_build_rs = build_script(
+        &rejected_marker,
         &["build", "-p", "helper"],
-        &[("CARGO_TARGET_DIR", env_value.as_str())],
+        &[("CARGO_TARGET_DIR", rejected_env.as_str())],
+    );
+    let permitted_build_rs = build_script(
+        &permitted_marker,
+        &["build", "-p", "helper"],
+        &[("CARGO_TARGET_DIR", permitted_env.as_str())],
     );
 
-    let (root, workspace) = nested_workspace("nested-cargo-env-only", &build_rs);
-    let cache_root = root.join("soldr-cache");
-    let rejected = run_outer_build(&workspace, &cache_root, &marker, &[]);
+    let (root_rej, ws_rej) = nested_workspace("nested-cargo-env-only", &rejected_build_rs);
+    let cache_rej = root_rej.join("soldr-cache");
+    let (root_perm, ws_perm) = nested_workspace("nested-cargo-env-permit", &permitted_build_rs);
+    let cache_perm = root_perm.join("soldr-cache");
+
+    let (rejected, permitted) = std::thread::scope(|scope| {
+        let rej_handle =
+            scope.spawn(|| run_outer_build(&ws_rej, &cache_rej, &rejected_marker, &[]));
+        let perm_handle = scope.spawn(|| {
+            run_outer_build(
+                &ws_perm,
+                &cache_perm,
+                &permitted_marker,
+                &[(soldr_cli::core::EnvKey::SoldrNestedCargo, "allow")],
+            )
+        });
+        (
+            rej_handle.join().expect("rejected case panicked"),
+            perm_handle.join().expect("permitted case panicked"),
+        )
+    });
+
     assert_eq!(
         exit_code(&rejected),
         Some(1),
         "an env-only target override must not be guessed as isolated\n{}",
         describe(&rejected)
     );
-    let records = audit_records(&cache_root);
+    let records = audit_records(&cache_rej);
     assert_eq!(
         records.len(),
         1,
@@ -333,14 +363,6 @@ fn env_only_target_override_requires_the_scoped_permit() {
     );
     assert_eq!(records[0]["permit"], serde_json::Value::Null);
 
-    let (root, workspace) = nested_workspace("nested-cargo-env-permit", &build_rs);
-    let cache_root = root.join("soldr-cache");
-    let permitted = run_outer_build(
-        &workspace,
-        &cache_root,
-        &marker,
-        &[(soldr_cli::core::EnvKey::SoldrNestedCargo, "allow")],
-    );
     assert!(
         exit_code(&permitted) == Some(0),
         "the explicit permit must let the isolated nested build run\n{}",
@@ -358,7 +380,7 @@ fn env_only_target_override_requires_the_scoped_permit() {
         "the permit must be named in the diagnostic\n{}",
         describe(&permitted)
     );
-    let records = audit_records(&cache_root);
+    let records = audit_records(&cache_perm);
     assert_eq!(
         records.len(),
         1,

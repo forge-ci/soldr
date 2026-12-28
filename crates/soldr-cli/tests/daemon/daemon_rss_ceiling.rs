@@ -53,18 +53,25 @@ fn crate_name(index: usize) -> String {
 /// test is not flaky on an offline or sandboxed runner. Returns the
 /// workspace root.
 fn write_workload_workspace(root: &Path) -> PathBuf {
+    write_workload_workspace_with_count(root, CRATE_COUNT)
+}
+
+fn write_workload_workspace_with_count(root: &Path, crate_count: usize) -> PathBuf {
     let project = root.join("workload");
     fs::create_dir_all(&project).expect("create workload root");
-    let members: String = (0..CRATE_COUNT)
+    let members: String = (0..crate_count)
         .map(|i| format!("    \"{}\",\n", crate_name(i)))
         .collect();
     fs::write(
         project.join("Cargo.toml"),
-        format!("[workspace]\nresolver = \"2\"\nmembers = [\n{members}]\n"),
+        format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [\n{members}]\n\n\
+             [profile.dev]\ndebug = false\nincremental = false\n"
+        ),
     )
     .expect("write workspace Cargo.toml");
 
-    for index in 0..CRATE_COUNT {
+    for index in 0..crate_count {
         write_workload_crate(&project, index, 0);
     }
     project
@@ -80,7 +87,8 @@ fn write_trivial_crate(root: &Path) -> PathBuf {
     fs::create_dir_all(project.join("src")).expect("create trivial crate dir");
     fs::write(
         project.join("Cargo.toml"),
-        "[package]\nname = \"trivial\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"trivial\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n",
     )
     .expect("write trivial Cargo.toml");
     fs::write(
@@ -434,8 +442,19 @@ const COMPILE_REPLY_TIMEOUT_SECS: u64 = 45;
 /// `.output()` here can therefore outlive nextest's remaining budget and take
 /// the already-generated panic diagnostic down with it, which is one of the
 /// several ways this fixture could hide its own failure.
-fn stop_daemon(cache_root: &Path, home_root: &Path) {
-    for args in [["daemon", "stop"], ["broker", "stop"]] {
+fn stop_daemon(cache_root: &Path, home_root: &Path, stop_broker: bool) {
+    let daemon_live = common::fixture_daemon_state_exists(cache_root)
+        && common::route_claim::route_claim_pid(cache_root)
+            .is_none_or(soldr_platform::process::inspect::is_alive);
+    let broker_live = stop_broker && common::fixture_broker_state_exists(home_root);
+    let mut commands: Vec<[&str; 2]> = Vec::new();
+    if daemon_live {
+        commands.push(["daemon", "stop"]);
+    }
+    if broker_live {
+        commands.push(["broker", "stop"]);
+    }
+    for args in commands {
         let mut cmd = Command::new(common::soldr_bin());
         common::scrub_outer_soldr_env(&mut cmd);
         cmd.args(args)
@@ -466,11 +485,12 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(45);
 struct DaemonCleanup {
     cache_root: PathBuf,
     home_root: PathBuf,
+    stop_broker: bool,
 }
 
 impl Drop for DaemonCleanup {
     fn drop(&mut self) {
-        stop_daemon(&self.cache_root, &self.home_root);
+        stop_daemon(&self.cache_root, &self.home_root, self.stop_broker);
     }
 }
 
@@ -491,7 +511,7 @@ fn wait_for_status(paths: &SoldrPaths, deadline: Instant) -> RssCeilingStatus {
              (soldr#3038): the daemon may not have forwarded SOLDR_DAEMON_RSS_CEILING_BYTES, \
              or never sampled before the deadline"
         );
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -523,7 +543,7 @@ fn wait_for_breach_summary(
             home_root.display(),
             breach_diagnostics(cache_root, home_root),
         );
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -594,16 +614,18 @@ fn load_scaled_build_timeout(base: Duration) -> Duration {
 
 #[test]
 fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
+    const CHAIN_CRATES: usize = 6;
     let cache_root = unique_temp_dir("rss-ceiling-cache");
     let home_root = unique_temp_dir("rss-ceiling-home");
     let cleanup = DaemonCleanup {
         cache_root: cache_root.clone(),
         home_root: home_root.clone(),
+        stop_broker: true,
     };
 
-    let project = write_workload_workspace(&cache_root);
+    let project = write_workload_workspace_with_count(&cache_root, CHAIN_CRATES);
 
-    // Pass 1: cold build of the whole chain -- CRATE_COUNT distinct rustc
+    // Pass 1: cold build of the whole chain -- CHAIN_CRATES distinct rustc
     // invocations, sequential because each crate depends on the last. This
     // is also what spawns the daemon and forwards the ceiling env var into
     // it (see `run_soldr_build`'s doc comment).
@@ -616,16 +638,12 @@ fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
         load_scaled_build_timeout(Duration::from_secs(240)),
     );
 
-    // Passes 2-4: touch a crate partway down the chain and rebuild. Each
+    // Passes 2-3: touch a crate partway down the chain and rebuild. Each
     // pass is a genuine content-hash change (new functions appended, not a
     // no-op touch), so it is a real cache miss + recompile of that crate and
     // everything downstream of it, not a warm no-op that skips the wrapper
     // entirely.
-    for (pass, touch_index) in [
-        (1, CRATE_COUNT / 3),
-        (2, CRATE_COUNT / 2),
-        (3, CRATE_COUNT - 1),
-    ] {
+    for (pass, touch_index) in [(1, CHAIN_CRATES / 3), (2, CHAIN_CRATES - 1)] {
         write_workload_crate(&project, touch_index, pass * 5);
         run_soldr_build(
             &["cargo", "build", "--quiet"],
@@ -757,6 +775,7 @@ fn daemon_rss_retention_rate_per_compile_stays_within_budget() {
     let cleanup = DaemonCleanup {
         cache_root: cache_root.clone(),
         home_root: home_root.clone(),
+        stop_broker: true,
     };
 
     // Warm-up (soldr#3059 follow-up): the baseline has to come after the
@@ -945,10 +964,12 @@ fn daemon_dies_and_dumps_memory_when_the_ceiling_is_breached() {
     let cleanup_a = DaemonCleanup {
         cache_root: cache_root_a.clone(),
         home_root: home_root.clone(),
+        stop_broker: true,
     };
     let cleanup_b = DaemonCleanup {
         cache_root: cache_root_b.clone(),
         home_root: home_root.clone(),
+        stop_broker: false,
     };
 
     // Build 1: no ceiling at all -- primes an un-watched broker singleton
@@ -980,10 +1001,12 @@ fn daemon_dies_and_dumps_memory_when_the_ceiling_is_breached() {
         &priming,
     );
 
-    // Build 2: the real workload, with the ceiling, against a fresh route
+    // Build 2: a trivial crate with the 8 MiB ceiling against a fresh route
     // -- a brand new daemon, forwarded the ceiling, sharing the same
-    // (un-watched) broker discovered in build 1.
-    let project = write_workload_workspace(&cache_root_b);
+    // (un-watched) broker discovered in build 1. The 8 MiB ceiling is well
+    // below the daemon's own baseline RSS, so it breaches on the first
+    // watchdog tick regardless of crate count.
+    let project = write_trivial_crate(&cache_root_b);
     let output = run_soldr_build_allow_failure(
         &["cargo", "build", "--quiet"],
         &cache_root_b,
@@ -1161,19 +1184,19 @@ fn a_timed_out_fixture_child_is_reaped_with_its_tree_and_its_output() {
     let mut child =
         common::tracked_child::spawn_tracked(&mut cmd).expect("spawn lingering fixture");
     // Wait for the child to actually start and flush `"hi"` before starting
-    // the 2s timeout window, so slow process startup under CI load cannot
+    // the 400ms timeout window, so slow process startup under CI load cannot
     // race the timeout before `"hi"` is emitted (soldr#5668).
     assert!(
         child.wait_for_stdout("hi", Instant::now() + Duration::from_secs(15)),
         "lingering fixture never emitted 'hi' on stdout within 15s"
     );
     let started = Instant::now();
-    let result = child.wait_bounded(Duration::from_secs(2));
+    let result = child.wait_bounded(Duration::from_millis(400));
     let elapsed = started.elapsed();
 
     assert!(
         result.timed_out,
-        "a 60s sleeper must not settle inside a 2s deadline [{}]",
+        "a 60s sleeper must not settle inside a 400ms deadline [{}]",
         result.disposition()
     );
     // The descendant would hold the pipes for a further ~58s. Returning

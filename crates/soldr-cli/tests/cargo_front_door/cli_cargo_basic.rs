@@ -10,6 +10,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn is_windows() -> bool {
+    matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    )
+}
+
+fn setup_minimal_workspace(workspace: &Path, tool_dir: &Path, pkg: &str) {
+    fs::create_dir_all(workspace.join("src")).expect("workspace src");
+    fs::create_dir_all(tool_dir).expect("tool dir");
+    fs::write(
+        workspace.join("Cargo.toml"),
+        format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+    )
+    .expect("manifest");
+    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+}
+
 #[test]
 fn cargo_front_door_runs_real_cargo() {
     let cache_root = unique_temp_dir("cargo-version");
@@ -208,10 +226,7 @@ fn cargo_front_door_maps_plus_toolchain_to_rustup_toolchain_env() {
     write_fake_script(&rustc, &fake_rustc_script(&log_path));
     write_fake_script(
         &rustup,
-        if matches!(
-            soldr_platform::host::facts::os(),
-            soldr_platform::host::facts::HostOs::Windows
-        ) {
+        if is_windows() {
             "@echo off\nexit /b 0\n"
         } else {
             "#!/bin/sh\nexit 0\n"
@@ -267,16 +282,7 @@ fn cargo_multicall_shim_routes_rustc_through_cargo_front_door() {
     let shim_dir = root.join("shims");
     let log_path = root.join("cargo.log");
     fs::create_dir_all(&shim_dir).expect("create shim dir");
-    let cargo_shim = shim_dir.join(
-        if matches!(
-            soldr_platform::host::facts::os(),
-            soldr_platform::host::facts::HostOs::Windows
-        ) {
-            "cargo.exe"
-        } else {
-            "cargo"
-        },
-    );
+    let cargo_shim = shim_dir.join(if is_windows() { "cargo.exe" } else { "cargo" });
     let soldr = common::soldr_bin();
     fs::copy(&soldr, &cargo_shim).expect("copy soldr as cargo multicall shim");
     let cargo = install_logging_fake_cargo(&log_path);
@@ -331,10 +337,7 @@ fn cargo_multicall_shim_routes_rustc_through_cargo_front_door() {
 }
 
 fn fake_cargo_toolchain_recorder_script(log_path: &Path) -> String {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         format!(
             "@echo off\n\
              setlocal enabledelayedexpansion\n\
@@ -371,10 +374,7 @@ fn fake_cargo_toolchain_recorder_script(log_path: &Path) -> String {
 }
 
 fn fake_zthreads_retry_cargo_script(log_path: &Path) -> String {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         format!(
             "@echo off\n\
              set \"attempt=\"\n\
@@ -449,10 +449,7 @@ fn zthreads_retry_command(cargo: &Path, cache_root: &Path) -> Command {
 fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> String {
     // Callers pre-create target/debug/incremental/poison/state.bin in Rust so a
     // 1s kill timeout never races shell `mkdir` under CI load (soldr#4991).
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         format!(
             "@echo off\n\
              echo cargo %*>>\"{1}\"\n\
@@ -492,33 +489,23 @@ fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> Str
 }
 
 fn setup_timeout_workspace(workspace: &Path, tool_dir: &Path, pkg: &str) {
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_minimal_workspace(workspace, tool_dir, pkg);
     let poisoned = workspace.join("target/debug/incremental/poison");
     fs::create_dir_all(&poisoned).expect("poisoned incremental dir");
     fs::write(poisoned.join("state.bin"), b"stale\n").expect("poisoned incremental state");
 }
 
 fn fake_long_running_cargo_script(mode: &str, log_path: &Path, lock_path: &Path) -> String {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         let body = match mode {
             "progress" => String::from(
-                "for /L %%i in (1,1,3) do (\n  echo cargo progress %%i\n  ping -n 2 127.0.0.1 >nul\n)\n",
+                "for /L %%i in (1,1,2) do (\n  echo cargo progress %%i\n  ping -n 2 127.0.0.1 >nul\n)\n",
             ),
             "cpu" => String::from(
-                "powershell -NoProfile -Command \"$until=[DateTime]::UtcNow.AddSeconds(2); $n=0; while ([DateTime]::UtcNow -lt $until) { $n++ }\" >nul\n",
+                "powershell -NoProfile -Command \"$until=[DateTime]::UtcNow.AddMilliseconds(1200); $n=0; while ([DateTime]::UtcNow -lt $until) { $n++ }\" >nul\n",
             ),
             "lock" => format!(
-                "echo locked>\"{0}\"\nstart /B \"\" powershell -NoProfile -Command \"Start-Sleep -Seconds 2; Remove-Item -LiteralPath '{0}' -Force\"\n:wait_lock\nif exist \"{0}\" (\n  ping -n 2 127.0.0.1 >nul\n  goto wait_lock\n)\n",
+                "echo locked>\"{0}\"\nstart /B \"\" powershell -NoProfile -Command \"Start-Sleep -Milliseconds 1200; Remove-Item -LiteralPath '{0}' -Force\"\n:wait_lock\nif exist \"{0}\" (\n  ping -n 2 127.0.0.1 >nul\n  goto wait_lock\n)\n",
                 lock_path.display()
             ),
             other => panic!("unknown fake cargo mode: {other}"),
@@ -531,13 +518,13 @@ fn fake_long_running_cargo_script(mode: &str, log_path: &Path, lock_path: &Path)
     } else {
         let body = match mode {
             "progress" => String::from(
-                "i=1\nwhile [ \"$i\" -le 3 ]; do\n  echo \"cargo progress $i\"\n  sleep 1\n  i=$((i + 1))\ndone\n",
+                "i=1\nwhile [ \"$i\" -le 3 ]; do\n  echo \"cargo progress $i\"\n  sleep 0.4\n  i=$((i + 1))\ndone\n",
             ),
             "cpu" => String::from(
-                "sleep 2 &\ncpu_timer=$!\nwhile kill -0 \"$cpu_timer\" 2>/dev/null; do\n  :\ndone\nwait \"$cpu_timer\"\n",
+                "sleep 1.2 &\ncpu_timer=$!\nwhile kill -0 \"$cpu_timer\" 2>/dev/null; do\n  :\ndone\nwait \"$cpu_timer\"\n",
             ),
             "lock" => format!(
-                "lock='{0}'\n: > \"$lock\"\n(sleep 2; rm -f \"$lock\") &\nunlocker=$!\nwhile [ -e \"$lock\" ] && kill -0 \"$unlocker\" 2>/dev/null; do sleep 0.1; done\nwait \"$unlocker\"\n[ ! -e \"$lock\" ]\n",
+                "lock='{0}'\n: > \"$lock\"\n(sleep 1.2; rm -f \"$lock\") &\nunlocker=$!\nwhile [ -e \"$lock\" ] && kill -0 \"$unlocker\" 2>/dev/null; do sleep 0.05; done\nwait \"$unlocker\"\n[ ! -e \"$lock\" ]\n",
                 lock_path.display()
             ),
             other => panic!("unknown fake cargo mode: {other}"),
@@ -551,24 +538,31 @@ fn fake_long_running_cargo_script(mode: &str, log_path: &Path, lock_path: &Path)
 }
 
 fn fake_always_slow_cargo_script(log_path: &Path) -> String {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         format!(
-            "@echo off\necho cargo %*>>\"{0}\"\nif \"%~1\"==\"metadata\" exit /b 0\nping -n 6 127.0.0.1 >nul\nexit /b 0\n",
+            "@echo off\necho cargo %*>>\"{0}\"\nif \"%~1\"==\"metadata\" exit /b 0\nping -n 16 127.0.0.1 >nul\nexit /b 0\n",
             log_path.display(),
         )
     } else {
         format!(
-            "#!/bin/sh\necho \"cargo $*\" >> \"{0}\"\n[ \"${{1:-}}\" = metadata ] && exit 0\nsleep 5\nexit 0\n",
+            "#!/bin/sh\necho \"cargo $*\" >> \"{0}\"\n[ \"${{1:-}}\" = metadata ] && exit 0\nsleep 15\nexit 0\n",
             log_path.display(),
         )
     }
 }
 
-/// This bounds the whole test fixture, including a cold Soldr front door. The
-/// Cargo product timeout under test remains four seconds.
+/// Product Cargo timeout budget used by slow-fake-cargo timeout tests.
+/// Unix `/bin/sh` starts in milliseconds so 1s is safe; Windows `cmd.exe` gets
+/// 2s so the script reliably logs its invocation before the timeout kills it.
+fn slow_cargo_timeout_secs() -> &'static str {
+    if is_windows() {
+        "2"
+    } else {
+        "1"
+    }
+}
+
+/// This bounds the whole test fixture, including a cold Soldr front door.
 const CARGO_TIMEOUT_TEST_EXECUTION_BUDGET: Duration = Duration::from_secs(90);
 
 fn wait_for_timeout_test_completion(
@@ -602,20 +596,22 @@ fn assert_startup_phases_in_order(stderr: &str, expected: &[&str]) {
     }
 }
 
-fn fake_cargo_with_descendant_script(log_path: &Path, survived_path: &Path) -> String {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+fn fake_cargo_with_descendant_script(
+    log_path: &Path,
+    pid_path: &Path,
+    survived_path: &Path,
+) -> String {
+    if is_windows() {
         format!(
-            "@echo off\necho cargo %*>>\"{0}\"\nif \"%~1\"==\"metadata\" exit /b 0\nstart /B \"\" cmd /C \"ping -n 4 127.0.0.1 ^>nul ^& type nul ^> ^\"{1}^\"\"\nping -n 11 127.0.0.1 >nul\nexit /b 0\n",
+            "@echo off\necho cargo %*>>\"{0}\"\nif \"%~1\"==\"metadata\" exit /b 0\nstart /B \"\" cmd /C \"ping -n 3 127.0.0.1 ^>nul ^& type nul ^> ^\"{1}^\"\"\nping -n 11 127.0.0.1 >nul\nexit /b 0\n",
             log_path.display(),
             survived_path.display()
         )
     } else {
         format!(
-            "#!/bin/sh\necho \"cargo $*\" >> \"{0}\"\n[ \"${{1:-}}\" = metadata ] && exit 0\n(sleep 3; : > '{1}') &\nsleep 10\nexit 0\n",
+            "#!/bin/sh\necho \"cargo $*\" >> \"{0}\"\n[ \"${{1:-}}\" = metadata ] && exit 0\nsh -c 'echo $$ > \"{1}\"; sleep 2; : > \"{2}\"' &\nsleep 10\nexit 0\n",
             log_path.display(),
+            pid_path.display(),
             survived_path.display()
         )
     }
@@ -623,10 +619,7 @@ fn fake_cargo_with_descendant_script(log_path: &Path, survived_path: &Path) -> S
 
 #[test]
 fn fake_long_running_cargo_script_propagates_failures() {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         return;
     }
     let root = unique_temp_dir("fake-long-running-cargo-failures");
@@ -668,58 +661,62 @@ fn fake_long_running_cargo_script_propagates_failures() {
 #[test]
 fn cargo_without_timeout_allows_progress_cpu_and_lock_waits() {
     let root = unique_temp_dir("cargo-no-wall-clock-timeout");
-    let workspace = root.join("workspace");
-    let tool_dir = root.join("tool");
-    let cache_root = root.join("soldr-cache");
-    let log_path = root.join("cargo.log");
-    let lock_path = root.join("legitimate.lock");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        "[package]\nname = \"no_timeout\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
-    let cargo = fake_script_path(&tool_dir, "cargo");
+    std::thread::scope(|scope| {
+        let handles = ["progress", "cpu", "lock"]
+            .into_iter()
+            .map(|mode| {
+                let mode_root = root.join(mode);
+                scope.spawn(move || {
+                    let workspace = mode_root.join("workspace");
+                    let tool_dir = mode_root.join("tool");
+                    let cache_root = mode_root.join("soldr-cache");
+                    let log_path = mode_root.join("cargo.log");
+                    let lock_path = mode_root.join("legitimate.lock");
+                    setup_minimal_workspace(&workspace, &tool_dir, "no_timeout");
+                    let cargo = fake_script_path(&tool_dir, "cargo");
+                    write_fake_script(
+                        &cargo,
+                        &fake_long_running_cargo_script(mode, &log_path, &lock_path),
+                    );
+                    let started = Instant::now();
+                    let output = common::isolated_soldr_command()
+                        .args(["--no-cache", "cargo", "build"])
+                        .current_dir(&workspace)
+                        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+                        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+                        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+                        .env_remove_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs)
+                        .output()
+                        .unwrap_or_else(|err| panic!("run fake {mode} cargo child: {err}"));
 
-    for mode in ["progress", "cpu", "lock"] {
-        write_fake_script(
-            &cargo,
-            &fake_long_running_cargo_script(mode, &log_path, &lock_path),
-        );
-        let started = Instant::now();
-        let output = common::isolated_soldr_command()
-            .args(["--no-cache", "cargo", "build"])
-            .current_dir(&workspace)
-            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-            .env_remove_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs)
-            .output()
-            .unwrap_or_else(|err| panic!("run fake {mode} cargo child: {err}"));
-
-        assert!(
-            output.status.success(),
-            "{mode} child must complete without a default deadline\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            started.elapsed() >= Duration::from_secs(1),
-            "{mode} child should outlive the one-second simulated timeout used by timeout tests"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !stderr.contains("timed out after"),
-            "{mode} child was unexpectedly timed out: {stderr}"
-        );
-        if mode == "progress" {
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("cargo progress"),
-                "progressing child output must remain visible"
-            );
+                    assert!(
+                        output.status.success(),
+                        "{mode} child must complete without a default deadline\nstdout:\n{}\nstderr:\n{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    assert!(
+                        started.elapsed() >= Duration::from_secs(1),
+                        "{mode} child should outlive the one-second simulated timeout used by timeout tests"
+                    );
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    assert!(
+                        !stderr.contains("timed out after"),
+                        "{mode} child was unexpectedly timed out: {stderr}"
+                    );
+                    if mode == "progress" {
+                        assert!(
+                            String::from_utf8_lossy(&output.stdout).contains("cargo progress"),
+                            "progressing child output must remain visible"
+                        );
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().expect("no-timeout mode panicked");
         }
-    }
+    });
 }
 
 #[test]
@@ -758,27 +755,23 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
     let tool_dir = root.join("tool");
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
+    let pid_path = root.join("descendant.pid");
     let survived_path = root.join("descendant-survived");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        "[package]\nname = \"timeout_tree\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_minimal_workspace(&workspace, &tool_dir, "timeout_tree");
     let cargo = fake_script_path(&tool_dir, "cargo");
     write_fake_script(
         &cargo,
-        &fake_cargo_with_descendant_script(&log_path, &survived_path),
+        &fake_cargo_with_descendant_script(&log_path, &pid_path, &survived_path),
     );
 
+    let started = Instant::now();
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .output()
         .expect("soldr cargo build with descendant");
     assert!(!output.status.success(), "explicit timeout must fail");
@@ -787,7 +780,24 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
         "explicit timeout should retain timeout diagnostics"
     );
 
-    std::thread::sleep(Duration::from_secs(3));
+    if is_windows() {
+        if let Some(remaining) = Duration::from_millis(2500).checked_sub(started.elapsed()) {
+            std::thread::sleep(remaining);
+        }
+    } else if let Ok(raw) = fs::read_to_string(&pid_path) {
+        if let Ok(descendant_pid) = raw.trim().parse::<u32>() {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while soldr_platform::process::inspect::is_alive(descendant_pid)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !soldr_platform::process::inspect::is_alive(descendant_pid),
+                "the timed-out Cargo descendant {descendant_pid} escaped process-tree termination"
+            );
+        }
+    }
     assert!(
         !survived_path.exists(),
         "the timed-out Cargo descendant escaped process-tree termination"
@@ -995,14 +1005,7 @@ fn cargo_timeout_during_no_cache_retry_does_not_recurse() {
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
     let fake_tool_log = root.join("fake-toolchain.log");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-            workspace.join("Cargo.toml"),
-            "[package]\nname = \"timeout_retry_no_recursion\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )
-        .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_minimal_workspace(&workspace, &tool_dir, "timeout_retry_no_recursion");
     let cargo = fake_script_path(&tool_dir, "cargo");
     let (_unused_cargo, rustc, _zccache) = install_fake_toolchain(&fake_tool_log);
     write_fake_script(&cargo, &fake_always_slow_cargo_script(&log_path));
@@ -1013,7 +1016,10 @@ fn cargo_timeout_during_no_cache_retry_does_not_recurse() {
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "4")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs,
+            slow_cargo_timeout_secs(),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
@@ -1063,25 +1069,22 @@ fn cargo_explicit_timeout_retry_can_be_disabled() {
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
     let fake_tool_log = root.join("fake-toolchain.log");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        "[package]\nname = \"timeout_retry_disabled\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_minimal_workspace(&workspace, &tool_dir, "timeout_retry_disabled");
     let cargo = fake_script_path(&tool_dir, "cargo");
     let (_unused_cargo, rustc, _zccache) = install_fake_toolchain(&fake_tool_log);
     write_fake_script(&cargo, &fake_always_slow_cargo_script(&log_path));
 
+    let timeout_secs = slow_cargo_timeout_secs();
     let mut command = common::isolated_soldr_command();
     command
         .args(["cargo", "build"])
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "4")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs,
+            timeout_secs,
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrNoCargoTimeoutRetry, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
@@ -1095,8 +1098,8 @@ fn cargo_explicit_timeout_retry_can_be_disabled() {
     assert!(!output.status.success(), "explicit timeout must fail");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("timed out after 4 seconds"),
-        "the unchanged four-second Cargo timeout must fire: {stderr}"
+        stderr.contains(&format!("timed out after {timeout_secs} seconds")),
+        "the explicit {timeout_secs}-second Cargo timeout must fire: {stderr}"
     );
     assert!(
         !stderr.contains("retrying timed-out cargo run without cache"),
@@ -1281,10 +1284,7 @@ fn cargo_subcommand_rejects_no_cache_flag() {
 }
 #[test]
 fn windows_worktree_copy_relocates_wrapper_and_original_dir_can_be_removed() {
-    if !matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if !is_windows() {
         return;
     }
     let cache_root = unique_temp_dir("windows-self-relocate-cache");
@@ -1347,10 +1347,7 @@ fn cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo() {
     // that now routes through the managed GNU toolchain from the catalogue,
     // which this offline fixture cannot fetch -- the build failed before the
     // warning was ever checked, and the `#[ignore]` hid it.
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
+    if is_windows() {
         eprintln!("skipping: the Windows host target is MSVC (soldr#3740)");
         return;
     }

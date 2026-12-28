@@ -149,8 +149,15 @@ fn sigkill_of_soldr_kills_cargo_in_its_separate_group() {
         eprintln!("skip: parent-death signals require Linux");
         return;
     }
-    run_signal_case(TestSignal::Kill, false, false);
-    run_signal_case(TestSignal::Kill, true, false);
+    std::thread::scope(|scope| {
+        let handles = [false, true]
+            .into_iter()
+            .map(|debug| scope.spawn(move || run_signal_case(TestSignal::Kill, debug, false)))
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().expect("sigkill signal case panicked");
+        }
+    });
 }
 
 #[test]
@@ -159,10 +166,23 @@ fn cargo_receives_termination_and_interrupt_and_ignoring_child_is_killed() {
         eprintln!("skip: POSIX signal forwarding contract");
         return;
     }
-    run_signal_case(TestSignal::Terminate, false, false);
-    run_signal_case(TestSignal::Interrupt, false, false);
-    run_signal_case(TestSignal::Terminate, true, false);
-    run_signal_case(TestSignal::Interrupt, true, false);
-    run_signal_case(TestSignal::Terminate, false, true);
-    run_signal_case(TestSignal::Terminate, true, true);
+    let cases = [
+        (TestSignal::Terminate, false, false),
+        (TestSignal::Interrupt, false, false),
+        (TestSignal::Terminate, true, false),
+        (TestSignal::Interrupt, true, false),
+        (TestSignal::Terminate, false, true),
+        (TestSignal::Terminate, true, true),
+    ];
+    std::thread::scope(|scope| {
+        let handles = cases
+            .into_iter()
+            .map(|(signal, debug, ignore)| {
+                scope.spawn(move || run_signal_case(signal, debug, ignore))
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().expect("signal forwarding case panicked");
+        }
+    });
 }
