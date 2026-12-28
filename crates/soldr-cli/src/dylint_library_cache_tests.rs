@@ -125,3 +125,45 @@ fn explicitly_selected_registry_home_is_preserved() {
         .get_envs()
         .any(|(name, value)| name == "CARGO_HOME" && value == Some(caller.as_os_str())));
 }
+
+/// LINT-04 (soldr#5767): lint libraries inside one closure store must share
+/// ONE `ZCCACHE_WORKTREE_ROOT` (the closure store root) so registry crates like
+/// `cfg_if` and `toml_writer` do not split `ContextInstanceKey` per library.
+#[test]
+fn lint_04_closure_libraries_share_single_zccache_worktree_root() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = tmp
+        .path()
+        .join("store/nightly-2026-11-13-x86_64-unknown-linux-gnu-3c5d9e34cdf3cebd");
+    std::fs::create_dir_all(store.join(".soldr-libraries")).unwrap();
+    let lib_a = store.join("ban_tmp_literal");
+    let lib_b = store.join("ban_unbounded_sync");
+    std::fs::create_dir_all(&lib_a).unwrap();
+    std::fs::create_dir_all(&lib_b).unwrap();
+    let expected_root = store.canonicalize().unwrap();
+
+    for target_dir in [&lib_a, &lib_b] {
+        let args = vec![
+            "build".into(),
+            "--release".into(),
+            "--target-dir".into(),
+            target_dir.to_string_lossy().into_owned(),
+        ];
+        let mut command = Command::new("fixture");
+        command
+            .current_dir(tmp.path())
+            .env_key(crate::core::EnvKey::ZccachePathRemap, "auto");
+        apply_target_remap(&mut command, &args);
+        let root = command
+            .get_envs()
+            .find_map(|(k, v)| (k == "ZCCACHE_WORKTREE_ROOT").then_some(v))
+            .flatten()
+            .map(std::path::PathBuf::from)
+            .expect("ZCCACHE_WORKTREE_ROOT must be set");
+        assert_eq!(
+            root.canonicalize().unwrap(),
+            expected_root,
+            "all libraries in one closure store must share the closure store as ZCCACHE_WORKTREE_ROOT"
+        );
+    }
+}

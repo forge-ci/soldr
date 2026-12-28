@@ -28,6 +28,33 @@ use serde::{Deserialize, Serialize};
 /// concurrent worker reuses one `cargo metadata` resolution (soldr#4570).
 const CLOSURE_CACHE_DIR: &str = ".closures-v2";
 
+/// Single shared Cargo target directory inside a closure store so every lint
+/// library in the closure shares one compiled dependency graph instead of
+/// duplicating `rustc_private`/`clippy_utils`/registry deps N times (LINT-04 /
+/// soldr#5767).
+pub(super) const SHARED_TARGET_DIR: &str = "shared";
+
+/// Default number of newest Dylint library closure stores retained by
+/// opportunistic and CLI GC so multi-repo workstations do not thrash active
+/// repositories (LINT-06 / soldr#5767).
+pub(super) const DEFAULT_STORE_KEEP: usize = 12;
+
+/// Normalize a Dylint channel to its single-triple-free canonical identity
+/// before hashing or naming `<channel>-<triple>-<key>` store directories
+/// (LINT-03 / soldr#5767).
+pub(super) fn normalize_store_channel<'a>(channel: &'a str, triple: &str) -> &'a str {
+    let stripped = channel
+        .strip_suffix(triple)
+        .and_then(|prefix| prefix.strip_suffix('-'))
+        .filter(|prefix| !prefix.is_empty())
+        .unwrap_or(channel);
+    if crate::dylint_libraries::is_dated_nightly(stripped) {
+        crate::dylint_libraries::canonical_channel(stripped)
+    } else {
+        stripped
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ClosureCache {
     fingerprint: String,
@@ -272,6 +299,7 @@ impl StoreInputs {
 
     fn store_dir(&self, store_root: &Path, channel: &str, triple: &str) -> PathBuf {
         let Self { libraries, closure } = self;
+        let channel = normalize_store_channel(channel, triple);
         let mut hasher = Sha256Hasher::new();
         hasher.update(b"soldr-dylint-libraries-v2\0");
         hasher.update(channel.as_bytes());
@@ -371,6 +399,21 @@ pub(crate) struct LibraryStoreKeyLease {
     /// True for publishers (exclusive lock); false for `--no-build` readers.
     exclusive: bool,
     store: PathBuf,
+    /// Deferred freshness stamps for reconciled target dirs (shared, per-crate,
+    /// unaliased, and legacy `<channel>-<host>`), committed on drop while
+    /// `_lock` is still held if a compiled cdylib artifact is verified present
+    /// (LINT-06 / soldr#5767).
+    pending_stamps: Vec<freshness::PendingFreshnessStamp>,
+}
+
+impl Drop for LibraryStoreKeyLease {
+    fn drop(&mut self) {
+        if self.exclusive {
+            for stamp in &self.pending_stamps {
+                stamp.commit_if_artifact_present();
+            }
+        }
+    }
 }
 
 impl LibraryStoreKeyLease {
@@ -432,9 +475,20 @@ pub(crate) fn prepare_nested_library_build(
                     args,
                     &mut locked_stores,
                     &mut store_locks,
-                ) {
-                    *value = aliased;
-                    changed = true;
+                )
+                .or_else(|| {
+                    reconcile_non_aliased_store_target_dir(
+                        paths,
+                        value,
+                        args,
+                        &mut locked_stores,
+                        &mut store_locks,
+                    )
+                }) {
+                    if *value != aliased {
+                        *value = aliased;
+                        changed = true;
+                    }
                     stamps.extend(stamp);
                 }
             }
@@ -442,9 +496,21 @@ pub(crate) fn prepare_nested_library_build(
         } else if let Some(value) = rewritten[index].strip_prefix("--target-dir=") {
             if let Some((aliased, stamp)) =
                 alias_variant_target_dir(paths, value, args, &mut locked_stores, &mut store_locks)
+                    .or_else(|| {
+                        reconcile_non_aliased_store_target_dir(
+                            paths,
+                            value,
+                            args,
+                            &mut locked_stores,
+                            &mut store_locks,
+                        )
+                    })
             {
-                rewritten[index] = format!("--target-dir={aliased}");
-                changed = true;
+                let next_arg = format!("--target-dir={aliased}");
+                if rewritten[index] != next_arg {
+                    rewritten[index] = next_arg;
+                    changed = true;
+                }
                 stamps.extend(stamp);
             }
             index += 1;
@@ -459,7 +525,7 @@ pub(crate) fn prepare_nested_library_build(
             crate::dylint_library_cache::canonical_target_args(&rewritten),
             guard,
         ))
-    } else if changed {
+    } else if changed || guard.has_work() {
         Some((rewritten, guard))
     } else {
         None
@@ -508,15 +574,18 @@ fn alias_variant_target_dir(
     };
 
     let variant_path = canonical_parent.join(entry_name);
-    let canonical_dir = canonical_parent.join(crate_name);
+    let canonical_dir = canonical_parent.join(SHARED_TARGET_DIR);
     if !sanitize_canonical_dir(&canonical_parent, &canonical_dir) {
         return None;
     }
 
     let aliased = match std::fs::symlink_metadata(&variant_path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            create_variant_alias(&canonical_parent, &variant_path, &canonical_dir, crate_name)
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_variant_alias(
+            &canonical_parent,
+            &variant_path,
+            &canonical_dir,
+            SHARED_TARGET_DIR,
+        ),
         Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
             verify_existing_variant_alias(
                 &canonical_parent,
@@ -530,7 +599,7 @@ fn alias_variant_target_dir(
             &variant_path,
             &canonical_dir,
             entry_name,
-            crate_name,
+            SHARED_TARGET_DIR,
         ),
         Ok(_) | Err(_) => None,
     }?;
@@ -540,6 +609,59 @@ fn alias_variant_target_dir(
         store_locks.push(lock);
     }
     Some((aliased, stamp))
+}
+
+/// Reconcile a non-variant target dir inside a closure store (such as
+/// `<store>/shared`, `<store>/<crate>`, or legacy `<store>/<channel>-<host>`)
+/// so nested builds acquire the per-store lock and commit post-build
+/// `.soldr-source-digest-<pkg>` stamps (LINT-06 / soldr#5767).
+fn reconcile_non_aliased_store_target_dir(
+    paths: &crate::core::SoldrPaths,
+    raw_target: &str,
+    args: &[String],
+    locked_stores: &mut Vec<PathBuf>,
+    store_locks: &mut Vec<gc::LockFile>,
+) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
+    let target_path = Path::new(raw_target);
+    let entry_name = target_path.file_name()?.to_str()?;
+    if entry_name.starts_with('.')
+        || crate::cache_lib::dylint_libraries_gc::variant_crate_name(entry_name).is_some()
+    {
+        return None;
+    }
+    let canonical_parent = target_path.parent()?.canonicalize().ok()?;
+    let canonical_store_root = paths
+        .root
+        .join("dylint")
+        .join("libraries")
+        .canonicalize()
+        .ok()?;
+    if canonical_parent.parent() != Some(canonical_store_root.as_path())
+        || !canonical_parent.join(".soldr-libraries").is_dir()
+    {
+        return None;
+    }
+    let canonical_target = canonical_parent.join(entry_name);
+    match std::fs::symlink_metadata(&canonical_target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(&canonical_target).ok()?;
+        }
+        Ok(meta) if meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta) => {}
+        Ok(_) | Err(_) => return None,
+    }
+    let already_locked = locked_stores.contains(&canonical_parent)
+        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
+    let acquired_lock = if already_locked {
+        None
+    } else {
+        Some(gc::lock_key(&canonical_parent).ok()?)
+    };
+    let (_, stamp) = freshness::reconcile_nested_build(&canonical_target, args);
+    if let Some(lock) = acquired_lock {
+        locked_stores.push(canonical_parent);
+        store_locks.push(lock);
+    }
+    Some((canonical_target.to_string_lossy().into_owned(), stamp))
 }
 
 /// Ensure `<closure>/<crate>` is either absent or a real directory inside
@@ -686,47 +808,70 @@ fn retire_duplicate_real_variant_dir(
 }
 
 /// Remove `run-build-script-*` fingerprint entries from a promoted build tree
-/// so Cargo re-executes build scripts against the new canonical target path
-/// instead of reusing cached absolute donor paths (mirrors
-/// `dylint_library_store_seed`). Never follows symlinks or NTFS reparse points.
+/// (both legacy `.fingerprint/<pkg>/` and Cargo `build-dir-new-layout`
+/// `build/<pkg>/<hash>/fingerprint/`) so Cargo re-executes build scripts
+/// against the new canonical target path instead of reusing cached absolute
+/// donor paths (mirrors `dylint_library_store_seed`). Never follows symlinks
+/// or NTFS reparse points.
 fn scrub_promoted_build_script_fingerprints(canonical_dir: &Path) {
     let release_dir = canonical_dir.join("release");
     if !freshness::is_real_dir(&release_dir) {
         return;
     }
     let fingerprint_root = release_dir.join(".fingerprint");
-    if !freshness::is_real_dir(&fingerprint_root) {
-        return;
-    }
-    let Ok(packages) = std::fs::read_dir(&fingerprint_root) else {
-        return;
-    };
-    for pkg in packages.flatten() {
-        let pkg_path = pkg.path();
-        if !freshness::is_real_dir(&pkg_path) {
-            continue;
+    if freshness::is_real_dir(&fingerprint_root) {
+        if let Ok(packages) = std::fs::read_dir(&fingerprint_root) {
+            for pkg in packages.flatten() {
+                let pkg_path = pkg.path();
+                if freshness::is_real_dir(&pkg_path) {
+                    scrub_run_build_script_entries(&pkg_path);
+                }
+            }
         }
-        let Ok(entries) = std::fs::read_dir(&pkg_path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("run-build-script-"))
-            {
-                let path = entry.path();
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    }
+    let build_root = release_dir.join("build");
+    if freshness::is_real_dir(&build_root) {
+        if let Ok(packages) = std::fs::read_dir(&build_root) {
+            for pkg in packages.flatten() {
+                let pkg_path = pkg.path();
+                if !freshness::is_real_dir(&pkg_path) {
+                    continue;
+                }
+                let Ok(units) = std::fs::read_dir(&pkg_path) else {
                     continue;
                 };
-                let _ = if crate::platform::fs::links::is_link_or_reparse(&meta) {
-                    crate::platform::fs::links::remove(&path)
-                } else if meta.is_dir() {
-                    std::fs::remove_dir_all(&path)
-                } else {
-                    std::fs::remove_file(&path)
-                };
+                for unit in units.flatten() {
+                    let fp_dir = unit.path().join("fingerprint");
+                    if freshness::is_real_dir(&fp_dir) {
+                        scrub_run_build_script_entries(&fp_dir);
+                    }
+                }
             }
+        }
+    }
+}
+
+fn scrub_run_build_script_entries(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("run-build-script-"))
+        {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let _ = if crate::platform::fs::links::is_link_or_reparse(&meta) {
+                crate::platform::fs::links::remove(&path)
+            } else if meta.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
         }
     }
 }
@@ -741,7 +886,13 @@ fn verify_existing_variant_alias(
     if !crate::platform::fs::links::is_link_or_reparse(&meta) {
         return None;
     }
-    if std::fs::read_link(variant_path).ok().as_deref() == Some(Path::new(crate_name))
+    let link_target = std::fs::read_link(variant_path).ok();
+    // Upgrade legacy per-crate aliases (`<crate>-<hash> -> <crate>`) onto the
+    // shared closure target directory (`shared`, LINT-04 / soldr#5767).
+    if link_target.as_deref() == Some(Path::new(crate_name)) && crate_name != SHARED_TARGET_DIR {
+        std::fs::create_dir_all(canonical_dir).ok()?;
+        crate::platform::fs::links::replace(SHARED_TARGET_DIR, variant_path, true).ok()?;
+    } else if link_target.as_deref() == Some(Path::new(SHARED_TARGET_DIR))
         && !canonical_dir.is_dir()
     {
         std::fs::create_dir_all(canonical_dir).ok()?;
@@ -789,6 +940,7 @@ pub(crate) fn share_library_build(
         // compiled set of lint cdylibs instead of rebuilding them N times
         // (soldr#4519 P0.0 S3).
         let host_triple = crate::pyo3_detect::host_triple();
+        let channel = normalize_store_channel(channel, host_triple);
         let store = inputs.store_dir(&store_root, channel, host_triple);
         // Per-key lock (soldr#4318, soldr#4488): other keys proceed in
         // parallel, and contention waits rather than falling back to a local
@@ -822,22 +974,28 @@ pub(crate) fn share_library_build(
         }
         // Opportunistic: skipped when another prune holds the store lock, and
         // a failure to prune never abandons sharing (soldr#5296).
-        if let Err(error) = gc::prune(&store_root, 4, false) {
+        if let Err(error) = gc::prune(&store_root, DEFAULT_STORE_KEEP, false) {
             eprintln!("soldr: could not prune the Dylint library store ({error})");
         }
         let skip_build = dylint_args_skip_library_build(args);
-        let retained_lock = if skip_build {
+        let (retained_lock, pending_stamps) = if skip_build {
             drop(key_lock);
-            gc::lock_key_shared(&store)?
+            (gc::lock_key_shared(&store)?, Vec::new())
         } else {
-            freshness::reconcile_store_libraries(&store, &inputs.libraries, channel, host_triple);
-            key_lock
+            let stamps = freshness::reconcile_store_libraries(
+                &store,
+                &inputs.libraries,
+                channel,
+                host_triple,
+            );
+            (key_lock, stamps)
         };
         Ok(Some(LibraryStoreKeyLease {
             _lock: retained_lock,
             libraries: inputs.libraries.len(),
             exclusive: !skip_build,
             store,
+            pending_stamps,
         }))
     })();
     let lease = match result {

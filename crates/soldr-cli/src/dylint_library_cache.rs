@@ -146,8 +146,10 @@ fn canonicalize_target(value: &mut String) {
     }
 }
 
-/// The library target is outside the source checkout. Use it as the cache key
-/// root, with a matching rustc remap injected by zccache's existing auto mode.
+/// The library target is outside the source checkout. Use the shared closure
+/// store root (when `target` lives inside a closure store) as the cache key
+/// root so all lint libraries in the closure share one `ContextInstanceKey`
+/// for shared registry dependencies (LINT-04 / soldr#5767).
 pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
     if !crate::toolchain_dir_name::effective_command_env(
         command,
@@ -178,8 +180,20 @@ pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
         }) {
             command.env_key(crate::core::EnvKey::SoldrDylintLibrarySourceRoot, source);
         }
-        command.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, target);
+        let worktree_root = shared_closure_worktree_root(&target);
+        command.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, worktree_root);
     }
+}
+
+fn shared_closure_worktree_root(target: &Path) -> std::path::PathBuf {
+    if let Some(parent) = target.parent() {
+        if parent.join(".soldr-libraries").is_dir()
+            || target.file_name() == Some(std::ffi::OsStr::new("shared"))
+        {
+            return parent.to_path_buf();
+        }
+    }
+    target.to_path_buf()
 }
 
 /// Registry dependencies share the external target domain. Lint-local units

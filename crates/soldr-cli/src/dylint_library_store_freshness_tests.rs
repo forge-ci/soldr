@@ -602,3 +602,183 @@ fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
     // divergent outputs cleanly.
     assert!(!canonical_dir.join("release/liblock_lint.so").exists());
 }
+
+/// LINT-06 (soldr#5767): non-aliased and legacy `<store>/<channel>-<host>`
+/// target dirs must commit `.soldr-source-digest-<pkg>` after a successful
+/// build so repeat runs observe `ReconcileOutcome::Fresh` instead of deleting
+/// the compiled `.so` on every run, and `share_library_build` must retain
+/// multi-repo store dirs (>= 8 active repos) instead of thrashing at `keep=4`.
+#[test]
+fn lint_06_legacy_and_unaliased_store_dirs_stamp_freshness_and_multi_repo_gc_keeps_active_stores() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(ws.join("dylints/legacy_lint/src")).unwrap();
+    std::fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"dylints/legacy_lint\"]\nresolver = \"2\"\n\
+         [workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("dylints/legacy_lint/Cargo.toml"),
+        "[package]\nname = \"legacy_lint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [lib]\ncrate-type = [\"cdylib\"]\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join("dylints/legacy_lint/src/lib.rs"), "// v1\n").unwrap();
+
+    // Seed 8 older unlinked sibling repo stores (multi-repo workstation).
+    let store_root = paths.root.join("dylint/libraries");
+    std::fs::create_dir_all(&store_root).unwrap();
+    let mut sibling_stores = Vec::new();
+    for i in 0..8i64 {
+        let sib = store_root.join(format!(
+            "nightly-2026-11-13-x86_64-unknown-linux-gnu-000000000000000{i}"
+        ));
+        std::fs::create_dir_all(sib.join(".soldr-links")).unwrap();
+        std::fs::write(sib.join(".last-used"), []).unwrap();
+        kernal_api::fs::set_file_mtime(
+            &sib.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(100 + i, 0),
+        )
+        .unwrap();
+        sibling_stores.push(sib);
+    }
+
+    let target = tmp.path().join("target");
+    let build_args = vec!["dylint".to_string(), "--all".to_string()];
+    let Some(lease_1) = share_library_build(
+        &paths,
+        &ws,
+        Some(&target),
+        "nightly-2026-11-13",
+        &build_args,
+    ) else {
+        return;
+    };
+    let store = lease_1.store().to_path_buf();
+    let legacy_dir = store.join(format!(
+        "nightly-2026-11-13-{}",
+        crate::pyo3_detect::host_triple()
+    ));
+    populate_fake_compiled_outputs(&legacy_dir, "legacy_lint", "legacy_lint", b"v1-so", 2_000);
+    // Dropping the exclusive lease after build outputs land must stamp `.soldr-source-digest-legacy_lint`.
+    drop(lease_1);
+
+    assert!(
+        legacy_dir
+            .join(".soldr-source-digest-legacy_lint")
+            .is_file(),
+        "legacy store dir must receive .soldr-source-digest-legacy_lint after build"
+    );
+
+    // Repeat run must see Fresh and keep the prebuilt `.so` untouched!
+    let lease_2 = share_library_build(
+        &paths,
+        &ws,
+        Some(&target),
+        "nightly-2026-11-13",
+        &build_args,
+    )
+    .unwrap();
+    assert!(
+        legacy_dir.join("release/liblegacy_lint.so").is_file(),
+        "repeat run on stamped legacy store dir must stay Fresh with zero deletions"
+    );
+    drop(lease_2);
+
+    // All 8 sibling repo stores must survive opportunistic GC (default keep >= 12).
+    let survivors = sibling_stores.iter().filter(|p| p.is_dir()).count();
+    assert_eq!(
+        survivors, 8,
+        "multi-repo workstation must retain 8 sibling repo stores (got {survivors})"
+    );
+}
+
+/// LINT-04 + LINT-06 (soldr#5767): multiple lint libraries sharing one
+/// `<store>/shared` target directory maintain independent per-crate
+/// `.soldr-source-digest-<pkg>` stamps; invalidating one library leaves sibling
+/// libraries' `.so` outputs, digest stamps, and shared deps untouched, and
+/// non-aliased legacy nested builds also commit freshness stamps.
+#[test]
+fn lint_04_and_06_shared_target_dir_isolates_per_crate_freshness_and_stamps_non_aliased_builds() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+    let _clear_handoff = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintLibraryHandoff);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-cccccccccccccccc");
+
+    let wt = tmp.path().join("wt");
+    let lint_a = wt.join("dylints/lint_alpha");
+    let lint_b = wt.join("dylints/lint_beta");
+    write_lint_crate(&lint_a, "lint_alpha", None, "// alpha v1\n", 1_000);
+    write_lint_crate(&lint_b, "lint_beta", None, "// beta v1\n", 1_000);
+
+    let target = wt.join("target");
+    if link_libraries_dir(&target, &store).is_err() {
+        return;
+    }
+    seed::record_libraries(
+        &store,
+        &[
+            PathBuf::from("dylints/lint_alpha"),
+            PathBuf::from("dylints/lint_beta"),
+        ],
+    )
+    .unwrap();
+
+    // Both libraries alias to `<store>/shared` and stamp independent digests.
+    let args_a = nested_build_args(&lint_a, &target, "lint_alpha-1111111111111111");
+    let (rewritten_a, guard_a) = prepare_nested_library_build(&paths, &args_a, true).unwrap();
+    let shared_dir = PathBuf::from(&rewritten_a[5]);
+    assert_eq!(shared_dir.file_name().unwrap(), "shared");
+    populate_fake_compiled_outputs(&shared_dir, "lint_alpha", "lint_alpha", b"alpha-v1", 2_000);
+    assert_eq!(guard_a.commit_freshness_stamps(), 1);
+    drop(guard_a);
+
+    let args_b = nested_build_args(&lint_b, &target, "lint_beta-2222222222222222");
+    let (rewritten_b, guard_b) = prepare_nested_library_build(&paths, &args_b, true).unwrap();
+    assert_eq!(PathBuf::from(&rewritten_b[5]), shared_dir);
+    populate_fake_compiled_outputs(&shared_dir, "lint_beta", "lint_beta", b"beta-v1", 2_000);
+    assert_eq!(guard_b.commit_freshness_stamps(), 1);
+    drop(guard_b);
+
+    // Editing lint_alpha invalidates ONLY lint_alpha, leaving lint_beta and shared deps intact.
+    write_lint_crate(&lint_a, "lint_alpha", None, "// alpha v2\n", 1_500);
+    let (_, guard_a2) = prepare_nested_library_build(&paths, &args_a, true).unwrap();
+    assert!(!shared_dir.join("release/liblint_alpha.so").exists());
+    assert!(shared_dir.join("release/liblint_beta.so").is_file());
+    assert!(shared_dir.join(".soldr-source-digest-lint_beta").is_file());
+    assert!(shared_dir
+        .join("release/deps/libclippy_utils-abcdef0123456789.rlib")
+        .is_file());
+    drop(guard_a2);
+
+    // Non-aliased legacy nested build (`<store>/nightly-2026-11-13-x86_64-unknown-linux-gnu`)
+    // also yields a pending freshness stamp and commits it post-build.
+    let legacy_args = vec![
+        "build".into(),
+        "--release".into(),
+        "--manifest-path".into(),
+        lint_b.join("Cargo.toml").to_string_lossy().into_owned(),
+        "--target-dir".into(),
+        target
+            .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let (rewritten_legacy, guard_legacy) =
+        prepare_nested_library_build(&paths, &legacy_args, true).unwrap();
+    let legacy_dir = PathBuf::from(&rewritten_legacy[5]);
+    populate_fake_compiled_outputs(&legacy_dir, "lint_beta", "lint_beta", b"beta-legacy", 2_000);
+    assert_eq!(guard_legacy.commit_freshness_stamps(), 1);
+    assert!(legacy_dir.join(".soldr-source-digest-lint_beta").is_file());
+    drop(guard_legacy);
+}
