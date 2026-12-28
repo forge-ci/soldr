@@ -20,10 +20,19 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_artifacts import normalized_release_version, version_json_status
+# Ensure sibling and source-relative imports resolve under `python -I` too.
+for _p in (
+    Path(__file__).resolve().parent,
+    Path(__file__).resolve().parents[2] / "src",
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    normalized_release_version,
+    version_json_status,
+)
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,

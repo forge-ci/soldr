@@ -18,8 +18,13 @@ Usage::
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
-import perf_local
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import perf_local  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def main(argv: list[str]) -> int:

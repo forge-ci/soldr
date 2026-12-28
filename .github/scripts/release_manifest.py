@@ -49,7 +49,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from release_artifacts import binary_suffix
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    binary_suffix,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

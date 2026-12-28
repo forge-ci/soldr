@@ -28,7 +28,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_artifacts import runner_binary_suffix
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    runner_binary_suffix,
+)
 
 
 class ArchivePackagingError(RuntimeError):
