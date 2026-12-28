@@ -84,7 +84,7 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
     let (opened_tx, opened_rx) = mpsc::channel::<()>();
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let resume_rx = std::sync::Mutex::new(resume_rx);
-    *extract_test_hooks::HOOK.lock() = Some(Box::new(move |staged: &Path| {
+    *extract_test_hooks::HOOK.lock() = Some(std::sync::Arc::new(move |staged: &Path| {
         if !staged.to_string_lossy().contains(PROBE_NAME) {
             return;
         }
@@ -118,9 +118,11 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
     // The worker is now parked with a write descriptor open on the staged
     // inode. Fork a child through the same funnel soldr's spawns use; hold
     // it between fork and exec so any inherited descriptor stays alive.
+    let (spawner_started_tx, spawner_started_rx) = mpsc::channel::<()>();
     let spawner = std::thread::spawn(move || {
         let mut command = std::process::Command::new("sh");
         command.args(["-c", ":"]);
+        let _ = spawner_started_tx.send(());
         crate::platform::process::spawn::spawn_holding_fork_window(
             &mut command,
             CHILD_PRE_EXEC_HOLD,
@@ -129,8 +131,12 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
         .expect("fork the lingering child")
     });
 
-    // Let the spawner reach the guard (guarded: blocks; unguarded: forks
-    // now, while the descriptor is open) before releasing the worker.
+    spawner_started_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("spawner thread must start");
+    // Give the now-running spawner thread a brief moment to enter the guard
+    // (guarded: blocks; unguarded: forks while the descriptor is open) before
+    // releasing the extraction worker.
     std::thread::sleep(Duration::from_millis(300));
     let _ = resume_tx.send(());
 
@@ -180,12 +186,24 @@ fn straggler_worker_does_not_deadlock_load_shutdown() {
     })
     .unwrap();
 
-    // Hold one extraction worker for 400ms while its sibling drains the
-    // channel immediately; shutdown must join both monotonically without
-    // losing quorum (soldr#4767).
-    *extract_test_hooks::HOOK.lock() = Some(Box::new(|staged: &Path| {
-        if staged.to_string_lossy().contains("straggler.bin") {
-            std::thread::sleep(Duration::from_millis(400));
+    // Synchronize the two extraction workers deterministically via channels:
+    // park `straggler.bin` until `fast.bin` has been extracted, then release
+    // the straggler and verify `load()` joins both monotonically without
+    // losing quorum (soldr#4767, soldr#5668).
+    let (fast_done_tx, fast_done_rx) = mpsc::channel::<()>();
+    let (straggler_entered_tx, straggler_entered_rx) = mpsc::channel::<()>();
+    let (straggler_release_tx, straggler_release_rx) = mpsc::channel::<()>();
+    let straggler_release_rx = std::sync::Mutex::new(straggler_release_rx);
+    *extract_test_hooks::HOOK.lock() = Some(std::sync::Arc::new(move |staged: &Path| {
+        let name = staged.to_string_lossy();
+        if name.contains("fast.bin") {
+            let _ = fast_done_tx.send(());
+        } else if name.contains("straggler.bin") {
+            let _ = straggler_entered_tx.send(());
+            let _ = straggler_release_rx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recv_timeout(Duration::from_secs(30));
         }
     }));
 
@@ -206,11 +224,19 @@ fn straggler_worker_does_not_deadlock_load_shutdown() {
         let _ = done_tx.send(res);
     });
 
-    let outcome = done_rx.recv_timeout(Duration::from_secs(3));
+    straggler_entered_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("straggler worker must reach its hook");
+    fast_done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("fast sibling worker must finish while straggler is parked");
+    let _ = straggler_release_tx.send(());
+
+    let outcome = done_rx.recv_timeout(Duration::from_secs(30));
     *extract_test_hooks::HOOK.lock() = None;
 
     let report = outcome
-        .expect("soldr#4767 deadlock: load() hung past 3s after straggler worker finished")
+        .expect("soldr#4767 deadlock: load() hung past 30s after straggler worker finished")
         .expect("load() must succeed");
     let _ = loader.join();
     assert_eq!(report.cache_files_restored, 2);

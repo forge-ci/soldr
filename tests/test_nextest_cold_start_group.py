@@ -36,6 +36,20 @@ LINUX_PLATFORM = 'cfg(target_os = "linux")'
 # A Soldr process: the scrubbed fixture helper (and its `_in` / `_with_target`
 # variants) or a raw `Command::new(soldr_bin())`.
 _FRONT_DOOR = re.compile(r"\bisolated_soldr_command\w*\(|\bsoldr_bin\(\)")
+# Direct broker/daemon cold-start helpers that bypass `cargo <compile>` argv
+# routing (soldr#5668). `IsolatedDaemon::spawn_with_command` is excluded
+# because `guards::isolated_daemon_readiness_diagnostics` feeds it a fake
+# shell script rather than `soldr-daemon`.
+_ISOLATED_DAEMON_SPAWN = re.compile(
+    r"\bIsolatedDaemon::spawn(?:_with_readiness_timeout)?\("
+)
+_BROKER_HOME_GUARD = re.compile(r"\bBrokerHomeGuard::new\(")
+_SPAWN_BROKER = re.compile(r"\bspawn_broker\(")
+_FRESH_CACHE_DIR = re.compile(r"\bSoldrCacheDir\b|\bSOLDR_CACHE_DIR\b")
+# Explicit command-argument forms so JSON field indexing (`value["status"]`)
+# does not false-positive as `soldr status`.
+_DAEMON_START_ARG = re.compile(r'\.args\(\s*&?\[\s*"daemon"\s*,\s*"start"\s*[,\]]')
+_STATUS_CMD_ARG = re.compile(r'\.args?\(\s*&?\[?\s*"status"\s*[,\)\]]')
 # A literal argv: `["cargo", "build", ...]` or a single `.arg("rust-analyzer")`.
 _ARGV_ARRAY = re.compile(r'\[\s*((?:"[^"\n]*"\s*,\s*)*"[^"\n]*")\s*,?\s*\]')
 _SINGLE_ARG = re.compile(r'\.arg\("([^"\n]+)"\)')
@@ -74,13 +88,23 @@ def routes_a_cached_compile(argv: list[str]) -> bool:
 
 
 def has_cold_start_shape(source: str) -> bool:
-    """A module that launches Soldr with at least one cached, routed compile."""
+    """A module that launches a cold broker/daemon or routed cached compile."""
 
+    if (
+        _ISOLATED_DAEMON_SPAWN.search(source)
+        or _BROKER_HOME_GUARD.search(source)
+        or _SPAWN_BROKER.search(source)
+    ):
+        return True
     if not _FRONT_DOOR.search(source):
         return False
     argvs = [_STRING.findall(match.group(1)) for match in _ARGV_ARRAY.finditer(source)]
     argvs += [[match.group(1)] for match in _SINGLE_ARG.finditer(source)]
-    return any(routes_a_cached_compile(argv) for argv in argvs)
+    if any(routes_a_cached_compile(argv) for argv in argvs):
+        return True
+    if _DAEMON_START_ARG.search(source):
+        return True
+    return bool(_FRESH_CACHE_DIR.search(source) and _STATUS_CMD_ARG.search(source))
 
 
 @dataclass(frozen=True)
@@ -192,6 +216,23 @@ def test_the_argv_classifier_separates_routed_compiles_from_cache_off_ones() -> 
     assert not routes_a_cached_compile(["status", "--json"])
     assert not routes_a_cached_compile(["toolchain", "prepare"])
     assert not has_cold_start_shape('Command::new("cargo").args(["cargo", "build"])')
+    # soldr#5668: direct broker/daemon cold-start helpers and front-door
+    # daemon-start/status probes against a fresh cache root must also be caught.
+    assert has_cold_start_shape("IsolatedDaemon::spawn(&bin, &root, &home)")
+    assert has_cold_start_shape("BrokerHomeGuard::new(&cache, &home)")
+    assert has_cold_start_shape("let mut b = spawn_broker(&home);")
+    assert has_cold_start_shape('isolated_soldr_command().args(["daemon", "start"])')
+    assert has_cold_start_shape(
+        'Command::new(soldr_bin()).arg("status").env_key(EnvKey::SoldrCacheDir, &root)'
+    )
+    # JSON indexing `value["status"]` is not a `soldr status` command.
+    assert not has_cold_start_shape(
+        'isolated_soldr_command().env_key(EnvKey::SoldrCacheDir, &root); assert_eq!(value["status"], "ok");'
+    )
+    # Fake-script readiness diagnostics do not cold-start a real daemon.
+    assert not has_cold_start_shape(
+        "IsolatedDaemon::spawn_with_command(cmd, &script, &root, &home)"
+    )
 
 
 def test_every_cold_start_module_is_capped_on_every_platform() -> None:

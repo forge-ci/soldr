@@ -57,17 +57,15 @@ fn barrier_releases_a_full_generation_and_times_out_a_short_one() {
 
 #[test]
 fn file_lock_times_out_while_another_handle_holds_it() {
-    let dir = std::env::temp_dir().join(format!("soldr-wait-lock-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let path = dir.join("lock");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let path = dir.path().join("lock");
     let holder = File::create(&path).expect("create");
-    lock_exclusive_for(&holder, Duration::from_millis(20)).expect("free");
+    lock_exclusive_for(&holder, Duration::from_secs(5)).expect("free");
     let contender = File::open(&path).expect("open");
     let error = lock_exclusive_for(&contender, Duration::from_millis(30)).expect_err("held");
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     drop(holder);
     lock_shared_for(&contender, Duration::from_secs(5)).expect("released");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -76,12 +74,14 @@ fn wait_recv_for_registers_and_unregisters_in_lock_watchdog() {
     let (entered_tx, entered_rx) = channel::<()>();
     let waiter = std::thread::spawn(move || {
         let _ = entered_tx.send(());
-        let _ = recv_for(&rx, Duration::from_millis(300));
+        // Long wait budget woken immediately by `tx.try_send(1)` once the main
+        // thread observes the watchdog registration (soldr#5668).
+        let _ = recv_for(&rx, Duration::from_secs(10));
     });
     entered_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(10))
         .expect("entered");
-    let deadline = Instant::now() + Duration::from_millis(250);
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut observed = false;
     while Instant::now() < deadline {
         if super::super::sync::has_registered_wait("wait::recv_for") {
@@ -91,7 +91,7 @@ fn wait_recv_for_registers_and_unregisters_in_lock_watchdog() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let _ = tx.try_send(1);
-    join_for(waiter, Duration::from_secs(5)).expect("joined waiter");
+    join_for(waiter, Duration::from_secs(10)).expect("joined waiter");
     assert!(
         observed,
         "wait::recv_for must register in soldr-lock-watchdog while blocked (soldr#4769)"

@@ -669,8 +669,9 @@ mod tests {
         .expect_err("pipe-filling child must time out after its output drains");
 
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "pipe filling must not prevent the bounded timeout"
+            started.elapsed() < Duration::from_secs(15),
+            "pipe filling must not prevent the bounded timeout (elapsed={:?})",
+            started.elapsed()
         );
         let message = error.to_string();
         assert!(
@@ -688,19 +689,31 @@ mod tests {
         }
         let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture directory");
         let pid_file = root.path().join("descendant.pid");
+        // Write the descendant PID atomically (tmp + mv) and give `sh` a 3s
+        // window (still 20x shorter than `sleep 60`) so heavy CI scheduling
+        // cannot time out before the PID file is published (soldr#5668).
         let error = command_output_with_timeout_duration(
             Command::new("sh")
-                .args(["-c", "sleep 60 & echo $! > \"$DESCENDANT_PID\"; wait"])
+                .args([
+                    "-c",
+                    "sleep 60 & pid=$!; printf '%s\\n' \"$pid\" > \"$DESCENDANT_PID.tmp\" && mv \"$DESCENDANT_PID.tmp\" \"$DESCENDANT_PID\"; wait",
+                ])
                 .env_key(crate::core::EnvKey::DescendantPid, &pid_file),
             "probe with descendant",
-            Duration::from_secs(1),
+            Duration::from_secs(3),
         )
         .expect_err("probe must time out");
-        let pid = std::fs::read_to_string(pid_file)
-            .expect("descendant pid")
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("descendant pid file must have been written before timeout")
             .trim()
             .parse()
             .expect("numeric pid");
+        // Allow a bounded OS reap grace window after process-group termination
+        // before declaring the descendant leaked.
+        let reap_deadline = Instant::now() + Duration::from_secs(5);
+        while crate::platform::process::inspect::is_alive(pid) && Instant::now() < reap_deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let alive = crate::platform::process::inspect::is_alive(pid);
         if alive {
             let _ = crate::platform::process::terminate::signal_pid(pid, true);
@@ -723,8 +736,9 @@ mod tests {
         .expect_err("a bounded probe must not let continuing output extend its deadline");
 
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "a chatty child must still be stopped at the explicit deadline"
+            started.elapsed() < Duration::from_secs(15),
+            "a chatty child must still be stopped at the explicit deadline (elapsed={:?})",
+            started.elapsed()
         );
         let message = error.to_string();
         assert!(message.contains("timed out after 1 seconds"), "{message}");

@@ -333,7 +333,7 @@ def test_timeout_preserves_partial_output_and_reaps_child(tmp_path: Path) -> Non
             "sys.stdout.write('PARTIAL_PY_MARKER\\n'); sys.stdout.flush(); "
             "time.sleep(30)"
         )
-        policy = AsyncCommandPolicy(deadline_secs=0.35, cleanup_budget_secs=2.0)
+        policy = AsyncCommandPolicy(deadline_secs=2.5, cleanup_budget_secs=5.0)
         outcome = await execute_async(_py_cmd(code), policy=policy)
         assert outcome.reason is TerminationReason.TIMED_OUT
         assert outcome.partial.stdout is PipeDrainState.PARTIAL
@@ -355,7 +355,7 @@ def test_descendant_holding_pipe_open_after_root_exit_is_killed() -> None:
         # Case A: timeout kills surviving grandchild holding stdout open.
         outcome = await execute_async(
             cmd,
-            policy=AsyncCommandPolicy(deadline_secs=0.35, cleanup_budget_secs=2.0),
+            policy=AsyncCommandPolicy(deadline_secs=2.0, cleanup_budget_secs=5.0),
         )
         assert outcome.reason is TerminationReason.TIMED_OUT
         assert outcome.partial.stdout is PipeDrainState.PARTIAL
@@ -371,7 +371,7 @@ def test_descendant_holding_pipe_open_after_root_exit_is_killed() -> None:
         stream = await AsyncCommandStream.spawn(
             cmd,
             policy=AsyncCommandPolicy(
-                deadline_secs=15.0, cleanup_budget_secs=2.0, cancellation=token
+                deadline_secs=15.0, cleanup_budget_secs=5.0, cancellation=token
             ),
         )
         buf = ""

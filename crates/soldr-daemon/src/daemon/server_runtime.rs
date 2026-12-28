@@ -839,7 +839,7 @@ fn select_existing_daemon_pid(
 #[cfg(test)]
 mod endpoint_occupancy_tests {
     use super::{await_maintenance_for_shutdown, select_existing_daemon_pid};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn protocol_mismatched_daemon_still_blocks_direct_startup() {
@@ -848,13 +848,13 @@ mod endpoint_occupancy_tests {
         assert_eq!(select_existing_daemon_pid(None, None), None);
     }
 
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
     async fn maintenance_shutdown_wait_bounds_stalled_pass_promptly() {
         let (_tx, rx) = kernal_api::rt::tokio::sync::oneshot::channel::<()>();
         let stalled = kernal_api::rt::tokio::spawn(async move {
             let _ = rx.await;
         });
-        let started = Instant::now();
+        let started = kernal_api::rt::tokio::time::Instant::now();
         let finished = await_maintenance_for_shutdown(stalled, Duration::from_millis(120)).await;
         assert!(!finished, "stalled maintenance handle must time out");
         assert!(

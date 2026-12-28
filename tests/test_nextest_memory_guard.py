@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import IO
 
 import pytest
 from conftest import nextest_wrapper_argv
@@ -260,10 +261,12 @@ def test_paused_admission_holds_a_new_test_until_pressure_clears(
     tmp_path: Path,
 ) -> None:
     admission = _admission_dir(tmp_path)
+    paused_flag = admission / PAUSED_FLAG
     sleeper = _live_sleeper()
+    proc: subprocess.Popen[str] | None = None
     try:
         (admission / "active" / str(sleeper.pid)).touch()
-        (admission / PAUSED_FLAG).touch()
+        paused_flag.touch()
         env: dict[str, str] = {}
         _fill_env(
             env,
@@ -271,25 +274,65 @@ def test_paused_admission_holds_a_new_test_until_pressure_clears(
             SOLDR_NEXTEST_ADMISSION_DIR=str(admission),
             SOLDR_NEXTEST_ADMISSION_MAX_WAIT_SECS="30",
         )
-        cleared_at: list[float] = []
+        child_script = (
+            "import pathlib, sys; "
+            "print('ADMITTED_PAUSED_EXISTS=' + str(pathlib.Path(sys.argv[1]).exists()), flush=True)"
+        )
+        proc = subprocess.Popen(  # pylint: disable=consider-using-with
+            [
+                *nextest_wrapper_argv(),
+                sys.executable,
+                "-c",
+                child_script,
+                str(paused_flag),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=_env.child_env(env),
+        )
+        assert proc.stderr is not None
+        assert proc.stdout is not None
 
-        def clear_later() -> None:
-            time.sleep(1.5)
-            cleared_at.append(time.time())
-            (admission / PAUSED_FLAG).unlink()
+        paused_observed = threading.Event()
+        stderr_lines: list[str] = []
 
-        clearer = threading.Thread(target=clear_later)
-        clearer.start()
-        result = _run(["-c", "import time; print(time.time())"], env)
-        clearer.join()
+        def _drain_stderr(stream: IO[str]) -> None:
+            for line in stream:
+                stderr_lines.append(line)
+                if "admission paused by memory pressure" in line:
+                    paused_observed.set()
+
+        reader = threading.Thread(
+            target=_drain_stderr, args=(proc.stderr,), daemon=True
+        )
+        reader.start()
+
+        assert paused_observed.wait(timeout=30.0), (
+            "wrapper never logged paused admission before unpause; stderr so far: "
+            + "".join(stderr_lines)
+        )
+        assert proc.poll() is None, (
+            "wrapper exited while admission was still paused; stderr: "
+            + "".join(stderr_lines)
+        )
+        paused_flag.unlink()
+        stdout = proc.stdout.read()
+        returncode = proc.wait(timeout=30.0)
+        reader.join(timeout=10.0)
+        stderr = "".join(stderr_lines)
     finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
         sleeper.kill()
         sleeper.wait()
 
-    assert result.returncode == 0, result.stderr
-    started = float(result.stdout.split()[0])
-    assert started >= cleared_at[0], "the test started while admission was paused"
-    assert "admission paused by memory pressure" in result.stderr
+    assert returncode == 0, stderr
+    assert "ADMITTED_PAUSED_EXISTS=False" in stdout, (
+        f"the test started while admission was still paused; stdout={stdout!r}, stderr={stderr!r}"
+    )
+    assert "admission paused by memory pressure for " in stderr
 
 
 @POSIX

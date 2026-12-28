@@ -161,6 +161,47 @@ fn registry_row_exists(cache_root: &Path, target_path: &Path) -> Option<i64> {
         .map(|row| row.last_used)
 }
 
+fn wait_for_persisted_touch_and_clean_shutdown(
+    daemon: &mut DaemonProc,
+    sock: &Path,
+    cache_root: &Path,
+    target: &Path,
+) {
+    // Poll through `list_target_registry` (which flushes the daemon's
+    // `target_touch_batcher` deterministically, soldr#4534) until the async
+    // touch task has enqueued and flushed the row, rather than relying on a
+    // fixed 300ms sleep (soldr#5668).
+    let flush_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < flush_deadline {
+        let _ = client::list_target_registry(sock);
+        if registry_row_exists(cache_root, target).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = client::shutdown(sock);
+    if let Some(mut child) = daemon.child.take() {
+        let exit_deadline = Instant::now() + Duration::from_secs(30);
+        let mut exited = false;
+        while Instant::now() < exit_deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "daemon did not exit cleanly within 30s after shutdown; daemon stderr:\n{}",
+                daemon_stderr_tail(cache_root)
+            );
+        }
+    }
+}
+
 #[test]
 fn unavailable_daemon_does_not_open_state_db() {
     let cache_root = unique_temp_dir("target-touch-fallback-cache");
@@ -267,22 +308,7 @@ fn daemon_path_writes_via_ipc_when_available() {
     )
     .expect("acknowledged target touch");
     assert_eq!(receipt, client::ReceiptAck::Acknowledged);
-    // Allow the daemon's async touch task to commit before requesting shutdown.
-    std::thread::sleep(Duration::from_millis(300));
-    let _ = client::status(&sock);
-
-    let _ = client::shutdown(&sock);
-    if let Some(mut child) = daemon.child.take() {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    wait_for_persisted_touch_and_clean_shutdown(&mut daemon, &sock, &cache_root, &target);
 
     let row = registry_row_exists(&cache_root, &target);
 
@@ -364,19 +390,7 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
     while Instant::now() < serve_deadline && client::status(&sock).is_err() {
         std::thread::sleep(Duration::from_millis(100));
     }
-    std::thread::sleep(Duration::from_millis(300));
-    let _ = client::shutdown(&sock);
-    if let Some(mut child) = daemon.child.take() {
-        let exit_deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < exit_deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    wait_for_persisted_touch_and_clean_shutdown(&mut daemon, &sock, &cache_root, &target);
     assert_eq!(
         registry_row_exists(&cache_root, &target),
         Some(1_700_000_000),

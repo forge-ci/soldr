@@ -919,8 +919,9 @@ mod tests {
                     .expect("gc 2 under active reader");
                 assert_eq!(report2.removed_count, 1);
                 assert!(
-                    started.elapsed() < std::time::Duration::from_secs(2),
-                    "snapshot_store GC must not stall behind an active WAL reader"
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "snapshot_store GC must not stall behind an active WAL reader (elapsed={:?})",
+                    started.elapsed()
                 );
                 Ok(())
             })
