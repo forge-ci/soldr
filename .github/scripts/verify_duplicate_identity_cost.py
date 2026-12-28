@@ -220,7 +220,24 @@ import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass
+from enum import Enum
 from typing import Any, TypeVar
+
+
+class _InvocationClass(Enum):
+    PROBE = "probe"
+    REAL_COMPILE = "real-compile"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_invocation_class(raw: str) -> _InvocationClass:
+    if raw == "probe":
+        return _InvocationClass.PROBE
+    if raw == "real-compile":
+        return _InvocationClass.REAL_COMPILE
+    return _InvocationClass.OTHER
+
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
 # import: this script and analyze_compile_journal.py both live in
@@ -750,9 +767,10 @@ def build_summary(
 
         if flavours.concurrent > 0:
             coalescable_total += coalescable_wall_seconds
-            if classification == "probe":
+            parsed_class = _parse_invocation_class(classification)
+            if parsed_class is _InvocationClass.PROBE:
                 coalescable_probe += coalescable_wall_seconds
-            elif classification == "real-compile":
+            elif parsed_class is _InvocationClass.REAL_COMPILE:
                 coalescable_real += coalescable_wall_seconds
             else:
                 coalescable_unknown += coalescable_wall_seconds

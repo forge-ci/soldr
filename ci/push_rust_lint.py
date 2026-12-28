@@ -1048,11 +1048,16 @@ def _git_common_dir(repo_root: Path) -> Path | None:
     return resolved if resolved is not None and resolved.is_dir() else None
 
 
+# stringly: edge
+def _is_win32_platform() -> bool:
+    return sys.platform == "win32"
+
+
 def _bootstrap_cache_base(env: Mapping[str, str]) -> Path:
     xdg = env.get("XDG_CACHE_HOME", "").strip()
     if xdg:
         return Path(xdg)
-    if sys.platform == "win32":  # stringly-ok: sys.platform identifier
+    if _is_win32_platform():
         local_app_data = env.get("LOCALAPPDATA", "").strip()
         if local_app_data:
             return Path(local_app_data)

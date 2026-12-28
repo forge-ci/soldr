@@ -18,6 +18,8 @@ empty `dist/` looked like a `gh` problem. `release_assets()` raises a named
 error instead, and it is tested.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -28,9 +30,10 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Protocol, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
@@ -52,13 +55,13 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     from_completed_process_runner,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
-Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
+Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 BLOCKED_NOTE = (
     "Registry publishes are blocked until the GitHub release tag/assets "
@@ -66,7 +69,7 @@ BLOCKED_NOTE = (
 )
 
 
-def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess:
+def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
     """Run a command, capturing output; never raises on non-zero."""
     return run_captured(list(args), capture_output=True, text=True, check=False)
 
@@ -75,7 +78,7 @@ EXCERPT_CHARS = 500
 
 
 def gh_output_excerpt(
-    completed: subprocess.CompletedProcess | MutationOutcome,
+    completed: subprocess.CompletedProcess[str] | MutationOutcome,
 ) -> str:
     """One-line excerpt of a gh call's stderr (else stdout) for `::error::`.
 
@@ -88,7 +91,9 @@ def gh_output_excerpt(
     return flat[:EXCERPT_CHARS] if flat else "<no output>"
 
 
-def gh_output_block(completed: subprocess.CompletedProcess | MutationOutcome) -> str:
+def gh_output_block(
+    completed: subprocess.CompletedProcess[str] | MutationOutcome,
+) -> str:
     """Markdown block with gh's full captured output for the step summary."""
     return "\n".join(
         [
@@ -102,7 +107,9 @@ def gh_output_block(completed: subprocess.CompletedProcess | MutationOutcome) ->
     )
 
 
-def forward_stderr(args: Sequence[str], completed: subprocess.CompletedProcess) -> None:
+def forward_stderr(
+    args: Sequence[str], completed: subprocess.CompletedProcess[str]
+) -> None:
     """Always forward gh's stderr, prefixed, on success too (soldr#3389)."""
     prefix = " ".join(list(args)[:3])
     for line in (completed.stderr or "").splitlines():
@@ -113,7 +120,7 @@ def forward_stderr(args: Sequence[str], completed: subprocess.CompletedProcess) 
 def logged(run: Runner) -> Runner:
     """Wrap a runner so every call's stderr is forwarded to our stderr."""
 
-    def wrapper(args: Sequence[str]) -> subprocess.CompletedProcess:
+    def wrapper(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         completed = run(args)
         forward_stderr(args, completed)
         return completed
@@ -133,7 +140,7 @@ TRANSIENT = re.compile(
 )
 
 
-def is_transient(completed: subprocess.CompletedProcess) -> bool:
+def is_transient(completed: subprocess.CompletedProcess[str]) -> bool:
     text = f"{completed.stderr or ''}\n{completed.stdout or ''}"
     return completed.returncode != 0 and TRANSIENT.search(text) is not None
 
@@ -151,7 +158,7 @@ def retrying(
 ) -> Runner:
     """Retry a call while it fails transiently, logging every attempt."""
 
-    def wrapper(args: Sequence[str]) -> subprocess.CompletedProcess:
+    def wrapper(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         completed = run(args)
         for attempt in range(1, attempts):
             if not is_transient(completed):
@@ -318,19 +325,31 @@ def create_draft_release(
     return 1
 
 
-def _verify_module():
+class ReleasePayload(dict[str, object]):
+    """Typed GitHub release JSON payload at the verification boundary (PY-002)."""
+
+
+class _VerifyAssetsModule(Protocol):
+    def fetch_release(self, tag: str, repo: str) -> ReleasePayload: ...
+
+    def verify_release_assets(
+        self, tag: str, release: object, *, draft: bool = False
+    ) -> list[str]: ...
+
+
+def _verify_module() -> _VerifyAssetsModule:
     """The sibling asset gate, loaded on demand (it imports this directory)."""
     # pylint: disable-next=import-outside-toplevel
     import verify_github_release_assets
 
-    return verify_github_release_assets
+    return cast(_VerifyAssetsModule, verify_github_release_assets)
 
 
 def publish_release(
     repo: str,
     tag: str,
     run: Runner,
-    fetch: Callable[[str, str], dict] | None = None,
+    fetch: Callable[[str, str], object] | None = None,
 ) -> int:
     """Verify the draft's full asset set, then make it public (soldr#2469 4.2).
 

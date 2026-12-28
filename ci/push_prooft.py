@@ -1,5 +1,7 @@
 """Read back Prooft lint evidence before publishing the exact attested commit."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -9,11 +11,11 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (_ROOT / "src", _ROOT / "ci"):
@@ -25,7 +27,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     Revision,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
     EnvKey,
     EnvMap,
@@ -34,30 +36,40 @@ from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
 
 def emitted_gates(bundle: object) -> set[str]:
     """Use the OBS Rust emit v1 coverage contract."""
-    if not isinstance(bundle, dict) or bundle.get("v") != 1:
+    if not isinstance(bundle, Mapping):
         return set()
-    records = bundle.get("attestations")
+    bundle_map = cast(Mapping[str, object], bundle)
+    if bundle_map.get("v") != 1:
+        return set()
+    records = bundle_map.get("attestations")
     if not isinstance(records, list):
         return set()
-    return {
-        record["gate"]
-        for record in records
-        if isinstance(record, dict) and isinstance(record.get("gate"), str)
-    }
+    gates: set[str] = set()
+    for record in cast(list[object], records):
+        if isinstance(record, Mapping):
+            gate = cast(Mapping[str, object], record).get("gate")
+            if isinstance(gate, str):
+                gates.add(gate)
+    return gates
 
 
 def emitted_v3_surfaces(bundle: object) -> set[str]:
     """Extract proven command-surface IDs from a v3 `prooft emit` bundle (soldr#5579)."""
-    if not isinstance(bundle, dict) or bundle.get("v") != 3:
+    if not isinstance(bundle, Mapping):
         return set()
-    records = bundle.get("proofs")
+    bundle_map = cast(Mapping[str, object], bundle)
+    if bundle_map.get("v") != 3:
+        return set()
+    records = bundle_map.get("proofs")
     if not isinstance(records, list):
         return set()
-    return {
-        record["surface"]
-        for record in records
-        if isinstance(record, dict) and isinstance(record.get("surface"), str)
-    }
+    surfaces: set[str] = set()
+    for record in cast(list[object], records):
+        if isinstance(record, Mapping):
+            surface = cast(Mapping[str, object], record).get("surface")
+            if isinstance(surface, str):
+                surfaces.add(surface)
+    return surfaces
 
 
 def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:

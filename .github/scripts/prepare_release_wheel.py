@@ -77,6 +77,11 @@ def checked_workspace_version(root: Path, expected_version: str) -> str:
     return version
 
 
+# stringly: edge
+def _is_package_source_file(path: Path) -> bool:
+    return path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+
+
 def pack_wheel(
     root: Path, target: str, expected_version: str, package_dir: Path, dist: Path
 ) -> Path:
@@ -102,7 +107,7 @@ def pack_wheel(
         members[f"{info_dir}/licenses/{name}"] = ((root / name).read_bytes(), 0o644)
     source = root / "src"
     for path in sorted((source / PYPI_PROJECT).rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+        if _is_package_source_file(path):
             members[path.relative_to(source).as_posix()] = (path.read_bytes(), 0o644)
 
     record = io.StringIO(newline="")

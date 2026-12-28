@@ -9,7 +9,6 @@ import argparse
 import hashlib
 import json
 import re
-import runpy
 import sys
 import time
 import urllib.request
@@ -17,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -26,17 +25,22 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-# Resolve the adapter from the same reviewed checkout as this policy.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Resolve the adapter and sibling policy modules from the same reviewed checkout
+# (explicit sys.path entries also work under `python -I` isolated mode, #5713).
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+for _path in (Path(__file__).resolve().parents[2] / "src", _SCRIPTS_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import ci_failure_reasons  # noqa: E402  # pylint: disable=wrong-import-position
+import ci_full_coverage  # noqa: E402  # pylint: disable=wrong-import-position
+import ci_mode  # noqa: E402  # pylint: disable=wrong-import-position
+import ci_plan  # noqa: E402  # pylint: disable=wrong-import-position
+import ci_summary_diagnostics  # noqa: E402  # pylint: disable=wrong-import-position
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-COVERAGE = runpy.run_path(str(_SCRIPTS_DIR / "ci_full_coverage.py"))
-SELECTOR = runpy.run_path(str(_SCRIPTS_DIR / "ci_mode.py"))
-REASONS = runpy.run_path(str(_SCRIPTS_DIR / "ci_failure_reasons.py"))
-PLAN = runpy.run_path(str(_SCRIPTS_DIR / "ci_plan.py"))
-DIAG = runpy.run_path(str(_SCRIPTS_DIR / "ci_summary_diagnostics.py"))
 SCHEMA = "fleet-ci-summary/v1"
 
 # Shared wall-clock budget for forge-quick runners (soldr#4545, forge-ci/ci.yml#724):
@@ -69,9 +73,9 @@ def _request_timeout(
     return min(default, remaining)
 
 
-_GitHubEvent = SELECTOR["_GitHubEvent"]
-_AuthorPermission = SELECTOR["_AuthorPermission"]
-_WRITER_PERMISSIONS = SELECTOR["_WRITER_PERMISSIONS"]
+_GitHubEvent = ci_mode._GitHubEvent  # pyright: ignore[reportPrivateUsage]
+_AuthorPermission = ci_mode._AuthorPermission  # pyright: ignore[reportPrivateUsage]
+_WRITER_PERMISSIONS = ci_mode._WRITER_PERMISSIONS  # pyright: ignore[reportPrivateUsage]
 _SUPPORTED_EVENTS = frozenset(
     {
         _GitHubEvent.PULL_REQUEST,
@@ -81,8 +85,8 @@ _SUPPORTED_EVENTS = frozenset(
         _GitHubEvent.SCHEDULE,
     }
 )
-parse_github_event = SELECTOR["parse_github_event"]
-parse_author_permission = SELECTOR["parse_author_permission"]
+parse_github_event = ci_mode.parse_github_event
+parse_author_permission = ci_mode.parse_author_permission
 
 
 class _JobStatus(Enum):
@@ -113,14 +117,31 @@ def parse_job_conclusion(raw: object) -> _JobConclusion:
     return _JobConclusion.OTHER
 
 
+class _JsonMap(dict[str, object]):
+    """Internal typed JSON object map at the wire boundary (PY-002)."""
+
+
 @dataclass(frozen=True)
 class JsonDocument:
     """A parsed JSON object whose schema the consumers validate field by field."""
 
-    fields: Any
+    fields: object
 
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.fields.get(key, default)
+    def as_map(self) -> _JsonMap:
+        if isinstance(self.fields, Mapping):
+            return _JsonMap(cast(Mapping[str, object], self.fields))
+        return _JsonMap()
+
+    def get(self, key: str, default: object = None) -> object:
+        if isinstance(self.fields, Mapping):
+            return cast(Mapping[str, object], self.fields).get(key, default)
+        return default
+
+
+def _as_json_doc(raw: object) -> JsonDocument:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"expected JSON object, got {type(raw).__name__}")
+    return JsonDocument(_JsonMap(cast(Mapping[str, object], raw)))
 
 
 @dataclass(frozen=True)
@@ -238,8 +259,10 @@ def _expected_build_wire(value: ExpectedBuildResult) -> str:
 
 
 # stringly: edge
-def _expected_from_plan(plan_expected: Any) -> ExpectedBuildResult:
-    if plan_expected is PLAN["ExpectedJobResult"].SKIPPED:
+def _expected_from_plan(
+    plan_expected: ci_plan.ExpectedJobResult,
+) -> ExpectedBuildResult:
+    if plan_expected is ci_plan.ExpectedJobResult.SKIPPED:
         return ExpectedBuildResult.SKIPPED
     return ExpectedBuildResult.SUCCESS
 
@@ -270,11 +293,11 @@ def expected_build_linux_x64(
 ) -> ExpectedBuildResult:
     """Return whether `build-linux-x64` is expected to succeed or be skipped."""
     try:
-        parsed_mode = PLAN["parse_ci_mode"](mode)
+        parsed_mode = ci_plan.parse_ci_mode(mode)
     except ValueError:
         return ExpectedBuildResult.SUCCESS
-    parsed_event = PLAN["parse_ci_event"](event_name)
-    plan_expected = PLAN["expected_build_linux_x64_result"](
+    parsed_event = ci_plan.parse_ci_event(event_name)
+    plan_expected = ci_plan.expected_build_linux_x64_result(
         mode=parsed_mode,
         event=parsed_event,
         effective_docs_only=docs_only,
@@ -300,35 +323,35 @@ class SelectionInputs:
     raw_docs_only: bool | None = None
 
 
-def _parse_mode(mode: Any) -> Any:
-    return SELECTOR["parse_ci_mode"](mode)
+def _parse_mode(mode: ci_mode.CiMode | str) -> ci_mode.CiMode:
+    return ci_mode.parse_ci_mode(mode)
 
 
 def build_required_job_plan(
     adapter: JsonDocument,
     full: JsonDocument,
     *,
-    mode: Any,
+    mode: ci_mode.CiMode | str,
     docs_only: bool,
     skip_lint: bool = False,
     run_build_linux_x64: bool = True,
     event_name: str = "",
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
-) -> Any:
+) -> ci_plan.RequiredJobPlan:
     """Build the ONE unified `RequiredJobPlan` shared by validation and reporting (#5447)."""
-    contract = PLAN["parse_adapter_contract"](adapter.fields)
+    contract = ci_plan.parse_adapter_contract(adapter.fields)
     mode_str = mode.value if isinstance(mode, Enum) else str(mode)
-    parsed_mode = PLAN["parse_ci_mode"](mode_str)
-    parsed_event = PLAN["parse_ci_event"](event_name)
+    parsed_mode = ci_plan.parse_ci_mode(mode_str)
+    parsed_event = ci_plan.parse_ci_event(event_name)
     full_required: frozenset[str] = frozenset()
-    if parsed_mode is PLAN["CiModeKind"].FULL:
+    if parsed_mode is ci_plan.CiModeKind.FULL:
         full_required = frozenset(
-            COVERAGE["required_jobs"](
-                COVERAGE["JsonDocument"](full.fields), skip_lint=False
+            ci_full_coverage.required_jobs(
+                ci_full_coverage.JsonDocument(full.as_map()), skip_lint=False
             )
         )
-    return PLAN["compute_required_job_plan"](
+    return ci_plan.compute_required_job_plan(
         adapter=contract,
         full_required_jobs=full_required,
         mode=parsed_mode,
@@ -344,7 +367,7 @@ def build_required_job_plan(
 def required_jobs(
     adapter: JsonDocument,
     full: JsonDocument,
-    mode: Any,
+    mode: ci_mode.CiMode | str,
     docs_only: bool,
     skip_lint: bool = False,
     skip_build_linux_x64: bool = False,
@@ -365,13 +388,13 @@ def required_jobs(
 
 
 def _event_mode_policy_failures(
-    parsed_event: Any,
-    parsed_permission: Any,
-    parsed_mode: Any,
+    parsed_event: _GitHubEvent,
+    parsed_permission: _AuthorPermission,
+    parsed_mode: ci_mode.CiMode | None,
     *,
     trusted: bool,
 ) -> list[str]:
-    ci_mode_enum = SELECTOR["CiMode"]
+    ci_mode_enum = ci_mode.CiMode
     failures: list[str] = []
     if parsed_event not in _SUPPORTED_EVENTS:
         failures.append("missing or unsupported event")
@@ -412,9 +435,9 @@ def _event_mode_policy_failures(
 def evaluate_summary_plan(
     full: JsonDocument,
     needs: JsonDocument,
-    plan: Any,
+    plan: ci_plan.RequiredJobPlan,
     *,
-    mode: Any,
+    mode: ci_mode.CiMode | str,
     event_name: str,
     author_permission: str,
     expected_sha: str,
@@ -422,7 +445,7 @@ def evaluate_summary_plan(
     trusted: bool = False,
 ) -> list[str]:
     """Evaluate one pre-computed `RequiredJobPlan` against `needs` and policy."""
-    ci_mode_enum = SELECTOR["CiMode"]
+    ci_mode_enum = ci_mode.CiMode
     try:
         parsed_mode = _parse_mode(mode)
     except ValueError:
@@ -433,25 +456,25 @@ def evaluate_summary_plan(
         parsed_mode,
         trusted=trusted,
     )
-    skip_build = plan.expected_build_linux_x64 is PLAN["ExpectedJobResult"].SKIPPED
-    failures += COVERAGE["coverage_failures"](
-        COVERAGE["JsonDocument"](
+    skip_build = plan.expected_build_linux_x64 is ci_plan.ExpectedJobResult.SKIPPED
+    failures += ci_full_coverage.coverage_failures(
+        ci_full_coverage.JsonDocument(
             {
                 "schema_version": 1,
                 "required_jobs": plan.sorted_required_jobs(),
                 "targets": [],
             }
         ),
-        COVERAGE["JsonDocument"](needs.fields),
+        ci_full_coverage.JsonDocument(needs.as_map()),
         expected_sha=expected_sha,
         selected_sha=selected_sha,
     )
     failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
     failures += [div.detail for div in plan.divergences]
     if parsed_mode is ci_mode_enum.FULL:
-        failures += COVERAGE["coverage_failures"](
-            COVERAGE["JsonDocument"](full.fields),
-            COVERAGE["JsonDocument"](needs.fields),
+        failures += ci_full_coverage.coverage_failures(
+            ci_full_coverage.JsonDocument(full.as_map()),
+            ci_full_coverage.JsonDocument(needs.as_map()),
             expected_sha=expected_sha,
             selected_sha=selected_sha,
             skip_lint=False,
@@ -464,7 +487,7 @@ def summary_failures(
     full: JsonDocument,
     needs: JsonDocument,
     *,
-    mode: Any,
+    mode: ci_mode.CiMode | str,
     docs_only: bool,
     event_name: str,
     author_permission: str,
@@ -597,7 +620,7 @@ class ExplainedAudit:
     """Audit lines enriched with bounded failure explanations."""
 
     lines: list[str]
-    reasons: tuple[Any, ...]
+    reasons: tuple[ci_summary_diagnostics.ReasonPair, ...]
 
 
 @dataclass(frozen=True)
@@ -612,12 +635,12 @@ class LivePrLookup:
 class EvaluationResult:
     """Outcome of evaluating the unified plan and settled attempt jobs."""
 
-    plan: Any | None
+    plan: ci_plan.RequiredJobPlan | None
     failures: list[str]
     infrastructure_jobs: list[str]
-    diagnostics: list[Any]
-    reason_pairs: tuple[Any, ...]
-    first_cause: Any | None
+    diagnostics: list[ci_summary_diagnostics.RequiredJobDiagnostic]
+    reason_pairs: tuple[ci_summary_diagnostics.ReasonPair, ...]
+    first_cause: ci_summary_diagnostics.FailedJobRecord | None
     cancelled_siblings: tuple[str, ...]
     cancellation_note: str
 
@@ -644,14 +667,14 @@ def _explain_audit_detailed(
     tok_val = _env.get(EnvKey.GITHUB_TOKEN, "") if token is None else token
     eff_deadline = _active_deadline if deadline is None else deadline
     try:
-        explain_fn = REASONS["explain"]
+        explain_fn = ci_failure_reasons.explain
         try:
             explanations = explain_fn(
                 jobs,
                 repo_val,
                 tok_val,
                 failed=failed,
-                fetch=REASONS["fetch_log"],
+                fetch=ci_failure_reasons.fetch_log,
                 deadline=eff_deadline,
                 cleanup_headroom=CLEANUP_HEADROOM_SECONDS,
                 run_id=run_id,
@@ -662,14 +685,15 @@ def _explain_audit_detailed(
         except TypeError:
             explanations = explain_fn(jobs, repo_val, tok_val, failed=failed)
     except Exception as error:  # never let diagnosis change the verdict
-        safe_err = DIAG["sanitize_diagnostic_text"](
+        safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
             str(error), secrets=(tok_val,) if tok_val else ()
         )
         print(f"::warning::CI summary: could not explain failed jobs: {safe_err}")
         return ExplainedAudit(lines=audit, reasons=())
     reason_lookup = {item.job: item.detail for item in explanations}
     pairs = tuple(
-        DIAG["ReasonPair"](job=item.job, detail=item.detail) for item in explanations
+        ci_summary_diagnostics.ReasonPair(job=item.job, detail=item.detail)
+        for item in explanations
     )
     if write_summary:
         write_step_summary(reason_lookup)
@@ -729,12 +753,22 @@ def list_run_attempt_jobs(
             },
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            body: Any = json.loads(response.read().decode("utf-8"))
-        batch = cast(list[object], body.get("jobs", []))
+            raw_body: object = json.loads(response.read().decode("utf-8"))
+        body = (
+            _JsonMap(cast(Mapping[str, object], raw_body))
+            if isinstance(raw_body, Mapping)
+            else _JsonMap()
+        )
+        raw_jobs = body.get("jobs")
+        batch = cast(list[object], raw_jobs) if isinstance(raw_jobs, list) else []
+        raw_total = body.get("total_count", 0)
+        total_count = (
+            raw_total
+            if isinstance(raw_total, int) and not isinstance(raw_total, bool)
+            else 0
+        )
         jobs += batch
-        if not batch or (
-            len(batch) < 100 and len(jobs) >= int(body.get("total_count", 0))
-        ):
+        if not batch or (len(batch) < 100 and len(jobs) >= total_count):
             return jobs
         page += 1
 
@@ -780,14 +814,11 @@ def lookup_replacement_run(
     raw_runs = cast(Mapping[str, object], loaded).get("workflow_runs")
     if not isinstance(raw_runs, list):
         return ""
-    return cast(
-        str,
-        DIAG["pick_replacement_url"](
-            cast(list[object], raw_runs),
-            current_id=current_id,
-            event_name=event_name,
-            head_sha=head_sha,
-        ),
+    return ci_summary_diagnostics.pick_replacement_url(
+        cast(list[object], raw_runs),
+        current_id=current_id,
+        event_name=event_name,
+        head_sha=head_sha,
     )
 
 
@@ -845,18 +876,18 @@ def settled_run_attempt_jobs(
 def current_selection_failures(
     event: object,
     *,
-    mode: Any,
+    mode: ci_mode.CiMode | str,
     selected_sha: str,
     permission: str,
-    aliases: Any,
+    aliases: ci_mode.LabelAliases,
 ) -> list[str]:
     """A rerun may exceed today's requested tier, but cannot undercut it."""
-    if event is None:
+    if event is None or not isinstance(event, Mapping):
         return ["current PR metadata is unavailable"]
     try:
-        selection = SELECTOR["select_mode"](
+        selection = ci_mode.select_mode(
             "pull_request",
-            event,
+            dict(cast(Mapping[str, object], event)),
             "",
             author_permission=permission,
             label_aliases=aliases,
@@ -864,7 +895,7 @@ def current_selection_failures(
     except (ValueError, TypeError, KeyError):
         return ["current PR selection is invalid"]
     current_mode, current_sha = selection.mode, selection.checkout_sha
-    ci_mode_enum = SELECTOR["CiMode"]
+    ci_mode_enum = ci_mode.CiMode
     try:
         parsed_mode = _parse_mode(mode)
     except ValueError:
@@ -877,12 +908,9 @@ def current_selection_failures(
         ci_mode_enum.TEST: 1,
         ci_mode_enum.FULL: 2,
     }
-    if ranks.get(parsed_mode, -1) < ranks[current_mode]:
-        cached_label = (
-            parsed_mode.value
-            if parsed_mode is not None and isinstance(parsed_mode, ci_mode_enum)
-            else str(mode)
-        )
+    parsed_rank = ranks[parsed_mode] if parsed_mode is not None else -1
+    if parsed_rank < ranks[current_mode]:
+        cached_label = parsed_mode.value if parsed_mode is not None else str(mode)
         failures.append(
             f"current PR requires {current_mode.value} CI; cached mode is {cached_label}"
         )
@@ -930,7 +958,7 @@ def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
         if grace > 0.0:
             time.sleep(grace)
     except (OSError, ValueError) as error:
-        safe = DIAG["sanitize_diagnostic_text"](
+        safe = ci_summary_diagnostics.sanitize_diagnostic_text(
             str(error), secrets=(token,) if token else ()
         )
         print(f"::error::CI summary failed: cannot cancel the attempt: {safe}")
@@ -939,8 +967,10 @@ def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
     return 1
 
 
-def _build_candidate_identity(env: SummaryEnv, event_doc: JsonDocument | None) -> Any:
-    return DIAG["build_candidate_identity"](
+def _build_candidate_identity(
+    env: SummaryEnv, event_doc: JsonDocument | None
+) -> ci_summary_diagnostics.CandidateIdentity:
+    return ci_summary_diagnostics.build_candidate_identity(
         event_name=env.event_name,
         expected_sha=env.expected_sha,
         selected_sha=env.selected_sha,
@@ -953,13 +983,13 @@ def _enrich_required_job_failures(
     session: SummarySession,
     *,
     failures: list[str],
-    plan: Any,
+    plan: ci_plan.RequiredJobPlan,
     attempt_jobs: Sequence[object],
-) -> Any:
-    return DIAG["enrich_required_job_failures"](
+) -> ci_summary_diagnostics.EnrichedRequiredFailures:
+    return ci_summary_diagnostics.enrich_required_job_failures(
         failures=failures,
         required_job_ids=plan.sorted_required_jobs(),
-        mode_label=PLAN["ci_mode_wire"](plan.mode),
+        mode_label=ci_plan.ci_mode_wire(plan.mode),
         skip_lint=plan.skip_lint,
         needs=session.needs.fields,
         attempt_jobs=attempt_jobs,
@@ -979,8 +1009,8 @@ class SummarySession:
     full_raw: bytes
     summary_env: SummaryEnv
     needs: JsonDocument
-    run_ctx: Any
-    candidate: Any
+    run_ctx: ci_summary_diagnostics.RunContext
+    candidate: ci_summary_diagnostics.CandidateIdentity
     report_path: Path | None = None
 
 
@@ -1001,9 +1031,17 @@ def _write_summary_report(
         else ExpectedBuildResult.SUCCESS
     )
     jobs: list[str] = plan.sorted_required_jobs() if plan is not None else []
-    pr_snap = DIAG["extract_pr_head_and_labels"](
+    pr_snap = ci_summary_diagnostics.extract_pr_head_and_labels(
         current_event.fields if current_event is not None else None
     )
+    outcomes = _JsonMap()
+    for job in jobs:
+        entry = session.needs.get(job)
+        outcomes[job] = (
+            cast(Mapping[str, object], entry).get("result", "missing")
+            if isinstance(entry, Mapping)
+            else "missing"
+        )
     report = {
         "schema": SCHEMA,
         "mode": inputs.mode_raw,
@@ -1015,7 +1053,9 @@ def _write_summary_report(
         "trusted": inputs.trusted,
         "skip_lint": inputs.skip_lint,
         "run_build_linux_x64": inputs.run_build_linux_x64,
-        "candidate_kind": DIAG["candidate_kind_wire"](session.candidate.kind),
+        "candidate_kind": ci_summary_diagnostics.candidate_kind_wire(
+            session.candidate.kind
+        ),
         "candidate_label": session.candidate.label(),
         "run_url": session.run_ctx.attempt_url(),
         "expected_build_linux_x64": _expected_build_wire(build_expected),
@@ -1025,17 +1065,12 @@ def _write_summary_report(
         "adapter_sha256": hashlib.sha256(session.adapter_raw).hexdigest(),
         "manifest_sha256": hashlib.sha256(session.full_raw).hexdigest(),
         "required_jobs": jobs,
-        "outcomes": {
-            job: (
-                session.needs.fields[job].get("result", "missing")
-                if isinstance(session.needs.get(job), Mapping)
-                else "missing"
-            )
-            for job in jobs
-        },
+        "outcomes": outcomes,
         "failures": result.failures,
         "diagnostics": [d.to_json_obj() for d in result.diagnostics],
-        "first_cause": DIAG["format_first_cause_json"](result.first_cause),
+        "first_cause": ci_summary_diagnostics.format_first_cause_json(
+            result.first_cause
+        ),
         "cancelled_siblings": list(result.cancelled_siblings),
         "infrastructure_jobs": result.infrastructure_jobs,
         "success": not result.failures and not result.infrastructure_jobs,
@@ -1045,7 +1080,9 @@ def _write_summary_report(
     )
 
 
-def _try_build_plan_for_cancelled(session: SummarySession) -> Any | None:
+def _try_build_plan_for_cancelled(
+    session: SummarySession,
+) -> ci_plan.RequiredJobPlan | None:
     if not session.summary_env.mode_input:
         return None
     try:
@@ -1066,14 +1103,14 @@ def _try_build_plan_for_cancelled(session: SummarySession) -> Any | None:
 def _emit_cancelled_primary_failure(
     session: SummarySession,
     *,
-    analysis: Any,
+    analysis: ci_summary_diagnostics.CancellationAnalysis,
     attempt_jobs: Sequence[object],
     list_error: str,
     deadline: float | None,
 ) -> int:
     senv = session.summary_env
     secrets = senv.secrets()
-    primary_lines = DIAG["format_primary_audit_lines"](analysis)
+    primary_lines = ci_summary_diagnostics.format_primary_audit_lines(analysis)
     if not attempt_jobs and not list_error:
         primary_lines.append("run attempt job list is empty")
     if list_error:
@@ -1089,13 +1126,15 @@ def _emit_cancelled_primary_failure(
         server_url=senv.server_url,
         write_summary=False,
     )
-    note = DIAG["cancellation_context_note"](analysis)
+    note = ci_summary_diagnostics.cancellation_context_note(analysis)
     final_failures = [
-        DIAG["sanitize_diagnostic_text"](line, secrets=secrets)
+        ci_summary_diagnostics.sanitize_diagnostic_text(line, secrets=secrets)
         for line in explained_result.lines
     ]
     if note:
-        final_failures.append(DIAG["sanitize_diagnostic_text"](note, secrets=secrets))
+        final_failures.append(
+            ci_summary_diagnostics.sanitize_diagnostic_text(note, secrets=secrets)
+        )
     inputs = SelectionInputs(
         mode_raw=senv.mode_input,
         docs_only=senv.docs_only,
@@ -1126,7 +1165,7 @@ def _emit_cancelled_primary_failure(
         current_event=None,
         result=result,
     )
-    md = DIAG["render_step_summary_markdown"](
+    md = ci_summary_diagnostics.render_step_summary_markdown(
         candidate=session.candidate,
         run_ctx=session.run_ctx,
         required_diagnostics=[],
@@ -1167,7 +1206,7 @@ def cancelled_attempt_result(
         full_raw=b"",
         summary_env=eff_env,
         needs=needs,
-        run_ctx=DIAG["RunContext"](
+        run_ctx=ci_summary_diagnostics.RunContext(
             repository=eff_env.repository,
             run_id=eff_env.run_id,
             run_attempt=eff_env.run_attempt,
@@ -1189,11 +1228,11 @@ def cancelled_attempt_result(
             deadline=deadline,
         )
     except (OSError, ValueError) as error:
-        list_error = DIAG["sanitize_diagnostic_text"](
+        list_error = ci_summary_diagnostics.sanitize_diagnostic_text(
             f"cannot list run attempt jobs: {error}", secrets=secrets
         )
 
-    analysis = DIAG["analyze_cancellation"](
+    analysis = ci_summary_diagnostics.analyze_cancellation(
         needs=needs.fields,
         attempt_jobs=attempt_jobs,
         run_ctx=eff_session.run_ctx,
@@ -1221,7 +1260,7 @@ def cancelled_attempt_result(
     attempt_url = eff_session.run_ctx.attempt_url()
     details: list[str] = [
         f"candidate={eff_session.candidate.label()} "
-        f"({DIAG['candidate_kind_wire'](eff_session.candidate.kind)})",
+        f"({ci_summary_diagnostics.candidate_kind_wire(eff_session.candidate.kind)})",
         "no required job failed (superseded or manually cancelled)",
     ]
     if attempt_url:
@@ -1237,7 +1276,11 @@ def _load_event_doc(event_path: str) -> JsonDocument | None:
         return None
     try:
         loaded: object = json.loads(Path(event_path).read_text(encoding="utf-8"))
-        return JsonDocument(loaded) if isinstance(loaded, Mapping) else None
+        return (
+            JsonDocument(cast(Mapping[str, object], loaded))
+            if isinstance(loaded, Mapping)
+            else None
+        )
     except (OSError, ValueError):
         return None
 
@@ -1252,24 +1295,27 @@ def _lookup_live_pr_state(
         return LivePrLookup(event=None, permission=None)
     try:
         timeout = _request_timeout(deadline, default=20.0)
-        lookup_pr = SELECTOR["lookup_current_pull_request"]
+        lookup_pr = ci_mode.lookup_current_pull_request
+        event_dict = event_doc.as_map()
         try:
             current_event = lookup_pr(
-                event_doc.fields, env.repository, env.token, timeout=timeout
+                event_dict, env.repository, env.token, timeout=timeout
             )
         except TypeError:
-            current_event = lookup_pr(event_doc.fields, env.repository, env.token)
-        if current_event is None:
+            current_event = lookup_pr(event_dict, env.repository, env.token)
+        if not isinstance(current_event, Mapping):
             return LivePrLookup(event=None, permission=None)
+        current_map = cast(Mapping[str, object], current_event)
         timeout = _request_timeout(deadline, default=20.0)
-        lookup_perm = SELECTOR["lookup_author_permission"]
+        lookup_perm = ci_mode.lookup_author_permission
+        current_dict = dict(current_map)
         try:
             permission = lookup_perm(
-                current_event, env.repository, env.token, timeout=timeout
+                current_dict, env.repository, env.token, timeout=timeout
             )
         except TypeError:
-            permission = lookup_perm(current_event, env.repository, env.token)
-        return LivePrLookup(event=JsonDocument(current_event), permission=permission)
+            permission = lookup_perm(current_dict, env.repository, env.token)
+        return LivePrLookup(event=JsonDocument(current_map), permission=permission)
     except (OSError, ValueError):
         return LivePrLookup(event=None, permission=None)
 
@@ -1283,7 +1329,7 @@ def _evaluate_live_summary(
 ) -> EvaluationResult:
     current_failures: list[str] = []
     if parse_github_event(inputs.event_name) is _GitHubEvent.PULL_REQUEST:
-        aliases = SELECTOR["label_aliases_from_adapter"](
+        aliases = ci_mode.label_aliases_from_adapter(
             {
                 "schema_version": session.adapter.get("schema_version"),
                 "label_aliases": session.adapter.get("label_aliases", {}),
@@ -1327,7 +1373,7 @@ def _evaluate_live_summary(
 def _audit_and_enrich(
     session: SummarySession,
     *,
-    plan: Any,
+    plan: ci_plan.RequiredJobPlan,
     inputs: SelectionInputs,
     failures: list[str],
     deadline: float,
@@ -1346,7 +1392,9 @@ def _audit_and_enrich(
         enriched = _enrich_required_job_failures(
             session, failures=failures, plan=plan, attempt_jobs=[]
         )
-        safe_err = DIAG["sanitize_diagnostic_text"](str(error), secrets=secrets)
+        safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
+            str(error), secrets=secrets
+        )
         return EvaluationResult(
             plan=plan,
             failures=[*enriched.lines, f"cannot list run attempt jobs: {safe_err}"],
@@ -1373,7 +1421,7 @@ def _audit_and_enrich(
         )
         for job in attempt_jobs
     ]
-    analysis = DIAG["analyze_cancellation"](
+    analysis = ci_summary_diagnostics.analyze_cancellation(
         needs=session.needs.fields,
         attempt_jobs=adjusted_jobs,
         run_ctx=session.run_ctx,
@@ -1386,8 +1434,8 @@ def _audit_and_enrich(
     cancellation_note = ""
     if analysis.has_primary_failure and analysis.cancelled_siblings:
         cancelled_siblings = analysis.cancelled_siblings
-        cancellation_note = DIAG["cancellation_context_note"](analysis)
-        audit = DIAG["format_primary_audit_lines"](analysis)
+        cancellation_note = ci_summary_diagnostics.cancellation_context_note(analysis)
+        audit = ci_summary_diagnostics.format_primary_audit_lines(analysis)
         failures = [f for f in failures if ": cancelled (" not in f]
     else:
         audit = run_attempt_failures(adjusted_jobs)
@@ -1407,12 +1455,14 @@ def _audit_and_enrich(
         session, failures=failures, plan=plan, attempt_jobs=attempt_jobs
     )
     final_failures = list(enriched.lines) + [
-        DIAG["sanitize_diagnostic_text"](line, secrets=secrets)
+        ci_summary_diagnostics.sanitize_diagnostic_text(line, secrets=secrets)
         for line in explained.lines
     ]
     if cancellation_note:
         final_failures.append(
-            DIAG["sanitize_diagnostic_text"](cancellation_note, secrets=secrets)
+            ci_summary_diagnostics.sanitize_diagnostic_text(
+                cancellation_note, secrets=secrets
+            )
         )
     return EvaluationResult(
         plan=plan,
@@ -1440,16 +1490,16 @@ def main() -> int:
         adapter_raw = args.adapter.read_bytes()
         full_raw = args.full_contract.read_bytes()
         env = read_summary_env()
-        needs = JsonDocument(json.loads(env.needs_raw))
+        needs = _as_json_doc(json.loads(env.needs_raw))
         event_doc = _load_event_doc(env.event_path)
         session = SummarySession(
-            adapter=JsonDocument(json.loads(adapter_raw)),
-            full=JsonDocument(json.loads(full_raw)),
+            adapter=_as_json_doc(json.loads(adapter_raw)),
+            full=_as_json_doc(json.loads(full_raw)),
             adapter_raw=adapter_raw,
             full_raw=full_raw,
             summary_env=env,
             needs=needs,
-            run_ctx=DIAG["RunContext"](
+            run_ctx=ci_summary_diagnostics.RunContext(
                 repository=env.repository,
                 run_id=env.run_id,
                 run_attempt=env.run_attempt,
@@ -1488,7 +1538,7 @@ def main() -> int:
                 session, inputs=inputs, current_event=current_event, deadline=deadline
             )
         except (ValueError, TypeError, KeyError) as error:
-            safe_err = DIAG["sanitize_diagnostic_text"](
+            safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
                 str(error), secrets=env.secrets()
             )
             result = EvaluationResult(
@@ -1514,7 +1564,7 @@ def main() -> int:
             if result.plan is not None
             else []
         )
-        md = DIAG["render_step_summary_markdown"](
+        md = ci_summary_diagnostics.render_step_summary_markdown(
             candidate=session.candidate,
             run_ctx=session.run_ctx,
             required_diagnostics=result.diagnostics,

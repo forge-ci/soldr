@@ -278,16 +278,19 @@ def _acceptance() -> int:  # noqa: C901
             value = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(value, dict) and "name" in value and "wall_ms" in value:
-            rows.append(
-                CookRow(
-                    name=value["name"],
-                    outcome=value.get("outcome"),
-                    wall_ms=value["wall_ms"],
-                    hits=value.get("hits"),
-                    misses=value.get("misses"),
+        if isinstance(value, dict):
+            name = value.get("name")
+            wall_ms = value.get("wall_ms")
+            if name is not None and wall_ms is not None:
+                rows.append(
+                    CookRow(
+                        name=name,
+                        outcome=value.get("outcome"),
+                        wall_ms=wall_ms,
+                        hits=value.get("hits"),
+                        misses=value.get("misses"),
+                    )
                 )
-            )
     expected = [
         "cold",
         "warm_same_target",

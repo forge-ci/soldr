@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
@@ -56,23 +57,38 @@ def bundled_binaries(package_dir: Path, target: str) -> list[Path]:
     )
 
 
+class _BundleCheck(Enum):
+    WINDOWS_IMPORTS = "windows-imports"
+    MACOS_MIN_VERSION = "macos-min-version"
+    STATIC = "static"
+    GLIBC_BASELINE = "glibc-baseline"
+
+
+# stringly: edge
+def _parse_bundle_check(raw: str) -> _BundleCheck:
+    for member in _BundleCheck:
+        if member.value == raw:
+            return member
+    raise BundleVerificationError(f"unknown bundle check: {raw}")
+
+
+_CHECK_SCRIPTS: dict[_BundleCheck, str] = {
+    _BundleCheck.WINDOWS_IMPORTS: "verify_windows_imports.py",
+    _BundleCheck.MACOS_MIN_VERSION: "verify_macos_min_version.py",
+    _BundleCheck.STATIC: "verify_static_link.py",
+    _BundleCheck.GLIBC_BASELINE: "verify_glibc_baseline.py",
+}
+
+
 def checker_command(
     check: str, target: str, binaries: list[Path], max_glibc: str
 ) -> list[str]:
     """Build the exact established verifier command for one portability gate."""
-    scripts = {
-        "windows-imports": "verify_windows_imports.py",
-        "macos-min-version": "verify_macos_min_version.py",
-        "static": "verify_static_link.py",
-        "glibc-baseline": "verify_glibc_baseline.py",
-    }
-    try:
-        command = [sys.executable, str(SCRIPT_DIR / scripts[check])]
-    except KeyError as error:
-        raise BundleVerificationError(f"unknown bundle check: {check}") from error
-    if check == "macos-min-version":
+    parsed = _parse_bundle_check(check)
+    command = [sys.executable, str(SCRIPT_DIR / _CHECK_SCRIPTS[parsed])]
+    if parsed is _BundleCheck.MACOS_MIN_VERSION:
         command.extend(["--target", target])
-    elif check == "glibc-baseline":
+    elif parsed is _BundleCheck.GLIBC_BASELINE:
         command.extend(["--max-glibc", max_glibc])
     return [*command, *(str(binary) for binary in binaries)]
 

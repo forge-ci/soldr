@@ -15,6 +15,7 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -23,6 +24,21 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+
+
+class _CompareStatus(Enum):
+    IDENTICAL = "identical"
+    BEHIND = "behind"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_compare_status(raw: object) -> _CompareStatus:
+    if raw == "identical":
+        return _CompareStatus.IDENTICAL
+    if raw == "behind":
+        return _CompareStatus.BEHIND
+    return _CompareStatus.OTHER
 
 
 def validate_candidate(
@@ -53,7 +69,8 @@ def validate_candidate(
     if (
         comparison.get("base_commit", {}).get("sha") != default_sha
         or comparison.get("merge_base_commit", {}).get("sha") != candidate_sha
-        or comparison.get("status") not in {"identical", "behind"}
+        or _parse_compare_status(comparison.get("status"))
+        not in (_CompareStatus.IDENTICAL, _CompareStatus.BEHIND)
     ):
         raise ValueError("candidate is not an ancestor of the observed default commit")
     merged = []

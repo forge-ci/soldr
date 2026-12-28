@@ -28,7 +28,7 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -42,6 +42,24 @@ for _path in (_ROOT / "src", _CI_DIR):
         sys.path.insert(0, str(_path))
 
 import fleet_patch_lease as _lease  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CheckRunId,
+    GhOptions,
+    GitHubError,
+    GitHubReadClient,
+    GitRef,
+    IssueStateFilter,
+    RepoSlug,
+    RunConclusion,
+    RunId,
+    RunStatus,
+    WorkflowEventFilter,
+    WorkflowFile,
+    default_transport,
+    from_timed_runner,
+    parse_run_conclusion,
+    parse_run_status,
+)
 
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -65,33 +83,6 @@ class PipelineVerdict(Enum):
     GREEN = "GREEN"
     DEGRADED = "DEGRADED"
     RED_STOP_THE_LINE = "RED_STOP_THE_LINE"
-
-
-class RunStatus(Enum):
-    """GitHub Actions workflow run or job lifecycle state."""
-
-    COMPLETED = "completed"
-    IN_PROGRESS = "in_progress"
-    QUEUED = "queued"
-    WAITING = "waiting"
-    PENDING = "pending"
-    UNKNOWN = "unknown"
-
-
-class RunConclusion(Enum):
-    """GitHub Actions workflow run or job conclusion."""
-
-    SUCCESS = "success"
-    FAILURE = "failure"
-    CANCELLED = "cancelled"
-    TIMED_OUT = "timed_out"
-    STARTUP_FAILURE = "startup_failure"
-    ACTION_REQUIRED = "action_required"
-    SKIPPED = "skipped"
-    NEUTRAL = "neutral"
-    STALE = "stale"
-    NONE = ""
-    UNKNOWN = "unknown"
 
 
 class Cadence(Enum):
@@ -481,30 +472,6 @@ def default_runner(args: Sequence[str], timeout: float) -> CommandOutput:
 
 
 # stringly: edge
-def parse_run_status(raw: object) -> RunStatus:
-    if not isinstance(raw, str):
-        return RunStatus.UNKNOWN
-    cleaned = raw.strip().lower()
-    for member in RunStatus:
-        if member.value == cleaned:
-            return member
-    return RunStatus.UNKNOWN
-
-
-# stringly: edge
-def parse_run_conclusion(raw: object) -> RunConclusion:
-    if raw is None:
-        return RunConclusion.NONE
-    if not isinstance(raw, str):
-        return RunConclusion.UNKNOWN
-    cleaned = raw.strip().lower()
-    for member in RunConclusion:
-        if member.value == cleaned:
-            return member
-    return RunConclusion.UNKNOWN
-
-
-# stringly: edge
 def parse_annotation_level(raw: object) -> AnnotationLevel:
     if not isinstance(raw, str):
         return AnnotationLevel.UNKNOWN
@@ -529,19 +496,31 @@ def parse_timestamp(raw: str) -> datetime | None:
     return parsed
 
 
+class _JsonMap(dict[str, object]):
+    """Internal typed JSON object wrapper at the wire-decoding boundary (PY-002)."""
+
+
+def _as_json_map(obj: object) -> _JsonMap | None:
+    if not isinstance(obj, Mapping):
+        return None
+    return _JsonMap(cast(Mapping[str, object], obj))
+
+
 # stringly: edge
 def _json_str(obj: object, key: str) -> str:
-    if not isinstance(obj, dict):
+    mapping = _as_json_map(obj)
+    if mapping is None:
         return ""
-    value = cast(dict[str, object], obj).get(key)
+    value = mapping.get(key)
     return value if isinstance(value, str) else ""
 
 
 # stringly: edge
 def _json_int(obj: object, key: str) -> int:
-    if not isinstance(obj, dict):
+    mapping = _as_json_map(obj)
+    if mapping is None:
         return 0
-    value = cast(dict[str, object], obj).get(key)
+    value = mapping.get(key)
     if isinstance(value, bool):
         return 0
     return value if isinstance(value, int) else 0
@@ -549,12 +528,18 @@ def _json_int(obj: object, key: str) -> int:
 
 # stringly: edge
 def _json_items(obj: object, key: str) -> tuple[object, ...]:
-    if not isinstance(obj, dict):
+    mapping = _as_json_map(obj)
+    if mapping is None:
         return ()
-    value = cast(dict[str, object], obj).get(key)
+    value = mapping.get(key)
     if not isinstance(value, list):
         return ()
     return tuple(cast(list[object], value))
+
+
+def _json_child(obj: object, key: str) -> object:
+    mapping = _as_json_map(obj)
+    return mapping.get(key) if mapping is not None else None
 
 
 @dataclass(frozen=True)
@@ -595,12 +580,12 @@ def _extract_raw_workflow_runs(payload: str) -> _RawRunsExtractResult:
             status=PayloadParseStatus.OK,
             items=tuple(cast(list[object], root)),
         )
-    if not isinstance(root, dict):
+    root_map = _as_json_map(root)
+    if root_map is None:
         return _RawRunsExtractResult(
             status=PayloadParseStatus.MALFORMED,
             error=f"unexpected workflow runs JSON root ({type(root).__name__})",
         )
-    root_map = cast(dict[str, object], root)
     if "workflow_runs" not in root_map:
         api_msg = _json_str(root_map, "message")
         suffix = f" (message: {api_msg})" if api_msg else ""
@@ -633,15 +618,15 @@ def parse_workflow_runs_strict(
         )
     runs: list[WorkflowRun] = []
     for item in extracted.items:
-        if not isinstance(item, dict):
+        m = _as_json_map(item)
+        if m is None:
             return WorkflowRunsParseResult(
                 status=PayloadParseStatus.MALFORMED,
                 error="workflow runs JSON contains non-object entry",
             )
-        m = cast(dict[str, object], item)
         run_id = _json_int(m, "id") or _json_int(m, "databaseId")
         run_status = parse_run_status(m.get("status"))
-        if run_id <= 0 or run_status is RunStatus.UNKNOWN:
+        if run_id <= 0 or run_status is RunStatus.OTHER:
             return WorkflowRunsParseResult(
                 status=PayloadParseStatus.MALFORMED,
                 error="workflow runs JSON entry missing valid id or status",
@@ -691,12 +676,12 @@ def parse_release_attempt_issues_strict(payload: str) -> ReleaseIssuesParseResul
         )
     issues: list[ReleaseAttemptIssue] = []
     for item in cast(list[object], parsed):
-        if not isinstance(item, dict):
+        mapping = _as_json_map(item)
+        if mapping is None:
             return ReleaseIssuesParseResult(
                 status=PayloadParseStatus.MALFORMED,
                 error="issues JSON contains non-object entry",
             )
-        mapping = cast(dict[str, object], item)
         if "pull_request" in mapping:
             continue
         title = _json_str(mapping, "title")
@@ -731,39 +716,29 @@ def _parse_graphql_pr_nodes(payload: str, label: str) -> _GraphqlNodesResult:
             status=PayloadParseStatus.MALFORMED,
             error=f"{label}: malformed GraphQL JSON ({exc.msg})",
         )
-    if not isinstance(root, dict):
+    root_map = _as_json_map(root)
+    if root_map is None:
         return _GraphqlNodesResult(
             status=PayloadParseStatus.MALFORMED,
             error=f"{label}: unexpected GraphQL JSON root ({type(root).__name__})",
         )
-    root_map = cast(dict[str, object], root)
     raw_errors = root_map.get("errors")
     if isinstance(raw_errors, list) and raw_errors:
         return _GraphqlNodesResult(
             status=PayloadParseStatus.MALFORMED,
             error=f"{label}: GraphQL returned {len(cast(list[object], raw_errors))} error(s)",
         )
-    data = root_map.get("data")
-    repo_obj = (
-        cast(dict[str, object], data).get("repository")
-        if isinstance(data, dict)
-        else None
+    prs_map = _as_json_map(
+        _json_child(_json_child(root_map.get("data"), "repository"), "pullRequests")
     )
-    prs_obj = (
-        cast(dict[str, object], repo_obj).get("pullRequests")
-        if isinstance(repo_obj, dict)
-        else None
-    )
-    if not isinstance(prs_obj, dict) or not isinstance(
-        cast(dict[str, object], prs_obj).get("nodes"), list
-    ):
+    if prs_map is None or not isinstance(prs_map.get("nodes"), list):
         return _GraphqlNodesResult(
             status=PayloadParseStatus.MALFORMED,
             error=f"{label}: GraphQL response missing repository.pullRequests.nodes",
         )
     return _GraphqlNodesResult(
         status=PayloadParseStatus.OK,
-        nodes=_json_items(cast(dict[str, object], prs_obj), "nodes"),
+        nodes=_json_items(prs_map, "nodes"),
     )
 
 
@@ -774,11 +749,7 @@ def _ejections_from_pr_nodes(
     ejections: list[MergeQueueEjection] = []
     for pr in pr_nodes:
         pr_number = _json_int(pr, "number")
-        timeline = (
-            cast(dict[str, object], pr).get("timelineItems")
-            if isinstance(pr, dict)
-            else None
-        )
+        timeline = _json_child(pr, "timelineItems")
         for node in _json_items(timeline, "nodes"):
             created_at = _json_str(node, "createdAt")
             if not created_at:
@@ -813,29 +784,16 @@ def _cancelled_from_pr_nodes(
     for pr in pr_nodes:
         pr_number = _json_int(pr, "number")
         pr_title = _json_str(pr, "title")
-        commits = (
-            cast(dict[str, object], pr).get("commits") if isinstance(pr, dict) else None
-        )
+        commits = _json_child(pr, "commits")
         for commit_node in _json_items(commits, "nodes"):
-            commit = (
-                cast(dict[str, object], commit_node).get("commit")
-                if isinstance(commit_node, dict)
-                else None
-            )
-            rollup = (
-                cast(dict[str, object], commit).get("statusCheckRollup")
-                if isinstance(commit, dict)
-                else None
-            )
-            contexts = (
-                cast(dict[str, object], rollup).get("contexts")
-                if isinstance(rollup, dict)
-                else None
+            contexts = _json_child(
+                _json_child(_json_child(commit_node, "commit"), "statusCheckRollup"),
+                "contexts",
             )
             for ctx in _json_items(contexts, "nodes"):
-                if not isinstance(ctx, dict):
+                ctx_map = _as_json_map(ctx)
+                if ctx_map is None:
                     continue
-                ctx_map = cast(dict[str, object], ctx)
                 conclusion = parse_run_conclusion(ctx_map.get("conclusion"))
                 if conclusion is not RunConclusion.CANCELLED:
                     continue
@@ -874,21 +832,20 @@ def parse_run_jobs_strict(payload: str) -> RunJobsParseResult:
             status=PayloadParseStatus.MALFORMED,
             error=f"malformed jobs JSON ({exc.msg})",
         )
-    if not isinstance(root, dict) or not isinstance(
-        cast(dict[str, object], root).get("jobs"), list
-    ):
+    root_map = _as_json_map(root)
+    if root_map is None or not isinstance(root_map.get("jobs"), list):
         return RunJobsParseResult(
             status=PayloadParseStatus.MALFORMED,
             error="jobs JSON missing 'jobs' list",
         )
     jobs: list[RunJob] = []
-    for item in _json_items(cast(dict[str, object], root), "jobs"):
-        if not isinstance(item, dict):
+    for item in _json_items(root_map, "jobs"):
+        mapping = _as_json_map(item)
+        if mapping is None:
             return RunJobsParseResult(
                 status=PayloadParseStatus.MALFORMED,
                 error="jobs JSON contains non-object entry",
             )
-        mapping = cast(dict[str, object], item)
         jobs.append(
             RunJob(
                 job_id=_json_int(mapping, "id"),
@@ -929,12 +886,12 @@ def parse_check_annotations_strict(
         )
     annotations: list[CheckAnnotation] = []
     for item in cast(list[object], parsed):
-        if not isinstance(item, dict):
+        mapping = _as_json_map(item)
+        if mapping is None:
             return CheckAnnotationsParseResult(
                 status=PayloadParseStatus.MALFORMED,
                 error="annotations JSON contains non-object entry",
             )
-        mapping = cast(dict[str, object], item)
         annotations.append(
             CheckAnnotation(
                 job_id=job.job_id,
@@ -1017,7 +974,7 @@ def _classify_completed_run(
             run=latest,
             detail="passing",
         )
-    if latest.conclusion in (RunConclusion.NONE, RunConclusion.UNKNOWN):
+    if latest.conclusion in (RunConclusion.EMPTY, RunConclusion.OTHER):
         err = (
             f"{label}: completed run #{latest.run_id} has unrecognized "
             f"conclusion ({_conclusion_wire(latest.conclusion) or 'empty'})"
@@ -1110,25 +1067,32 @@ def classify_workflow_evidence(
 
 
 def _probe_workflow_evidence(
-    out: CommandOutput,
+    gh: GitHubReadClient,
     *,
     label: str,
     workflow_file: str,
+    branch: GitRef | None = None,
+    event: WorkflowEventFilter | None = None,
+    per_page: int = 10,
     skip_dry_run: bool = False,
 ) -> WorkflowProbeEvidence:
-    """Convert raw `gh api` CommandOutput into typed WorkflowProbeEvidence."""
-    if out.returncode != 0:
-        raw_err = (
-            out.stderr or out.stdout
-        ).strip() or f"gh api exited {out.returncode}"
+    """Query workflow runs via typed ``GitHubReadClient`` into ``WorkflowProbeEvidence``."""
+    try:
+        raw = gh.api_list_workflow_runs_text(
+            WorkflowFile(workflow_file),
+            branch=branch,
+            event=event,
+            per_page=per_page,
+        )
+    except GitHubError as exc:
         return classify_workflow_evidence(
             label,
             workflow_file,
             (),
             skip_dry_run=skip_dry_run,
-            probe_error=f"{label}: {raw_err}",
+            probe_error=f"{label}: {exc.detail}",
         )
-    parsed = parse_workflow_runs_strict(out.stdout, workflow_file)
+    parsed = parse_workflow_runs_strict(raw, workflow_file)
     if parsed.status is PayloadParseStatus.MALFORMED:
         err = parsed.error or "malformed workflow runs JSON"
         return classify_workflow_evidence(
@@ -1368,7 +1332,7 @@ def evaluate_scheduled_suites(
             ScheduledSuiteReport(
                 spec=history.spec,
                 latest_conclusion=(
-                    latest.conclusion if latest is not None else RunConclusion.NONE
+                    latest.conclusion if latest is not None else RunConclusion.EMPTY
                 ),
                 failure_streak=streak,
                 latest_url=latest.html_url if latest is not None else "",
@@ -1660,26 +1624,20 @@ def evaluate_snapshot(
     )
 
 
-def _gh_api(
+def _make_gh_client(
+    repo: str,
     runner: CommandRunner,
-    endpoint: str,
     timeout: float,
-    *,
-    gh_bin: str = "gh",
-    extra_args: Sequence[str] = (),
-) -> CommandOutput:
-    return runner([gh_bin, "api", endpoint, *extra_args], timeout)
-
-
-@dataclass(frozen=True)
-class _RepoSlug:
-    owner: str
-    name: str
-
-
-def _split_repo(repo: str) -> _RepoSlug:
-    owner, _, name = repo.partition("/")
-    return _RepoSlug(owner=owner, name=name)
+) -> GitHubReadClient:
+    transport = (
+        default_transport
+        if runner is default_runner
+        else from_timed_runner(runner, default_timeout=timeout)
+    )
+    return GitHubReadClient(
+        GhOptions(repo=RepoSlug.parse(repo), timeout=timeout),
+        transport=transport,
+    )
 
 
 _MERGE_QUEUE_GRAPHQL = """
@@ -1743,85 +1701,61 @@ class _WorkflowFetchResult:
 
 
 def _fetch_workflow_runs(
-    runner: CommandRunner,
-    repo: str,
+    gh: GitHubReadClient,
     workflow_file: str,
-    query: str,
-    timeout: float,
+    query_label: str,
     errors: list[str],
     *,
-    gh_bin: str = "gh",
+    branch: GitRef | None = None,
+    event: WorkflowEventFilter | None = None,
+    per_page: int = 10,
 ) -> _WorkflowFetchResult:
-    endpoint = f"repos/{repo}/actions/workflows/{workflow_file}/runs?{query}"
-    out = _gh_api(runner, endpoint, timeout, gh_bin=gh_bin)
-    if out.returncode != 0:
-        err = (
-            f"{workflow_file} ({query}): "
-            f"{(out.stderr or out.stdout).strip() or 'gh api error'}"
+    try:
+        raw = gh.api_list_workflow_runs_text(
+            WorkflowFile(workflow_file),
+            branch=branch,
+            event=event,
+            per_page=per_page,
         )
+    except GitHubError as exc:
+        err = f"{workflow_file} ({query_label}): {exc.detail or 'gh api error'}"
         errors.append(err)
         return _WorkflowFetchResult(error=err)
-    parsed = parse_workflow_runs_strict(out.stdout, workflow_file)
+    parsed = parse_workflow_runs_strict(raw, workflow_file)
     if parsed.status is PayloadParseStatus.MALFORMED:
-        err = f"{workflow_file} ({query}): {parsed.error or 'malformed JSON'}"
+        err = f"{workflow_file} ({query_label}): {parsed.error or 'malformed JSON'}"
         errors.append(err)
         return _WorkflowFetchResult(error=err)
     return _WorkflowFetchResult(runs=parsed.runs)
 
 
 def _fetch_graphql(
-    runner: CommandRunner,
-    repo: str,
+    gh: GitHubReadClient,
     query: str,
     label: str,
-    timeout: float,
     errors: list[str],
-    *,
-    gh_bin: str = "gh",
 ) -> str | None:
-    slug = _split_repo(repo)
-    owner, name = slug.owner, slug.name
-    out = _gh_api(
-        runner,
-        "graphql",
-        timeout,
-        gh_bin=gh_bin,
-        extra_args=(
-            "-f",
-            f"query={query}",
-            "-f",
-            f"owner={owner}",
-            "-f",
-            f"name={name}",
-        ),
-    )
-    if out.returncode != 0:
-        errors.append(
-            f"{label}: {(out.stderr or out.stdout).strip() or 'graphql error'}"
-        )
+    try:
+        return gh.api_graphql_repo_query_text(query)
+    except GitHubError as exc:
+        errors.append(f"{label}: {exc.detail or 'graphql error'}")
         return None
-    return out.stdout
 
 
 def _fetch_release_issues(
-    runner: CommandRunner,
-    repo: str,
-    timeout: float,
+    gh: GitHubReadClient,
     errors: list[str],
-    *,
-    gh_bin: str = "gh",
 ) -> ReleaseIssuesParseResult:
-    issues_out = _gh_api(
-        runner, f"repos/{repo}/issues?state=open&per_page=100", timeout, gh_bin=gh_bin
-    )
-    if issues_out.returncode != 0:
-        err = f"issues: {(issues_out.stderr or issues_out.stdout).strip() or 'gh api error'}"
+    try:
+        raw = gh.api_list_issues_text(state=IssueStateFilter.OPEN, per_page=100)
+    except GitHubError as exc:
+        err = f"issues: {exc.detail or 'gh api error'}"
         errors.append(err)
         return ReleaseIssuesParseResult(
             status=PayloadParseStatus.MALFORMED,
             error=err,
         )
-    parsed = parse_release_attempt_issues_strict(issues_out.stdout)
+    parsed = parse_release_attempt_issues_strict(raw)
     if parsed.status is PayloadParseStatus.MALFORMED:
         err = f"issues: {parsed.error or 'malformed JSON'}"
         errors.append(err)
@@ -1851,62 +1785,53 @@ def collect_snapshot(
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
     timeout: float = DEFAULT_TIMEOUT_SECS,
-    gh_bin: str = "gh",
     scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
     lease_path: Path = _lease.DEFAULT_LEASE_PATH,
     now: datetime | None = None,
 ) -> PipelineSnapshot:
-    """Query GitHub APIs via `gh api` and return a typed PipelineSnapshot."""
+    """Query GitHub APIs via typed ``GitHubReadClient`` and return a ``PipelineSnapshot``."""
+    gh = _make_gh_client(repo, runner, timeout)
     errors: list[str] = []
     main_fetch = _fetch_workflow_runs(
-        runner,
-        repo,
+        gh,
         "ci.yml",
         "branch=main&event=push&per_page=10",
-        timeout,
         errors,
-        gh_bin=gh_bin,
+        branch=GitRef("main"),
+        event=WorkflowEventFilter.PUSH,
+        per_page=10,
     )
     merge_group_fetch = _fetch_workflow_runs(
-        runner,
-        repo,
+        gh,
         "ci.yml",
         "event=merge_group&per_page=10",
-        timeout,
         errors,
-        gh_bin=gh_bin,
+        event=WorkflowEventFilter.MERGE_GROUP,
+        per_page=10,
     )
     auto_release_fetch = _fetch_workflow_runs(
-        runner,
-        repo,
+        gh,
         "auto-release.yml",
         "per_page=10",
-        timeout,
         errors,
-        gh_bin=gh_bin,
+        per_page=10,
     )
-    issues_fetch = _fetch_release_issues(runner, repo, timeout, errors, gh_bin=gh_bin)
+    issues_fetch = _fetch_release_issues(gh, errors)
 
     mq_raw = _fetch_graphql(
-        runner,
-        repo,
+        gh,
         _MERGE_QUEUE_GRAPHQL,
         "merge-queue-events",
-        timeout,
         errors,
-        gh_bin=gh_bin,
     )
     mq_nodes = _parse_graphql_with_errors(mq_raw, "merge-queue-events", errors)
     ejections = _ejections_from_pr_nodes(mq_nodes) if mq_nodes else ()
 
     cancelled_raw = _fetch_graphql(
-        runner,
-        repo,
+        gh,
         _CANCELLED_CHECKS_GRAPHQL,
         "open-pr-cancelled-checks",
-        timeout,
         errors,
-        gh_bin=gh_bin,
     )
     cancelled_nodes = _parse_graphql_with_errors(
         cancelled_raw, "open-pr-cancelled-checks", errors
@@ -1916,13 +1841,12 @@ def collect_snapshot(
     scheduled_histories: list[ScheduledSuiteHistory] = []
     for spec in scheduled_workflows:
         sched_fetch = _fetch_workflow_runs(
-            runner,
-            repo,
+            gh,
             spec.workflow_file,
             "event=schedule&per_page=10",
-            timeout,
             errors,
-            gh_bin=gh_bin,
+            event=WorkflowEventFilter.SCHEDULE,
+            per_page=10,
         )
         scheduled_histories.append(
             ScheduledSuiteHistory(spec=spec, runs=sched_fetch.runs)
@@ -1951,7 +1875,6 @@ def probe_pipeline_health(
     runner: CommandRunner = default_runner,
     clock: Clock = default_clock,
     timeout: float = DEFAULT_TIMEOUT_SECS,
-    gh_bin: str = "gh",
     scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
     lease_path: Path = _lease.DEFAULT_LEASE_PATH,
 ) -> PipelineHealthReport:
@@ -1961,7 +1884,6 @@ def probe_pipeline_health(
         repo=repo,
         runner=runner,
         timeout=timeout,
-        gh_bin=gh_bin,
         scheduled_workflows=scheduled_workflows,
         lease_path=lease_path,
         now=current,
@@ -2124,7 +2046,6 @@ def probe_stop_the_line_fast(
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
     timeout: float = FAST_TIMEOUT_SECS,
-    gh_bin: str = "gh",
     lease_path: Path = _lease.DEFAULT_LEASE_PATH,
     clock: Clock = default_clock,
 ) -> FastHealthReport:
@@ -2145,28 +2066,21 @@ def probe_stop_the_line_fast(
             remediation=guidance.remediation,
         )
 
-    main_out = _gh_api(
-        runner,
-        f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5",
-        timeout,
-        gh_bin=gh_bin,
-    )
-    release_out = _gh_api(
-        runner,
-        f"repos/{repo}/actions/workflows/auto-release.yml/runs?per_page=10",
-        timeout,
-        gh_bin=gh_bin,
-    )
+    gh = _make_gh_client(repo, runner, timeout)
     main_evidence = _probe_workflow_evidence(
-        main_out,
+        gh,
         label="main CI",
         workflow_file="ci.yml",
+        branch=GitRef("main"),
+        event=WorkflowEventFilter.PUSH,
+        per_page=5,
         skip_dry_run=False,
     )
     auto_release_evidence = _probe_workflow_evidence(
-        release_out,
+        gh,
         label="Auto Release",
         workflow_file="auto-release.yml",
+        per_page=10,
         skip_dry_run=True,
     )
     return evaluate_fast_health(
@@ -2183,21 +2097,16 @@ def fetch_run_annotations(
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
     timeout: float = DEFAULT_TIMEOUT_SECS,
-    gh_bin: str = "gh",
 ) -> tuple[CheckAnnotation, ...]:
     """Fetch check-run annotations for every failed or cancelled job in a run."""
-    jobs_out = _gh_api(
-        runner,
-        f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
-        timeout,
-        gh_bin=gh_bin,
-    )
-    if jobs_out.returncode != 0:
+    gh = _make_gh_client(repo, runner, timeout)
+    try:
+        jobs_raw = gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
+    except GitHubError as exc:
         raise RuntimeError(
-            f"failed to fetch jobs for run {run_id}: "
-            f"{(jobs_out.stderr or jobs_out.stdout).strip()}"
-        )
-    jobs_parsed = parse_run_jobs_strict(jobs_out.stdout)
+            f"failed to fetch jobs for run {run_id}: {exc.detail}"
+        ) from exc
+    jobs_parsed = parse_run_jobs_strict(jobs_raw)
     if jobs_parsed.status is PayloadParseStatus.MALFORMED:
         raise RuntimeError(
             f"failed to parse jobs for run {run_id}: "
@@ -2207,13 +2116,9 @@ def fetch_run_annotations(
     for job in jobs_parsed.jobs:
         if job.conclusion not in ALARM_CONCLUSIONS:
             continue
-        ann_out = _gh_api(
-            runner,
-            f"repos/{repo}/check-runs/{job.job_id}/annotations",
-            timeout,
-            gh_bin=gh_bin,
-        )
-        if ann_out.returncode != 0:
+        try:
+            ann_raw = gh.api_list_check_run_annotations_text(CheckRunId(job.job_id))
+        except GitHubError as exc:
             results.append(
                 CheckAnnotation(
                     job_id=job.job_id,
@@ -2221,13 +2126,13 @@ def fetch_run_annotations(
                     job_conclusion=job.conclusion,
                     level=AnnotationLevel.WARNING,
                     title="annotations-fetch-failed",
-                    message=(ann_out.stderr or ann_out.stdout).strip(),
+                    message=exc.detail,
                     path="",
                     start_line=0,
                 )
             )
             continue
-        parsed = parse_check_annotations_strict(ann_out.stdout, job)
+        parsed = parse_check_annotations_strict(ann_raw, job)
         if parsed.status is PayloadParseStatus.MALFORMED:
             results.append(
                 CheckAnnotation(

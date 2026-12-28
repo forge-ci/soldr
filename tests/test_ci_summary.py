@@ -440,9 +440,9 @@ def test_rerun_summary_rechecks_permission_instead_of_cached_write(
         queries.append((payload, repository, token))
         return permission
 
-    monkeypatch.setitem(SUMMARY.SELECTOR, "lookup_author_permission", lookup)
-    monkeypatch.setitem(
-        SUMMARY.SELECTOR, "lookup_current_pull_request", lambda *_: event
+    monkeypatch.setattr(SUMMARY.ci_mode, "lookup_author_permission", lookup)
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: event
     )
     assert SUMMARY.main() == exit_code
     assert queries == [(event, "o/r", "test-token")]
@@ -458,7 +458,7 @@ def test_rerun_cannot_reuse_minimal_after_current_labels_require_more(label):
         mode="minimal",
         selected_sha=SHA,
         permission="admin",
-        aliases=SUMMARY.SELECTOR["LabelAliases"](),
+        aliases=SUMMARY.ci_mode.LabelAliases(),
     )
 
 
@@ -469,7 +469,7 @@ def test_current_head_and_legacy_labels_are_authoritative():
         mode="full",
         selected_sha=SHA,
         permission="admin",
-        aliases=SUMMARY.SELECTOR["LabelAliases"](),
+        aliases=SUMMARY.ci_mode.LabelAliases(),
     )
     event["pull_request"]["head"]["sha"] = SHA
     event["pull_request"]["labels"] = [{"name": "ci:full"}]
@@ -478,8 +478,8 @@ def test_current_head_and_legacy_labels_are_authoritative():
         mode="test",
         selected_sha=SHA,
         permission="admin",
-        aliases=SUMMARY.SELECTOR["LabelAliases"](
-            (SUMMARY.SELECTOR["LabelAlias"]("ci:full", "ci-full"),)
+        aliases=SUMMARY.ci_mode.LabelAliases(
+            (SUMMARY.ci_mode.LabelAlias("ci:full", "ci-full"),)
         ),
     )
 
@@ -490,7 +490,7 @@ def test_missing_current_metadata_fails_even_when_cached_full_is_green():
         mode="full",
         selected_sha=SHA,
         permission="admin",
-        aliases=SUMMARY.SELECTOR["LabelAliases"](),
+        aliases=SUMMARY.ci_mode.LabelAliases(),
     )
 
 
@@ -503,8 +503,8 @@ def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypa
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
     monkeypatch.setenv("CI_MODE", "minimal")
     monkeypatch.setenv("SELECTED_SHA", SHA)
-    monkeypatch.setitem(
-        SUMMARY.SELECTOR, "lookup_current_pull_request", lambda *_: current
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current
     )
     permission_inputs = []
 
@@ -512,7 +512,7 @@ def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypa
         permission_inputs.append(payload)
         return "admin"
 
-    monkeypatch.setitem(SUMMARY.SELECTOR, "lookup_author_permission", permission)
+    monkeypatch.setattr(SUMMARY.ci_mode, "lookup_author_permission", permission)
     assert SUMMARY.main() == 1
     assert permission_inputs == [current]
     assert (
@@ -1169,11 +1169,11 @@ def _setup_real_cli(
     }
     event_path.write_text(json.dumps(pr_event), encoding="utf-8")
     monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: attempt_jobs)
-    monkeypatch.setitem(
-        SUMMARY.SELECTOR, "lookup_current_pull_request", lambda *_, **__: pr_event
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: pr_event
     )
-    monkeypatch.setitem(
-        SUMMARY.SELECTOR,
+    monkeypatch.setattr(
+        SUMMARY.ci_mode,
         "lookup_author_permission",
         lambda *_, **__: author_permission,
     )
@@ -1288,16 +1288,16 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
             "steps": [],
         },
     ]
-    run_ctx = SUMMARY.DIAG["RunContext"](
+    run_ctx = SUMMARY.ci_summary_diagnostics.RunContext(
         repository="forge-ci/soldr", run_id="52014307171", run_attempt="1"
     )
-    candidate = SUMMARY.DIAG["CandidateIdentity"](
-        kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+    candidate = SUMMARY.ci_summary_diagnostics.CandidateIdentity(
+        kind=SUMMARY.ci_summary_diagnostics.CandidateKind.PR_HEAD,
         expected_sha=SHA,
         selected_sha=SHA,
         pr_number=5433,
     )
-    legacy_diag = SUMMARY.DIAG["diagnose_required_job"](
+    legacy_diag = SUMMARY.ci_summary_diagnostics.diagnose_required_job(
         job_id="build-linux-x64",
         needs=legacy_needs,
         attempt_jobs=legacy_attempt_jobs,
@@ -1320,7 +1320,8 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
     ):
         assert expected_fragment in legacy_line, expected_fragment
     assert (
-        SUMMARY.DIAG["skip_cause_wire"](legacy_diag.cause) == "skipped_ancestor_guard"
+        SUMMARY.ci_summary_diagnostics.skip_cause_wire(legacy_diag.cause)
+        == "skipped_ancestor_guard"
     )
     assert legacy_diag.runner_assigned is False
 
@@ -1376,8 +1377,8 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
         trusted=True,
     )
     # Skipped jobs never ran; log fetcher must never be called for them.
-    monkeypatch.setitem(
-        SUMMARY.REASONS,
+    monkeypatch.setattr(
+        SUMMARY.ci_failure_reasons,
         "fetch_log",
         lambda *_args, **_kwargs: pytest.fail("must not fetch logs for a skipped job"),
     )
@@ -1521,16 +1522,16 @@ def test_required_skip_diagnoses_all_causal_branches(
     attempt_jobs = [
         {"name": "Linux x64", "id": 999, **api_linux},
     ]
-    run_ctx = SUMMARY.DIAG["RunContext"](
+    run_ctx = SUMMARY.ci_summary_diagnostics.RunContext(
         repository="forge-ci/soldr", run_id="100", run_attempt="1"
     )
-    candidate = SUMMARY.DIAG["CandidateIdentity"](
-        kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+    candidate = SUMMARY.ci_summary_diagnostics.CandidateIdentity(
+        kind=SUMMARY.ci_summary_diagnostics.CandidateKind.PR_HEAD,
         expected_sha=SHA,
         selected_sha=SHA,
         pr_number=5433,
     )
-    diag = SUMMARY.DIAG["diagnose_required_job"](
+    diag = SUMMARY.ci_summary_diagnostics.diagnose_required_job(
         job_id="build-linux-x64",
         needs=needs,
         attempt_jobs=attempt_jobs,
@@ -1540,7 +1541,9 @@ def test_required_skip_diagnoses_all_causal_branches(
         skip_lint=(scenario == "direct-skipped-lint-no-gate"),
     )
     assert diag is not None, scenario
-    assert SUMMARY.DIAG["skip_cause_wire"](diag.cause) == expected_cause, scenario
+    assert (
+        SUMMARY.ci_summary_diagnostics.skip_cause_wire(diag.cause) == expected_cause
+    ), scenario
     assert expected_fragment in diag.format_error_line(), diag.format_error_line()
 
 
@@ -1684,8 +1687,8 @@ def test_python_tests_missing_and_failed_match_human_and_json_reports(
             },
         ],
     )
-    monkeypatch.setitem(
-        SUMMARY.REASONS,
+    monkeypatch.setattr(
+        SUMMARY.ci_failure_reasons,
         "fetch_log",
         lambda *_args, **_kwargs: "##[error]pytest failed in test_ci_summary.py\n",
     )
@@ -1834,8 +1837,8 @@ def test_bootstrap_failure_with_sentinel_cancellation_retains_first_cause_and_re
         "force_cancel_run",
         lambda *_: pytest.fail("must not cancel failed run"),
     )
-    monkeypatch.setitem(
-        SUMMARY.REASONS,
+    monkeypatch.setattr(
+        SUMMARY.ci_failure_reasons,
         "fetch_log",
         lambda *_args,
         **_kwargs: "error[E0425]: cannot find value `missing_sym` in this scope\n",
@@ -1947,7 +1950,7 @@ def test_ci_summary_diagnostics_display_names_and_prereqs_sync_with_ci_yml() -> 
     required_ids: set[str] = set()
     for key in ("always_jobs", "minimal_jobs", "docs_jobs", "test_jobs"):
         required_ids.update(summary_contract.get(key, []))
-    required_ids.update(SUMMARY.COVERAGE["EXTRA_REQUIRED"])
+    required_ids.update(SUMMARY.ci_full_coverage.EXTRA_REQUIRED)
     required_ids.add("full-coverage")
     for target in canonical_targets["targets"]:
         ci_cfg = target["ci"]
@@ -1955,8 +1958,8 @@ def test_ci_summary_diagnostics_display_names_and_prereqs_sync_with_ci_yml() -> 
         if ci_cfg.get("run_job"):
             required_ids.add(ci_cfg["run_job"])
 
-    display_names = SUMMARY.DIAG["_JOB_DISPLAY_NAMES"]
-    prereqs = SUMMARY.DIAG["_JOB_PREREQUISITES"]
+    display_names = SUMMARY.ci_summary_diagnostics._JOB_DISPLAY_NAMES
+    prereqs = SUMMARY.ci_summary_diagnostics._JOB_PREREQUISITES
 
     for job_id in sorted(required_ids):
         assert job_id in ci_jobs, f"{job_id} missing from ci.yml"
@@ -1979,7 +1982,7 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
     None
 ):
     """RED -> GREEN (#5565): attempt-job resolution works for cross-build, target-run, and matrix jobs."""
-    run_ctx = SUMMARY.DIAG["RunContext"](
+    run_ctx = SUMMARY.ci_summary_diagnostics.RunContext(
         repository="forge-ci/soldr",
         run_id="777",
         run_attempt="1",
@@ -2036,7 +2039,7 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
         },
     ]
 
-    resolve_url = SUMMARY.DIAG["resolve_job_url"]
+    resolve_url = SUMMARY.ci_summary_diagnostics.resolve_job_url
     assert (
         resolve_url("e2e-macos-arm64-build", attempt_jobs, run_ctx)
         == "https://github.com/forge-ci/soldr/actions/runs/777/job/101"
@@ -2063,20 +2066,20 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
 
     # Missing-from-needs diagnosis for an in-progress cross-build must report
     # QUEUED_OR_IN_PROGRESS with its Consumer URL instead of "not found".
-    diag = SUMMARY.DIAG["diagnose_required_job"](
+    diag = SUMMARY.ci_summary_diagnostics.diagnose_required_job(
         job_id="e2e-macos-arm64-build",
         needs={"ci-mode": {"result": "success", "outputs": {}}},
         attempt_jobs=attempt_jobs,
         run_ctx=run_ctx,
-        candidate=SUMMARY.DIAG["CandidateIdentity"](
-            kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+        candidate=SUMMARY.ci_summary_diagnostics.CandidateIdentity(
+            kind=SUMMARY.ci_summary_diagnostics.CandidateKind.PR_HEAD,
             expected_sha=SHA,
             selected_sha=SHA,
         ),
         mode_label="test",
         skip_lint=False,
     )
-    assert diag.cause is SUMMARY.DIAG["SkipCause"].QUEUED_OR_IN_PROGRESS
+    assert diag.cause is SUMMARY.ci_summary_diagnostics.SkipCause.QUEUED_OR_IN_PROGRESS
     assert "not found in this run attempt" not in diag.summary
     assert any(
         link.label == "Consumer"

@@ -224,6 +224,11 @@ def _basename_either_separator(path: str) -> str:
     return re.split(r"[\\/]", path)[-1]
 
 
+# stringly: edge
+def _is_compiler_artifact_record(record: object) -> bool:
+    return isinstance(record, dict) and record.get("reason") == "compiler-artifact"
+
+
 def locate_executable(build_log: str, name: str) -> str | None:
     """The path cargo says it wrote for binary `name`.
 
@@ -258,7 +263,7 @@ def locate_executable(build_log: str, name: str) -> str | None:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if record.get("reason") != "compiler-artifact":
+            if not _is_compiler_artifact_record(record):
                 continue
             executable = record.get("executable")
             if not executable:

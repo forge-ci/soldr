@@ -32,6 +32,7 @@ import argparse
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from enum import Enum
 from pathlib import Path
 
 # File-backed capture (PY-003): no capture-then-wait through a pipe.
@@ -74,10 +75,22 @@ def changed_paths(base_ref: str) -> list[str] | None:
     return list(paths)
 
 
+class _WorkflowEvent(Enum):
+    PULL_REQUEST = "pull_request"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_workflow_event(raw: str | None) -> _WorkflowEvent:
+    return (
+        _WorkflowEvent.PULL_REQUEST if raw == "pull_request" else _WorkflowEvent.OTHER
+    )
+
+
 def finding_blocks(event: str | None, changed: Sequence[str] | None) -> bool:
     """Whether a failing audit fails this run (see module docstring)."""
 
-    if event and event != "pull_request":
+    if event and _parse_workflow_event(event) is not _WorkflowEvent.PULL_REQUEST:
         return True
     if changed is None:
         return True

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from enum import Enum
 from pathlib import Path
 from typing import cast
 
@@ -461,10 +462,25 @@ fi
 """
 
 
+class _AcceptanceMode(Enum):
+    FULL = "full"
+    SIBLING_DIAGNOSTIC = "sibling-diagnostic"
+
+
+# stringly: edge
+def _parse_acceptance_mode(raw: str) -> _AcceptanceMode | None:
+    if raw == "full":
+        return _AcceptanceMode.FULL
+    if raw == "sibling-diagnostic":
+        return _AcceptanceMode.SIBLING_DIAGNOSTIC
+    return None
+
+
 def _acceptance() -> int:  # noqa: C901
-    mode = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
-    if mode not in {"full", "sibling-diagnostic"}:
-        print(f"error: unsupported Dylint acceptance mode: {mode}", file=sys.stderr)
+    mode_raw = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
+    mode = _parse_acceptance_mode(mode_raw)
+    if mode is None:
+        print(f"error: unsupported Dylint acceptance mode: {mode_raw}", file=sys.stderr)
         return 5
     common = GitClient(
         ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
@@ -506,7 +522,7 @@ def _acceptance() -> int:  # noqa: C901
         "exec",
         "-i",
         "-e",
-        f"SOLDR_DYLINT_ACCEPTANCE_MODE={mode}",
+        f"SOLDR_DYLINT_ACCEPTANCE_MODE={mode_raw}",
         "-w",
         workdir,
         runner_container,
@@ -564,7 +580,7 @@ def _acceptance() -> int:  # noqa: C901
                 rows.append(row)
         expected = (
             ["cold", "sibling_worktree"]
-            if mode == "sibling-diagnostic"
+            if mode is _AcceptanceMode.SIBLING_DIAGNOSTIC
             else [
                 "cold",
                 "warm_same_target",
@@ -590,7 +606,7 @@ def _acceptance() -> int:  # noqa: C901
             (by_name["cold"]["misses"] > 0, "cold run must report misses"),
             (by_name["sibling_worktree"]["hits"] > 0, "sibling worktree must hit"),
         ]
-        if mode == "full":
+        if mode is _AcceptanceMode.FULL:
             checks.extend(
                 [
                     (

@@ -106,6 +106,7 @@ from .github import (
     AssetPattern,
     CacheEntryRecord,
     CacheId,
+    CheckRunId,
     GhOptions,
     GitHubError,
     GitHubErrorKind,
@@ -132,6 +133,8 @@ from .github import (
     WorkflowFile,
     WorkflowInput,
     WorkflowRunSummary,
+    parse_run_conclusion,
+    parse_run_status,
     run_typed_cache_gh_args,
 )
 from .release_probe import (
@@ -237,6 +240,7 @@ __all__ = [
     "ChangedFileStatus",
     "CheckDistVersionRequest",
     "CheckModuleImportRequest",
+    "CheckRunId",
     "CleanupState",
     "CommandTransport",
     "CommitId",
@@ -324,6 +328,8 @@ __all__ = [
     "default_transport",
     "from_completed_process_runner",
     "from_timed_runner",
+    "parse_run_conclusion",
+    "parse_run_status",
     "redact_sensitive",
     "run_typed_cache_gh_args",
 ]

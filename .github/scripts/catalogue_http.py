@@ -8,6 +8,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Mapping, TextIO, TypeVar
 from urllib.parse import urlsplit, urlunsplit
@@ -17,6 +18,21 @@ from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 MAX_URL_BYTES = 8192
+
+
+class _UrlScheme(Enum):
+    HTTPS = "https"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_url_scheme(raw: str) -> _UrlScheme:
+    return _UrlScheme.HTTPS if raw == "https" else _UrlScheme.OTHER
+
+
+# stringly: edge
+def _is_ipv6_host(hostname: str) -> bool:
+    return ":" in hostname
 
 
 def validate_https_url(value: object, *, label: str) -> str:
@@ -34,7 +50,7 @@ def validate_https_url(value: object, *, label: str) -> str:
     except ValueError as error:
         raise SystemExit(f"{label} is not a valid absolute URL: {error}") from error
     if (
-        parsed.scheme != "https"
+        _parse_url_scheme(parsed.scheme) is not _UrlScheme.HTTPS
         or hostname is None
         or username is not None
         or password is not None
@@ -55,7 +71,7 @@ def display_url(value: object) -> str:
         return "<invalid-url>"
     if not parsed.scheme or hostname is None:
         return "<invalid-url>"
-    display_host = f"[{hostname}]" if ":" in hostname else hostname
+    display_host = f"[{hostname}]" if _is_ipv6_host(hostname) else hostname
     netloc = f"{display_host}:{port}" if port is not None else display_host
     return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 

@@ -28,6 +28,11 @@ import sys
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
 
+# stringly: edge
+def _has_toolchain_bin_layout(parts: tuple[str, ...]) -> bool:
+    return len(parts) >= 5 and parts[-2] == "bin" and parts[-4] == "toolchains"
+
+
 def rustup_home_from(binary: str) -> str | None:
     """The RUSTUP_HOME containing `binary`, or None if its shape is not
     `<home>/toolchains/<toolchain>/bin/<tool>`."""
@@ -36,7 +41,7 @@ def rustup_home_from(binary: str) -> str | None:
         PureWindowsPath(binary) if "\\" in binary else PurePosixPath(binary)
     )
     parts = path.parts
-    if len(parts) < 5 or parts[-2] != "bin" or parts[-4] != "toolchains":
+    if not _has_toolchain_bin_layout(parts):
         return None
     if not parts[-3] or not parts[-1]:
         return None

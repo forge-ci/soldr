@@ -696,6 +696,11 @@ class ReleasePlan:
         )
 
 
+# stringly: edge
+def _is_main_ref(ref: str) -> bool:
+    return ref == "refs/heads/main"
+
+
 def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
     """Compute flat release execution flags from candidate detection + inputs."""
     promote = inp.promote_run_id.strip()
@@ -704,7 +709,7 @@ def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
     # Azure Artifact Signing OIDC federated identity trusts refs/heads/main
     # only; any non-main ref (feature-branch dispatches, PR refs, tags) fails
     # with AADSTS7002131 regardless of dry_run (#5396, #5666).
-    should_sign_windows = ref == "refs/heads/main"
+    should_sign_windows = _is_main_ref(ref)
     allow_unsigned = not should_sign_windows
     runner = inp.macos_arm64_runner.strip() or DEFAULT_MACOS_ARM64_RUNNER
 

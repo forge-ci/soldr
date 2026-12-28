@@ -81,6 +81,45 @@ async def bad() -> None:
     }
 
 
+def test_default_parameter_gh_and_git_bindings_fail_red() -> None:
+    """#5674 / #5753: default parameter `gh_bin: str = "gh"` must not evade the guard."""
+    kwonly_default_gh = """
+def _gh_api(runner, endpoint: str, timeout: float, *, gh_bin: str = "gh"):
+    return runner([gh_bin, "api", endpoint], timeout)
+"""
+    findings_kw = guard.scan_raw_git_gh_source("ci/example_kw.py", kwonly_default_gh)
+    assert len(findings_kw) == 1
+    assert findings_kw[0].tool is guard.RawToolKind.GH
+    assert findings_kw[0].callee == "runner"
+
+    positional_default_git = """
+import subprocess
+
+def run_git(git_bin: str = "git") -> None:
+    cmd = [git_bin, "status"]
+    subprocess.run(cmd, check=True)
+"""
+    findings_pos = guard.scan_raw_git_gh_source(
+        "ci/example_pos.py", positional_default_git
+    )
+    assert len(findings_pos) == 1
+    assert findings_pos[0].tool is guard.RawToolKind.GIT
+    assert findings_pos[0].callee == "subprocess.run"
+
+    async_default_gh = """
+import asyncio
+
+async def probe(*, gh_bin: str = "/usr/bin/gh") -> None:
+    await asyncio.create_subprocess_exec(gh_bin, "api", "repos/a/b")
+"""
+    findings_async = guard.scan_raw_git_gh_source(
+        "ci/example_async.py", async_default_gh
+    )
+    assert len(findings_async) == 1
+    assert findings_async[0].tool is guard.RawToolKind.GH
+    assert findings_async[0].callee == "asyncio.create_subprocess_exec"
+
+
 def test_only_manifest_modules_are_exempt_and_clients_are_not() -> None:
     snippet = 'import subprocess\nsubprocess.run(["git", "status"])\n'
     assert guard.scan_raw_git_gh_source("ci/_tools/git_manifest.py", snippet) == []

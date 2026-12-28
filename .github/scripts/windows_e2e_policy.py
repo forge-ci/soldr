@@ -101,6 +101,11 @@ def is_low_risk_path(path: str) -> bool:
     )
 
 
+# stringly: edge
+def _is_pull_request_event(event_name: str) -> bool:
+    return event_name == "pull_request"
+
+
 def decide_windows_e2e(
     *,
     event_name: str,
@@ -110,7 +115,7 @@ def decide_windows_e2e(
 ) -> Decision:
     if full:
         return Decision(True, "ci-full requires every platform")
-    if event_name != "pull_request":
+    if not _is_pull_request_event(event_name):
         return Decision(True, f"{event_name or 'non-PR'} events always run Windows E2E")
     if not changed_paths:
         return Decision(True, "empty diff cannot be classified safely")

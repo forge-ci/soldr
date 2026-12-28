@@ -100,6 +100,19 @@ class RunId:
 
 
 @dataclass(frozen=True)
+class CheckRunId:
+    """Validated positive GitHub Check Run ID."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or self.value <= 0:
+            raise ValueError(
+                f"check run ID must be a positive integer, got {self.value!r}"
+            )
+
+
+@dataclass(frozen=True)
 class RunAttempt:
     """Validated positive GitHub Actions workflow run attempt number."""
 
@@ -265,10 +278,34 @@ class ViewReleaseRequest:
 
 @dataclass(frozen=True)
 class ApiListWorkflowRunsRequest:
-    """GET ``repos/<repo>/actions/workflows/<workflow>/runs?per_page=<n>``."""
+    """GET ``repos/<repo>/actions/workflows/<workflow>/runs`` with optional filters."""
 
     workflow: WorkflowFile
+    branch: GitRef | None = None
+    event: WorkflowEventFilter | None = None
     per_page: int = 10
+
+
+@dataclass(frozen=True)
+class ApiListRunJobsRequest:
+    """GET ``repos/<repo>/actions/runs/<run_id>/jobs?per_page=<n>``."""
+
+    run_id: RunId
+    per_page: int = 100
+
+
+@dataclass(frozen=True)
+class ApiListCheckRunAnnotationsRequest:
+    """GET ``repos/<repo>/check-runs/<check_run_id>/annotations``."""
+
+    check_run_id: CheckRunId
+
+
+@dataclass(frozen=True)
+class ApiGraphqlRepoQueryRequest:
+    """POST ``gh api graphql`` bound to ``owner`` and ``name`` of the repository."""
+
+    query: str
 
 
 @dataclass(frozen=True)
@@ -426,6 +463,9 @@ GhReadRequest = (
     | ApiGetTagRefRequest
     | ViewReleaseRequest
     | ApiListWorkflowRunsRequest
+    | ApiListRunJobsRequest
+    | ApiListCheckRunAnnotationsRequest
+    | ApiGraphqlRepoQueryRequest
     | ApiListIssuesRequest
     | DownloadReleaseAssetRequest
     | ApiListReleasesNdjsonRequest
@@ -575,7 +615,30 @@ _CacheOrRepoRead = (
     | ApiGetCacheUsageRequest
     | ApiGetFileContentsRequest
     | ApiGetPullStateRequest
+    | ApiListRunJobsRequest
+    | ApiListCheckRunAnnotationsRequest
+    | ApiGraphqlRepoQueryRequest
 )
+
+
+def _render_api_workflow_runs(
+    repo: str, request: ApiListWorkflowRunsRequest
+) -> RenderedGhOp:
+    params: list[str] = []
+    if request.branch is not None:
+        params.append(f"branch={request.branch.value}")
+    if request.event is not None:
+        params.append(f"event={_event_wire(request.event)}")
+    params.append(f"per_page={request.per_page}")
+    query = "&".join(params)
+    return RenderedGhOp(
+        "api_list_workflow_runs",
+        (
+            "gh",
+            "api",
+            f"repos/{repo}/actions/workflows/{request.workflow.value}/runs?{query}",
+        ),
+    )
 
 
 def _render_actions_or_issue_read(
@@ -632,15 +695,8 @@ def _render_actions_or_issue_read(
             )
         case ListIssuesRequest():
             return RenderedGhOp("list_issues", _render_list_issues(repo, request))
-        case ApiListWorkflowRunsRequest(workflow=workflow, per_page=per_page):
-            return RenderedGhOp(
-                "api_list_workflow_runs",
-                (
-                    "gh",
-                    "api",
-                    f"repos/{repo}/actions/workflows/{workflow.value}/runs?per_page={per_page}",
-                ),
-            )
+        case ApiListWorkflowRunsRequest():
+            return _render_api_workflow_runs(repo, request)
         case ApiListIssuesRequest(state=state, per_page=per_page):
             return RenderedGhOp(
                 "api_list_issues",
@@ -737,6 +793,40 @@ def _render_cache_or_repo_read(repo: str, request: _CacheOrRepoRead) -> Rendered
                     f"repos/{repo}/pulls/{pull_number.value}",
                     "--jq",
                     ".state",
+                ),
+            )
+        case ApiListRunJobsRequest(run_id=run_id, per_page=per_page):
+            return RenderedGhOp(
+                "api_list_run_jobs",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/actions/runs/{run_id.value}/jobs?per_page={per_page}",
+                ),
+            )
+        case ApiListCheckRunAnnotationsRequest(check_run_id=check_run_id):
+            return RenderedGhOp(
+                "api_list_check_run_annotations",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/check-runs/{check_run_id.value}/annotations",
+                ),
+            )
+        case ApiGraphqlRepoQueryRequest(query=query):
+            owner, _, name = repo.partition("/")
+            return RenderedGhOp(
+                "api_graphql_repo_query",
+                (
+                    "gh",
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-f",
+                    f"owner={owner}",
+                    "-f",
+                    f"name={name}",
                 ),
             )
         case _:

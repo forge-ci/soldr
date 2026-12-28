@@ -702,6 +702,11 @@ def compute_required_job_plan(
     )
 
 
+# stringly: edge
+def _is_main_ref(ref: str) -> bool:
+    return ref == "refs/heads/main"
+
+
 def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     """Compute mutually-exclusive, flat CI lane decisions."""
     is_closed = (
@@ -817,7 +822,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     run_signed_lint = (
         (not is_closed)
         and (inp.event is CiEventKind.PUSH)
-        and (inp.ref == "refs/heads/main")
+        and _is_main_ref(inp.ref)
         and (not inp.repo_private)
     )
     run_full_e2e = (not is_closed) and (inp.mode is CiModeKind.FULL)

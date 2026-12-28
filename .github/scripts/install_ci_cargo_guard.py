@@ -20,6 +20,7 @@ import argparse
 import os
 import shlex
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 TRAP_EXIT_CODE = 86
@@ -88,6 +89,22 @@ def render_windows_test_runner(allowed_cargo: Path) -> str:
     return f'@echo off\r\nset "CARGO={raw}"\r\ncall %*\r\nexit /b %ERRORLEVEL%\r\n'
 
 
+class _ShimPlatform(Enum):
+    POSIX = "posix"
+    WINDOWS = "windows"
+
+
+# stringly: edge
+def _parse_shim_platform(raw: str | None) -> _ShimPlatform:
+    if raw is None:
+        return _ShimPlatform.WINDOWS if os.name == "nt" else _ShimPlatform.POSIX
+    if raw == "posix":
+        return _ShimPlatform.POSIX
+    if raw == "windows":
+        return _ShimPlatform.WINDOWS
+    raise ValueError(f"unsupported shim platform: {raw}")
+
+
 def install_guard(
     *,
     source_soldr: Path,
@@ -102,16 +119,14 @@ def install_guard(
     if not output_dir.is_absolute():
         raise ValueError(f"output directory must be an absolute path: {output_dir}")
 
-    selected = platform or ("windows" if os.name == "nt" else "posix")
-    if selected not in {"posix", "windows"}:
-        raise ValueError(f"unsupported shim platform: {selected}")
+    selected = _parse_shim_platform(platform)
 
     allowed_dir = output_dir / "allowed"
     trap_dir = output_dir / "trap"
     allowed_dir.mkdir(parents=True, exist_ok=True)
     trap_dir.mkdir(parents=True, exist_ok=True)
 
-    if selected == "windows":
+    if selected is _ShimPlatform.WINDOWS:
         allowed_cargo = allowed_dir / "soldr-ci-cargo.cmd"
         trap_cargo = trap_dir / "cargo.cmd"
         test_runner = output_dir / "soldr-ci-test-runner.cmd"

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
@@ -66,11 +67,28 @@ def version_problem(output: str) -> str | None:
     return "wheel's 'soldr --version' output did not start with 'soldr ' — likely shipping a stub binary (soldr#1140)."
 
 
+class _VersionJsonStatus(Enum):
+    OK = "ok"
+    EMPTY = "empty"
+    MISMATCH = "mismatch"
+    INVALID = "invalid"
+
+
+# stringly: edge
+def _parse_version_json_status(raw: str | None) -> _VersionJsonStatus:
+    if raw is None:
+        return _VersionJsonStatus.OK
+    for member in _VersionJsonStatus:
+        if member.value == raw:
+            return member
+    return _VersionJsonStatus.INVALID
+
+
 def version_json_problem(output: str, expected_version: str) -> str | None:
-    status = version_json_status(output, expected_version)
-    if status == "empty":
+    status = _parse_version_json_status(version_json_status(output, expected_version))
+    if status is _VersionJsonStatus.EMPTY:
         return "wheel's 'soldr version --json' produced empty stdout (soldr#1202)."
-    if status in {"mismatch", "invalid"}:
+    if status in (_VersionJsonStatus.MISMATCH, _VersionJsonStatus.INVALID):
         return (
             "wheel's 'soldr version --json' output does not include "
             f"soldr_version={expected_version} (soldr#1202)."

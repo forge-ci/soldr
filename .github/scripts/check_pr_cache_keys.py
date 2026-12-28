@@ -64,17 +64,27 @@ def load(path: Path) -> dict:
     return document if isinstance(document, dict) else {}
 
 
+# stringly: edge
+def _is_closed_only_pr_trigger(event: object, config: object) -> bool:
+    return (
+        event == "pull_request"
+        and isinstance(config, dict)
+        and config.get("types") == ["closed"]
+    )
+
+
+# stringly: edge
+def _uv_cache_enabled(inputs: dict) -> bool:
+    return str(inputs.get("enable-cache", "auto")).lower() != "false"
+
+
 def triggers(document: dict) -> set[str]:
     raw = document.get("on", document.get(True, {}))
     if isinstance(raw, dict):
         return {
             event
             for event, config in raw.items()
-            if not (
-                event == "pull_request"
-                and isinstance(config, dict)
-                and config.get("types") == ["closed"]
-            )
+            if not _is_closed_only_pr_trigger(event, config)
         }
     if isinstance(raw, str):
         return {raw}
@@ -133,7 +143,7 @@ def untagged_saves(document: dict) -> list[str]:
             ):
                 saves = True
             elif uses.startswith("astral-sh/setup-uv@"):
-                saves = str(inputs.get("enable-cache", "auto")).lower() != "false"
+                saves = _uv_cache_enabled(inputs)
             if saves and TAG_REFERENCE not in text:
                 found.append(label)
     return found

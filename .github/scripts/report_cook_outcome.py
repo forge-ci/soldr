@@ -43,6 +43,7 @@ from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
+# stringly: edge
 def truthy(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 

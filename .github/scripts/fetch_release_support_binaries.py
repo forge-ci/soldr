@@ -390,8 +390,18 @@ def extract_archive(
         raise SupportBinaryError(f"unsupported support archive format: {archive}")
 
 
+# stringly: edge
+def _source_commit_var(tool: str) -> str:
+    return "CRGX_SOURCE_COMMIT" if tool == "crgx" else "CARGO_CHEF_SOURCE_COMMIT"
+
+
+# stringly: edge
+def _bin_dir_sort_rank(path: Path) -> int:
+    return 0 if path.parent.name == "bin" else 1
+
+
 def write_source_commit(github_env: Path, tool: str, release_version: str) -> None:
-    variable = "CRGX_SOURCE_COMMIT" if tool == "crgx" else "CARGO_CHEF_SOURCE_COMMIT"
+    variable = _source_commit_var(tool)
     with github_env.open("a", encoding="utf-8") as handle:
         handle.write(f"{variable}=soldr-toolchain:{release_version}\n")
 
@@ -459,7 +469,7 @@ def fetch_tool(
             )
         matches.sort(
             key=lambda path: (
-                0 if path.parent.name == "bin" else 1,
+                _bin_dir_sort_rank(path),
                 len(path.parts),
                 str(path),
             )

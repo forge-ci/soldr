@@ -18,6 +18,7 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 
@@ -230,6 +231,30 @@ def require_no_zig(text: str, context: str) -> None:
         )
 
 
+class _ToolchainFamily(Enum):
+    LINUX_GNU = "linux-gnu"
+    OTHER = "other"
+
+
+class _PlatformProvider(Enum):
+    SOLDR_TOOLCHAIN = "soldr-toolchain"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_toolchain_family(raw: object) -> _ToolchainFamily:
+    return _ToolchainFamily.LINUX_GNU if raw == "linux-gnu" else _ToolchainFamily.OTHER
+
+
+# stringly: edge
+def _parse_platform_provider(raw: object) -> _PlatformProvider:
+    return (
+        _PlatformProvider.SOLDR_TOOLCHAIN
+        if raw == "soldr-toolchain"
+        else _PlatformProvider.OTHER
+    )
+
+
 def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
     payload = run_json(
         [soldr, "env", "--target", target, "--json"], env=_env.child_env(env)
@@ -237,9 +262,15 @@ def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
     plan = payload["target_plan"]
     rendered = json.dumps(plan, sort_keys=True)
     require_no_zig(rendered, "GNU target plan")
-    if plan["toolchain"]["family"] != "linux-gnu":
+    if (
+        _parse_toolchain_family(plan["toolchain"]["family"])
+        is not _ToolchainFamily.LINUX_GNU
+    ):
         raise RuntimeError(f"unexpected GNU toolchain family: {rendered}")
-    if plan["platform"]["provider"] != "soldr-toolchain":
+    if (
+        _parse_platform_provider(plan["platform"]["provider"])
+        is not _PlatformProvider.SOLDR_TOOLCHAIN
+    ):
         raise RuntimeError(f"GNU plan lost catalogue provider: {rendered}")
     if not plan["cache_identity"].startswith("gnu-linux-toolchain/"):
         raise RuntimeError(f"GNU plan lost deterministic cache identity: {rendered}")

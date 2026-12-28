@@ -49,6 +49,8 @@ Usage (CI):
         --symbols-dir dist/symbols
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -72,7 +74,7 @@ from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-po
     binary_suffix,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -192,6 +194,11 @@ _ARCH_ALIASES = {
 }
 
 
+# stringly: edge
+def _is_linux_host() -> bool:
+    return sys.platform == "linux"
+
+
 def target_is_host_native(target: str) -> bool:
     """Can the HOST's GNU binutils read an artifact built for ``target``?
 
@@ -200,7 +207,7 @@ def target_is_host_native(target: str) -> bool:
     the trap this guards: the architecture matches and the object format does
     not, so an arch-only comparison would wrongly keep GNU `strip`.
     """
-    if sys.platform != "linux" or "-linux-" not in target:
+    if not _is_linux_host() or "-linux-" not in target:
         return False
     host_arch = _ARCH_ALIASES.get(platform.machine().lower())
     return host_arch is not None and target.split("-", 1)[0] == host_arch

@@ -309,6 +309,7 @@ def fetch_npm_has_version(package_name: str, cargo_version: str) -> bool:
     return cargo_version in (data.get("versions") or {})
 
 
+# stringly: edge
 def truthy(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 

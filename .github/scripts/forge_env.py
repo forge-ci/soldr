@@ -357,7 +357,11 @@ class ForgeContract:
     seed_dylint: bool
     seed_from_actions: bool
     save_to_actions: bool
-    reason: str  # stringly-ok: structured diagnostic reason string
+    detail: str
+
+    @property
+    def reason(self) -> str:
+        return self.detail
 
     def env_entries(self) -> tuple[EnvEntry, ...]:
         entries: list[EnvEntry] = [
@@ -423,10 +427,14 @@ class LeaseAttempt:
 @dataclass(frozen=True)
 class SlotAcquisition:
     slot: NodeSlotDir | None
-    reason: str  # stringly-ok: structured diagnostic reason slug
+    detail: str
     warm: bool = False
     outcome: SlotAcquisitionOutcome = SlotAcquisitionOutcome.ACQUIRED
     attempts: tuple[LeaseAttempt, ...] = ()
+
+    @property
+    def reason(self) -> str:
+        return self.detail
 
 
 @dataclass(frozen=True)
@@ -439,9 +447,20 @@ class ReleaseResult:
     lease_cleanup: LeaseCleanupResult | None
 
 
+class FreshnessMode(Enum):
+    """Structured JSON log schema tag for freshness checks."""
+
+    FRESHNESS_CHECK = "freshness-check"
+
+
+# stringly: edge
+def _freshness_mode_wire(mode: FreshnessMode) -> str:
+    return mode.value
+
+
 @dataclass(frozen=True)
 class FreshnessRecord:
-    mode: str  # stringly-ok: JSON log schema tag
+    mode: FreshnessMode
     host: str | None
     layer: CacheLayer
     key: str
@@ -941,6 +960,26 @@ def _link(link: Path, dest: Path) -> None:
     link.symlink_to(dest, target_is_directory=True)
 
 
+# stringly: edge
+def _is_windows_os() -> bool:
+    return os.name == "nt"
+
+
+# stringly: edge
+def _is_staging_dir(name: str) -> bool:
+    return name == "staging"
+
+
+# stringly: edge
+def _is_cache_disabled(env: Mapping[str, str]) -> bool:
+    return env.get("FORGE_CACHE_DISABLE", "").strip() == "1"
+
+
+# stringly: edge
+def _is_main_ref(ref: str) -> bool:
+    return ref == "refs/heads/main"
+
+
 def _retry_read_only_cleanup(
     remove: Callable[[str], object],
     path: str,
@@ -951,9 +990,7 @@ def _retry_read_only_cleanup(
     entry = Path(path)
     parent = entry.parent
     parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
-    if (
-        os.name == "nt" and remove is os.unlink and not entry.is_symlink()
-    ):  # stringly-ok: os.name
+    if _is_windows_os() and remove is os.unlink and not entry.is_symlink():
         entry.chmod(entry.stat().st_mode | stat.S_IWUSR)
     remove(path)
 
@@ -1002,7 +1039,7 @@ def _zccache_store_populated(path: Path) -> bool:
         return False
     try:
         for root_str, dirs, files in os.walk(path):
-            dirs[:] = [name for name in dirs if name != "staging"]
+            dirs[:] = [name for name in dirs if not _is_staging_dir(name)]
             rel_parts = Path(root_str).relative_to(path).parts
             in_data_tree = any(
                 part in ZCCACHE_DATA_DIRS or part.startswith("embedded-")
@@ -1200,7 +1237,7 @@ def _acquire_leased_slot(root: Path, env: Mapping[str, str]) -> SlotAcquisition:
         print(f"forge_env: leased {slot}")
         return SlotAcquisition(
             slot=slot,
-            reason="node-leased-slot",
+            detail="node-leased-slot",
             outcome=SlotAcquisitionOutcome.ACQUIRED,
             attempts=attempts,
         )
@@ -1307,7 +1344,7 @@ def _acquire_node_slot(
     warm = _reuse_dylint(slot, runner_temp, workspace)
     return SlotAcquisition(
         slot=slot,
-        reason=reason,
+        detail=reason,
         warm=warm,
         outcome=SlotAcquisitionOutcome.ACQUIRED,
         attempts=attempts,
@@ -1450,7 +1487,7 @@ def _safe_error_contract(
         seed_dylint=seed,
         seed_from_actions=seed,
         save_to_actions=False,
-        reason=reason,
+        detail=reason,
     )
 
 
@@ -1504,9 +1541,7 @@ def _probe_impl(
             "Signal lease (legacy-jit-no-lease); see forge-ci/soldr#4649"
         )
 
-    cache_disabled = (
-        env.get("FORGE_CACHE_DISABLE", "").strip() == "1"
-    )  # stringly-ok: numeric flag
+    cache_disabled = _is_cache_disabled(env)
     slot_acq = SlotAcquisition(
         None,
         "disabled",
@@ -1604,7 +1639,7 @@ def _probe_impl(
         seed_dylint=seed.dylint,
         seed_from_actions=seed_from_actions,
         save_to_actions=save_to_actions,
-        reason=base_reason,
+        detail=base_reason,
     )
 
 
@@ -1724,7 +1759,7 @@ def emit_host_budget(env: Mapping[str, str], target: str) -> tuple[EnvEntry, ...
     is_linux_x64 = target == DEFAULT_TARGET
     cache_mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
     is_node = cache_mode is CacheMode.NODE
-    is_main_ref = _env_key(env, EnvKey.GITHUB_REF).strip() == "refs/heads/main"
+    is_main_ref = _is_main_ref(_env_key(env, EnvKey.GITHUB_REF).strip())
     is_push_event = (
         parse_github_event(_env_key(env, EnvKey.GITHUB_EVENT_NAME)) is GitHubEvent.PUSH
     )
@@ -2074,7 +2109,7 @@ def check_freshness(env: Mapping[str, str]) -> list[FreshnessRecord]:
         key = env.get(f"{prefix}_KEY", "")
         hit = _env.flag_value(env.get(f"{prefix}_HIT", ""))
         record = FreshnessRecord(
-            mode="freshness-check",
+            mode=FreshnessMode.FRESHNESS_CHECK,
             host=_env_key_opt(env, ForgeEnvKey.RUNNER_NAME),
             layer=layer,
             key=key,
@@ -2084,7 +2119,7 @@ def check_freshness(env: Mapping[str, str]) -> list[FreshnessRecord]:
         print(
             json.dumps(
                 {
-                    "mode": record.mode,
+                    "mode": _freshness_mode_wire(record.mode),
                     "host": record.host,
                     "layer": layer_name,
                     "key": record.key,

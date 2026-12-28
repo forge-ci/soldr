@@ -114,6 +114,16 @@ class SourceVersions:
     lock: str
 
 
+# stringly: edge
+def _is_soldr_cli_package(item: object) -> bool:
+    return isinstance(item, dict) and item.get("name") == "soldr-cli"
+
+
+# stringly: edge
+def _is_bdist_wheel_item(item: object) -> bool:
+    return isinstance(item, dict) and item.get("packagetype") == "bdist_wheel"
+
+
 def _versions(source_dir: Path) -> SourceVersions:
     package = json.loads((source_dir / "package.json").read_text(encoding="utf-8"))
     with (source_dir / "Cargo.toml").open("rb") as stream:
@@ -124,7 +134,7 @@ def _versions(source_dir: Path) -> SourceVersions:
     npm_version = package["version"]
     cargo_version = cargo["workspace"]["package"]["version"]
     cli_versions = [
-        item["version"] for item in lock["package"] if item["name"] == "soldr-cli"
+        item["version"] for item in lock["package"] if _is_soldr_cli_package(item)
     ]
     if len(cli_versions) != 1:
         raise ValidationError("Cargo.lock must contain exactly one soldr-cli package")
@@ -225,8 +235,8 @@ def validate_recovery(  # noqa: C901
     pypi_wheels: set[str] = {
         filename
         for item in cast(list[JsonValue], pypi.get("urls", []))
-        if isinstance(item, dict)
-        and item.get("packagetype") == "bdist_wheel"
+        if _is_bdist_wheel_item(item)
+        and isinstance(item, dict)
         and isinstance((filename := item.get("filename")), str)
     }
     missing_pypi = sorted(

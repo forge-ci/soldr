@@ -3,7 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
+
+
+class CanaryScenario(Enum):
+    """Canonical README benchmark canary scenario keys."""
+
+    COLD = "cargo-build-medium-cold"
+    WARM = "cargo-build-medium-warm"
+    FROM_WARM_ZCCACHE = "cargo-build-medium-from-warm-zccache"
+    CROSS_VERB = "cargo-check-medium-cross-verb"
+    TOUCH_NO_CHANGE = "touch-no-change-medium-warm"
+    WORKTREE_SHARE = "worktree-share-medium-warm"
+
+
+# stringly: edge
+def parse_canary_scenario(name: str) -> CanaryScenario:
+    for member in CanaryScenario:
+        if member.value == name:
+            return member
+    raise ValueError(f"unknown canary: {name}")
 
 
 @dataclass(frozen=True)
@@ -56,21 +76,19 @@ class CanaryTimings:
         )
 
     def get(self, name: str) -> int | float | None:
-        match name:
-            case "cargo-build-medium-cold":
+        match parse_canary_scenario(name):
+            case CanaryScenario.COLD:
                 return self.cold
-            case "cargo-build-medium-warm":
+            case CanaryScenario.WARM:
                 return self.warm
-            case "cargo-build-medium-from-warm-zccache":
+            case CanaryScenario.FROM_WARM_ZCCACHE:
                 return self.from_warm_zccache
-            case "cargo-check-medium-cross-verb":
+            case CanaryScenario.CROSS_VERB:
                 return self.cross_verb
-            case "touch-no-change-medium-warm":
+            case CanaryScenario.TOUCH_NO_CHANGE:
                 return self.touch_no_change
-            case "worktree-share-medium-warm":
+            case CanaryScenario.WORKTREE_SHARE:
                 return self.worktree_share
-            case _:
-                raise ValueError(f"unknown canary: {name}")
 
 
 @dataclass(frozen=True)

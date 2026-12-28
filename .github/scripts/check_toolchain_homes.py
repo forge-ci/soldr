@@ -59,6 +59,11 @@ def parse_rows(xml: str) -> "list[tuple[str, str]]":
     return [(m.group("origin"), m.group("binary")) for m in TOOLCHAIN_ROW.finditer(xml)]
 
 
+# stringly: edge
+def _is_managed_origin(origin: str) -> bool:
+    return origin == "managed"
+
+
 def violations(rows, managed_roots) -> "list[str]":
     """Rows claiming `managed` for a binary outside every managed root.
 
@@ -68,7 +73,7 @@ def violations(rows, managed_roots) -> "list[str]":
     roots = [normalize(root) for root in managed_roots if str(root).strip()]
     found = []
     for origin, binary in rows:
-        if origin != "managed":
+        if not _is_managed_origin(origin):
             continue
         target = normalize(binary)
         if not any(target.startswith(root + "/") or target == root for root in roots):

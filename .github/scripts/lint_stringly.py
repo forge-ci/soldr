@@ -78,10 +78,9 @@ SCOPE = (
 )
 SKIP_PREFIXES = ("_vender/", "tests/")
 RULES = ("STR001", "STR002", "STR003", "STR004", "STR005", "OK")
-# soldr#5419, soldr#5551: rules and shipped/bench/actions trees burned down
-# to 0 and locked unconditionally against reintroduction (findings and
-# baseline entries alike).
-ZERO_TOLERANCE_RULES = frozenset({"STR002", "STR003", "STR004", "STR005"})
+# soldr#5419, soldr#5551, soldr#5753: all rules burned down to 0 and locked
+# permanently to zero-tolerance mode (BR-6: baseline file deleted).
+ZERO_TOLERANCE_RULES = frozenset(RULES)
 ZERO_TOLERANCE_PREFIXES = ("src/soldr/", "bench/", ".github/actions/")
 
 # EnvKey is the generated registry adapter whose `.value` is an env-var name,
@@ -89,6 +88,11 @@ ZERO_TOLERANCE_PREFIXES = ("src/soldr/", "bench/", ".github/actions/")
 ENUM_VALUE_EXEMPT = frozenset({"EnvKey"})
 
 TAG_RE = re.compile(r"^[a-z0-9_:-]+$")
+# Closed-set OS/ref tags that carry uppercase letters or slashes and would
+# otherwise slip past TAG_RE (soldr#5753).
+EXPLICIT_CLOSED_TAGS = frozenset(
+    {"Windows", "Linux", "macOS", "Darwin", "refs/heads/main"}
+)
 TAG_EXCLUDED = frozenset({"__main__"})
 FIELD_RE = re.compile(
     r"(^|_)(mode|kind|state|status|phase|tier|policy|reason|outcome|result"
@@ -168,13 +172,13 @@ class BaseBaselineResult:
 
 
 def is_tag(node: ast.expr) -> bool:
-    return (
-        isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and node.value not in TAG_EXCLUDED
-        and bool(TAG_RE.match(node.value))
-        and not node.value.startswith("-")
-    )
+    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+        return False
+    if node.value in TAG_EXCLUDED:
+        return False
+    if node.value in EXPLICIT_CLOSED_TAGS:
+        return True
+    return bool(TAG_RE.match(node.value)) and not node.value.startswith("-")
 
 
 def _tag_container(node: ast.expr) -> bool:
@@ -244,6 +248,11 @@ def _is_str_annotation(ann: ast.expr) -> bool:
     return False
 
 
+# stringly: edge
+def _is_enum_meta_attr(attr: str) -> bool:
+    return attr in ("value", "name")
+
+
 class _Scanner(ast.NodeVisitor):
     def __init__(
         self,
@@ -305,6 +314,11 @@ class _Scanner(ast.NodeVisitor):
             self._compare(node)
         self.generic_visit(node)
 
+    def visit_MatchValue(self, node: ast.MatchValue) -> None:
+        if self._edge_depth == 0 and is_tag(node.value):
+            self._add(node, "STR001")
+        self.generic_visit(node)
+
     def _compare(self, node: ast.Compare) -> None:
         left = node.left
         for op, right in zip(node.ops, node.comparators, strict=True):
@@ -336,7 +350,7 @@ class _Scanner(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if (
             self._edge_depth == 0
-            and node.attr in ("value", "name")  # stringly-ok: enum attr name
+            and _is_enum_meta_attr(node.attr)
             and isinstance(node.value, ast.Attribute)
             and isinstance(node.value.value, ast.Name)
             and node.value.value.id in self.known_enums
@@ -603,6 +617,10 @@ def _evaluate_cli(
 ) -> int:
     result = check(current, baseline)
     bad = list(result.violations) + stale_allowlist(allowlist)
+    if BASELINE.exists():
+        bad.append(
+            f"{BASELINE_REL}: baseline file is retired (BR-6 permanent zero-tolerance mode); delete it"
+        )
     base_res = base_baseline(ROOT, base_ref)
     if base_res.resolved and base_res.baseline is not None:
         bad += ratchet_against_base(baseline, base_res.baseline)

@@ -6,6 +6,7 @@ import json
 import sys
 import tomllib
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import TextIO
 
@@ -26,6 +27,21 @@ def workspace_zccache_requirement(manifest_path: Path) -> str:
     return requirement
 
 
+class _ZccacheBackend(Enum):
+    EMBEDDED = "embedded"
+    IN_PROCESS = "in-process"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_zccache_backend(raw: object) -> _ZccacheBackend:
+    if raw == "embedded":
+        return _ZccacheBackend.EMBEDDED
+    if raw == "in-process":
+        return _ZccacheBackend.IN_PROCESS
+    return _ZccacheBackend.OTHER
+
+
 def check_status_payload(manifest_path: Path, status: object) -> BootstrapCheckResult:
     """Compare a `soldr status --json` payload with the workspace zccache pin."""
     requirement = workspace_zccache_requirement(manifest_path)
@@ -37,8 +53,9 @@ def check_status_payload(manifest_path: Path, status: object) -> BootstrapCheckR
     actual = status.get("managed_zccache_version")
     zccache = status.get("zccache")
     backend = zccache.get("binary_source") if isinstance(zccache, dict) else None
+    parsed_backend = _parse_zccache_backend(backend)
     if (
-        backend not in {"embedded", "in-process"}
+        parsed_backend not in (_ZccacheBackend.EMBEDDED, _ZccacheBackend.IN_PROCESS)
         or not isinstance(actual, str)
         or requirement != f"={actual}"
     ):
