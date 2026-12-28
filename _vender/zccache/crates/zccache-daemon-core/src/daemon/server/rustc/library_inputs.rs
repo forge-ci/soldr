@@ -95,6 +95,41 @@ fn verify_directory_inventories(search: &[SearchDirectory]) -> Result<(), &'stat
     Ok(())
 }
 
+/// Non-linking Rust compiles (`lib`/`rlib` without `--test`, or metadata-only
+/// `--emit` without `link`) read only upstream `.rmeta` metadata when it is
+/// present alongside `.rlib`. Including co-located `.rlib` files would make a
+/// cold pipelined compile (where the upstream crate has only emitted `.rmeta`
+/// so far) key differently from a warm compile (where an upstream cache hit
+/// materialized both `.rmeta` and `.rlib`), causing spurious warm misses on
+/// downstream library crates (soldr#5670).
+fn metadata_only_transitive_inputs(args: &crate::depgraph::RustcParsedArgs) -> bool {
+    let emits_link =
+        args.emit_types.is_empty() || args.emit_types.iter().any(|kind| kind == "link");
+    if !emits_link {
+        return true;
+    }
+    !args.crate_types.is_empty()
+        && args
+            .crate_types
+            .iter()
+            .all(|crate_type| matches!(crate_type.as_str(), "lib" | "rlib"))
+        && !args.unknown_flags.iter().any(|flag| flag == "--test")
+}
+
+fn prefer_rmeta_over_rlib(
+    mut paths: Vec<NormalizedPath>,
+    metadata_only: bool,
+) -> Vec<NormalizedPath> {
+    if metadata_only
+        && paths
+            .iter()
+            .any(|path| path.extension().is_some_and(|ext| ext == "rmeta"))
+    {
+        paths.retain(|path| !path.extension().is_some_and(|ext| ext == "rlib"));
+    }
+    paths
+}
+
 /// Precise recheck after a directory stamp change: every resolved stem must
 /// still select exactly the files chosen during resolution. Relocated
 /// selections (no preferred name existed) must still have no preferred name
@@ -102,6 +137,7 @@ fn verify_directory_inventories(search: &[SearchDirectory]) -> Result<(), &'stat
 fn reverify_lookups<'a>(
     search: &[SearchDirectory],
     lookups: impl Iterator<Item = &'a (&'a str, &'a str, Vec<NormalizedPath>)>,
+    metadata_only: bool,
 ) -> Result<(), &'static str> {
     const CHANGED: &str = "Rust search directory changed after inventory";
     let direct: Vec<SearchDirectory> = search
@@ -114,7 +150,7 @@ fn reverify_lookups<'a>(
         })
         .collect::<Result<_, _>>()?;
     for (_, stem, selected) in lookups {
-        match candidates(stem, &direct) {
+        match candidates(stem, &direct, metadata_only) {
             Ok(paths) if paths == *selected => {}
             Ok(_) => {
                 // A relocated selection never matches its own stem's files,
@@ -125,7 +161,7 @@ fn reverify_lookups<'a>(
                 let Some(relocated) = selected_relocated_stem(stem, selected) else {
                     return Err(CHANGED);
                 };
-                match candidates(relocated, &direct) {
+                match candidates(relocated, &direct, metadata_only) {
                     Ok(paths) if paths == *selected => {}
                     _ => return Err(CHANGED),
                 }
@@ -140,6 +176,7 @@ fn verify_search_lookups(
     triple: &str,
     search: &[SearchDirectory],
     lookups: &[(&str, &str, Vec<NormalizedPath>)],
+    metadata_only: bool,
 ) -> Result<(), &'static str> {
     if verify_directory_inventories(search).is_err() {
         // A sibling Cargo unit finishing into the shared `deps/` directory
@@ -147,7 +184,11 @@ fn verify_search_lookups(
         // (zccache#2270). Re-run only the lookups this unit performed,
         // by direct stat, and refuse only if one of them now selects a
         // different file set.
-        return reverify_lookups(search, lookups.iter().filter(|(t, _, _)| *t == triple));
+        return reverify_lookups(
+            search,
+            lookups.iter().filter(|(t, _, _)| *t == triple),
+            metadata_only,
+        );
     }
     if search.iter().any(|(_, inventory)| inventory.is_none()) {
         // Without a pre-built directory inventory (small dependency closures
@@ -159,7 +200,7 @@ fn verify_search_lookups(
             .filter(|(t, stem, selected)| *t == triple && !selected_matches_stem(stem, selected))
             .peekable();
         if relocated.peek().is_some() {
-            reverify_lookups(search, relocated)?;
+            reverify_lookups(search, relocated, metadata_only)?;
         }
     }
     Ok(())
@@ -175,7 +216,11 @@ fn selected_matches_stem(stem: &str, paths: &[NormalizedPath]) -> bool {
     })
 }
 
-fn candidates(stem: &str, dirs: &[SearchDirectory]) -> Result<Vec<NormalizedPath>, &'static str> {
+fn candidates(
+    stem: &str,
+    dirs: &[SearchDirectory],
+    metadata_only: bool,
+) -> Result<Vec<NormalizedPath>, &'static str> {
     let mut selected = Vec::new();
     let mut selected_directory = None;
     let names = [
@@ -227,15 +272,16 @@ fn candidates(stem: &str, dirs: &[SearchDirectory]) -> Result<Vec<NormalizedPath
     if selected.is_empty() {
         return Err(UNRESOLVED_LIBRARY);
     }
-    Ok(selected)
+    Ok(prefer_rmeta_over_rlib(selected, metadata_only))
 }
 
 fn candidates_indexed(
     stem: &str,
     search: &SearchIndex,
+    metadata_only: bool,
 ) -> Result<Vec<NormalizedPath>, &'static str> {
     if !stem.is_ascii() {
-        return candidates(stem, &search.dirs);
+        return candidates(stem, &search.dirs, metadata_only);
     }
     let names = [
         format!("lib{stem}.rmeta"),
@@ -297,34 +343,39 @@ fn candidates_indexed(
     if selected.is_empty() {
         return Err(UNRESOLVED_LIBRARY);
     }
-    Ok(selected)
+    Ok(prefer_rmeta_over_rlib(selected, metadata_only))
+}
+
+#[derive(Clone, Copy)]
+struct ResolveContext<'a> {
+    compiler: &'a NormalizedPath,
+    compiler_hash: ContentHash,
+    files: &'a MetadataCache,
+    probe: ProbeContext<'a>,
+    metadata_only: bool,
 }
 
 fn resolve_indexed(
     dependency: &Dependency,
     search: &SearchIndex,
     listings: Option<&RelocatedDirListings>,
-    compiler: &NormalizedPath,
-    compiler_hash: ContentHash,
-    files: &MetadataCache,
-    probe: ProbeContext<'_>,
+    ctx: ResolveContext<'_>,
 ) -> Result<Vec<NormalizedPath>, &'static str> {
-    let paths = match candidates_indexed(&dependency.stem, search) {
+    let paths = match candidates_indexed(&dependency.stem, search, ctx.metadata_only) {
         Ok(paths) => paths,
         Err(UNRESOLVED_LIBRARY) => {
-            return relocated_candidates(
-                dependency,
-                &search.dirs,
-                listings,
-                compiler,
-                compiler_hash,
-                files,
-                probe,
-            );
+            return relocated_candidates(dependency, &search.dirs, listings, ctx);
         }
         Err(reason) => return Err(reason),
     };
-    if !matches_identity(dependency, &paths, compiler, compiler_hash, files, probe)? {
+    if !matches_identity(
+        dependency,
+        &paths,
+        ctx.compiler,
+        ctx.compiler_hash,
+        ctx.files,
+        ctx.probe,
+    )? {
         return Err("transitive Rust crate identity does not match");
     }
     Ok(paths)
@@ -339,18 +390,17 @@ fn resolve(
     files: &MetadataCache,
     probe: ProbeContext<'_>,
 ) -> Result<Vec<NormalizedPath>, &'static str> {
-    let paths = match candidates(&dependency.stem, dirs) {
+    let ctx = ResolveContext {
+        compiler,
+        compiler_hash,
+        files,
+        probe,
+        metadata_only: false,
+    };
+    let paths = match candidates(&dependency.stem, dirs, ctx.metadata_only) {
         Ok(paths) => paths,
         Err(UNRESOLVED_LIBRARY) => {
-            return relocated_candidates(
-                dependency,
-                dirs,
-                None,
-                compiler,
-                compiler_hash,
-                files,
-                probe,
-            );
+            return relocated_candidates(dependency, dirs, None, ctx);
         }
         Err(reason) => return Err(reason),
     };
@@ -493,10 +543,7 @@ fn relocated_candidates(
     dependency: &Dependency,
     dirs: &[SearchDirectory],
     listings: Option<&RelocatedDirListings>,
-    compiler: &NormalizedPath,
-    compiler_hash: ContentHash,
-    files: &MetadataCache,
-    probe: ProbeContext<'_>,
+    ctx: ResolveContext<'_>,
 ) -> Result<Vec<NormalizedPath>, &'static str> {
     let (crate_name, _) = dependency.stem.rsplit_once('-').ok_or(UNRESOLVED_LIBRARY)?;
     let mut stems = std::collections::BTreeSet::new();
@@ -506,9 +553,15 @@ fn relocated_candidates(
     }
     let mut selected = None;
     for stem in &stems {
-        let paths = candidates(stem, dirs)?;
-        if matches_identity(dependency, &paths, compiler, compiler_hash, files, probe)?
-            && selected.replace(paths).is_some()
+        let paths = candidates(stem, dirs, ctx.metadata_only)?;
+        if matches_identity(
+            dependency,
+            &paths,
+            ctx.compiler,
+            ctx.compiler_hash,
+            ctx.files,
+            ctx.probe,
+        )? && selected.replace(paths).is_some()
         {
             return Err("ambiguous relocated Rust dependency search");
         }
@@ -545,7 +598,7 @@ fn inputs(
             return Ok(inputs);
         }
     }
-    named_inputs(externs, dirs, compiler, compiler_hash, files, probe)
+    named_inputs(externs, dirs, compiler, compiler_hash, files, probe, false)
 }
 
 fn search_directories(
@@ -576,6 +629,7 @@ fn named_inputs(
     compiler_hash: ContentHash,
     files: &MetadataCache,
     probe: ProbeContext<'_>,
+    metadata_only: bool,
 ) -> Result<Vec<ExternCrate>, &'static str> {
     let mut resolved = Vec::new();
     let roots = if externs.len() >= PARALLEL_EXTERN_THRESHOLD {
@@ -638,6 +692,13 @@ fn named_inputs(
                 entry.insert((search, listings))
             }
         };
+        let resolve_ctx = ResolveContext {
+            compiler,
+            compiler_hash,
+            files,
+            probe,
+            metadata_only,
+        };
         // rustc's crate-number table includes the complete external crate
         // closure, not only the producer's direct --extern declarations.
         let groups = if dependencies.len() >= PARALLEL_DEP_THRESHOLD {
@@ -646,30 +707,14 @@ fn named_inputs(
                 .map(|dependency| {
                     // An unused explicit alias need not participate in rustc's crate
                     // lookup. Resolve each named dependency through its search paths.
-                    resolve_indexed(
-                        dependency,
-                        search,
-                        Some(listings.as_slice()),
-                        compiler,
-                        compiler_hash,
-                        files,
-                        probe,
-                    )
+                    resolve_indexed(dependency, search, Some(listings.as_slice()), resolve_ctx)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             dependencies
                 .iter()
                 .map(|dependency| {
-                    resolve_indexed(
-                        dependency,
-                        search,
-                        Some(listings.as_slice()),
-                        compiler,
-                        compiler_hash,
-                        files,
-                        probe,
-                    )
+                    resolve_indexed(dependency, search, Some(listings.as_slice()), resolve_ctx)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
@@ -714,7 +759,7 @@ fn named_inputs(
     // A parallel Cargo job can publish a preferred name after the snapshot.
     // Refuse cache reuse if any directory used for a negative lookup changed.
     for (triple, (search, _)) in &searches {
-        verify_search_lookups(triple, &search.dirs, &lookups)?;
+        verify_search_lookups(triple, &search.dirs, &lookups, metadata_only)?;
     }
     resolved.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(resolved)
@@ -812,6 +857,7 @@ pub(in crate::daemon::server) async fn complete_context(
         && rustc_args.target.is_none()
         && !rustc_args.emit_types.iter().any(|kind| kind == "metadata")
         && !super::library_inventory::candidate(compilation.output_file.as_path());
+    let metadata_only = metadata_only_transitive_inputs(rustc_args);
     let state = Arc::clone(state);
     let target = rustc_args.target.clone();
     let probe_cwd = cwd.to_path_buf();
@@ -859,7 +905,15 @@ pub(in crate::daemon::server) async fn complete_context(
         } else if inventory_link {
             inputs(&externs, &dirs, &compiler, compiler_hash, files, probe)
         } else {
-            named_inputs(&externs, &dirs, &compiler, compiler_hash, files, probe)
+            named_inputs(
+                &externs,
+                &dirs,
+                &compiler,
+                compiler_hash,
+                files,
+                probe,
+                metadata_only,
+            )
         }?;
         for input in sysroot_inputs {
             if !resolved.iter().any(|known| known.path == input.path) {

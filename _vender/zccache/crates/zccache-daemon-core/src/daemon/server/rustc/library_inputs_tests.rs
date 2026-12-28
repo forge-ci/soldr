@@ -89,20 +89,26 @@ fn named_candidates_include_metadata_and_codegen_but_not_unrelated_files() {
         std::fs::write(one.join(name), b"fixture").unwrap();
     }
     assert_eq!(
-        candidates("choice", &[(one.clone(), None)]).unwrap().len(),
+        candidates("choice", &[(one.clone(), None)], false)
+            .unwrap()
+            .len(),
         2
+    );
+    assert_eq!(
+        candidates("choice", &[(one.clone(), None)], true).unwrap(),
+        vec![one.join("libchoice.rmeta")]
     );
     #[cfg(target_os = "linux")]
     {
         let inventory = Some(indexed_names(&one).unwrap());
         assert_eq!(
-            candidates("choice", &[(one.clone(), inventory)]).unwrap(),
-            candidates("choice", &[(one.clone(), None)]).unwrap()
+            candidates("choice", &[(one.clone(), inventory)], false).unwrap(),
+            candidates("choice", &[(one.clone(), None)], false).unwrap()
         );
     }
-    assert!(candidates("missing", &[(one.clone(), None)]).is_err());
+    assert!(candidates("missing", &[(one.clone(), None)], false).is_err());
     std::fs::write(two.join("libchoice.rlib"), b"other").unwrap();
-    assert!(candidates("choice", &[(one, None), (two, None)]).is_err());
+    assert!(candidates("choice", &[(one, None), (two, None)], false).is_err());
 }
 
 #[test]
@@ -154,7 +160,7 @@ fn perf_indexed_candidates_stat_only_present_library_names() {
     CANDIDATE_PROBES.with(|probes| probes.set(0));
     for index in 0..LIBRARIES {
         assert_eq!(
-            candidates(&format!("choice-{index}"), &search)
+            candidates(&format!("choice-{index}"), &search, false)
                 .unwrap()
                 .len(),
             1
@@ -359,11 +365,11 @@ fn unrelated_sibling_publication_keeps_resolution_cacheable() {
     let root: NormalizedPath = fixture.path().into();
     std::fs::write(root.join("libchoice-exact.rmeta"), b"dep").unwrap();
     let search = [(root.clone(), indexed_names(&root))];
-    let selected = candidates("choice-exact", &search).unwrap();
+    let selected = candidates("choice-exact", &search, false).unwrap();
     std::fs::write(root.join("libsibling-other.rmeta"), b"sibling").unwrap();
     assert!(verify_directory_inventories(&search).is_err());
     let lookups = [("x86_64-unknown-linux-gnu", "choice-exact", selected)];
-    reverify_lookups(&search, lookups.iter()).unwrap();
+    reverify_lookups(&search, lookups.iter(), false).unwrap();
 }
 
 #[test]
@@ -377,7 +383,7 @@ fn preferred_name_published_after_relocation_is_still_refused() {
     std::fs::write(root.join("libchoice-exact.rmeta"), b"preferred").unwrap();
     let lookups = [("x86_64-unknown-linux-gnu", "choice-exact", relocated)];
     assert_eq!(
-        reverify_lookups(&search, lookups.iter()),
+        reverify_lookups(&search, lookups.iter(), false),
         Err("Rust search directory changed after inventory")
     );
 }
@@ -571,6 +577,7 @@ fn named_inputs_resolves_relocated_transitive_dep_with_fewer_than_eight_dependen
         compiler_hash,
         &files,
         probe,
+        false,
     )
     .expect("relocated transitive dependency with < 8 deps must resolve");
     assert!(
@@ -678,27 +685,28 @@ fn reverify_lookups_checks_relocated_selections_without_inventory() {
     )];
 
     std::fs::write(root.join("libsibling-other.rmeta"), b"sibling").unwrap();
-    reverify_lookups(&search, lookups.iter()).unwrap();
+    reverify_lookups(&search, lookups.iter(), false).unwrap();
 
     let colocated_rlib = root.join("libchoice-relocated.rlib");
     std::fs::write(&colocated_rlib, b"rlib").unwrap();
     assert_eq!(
-        reverify_lookups(&search, lookups.iter()),
+        reverify_lookups(&search, lookups.iter(), false),
         Err("Rust search directory changed after inventory")
     );
+    reverify_lookups(&search, lookups.iter(), true).unwrap();
     std::fs::remove_file(&colocated_rlib).unwrap();
-    reverify_lookups(&search, lookups.iter()).unwrap();
+    reverify_lookups(&search, lookups.iter(), false).unwrap();
 
     let preferred = root.join("libchoice-exact.rmeta");
     std::fs::write(&preferred, b"preferred").unwrap();
     assert_eq!(
-        reverify_lookups(&search, lookups.iter()),
+        reverify_lookups(&search, lookups.iter(), false),
         Err("Rust search directory changed after inventory")
     );
     std::fs::remove_file(&preferred).unwrap();
     std::fs::remove_file(&relocated_rmeta).unwrap();
     assert_eq!(
-        reverify_lookups(&search, lookups.iter()),
+        reverify_lookups(&search, lookups.iter(), false),
         Err("Rust search directory changed after inventory")
     );
 }
@@ -730,7 +738,7 @@ fn search_index_400_build_dirs_probes_only_matching_library() {
 
     CANDIDATE_PROBES.with(|p| p.set(0));
     for idx in 0..400usize {
-        let found = candidates_indexed(&format!("crate_{idx}-abcd1234"), &search).unwrap();
+        let found = candidates_indexed(&format!("crate_{idx}-abcd1234"), &search, false).unwrap();
         assert_eq!(found.len(), 1);
     }
     let probes = CANDIDATE_PROBES.with(std::cell::Cell::get);
@@ -989,4 +997,224 @@ fn mismatched_compiler_version_rmeta_fails_closed_without_spawning_zls() {
         before,
         "version mismatch pre-check must reject foreign .rmeta before spawning -Zls=root"
     );
+}
+
+/// soldr#5670 (F2-04 / F2-08): when Cargo pipelines a downstream library crate
+/// in a cold build, an upstream dependency has only written `.rmeta` so far.
+/// On a warm build, an upstream cache hit materializes both `.rmeta` and
+/// `.rlib` before the downstream crate starts. A non-linking (`lib`/`rlib`)
+/// compile must compute identical transitive extern inputs in both states so
+/// warm builds never miss solely because `.rlib` is now present alongside
+/// `.rmeta`.
+#[test]
+fn pipelined_rmeta_only_and_warm_rlib_present_produce_identical_inputs_for_rlib() {
+    let compiler = crate::test_support::find_rustc().expect("real rustc required");
+    let build_dir = tempfile::tempdir().unwrap();
+    compile_fixture_rlib(
+        &compiler,
+        build_dir.path(),
+        "base",
+        "#![no_std]\npub fn answer() -> u32 { 42 }",
+        &["-Cextra-filename=-pipelined".into()],
+    );
+    let base_rmeta = build_dir.path().join("libbase-pipelined.rmeta");
+    let base_rlib = build_dir.path().join("libbase-pipelined.rlib");
+    compile_fixture_rlib(
+        &compiler,
+        build_dir.path(),
+        "mid",
+        "#![no_std]\npub fn doubled() -> u32 { base::answer() * 2 }",
+        &[
+            "-Cextra-filename=-pipelined".into(),
+            "--extern".into(),
+            format!("base={}", base_rmeta.display()),
+            "-L".into(),
+            format!("dependency={}", build_dir.path().display()),
+        ],
+    );
+    let mid_rmeta = build_dir.path().join("libmid-pipelined.rmeta");
+
+    // Cold pipelined deps/: upstream `base` has only emitted `.rmeta` so far.
+    let deps_dir = tempfile::tempdir().unwrap();
+    let deps_root: NormalizedPath = deps_dir.path().into();
+    let cold_base_rmeta = deps_dir.path().join("libbase-pipelined.rmeta");
+    let cold_mid_rmeta: NormalizedPath = deps_dir.path().join("libmid-pipelined.rmeta").into();
+    std::fs::copy(&base_rmeta, &cold_base_rmeta).unwrap();
+    std::fs::copy(&mid_rmeta, &cold_mid_rmeta).unwrap();
+
+    let externs = [ExternCrate {
+        name: "mid".to_owned(),
+        path: cold_mid_rmeta,
+    }];
+    let files = MetadataCache::new();
+    let compiler_hash = crate::hash::hash_bytes(b"5670 pipelined rmeta vs rlib");
+    let probe = ProbeContext::for_dir(deps_dir.path());
+
+    let cold_inputs = named_inputs(
+        &externs,
+        std::slice::from_ref(&deps_root),
+        &compiler,
+        compiler_hash,
+        &files,
+        probe,
+        true,
+    )
+    .expect("cold pipelined inputs resolve");
+
+    // Warm build: upstream cache hit materialized `.rlib` alongside `.rmeta`.
+    let warm_base_rlib: NormalizedPath = deps_dir.path().join("libbase-pipelined.rlib").into();
+    std::fs::copy(&base_rlib, &warm_base_rlib).unwrap();
+    let warm_inputs = named_inputs(
+        &externs,
+        std::slice::from_ref(&deps_root),
+        &compiler,
+        compiler_hash,
+        &files,
+        probe,
+        true,
+    )
+    .expect("warm rlib-present inputs resolve");
+
+    assert_eq!(
+        cold_inputs, warm_inputs,
+        "non-linking library compile must resolve identical transitive externs whether upstream .rlib has been materialized or not"
+    );
+    assert!(
+        !warm_inputs.iter().any(|input| input.path == warm_base_rlib),
+        "non-linking library compile must not include co-located upstream .rlib when .rmeta is present"
+    );
+
+    // Context keys computed from cold vs warm externs must be identical.
+    let key_for = |resolved: &[ExternCrate]| {
+        let parsed = crate::depgraph::parse_rustc_args(
+            &[
+                "--crate-type=lib".into(),
+                "--crate-name=leaf".into(),
+                "--emit=dep-info,metadata,link".into(),
+                "src/lib.rs".into(),
+            ],
+            deps_dir.path(),
+        );
+        let mut ctx =
+            crate::depgraph::RustcCompileContext::from_parsed_args(&parsed, &[], compiler_hash);
+        for input in resolved {
+            ctx.extern_crates.push((
+                input.name.clone(),
+                input.path.to_string_lossy().into_owned(),
+            ));
+        }
+        ctx.extern_crates.sort();
+        ctx.context_key()
+    };
+    assert_eq!(
+        key_for(&cold_inputs),
+        key_for(&warm_inputs),
+        "cold pipelined and warm rlib-present library compiles must share one context key"
+    );
+
+    // Linking compiles (`metadata_only = false`, e.g. `--crate-type=bin`)
+    // must still include co-located `.rlib` codegen bytes.
+    let link_inputs = named_inputs(
+        &externs,
+        std::slice::from_ref(&deps_root),
+        &compiler,
+        compiler_hash,
+        &files,
+        probe,
+        false,
+    )
+    .expect("linking inputs resolve");
+    assert!(
+        link_inputs.iter().any(|input| input.path == warm_base_rlib),
+        "linking compile must still include upstream .rlib alongside .rmeta"
+    );
+
+    // When a transitive dependency has ONLY `.rlib` (no `.rmeta`), even a
+    // non-linking compile still resolves and hashes the `.rlib`.
+    std::fs::remove_file(&cold_base_rmeta).unwrap();
+    let rlib_only_inputs = named_inputs(
+        &externs,
+        std::slice::from_ref(&deps_root),
+        &compiler,
+        compiler_hash,
+        &files,
+        probe,
+        true,
+    )
+    .expect("rlib-only transitive dep still resolves");
+    assert!(
+        rlib_only_inputs
+            .iter()
+            .any(|input| input.path == warm_base_rlib),
+        "non-linking compile must retain .rlib when no co-located .rmeta exists"
+    );
+}
+
+#[test]
+fn metadata_only_transitive_inputs_distinguishes_rlib_and_linked_products() {
+    let parse = |args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        crate::depgraph::parse_rustc_args(&owned, Path::new("/w"))
+    };
+    for non_linking in [
+        &[
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "src/lib.rs",
+        ][..],
+        &[
+            "--crate-type=rlib",
+            "--emit=dep-info,metadata,link",
+            "src/lib.rs",
+        ][..],
+        &["--crate-type=lib,rlib", "--emit=link", "src/lib.rs"][..],
+        &[
+            "--crate-type=bin",
+            "--emit=dep-info,metadata",
+            "src/main.rs",
+        ][..],
+        &[
+            "--test",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata",
+            "src/lib.rs",
+        ][..],
+    ] {
+        assert!(
+            metadata_only_transitive_inputs(&parse(non_linking)),
+            "expected metadata-only transitive inputs for {non_linking:?}"
+        );
+    }
+    for linking in [
+        &["--crate-type=bin", "--emit=dep-info,link", "src/main.rs"][..],
+        &["src/main.rs"][..],
+        &[
+            "--crate-type=proc-macro",
+            "--emit=dep-info,link",
+            "src/lib.rs",
+        ][..],
+        &[
+            "--crate-type=staticlib",
+            "--emit=dep-info,link",
+            "src/lib.rs",
+        ][..],
+        &["--crate-type=cdylib", "--emit=dep-info,link", "src/lib.rs"][..],
+        &["--crate-type=dylib", "--emit=dep-info,link", "src/lib.rs"][..],
+        &[
+            "--crate-type=lib,cdylib",
+            "--emit=dep-info,link",
+            "src/lib.rs",
+        ][..],
+        &[
+            "--test",
+            "--crate-type=lib",
+            "--emit=dep-info,link",
+            "src/lib.rs",
+        ][..],
+    ] {
+        assert!(
+            !metadata_only_transitive_inputs(&parse(linking)),
+            "expected full codegen transitive inputs for {linking:?}"
+        );
+    }
 }

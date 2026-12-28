@@ -187,3 +187,60 @@ fn unmap_restores_physical_out_dir_in_text_and_json_diagnostics() {
         None
     );
 }
+
+/// soldr#5670 (F2-03): a build script compiling a worktree C source (e.g.
+/// `rust-native/native/checksum.c`) into an external `CARGO_TARGET_DIR`
+/// `OUT_DIR` must keep the worktree root as key root when no non-output arg
+/// references `OUT_DIR`, so sibling worktrees hit instead of re-keying on the
+/// absolute source path.
+#[test]
+fn build_script_out_dir_root_preserves_worktree_for_worktree_c_source_into_external_out_dir() {
+    let ws = abs("/checkout-a/rust-native");
+    let root: NormalizedPath = ws.as_path().into();
+    let out_dir = abs("/target-a/release/build/rust-native-0123456789abcdef/out");
+    let env = env_with_out_dir(&out_dir);
+    let cc = Path::new("/usr/bin/cc");
+
+    let worktree_only = vec![
+        "-O3".to_string(),
+        "-o".to_string(),
+        out_dir.join("checksum.o").to_string_lossy().into_owned(),
+        "-c".to_string(),
+        "native/checksum.c".to_string(),
+    ];
+    assert_eq!(
+        build_script_out_dir_root(cc, &ws, &worktree_only, Some(&env), Some(&root)),
+        None,
+        "worktree C source with external OUT_DIR output only must keep worktree root"
+    );
+
+    let with_out_dir_include = vec![
+        "-O3".to_string(),
+        format!("-I{}", out_dir.join("include").display()),
+        "-o".to_string(),
+        out_dir.join("checksum.o").to_string_lossy().into_owned(),
+        "-c".to_string(),
+        "native/checksum.c".to_string(),
+    ];
+    assert_eq!(
+        build_script_out_dir_root(cc, &ws, &with_out_dir_include, Some(&env), Some(&root))
+            .as_deref(),
+        Some(out_dir.as_path()),
+        "worktree C source that also reads headers from external OUT_DIR keeps OUT_DIR root"
+    );
+
+    let registry_source = vec![
+        "-O3".to_string(),
+        "-o".to_string(),
+        out_dir.join("unit.o").to_string_lossy().into_owned(),
+        "-c".to_string(),
+        abs("/cargo/registry/demo-sys-1.0.0/unit.c")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    assert_eq!(
+        build_script_out_dir_root(cc, &ws, &registry_source, Some(&env), Some(&root)).as_deref(),
+        Some(out_dir.as_path()),
+        "registry C source writing into external OUT_DIR keeps OUT_DIR root"
+    );
+}

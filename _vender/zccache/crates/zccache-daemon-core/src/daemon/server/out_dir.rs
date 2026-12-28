@@ -138,21 +138,44 @@ pub(super) fn rustc_env_dep_store_value(
     key_root: Option<&Path>,
     outputs: &[RustcOutputFile],
 ) -> Option<String> {
-    if name == "OUT_DIR"
-        && matching_certificate(client_env, source_path, resolved_includes).is_none()
-    {
+    rustc_env_dep_store_value_with_certificates(
+        client_env,
+        name,
+        source_path,
+        resolved_includes,
+        key_root,
+        outputs,
+        CERTIFICATES,
+    )
+}
+
+fn rustc_env_dep_store_value_with_certificates(
+    client_env: Option<&[(String, String)]>,
+    name: &str,
+    source_path: &Path,
+    resolved_includes: &[NormalizedPath],
+    key_root: Option<&Path>,
+    outputs: &[RustcOutputFile],
+    certificates: &[PathOnlyCertificate<'_>],
+) -> Option<String> {
+    if name == "OUT_DIR" {
         if let Some(candidate) = root_relative_out_dir_value(client_env, key_root) {
             let physical = rustc_env_dep_value(client_env, "OUT_DIR").unwrap_or_default();
             if outputs_omit_text(outputs, physical) {
                 return Some(candidate);
             }
         }
+        if let Some(certificate) = certificates.iter().find(|certificate| {
+            path_only_certificate_matches(client_env, source_path, resolved_includes, certificate)
+        }) {
+            return Some(certificate.cache_value.to_string());
+        }
     } else if let Some(candidate) =
         portable_manifest_env_store_value(client_env, name, key_root, outputs)
     {
         return Some(candidate);
     }
-    rustc_env_dep_cache_value(client_env, name, source_path, resolved_includes)
+    rustc_env_dep_value(client_env, name).map(str::to_owned)
 }
 
 /// Value used for artifact identity when an existing entry is checked.
@@ -1128,6 +1151,93 @@ mod tests {
         assert_eq!(
             value("/repo/gen/out"),
             Some(format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}gen/out"))
+        );
+    }
+
+    /// soldr#5670 (F2-03): crates covered by a legacy per-release certificate
+    /// (such as serde_core / serde 1.0.228) must still record the
+    /// target-relative `OUT_DIR` token when the remapped outputs omit the
+    /// physical `OUT_DIR`, so external `CARGO_TARGET_DIR` checkouts rebase
+    /// their recorded `OUT_DIR` includes and hit.
+    #[test]
+    fn certified_crate_prefers_target_relative_out_dir_when_outputs_omit_physical_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let registry = temp.path().join("registry/serde_core-1.0.228");
+        let source = registry.join("src/lib.rs");
+        write(
+            &source,
+            "include!(concat!(env!(\"OUT_DIR\"), \"/private.rs\"));\n",
+        );
+        write(&registry.join("build.rs"), "fn main() {}\n");
+        let out_dir = temp
+            .path()
+            .join("target-a/release/build/serde_core-0123456789abcdef/out");
+        let generated = out_dir.join("private.rs");
+        write(&generated, "pub const PRIVATE: u32 = 1;\n");
+        let generated_digest = format!("{:x}", Sha256::digest(b"pub const PRIVATE: u32 = 1;\n"));
+        let tree_digest = rust_source_tree_sha256(&registry).expect("source tree digest");
+        let certificate = PathOnlyCertificate {
+            package_name: "serde_core",
+            version: "1.0.228",
+            sources: SourceAttestation::RustTreeSha256(&tree_digest),
+            generated_name: "private.rs",
+            generated_sha256: &generated_digest,
+            required_includes: &[],
+            cache_value: "zccache:path-only-out-dir:serde_core-1.0.228:v1",
+        };
+        let env = vec![
+            ("CARGO_PKG_NAME".to_string(), "serde_core".to_string()),
+            ("CARGO_PKG_VERSION".to_string(), "1.0.228".to_string()),
+            (
+                "CARGO_MANIFEST_DIR".to_string(),
+                registry.to_string_lossy().into_owned(),
+            ),
+            (
+                "OUT_DIR".to_string(),
+                out_dir.to_string_lossy().into_owned(),
+            ),
+            ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+        ];
+        let includes = [NormalizedPath::new(&generated)];
+        let clean_rmeta = output(
+            &temp
+                .path()
+                .join("target-a/release/deps/libserde_core.rmeta"),
+            b"remapped output with /zccache-out-dir/build/serde_core-0123456789abcdef/out",
+        );
+        let stored = rustc_env_dep_store_value_with_certificates(
+            Some(&env),
+            "OUT_DIR",
+            &source,
+            &includes,
+            Some(&registry),
+            &[clean_rmeta],
+            std::slice::from_ref(&certificate),
+        );
+        assert_eq!(
+            stored.as_deref(),
+            Some("zccache:target-relative-out-dir:v1:build/serde_core-0123456789abcdef/out"),
+            "certified crate with clean remapped outputs must record target-relative OUT_DIR for external target-dir rebase"
+        );
+        let unremapped_rmeta = output(
+            &temp
+                .path()
+                .join("target-a/release/deps/libserde_core_raw.rmeta"),
+            format!("contains physical {}", out_dir.display()).as_bytes(),
+        );
+        let fallback = rustc_env_dep_store_value_with_certificates(
+            Some(&env),
+            "OUT_DIR",
+            &source,
+            &includes,
+            Some(&registry),
+            &[unremapped_rmeta],
+            std::slice::from_ref(&certificate),
+        );
+        assert_eq!(
+            fallback.as_deref(),
+            Some("zccache:path-only-out-dir:serde_core-1.0.228:v1"),
+            "when outputs still contain physical OUT_DIR, legacy certificate fallback remains active"
         );
     }
 }
