@@ -1,7 +1,6 @@
 //! Local-only JIT acceleration: Rustc and Soldr's CI gates remain authoritative.
 
 use std::ffi::OsStr;
-use std::process::Command;
 
 use soldr_core::core::env_flag;
 
@@ -71,8 +70,11 @@ pub fn run(args: &[String], allow_ci: bool) -> Result<i32, SoldrError> {
     let binary = crate::exec_cmd::find_on_path(&binary.to_string_lossy(), &path)
         .ok_or_else(|| SoldrError::Other(install_message()))?;
     eprintln!("soldr: note: blaze bypasses the pinned toolchain and its borrow checker is partial; cargo and CI remain the authority on whether this compiles.");
-    let mut command = Command::new(binary);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::UserExec,
+        &binary,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
     crate::core::env::remove_inherited_where(&mut command, |name, _| scrubbed_variable(name));
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|error| {

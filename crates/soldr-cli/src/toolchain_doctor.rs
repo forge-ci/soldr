@@ -521,11 +521,14 @@ fn find_on_path(cmd: &str) -> Option<PathBuf> {
 /// `None` when the spawn fails, the exit code is non-zero, or stdout is
 /// empty.
 fn read_version<P: AsRef<OsStr>>(bin: P) -> Option<String> {
-    let output = crate::platform::wait::output_for(
-        std::process::Command::new(bin.as_ref()).arg("--version"),
-        crate::platform::wait::PROBE,
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LinkerOrCompiler,
+        bin.as_ref(),
     )
-    .ok()?;
+    .ok()?
+    .render_str_slices(crate::core::ChildEnvPolicy::Probe, &["--version"]);
+    let output =
+        crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
     if !output.status.success() {
         return None;
     }

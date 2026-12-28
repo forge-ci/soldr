@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
@@ -783,21 +782,24 @@ fn scan_tree_manifest(root: &Path) -> io::Result<BTreeMap<String, ManifestEntry>
 }
 
 fn try_btrfs_snapshot(src: &Path, dest: &Path, readonly: bool) -> bool {
-    let mut cmd = Command::new("btrfs");
-    cmd.args(["subvolume", "snapshot"]);
-    if readonly {
-        cmd.arg("-r");
-    }
-    cmd.arg(src).arg(dest);
-    crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
-        .is_ok_and(|out| out.status.success())
+    let mode = if readonly {
+        crate::cache_lib::tools::btrfs::BtrfsSnapshotMode::ReadOnly
+    } else {
+        crate::cache_lib::tools::btrfs::BtrfsSnapshotMode::ReadWrite
+    };
+    crate::cache_lib::tools::btrfs::BtrfsTool::new(
+        crate::cache_lib::tools::btrfs::BtrfsOptions::default(),
+    )
+    .create_snapshot(src, dest, mode)
+    .is_ok()
 }
 
 fn try_btrfs_delete(path: &Path) -> bool {
-    let mut cmd = Command::new("btrfs");
-    cmd.args(["subvolume", "delete"]).arg(path);
-    crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
-        .is_ok_and(|out| out.status.success())
+    crate::cache_lib::tools::btrfs::BtrfsTool::new(
+        crate::cache_lib::tools::btrfs::BtrfsOptions::default(),
+    )
+    .delete_subvolume(path)
+    .is_ok()
 }
 
 fn copy_tree_with_mode(

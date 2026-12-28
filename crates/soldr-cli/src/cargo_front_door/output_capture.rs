@@ -33,8 +33,11 @@ fn retry_zthreads_without_flag(
     plan: &zthreads_fallback::FallbackPlan,
 ) -> Result<i32, SoldrError> {
     let exe = std::env::current_exe()?;
-    let mut command = std::process::Command::new(exe);
-    command.args(context.cli_args());
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        &exe,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, &context.cli_args());
     command.env_key(crate::core::EnvKey::SoldrInternalZthreadsFallbackAttempted, "1");
     // soldr#2739: this is a soldr -> soldr spawn with a fresh pid, so the
     // re-entrancy guard needs the edge marker to tell it apart from an
@@ -51,7 +54,6 @@ fn retry_zthreads_without_flag(
             None => key.remove_from(&mut command),
         }
     }
-    suppress_windows_console_window(&mut command);
     let _signals = prepare_cargo_child(&mut command)?;
     let mut child = debug_trace::spawn_traced(&mut command, "soldr -Zthreads fallback")
         .map_err(|err| SoldrError::Other(format!("spawn -Zthreads fallback failed: {err}")))?;
@@ -289,7 +291,7 @@ fn start_fresh_unit_relay(
 }
 
 fn run_command_inheriting_stdio(
-    command: &mut std::process::Command,
+    mut command: std::process::Command,
     timeout: Option<Duration>,
     guard: Option<&Arc<NestedCargoGuard>>,
     fresh: &fresh_units::FreshUnits,
@@ -307,9 +309,9 @@ fn run_command_inheriting_stdio(
             guard.cloned(),
         );
     }
-    pipe_stdout_for_fresh_units(command, fresh);
-    let _signals = prepare_cargo_child(command)?;
-    let mut child = debug_trace::spawn_traced(command, "cargo")
+    pipe_stdout_for_fresh_units(&mut command, fresh);
+    let _signals = prepare_cargo_child(&mut command)?;
+    let mut child = debug_trace::spawn_traced(&mut command, "cargo")
         .map_err(|err| SoldrError::Other(format!("spawn cargo failed: {err}")))?;
     let relay = start_fresh_unit_relay(child.stdout.take(), fresh);
     // soldr#2924: the nested-Cargo guard observes the inherited-stdio tree

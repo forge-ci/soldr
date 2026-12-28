@@ -35,9 +35,8 @@
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::core::{suppress_windows_console_window, SoldrError};
+use crate::core::SoldrError;
 
 /// Implementation of `soldr exec`. Returns the child process exit code
 /// (or 127 on spawn failure, matching the POSIX "command not found"
@@ -82,13 +81,15 @@ pub fn run_exec(args: &[String]) -> Result<i32, SoldrError> {
         shell_quote(cmd_args)
     );
 
-    let mut command = Command::new(&resolved_cmd);
-    command.args(cmd_args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::UserExec,
+        &resolved_cmd,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, cmd_args);
     command.env_key(crate::core::EnvKey::Path, &child_path);
     if shim_guard.is_some() {
         command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
     }
-    suppress_windows_console_window(&mut command);
 
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|e| {

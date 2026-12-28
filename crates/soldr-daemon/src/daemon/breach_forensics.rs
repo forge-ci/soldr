@@ -85,7 +85,9 @@ fn capture_on_cpu_profile_with(dir: &Path, perf_bin: Option<PathBuf>) -> Artifac
 
     let paranoid = read_perf_event_paranoid();
     let data_path = dir.join("on-cpu.perf.data");
-    let mut record = Command::new(&perf_bin);
+    let mut record =
+        soldr_core::core::ManagedCommand::new(&perf_bin, soldr_core::core::ChildEnvPolicy::Probe)
+            .into_command();
     record
         .arg("record")
         .arg("-F")
@@ -137,7 +139,9 @@ fn capture_on_cpu_profile_with(dir: &Path, perf_bin: Option<PathBuf>) -> Artifac
 /// Run `perf script -i <data_path>`, writing stdout to `dest`. Returns
 /// whether it succeeded within [`PERF_TIMEOUT`].
 fn run_perf_script(perf_bin: &Path, data_path: &Path, dest: &Path) -> bool {
-    let mut script = Command::new(perf_bin);
+    let mut script =
+        soldr_core::core::ManagedCommand::new(perf_bin, soldr_core::core::ChildEnvPolicy::Probe)
+            .into_command();
     script.arg("script").arg("-i").arg(data_path);
     match run_bounded(script) {
         Ok(output) if output.exit_code == 0 => std::fs::write(dest, output.stdout).is_ok(),

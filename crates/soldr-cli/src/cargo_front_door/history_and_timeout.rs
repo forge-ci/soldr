@@ -95,8 +95,16 @@ fn retry_timed_out_cargo_without_cache(
     explicit_toolchain: Option<&str>,
 ) -> Result<std::process::ExitStatus, SoldrError> {
     let exe = std::env::current_exe()?;
-    let mut command = std::process::Command::new(exe);
-    command.arg("--no-cache").arg("cargo").args(args);
+    let prefix = ["--no-cache".to_string(), "cargo".to_string()];
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        &exe,
+    )?
+    .render_prefixed_strings(
+        crate::core::ChildEnvPolicy::Passthrough,
+        &prefix,
+        args,
+    );
     if let Some(toolchain) = explicit_toolchain {
         command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
     }
@@ -105,7 +113,6 @@ fn retry_timed_out_cargo_without_cache(
     // spawn needs the edge marker. Bounded by the disable flag above.
     command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
     nested_cargo_guard::forward_mode_to_front_door_retry(&mut command);
-    suppress_windows_console_window(&mut command);
     let _signals = prepare_cargo_child(&mut command)?;
     let mut child = debug_trace::spawn_traced(&mut command, "soldr no-cache cargo retry")
         .map_err(|err| SoldrError::Other(format!("spawn no-cache cargo retry failed: {err}")))?;

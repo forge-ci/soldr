@@ -246,6 +246,19 @@ pub struct FetchRequest<'a> {
     pub manifest_path: Option<&'a Path>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocateProjectRequest {
+    pub workspace: bool,
+    pub plain: bool,
+}
+
+impl LocateProjectRequest {
+    pub const WORKSPACE_PLAIN: Self = Self {
+        workspace: true,
+        plain: true,
+    };
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CargoGcCleanRequest {
     pub max_src_age: Option<String>,
@@ -276,6 +289,7 @@ pub enum CargoRequest<'a> {
     Clippy(ClippyRequest<'a>),
     Install(InstallRequest<'a>),
     Fetch(FetchRequest<'a>),
+    LocateProject(LocateProjectRequest),
     GcClean(&'a CargoGcCleanRequest),
 }
 

@@ -63,7 +63,8 @@ impl PrebuildPlan {
 /// Build `soldr-nextest-wrapper` ahead of `cargo nextest run` when this
 /// workspace uses `nextest_wrapper.sh` and the binary is not yet present.
 pub(super) fn ensure_prebuilt_if_needed(
-    prepared: &mut super::PreparedCargo,
+    prepared: &super::PreparedCargo,
+    command: &mut std::process::Command,
 ) -> Result<(), SoldrError> {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return Ok(());
@@ -75,10 +76,8 @@ pub(super) fn ensure_prebuilt_if_needed(
         return Ok(());
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let env_target_dir =
-        command_env_or_process(&prepared.command, crate::core::EnvKey::CargoTargetDir);
-    let env_target =
-        command_env_or_process(&prepared.command, crate::core::EnvKey::CargoBuildTarget);
+    let env_target_dir = command_env_or_process(command, crate::core::EnvKey::CargoTargetDir);
+    let env_target = command_env_or_process(command, crate::core::EnvKey::CargoBuildTarget);
     let Some(plan) = plan_prebuild(
         &prepared.args,
         &cwd,
@@ -92,8 +91,8 @@ pub(super) fn ensure_prebuilt_if_needed(
             "soldr: prebuilding {WRAPPER_PACKAGE} into {} (soldr#4211)",
             plan.profile_dir.display()
         );
-        let mut build = plan.render_command(&prepared.cargo, prepared.command.get_current_dir());
-        crate::core::env::copy_command_env(&prepared.command, &mut build);
+        let mut build = plan.render_command(&prepared.cargo, command.get_current_dir());
+        crate::core::env::copy_command_env(command, &mut build);
         let status =
             crate::platform::wait::status_for(&mut build, crate::platform::wait::LONG_CHILD)
                 .map_err(|err| {
@@ -108,9 +107,7 @@ pub(super) fn ensure_prebuilt_if_needed(
             )));
         }
     }
-    prepared
-        .command
-        .env_key(crate::core::EnvKey::SoldrNextestWrapperNoLazyBuild, "1");
+    command.env_key(crate::core::EnvKey::SoldrNextestWrapperNoLazyBuild, "1");
     Ok(())
 }
 

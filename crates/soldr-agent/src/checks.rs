@@ -8,7 +8,7 @@ use crate::{
 use soldr_platform::{fs::volume, process::terminate};
 use std::{
     io::{Read, Seek, SeekFrom},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::Duration,
 };
 
@@ -32,7 +32,9 @@ impl Drop for ProcessGroup {
 pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
     let mut stdout = kernal_api::fs::temporary_file()?;
     let mut stderr = kernal_api::fs::temporary_file()?;
-    let mut cmd = Command::new(program);
+    let mut cmd =
+        soldr_fetch::core::ManagedCommand::new(program, soldr_fetch::core::ChildEnvPolicy::Probe)
+            .into_command();
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)

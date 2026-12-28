@@ -4,7 +4,7 @@
 //! from `main.rs` as part of issue #339. The legacy fork-zccache.exe
 //! wrapper path was removed in #980 L1 second pass — embedded is mandatory.
 
-use crate::core::{suppress_windows_console_window, SoldrError};
+use crate::core::SoldrError;
 use crate::resolve_toolchain_binary;
 use crate::startup_profile::WrapperProfile;
 use kernal_api::log::tracing;
@@ -407,10 +407,15 @@ fn direct_exec_tool(
     }
     crate::fallback_detach::detach_outputs_for_direct_exec(&effective_args[1..])?;
 
-    let mut command = std::process::Command::new(&tool_path);
-    command.args(&effective_args[2..]);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::ToolchainTrampoline,
+        &tool_path,
+    )?
+    .render_strings(
+        crate::core::ChildEnvPolicy::Passthrough,
+        &effective_args[2..],
+    );
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &tool_path);
-    suppress_windows_console_window(&mut command);
     if let Some(profile) = profile {
         profile.finish("before_tool_spawn");
     }

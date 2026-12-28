@@ -214,7 +214,7 @@ fn terminate_observed_on_signal(
 /// containment.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) fn run_observed_inheriting_stdio(
-    command: &mut Command,
+    mut command: Command,
     context: &str,
     timeout: Option<std::time::Duration>,
     heartbeat: std::time::Duration,
@@ -225,14 +225,13 @@ pub(crate) fn run_observed_inheriting_stdio(
         StdinMode,
     };
 
-    let argv = render_argv(command);
+    let argv = render_argv(&command);
     // `with_observer_and_command` consumes the Command; the config's own
     // command field is ignored in favor of the override.
     let grouped = crate::core::EnvKey::SoldrInternalInheritProcessGroup
         .get_os()
         .is_none();
-    let _signals = super::prepare_cargo_child(command)?;
-    let owned = std::mem::replace(command, Command::new("soldr-debug-trace-consumed"));
+    let _signals = super::prepare_cargo_child(&mut command)?;
     let config = ProcessConfig {
         command: CommandSpec::Argv(vec!["soldr-debug-trace-override".to_string()]),
         cwd: None,
@@ -247,7 +246,7 @@ pub(crate) fn run_observed_inheriting_stdio(
     };
     let observer =
         ObserverConfig::with_categories([EventCategory::Lifecycle, EventCategory::Process]);
-    let (process, subscriber) = NativeProcess::with_observer_and_command(owned, config, observer);
+    let (process, subscriber) = NativeProcess::with_observer_and_command(command, config, observer);
     {
         // soldr#3098: spawns share, staged writes exclude.
         let _spawn = crate::core::spawn_exclusion::spawn_shared();

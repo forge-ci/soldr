@@ -83,10 +83,12 @@ fn toolchain_passthrough_command(
 ) -> Result<std::process::Command, SoldrError> {
     let binary = resolve_dylint_scoped_binary(tool)?;
     crate::fallback_detach::detach_outputs_for_toolchain(tool, args)?;
-    let mut command = std::process::Command::new(&binary);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::ToolchainTrampoline,
+        &binary,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &binary);
-    suppress_windows_console_window(&mut command);
     Ok(command)
 }
 
@@ -277,17 +279,17 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
             final_args.join(" ")
         ))?;
     }
-    let mut command = std::process::Command::new(rustup_binary());
+    let rustup = rustup_binary();
+    let mut command =
+        crate::core::tools::rustup::Rustup::new(&rustup).render_passthrough(&final_args);
     if let Some(channel) = dylint_channel {
         command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    command.args(&final_args);
     apply_implicit_toolchain_homes(&mut command);
     if rustup_args_would_download(&final_args) {
         crate::rustup_origin::route(&mut command);
     }
     crate::toolchain_run::prepare_path(&mut command, &final_args)?;
-    suppress_windows_console_window(&mut command);
     // soldr#4836: a verb that changes the home runs under its lock; read-only
     // verbs and `rustup run` never wait on it.
     let status = if rustup_args_mutate_home(&final_args) {

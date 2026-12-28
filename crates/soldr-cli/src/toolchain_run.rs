@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::core::{
-    command_output_with_timeout, run_installer_command_output, suppress_windows_console_window,
-    InstallerWatchdogConfig, SoldrError,
+    command_output_with_timeout, run_installer_command_output, InstallerWatchdogConfig, SoldrError,
 };
 
 pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(), SoldrError> {
@@ -17,10 +16,17 @@ pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(),
     if bin.is_none() && install {
         let description = format!("rustup run --install {channel}");
         crate::core::forbid_toolchain_install_tripwire(&description)?;
+        let Ok(selector) = crate::core::tools::rustup::ToolchainSelector::parse(channel) else {
+            return Ok(());
+        };
         // Use Rustup's run-specific installer so a transient lookup failure
         // does not turn --install into a request to update an installed channel.
-        let mut installer = scoped_manager(command);
-        installer.args(["run", "--install", channel, "rustc", "--version"]);
+        let mut installer = scoped_manager(
+            command,
+            crate::core::tools::rustup::Request::RunInstallRustcVersion {
+                toolchain: selector,
+            },
+        );
         // soldr#4836: under the lock of the home this install writes to.
         let home = crate::toolchain_funnel::command_home(&installer);
         let output =
@@ -74,8 +80,14 @@ fn explicit_run(args: &[String]) -> Option<(&str, bool)> {
 }
 
 fn selected_bin(command: &Command, channel: &str) -> Option<PathBuf> {
-    let mut probe = scoped_manager(command);
-    probe.args(["which", "--toolchain", channel, "rustc"]);
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).ok()?;
+    let mut probe = scoped_manager(
+        command,
+        crate::core::tools::rustup::Request::Which {
+            tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
+            toolchain: Some(selector),
+        },
+    );
     let output = command_output_with_timeout(&mut probe, "rustup run toolchain lookup").ok()?;
     if !output.status.success() {
         return None;
@@ -87,10 +99,10 @@ fn selected_bin(command: &Command, channel: &str) -> Option<PathBuf> {
     compiler.parent().map(Path::to_path_buf)
 }
 
-fn scoped_manager(command: &Command) -> Command {
-    let mut manager = Command::new(command.get_program());
+fn scoped_manager(command: &Command, request: crate::core::tools::rustup::Request<'_>) -> Command {
+    let program = Path::new(command.get_program());
+    let mut manager = crate::core::tools::rustup::Rustup::new(program).render_request(request);
     crate::core::env::copy_command_env(command, &mut manager);
-    suppress_windows_console_window(&mut manager);
     manager
 }
 
@@ -127,8 +139,11 @@ fn prepend_bin(command: &mut Command, bin: &Path) -> Result<(), SoldrError> {
 /// spawns can re-enter Soldr and use the normal zccache cargo front door.
 pub(crate) fn run_rust_analyzer(args: &[String], cache_enabled: bool) -> Result<i32, SoldrError> {
     let binary = crate::binaries::resolve_toolchain_binary("rust-analyzer")?;
-    let mut command = std::process::Command::new(&binary);
-    command.args(args);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::ToolchainTrampoline,
+        &binary,
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, args);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &binary);
     command.env_key(
         crate::core::EnvKey::SoldrCacheEnabled,
@@ -142,7 +157,6 @@ pub(crate) fn run_rust_analyzer(args: &[String], cache_enabled: bool) -> Result<
         None
     };
 
-    suppress_windows_console_window(&mut command);
     let status =
         crate::toolchain::run_toolchain_command(&mut command, "rust-analyzer passthrough")?;
     Ok(status.code().unwrap_or(1))

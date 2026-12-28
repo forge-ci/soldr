@@ -184,6 +184,9 @@ pub enum Request<'a> {
         toolchain: ToolchainSelector<'a>,
         request: &'a CargoGcCleanRequest,
     },
+    RunInstallRustcVersion {
+        toolchain: ToolchainSelector<'a>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -290,6 +293,10 @@ impl<'a> Rustup<'a> {
         request: MutationRequest<'_>,
     ) -> Command {
         self.manifest.render_isolated_install(private_home, request)
+    }
+
+    pub fn render_passthrough(&self, forwarded: &[String]) -> Command {
+        self.manifest.render_passthrough(forwarded)
     }
 
     async fn run(&self, request: Request<'_>) -> Result<Output, RustupError> {

@@ -11,10 +11,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use crate::cargo_front_door::provision::{BuildToolsSummary, CrossToolsSummary};
-use crate::core::{
-    command_output_with_timeout, suppress_windows_console_window, RustToolchainManifest,
-    SoldrError, SoldrPaths,
-};
+use crate::core::{command_output_with_timeout, RustToolchainManifest, SoldrError, SoldrPaths};
 use crate::{
     resolve_toolchain_binary,
     toolchain::{run_prepare_inner, LinkerSummary, PrepareSummary},
@@ -447,10 +444,13 @@ fn missing_std_targets(declared_targets: &[String]) -> Vec<String> {
 /// drives `smoke_verify.ok = false`.
 fn probe_version(tool: &str) -> Option<String> {
     let binary = resolve_toolchain_binary(tool).ok()?;
-    let mut command = std::process::Command::new(&binary);
-    command.arg("--version");
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::ToolchainTrampoline,
+        &binary,
+    )
+    .ok()?
+    .render_str_slices(crate::core::ChildEnvPolicy::Probe, &["--version"]);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &binary);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, &format!("{tool} --version")).ok()?;
     if !output.status.success() {
         return None;

@@ -900,7 +900,15 @@ fn bounded_postprocessing(
 }
 
 fn runner_soldr(executable: &Path, cache_root: &Path) -> Command {
-    let mut command = Command::new(executable);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
+        executable,
+    )
+    .map(|cmd| cmd.render_empty(crate::core::ChildEnvPolicy::Passthrough))
+    .unwrap_or_else(|_| {
+        crate::core::ManagedCommand::new(executable, crate::core::ChildEnvPolicy::Passthrough)
+            .into_command()
+    });
     outbox::remove_service_credentials(&mut command);
     attestation_v2::scrub_signing_env(&mut command);
     command

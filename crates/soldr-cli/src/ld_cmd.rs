@@ -20,10 +20,9 @@
 //! additionally accepts `lld` for the managed-LLVM default.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::str::FromStr;
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths};
 use crate::linker::LinkerChoice;
 use crate::target_alias::TargetSurface;
 
@@ -214,9 +213,15 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
         return Ok(0);
     }
 
-    let mut command = Command::new(&linker.program);
-    command.args(&linker.args).args(&common.args);
-    suppress_windows_console_window(&mut command);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LinkerOrCompiler,
+        &linker.program,
+    )?
+    .render_prefixed_strings(
+        crate::core::ChildEnvPolicy::Passthrough,
+        &linker.args,
+        &common.args,
+    );
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|error| {
             SoldrError::Other(format!(

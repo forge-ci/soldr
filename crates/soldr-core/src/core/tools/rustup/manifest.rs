@@ -72,6 +72,17 @@ impl<'a> Manifest<'a> {
         render_mutation_args(&mut cmd, request);
         cmd
     }
+
+    pub(super) fn render_passthrough(&self, forwarded: &[String]) -> Command {
+        let mut cmd =
+            ManagedCommand::new(self.program(), ChildEnvPolicy::Passthrough).into_command();
+        self.options.homes.apply(&mut cmd);
+        if let Some(dir) = self.options.working_dir {
+            cmd.current_dir(dir);
+        }
+        cmd.args(forwarded);
+        cmd
+    }
 }
 
 impl ToolManifest for Manifest<'_> {
@@ -121,6 +132,9 @@ impl ToolManifest for Manifest<'_> {
             Request::RunCargoGc { toolchain, request } => {
                 cmd.args(["run", toolchain.as_str(), "cargo"]);
                 cmd.args(render_gc_clean_args(request));
+            }
+            Request::RunInstallRustcVersion { toolchain } => {
+                cmd.args(["run", "--install", toolchain.as_str(), "rustc", "--version"]);
             }
         }
         cmd
@@ -370,5 +384,22 @@ mod tests {
                 "1.100.1",
             ]
         );
+    }
+
+    #[test]
+    fn renders_run_install_rustc_version_and_passthrough() {
+        let manifest = Manifest::new(RustupOptions::default());
+        let install_cmd = manifest.render(Request::RunInstallRustcVersion {
+            toolchain: ToolchainSelector::parse("1.100.1").unwrap(),
+        });
+        assert_eq!(
+            args_of(&install_cmd),
+            vec!["run", "--install", "1.100.1", "rustc", "--version"]
+        );
+
+        let forwarded = vec!["show".to_owned(), "active-toolchain".to_owned()];
+        let passthrough = manifest.render_passthrough(&forwarded);
+        assert_eq!(passthrough.get_program(), OsStr::new("rustup"));
+        assert_eq!(args_of(&passthrough), vec!["show", "active-toolchain"]);
     }
 }

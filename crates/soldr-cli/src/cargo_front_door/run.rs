@@ -90,24 +90,22 @@ async fn run_cargo_front_door_ungated(
             }
         }
     }
-    let mut prepared =
+    let (prepared, mut command) =
         prepare_child_cargo(&setup, &normalized, policy.cache_enabled(), &mut profile).await?;
     if canonical_unify {
-        prepared
-            .command
-            .env_key(crate::core::EnvKey::CargoResolverFeatureUnification, "workspace");
+        command.env_key(crate::core::EnvKey::CargoResolverFeatureUnification, "workspace");
     }
     // soldr#4211: prebuild `soldr-nextest-wrapper` outside test timeout budgets
     // before launching `cargo nextest run`.
-    nextest_wrapper_prebuild::ensure_prebuilt_if_needed(&mut prepared)?;
-    let mut session = FrontDoorBuildSession::begin(&mut prepared, &mut profile)?;
+    nextest_wrapper_prebuild::ensure_prebuilt_if_needed(&prepared, &mut command)?;
+    let mut session = FrontDoorBuildSession::begin(&prepared, &mut command, &mut profile)?;
     // Everything above is pure soldr overhead the user pays before Cargo
     // starts. Emit the breakdown here so the total excludes Cargo itself.
     profile.finish_labeled("cargo front door", "pre_spawn_tail");
     crate::startup_trace::phase(crate::startup_trace::phase::CARGO_FRONT_DOOR_PRE_SPAWN);
     // soldr#3794: bracket the child so pre-cargo and post-cargo time can be split.
     let child_profile = crate::startup_profile::WrapperProfile::new();
-    let cargo_run_result = run_child_cargo(&mut prepared, &setup);
+    let cargo_run_result = run_child_cargo(command, &prepared, &setup);
     publish_fresh_units(&prepared);
     child_profile.finish_labeled("cargo child", "cargo_exit");
     // soldr#2302: cargo exited — stop the per-unit tail polling. soldr#4633:
