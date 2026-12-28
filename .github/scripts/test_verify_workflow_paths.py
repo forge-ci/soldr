@@ -231,6 +231,6 @@ def test_cache_gate_has_no_path_filter_and_is_required_in_full_ci(mod):
     )
     job = canonical["jobs"]["cook-size-gate"]
     assert job["uses"] == "./.github/workflows/cook-size-gate.yml"
-    assert job["if"] == "${{ needs.ci-mode.outputs.mode == 'full' }}"
+    assert job["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}"
     assert job["with"]["source_ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
     assert "cook-size-gate" in canonical["jobs"]["full-coverage"]["needs"]

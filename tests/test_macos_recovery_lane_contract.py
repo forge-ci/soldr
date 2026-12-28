@@ -203,7 +203,7 @@ def test_recovery_replay_keeps_partition_routing_and_guest_diagnostics() -> None
         "- name: Verify the collected Recovery guest results", 1
     )[1].split("- name: Upload Recovery guest diagnostics", 1)[0]
     assert (
-        "if: ${{ always() && inputs.target_execution == 'x86_64-recovery' }}"
+        "if: ${{ always() && fromJSON(needs.plan.outputs.is_recovery) }}"
         in verify_block
     )
     assert (

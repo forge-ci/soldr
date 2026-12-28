@@ -152,7 +152,7 @@ def test_cache_budget_workflow_spec_is_stdlib_only() -> None:
     non_stdlib = {
         name
         for name in imported
-        if name not in {"__future__", "cache_budget_plan"}
+        if name not in {"__future__", "_workflow_spec_dsl", "cache_budget_plan"}
         and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib

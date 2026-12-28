@@ -754,7 +754,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
     # downstream build-backend replay remains separate from this matrix.
     assert '"name":"macos-arm64"' not in block
     assert '"name":"windows-x64"' in block
-    assert "needs.ci-mode.outputs.mode == 'full'" in block
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in block
     assert "fromJSON('[" in block
 
     replay = (WORKFLOWS / "macos-recovery-replay.yml").read_text(encoding="utf-8")
@@ -774,7 +774,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
         step = _step_block(target_run, step_name)
         assert (
             "if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup "
-            "&& inputs.target_execution != 'x86_64-recovery' }}" in step
+            "&& !fromJSON(needs.plan.outputs.is_recovery) }}" in step
         )
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     macos_release_smoke = _job_block(release, "smoke_macos_x64", "smoke_windows")

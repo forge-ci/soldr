@@ -82,6 +82,85 @@ class SkipCause(Enum):
     CONCLUDED_OTHER = "concluded_other"
 
 
+class CiJobId(Enum):
+    """Canonical job identifiers in `.github/workflows/ci.yml` (verified by `ci_workflow_spec.py`)."""
+
+    CI_PRE = "ci-pre"
+    CANCEL_SUPERSEDED = "cancel-superseded"
+    CI_MODE = "ci-mode"
+    LINT_DOCS = "lint-docs"
+    LINT_POOL = "lint-pool"
+    LINT = "lint"
+    SIGNED_LINT = "signed-lint"
+    PR_ATTEST = "pr-attest"
+    PYTHON_TESTS = "python-tests"
+    BUILD_LINUX_X64 = "build-linux-x64"
+    BUILD_LINUX_X64_MQ = "build-linux-x64-mq"
+    PEP517_DAEMON_SMOKE = "pep517-daemon-smoke"
+    E2E_LINUX_X64 = "e2e-linux-x64"
+    WINDOWS_E2E_POLICY = "windows-e2e-policy"
+    E2E_CROSS_BOOTSTRAP_SOLDR = "e2e-cross-bootstrap-soldr"
+    E2E_LINUX_X64_GNU_BUILD = "e2e-linux-x64-gnu-build"
+    E2E_LINUX_ARM64_BUILD = "e2e-linux-arm64-build"
+    E2E_LINUX_ARM64 = "e2e-linux-arm64"
+    E2E_LINUX_X64_MUSL_BUILD = "e2e-linux-x64-musl-build"
+    E2E_LINUX_X64_MUSL = "e2e-linux-x64-musl"
+    E2E_LINUX_ARM64_MUSL_BUILD = "e2e-linux-arm64-musl-build"
+    E2E_LINUX_ARM64_MUSL = "e2e-linux-arm64-musl"
+    E2E_MACOS_X64_BUILD = "e2e-macos-x64-build"
+    E2E_MACOS_X64 = "e2e-macos-x64"
+    E2E_MACOS_ARM64_BUILD = "e2e-macos-arm64-build"
+    E2E_MACOS_ARM64 = "e2e-macos-arm64"
+    E2E_WINDOWS_X64_BUILD = "e2e-windows-x64-build"
+    E2E_WINDOWS_X64 = "e2e-windows-x64"
+    E2E_WINDOWS_X64_GNU_BUILD = "e2e-windows-x64-gnu-build"
+    E2E_WINDOWS_X64_GNU = "e2e-windows-x64-gnu"
+    E2E_WINDOWS_ARM64_BUILD = "e2e-windows-arm64-build"
+    E2E_WINDOWS_ARM64 = "e2e-windows-arm64"
+    WHEEL_CROSS_POLICY = "wheel-cross-policy"
+    WHEEL_CROSS_VERIFY = "wheel-cross-verify"
+    RELD_DOGFOOD_PROOF_LINUX = "reld-dogfood-proof-linux"
+    RELD_LIVE_FETCH_WINDOWS_X64 = "reld-live-fetch-windows-x64"
+    SETUP_SOLDR_ACTION = "setup-soldr-action"
+    COOK_SIZE_GATE = "cook-size-gate"
+    MACOS_RECOVERY_REPLAY = "macos-recovery-replay"
+    FULL_COVERAGE = "full-coverage"
+    CI_SUMMARY = "ci-summary"
+    CANCEL_ON_BOOTSTRAP_FAILURE = "cancel-on-bootstrap-failure"
+    CANCEL_ON_E2E_LINUX_X64_FAILURE = "cancel-on-e2e-linux-x64-failure"
+    QUEUE_CACHE_JANITOR = "queue-cache-janitor"
+
+
+class LegacyCiJobId(Enum):
+    """Retired historical `ci.yml` job IDs retained for historical run/fixture diagnostics."""
+
+    ROUTE = "route"
+    PATH_SELECTION = "path-selection"
+    GATE_BUILD_LINUX_X64 = "gate-build-linux-x64"
+
+
+# stringly: edge
+def ci_job_wire(job: CiJobId | LegacyCiJobId) -> str:
+    return job.value
+
+
+# stringly: edge
+def ci_workflow_job_ids() -> frozenset[str]:
+    """Return the canonical set of active `ci.yml` job IDs for spec parity checks."""
+    return frozenset(member.value for member in CiJobId)
+
+
+# stringly: edge
+def parse_ci_job_id(job_id: str) -> CiJobId | LegacyCiJobId | None:
+    for member in CiJobId:
+        if member.value == job_id:
+            return member
+    for legacy in LegacyCiJobId:
+        if legacy.value == job_id:
+            return legacy
+    return None
+
+
 class KnownJobRole(Enum):
     """Well-known workflow job IDs referenced during planner -> gate -> consumer tracing."""
 
@@ -361,136 +440,169 @@ class CancellationAnalysis:
         return self.primary_failures[0] if self.primary_failures else None
 
 
-_JOB_DISPLAY_NAMES: dict[str, str] = {
-    "ci-mode": "CI mode",
-    "route": "Route runners",
-    "path-selection": "CI path selection",
-    "lint": "Lint",
-    "lint-pool": "Select Lint runner",
-    "lint-docs": "Lint (docs no-op)",
-    "signed-lint": "Signed lint attestations",
-    "python-tests": "Python tests",
-    "gate-build-linux-x64": "Gate Linux x64",
-    "build-linux-x64": "Linux x64",
-    "build-linux-x64-mq": "Linux x64 (merge queue)",
-    "pep517-daemon-smoke": "pep517-daemon-smoke",
-    "e2e-linux-x64": "build",
-    "e2e-cross-bootstrap-soldr": "bootstrap soldr for darwin/msvc cross-builds",
-    "e2e-linux-x64-gnu-build": "native-build x86_64-unknown-linux-gnu (glibc floor)",
-    "e2e-linux-arm64-build": "cross-build aarch64-unknown-linux-gnu (linux host)",
-    "e2e-linux-arm64": "target-run aarch64-unknown-linux-gnu",
-    "e2e-linux-x64-musl-build": "cross-build x86_64-unknown-linux-musl (linux host)",
-    "e2e-linux-x64-musl": "target-run x86_64-unknown-linux-musl",
-    "e2e-linux-arm64-musl-build": "cross-build aarch64-unknown-linux-musl (linux host)",
-    "e2e-linux-arm64-musl": "target-run aarch64-unknown-linux-musl",
-    "e2e-macos-x64-build": "cross-build x86_64-apple-darwin (linux host)",
-    "e2e-macos-x64": "run x86_64-apple-darwin archive (macOS Intel)",
-    "e2e-macos-arm64-build": "cross-build aarch64-apple-darwin (linux host)",
-    "e2e-macos-arm64": "run aarch64-apple-darwin archive (macOS ARM)",
-    "e2e-windows-x64-build": "cross-build x86_64-pc-windows-msvc (linux host)",
-    "e2e-windows-x64": "target-run x86_64-pc-windows-msvc",
-    "e2e-windows-x64-gnu-build": "cross-build x86_64-pc-windows-gnu (linux host)",
-    "e2e-windows-x64-gnu": "target-run x86_64-pc-windows-gnu",
-    "e2e-windows-arm64-build": "cross-build aarch64-pc-windows-msvc (linux host)",
-    "e2e-windows-arm64": "target-run aarch64-pc-windows-msvc",
-    "windows-e2e-policy": "Windows E2E policy",
-    "wheel-cross-policy": "wheel lane policy",
-    "wheel-cross-verify": "soldr wheel --target ${{ matrix.target }} (tag vs bytes)",
-    "reld-dogfood-proof-linux": "reld dogfood proof (linux x64)",
-    "reld-live-fetch-windows-x64": "reld live fetch (windows x64)",
-    "setup-soldr-action": "Setup soldr action smoke",
-    "cook-size-gate": "Cook size gate",
-    "macos-recovery-replay": "macOS Recovery replay",
-    "full-coverage": "Full coverage",
+_JOB_DISPLAY_NAMES: dict[CiJobId | LegacyCiJobId, str] = {
+    CiJobId.CI_PRE: "CI Pre",
+    CiJobId.CANCEL_SUPERSEDED: "Cancel superseded queue runs",
+    CiJobId.CI_MODE: "CI mode",
+    LegacyCiJobId.ROUTE: "Route runners",
+    LegacyCiJobId.PATH_SELECTION: "CI path selection",
+    CiJobId.LINT: "Lint",
+    CiJobId.LINT_POOL: "Select Lint runner",
+    CiJobId.LINT_DOCS: "Lint (docs no-op)",
+    CiJobId.SIGNED_LINT: "Signed lint attestations",
+    CiJobId.PR_ATTEST: "pr-attest",
+    CiJobId.PYTHON_TESTS: "Python tests",
+    LegacyCiJobId.GATE_BUILD_LINUX_X64: "Gate Linux x64",
+    CiJobId.BUILD_LINUX_X64: "Linux x64",
+    CiJobId.BUILD_LINUX_X64_MQ: "Linux x64 (merge queue)",
+    CiJobId.PEP517_DAEMON_SMOKE: "pep517-daemon-smoke",
+    CiJobId.E2E_LINUX_X64: "build",
+    CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR: "bootstrap soldr for darwin/msvc cross-builds",
+    CiJobId.E2E_LINUX_X64_GNU_BUILD: "native-build x86_64-unknown-linux-gnu (glibc floor)",
+    CiJobId.E2E_LINUX_ARM64_BUILD: "cross-build aarch64-unknown-linux-gnu (linux host)",
+    CiJobId.E2E_LINUX_ARM64: "target-run aarch64-unknown-linux-gnu",
+    CiJobId.E2E_LINUX_X64_MUSL_BUILD: "cross-build x86_64-unknown-linux-musl (linux host)",
+    CiJobId.E2E_LINUX_X64_MUSL: "target-run x86_64-unknown-linux-musl",
+    CiJobId.E2E_LINUX_ARM64_MUSL_BUILD: "cross-build aarch64-unknown-linux-musl (linux host)",
+    CiJobId.E2E_LINUX_ARM64_MUSL: "target-run aarch64-unknown-linux-musl",
+    CiJobId.E2E_MACOS_X64_BUILD: "cross-build x86_64-apple-darwin (linux host)",
+    CiJobId.E2E_MACOS_X64: "run x86_64-apple-darwin archive (macOS Intel)",
+    CiJobId.E2E_MACOS_ARM64_BUILD: "cross-build aarch64-apple-darwin (linux host)",
+    CiJobId.E2E_MACOS_ARM64: "run aarch64-apple-darwin archive (macOS ARM)",
+    CiJobId.E2E_WINDOWS_X64_BUILD: "cross-build x86_64-pc-windows-msvc (linux host)",
+    CiJobId.E2E_WINDOWS_X64: "target-run x86_64-pc-windows-msvc",
+    CiJobId.E2E_WINDOWS_X64_GNU_BUILD: "cross-build x86_64-pc-windows-gnu (linux host)",
+    CiJobId.E2E_WINDOWS_X64_GNU: "target-run x86_64-pc-windows-gnu",
+    CiJobId.E2E_WINDOWS_ARM64_BUILD: "cross-build aarch64-pc-windows-msvc (linux host)",
+    CiJobId.E2E_WINDOWS_ARM64: "target-run aarch64-pc-windows-msvc",
+    CiJobId.WINDOWS_E2E_POLICY: "Windows E2E policy",
+    CiJobId.WHEEL_CROSS_POLICY: "wheel lane policy",
+    CiJobId.WHEEL_CROSS_VERIFY: "soldr wheel --target ${{ matrix.target }} (tag vs bytes)",
+    CiJobId.RELD_DOGFOOD_PROOF_LINUX: "reld dogfood proof (linux x64)",
+    CiJobId.RELD_LIVE_FETCH_WINDOWS_X64: "reld live fetch (windows x64)",
+    CiJobId.SETUP_SOLDR_ACTION: "Setup soldr action smoke",
+    CiJobId.COOK_SIZE_GATE: "Cook size gate",
+    CiJobId.MACOS_RECOVERY_REPLAY: "macOS Recovery replay",
+    CiJobId.FULL_COVERAGE: "Full coverage",
+    CiJobId.CI_SUMMARY: "CI summary",
+    CiJobId.CANCEL_ON_BOOTSTRAP_FAILURE: "Cancel run (bootstrap soldr failed)",
+    CiJobId.CANCEL_ON_E2E_LINUX_X64_FAILURE: "Cancel run (e2e-linux-x64 build failed)",
+    CiJobId.QUEUE_CACHE_JANITOR: "End-of-queue cache janitor",
 }
 
-_MATRIX_SUFFIX_JOBS: frozenset[str] = frozenset({"pep517-daemon-smoke"})
+_MATRIX_SUFFIX_JOBS: frozenset[CiJobId] = frozenset({CiJobId.PEP517_DAEMON_SMOKE})
 _EXPR_PLACEHOLDER_RE = re.compile(r"\$\{\{[^}]+\}\}")
 
-_JOB_PREREQUISITES: dict[str, tuple[str, ...]] = {
-    "build-linux-x64": (
-        "ci-mode",
-        "route",
-        "path-selection",
-        "lint-pool",
-        "lint",
-        "gate-build-linux-x64",
+_JOB_PREREQUISITES: dict[CiJobId, tuple[CiJobId | LegacyCiJobId, ...]] = {
+    CiJobId.BUILD_LINUX_X64: (
+        CiJobId.CI_MODE,
+        LegacyCiJobId.ROUTE,
+        LegacyCiJobId.PATH_SELECTION,
+        CiJobId.LINT_POOL,
+        CiJobId.LINT,
+        LegacyCiJobId.GATE_BUILD_LINUX_X64,
     ),
-    "build-linux-x64-mq": ("ci-mode", "route", "path-selection"),
-    "lint": ("ci-mode", "route", "lint-pool"),
-    "lint-pool": ("ci-mode",),
-    "signed-lint": ("ci-mode", "lint"),
-    "lint-docs": ("ci-mode",),
-    "python-tests": ("ci-mode",),
-    "pep517-daemon-smoke": ("ci-mode", "build-linux-x64"),
-    "e2e-linux-x64": ("ci-mode", "build-linux-x64"),
-    "windows-e2e-policy": ("ci-mode", "build-linux-x64"),
-    "e2e-cross-bootstrap-soldr": ("ci-mode", "build-linux-x64"),
-    "e2e-linux-x64-gnu-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
-    "e2e-linux-arm64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.BUILD_LINUX_X64_MQ: (
+        CiJobId.CI_MODE,
+        LegacyCiJobId.ROUTE,
+        LegacyCiJobId.PATH_SELECTION,
     ),
-    "e2e-linux-arm64": ("ci-mode", "e2e-linux-arm64-build", "windows-e2e-policy"),
-    "e2e-linux-x64-musl-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.LINT: (CiJobId.CI_MODE, LegacyCiJobId.ROUTE, CiJobId.LINT_POOL),
+    CiJobId.LINT_POOL: (CiJobId.CI_MODE,),
+    CiJobId.SIGNED_LINT: (CiJobId.CI_MODE, CiJobId.LINT),
+    CiJobId.LINT_DOCS: (CiJobId.CI_MODE,),
+    CiJobId.PR_ATTEST: (CiJobId.CI_MODE,),
+    CiJobId.PYTHON_TESTS: (CiJobId.CI_MODE,),
+    CiJobId.PEP517_DAEMON_SMOKE: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_LINUX_X64: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.WINDOWS_E2E_POLICY: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_LINUX_X64_GNU_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
     ),
-    "e2e-linux-x64-musl": (
-        "ci-mode",
-        "e2e-linux-x64-musl-build",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-linux-arm64-musl-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_ARM64_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-linux-arm64-musl": (
-        "ci-mode",
-        "e2e-linux-arm64-musl-build",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_X64_MUSL_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-macos-arm64-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
-    "e2e-macos-arm64": ("ci-mode", "e2e-macos-arm64-build"),
-    "e2e-macos-x64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_X64_MUSL: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_X64_MUSL_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-macos-x64": ("ci-mode", "e2e-macos-x64-build"),
-    "e2e-windows-x64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_MUSL_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
-    "e2e-windows-x64-gnu-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_MUSL: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_ARM64_MUSL_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-windows-x64-gnu": ("ci-mode", "e2e-windows-x64-gnu-build"),
-    "e2e-windows-arm64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_MACOS_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
     ),
-    "e2e-windows-arm64": ("ci-mode", "e2e-windows-arm64-build"),
-    "wheel-cross-policy": ("ci-mode", "build-linux-x64"),
-    "wheel-cross-verify": (
-        "ci-mode",
-        "wheel-cross-policy",
-        "e2e-cross-bootstrap-soldr",
+    CiJobId.E2E_MACOS_ARM64: (CiJobId.CI_MODE, CiJobId.E2E_MACOS_ARM64_BUILD),
+    CiJobId.E2E_MACOS_X64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "reld-dogfood-proof-linux": ("ci-mode", "build-linux-x64"),
-    "reld-live-fetch-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
-    "setup-soldr-action": ("ci-mode", "build-linux-x64"),
-    "cook-size-gate": ("ci-mode", "build-linux-x64"),
-    "macos-recovery-replay": ("ci-mode",),
-    "full-coverage": ("ci-mode", "lint", "build-linux-x64", "python-tests"),
+    CiJobId.E2E_MACOS_X64: (CiJobId.CI_MODE, CiJobId.E2E_MACOS_X64_BUILD),
+    CiJobId.E2E_WINDOWS_X64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_X64: (CiJobId.CI_MODE, CiJobId.E2E_WINDOWS_X64_BUILD),
+    CiJobId.E2E_WINDOWS_X64_GNU_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_X64_GNU: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_WINDOWS_X64_GNU_BUILD,
+    ),
+    CiJobId.E2E_WINDOWS_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_ARM64: (CiJobId.CI_MODE, CiJobId.E2E_WINDOWS_ARM64_BUILD),
+    CiJobId.WHEEL_CROSS_POLICY: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.WHEEL_CROSS_VERIFY: (
+        CiJobId.CI_MODE,
+        CiJobId.WHEEL_CROSS_POLICY,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+    ),
+    CiJobId.RELD_DOGFOOD_PROOF_LINUX: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.RELD_LIVE_FETCH_WINDOWS_X64: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_WINDOWS_X64_BUILD,
+    ),
+    CiJobId.SETUP_SOLDR_ACTION: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.COOK_SIZE_GATE: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.MACOS_RECOVERY_REPLAY: (CiJobId.CI_MODE,),
+    CiJobId.FULL_COVERAGE: (
+        CiJobId.CI_MODE,
+        CiJobId.LINT,
+        CiJobId.BUILD_LINUX_X64,
+        CiJobId.PYTHON_TESTS,
+    ),
 }
 
 _PRIMARY_FAILURE_OUTCOMES: frozenset[JobOutcomeKind] = frozenset(
@@ -505,7 +617,10 @@ _PRIMARY_FAILURE_OUTCOMES: frozenset[JobOutcomeKind] = frozenset(
 
 
 def display_name_for_job(job_id: str) -> str:
-    return _JOB_DISPLAY_NAMES.get(job_id, job_id)
+    parsed = parse_ci_job_id(job_id)
+    if parsed is None:
+        return job_id
+    return _JOB_DISPLAY_NAMES.get(parsed, job_id)
 
 
 def _first_matching_job(
@@ -540,7 +655,7 @@ def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | N
         )
         if found is not None:
             return found
-    if job_id in _MATRIX_SUFFIX_JOBS:
+    if parse_ci_job_id(job_id) in _MATRIX_SUFFIX_JOBS:
         matrix_prefix = f"{display} ("
         return _first_matching_job(
             attempt_jobs, lambda name: name.startswith(matrix_prefix)
@@ -616,9 +731,15 @@ def _collect_prerequisites(
     if not isinstance(needs, Mapping):
         return ()
     needs_map = cast(Mapping[str, object], needs)
-    prereq_ids = _JOB_PREREQUISITES.get(job_id, ("ci-mode",))
+    parsed_job = parse_ci_job_id(job_id)
+    prereq_enums: tuple[CiJobId | LegacyCiJobId, ...] = (
+        _JOB_PREREQUISITES.get(parsed_job, (CiJobId.CI_MODE,))
+        if isinstance(parsed_job, CiJobId)
+        else (CiJobId.CI_MODE,)
+    )
     items: list[PrerequisiteState] = []
-    for pid in prereq_ids:
+    for prereq_enum in prereq_enums:
+        pid = ci_job_wire(prereq_enum)
         if pid not in needs_map:
             continue
         items.append(
@@ -816,9 +937,11 @@ def _diagnose_skip_from_gate_or_planner(
     is_linux_host = role in (KnownJobRole.BUILD_LINUX, KnownJobRole.BUILD_LINUX_MQ)
     if not is_linux_host:
         return None
-    ci_mode_out = _needs_outputs(needs, "ci-mode")
-    gate_entry = _needs_entry(needs, "gate-build-linux-x64")
-    gate_out = _needs_outputs(needs, "gate-build-linux-x64")
+    ci_mode_id = ci_job_wire(CiJobId.CI_MODE)
+    gate_linux_id = ci_job_wire(LegacyCiJobId.GATE_BUILD_LINUX_X64)
+    ci_mode_out = _needs_outputs(needs, ci_mode_id)
+    gate_entry = _needs_entry(needs, gate_linux_id)
+    gate_out = _needs_outputs(needs, gate_linux_id)
     gate_allow = _bool_output(gate_out, "allow_build_linux_x64")
     planner_run_build = _bool_output(ci_mode_out, "run_build_linux_x64")
     planner_run_mq = _bool_output(ci_mode_out, "run_build_linux_x64_mq")
@@ -878,7 +1001,7 @@ def _diagnose_skip_from_gate_or_planner(
         )
 
     missing_outputs: list[str] = []
-    if _needs_outcome(needs, "ci-mode") is JobOutcomeKind.SUCCESS:
+    if _needs_outcome(needs, ci_mode_id) is JobOutcomeKind.SUCCESS:
         if (
             role is KnownJobRole.BUILD_LINUX
             and not expected_lint_raw
@@ -975,10 +1098,12 @@ def _diagnose_skipped_job(
     skipped_prereqs = [p for p in prereqs if p.outcome is JobOutcomeKind.SKIPPED]
     if skipped_prereqs:
         gate_allow = _bool_output(
-            _needs_outputs(needs, "gate-build-linux-x64"), "allow_build_linux_x64"
+            _needs_outputs(needs, ci_job_wire(LegacyCiJobId.GATE_BUILD_LINUX_X64)),
+            "allow_build_linux_x64",
         )
         expected_lint_raw = _str_output(
-            _needs_outputs(needs, "ci-mode"), "expected_lint_result"
+            _needs_outputs(needs, ci_job_wire(CiJobId.CI_MODE)),
+            "expected_lint_result",
         )
         gate_phrase = (
             " and Gate Linux x64 allowed it (allow_build_linux_x64=true)"
