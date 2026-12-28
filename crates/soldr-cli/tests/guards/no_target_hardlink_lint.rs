@@ -52,6 +52,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/soldr-cli/src/shim_materialize.rs",
         "multicall shim names next to the soldr binary",
     ),
+    (
+        "crates/soldr-cli/src/broker_spawn_staging.rs",
+        "stages the stable broker image into the user's broker directory, never into a cargo target dir",
+    ),
 ];
 
 fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
