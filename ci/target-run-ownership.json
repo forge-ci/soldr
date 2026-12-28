@@ -245,6 +245,7 @@
         "runtime_alias_identity",
         "soldr_error_other_ratchet",
         "static_liblzma",
+        "target_env_plan_guard",
         "target_hygiene",
         "tool_manifest_guard"
       ],
