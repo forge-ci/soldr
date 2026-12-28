@@ -513,18 +513,26 @@ impl RustcCompileContext {
         // proc-macro's untracked `std::env::var` is invisible to dep-info,
         // every non-volatile `CARGO_*` when a proc-macro dylib is loaded or the
         // driver is not plain `rustc` (clippy reads `CARGO_PKG_RUST_VERSION`).
-        let facts = zccache_core::key_env::RustcEnvFacts::from_parts(
+        let facts = zccache_core::key_env::RustcEnvFacts::from_parts_with_crate_name(
             args.target.as_deref(),
             &args.crate_types,
             &args.emit_types,
             rust_extern_paths(args),
             plain_rustc,
+            args.crate_name.as_deref(),
         );
         let mut env_vars: Vec<(String, String)> =
             zccache_core::key_env::keyed_rustc_env(client_env, facts)
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
+        if facts.build_script {
+            for (k, v) in zccache_core::key_env::keyed_build_script_env(client_env) {
+                if !env_vars.iter().any(|(existing, _)| existing == k) {
+                    env_vars.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
         if facts.may_read_env_untracked {
             env_vars.extend(
                 client_env
@@ -534,6 +542,7 @@ impl RustcCompileContext {
             );
         }
         env_vars.sort();
+        env_vars.dedup();
 
         let mut json_selections: Vec<String> = args
             .json_format

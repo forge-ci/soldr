@@ -1404,3 +1404,74 @@ fn a_failed_prune_does_not_stop_sharing() {
     let lease = share_library_build(&paths, &root, Some(&target), "nightly", &args);
     assert!(lease.is_some(), "a prune error must not abandon sharing");
 }
+
+/// soldr#5656: `closure_fingerprint` must include `PKG_CONFIG_*` and
+/// `SOLDR_*_SYSROOT` so changing sysroot/pkg-config state never reuses a stale
+/// closure entry.
+#[test]
+fn closure_fingerprint_tracks_pkg_config_and_soldr_sysroot_env() {
+    let _guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path();
+    let library = root.join("one");
+    std::fs::create_dir_all(library.join("src")).unwrap();
+    let manifest = library.join(KEY_FILES[0]);
+    std::fs::write(
+        &manifest,
+        "[package]\nname = \"one\"\nversion = \"0.1.0\"\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        manifest.with_extension("lock"),
+        "version = 3\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let libraries = vec![library];
+    let baseline = closure_fingerprint(root, &libraries).expect("baseline fingerprint");
+
+    {
+        let _pkg =
+            crate::EnvVarGuard::set(crate::core::EnvKey::PkgConfigLibdir, "/conda/lib/pkgconfig");
+        let with_pkg = closure_fingerprint(root, &libraries).expect("pkg-config fingerprint");
+        assert_ne!(
+            baseline, with_pkg,
+            "soldr#5656: PKG_CONFIG_LIBDIR must change closure_fingerprint"
+        );
+    }
+    {
+        let _sysroot = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrGnuLinuxSysroot, "system");
+        let with_sysroot = closure_fingerprint(root, &libraries).expect("sysroot fingerprint");
+        assert_ne!(
+            baseline, with_sysroot,
+            "soldr#5656: SOLDR_GNU_LINUX_SYSROOT must change closure_fingerprint"
+        );
+    }
+}
+
+/// soldr#5600: `StoreInputs::store_dir` must decline shared-store reuse when a
+/// library name fails `WorkspaceRelPath::parse` instead of falling back to raw
+/// lossy bytes.
+#[test]
+fn store_dir_declines_non_portable_library_name_instead_of_bypassing_workspace_rel_path() {
+    let Some(bad_name) = crate::platform::fs::os_string_from_unix_bytes(b"lint_\xff") else {
+        return;
+    };
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let bad_utf8 = tmp.path().join(bad_name);
+    let bad_backslash = tmp.path().join(r"lint\slash");
+    for bad in [bad_utf8, bad_backslash] {
+        let inputs = StoreInputs {
+            libraries: vec![bad],
+            closure: "closure".to_string(),
+        };
+        assert_eq!(
+            inputs.store_dir(
+                &tmp.path().join("store"),
+                "nightly-2026-11-13",
+                "x86_64-unknown-linux-gnu"
+            ),
+            None,
+            "soldr#5600: invalid WorkspaceRelPath must decline shared store reuse"
+        );
+    }
+}

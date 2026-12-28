@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use zccache::compiler::CompilerFamily;
 
-use crate::core::{CI_TEST_REPORT_PATH_ENV_VAR, CI_TEST_STAGE_ENV_VAR};
+use crate::core::{NormalizedPath, CI_TEST_REPORT_PATH_ENV_VAR, CI_TEST_STAGE_ENV_VAR};
 
 /// One writer for every report file, so records never interleave (soldr#5255).
 static REPORT_WRITER: OnceLock<Option<LineAppender>> = OnceLock::new();
@@ -168,23 +168,35 @@ fn normalized_identity(request: &CompileRequest) -> Identity {
         .iter()
         .find(|(key, _)| key == "CARGO_ENCODED_RUSTFLAGS" || key == "RUSTFLAGS")
         .map(|(_, value)| value.clone());
-    let mut canonical = vec![
-        compiler.clone(),
-        crate_name.clone().unwrap_or_default(),
-        crate_types.join(","),
-        target.clone().unwrap_or_default(),
-        source.clone().unwrap_or_default(),
+    let normalized_compiler = NormalizedPath::new(Path::new(&compiler));
+    let normalized_source = source.as_deref().map(|s| NormalizedPath::new(Path::new(s)));
+    let normalized_cwd = NormalizedPath::new(Path::new(&request.cwd));
+    let mut hasher = Sha256Hasher::new();
+    normalized_compiler.hash_into_sha256(&mut hasher);
+    hasher.update([0]);
+    for field in [
+        crate_name.as_deref().unwrap_or_default(),
+        &crate_types.join(","),
+        target.as_deref().unwrap_or_default(),
+    ] {
+        hasher.update(field.as_bytes());
+        hasher.update([0]);
+    }
+    if let Some(ref src) = normalized_source {
+        src.hash_into_sha256(&mut hasher);
+    }
+    hasher.update([0]);
+    for field in [
         cfg.join(","),
         codegen.join(","),
         cargo_features.join(","),
         rustflags.clone().unwrap_or_default(),
-    ];
-    canonical.push(request.cwd.clone());
-    let mut hasher = Sha256Hasher::new();
-    for field in canonical {
+    ] {
         hasher.update(field.as_bytes());
         hasher.update([0]);
     }
+    normalized_cwd.hash_into_sha256(&mut hasher);
+    hasher.update([0]);
     Identity {
         digest: hasher.finalize().to_hex(),
         compiler,

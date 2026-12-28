@@ -312,13 +312,18 @@ fn hash_crate_tree(hasher: &mut Sha256Hasher, root: &Path, label: &str) -> Optio
     collect_tree_entries(root, root, &mut entries)?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (rel, path, is_link) in entries {
+        let rel_bytes = rel.as_portable_str().as_bytes();
         if is_link {
             let target = std::fs::read_link(&path).ok()?;
-            hash_input(hasher, b"link", rel.as_bytes());
-            hash_input(hasher, b"link-target", target.to_string_lossy().as_bytes());
+            hash_input(hasher, b"link", rel_bytes);
+            hash_input(
+                hasher,
+                b"link-target",
+                crate::core::NormalizedPath::new(&target).key_bytes(),
+            );
         } else {
             let bytes = std::fs::read(&path).ok()?;
-            hash_input(hasher, b"file", rel.as_bytes());
+            hash_input(hasher, b"file", rel_bytes);
             hash_input(hasher, b"bytes", &bytes);
         }
     }
@@ -328,7 +333,7 @@ fn hash_crate_tree(hasher: &mut Sha256Hasher, root: &Path, label: &str) -> Optio
 fn collect_tree_entries(
     root: &Path,
     dir: &Path,
-    out: &mut Vec<(String, PathBuf, bool)>,
+    out: &mut Vec<(crate::core::WorkspaceRelPath, PathBuf, bool)>,
 ) -> Option<()> {
     let read_dir = std::fs::read_dir(dir).ok()?;
     for entry in read_dir {
@@ -342,11 +347,10 @@ fn collect_tree_entries(
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        let rel = path
-            .strip_prefix(root)
-            .ok()?
-            .to_string_lossy()
-            .replace('\\', "/");
+        // soldr#5600: enforce typed `WorkspaceRelPath` rather than lossy
+        // `to_string_lossy().replace('\\', "/")`; ambiguous/non-UTF-8 paths
+        // decline freshness caching.
+        let rel = crate::core::WorkspaceRelPath::parse(path.strip_prefix(root).ok()?).ok()?;
         if crate::platform::fs::links::is_link_or_reparse(&meta) {
             out.push((rel, path, true));
         } else if meta.is_dir() {
@@ -378,9 +382,11 @@ fn has_compiled_cdylib_artifact(target_dir: &Path, lib_name: &str) -> bool {
             if !is_cdylib_artifact_file(&name, lib_name) {
                 continue;
             }
-            if std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| {
+            let path = entry.path();
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| {
                 meta.is_file() && !crate::platform::fs::links::is_link_or_reparse(&meta)
-            }) {
+            }) && crate::core::ValidatedDylintLibrary::validate(&path).is_ok()
+            {
                 return true;
             }
         }

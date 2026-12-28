@@ -213,6 +213,9 @@ fn publish(root: &Path, libraries: &[PathBuf]) -> std::io::Result<PublishedLibra
             .file_name()
             .ok_or_else(|| std::io::Error::other("a Dylint library has no file name"))?;
         let bytes = std::fs::read(library)?;
+        // soldr#5656: never cache a symbol-less stub dylib into `<root>/dylint/published/`.
+        let _validated = crate::core::ValidatedDylintLibrary::validate_bytes(library, &bytes)
+            .map_err(std::io::Error::other)?;
         hash_input(&mut hasher, name.as_encoded_bytes(), &bytes);
         if contents.insert(name.to_owned(), bytes).is_some() {
             return Err(std::io::Error::other(format!(

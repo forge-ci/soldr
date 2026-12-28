@@ -43,8 +43,12 @@ fn should_cache_rustc_error(
     // output or staging dir, a full disk, too many open files). It is a
     // verdict on the machine, not on the source, so replaying it would fail
     // every later build of the unit. Not caching only costs a recompile.
+    // soldr#5656: never cache failed Cargo build-script compilations — their
+    // failure may depend on ambient sysroot / pkg-config state, and replaying
+    // a cached error masks environment fixes until a manual cache clear.
     !stderr.is_empty()
         && exit_code > 0
+        && !zccache_core::key_env::is_build_script_crate(rustc_args.crate_name.as_deref())
         && !reports_operating_system_failure(stderr)
         && rustc_depinfo_exists(rustc_args, cwd)
         && !rustc_args.emit_types.iter().any(|emit| emit == "link")
@@ -414,6 +418,36 @@ mod tests {
             tmp.path(),
             b"boom"
         ));
+    }
+
+    #[test]
+    fn rustc_error_cache_refuses_failed_build_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("build.rs");
+        std::fs::write(&src, "fn main() {}\n").unwrap();
+        std::fs::write(
+            tmp.path().join("build_script_build.d"),
+            "build_script_build.d: build.rs\n",
+        )
+        .unwrap();
+        let args = vec![
+            "--crate-name".to_string(),
+            "build_script_build".to_string(),
+            "--emit=dep-info,metadata".to_string(),
+            "--out-dir".to_string(),
+            tmp.path().to_string_lossy().into_owned(),
+            src.to_string_lossy().into_owned(),
+        ];
+        let parsed = crate::depgraph::parse_rustc_args(&args, tmp.path());
+        assert!(
+            !should_cache_rustc_error(
+                &parsed,
+                1,
+                tmp.path(),
+                b"error: alsa.pc not found in PKG_CONFIG_LIBDIR"
+            ),
+            "soldr#5656: failed build scripts must never be cached in rustc error cache"
+        );
     }
     #[tokio::test]
     async fn verdict_replacement_releases_publication_before_private_cleanup() {

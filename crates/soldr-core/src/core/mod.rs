@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 pub mod broker_types;
+/// soldr#5656 — typed successful-build output and Dylint library export validation.
+pub mod build_output;
 /// soldr#941/#2336 — single-source-of-truth for the canonical 9-target list.
 /// Mirror of `[workspace.metadata.soldr].targets` in the root
 /// `Cargo.toml`; a parity test enforces byte-equality.
@@ -50,6 +52,8 @@ pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved
 /// once and injected on the cargo child.
 pub mod materialization_mode;
+/// soldr#5600 — dependency-neutral normalized path primitive for cache keys.
+pub mod normalized_path;
 mod paths;
 pub mod quiet;
 pub mod rustup_home_lock;
@@ -97,6 +101,10 @@ pub use broker_types::{
     InvalidBrokerServiceName, InvalidSessionId, InvalidVersionToken, ServiceVersion, SessionId,
     BROKER_SERVICE_NAME_HEX_LEN, BROKER_SERVICE_NAME_PREFIX, MAX_SESSION_ID_LEN,
 };
+pub use build_output::{
+    DylibBinaryFormat, DylintLibraryValidationError, FailedBuildOutputError, SuccessfulBuildOutput,
+    ValidatedDylintLibrary, DYLINT_VERSION_SYMBOL,
+};
 pub use canonical_targets::{canonical_targets, is_canonical, CANONICAL_TARGETS};
 pub use clud::{running_under_clud, CLUD_SESSION_ENV_VAR};
 pub use domain_enums::{
@@ -126,6 +134,7 @@ pub use installer_watchdog::{
 };
 pub use linker_kind::{InvalidLinkerKind, LinkerKind};
 pub use managed_command::{ChildEnvPolicy, ManagedCommand, WrapperEnvAction};
+pub use normalized_path::{lexical_normalize, strip_windows_verbatim_prefix, NormalizedPath};
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
     InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,

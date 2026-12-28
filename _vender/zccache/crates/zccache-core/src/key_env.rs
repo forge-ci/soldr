@@ -49,7 +49,76 @@ pub const GNU_CC_ENV_KEYED: &[(&str, &str)] = &[
     ("SOURCE_DATE_EPOCH", "changes __DATE__ / __TIME__ expansion"),
     ("DEPENDENCIES_OUTPUT", "changes the emitted depfile"),
     ("SUNPRO_DEPENDENCIES", "changes the emitted depfile"),
+    (
+        "SOLDR_GNU_LINUX_SYSROOT",
+        "selects Linux GNU sysroot and its pkg-config search root (soldr#5656)",
+    ),
+    (
+        "SOLDR_MUSL_LINUX_SYSROOT",
+        "selects Linux musl sysroot and its pkg-config search root (soldr#5656)",
+    ),
 ];
+
+/// Soldr sysroot selection variables that decide which sysroot / pkg-config
+/// tree a build script or linked target sees (soldr#5656).
+pub const SYSROOT_ENV_KEYED: &[(&str, &str)] = &[
+    (
+        "SOLDR_GNU_LINUX_SYSROOT",
+        "selects Linux GNU sysroot and its pkg-config search root",
+    ),
+    (
+        "SOLDR_MUSL_LINUX_SYSROOT",
+        "selects Linux musl sysroot and its pkg-config search root",
+    ),
+];
+
+/// Whether `name` is a pkg-config environment variable that decides build-script
+/// or native library probing outcomes (soldr#5656).
+#[must_use]
+pub fn is_pkg_config_env(name: &str) -> bool {
+    name == "PKG_CONFIG" || name.starts_with("PKG_CONFIG_") || name.starts_with("HOST_PKG_CONFIG_")
+}
+
+/// Whether `crate_name` names a Cargo build-script compilation unit
+/// (`build_script_build` or `build_script_*`, soldr#5656).
+#[must_use]
+pub fn is_build_script_crate(crate_name: Option<&str>) -> bool {
+    crate_name.is_some_and(|name| name == "build_script_build" || name.starts_with("build_script_"))
+}
+
+/// Whether a rustc argv compiles a Cargo build script (`--crate-name build_script_*`).
+#[must_use]
+pub fn argv_is_build_script(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let value = if args[i] == "--crate-name" {
+            i += 1;
+            args.get(i).map(String::as_str)
+        } else {
+            args[i].strip_prefix("--crate-name=")
+        };
+        if is_build_script_crate(value) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Collect deciding build-script / pkg-config / sysroot environment variables
+/// (`PKG_CONFIG`, `PKG_CONFIG_*`, `HOST_PKG_CONFIG_*`, `SOLDR_*_SYSROOT`) in
+/// canonical sorted order with last-value-wins semantics (soldr#5656).
+#[must_use]
+pub fn keyed_build_script_env(env: &[(String, String)]) -> Vec<(&str, &str)> {
+    let mut seen = std::collections::BTreeMap::<&str, &str>::new();
+    for (k, v) in env {
+        let name = k.as_str();
+        if is_pkg_config_env(name) || SYSROOT_ENV_KEYED.iter().any(|(known, _)| *known == name) {
+            seen.insert(name, v.as_str());
+        }
+    }
+    seen.into_iter().collect()
+}
 
 /// Variables `cl.exe` reads that change output or the include set.
 pub const MSVC_CC_ENV_KEYED: &[(&str, &str)] = &[
@@ -232,6 +301,9 @@ pub struct RustcEnvFacts {
     pub apple: bool,
     /// A link step runs: linker vars apply.
     pub links: bool,
+    /// Compiling a Cargo build script (`build_script_*`): pkg-config and
+    /// sysroot selection vars apply (soldr#5656).
+    pub build_script: bool,
     /// Environment reads may be invisible to dep-info, so the `CARGO_*` set
     /// must stay keyed: no dep-info is emitted (direct `rustc` runs record no
     /// `# env-dep:` lines at all), a proc-macro dylib is loaded (it can call
@@ -251,6 +323,26 @@ impl RustcEnvFacts {
         extern_paths: impl IntoIterator<Item = &'a str>,
         plain_rustc: bool,
     ) -> Self {
+        Self::from_parts_with_crate_name(
+            target,
+            crate_types,
+            emit_types,
+            extern_paths,
+            plain_rustc,
+            None,
+        )
+    }
+
+    /// Derive the facts from parsed rustc arguments including `--crate-name`.
+    #[must_use]
+    pub fn from_parts_with_crate_name<'a>(
+        target: Option<&str>,
+        crate_types: &[String],
+        emit_types: &[String],
+        extern_paths: impl IntoIterator<Item = &'a str>,
+        plain_rustc: bool,
+        crate_name: Option<&str>,
+    ) -> Self {
         let apple = target.is_none_or(|t| t.contains("apple"));
         let output_links = crate_types.is_empty()
             || crate_types
@@ -258,9 +350,11 @@ impl RustcEnvFacts {
                 .flat_map(|t| t.split(','))
                 .any(|t| matches!(t.trim(), "bin" | "dylib" | "cdylib" | "proc-macro"));
         let emits_link = emit_types.is_empty() || emit_types.iter().any(|e| e == "link");
+        let build_script = is_build_script_crate(crate_name);
         Self {
             apple,
             links: output_links && emits_link,
+            build_script,
             may_read_env_untracked: !plain_rustc
                 || !emit_types.iter().any(|e| e == "dep-info")
                 || extern_paths.into_iter().any(is_dylib_path),
@@ -335,6 +429,9 @@ pub fn keyed_rustc_env(
     }
     if facts.links {
         collect_link_table(env, &mut out);
+        collect(env, SYSROOT_ENV_KEYED, false, &mut out);
+    } else if facts.build_script {
+        collect(env, SYSROOT_ENV_KEYED, false, &mut out);
     }
     out
 }
@@ -359,6 +456,7 @@ pub fn keyed_rustc_env_superset(env: &[(String, String)]) -> Vec<(&'static str, 
         RustcEnvFacts {
             apple: true,
             links: true,
+            build_script: true,
             may_read_env_untracked: false,
         },
     )
@@ -396,7 +494,9 @@ const NEVER_KEYED_PREFIXES: &[(&str, &str)] = &[
 /// `ZCCACHE_*` is never keyed except [`REQUEST_CONTROL_ENV_KEYED`].
 #[must_use]
 pub fn is_never_keyed_env(name: &str) -> bool {
-    if REQUEST_CONTROL_ENV_KEYED.contains(&name) {
+    if REQUEST_CONTROL_ENV_KEYED.contains(&name)
+        || SYSROOT_ENV_KEYED.iter().any(|(known, _)| *known == name)
+    {
         return false;
     }
     name.starts_with("ZCCACHE_")
@@ -669,6 +769,7 @@ mod tests {
         let all = RustcEnvFacts {
             apple: true,
             links: true,
+            build_script: false,
             may_read_env_untracked: false,
         };
         let names = |f| {
@@ -681,10 +782,52 @@ mod tests {
         let none = RustcEnvFacts {
             apple: false,
             links: false,
+            build_script: false,
             may_read_env_untracked: false,
         };
         assert_eq!(names(none), ["RUSTC_BOOTSTRAP"]);
         assert_eq!(keyed_rustc_env_superset(&e), keyed_rustc_env(&e, all));
+    }
+
+    #[test]
+    fn build_script_env_keys_pkg_config_and_soldr_sysroot() {
+        let e = env(&[
+            ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+            ("PKG_CONFIG_PATH_x86_64-unknown-linux-gnu", "/sysroot/pc"),
+            ("HOST_PKG_CONFIG_PATH", "/host/pc"),
+            ("SOLDR_GNU_LINUX_SYSROOT", "system"),
+            ("SOLDR_MUSL_LINUX_SYSROOT", "vendored"),
+            ("SOLDR_CACHE", "on"),
+            ("PATH", "/usr/bin"),
+        ]);
+        assert!(!is_never_keyed_env("SOLDR_GNU_LINUX_SYSROOT"));
+        assert!(!is_never_keyed_env("SOLDR_MUSL_LINUX_SYSROOT"));
+        assert!(is_never_keyed_env("SOLDR_CACHE"));
+        let keyed = keyed_build_script_env(&e);
+        assert_eq!(
+            keyed,
+            vec![
+                ("HOST_PKG_CONFIG_PATH", "/host/pc"),
+                ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+                ("PKG_CONFIG_PATH_x86_64-unknown-linux-gnu", "/sysroot/pc"),
+                ("SOLDR_GNU_LINUX_SYSROOT", "system"),
+                ("SOLDR_MUSL_LINUX_SYSROOT", "vendored"),
+            ]
+        );
+        assert!(argv_is_build_script(&strs(&[
+            "--crate-name",
+            "build_script_build",
+            "build.rs"
+        ])));
+        assert!(argv_is_build_script(&strs(&[
+            "--crate-name=build_script_main",
+            "build.rs"
+        ])));
+        assert!(!argv_is_build_script(&strs(&[
+            "--crate-name",
+            "alsa_sys",
+            "src/lib.rs"
+        ])));
     }
 
     #[test]

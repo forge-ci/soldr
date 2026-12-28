@@ -509,15 +509,15 @@ fn cwd_relative(root: &Path, cwd: &Path) -> Result<String, String> {
     let rel = cwd
         .strip_prefix(root)
         .map_err(|_| "working directory is outside the checkout".to_string())?;
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    Ok(if parts.is_empty() {
-        ".".into()
-    } else {
-        parts.join("/")
-    })
+    if rel.as_os_str().is_empty() {
+        return Ok(".".into());
+    }
+    // soldr#5600: validate through `WorkspaceRelPath` so non-UTF-8 or
+    // separator-ambiguous working directories decline verdict caching rather
+    // than collapsing via lossy conversion.
+    let parsed = crate::core::WorkspaceRelPath::parse(rel)
+        .map_err(|err| format!("working directory is not a portable workspace path: {err}"))?;
+    Ok(parsed.as_portable_str().to_owned())
 }
 
 /// Everything one derivation needs.

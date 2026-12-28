@@ -863,6 +863,11 @@ pub(super) fn request_env_fingerprint_vars<'a>(
         zccache_core::key_env::CcEnvScope::Any,
     ));
     vars.extend(zccache_core::key_env::keyed_rustc_env_superset(env));
+    if crate::compiler::detect_family(compiler) == crate::compiler::CompilerFamily::Rustc
+        && zccache_core::key_env::argv_is_build_script(args)
+    {
+        vars.extend(zccache_core::key_env::keyed_build_script_env(env));
+    }
     vars.extend(zccache_core::key_env::keyed_locale_env(env));
     vars.sort_unstable();
     vars.dedup();

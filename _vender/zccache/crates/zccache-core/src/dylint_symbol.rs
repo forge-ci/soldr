@@ -1,0 +1,764 @@
+//! Export-symbol validation for compiled Dylint cdylib artifacts (soldr#5656).
+//!
+//! Prevents empty or symbol-less stub cdylibs (valid ELF/Mach-O/PE containers
+//! without a `dylint_version` export) from entering zccache's artifact store
+//! and being replayed as cache hits.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// The C-ABI symbol every loadable Dylint lint library must export.
+pub const DYLINT_VERSION_SYMBOL: &str = "dylint_version";
+
+const MAX_SECTIONS: usize = 4096;
+const MAX_LOAD_COMMANDS: usize = 4096;
+const MAX_SYMBOLS: usize = 262_144;
+const MAX_FAT_ARCHS: usize = 64;
+const MAX_TRIE_DEPTH: usize = 64;
+const MAX_SYMBOL_NAME_BYTES: usize = 256;
+
+/// Recognized dynamic-library container format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DylibBinaryFormat {
+    Elf,
+    MachO,
+    Pe,
+}
+
+/// Validation failure when checking a candidate Dylint cdylib output.
+#[derive(Debug)]
+pub enum DylintLibraryValidationError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    EmptyFile {
+        path: PathBuf,
+    },
+    UnrecognizedBinaryFormat {
+        path: PathBuf,
+    },
+    MissingExportSymbol {
+        path: PathBuf,
+        symbol: &'static str,
+        format: DylibBinaryFormat,
+        size: u64,
+    },
+}
+
+impl fmt::Display for DylintLibraryValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(f, "cannot read Dylint library {}: {source}", path.display())
+            }
+            Self::EmptyFile { path } => {
+                write!(f, "Dylint library {} is empty (0 bytes)", path.display())
+            }
+            Self::UnrecognizedBinaryFormat { path } => write!(
+                f,
+                "Dylint library {} is not a recognized ELF, Mach-O, or PE shared library",
+                path.display()
+            ),
+            Self::MissingExportSymbol {
+                path,
+                symbol,
+                format,
+                size,
+            } => write!(
+                f,
+                "Dylint library {} ({format:?}, {size} bytes) does not export `{symbol}`",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DylintLibraryValidationError {}
+
+/// Verify that `path` is non-empty, is a valid ELF/Mach-O/PE shared library,
+/// and exports [`DYLINT_VERSION_SYMBOL`].
+pub fn validate_dylint_cdylib_file(
+    path: &Path,
+) -> Result<DylibBinaryFormat, DylintLibraryValidationError> {
+    let bytes = std::fs::read(path).map_err(|source| DylintLibraryValidationError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    validate_dylint_cdylib_bytes(path, &bytes)
+}
+
+/// Verify already-read `bytes` for `path`.
+pub fn validate_dylint_cdylib_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<DylibBinaryFormat, DylintLibraryValidationError> {
+    if bytes.is_empty() {
+        return Err(DylintLibraryValidationError::EmptyFile {
+            path: path.to_path_buf(),
+        });
+    }
+    let format = detect_binary_format(bytes).ok_or_else(|| {
+        DylintLibraryValidationError::UnrecognizedBinaryFormat {
+            path: path.to_path_buf(),
+        }
+    })?;
+    let exports = match format {
+        DylibBinaryFormat::Elf => elf_exports_symbol(bytes, DYLINT_VERSION_SYMBOL.as_bytes()),
+        DylibBinaryFormat::MachO => macho_exports_symbol(bytes, DYLINT_VERSION_SYMBOL.as_bytes()),
+        DylibBinaryFormat::Pe => pe_exports_symbol(bytes, DYLINT_VERSION_SYMBOL.as_bytes()),
+    };
+    if !exports {
+        return Err(DylintLibraryValidationError::MissingExportSymbol {
+            path: path.to_path_buf(),
+            symbol: DYLINT_VERSION_SYMBOL,
+            format,
+            size: bytes.len() as u64,
+        });
+    }
+    Ok(format)
+}
+
+fn detect_binary_format(bytes: &[u8]) -> Option<DylibBinaryFormat> {
+    if bytes.get(..4) == Some(b"\x7fELF") {
+        return Some(DylibBinaryFormat::Elf);
+    }
+    if let Some(magic_be) = read_u32_be(bytes, 0) {
+        if matches!(
+            magic_be,
+            0xfeed_face | 0xcefa_edfe | 0xfeed_facf | 0xcffa_edfe | 0xcafe_babe | 0xcafe_babf
+        ) {
+            return Some(DylibBinaryFormat::MachO);
+        }
+    }
+    if bytes.get(..2) == Some(b"MZ") {
+        if let Some(pe_off) = read_u32_le(bytes, 0x3c).and_then(|off| usize::try_from(off).ok()) {
+            if bytes.get(pe_off..pe_off.saturating_add(4)) == Some(b"PE\0\0") {
+                return Some(DylibBinaryFormat::Pe);
+            }
+        }
+    }
+    None
+}
+
+fn elf_exports_symbol(bytes: &[u8], symbol: &[u8]) -> bool {
+    if bytes.get(..4) != Some(b"\x7fELF") {
+        return false;
+    }
+    let is_64 = match bytes.get(4) {
+        Some(1) => false,
+        Some(2) => true,
+        _ => return false,
+    };
+    let little = match bytes.get(5) {
+        Some(1) => true,
+        Some(2) => false,
+        _ => return false,
+    };
+    let (shoff, shentsize, shnum) = if is_64 {
+        let Some(shoff) = read_u64_endian(bytes, 40, little) else {
+            return false;
+        };
+        let Some(shentsize) = read_u16_endian(bytes, 58, little) else {
+            return false;
+        };
+        let Some(shnum) = read_u16_endian(bytes, 60, little) else {
+            return false;
+        };
+        (shoff, usize::from(shentsize), usize::from(shnum))
+    } else {
+        let Some(shoff) = read_u32_endian(bytes, 32, little).map(u64::from) else {
+            return false;
+        };
+        let Some(shentsize) = read_u16_endian(bytes, 46, little) else {
+            return false;
+        };
+        let Some(shnum) = read_u16_endian(bytes, 48, little) else {
+            return false;
+        };
+        (shoff, usize::from(shentsize), usize::from(shnum))
+    };
+
+    const SHT_DYNSYM: u32 = 11;
+    const STB_GLOBAL: u8 = 1;
+    const STB_WEAK: u8 = 2;
+
+    let min_shdr = if is_64 { 64 } else { 40 };
+    if shoff == 0 || shentsize < min_shdr || shnum == 0 {
+        return false;
+    }
+    let shnum = shnum.min(MAX_SECTIONS);
+    let Ok(shoff) = usize::try_from(shoff) else {
+        return false;
+    };
+
+    for idx in 0..shnum {
+        let Some(sec_base) = idx
+            .checked_mul(shentsize)
+            .and_then(|off| shoff.checked_add(off))
+        else {
+            return false;
+        };
+        let Some(sh_type) = read_u32_endian(bytes, sec_base + 4, little) else {
+            continue;
+        };
+        if sh_type != SHT_DYNSYM {
+            continue;
+        }
+        let (sym_off, sym_size, sh_link, entsize) = if is_64 {
+            let Some(off) = read_u64_endian(bytes, sec_base + 24, little) else {
+                continue;
+            };
+            let Some(size) = read_u64_endian(bytes, sec_base + 32, little) else {
+                continue;
+            };
+            let Some(link) = read_u32_endian(bytes, sec_base + 40, little) else {
+                continue;
+            };
+            let Some(entsize) = read_u64_endian(bytes, sec_base + 56, little) else {
+                continue;
+            };
+            (off, size, link as usize, entsize)
+        } else {
+            let Some(off) = read_u32_endian(bytes, sec_base + 16, little).map(u64::from) else {
+                continue;
+            };
+            let Some(size) = read_u32_endian(bytes, sec_base + 20, little).map(u64::from) else {
+                continue;
+            };
+            let Some(link) = read_u32_endian(bytes, sec_base + 24, little) else {
+                continue;
+            };
+            let Some(entsize) = read_u32_endian(bytes, sec_base + 36, little).map(u64::from) else {
+                continue;
+            };
+            (off, size, link as usize, entsize)
+        };
+        if sh_link >= shnum {
+            continue;
+        }
+        let Some(str_sec_base) = sh_link
+            .checked_mul(shentsize)
+            .and_then(|off| shoff.checked_add(off))
+        else {
+            continue;
+        };
+        let (str_off, str_size) = if is_64 {
+            let Some(off) = read_u64_endian(bytes, str_sec_base + 24, little) else {
+                continue;
+            };
+            let Some(size) = read_u64_endian(bytes, str_sec_base + 32, little) else {
+                continue;
+            };
+            (off, size)
+        } else {
+            let Some(off) = read_u32_endian(bytes, str_sec_base + 16, little).map(u64::from) else {
+                continue;
+            };
+            let Some(size) = read_u32_endian(bytes, str_sec_base + 20, little).map(u64::from)
+            else {
+                continue;
+            };
+            (off, size)
+        };
+        let (Ok(sym_off), Ok(sym_size), Ok(str_off), Ok(str_size)) = (
+            usize::try_from(sym_off),
+            usize::try_from(sym_size),
+            usize::try_from(str_off),
+            usize::try_from(str_size),
+        ) else {
+            continue;
+        };
+        let Some(strtab) = str_off
+            .checked_add(str_size)
+            .and_then(|end| bytes.get(str_off..end))
+        else {
+            continue;
+        };
+        let default_entsize = if is_64 { 24usize } else { 16usize };
+        let step = usize::try_from(entsize)
+            .ok()
+            .filter(|&e| e >= default_entsize)
+            .unwrap_or(default_entsize);
+        let count = (sym_size / step).min(MAX_SYMBOLS);
+        for sym_idx in 0..count {
+            let Some(entry_off) = sym_idx
+                .checked_mul(step)
+                .and_then(|off| sym_off.checked_add(off))
+            else {
+                break;
+            };
+            let Some(st_name) = read_u32_endian(bytes, entry_off, little) else {
+                break;
+            };
+            let (st_info, st_shndx) = if is_64 {
+                let Some(&info) = bytes.get(entry_off + 4) else {
+                    break;
+                };
+                let Some(shndx) = read_u16_endian(bytes, entry_off + 6, little) else {
+                    break;
+                };
+                (info, shndx)
+            } else {
+                let Some(&info) = bytes.get(entry_off + 12) else {
+                    break;
+                };
+                let Some(shndx) = read_u16_endian(bytes, entry_off + 14, little) else {
+                    break;
+                };
+                (info, shndx)
+            };
+            let binding = st_info >> 4;
+            if st_shndx == 0 || !matches!(binding, STB_GLOBAL | STB_WEAK) {
+                continue;
+            }
+            if cstr_eq(strtab, st_name as usize, symbol) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn macho_exports_symbol(bytes: &[u8], symbol: &[u8]) -> bool {
+    const FAT_MAGIC: u32 = 0xcafe_babe;
+    const FAT_MAGIC_64: u32 = 0xcafe_babf;
+
+    let Some(magic_be) = read_u32_be(bytes, 0) else {
+        return false;
+    };
+    if magic_be == FAT_MAGIC || magic_be == FAT_MAGIC_64 {
+        let Some(nfat) = read_u32_be(bytes, 4) else {
+            return false;
+        };
+        let nfat = usize::try_from(nfat).ok().unwrap_or(0);
+        if nfat == 0 || nfat > MAX_FAT_ARCHS {
+            return false;
+        }
+        let entry_size = if magic_be == FAT_MAGIC {
+            20usize
+        } else {
+            32usize
+        };
+        for idx in 0..nfat {
+            let base = 8 + idx * entry_size;
+            let (off, size) = if magic_be == FAT_MAGIC {
+                let Some(off) = read_u32_be(bytes, base + 8).map(|v| v as usize) else {
+                    return false;
+                };
+                let Some(size) = read_u32_be(bytes, base + 12).map(|v| v as usize) else {
+                    return false;
+                };
+                (off, size)
+            } else {
+                let Some(off) = read_u64_be(bytes, base + 8).and_then(|v| usize::try_from(v).ok())
+                else {
+                    return false;
+                };
+                let Some(size) =
+                    read_u64_be(bytes, base + 16).and_then(|v| usize::try_from(v).ok())
+                else {
+                    return false;
+                };
+                (off, size)
+            };
+            let Some(slice) = off.checked_add(size).and_then(|end| bytes.get(off..end)) else {
+                return false;
+            };
+            if !thin_macho_exports_symbol(slice, symbol) {
+                return false;
+            }
+        }
+        return true;
+    }
+    thin_macho_exports_symbol(bytes, symbol)
+}
+
+fn thin_macho_exports_symbol(bytes: &[u8], symbol: &[u8]) -> bool {
+    let Some(magic_be) = read_u32_be(bytes, 0) else {
+        return false;
+    };
+    let (is_64, little) = match magic_be {
+        0xfeed_facf => (true, false),
+        0xcffa_edfe => (true, true),
+        0xfeed_face => (false, false),
+        0xcefa_edfe => (false, true),
+        _ => return false,
+    };
+    let Some(ncmds) = read_u32_endian(bytes, 16, little) else {
+        return false;
+    };
+    let Some(sizeofcmds) = read_u32_endian(bytes, 20, little) else {
+        return false;
+    };
+    let header_len = if is_64 { 32usize } else { 28usize };
+    let cmds_end = header_len
+        .saturating_add(sizeofcmds as usize)
+        .min(bytes.len());
+
+    let mut prefixed = Vec::with_capacity(symbol.len() + 1);
+    prefixed.push(b'_');
+    prefixed.extend_from_slice(symbol);
+
+    const LC_SYMTAB: u32 = 0x0000_0002;
+    const LC_DYLD_INFO: u32 = 0x0000_0022;
+    const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+    const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
+
+    let mut offset = header_len;
+    for _ in 0..(ncmds as usize).min(MAX_LOAD_COMMANDS) {
+        if offset + 8 > cmds_end {
+            break;
+        }
+        let Some(cmd) = read_u32_endian(bytes, offset, little) else {
+            break;
+        };
+        let Some(cmdsize) = read_u32_endian(bytes, offset + 4, little).map(|v| v as usize) else {
+            break;
+        };
+        if cmdsize < 8 || offset.saturating_add(cmdsize) > cmds_end {
+            break;
+        }
+        match cmd {
+            LC_SYMTAB if cmdsize >= 24 => {
+                if macho_symtab_exports(bytes, offset, is_64, little, &prefixed, symbol) {
+                    return true;
+                }
+            }
+            LC_DYLD_EXPORTS_TRIE if cmdsize >= 16 => {
+                if let (Some(dataoff), Some(datasize)) = (
+                    read_u32_endian(bytes, offset + 8, little).map(|v| v as usize),
+                    read_u32_endian(bytes, offset + 12, little).map(|v| v as usize),
+                ) {
+                    if let Some(trie) = dataoff
+                        .checked_add(datasize)
+                        .and_then(|end| bytes.get(dataoff..end))
+                    {
+                        if macho_exports_trie_contains(trie, &prefixed)
+                            || macho_exports_trie_contains(trie, symbol)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            LC_DYLD_INFO | LC_DYLD_INFO_ONLY if cmdsize >= 48 => {
+                if let (Some(export_off), Some(export_size)) = (
+                    read_u32_endian(bytes, offset + 40, little).map(|v| v as usize),
+                    read_u32_endian(bytes, offset + 44, little).map(|v| v as usize),
+                ) {
+                    if let Some(trie) = export_off
+                        .checked_add(export_size)
+                        .and_then(|end| bytes.get(export_off..end))
+                    {
+                        if macho_exports_trie_contains(trie, &prefixed)
+                            || macho_exports_trie_contains(trie, symbol)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        offset += cmdsize;
+    }
+    false
+}
+
+fn macho_symtab_exports(
+    bytes: &[u8],
+    cmd_offset: usize,
+    is_64: bool,
+    little: bool,
+    prefixed: &[u8],
+    unprefixed: &[u8],
+) -> bool {
+    const N_STAB: u8 = 0xe0;
+    const N_TYPE: u8 = 0x0e;
+    const N_SECT: u8 = 0x0e;
+    const N_EXT: u8 = 0x01;
+
+    let Some(symoff) = read_u32_endian(bytes, cmd_offset + 8, little).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(nsyms) = read_u32_endian(bytes, cmd_offset + 12, little).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(stroff) = read_u32_endian(bytes, cmd_offset + 16, little).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(strsize) = read_u32_endian(bytes, cmd_offset + 20, little).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(strtab) = stroff
+        .checked_add(strsize)
+        .and_then(|end| bytes.get(stroff..end))
+    else {
+        return false;
+    };
+    let step = if is_64 { 16usize } else { 12usize };
+    for idx in 0..nsyms.min(MAX_SYMBOLS) {
+        let Some(entry) = idx
+            .checked_mul(step)
+            .and_then(|off| symoff.checked_add(off))
+        else {
+            break;
+        };
+        let Some(n_strx) = read_u32_endian(bytes, entry, little).map(|v| v as usize) else {
+            break;
+        };
+        let Some(&n_type) = bytes.get(entry + 4) else {
+            break;
+        };
+        let Some(&n_sect) = bytes.get(entry + 5) else {
+            break;
+        };
+        if (n_type & N_STAB) != 0
+            || (n_type & N_EXT) == 0
+            || (n_type & N_TYPE) != N_SECT
+            || n_sect == 0
+        {
+            continue;
+        }
+        if cstr_eq(strtab, n_strx, prefixed) || cstr_eq(strtab, n_strx, unprefixed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn macho_exports_trie_contains(trie: &[u8], target: &[u8]) -> bool {
+    if trie.is_empty() {
+        return false;
+    }
+    let mut node_off = 0usize;
+    let mut remaining = target;
+    for _ in 0..MAX_TRIE_DEPTH {
+        let Some((terminal_size, mut cursor)) = read_uleb128(trie, node_off) else {
+            return false;
+        };
+        if remaining.is_empty() {
+            return terminal_size > 0;
+        }
+        let Ok(term_len) = usize::try_from(terminal_size) else {
+            return false;
+        };
+        cursor = match cursor.checked_add(term_len) {
+            Some(next) if next < trie.len() => next,
+            _ => return false,
+        };
+        let child_count = trie[cursor];
+        cursor += 1;
+        let mut matched_child = None;
+        for _ in 0..child_count {
+            let edge_start = cursor;
+            while cursor < trie.len() && trie[cursor] != 0 {
+                cursor += 1;
+            }
+            if cursor >= trie.len() {
+                return false;
+            }
+            let edge = &trie[edge_start..cursor];
+            cursor += 1;
+            let Some((child_offset, next_cursor)) = read_uleb128(trie, cursor) else {
+                return false;
+            };
+            cursor = next_cursor;
+            if !edge.is_empty() && remaining.starts_with(edge) {
+                let Ok(next_node) = usize::try_from(child_offset) else {
+                    return false;
+                };
+                matched_child = Some((next_node, &remaining[edge.len()..]));
+                break;
+            }
+        }
+        match matched_child {
+            Some((next_node, next_remaining)) if next_node < trie.len() => {
+                node_off = next_node;
+                remaining = next_remaining;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn read_uleb128(bytes: &[u8], mut offset: usize) -> Option<(u64, usize)> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    for _ in 0..10 {
+        let byte = *bytes.get(offset)?;
+        offset += 1;
+        result |= u64::from(byte & 0x7f).checked_shl(shift)?;
+        if (byte & 0x80) == 0 {
+            return Some((result, offset));
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn pe_exports_symbol(bytes: &[u8], symbol: &[u8]) -> bool {
+    if bytes.get(..2) != Some(b"MZ") {
+        return false;
+    }
+    let Some(pe_off) = read_u32_le(bytes, 0x3c).and_then(|v| usize::try_from(v).ok()) else {
+        return false;
+    };
+    if bytes.get(pe_off..pe_off.saturating_add(4)) != Some(b"PE\0\0") {
+        return false;
+    }
+    let coff = pe_off + 4;
+    let Some(num_sections) = read_u16_le(bytes, coff + 2).map(usize::from) else {
+        return false;
+    };
+    let Some(opt_size) = read_u16_le(bytes, coff + 16).map(usize::from) else {
+        return false;
+    };
+    let opt = coff + 20;
+    let Some(opt_magic) = read_u16_le(bytes, opt) else {
+        return false;
+    };
+    let (rva_count_off, export_dir_off) = match opt_magic {
+        0x010b => (92usize, 96usize),
+        0x020b => (108usize, 112usize),
+        _ => return false,
+    };
+    if opt_size < export_dir_off + 8 {
+        return false;
+    }
+    let Some(num_rvas) = read_u32_le(bytes, opt + rva_count_off) else {
+        return false;
+    };
+    if num_rvas == 0 {
+        return false;
+    }
+    let Some(export_rva) = read_u32_le(bytes, opt + export_dir_off) else {
+        return false;
+    };
+    let Some(export_size) = read_u32_le(bytes, opt + export_dir_off + 4) else {
+        return false;
+    };
+    if export_rva == 0 || export_size == 0 {
+        return false;
+    }
+
+    let sec_table = opt + opt_size;
+    let mut sections = Vec::with_capacity(num_sections.min(MAX_SECTIONS));
+    for idx in 0..num_sections.min(MAX_SECTIONS) {
+        let s = sec_table + idx * 40;
+        let Some(vaddr) = read_u32_le(bytes, s + 12) else {
+            break;
+        };
+        let Some(raw_size) = read_u32_le(bytes, s + 16) else {
+            break;
+        };
+        let Some(raw_ptr) = read_u32_le(bytes, s + 20) else {
+            break;
+        };
+        sections.push((vaddr, raw_size, raw_ptr));
+    }
+    let rva_to_off = |rva: u32| -> Option<usize> {
+        for &(vaddr, raw_size, raw_ptr) in &sections {
+            if let Some(delta) = rva.checked_sub(vaddr) {
+                if delta < raw_size {
+                    return raw_ptr
+                        .checked_add(delta)
+                        .and_then(|v| usize::try_from(v).ok());
+                }
+            }
+        }
+        None
+    };
+
+    let Some(dir_off) = rva_to_off(export_rva) else {
+        return false;
+    };
+    let Some(num_names) = read_u32_le(bytes, dir_off + 24).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(names_rva) = read_u32_le(bytes, dir_off + 32) else {
+        return false;
+    };
+    let Some(names_off) = rva_to_off(names_rva) else {
+        return false;
+    };
+    for idx in 0..num_names.min(MAX_SYMBOLS) {
+        let Some(slot) = idx
+            .checked_mul(4)
+            .and_then(|off| names_off.checked_add(off))
+        else {
+            break;
+        };
+        let Some(name_rva) = read_u32_le(bytes, slot) else {
+            break;
+        };
+        let Some(name_off) = rva_to_off(name_rva) else {
+            continue;
+        };
+        if cstr_eq(bytes, name_off, symbol) {
+            return true;
+        }
+    }
+    false
+}
+
+fn cstr_eq(buf: &[u8], start: usize, expected: &[u8]) -> bool {
+    let Some(tail) = buf.get(start..) else {
+        return false;
+    };
+    let len = tail
+        .iter()
+        .take(MAX_SYMBOL_NAME_BYTES)
+        .position(|&b| b == 0)
+        .unwrap_or_else(|| tail.len().min(MAX_SYMBOL_NAME_BYTES));
+    &tail[..len] == expected
+}
+
+fn read_u16_le(bytes: &[u8], at: usize) -> Option<u16> {
+    let raw: [u8; 2] = bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(raw))
+}
+
+fn read_u32_le(bytes: &[u8], at: usize) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(raw))
+}
+
+fn read_u32_be(bytes: &[u8], at: usize) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_be_bytes(raw))
+}
+
+fn read_u64_be(bytes: &[u8], at: usize) -> Option<u64> {
+    let raw: [u8; 8] = bytes.get(at..at.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_be_bytes(raw))
+}
+
+fn read_u16_endian(bytes: &[u8], at: usize, little: bool) -> Option<u16> {
+    let raw: [u8; 2] = bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+    Some(if little {
+        u16::from_le_bytes(raw)
+    } else {
+        u16::from_be_bytes(raw)
+    })
+}
+
+fn read_u32_endian(bytes: &[u8], at: usize, little: bool) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(if little {
+        u32::from_le_bytes(raw)
+    } else {
+        u32::from_be_bytes(raw)
+    })
+}
+
+fn read_u64_endian(bytes: &[u8], at: usize, little: bool) -> Option<u64> {
+    let raw: [u8; 8] = bytes.get(at..at.checked_add(8)?)?.try_into().ok()?;
+    Some(if little {
+        u64::from_le_bytes(raw)
+    } else {
+        u64::from_be_bytes(raw)
+    })
+}

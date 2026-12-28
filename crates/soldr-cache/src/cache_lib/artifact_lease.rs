@@ -33,8 +33,7 @@
 
 use crate::cache_lib::cargo_lock::lock_is_held;
 use crate::cache_lib::path_safety::is_link_or_reparse;
-use crate::cache_lib::target_registry::strip_verbatim_prefix;
-use crate::core::EnvKey;
+use crate::core::{EnvKey, NormalizedPath};
 use crate::platform::fs::identity::file_identity;
 use crate::platform::fs::permissions::{mode, restore_mode};
 use crate::platform::host::facts::{os, HostOs};
@@ -116,17 +115,13 @@ pub(crate) fn host_folds_case() -> bool {
 }
 
 /// The bytes that are hashed for an already-resolved path. `fold_case` is set
-/// on Windows and macOS, whose usual volumes ignore case.
+/// on Windows and macOS, whose usual volumes ignore case. Routed through
+/// [`NormalizedPath`] so verbatim-prefix stripping, case-folding, and lossless
+/// non-UTF-8 encoding live in one place (soldr#5600).
 pub(crate) fn hash_input(resolved: &Path, fold_case: bool) -> Vec<u8> {
-    let Some(text) = resolved.to_str() else {
-        return resolved.as_os_str().as_encoded_bytes().to_vec();
-    };
-    let text = strip_verbatim_prefix(text);
-    if fold_case {
-        text.to_lowercase().into_bytes()
-    } else {
-        text.as_bytes().to_vec()
-    }
+    NormalizedPath::with_platform(resolved, false, fold_case)
+        .key_bytes()
+        .to_vec()
 }
 
 fn lock_file_name_for(resolved: &Path, fold_case: bool) -> String {

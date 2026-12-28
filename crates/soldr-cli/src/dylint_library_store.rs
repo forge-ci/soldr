@@ -63,21 +63,30 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
         {
             return None;
         }
-        let library_label = match library.strip_prefix(workspace_root) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-            Err(_) => library.file_name()?.to_string_lossy().into_owned(),
+        let library_rel = match library.strip_prefix(workspace_root) {
+            Ok(rel) => crate::core::WorkspaceRelPath::parse(rel).ok()?,
+            Err(_) => crate::core::WorkspaceRelPath::parse(library.file_name()?).ok()?,
         };
-        hash_input(&mut hasher, b"library", library_label.as_bytes());
+        hash_input(
+            &mut hasher,
+            b"library",
+            library_rel.as_portable_str().as_bytes(),
+        );
         hash_input(&mut hasher, b"manifest", &manifest);
         hash_input(&mut hasher, b"lock", &lock);
         for ancestor in library.ancestors() {
             for name in [".cargo/config", ".cargo/config.toml"] {
                 let config_path = ancestor.join(name);
-                let label = match config_path.strip_prefix(workspace_root) {
-                    Ok(rel) => format!("workspace:{}", rel.to_string_lossy().replace('\\', "/")),
-                    Err(_) => config_path.to_string_lossy().into_owned(),
+                let label_bytes = match config_path.strip_prefix(workspace_root) {
+                    Ok(rel) => {
+                        let rel = crate::core::WorkspaceRelPath::parse(rel).ok()?;
+                        format!("workspace:{}", rel.as_portable_str()).into_bytes()
+                    }
+                    Err(_) => crate::core::NormalizedPath::new(&config_path)
+                        .key_bytes()
+                        .to_vec(),
                 };
-                hash_cargo_config(&mut hasher, &config_path, label.as_bytes())?;
+                hash_cargo_config(&mut hasher, &config_path, &label_bytes)?;
             }
         }
         for name in &KEY_FILES[1..] {
@@ -101,13 +110,15 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
     {
         for name in ["config", "config.toml"] {
             let config_path = root.join(name);
-            hash_cargo_config(
-                &mut hasher,
-                &config_path,
-                config_path.as_os_str().as_encoded_bytes(),
-            )?;
+            let normalized = crate::core::NormalizedPath::new(&config_path);
+            hash_cargo_config(&mut hasher, &config_path, normalized.key_bytes())?;
         }
     }
+    hash_closure_environment(&mut hasher);
+    Some(hasher.finalize().to_hex())
+}
+
+fn hash_closure_environment(hasher: &mut Sha256Hasher) {
     let mut variables: Vec<_> = crate::core::snapshot_vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
@@ -124,18 +135,21 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
             {
                 return false;
             }
-            name.starts_with("CARGO_") || name.starts_with("RUSTUP_")
+            name.starts_with("CARGO_")
+                || name.starts_with("RUSTUP_")
+                || name == "PKG_CONFIG"
+                || name.starts_with("PKG_CONFIG_")
+                || name.starts_with("HOST_PKG_CONFIG_")
+                || matches!(
+                    name.as_ref(),
+                    "SOLDR_GNU_LINUX_SYSROOT" | "SOLDR_MUSL_LINUX_SYSROOT"
+                )
         })
         .collect();
     variables.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, value) in variables {
-        hash_input(
-            &mut hasher,
-            name.as_encoded_bytes(),
-            value.as_encoded_bytes(),
-        );
+        hash_input(hasher, name.as_encoded_bytes(), value.as_encoded_bytes());
     }
-    Some(hasher.finalize().to_hex())
 }
 
 fn write_closure_cache(path: &Path, cache: &ClosureCache) -> std::io::Result<()> {
@@ -176,7 +190,7 @@ fn hash_input(hasher: &mut Sha256Hasher, name: &[u8], bytes: &[u8]) {
 /// soldr#5135).
 fn hash_workspace_rel_path(hasher: &mut Sha256Hasher, rel: &crate::core::WorkspaceRelPath) {
     hasher.update(b"\0lib\0");
-    hasher.update(rel.to_portable_string().as_bytes());
+    hasher.update(rel.as_portable_str().as_bytes());
 }
 
 /// Files whose content decides what a lint library's build tree contains.
@@ -206,7 +220,7 @@ fn store_dir_for_target(
     triple: &str,
 ) -> Option<PathBuf> {
     let inputs = StoreInputs::resolve(workspace_root)?;
-    Some(inputs.store_dir(store_root, channel, triple))
+    inputs.store_dir(store_root, channel, triple)
 }
 
 /// The target-independent half of a store key: the lint libraries and
@@ -270,7 +284,7 @@ impl StoreInputs {
         Some(Self { libraries, closure })
     }
 
-    fn store_dir(&self, store_root: &Path, channel: &str, triple: &str) -> PathBuf {
+    fn store_dir(&self, store_root: &Path, channel: &str, triple: &str) -> Option<PathBuf> {
         let Self { libraries, closure } = self;
         let mut hasher = Sha256Hasher::new();
         hasher.update(b"soldr-dylint-libraries-v2\0");
@@ -279,20 +293,21 @@ impl StoreInputs {
         hasher.update(triple.as_bytes());
         hasher.update(closure.as_bytes());
         for library in libraries {
-            // The key names the library by its portable relative directory name
-            // via `WorkspaceRelPath`, never by its checkout-absolute path: a
-            // subtree worker roots the repository one level down (`sub/dylints/one`
-            // instead of `dylints/one`), and the bytes are identical, so keying
-            // on an absolute path made it rebuild the whole 350 MB tree for a
-            // layout difference alone. Two libraries in one workspace can never
-            // share a directory name.
+            // soldr#4238 / soldr#5600: portable library names MUST parse as
+            // `WorkspaceRelPath`; invalid, non-UTF-8, or ambiguous names
+            // decline shared-store reuse rather than falling back to raw bytes.
             let name = library.file_name().unwrap_or_else(|| library.as_os_str());
-            if let Ok(rel) = crate::core::WorkspaceRelPath::parse(name) {
-                hash_workspace_rel_path(&mut hasher, &rel);
-            } else {
-                hasher.update(b"\0lib\0");
-                hasher.update(name.to_string_lossy().replace('\\', "/").as_bytes());
-            }
+            let rel = match crate::core::WorkspaceRelPath::parse(name) {
+                Ok(rel) => rel,
+                Err(error) => {
+                    eprintln!(
+                        "soldr: declining shared Dylint library store for non-portable library path {} ({error})",
+                        library.display()
+                    );
+                    return None;
+                }
+            };
+            hash_workspace_rel_path(&mut hasher, &rel);
             for name in KEY_FILES {
                 hasher.update(b"\0file\0");
                 hasher.update(name.as_bytes());
@@ -307,7 +322,7 @@ impl StoreInputs {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        store_root.join(format!("{channel}-{triple}-{key}"))
+        Some(store_root.join(format!("{channel}-{triple}-{key}")))
     }
 }
 
@@ -789,7 +804,9 @@ pub(crate) fn share_library_build(
         // compiled set of lint cdylibs instead of rebuilding them N times
         // (soldr#4519 P0.0 S3).
         let host_triple = crate::pyo3_detect::host_triple();
-        let store = inputs.store_dir(&store_root, channel, host_triple);
+        let Some(store) = inputs.store_dir(&store_root, channel, host_triple) else {
+            return Ok(None);
+        };
         // Per-key lock (soldr#4318, soldr#4488): other keys proceed in
         // parallel, and contention waits rather than falling back to a local
         // rebuild. The caller keeps the lock (shared for `--no-build` readers,

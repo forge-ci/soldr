@@ -301,7 +301,7 @@ pub(super) async fn build_rustc_compile_context_async(
 /// without the other makes the compile cacheable but its output set
 /// incomplete. Keep both gates in lockstep: soldr#2349 removed the
 /// non-Windows-only restriction from both sides together.
-fn is_dylint_cdylib_args(args: &crate::depgraph::RustcParsedArgs) -> bool {
+pub(super) fn is_dylint_cdylib_args(args: &crate::depgraph::RustcParsedArgs) -> bool {
     args.crate_types == ["cdylib"]
         && args.target.is_none()
         && args.extra_filename.as_deref().is_none_or(str::is_empty)

@@ -45,6 +45,7 @@ mod no_unleased_remove_dir_all_lint;
 mod offline_root_guard;
 mod phase5_contract;
 mod piped_child_drain_lint;
+mod portable_cache_key_path_guard;
 mod process_isolation_lint;
 mod replay_nextest;
 mod replay_nextest_windows;

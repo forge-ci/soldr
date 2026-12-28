@@ -29,6 +29,11 @@ pub fn dylint_env_affects_output(name: &str) -> bool {
         || name == "CLIPPY_DISABLE_DOCS_LINKS"
         // Lint libraries run in-process and may read `CARGO_*` untracked (#1806).
         || zccache_core::key_env::is_conservatively_keyed_cargo_env(name)
+        // Build-script / sysroot / pkg-config env affects Dylint library & check runs (soldr#5656).
+        || zccache_core::key_env::is_pkg_config_env(name)
+        || zccache_core::key_env::SYSROOT_ENV_KEYED
+            .iter()
+            .any(|(known, _)| *known == name)
         || name == DYLINT_CACHE_INPUT_HASH_ENV
 }
 

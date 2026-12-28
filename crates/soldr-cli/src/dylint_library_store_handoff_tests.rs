@@ -3,7 +3,8 @@ use super::*;
 fn library(dir: &Path, name: &str, content: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, content).unwrap();
+    let bytes = soldr_core::test_util::synthetic_elf_cdylib(true, content.as_bytes());
+    std::fs::write(&path, bytes).unwrap();
     path
 }
 
@@ -75,11 +76,31 @@ fn copies_survive_a_republished_store_and_are_reused_by_content() {
     let again = publish(&root, std::slice::from_ref(&one)).unwrap();
     assert_eq!(first.libraries, again.libraries);
 
-    std::fs::write(&one, "second").unwrap();
+    let first_bytes = soldr_core::test_util::synthetic_elf_cdylib(true, b"first");
+    let second_bytes = soldr_core::test_util::synthetic_elf_cdylib(true, b"second");
+    std::fs::write(&one, &second_bytes).unwrap();
     let second = publish(&root, &[one]).unwrap();
     assert_ne!(first.libraries, second.libraries);
-    assert_eq!(std::fs::read(&first.libraries[0]).unwrap(), b"first");
-    assert_eq!(std::fs::read(&second.libraries[0]).unwrap(), b"second");
+    assert_eq!(std::fs::read(&first.libraries[0]).unwrap(), first_bytes);
+    assert_eq!(std::fs::read(&second.libraries[0]).unwrap(), second_bytes);
+}
+
+/// soldr#5656 RED -> GREEN: a symbol-less stub dylib must be rejected by
+/// `publish` rather than cached into `<root>/dylint/published/`.
+#[test]
+fn symbol_less_stub_dylib_is_refused_by_handoff_publish() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().join("published");
+    let stub = tmp.path().join("libsoldr_dylints@nightly.dylib");
+    std::fs::write(
+        &stub,
+        soldr_core::test_util::synthetic_macho_cdylib(false, &vec![0u8; 16 * 1024]),
+    )
+    .unwrap();
+    match publish(&root, &[stub]) {
+        Ok(_) => panic!("stub dylib must be rejected"),
+        Err(err) => assert!(err.to_string().contains("dylint_version"), "{err}"),
+    }
 }
 
 #[test]
@@ -96,14 +117,23 @@ fn pruning_keeps_copies_a_check_still_loads() {
     let root = tmp.path().join("published");
     let source = library(tmp.path(), "libone@nightly.so", "in use");
     let in_use = publish(&root, std::slice::from_ref(&source)).unwrap();
-    std::fs::write(&source, "idle").unwrap();
+    std::fs::write(
+        &source,
+        soldr_core::test_util::synthetic_elf_cdylib(true, b"idle"),
+    )
+    .unwrap();
     let idle = publish(&root, std::slice::from_ref(&source))
         .unwrap()
         .libraries;
     for generation in 0..KEEP_PUBLISHED {
         // Entries are ordered by when they were last used.
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(&source, format!("newer {generation}")).unwrap();
+        let tag = format!("newer {generation}");
+        std::fs::write(
+            &source,
+            soldr_core::test_util::synthetic_elf_cdylib(true, tag.as_bytes()),
+        )
+        .unwrap();
         publish(&root, std::slice::from_ref(&source)).unwrap();
     }
     assert!(in_use.libraries[0].is_file());
