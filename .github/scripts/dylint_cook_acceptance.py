@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import runpy
 import subprocess
@@ -16,9 +17,18 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerOptions,
+    ContainerCopyPath,
+    ContainerName,
+    ContainerPath,
+    DockerExecRequest,
     GitClient,
     GitOptions,
+    HostCopyPath,
     OptionalLocks,
+    OutputLimits,
+    StdioMode,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -189,7 +199,59 @@ class CookRow:
     misses: object
 
 
-def _acceptance() -> int:  # noqa: C901
+@dataclass(frozen=True)
+class _CookRun:
+    returncode: int
+    output_lines: list[str]
+
+
+async def _run_cook_in_docker_async(runner_container: str, workdir: str) -> _CookRun:
+    docker = AsyncDockerClient(
+        AsyncDockerOptions(
+            cwd=ROOT,
+            deadline_secs=7200.0,
+            output_limits=OutputLimits(
+                max_stdout_bytes=512 * 1024 * 1024,
+                max_stderr_bytes=64 * 1024 * 1024,
+            ),
+        )
+    )
+    payload = BASH.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    output_lines: list[str] = []
+    stream = await docker.stream_exec(
+        DockerExecRequest(
+            container=ContainerName(runner_container),
+            command=("bash", "-s"),
+            interactive=True,
+            workdir=ContainerPath(workdir),
+            stdin_bytes=payload,
+        ),
+        deadline_secs=7200.0,
+        merge_stderr=True,
+        cwd=ROOT,
+    )
+    async with stream:
+        async for line in stream:
+            output_lines.append(line)
+            print(line, end="", flush=True)
+        summary = await stream.finish(check=False)
+    await docker.cp(
+        ContainerCopyPath(
+            ContainerName(runner_container),
+            ContainerPath("/tmp/dylint-cook/diagnostics/."),
+        ),
+        HostCopyPath(
+            _env.get(EnvKey.RUNNER_TEMP, str(ROOT / "target"))
+            + "/dylint-cook-diagnostics"
+        ),
+        stdio_mode=StdioMode.INHERIT,
+        deadline_secs=120.0,
+        check=False,
+    )
+    return _CookRun(returncode=summary.returncode, output_lines=output_lines)
+
+
+def _acceptance() -> int:
     common = GitClient(
         ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
     ).git_common_dir(absolute=True)
@@ -224,44 +286,9 @@ def _acceptance() -> int:  # noqa: C901
     )
     if build.returncode:
         return build.returncode
-    command = [
-        "docker",
-        "exec",
-        "-i",
-        "-w",
-        workdir,
-        runner_container,
-        "bash",
-        "-s",
-    ]
-    output_lines: list[str] = []
-    with subprocess.Popen(
-        command,
-        cwd=ROOT,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    ) as process:
-        assert process.stdin is not None
-        assert process.stdout is not None
-        process.stdin.write(BASH)
-        process.stdin.close()
-        for line in process.stdout:
-            output_lines.append(line)
-            print(line, end="", flush=True)
-        returncode = process.wait()
-    subprocess.run(
-        [
-            "docker",
-            "cp",
-            f"{runner_container}:/tmp/dylint-cook/diagnostics/.",
-            _env.get(EnvKey.RUNNER_TEMP, str(ROOT / "target"))
-            + "/dylint-cook-diagnostics",
-        ],
-        check=False,
-    )
+    run_result = asyncio.run(_run_cook_in_docker_async(runner_container, workdir))
+    returncode = run_result.returncode
+    output_lines = run_result.output_lines
     if returncode:
         return returncode
     rows: list[CookRow] = []

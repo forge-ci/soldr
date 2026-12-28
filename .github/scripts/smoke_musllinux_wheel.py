@@ -14,14 +14,27 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
-import subprocess
+import asyncio
 import sys
 from pathlib import Path
 
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parents[1]
+for _p in (_SCRIPT_DIR, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerManifest,
+    BindMount,
+    ContainerPath,
+    DockerEnvVar,
+    DockerRunRequest,
+    ImageRef,
+    StdioMode,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     normalized_release_version,
 )
@@ -51,31 +64,63 @@ class MusllinuxWheelSmokeError(RuntimeError):
     """The Alpine wheel smoke could not mount the staged release wheels."""
 
 
+def _make_client() -> AsyncDockerClient:
+    return AsyncDockerClient()
+
+
 def expected_version(version: str) -> str:
     return normalized_release_version(version)
 
 
-def docker_command(*, expected: str, dist: Path) -> list[str]:
+def _smoke_request(*, expected: str, dist: Path) -> DockerRunRequest:
     resolved_dist = dist.resolve()
-    return [
-        "docker",
-        "run",
-        "--rm",
-        "-e",
-        f"EXPECTED_VERSION={expected}",
-        "-v",
-        f"{resolved_dist}:/dist:ro",
-        ALPINE_IMAGE,
-        "sh",
-        "-euxc",
-        ALPINE_SMOKE,
-    ]
+    return DockerRunRequest(
+        image=ImageRef(ALPINE_IMAGE),
+        command=("sh", "-euxc", ALPINE_SMOKE),
+        remove=True,
+        env_vars=(DockerEnvVar("EXPECTED_VERSION", expected),),
+        bind_mounts=(
+            BindMount(
+                source=str(resolved_dist),
+                target=ContainerPath("/dist"),
+                read_only=True,
+            ),
+        ),
+    )
 
 
-def smoke_musllinux_wheel(*, expected: str, dist: Path) -> None:
+def docker_command(*, expected: str, dist: Path) -> list[str]:
+    return list(
+        AsyncDockerManifest().render(_smoke_request(expected=expected, dist=dist)).argv
+    )
+
+
+async def smoke_musllinux_wheel_async(
+    *,
+    expected: str,
+    dist: Path,
+    client: AsyncDockerClient | None = None,
+) -> None:
     if not dist.is_dir():
         raise MusllinuxWheelSmokeError(f"wheel dist directory does not exist: {dist}")
-    subprocess.run(docker_command(expected=expected, dist=dist), check=True)
+    docker = client or _make_client()
+    await docker.run(
+        _smoke_request(expected=expected, dist=dist),
+        deadline_secs=600.0,
+        stdio_mode=StdioMode.INHERIT,
+        check=True,
+    )
+
+
+def smoke_musllinux_wheel(
+    *,
+    expected: str,
+    dist: Path,
+    client: AsyncDockerClient | None = None,
+) -> None:
+    asyncio.run(
+        smoke_musllinux_wheel_async(expected=expected, dist=dist, client=client)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             expected=expected_version(args.expected_version),
             dist=args.dist,
         )
-    except (MusllinuxWheelSmokeError, OSError, subprocess.CalledProcessError) as error:
+    except (MusllinuxWheelSmokeError, AsyncDockerError, OSError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

@@ -37,16 +37,35 @@ not distorted by Windows bind-mount behavior.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
-import subprocess
 import sys
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerOptions,
+    BindMount,
+    ContainerPath,
+    DockerBuildRequest,
+    DockerRunRequest,
+    ImageRef,
+    OutputLimits,
+    StdioMode,
+    VolumeMount,
+    VolumeName,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -930,25 +949,50 @@ def on_github_actions() -> bool:
     return _env.flag(EnvKey.GITHUB_ACTIONS)
 
 
-def docker_available() -> bool:
-    try:
-        result = subprocess.run(
-            ["docker", "info"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=20,
+def _make_docker_client() -> AsyncDockerClient:
+    return AsyncDockerClient(
+        AsyncDockerOptions(
+            deadline_secs=7200.0,
+            output_limits=OutputLimits(
+                max_stdout_bytes=512 * 1024 * 1024,
+                max_stderr_bytes=64 * 1024 * 1024,
+            ),
         )
-    except (OSError, subprocess.TimeoutExpired):
+    )
+
+
+async def docker_available_async(*, client: AsyncDockerClient | None = None) -> bool:
+    docker = client or _make_docker_client()
+    try:
+        result = await docker.info(deadline_secs=20.0, check=False)
+    except AsyncDockerError:
         return False
     return result.returncode == 0
 
 
-def build_image(image: str) -> int:
-    return subprocess.run(
-        ["docker", "build", "-f", str(DOCKERFILE), "-t", image, str(REPO_ROOT)],
+def docker_available() -> bool:
+    return asyncio.run(docker_available_async())
+
+
+async def build_image_async(
+    image: str, *, client: AsyncDockerClient | None = None
+) -> int:
+    docker = client or _make_docker_client()
+    result = await docker.build(
+        DockerBuildRequest(
+            tag=ImageRef(image),
+            dockerfile=str(DOCKERFILE),
+            context_path=str(REPO_ROOT),
+        ),
+        deadline_secs=3600.0,
+        stdio_mode=StdioMode.INHERIT,
         check=False,
-    ).returncode
+    )
+    return result.returncode
+
+
+def build_image(image: str) -> int:
+    return asyncio.run(build_image_async(image))
 
 
 def _diagnostic_list(line: str, prefix: str) -> "list[str] | None":
@@ -964,73 +1008,60 @@ def _diagnostic_list(line: str, prefix: str) -> "list[str] | None":
     return decoded if isinstance(decoded, list) else None
 
 
-def run_harness(  # noqa: C901
-    image: str, volumes: list[str], tracker: "PhaseTracker | None" = None
+async def run_harness_async(
+    image: str,
+    volumes: list[str],
+    tracker: "PhaseTracker | None" = None,
+    *,
+    client: AsyncDockerClient | None = None,
 ) -> "tuple[int, WarmResult | None, list[str] | None, frozenset[str] | None]":
-    cmd = [
-        "docker",
-        "run",
-        "--rm",
-        "--init",
-        "-i",
-        "-v",
-        f"{REPO_ROOT}:/work",
-        "-v",
-        f"{volumes[0]}:/work/target",
-        "-v",
-        f"{volumes[1]}:/root/.cargo",
-        "-v",
-        f"{volumes[2]}:/root/.soldr",
-        "-v",
-        f"{volumes[3]}:/tmp/soldr-cacheability",
-        "-w",
-        "/work",
-        image,
-        "bash",
-        "-s",
-    ]
-    print("+ " + " ".join(cmd), flush=True)
-    # Long-lived by design: the recipe is written to stdin and output is
-    # streamed back for phase tracking over a ~40-minute run.
-    # pylint: disable-next=consider-using-with
-    process = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+    docker = client or _make_docker_client()
+    payload = BASH_SCRIPT.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    request = DockerRunRequest(
+        image=ImageRef(image),
+        command=("bash", "-s"),
+        remove=True,
+        init=True,
+        interactive=True,
+        bind_mounts=(BindMount(source=str(REPO_ROOT), target=ContainerPath("/work")),),
+        volume_mounts=(
+            VolumeMount(VolumeName(volumes[0]), ContainerPath("/work/target")),
+            VolumeMount(VolumeName(volumes[1]), ContainerPath("/root/.cargo")),
+            VolumeMount(VolumeName(volumes[2]), ContainerPath("/root/.soldr")),
+            VolumeMount(
+                VolumeName(volumes[3]), ContainerPath("/tmp/soldr-cacheability")
+            ),
+        ),
+        workdir=ContainerPath("/work"),
+        stdin_bytes=payload,
     )
-    assert process.stdin is not None
-    assert process.stdout is not None
-
-    try:
-        payload = BASH_SCRIPT.replace("\r\n", "\n").replace("\r", "\n")
-        process.stdin.write(payload.encode("utf-8"))
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
+    plan = docker.manifest.render(request, deadline_secs=7200.0)
+    print("+ " + " ".join(plan.argv), flush=True)
 
     result: WarmResult | None = None
     warm_miss_units: list[str] | None = None
     first_party: frozenset[str] | None = None
     tail: deque[str] = deque(maxlen=80)
-    for raw_line in process.stdout:
-        line = raw_line.decode("utf-8", errors="replace")
-        if tracker is not None:
-            control = tracker.feed(line)
-            if control:
-                print(control, flush=True)
-        print(line, end="", flush=True)
-        tail.append(line)
-        if line.startswith("CACHEABILITY_RESULT "):
-            payload = line.removeprefix("CACHEABILITY_RESULT ").strip()
-            result = WarmResult.from_json(json.loads(payload))
-        elif line.startswith("CACHEABILITY_WARM_MISSES "):
-            warm_miss_units = _diagnostic_list(line, "CACHEABILITY_WARM_MISSES ")
-        elif line.startswith("CACHEABILITY_WORKSPACE_METADATA "):
-            targets = _diagnostic_list(line, "CACHEABILITY_WORKSPACE_METADATA ")
-            first_party = None if targets is None else first_party_units(targets)
+    stream = await docker.stream_run(request, deadline_secs=7200.0, merge_stderr=True)
+    async with stream:
+        async for line in stream:
+            if tracker is not None:
+                control = tracker.feed(line)
+                if control:
+                    print(control, flush=True)
+            print(line, end="", flush=True)
+            tail.append(line)
+            if line.startswith("CACHEABILITY_RESULT "):
+                payload_text = line.removeprefix("CACHEABILITY_RESULT ").strip()
+                result = WarmResult.from_json(json.loads(payload_text))
+            elif line.startswith("CACHEABILITY_WARM_MISSES "):
+                warm_miss_units = _diagnostic_list(line, "CACHEABILITY_WARM_MISSES ")
+            elif line.startswith("CACHEABILITY_WORKSPACE_METADATA "):
+                targets = _diagnostic_list(line, "CACHEABILITY_WORKSPACE_METADATA ")
+                first_party = None if targets is None else first_party_units(targets)
+        summary = await stream.finish(check=False)
 
-    code = process.wait()
+    code = summary.returncode
     if tracker is not None and code == 0:
         # Leave the phase open on failure so the summary can name it.
         tracker.finish()
@@ -1041,21 +1072,32 @@ def run_harness(  # noqa: C901
     return code, result, warm_miss_units, first_party
 
 
+def run_harness(
+    image: str, volumes: list[str], tracker: "PhaseTracker | None" = None
+) -> "tuple[int, WarmResult | None, list[str] | None, frozenset[str] | None]":
+    return asyncio.run(run_harness_async(image, volumes, tracker))
+
+
+async def remove_volumes_async(
+    volumes: list[str], *, client: AsyncDockerClient | None = None
+) -> None:
+    docker = client or _make_docker_client()
+    await docker.volume_remove(
+        tuple(VolumeName(v) for v in volumes),
+        force=True,
+        stdio_mode=StdioMode.INHERIT,
+        deadline_secs=120.0,
+        check=False,
+    )
+
+
 def remove_volumes(volumes: list[str]) -> None:
-    subprocess.run(["docker", "volume", "rm", "--force", *volumes], check=False)
+    asyncio.run(remove_volumes_async(volumes))
 
 
-def main(argv: list[str]) -> int:  # noqa: C901
-    args = parse_args(argv)
-    if args.explain_report is not None:
-        # Before the Docker check: this runs *inside* the container, where
-        # there is no Docker daemon to reach.
-        label, path = args.explain_report
-        return emit_report_explanation(label, path)
-    if args.memory_pressure is not None:
-        # Same reason as above: inside the container, no Docker to reach.
-        return emit_memory_pressure(args.memory_pressure)
-    if not docker_available():
+async def _main_async(args: argparse.Namespace) -> int:
+    docker = _make_docker_client()
+    if not await docker_available_async(client=docker):
         print(
             "error: docker is not available or the daemon is not reachable",
             file=sys.stderr,
@@ -1075,16 +1117,13 @@ def main(argv: list[str]) -> int:  # noqa: C901
 
     tracker = PhaseTracker(emit_groups=on_github_actions())
     try:
-        # soldr#1978 item 4: the image build is a phase in its own right --
-        # `--pull` with no layer cache means it can dominate a run, and until
-        # now it was indistinguishable from the acceptance it precedes.
         build_started = time.monotonic()
-        image_code = build_image(args.image)
+        image_code = await build_image_async(args.image, client=docker)
         tracker.record("docker build", time.monotonic() - build_started)
         if image_code != 0:
             return image_code
-        code, result, warm_miss_units, first_party = run_harness(
-            args.image, volumes, tracker
+        code, result, warm_miss_units, first_party = await run_harness_async(
+            args.image, volumes, tracker, client=docker
         )
         if code != 0:
             return code
@@ -1104,10 +1143,6 @@ def main(argv: list[str]) -> int:  # noqa: C901
         )
         return 0
     finally:
-        # The summary matters most when something failed, so it is written
-        # here rather than on the success path: `failed_phase` names the
-        # stage that was still open, which is the fact a single opaque step
-        # could never give you.
         failed_phase = tracker.failed or tracker.current
         tracker.finish()
         write_step_summary(tracker.summary_markdown(failed_phase))
@@ -1116,7 +1151,20 @@ def main(argv: list[str]) -> int:  # noqa: C901
         if args.keep_volumes:
             print("Keeping Docker volumes for inspection.")
         else:
-            remove_volumes(volumes)
+            await remove_volumes_async(volumes, client=docker)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    if args.explain_report is not None:
+        # Before the Docker check: this runs *inside* the container, where
+        # there is no Docker daemon to reach.
+        label, path = args.explain_report
+        return emit_report_explanation(label, path)
+    if args.memory_pressure is not None:
+        # Same reason as above: inside the container, no Docker to reach.
+        return emit_memory_pressure(args.memory_pressure)
+    return asyncio.run(_main_async(args))
 
 
 if __name__ == "__main__":

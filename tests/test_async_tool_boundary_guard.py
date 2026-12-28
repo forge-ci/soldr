@@ -35,8 +35,12 @@ def test_live_repository_passes_zero_zero_raw_git_gh_and_audits_async_github() -
     assert "ci/_tools/async_github_manifest.py" in migrated_rels
     assert "ci/_tools/async_git.py" in migrated_rels
     assert "ci/_tools/async_git_manifest.py" in migrated_rels
+    assert "ci/_tools/async_docker.py" in migrated_rels
+    assert "ci/_tools/async_docker_manifest.py" in migrated_rels
+    assert "ci/_tools/async_docker_types.py" in migrated_rels
     assert guard.RAW_GIT_BASELINE == {}
     assert guard.RAW_GH_BASELINE == {}
+    assert guard.RAW_DOCKER_BASELINE == {}
     assert guard.check_tree(ROOT) == []
 
 
@@ -136,5 +140,100 @@ def render(p: Path) -> Path:
 """
     manifest_violations = guard.audit_python_async_source(
         "ci/_tools/async_github_manifest.py", bad_manifest
+    )
+    assert any(".resolve()" in v for v in manifest_violations)
+
+
+def test_raw_docker_dockercli_podman_and_vararg_fixtures_fail_red(
+    tmp_path: Path,
+) -> None:
+    """RED -> GREEN fixtures for raw docker, DockerCli.exe, podman, and vararg wrappers."""
+    fixtures = [
+        ('import subprocess\nsubprocess.run(["docker", "info"])\n', "subprocess.run"),
+        (
+            'from soldr._process import run_captured\nrun_captured(["docker", "ps"])\n',
+            "run_captured",
+        ),
+        (
+            'import subprocess\nsubprocess.Popen(["docker", "exec", "-i", "c", "bash"])\n',
+            "subprocess.Popen",
+        ),
+        (
+            'import subprocess\nsubprocess.run([str(cli), "-SwitchLinuxEngine"])\n',
+            "subprocess.run",
+        ),
+        (
+            'import subprocess\nsubprocess.run(["C:\\\\Program Files\\\\Docker\\\\Docker\\\\DockerCli.exe", "-SwitchLinuxEngine"])\n',
+            "subprocess.run",
+        ),
+        ('import subprocess\nsubprocess.run(["podman", "ps"])\n', "subprocess.run"),
+        ('_run("docker", "stop", "--time", "120", name)\n', "_run"),
+        ('_run_to_file(["docker", "start", name], log)\n', "_run_to_file"),
+        (
+            'def _cmd():\n    return ["docker", "run", "--rm", "alpine"]\nsubprocess.run(_cmd())\n',
+            "subprocess.run",
+        ),
+    ]
+    for source, expected_callee in fixtures:
+        findings = guard.scan_raw_git_gh_source("ci/synthetic_docker.py", source)
+        assert findings, f"expected RED finding for:\n{source}"
+        assert findings[0].tool is guard.RawToolKind.DOCKER
+        assert findings[0].callee == expected_callee
+
+    # Vararg wrapper also catches raw `gh` / `git`.
+    gh_vararg = guard.scan_raw_git_gh_source(
+        "ci/synthetic_gh.py", '_run("gh", "api", "repos/a/b")\n'
+    )
+    assert len(gh_vararg) == 1
+    assert gh_vararg[0].tool is guard.RawToolKind.GH
+
+    # Only ci/_tools/async_docker_manifest.py is exempt; async_docker.py is not.
+    raw_snippet = 'import subprocess\nsubprocess.run(["docker", "info"])\n'
+    assert (
+        guard.scan_raw_git_gh_source("ci/_tools/async_docker_manifest.py", raw_snippet)
+        == []
+    )
+    assert (
+        len(guard.scan_raw_git_gh_source("ci/_tools/async_docker.py", raw_snippet)) == 1
+    )
+
+    # Synthetic tree bidirectional ratchet for docker (0/0).
+    ci_dir = tmp_path / "ci"
+    ci_dir.mkdir()
+    bad_file = ci_dir / "bad_docker.py"
+    bad_file.write_text(
+        'import subprocess\nsubprocess.run(["docker", "ps"])\n', encoding="utf-8"
+    )
+    red = guard.check_raw_git_gh_tree(tmp_path)
+    assert any("raw `docker`" in v for v in red)
+
+    bad_file.write_text("# migrated to AsyncDockerClient\n", encoding="utf-8")
+    assert guard.check_raw_git_gh_tree(tmp_path) == []
+    stale = guard.check_raw_git_gh_tree(
+        tmp_path, docker_baseline={"ci/bad_docker.py": 1}
+    )
+    assert any("stale baseline entry" in v for v in stale)
+
+
+def test_async_docker_boundary_rejects_sync_methods_and_blocking_resolve() -> None:
+    bad_client = """
+class AsyncDockerClient:
+    def info(self) -> str:
+        return "nope"
+"""
+    violations = guard.audit_python_async_source(
+        "ci/_tools/async_docker.py", bad_client
+    )
+    assert any("pyright: strict" in v for v in violations)
+    assert any("AsyncDockerClient.info" in v for v in violations)
+
+    bad_manifest = """
+# pyright: strict
+from pathlib import Path
+def render(p: Path) -> Path:
+    return p.resolve()
+"""
+    manifest_violations = guard.audit_python_async_source(
+        "ci/_tools/async_docker_manifest.py", bad_manifest
     )
     assert any(".resolve()" in v for v in manifest_violations)

@@ -19,6 +19,7 @@ from ._async_transport import (
     OutputLimits,
 )
 from .github_manifest import (
+    ApiDeleteArtifactRequest,
     ApiGetCacheUsageRequest,
     ApiGetFileContentsRequest,
     ApiGetPullStateRequest,
@@ -27,8 +28,10 @@ from .github_manifest import (
     ApiListIssuesRequest,
     ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
+    ApiListRunArtifactsRequest,
     ApiListRunAttemptJobsRequest,
     ApiListWorkflowRunsRequest,
+    ArtifactId,
     AssetPattern,
     CacheId,
     CloseIssueRequest,
@@ -40,6 +43,7 @@ from .github_manifest import (
     DeleteReleaseRequest,
     DispatchWorkflowRequest,
     DownloadReleaseAssetRequest,
+    DownloadRunArtifactRequest,
     GhMutationRequest,
     GhReadRequest,
     GitRef,
@@ -127,6 +131,7 @@ class AsyncGitHubManifest:
 
 
 __all__ = [
+    "ApiDeleteArtifactRequest",
     "ApiGetCacheUsageRequest",
     "ApiGetFileContentsRequest",
     "ApiGetPullStateRequest",
@@ -135,8 +140,10 @@ __all__ = [
     "ApiListIssuesRequest",
     "ApiListReleasesNdjsonRequest",
     "ApiListRepoRunsRequest",
+    "ApiListRunArtifactsRequest",
     "ApiListRunAttemptJobsRequest",
     "ApiListWorkflowRunsRequest",
+    "ArtifactId",
     "AssetPattern",
     "AsyncGhOptions",
     "AsyncGitHubManifest",
@@ -150,6 +157,7 @@ __all__ = [
     "DeleteReleaseRequest",
     "DispatchWorkflowRequest",
     "DownloadReleaseAssetRequest",
+    "DownloadRunArtifactRequest",
     "GhMutationRequest",
     "GhReadRequest",
     "GitRef",

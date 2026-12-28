@@ -3,15 +3,15 @@
 
 from __future__ import annotations
 
-import io
+import asyncio
 import json
 import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -19,16 +19,23 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerOptions,
+    ContainerCopyPath,
+    ContainerName,
+    ContainerPath,
+    DockerEnvVar,
+    DockerExecRequest,
     GitClient,
     GitOptions,
+    HostCopyPath,
     OptionalLocks,
+    OutputLimits,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -452,6 +459,75 @@ fi
 """
 
 
+@dataclass(frozen=True)
+class _AcceptanceRun:
+    returncode: int
+    output_lines: list[str]
+
+
+async def _run_acceptance_docker_async(
+    runner_container: str,
+    workdir: str,
+    mode: str,
+    diagnostics: Path,
+) -> _AcceptanceRun:
+    docker = AsyncDockerClient(
+        AsyncDockerOptions(
+            deadline_secs=7200.0,
+            output_limits=OutputLimits(
+                max_stdout_bytes=512 * 1024 * 1024,
+                max_stderr_bytes=64 * 1024 * 1024,
+            ),
+        )
+    )
+    container = ContainerName(runner_container)
+    # Preserve Unix LF bytes on Windows callers so bash inside the Linux runner
+    # never sees CRLF.
+    payload = BASH.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    output_lines: list[str] = []
+    try:
+        stream = await docker.stream_exec(
+            DockerExecRequest(
+                container=container,
+                command=("bash", "-s"),
+                interactive=True,
+                env_vars=(DockerEnvVar("SOLDR_DYLINT_ACCEPTANCE_MODE", mode),),
+                workdir=ContainerPath(workdir),
+                stdin_bytes=payload,
+            ),
+            deadline_secs=7200.0,
+            merge_stderr=True,
+        )
+        async with stream:
+            async for line in stream:
+                output_lines.append(line)
+                print(line, end="", flush=True)
+            summary = await stream.finish(check=False)
+        return _AcceptanceRun(returncode=summary.returncode, output_lines=output_lines)
+    finally:
+        copied = await docker.cp(
+            ContainerCopyPath(
+                container, ContainerPath("/tmp/dylint-acceptance/diagnostics/.")
+            ),
+            HostCopyPath(str(diagnostics)),
+            deadline_secs=120.0,
+            check=False,
+        )
+        if copied.returncode != 0 and "No such container" not in copied.stderr:
+            print(
+                f"warning: failed to copy watchdog diagnostics: {copied.stderr.strip()}",
+                file=sys.stderr,
+            )
+        await docker.exec_cmd(
+            DockerExecRequest(
+                container=container,
+                command=("rm", "-rf", "/tmp/dylint-acceptance"),
+            ),
+            deadline_secs=60.0,
+            check=False,
+        )
+
+
 def _acceptance() -> int:  # noqa: C901
     mode = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
     if mode not in {"full", "sibling-diagnostic"}:
@@ -491,18 +567,6 @@ def _acceptance() -> int:  # noqa: C901
     )
     if bootstrap.returncode != 0:
         return bootstrap.returncode
-    command = [
-        "docker",
-        "exec",
-        "-i",
-        "-e",
-        f"SOLDR_DYLINT_ACCEPTANCE_MODE={mode}",
-        "-w",
-        workdir,
-        runner_container,
-        "bash",
-        "-s",
-    ]
     diagnostics = (
         Path(_env.get(EnvKey.RUNNER_TEMP, tempfile.gettempdir()))
         / "soldr-dylint-diagnostics"
@@ -510,30 +574,12 @@ def _acceptance() -> int:  # noqa: C901
     shutil.rmtree(diagnostics, ignore_errors=True)
     diagnostics.mkdir(parents=True, exist_ok=True)
     try:
-        output_lines: list[str] = []
-        with subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        ) as process:
-            assert process.stdin is not None
-            assert process.stdout is not None
-            # `TextIOWrapper` translates `\n` to CRLF on a Windows caller.
-            # Bash receives this recipe over stdin inside the Linux runner, so
-            # write UTF-8 bytes directly and preserve Unix line endings.
-            stdin = cast(io.TextIOWrapper, process.stdin)
-            stdin.buffer.write(BASH.encode())
-            stdin.buffer.flush()
-            process.stdin.close()
-            for line in process.stdout:
-                output_lines.append(line)
-                print(line, end="", flush=True)
-            returncode = process.wait()
-        if returncode != 0:
-            return returncode
+        run_result = asyncio.run(
+            _run_acceptance_docker_async(runner_container, workdir, mode, diagnostics)
+        )
+        if run_result.returncode != 0:
+            return run_result.returncode
+        output_lines = run_result.output_lines
         rows = []
         for line in output_lines:
             try:
@@ -622,38 +668,9 @@ def _acceptance() -> int:  # noqa: C901
                         f"| {row['name']} | {row['wall_ms']} | {row['hits']} | {row['misses']} |\n"
                     )
         return 0
-    except OSError as error:
+    except (OSError, AsyncDockerError) as error:
         print(f"error: failed to execute Docker acceptance: {error}", file=sys.stderr)
         return 4
-    finally:
-        copied = run_captured(
-            [
-                "docker",
-                "cp",
-                f"{runner_container}:/tmp/dylint-acceptance/diagnostics/.",
-                str(diagnostics),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if copied.returncode != 0 and "No such container" not in copied.stderr:
-            print(
-                f"warning: failed to copy watchdog diagnostics: {copied.stderr.strip()}",
-                file=sys.stderr,
-            )
-        run_captured(
-            [
-                "docker",
-                "exec",
-                runner_container,
-                "rm",
-                "-rf",
-                "/tmp/dylint-acceptance",
-            ],
-            capture_output=True,
-            check=False,
-        )
 
 
 def main() -> int:

@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import assert_never
+from typing import assert_never, cast
 
 from ._async_transport import (
     AsyncCommandOutcome,
@@ -24,6 +24,7 @@ from ._async_transport import (
     redact_sensitive,
 )
 from .async_github_manifest import (
+    ApiDeleteArtifactRequest,
     ApiGetCacheUsageRequest,
     ApiGetFileContentsRequest,
     ApiGetPullStateRequest,
@@ -32,8 +33,10 @@ from .async_github_manifest import (
     ApiListIssuesRequest,
     ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
+    ApiListRunArtifactsRequest,
     ApiListRunAttemptJobsRequest,
     ApiListWorkflowRunsRequest,
+    ArtifactId,
     AssetPattern,
     AsyncGhOptions,
     AsyncGitHubManifest,
@@ -47,6 +50,7 @@ from .async_github_manifest import (
     DeleteReleaseRequest,
     DispatchWorkflowRequest,
     DownloadReleaseAssetRequest,
+    DownloadRunArtifactRequest,
     GhMutationRequest,
     GhReadRequest,
     GitRef,
@@ -422,6 +426,32 @@ class AsyncGitHubReadClient:
         except GitHubError as exc:
             raise _translate_parse_error(exc) from exc
 
+    async def list_run_artifact_ids(
+        self, run_id: RunId, name: str
+    ) -> tuple[ArtifactId, ...]:
+        raw = await self._run_ok(ApiListRunArtifactsRequest(run_id=run_id))
+        try:
+            doc = parse_json_object("api_list_run_artifacts", raw)
+            raw_items = parse_json_list("api_list_run_artifacts", doc.get("artifacts"))
+        except GitHubError as exc:
+            raise _translate_parse_error(exc) from exc
+        ids: list[ArtifactId] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            entry = cast(dict[str, object], item)
+            art_id = entry.get("id")
+            if entry.get("name") == name and art_id is not None:
+                ids.append(ArtifactId(str(art_id)))
+        return tuple(ids)
+
+    async def download_run_artifact(
+        self, run_id: RunId, name: str, dest_dir: Path
+    ) -> None:
+        await self._run_ok(
+            DownloadRunArtifactRequest(run_id=run_id, name=name, dest_dir=dest_dir)
+        )
+
     async def get_file_contents_raw(self, path: RepoRelPath, ref: GitRef) -> str:
         return await self._run_ok(ApiGetFileContentsRequest(path=path, ref=ref))
 
@@ -678,6 +708,9 @@ class AsyncGitHubMutationClient:
 
     async def delete_cache(self, cache_id: CacheId) -> MutationOutcome:
         return await self._to_outcome(DeleteCacheRequest(cache_id=cache_id))
+
+    async def delete_artifact(self, artifact_id: ArtifactId) -> None:
+        await self._run_ok(ApiDeleteArtifactRequest(artifact_id=artifact_id))
 
 
 __all__ = [

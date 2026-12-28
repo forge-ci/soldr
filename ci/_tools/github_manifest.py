@@ -323,6 +323,49 @@ class ApiGetPullStateRequest:
     pull_number: IssueNumber
 
 
+@dataclass(frozen=True)
+class ArtifactId:
+    """Validated GitHub Actions artifact ID (positive decimal integer)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if not self.value.isdigit() or int(self.value) <= 0:
+            raise ValueError(f"invalid artifact ID: {self.value!r}")
+
+
+@dataclass(frozen=True)
+class ApiListRunArtifactsRequest:
+    """GET ``repos/<repo>/actions/runs/<run_id>/artifacts``."""
+
+    run_id: RunId
+
+
+@dataclass(frozen=True)
+class DownloadRunArtifactRequest:
+    """Download a named Actions run artifact via ``gh run download``."""
+
+    run_id: RunId
+    name: str
+    dest_dir: Path
+
+    def __post_init__(self) -> None:
+        bad = ("\x00", "\n", "\r")
+        if (
+            not self.name
+            or self.name.startswith("-")
+            or any(c in self.name for c in bad)
+        ):
+            raise ValueError(f"invalid artifact name: {self.name!r}")
+
+
+@dataclass(frozen=True)
+class ApiDeleteArtifactRequest:
+    """DELETE ``repos/<repo>/actions/artifacts/<artifact_id>``."""
+
+    artifact_id: ArtifactId
+
+
 # --- Deliberate mutation requests ---
 
 
@@ -433,6 +476,8 @@ GhReadRequest = (
     | ApiGetCacheUsageRequest
     | ApiGetFileContentsRequest
     | ApiGetPullStateRequest
+    | ApiListRunArtifactsRequest
+    | DownloadRunArtifactRequest
 )
 
 GhMutationRequest = (
@@ -446,6 +491,7 @@ GhMutationRequest = (
     | PublishReleaseRequest
     | DeleteReleaseRequest
     | DeleteCacheRequest
+    | ApiDeleteArtifactRequest
 )
 
 GhRequest = GhReadRequest | GhMutationRequest
@@ -575,6 +621,8 @@ _CacheOrRepoRead = (
     | ApiGetCacheUsageRequest
     | ApiGetFileContentsRequest
     | ApiGetPullStateRequest
+    | ApiListRunArtifactsRequest
+    | DownloadRunArtifactRequest
 )
 
 
@@ -739,6 +787,25 @@ def _render_cache_or_repo_read(repo: str, request: _CacheOrRepoRead) -> Rendered
                     ".state",
                 ),
             )
+        case ApiListRunArtifactsRequest(run_id=run_id):
+            return RenderedGhOp(
+                "api_list_run_artifacts",
+                ("gh", "api", f"repos/{repo}/actions/runs/{run_id.value}/artifacts"),
+            )
+        case DownloadRunArtifactRequest(run_id=run_id, name=name, dest_dir=dest_dir):
+            argv = (
+                "gh",
+                "run",
+                "download",
+                str(run_id.value),
+                "-R",
+                repo,
+                "-n",
+                name,
+                "-D",
+                str(dest_dir),
+            )
+            return RenderedGhOp("download_run_artifact", argv)
         case _:
             assert_never(request)
 
@@ -765,6 +832,7 @@ _ReleaseMutation = (
     | PublishReleaseRequest
     | DeleteReleaseRequest
     | DeleteCacheRequest
+    | ApiDeleteArtifactRequest
 )
 
 
@@ -883,6 +951,17 @@ def _render_release_mutation(repo: str, request: _ReleaseMutation) -> RenderedGh
                 "delete_cache",
                 ("gh", "cache", "delete", cache_id.value, "--repo", repo),
             )
+        case ApiDeleteArtifactRequest(artifact_id=artifact_id):
+            return RenderedGhOp(
+                "api_delete_artifact",
+                (
+                    "gh",
+                    "api",
+                    "-X",
+                    "DELETE",
+                    f"repos/{repo}/actions/artifacts/{artifact_id.value}",
+                ),
+            )
         case _:
             assert_never(request)
 
@@ -903,9 +982,7 @@ class GitHubManifest:
     def options(self) -> GhOptions:
         return self._options
 
-    def render_read(self, request: GhReadRequest) -> InvocationPlan:
-        """Pure mapping from a typed read-only request to an ``InvocationPlan``."""
-        rendered = render_read_op(self._options.repo.full_name(), request)
+    def _plan(self, rendered: RenderedGhOp) -> InvocationPlan:
         return InvocationPlan(
             tool=ToolId.GH,
             operation=rendered.operation,
@@ -913,12 +990,10 @@ class GitHubManifest:
             timeout=self._options.timeout,
         )
 
+    def render_read(self, request: GhReadRequest) -> InvocationPlan:
+        """Pure mapping from a typed read-only request to an ``InvocationPlan``."""
+        return self._plan(render_read_op(self._options.repo.full_name(), request))
+
     def render_mutation(self, request: GhMutationRequest) -> InvocationPlan:
         """Pure mapping from a typed mutation request to an ``InvocationPlan``."""
-        rendered = render_mutation_op(self._options.repo.full_name(), request)
-        return InvocationPlan(
-            tool=ToolId.GH,
-            operation=rendered.operation,
-            argv=rendered.argv,
-            timeout=self._options.timeout,
-        )
+        return self._plan(render_mutation_op(self._options.repo.full_name(), request))

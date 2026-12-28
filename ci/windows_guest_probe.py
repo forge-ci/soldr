@@ -20,6 +20,7 @@ Modes:
 # path without registering it in sys.modules, which dataclasses cannot resolve
 # string annotations against.
 import argparse
+import asyncio
 import hashlib
 import io
 import json
@@ -40,12 +41,30 @@ from pathlib import Path
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
 from _tools import (  # noqa: E402
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerManifest,
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    BindMount,
+    ContainerName,
+    ContainerPath,
+    DockerCapability,
+    DockerDevice,
+    DockerEnvVar,
+    DockerRunRequest,
     GitClient,
     GitError,
     GitOptions,
+    ImageRef,
+    InspectField,
     OptionalLocks,
     ProbeDeadline,
+    RepoSlug,
     Revision,
+    RunId,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -749,49 +768,45 @@ def cache_budget(
     )
 
 
+def _make_docker_client() -> AsyncDockerClient:
+    return AsyncDockerClient()
+
+
+def _make_gh_read_client(repository: str) -> AsyncGitHubReadClient:
+    return AsyncGitHubReadClient(
+        AsyncGhOptions(repo=RepoSlug.parse(repository), deadline_secs=300.0)
+    )
+
+
+def _make_gh_mutation_client(repository: str) -> AsyncGitHubMutationClient:
+    return AsyncGitHubMutationClient(
+        AsyncGhOptions(repo=RepoSlug.parse(repository), deadline_secs=120.0)
+    )
+
+
 def _live_cache_usage(repository: str | None) -> int | None:
     """GitHub's live Actions-cache usage, or None when the API is unavailable."""
     if not repository:
         return None
     try:
-        usage = _run(
-            "gh",
-            "api",
-            f"repos/{repository}/actions/cache/usage",
-            "--jq",
-            ".active_caches_size_in_bytes",
-            check=False,
-            capture=True,
-        )
-    except OSError:
+        client = _make_gh_read_client(repository)
+        return asyncio.run(client.get_cache_usage_bytes())
+    except (OSError, ValueError, AsyncGitHubError):
         return None
-    try:
-        return int(usage.stdout.strip()) if usage.returncode == 0 else None
-    except ValueError:
-        return None
+
+
+async def _delete_run_artifact_async(repository: str, run_id: str, name: str) -> int:
+    reader = _make_gh_read_client(repository)
+    mutator = _make_gh_mutation_client(repository)
+    artifact_ids = await reader.list_run_artifact_ids(RunId(int(run_id)), name)
+    for artifact_id in artifact_ids:
+        await mutator.delete_artifact(artifact_id)
+    return len(artifact_ids)
 
 
 def delete_run_artifact(repository: str, run_id: str, name: str) -> int:
     """Delete this run's named artifact(s); return how many were removed."""
-    listing = _run(
-        "gh",
-        "api",
-        f"repos/{repository}/actions/runs/{run_id}/artifacts",
-        "--jq",
-        f'.artifacts[] | select(.name == "{name}") | .id',
-        capture=True,
-    )
-    removed = 0
-    for artifact_id in listing.stdout.split():
-        _run(
-            "gh",
-            "api",
-            "-X",
-            "DELETE",
-            f"repos/{repository}/actions/artifacts/{artifact_id}",
-        )
-        removed += 1
-    return removed
+    return asyncio.run(_delete_run_artifact_async(repository, run_id, name))
 
 
 def _read_guest_result(path: Path) -> GuestResult | None:
@@ -1216,45 +1231,108 @@ def _remove_scratch(
             ) from exc
 
 
+def _docker_run_request(
+    name: str, guest_edition: str, storage: Path, shared: Path, oem: Path
+) -> DockerRunRequest:
+    dockur_version, dockur_edition, _ = GUEST_EDITIONS[guest_edition]
+    env_vars: list[DockerEnvVar] = [DockerEnvVar("VERSION", dockur_version)]
+    if dockur_edition is not None:
+        env_vars.append(DockerEnvVar("EDITION", dockur_edition))
+    env_vars.extend(
+        (
+            DockerEnvVar("DISK_SIZE", "32G"),
+            DockerEnvVar("RAM_SIZE", "8G"),
+            DockerEnvVar("CPU_CORES", "4"),
+            DockerEnvVar("LOG", "Y"),
+        )
+    )
+    return DockerRunRequest(
+        image=ImageRef(IMAGE),
+        detach=True,
+        name=ContainerName(name),
+        devices=(DockerDevice("/dev/kvm"), DockerDevice("/dev/net/tun")),
+        capabilities=(DockerCapability("NET_ADMIN"),),
+        stop_timeout_secs=120,
+        env_vars=tuple(env_vars),
+        bind_mounts=(
+            BindMount(source=str(storage), target=ContainerPath("/storage")),
+            BindMount(source=str(shared), target=ContainerPath("/shared")),
+            BindMount(source=str(oem), target=ContainerPath("/oem")),
+        ),
+    )
+
+
 def _docker_run_args(
     name: str, guest_edition: str, storage: Path, shared: Path, oem: Path
 ) -> list[str]:
-    dockur_version, dockur_edition, _ = GUEST_EDITIONS[guest_edition]
-    docker_args = [
-        "docker",
-        "run",
-        "-d",
-        "--name",
-        name,
-        "--device=/dev/kvm",
-        "--device=/dev/net/tun",
-        "--cap-add=NET_ADMIN",
-        "--stop-timeout=120",
-        "-e",
-        f"VERSION={dockur_version}",
-    ]
-    if dockur_edition is not None:
-        docker_args.extend(("-e", f"EDITION={dockur_edition}"))
-    docker_args.extend(
-        (
-            "-e",
-            "DISK_SIZE=32G",
-            "-e",
-            "RAM_SIZE=8G",
-            "-e",
-            "CPU_CORES=4",
-            "-e",
-            "LOG=Y",
-            "-v",
-            f"{storage}:/storage",
-            "-v",
-            f"{shared}:/shared",
-            "-v",
-            f"{oem}:/oem",
-            IMAGE,
-        )
+    return list(
+        AsyncDockerManifest()
+        .render(_docker_run_request(name, guest_edition, storage, shared, oem))
+        .argv
     )
-    return docker_args
+
+
+async def _guest_session_async(
+    *,
+    name: str,
+    guest_edition: str,
+    storage: Path,
+    shared: Path,
+    oem: Path,
+    markers: tuple[str, ...],
+    result_file: str,
+    timeout_seconds: int,
+    log_path: Path,
+    poll_interval_secs: float = 10.0,
+) -> GuestSession:
+    """Boot dockur, record host times of guest markers, then stop it cleanly."""
+    docker = _make_docker_client()
+    container = ContainerName(name)
+    started = time.time()
+    await docker.run(
+        _docker_run_request(name, guest_edition, storage, shared, oem),
+        deadline_secs=120.0,
+        check=True,
+    )
+    seen: dict[str, float | None] = dict.fromkeys(markers)
+    guest = None
+    result_seen = None
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        for marker in markers:
+            if seen[marker] is None and (shared / marker).is_file():
+                seen[marker] = _host_created_at(shared / marker, started)
+        if (shared / result_file).is_file():
+            result_seen = _host_created_at(shared / result_file, started)
+            guest = _read_guest_result(shared / result_file)
+            break
+        state = await docker.inspect_raw(
+            container, field=InspectField.STATE_RUNNING, deadline_secs=30.0
+        )
+        if not _env.flag_value(state.stdout):
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(poll_interval_secs, remaining))
+    # SIGTERM makes dockur send ACPI shutdown and wait for Windows, so the
+    # disk is consistent and dockur records windows.boot for a later restore.
+    await docker.stop(
+        container,
+        timeout_secs=120,
+        use_short_time_flag=True,
+        deadline_secs=180.0,
+        check=False,
+    )
+    log = await docker.logs(container, timestamps=True, deadline_secs=60.0, check=False)
+    log_path.write_text(log.stdout + log.stderr, encoding="utf-8")
+    return GuestSession(
+        started=started,
+        markers=tuple(MarkerTime(name=m, at=at) for m, at in seen.items()),
+        guest=guest,
+        result_seen=result_seen,
+        log=log.stdout + log.stderr,
+    )
 
 
 def _guest_session(
@@ -1269,38 +1347,18 @@ def _guest_session(
     timeout_seconds: int,
     log_path: Path,
 ) -> GuestSession:
-    """Boot dockur, record host times of guest markers, then stop it cleanly."""
-    started = time.time()
-    _run(*_docker_run_args(name, guest_edition, storage, shared, oem))
-    seen: dict[str, float | None] = dict.fromkeys(markers)
-    guest = None
-    result_seen = None
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        for marker in markers:
-            if seen[marker] is None and (shared / marker).is_file():
-                seen[marker] = _host_created_at(shared / marker, started)
-        if (shared / result_file).is_file():
-            result_seen = _host_created_at(shared / result_file, started)
-            guest = _read_guest_result(shared / result_file)
-            break
-        state = _run(
-            "docker", "inspect", "--format", "{{.State.Running}}", name, capture=True
+    return asyncio.run(
+        _guest_session_async(
+            name=name,
+            guest_edition=guest_edition,
+            storage=storage,
+            shared=shared,
+            oem=oem,
+            markers=markers,
+            result_file=result_file,
+            timeout_seconds=timeout_seconds,
+            log_path=log_path,
         )
-        if not _env.flag_value(state.stdout):
-            break
-        time.sleep(10)
-    # SIGTERM makes dockur send ACPI shutdown and wait for Windows, so the
-    # disk is consistent and dockur records windows.boot for a later restore.
-    _run("docker", "stop", "--time", "120", name, check=False, capture=True)
-    log = _run("docker", "logs", "--timestamps", name, check=False, capture=True)
-    log_path.write_text(log.stdout + log.stderr, encoding="utf-8")
-    return GuestSession(
-        started=started,
-        markers=tuple(MarkerTime(name=name, at=at) for name, at in seen.items()),
-        guest=guest,
-        result_seen=result_seen,
-        log=log.stdout + log.stderr,
     )
 
 
@@ -1406,17 +1464,13 @@ def _restore_body(
     download = ctx.scratch / "download"
     download.mkdir()
     began = time.monotonic()
-    _run(
-        "gh",
-        "run",
-        "download",
-        str(args.disk_run_id),
-        "-R",
-        str(ctx.repository),
-        "-n",
-        DISK_ARTIFACT,
-        "-D",
-        str(download),
+    if not ctx.repository:
+        raise ValueError("restore mode requires a GitHub repository")
+    gh_reader = _make_gh_read_client(ctx.repository)
+    asyncio.run(
+        gh_reader.download_run_artifact(
+            RunId(int(args.disk_run_id)), DISK_ARTIFACT, download
+        )
     )
     progress.timings = replace(
         progress.timings, restore_download_seconds=time.monotonic() - began
@@ -1456,12 +1510,17 @@ def _restore_body(
     )
 
 
-def _remove_container(name: str) -> str | None:
-    """Remove this run's uniquely named container; return an error, if any."""
+async def _remove_container_async(name: str) -> str | None:
+    docker = _make_docker_client()
+    container = ContainerName(name)
     try:
-        removal = _run("docker", "rm", "-f", name, check=False, capture=True)
-        still_there = _run("docker", "inspect", name, check=False, capture=True)
-    except OSError as exc:
+        removal = await docker.remove(
+            (container,), force=True, deadline_secs=60.0, check=False
+        )
+        still_there = await docker.inspect_raw(
+            container, field=InspectField.JSON, deadline_secs=30.0
+        )
+    except (OSError, AsyncDockerError) as exc:
         return str(exc)[:500]
     if (
         still_there.returncode == 0
@@ -1470,6 +1529,11 @@ def _remove_container(name: str) -> str | None:
     ):
         return f"container {name} removal unverified"
     return None
+
+
+def _remove_container(name: str) -> str | None:
+    """Remove this run's uniquely named container; return an error, if any."""
+    return asyncio.run(_remove_container_async(name))
 
 
 def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
@@ -1544,7 +1608,13 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
                     else "KVM unavailable"
                 ),
             )
-    except (OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+    except (
+        OSError,
+        AsyncDockerError,
+        AsyncGitHubError,
+        subprocess.CalledProcessError,
+        tarfile.TarError,
+    ) as exc:
         progress.host = replace(progress.host, probe_error=str(exc)[:500])
     finally:
         for guest_name, host_name in names.items():
@@ -1557,16 +1627,17 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
         if progress.attempted_container:
             try:
                 if not ctx.log_path.is_file():
-                    log = _run(
-                        "docker",
-                        "logs",
-                        "--timestamps",
-                        ctx.name,
-                        check=False,
-                        capture=True,
+                    docker = _make_docker_client()
+                    log = asyncio.run(
+                        docker.logs(
+                            ContainerName(ctx.name),
+                            timestamps=True,
+                            deadline_secs=60.0,
+                            check=False,
+                        )
                     )
                     ctx.log_path.write_text(log.stdout + log.stderr, encoding="utf-8")
-            except OSError as exc:
+            except (OSError, AsyncDockerError) as exc:
                 progress.host = replace(progress.host, diagnostic_error=str(exc)[:500])
             # The random suffix makes this name exclusive to this run,
             # including when `docker run` created a container then failed.

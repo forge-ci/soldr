@@ -47,10 +47,12 @@ RAW_TOOL_SCAN_DIRS: tuple[str, ...] = (
     ".claude/hooks",
 )
 
-# Bidirectional zero-slack baselines for raw `git` and `gh` subprocess calls
-# outside `ci/_tools/*_manifest.py`. Pinned at 0/0 (soldr#5659).
+# Bidirectional zero-slack baselines for raw `git`, `gh`, and `docker`
+# subprocess calls outside `ci/_tools/*_manifest.py`. Pinned at 0/0
+# (soldr#5659, soldr#5717).
 RAW_GIT_BASELINE: dict[str, int] = {}
 RAW_GH_BASELINE: dict[str, int] = {}
+RAW_DOCKER_BASELINE: dict[str, int] = {}
 
 _FORBIDDEN_SYNC_CALLS: frozenset[str] = frozenset(
     {
@@ -92,6 +94,8 @@ _SUBPROCESS_ARGV_CALLEES: frozenset[str] = frozenset(
         "AsyncCommandStream.spawn",
         "runner",
         "_run",
+        "_run_to_file",
+        "_run_small",
         "_call",
         "_checked",
         "run_cmd",
@@ -116,6 +120,12 @@ _EXEC_VARARG_CALLEES: frozenset[str] = frozenset(
 
 _GIT_BINARIES: frozenset[str] = frozenset({"git", "git.exe"})
 _GH_BINARIES: frozenset[str] = frozenset({"gh", "gh.exe"})
+_DOCKER_BINARIES: frozenset[str] = frozenset(
+    {"docker", "docker.exe", "dockercli.exe", "podman", "podman.exe"}
+)
+_DOCKER_CLI_SWITCH_FLAGS: frozenset[str] = frozenset(
+    {"-switchlinuxengine", "-switchwindowsengine", "-switchdaemon"}
+)
 _ARGS_KW_NAMES: frozenset[str] = frozenset({"args", "argv", "cmd"})
 _PYCACHE_DIRS: frozenset[str] = frozenset({"__pycache__"})
 
@@ -125,6 +135,7 @@ class RawToolKind(Enum):
 
     GIT = "git"
     GH = "gh"
+    DOCKER = "docker"
 
 
 @dataclass(frozen=True)
@@ -180,12 +191,29 @@ def _classify_program_literal(node: ast.expr) -> RawToolKind | None:
         return RawToolKind.GIT
     if base in _GH_BINARIES:
         return RawToolKind.GH
+    if base in _DOCKER_BINARIES:
+        return RawToolKind.DOCKER
     return None
+
+
+def _has_docker_cli_switch_flag(nodes: list[ast.expr]) -> bool:
+    for elt in nodes:
+        if (
+            isinstance(elt, ast.Constant)
+            and isinstance(elt.value, str)
+            and elt.value.lower() in _DOCKER_CLI_SWITCH_FLAGS
+        ):
+            return True
+    return False
 
 
 def _classify_argv_expr(node: ast.expr) -> RawToolKind | None:
     if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-        return _classify_program_literal(node.elts[0])
+        hit = _classify_program_literal(node.elts[0])
+        if hit is not None:
+            return hit
+        if _has_docker_cli_switch_flag(node.elts[1:]):
+            return RawToolKind.DOCKER
     return None
 
 
@@ -205,23 +233,79 @@ def _extract_argv_arg(call: ast.Call) -> ast.expr | None:
     return None
 
 
-def _scope_bindings(scope: ast.AST) -> tuple[_LocalArgvBinding, ...]:
+def _classify_function_return_tool(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> RawToolKind | None:
+    fn_bindings = _scope_bindings(node)
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Return) and sub.value is not None:
+            hit = _classify_argv_expr(sub.value)
+            if hit is not None:
+                return hit
+            if isinstance(sub.value, ast.Name):
+                hit = _lookup_binding(fn_bindings, sub.value.id)
+                if hit is not None:
+                    return hit
+    return None
+
+
+def _module_func_bindings(tree: ast.Module) -> tuple[_LocalArgvBinding, ...]:
+    bindings: list[_LocalArgvBinding] = []
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tool = _classify_function_return_tool(stmt)
+            if tool is not None:
+                bindings.append(_LocalArgvBinding(name=stmt.name, tool=tool))
+    return tuple(bindings)
+
+
+def _classify_expr_with_bindings(
+    node: ast.expr,
+    bindings: tuple[_LocalArgvBinding, ...],
+    func_bindings: tuple[_LocalArgvBinding, ...],
+) -> RawToolKind | None:
+    if isinstance(node, ast.Starred):
+        return _classify_expr_with_bindings(node.value, bindings, func_bindings)
+    hit = _classify_argv_expr(node)
+    if hit is not None:
+        return hit
+    if isinstance(node, ast.Name):
+        return _lookup_binding(bindings, node.id)
+    if isinstance(node, ast.Call):
+        fn_name = _dotted_name(node.func)
+        if fn_name is not None:
+            return _lookup_binding(func_bindings, fn_name)
+    return _classify_program_literal(node)
+
+
+def _scope_bindings(
+    scope: ast.AST,
+    func_bindings: tuple[_LocalArgvBinding, ...] = (),
+) -> tuple[_LocalArgvBinding, ...]:
     body: list[ast.stmt] = getattr(scope, "body", [])
     bindings: list[_LocalArgvBinding] = []
     for stmt in body:
+        target_name: str | None = None
+        value: ast.expr | None = None
         if (
             isinstance(stmt, ast.Assign)
             and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name)
         ):
-            tool = _classify_argv_expr(stmt.value)
-            if tool is not None:
-                bindings.append(_LocalArgvBinding(name=stmt.targets[0].id, tool=tool))
+            target_name = stmt.targets[0].id
+            value = stmt.value
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.value is not None:
-                tool = _classify_argv_expr(stmt.value)
-                if tool is not None:
-                    bindings.append(_LocalArgvBinding(name=stmt.target.id, tool=tool))
+            target_name = stmt.target.id
+            value = stmt.value
+        if target_name is None or value is None:
+            continue
+        tool = _classify_argv_expr(value)
+        if tool is None and isinstance(value, ast.Call):
+            fn_name = _dotted_name(value.func)
+            if fn_name is not None:
+                tool = _lookup_binding(func_bindings, fn_name)
+        if tool is not None:
+            bindings.append(_LocalArgvBinding(name=target_name, tool=tool))
     return tuple(bindings)
 
 
@@ -256,6 +340,7 @@ def _scan_call_for_raw_tool(
     rel_path: str,
     node: ast.Call,
     bindings: tuple[_LocalArgvBinding, ...],
+    func_bindings: tuple[_LocalArgvBinding, ...] = (),
 ) -> RawToolFinding | None:
     callee = _dotted_name(node.func)
     if not callee:
@@ -263,19 +348,21 @@ def _scan_call_for_raw_tool(
     tool: RawToolKind | None = None
     if callee in _EXEC_VARARG_CALLEES and node.args:
         tool = _classify_program_literal(node.args[0])
+        if tool is None and _has_docker_cli_switch_flag(node.args[1:]):
+            tool = RawToolKind.DOCKER
     elif _is_argv_exec_callee(callee):
         arg0 = _extract_argv_arg(node)
         if arg0 is not None:
-            tool = _classify_argv_expr(arg0)
-            if tool is None and isinstance(arg0, ast.Name):
-                tool = _lookup_binding(bindings, arg0.id)
+            tool = _classify_expr_with_bindings(arg0, bindings, func_bindings)
+            if tool is None and _has_docker_cli_switch_flag(node.args[1:]):
+                tool = RawToolKind.DOCKER
     if tool is None:
         return None
     return RawToolFinding(path=rel_path, line=node.lineno, tool=tool, callee=callee)
 
 
 def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
-    """AST-scan one Python file for raw ``git`` / ``gh`` subprocess invocations."""
+    """AST-scan one Python file for raw ``git`` / ``gh`` / ``docker`` invocations."""
     if is_manifest_exempt_path(rel_path):
         return []
     try:
@@ -283,6 +370,7 @@ def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
     except SyntaxError:
         return []
 
+    func_bindings = _module_func_bindings(tree)
     seen: set[RawToolFinding] = set()
     scopes: list[ast.AST] = [tree]
     for node in ast.walk(tree):
@@ -290,10 +378,10 @@ def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
             scopes.append(node)
 
     for scope in scopes:
-        bindings = _scope_bindings(scope)
+        bindings = _scope_bindings(scope, func_bindings)
         for node in ast.walk(scope):
             if isinstance(node, ast.Call):
-                hit = _scan_call_for_raw_tool(rel_path, node, bindings)
+                hit = _scan_call_for_raw_tool(rel_path, node, bindings, func_bindings)
                 if hit is not None:
                     seen.add(hit)
     return sorted(
@@ -351,13 +439,18 @@ def check_raw_git_gh_tree(
     *,
     git_baseline: dict[str, int] | None = None,
     gh_baseline: dict[str, int] | None = None,
+    docker_baseline: dict[str, int] | None = None,
 ) -> list[str]:
-    """Enforce the bidirectional 0/0 raw ``git`` / ``gh`` AST ban across ``root``."""
+    """Enforce the bidirectional 0/0 raw ``git`` / ``gh`` / ``docker`` AST ban."""
     active_git_base = RAW_GIT_BASELINE if git_baseline is None else git_baseline
     active_gh_base = RAW_GH_BASELINE if gh_baseline is None else gh_baseline
+    active_docker_base = (
+        RAW_DOCKER_BASELINE if docker_baseline is None else docker_baseline
+    )
 
     git_counts: Counter[str] = Counter()
     gh_counts: Counter[str] = Counter()
+    docker_counts: Counter[str] = Counter()
     findings: list[RawToolFinding] = []
 
     for path in production_python_files(root):
@@ -367,13 +460,16 @@ def check_raw_git_gh_tree(
             findings.append(item)
             if item.tool is RawToolKind.GIT:
                 git_counts[rel] += 1
-            else:
+            elif item.tool is RawToolKind.GH:
                 gh_counts[rel] += 1
+            else:
+                docker_counts[rel] += 1
 
     violations: list[str] = []
     for label, counts, baseline in (
         ("git", dict(git_counts), active_git_base),
         ("gh", dict(gh_counts), active_gh_base),
+        ("docker", dict(docker_counts), active_docker_base),
     ):
         report = evaluate_raw_tool_ratchet(counts, baseline, label)
         violations.extend(report.exceeded)
@@ -510,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
     checked_prod = len(production_python_files(args.root))
     print(
         f"async-tool-boundary guard: ok ({checked_async} migrated async module(s), "
-        f"{checked_prod} production file(s) scanned, 0/0 raw git/gh)"
+        f"{checked_prod} production file(s) scanned, 0/0 raw git/gh/docker)"
     )
     return 0
 

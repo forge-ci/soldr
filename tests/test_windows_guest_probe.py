@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import sys
 import urllib.request
 from argparse import Namespace
 from contextlib import nullcontext
@@ -13,11 +14,67 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandOutcome,
+    AsyncDockerClient,
+    AsyncGhOptions,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    RepoSlug,
+    TerminationReason,
+)
+
 SCRIPT = ROOT / "ci" / "windows_guest_probe.py"
 spec = importlib.util.spec_from_file_location("windows_guest_probe", SCRIPT)
 assert spec is not None and spec.loader is not None
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+
+
+def _patch_async_clients(monkeypatch, handler):
+    async def transport(plan):
+        res = handler(*plan.argv)
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=res.returncode,
+            stdout=res.stdout.encode("utf-8"),
+            stderr=res.stderr.encode("utf-8"),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
+
+    async def no_sleep(_secs):
+        return None
+
+    monkeypatch.setattr(probe.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(
+        probe, "_make_docker_client", lambda: AsyncDockerClient(transport=transport)
+    )
+    monkeypatch.setattr(
+        probe,
+        "_make_gh_read_client",
+        lambda repo: AsyncGitHubReadClient(
+            AsyncGhOptions(repo=RepoSlug.parse(repo)), transport=transport
+        ),
+    )
+    monkeypatch.setattr(
+        probe,
+        "_make_gh_mutation_client",
+        lambda repo: AsyncGitHubMutationClient(
+            AsyncGhOptions(repo=RepoSlug.parse(repo)), transport=transport
+        ),
+    )
 
 
 def test_summary_keeps_unmeasured_capabilities_explicit():
@@ -366,7 +423,7 @@ def test_shell_and_replay_have_distinct_timestamps(tmp_path, monkeypatch):  # no
             return SimpleNamespace(stdout="true", stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     output = tmp_path / "result.json"
     args = Namespace(
         repo=ROOT,
@@ -411,7 +468,7 @@ def test_operational_failure_reports_no_go_and_cleans_unique_container(
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     output = tmp_path / "result.json"
     args = Namespace(
         repo=ROOT,
@@ -445,7 +502,7 @@ def test_desktop_launch_uses_11e_without_server_core_override(tmp_path, monkeypa
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     output = tmp_path / "result.json"
     args = Namespace(
         repo=ROOT,
@@ -486,7 +543,7 @@ def test_cleanup_failure_is_reported_and_fails_workflow(tmp_path, monkeypatch):
             raise OSError("launch failed")
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     output = tmp_path / "result.json"
     args = Namespace(
         repo=ROOT,
@@ -520,7 +577,7 @@ def test_log_failure_still_attempts_container_removal(tmp_path, monkeypatch):
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     args = Namespace(
         repo=ROOT,
         artifact=tmp_path,
@@ -778,10 +835,19 @@ def test_delete_artifact_removes_only_the_named_run_artifact(monkeypatch):
     def fake_run(*command, **_kwargs):
         calls.append(command)
         if "-X" not in command:
-            return SimpleNamespace(stdout="111\n222\n", stderr="", returncode=0)
+            payload = json.dumps(
+                {
+                    "artifacts": [
+                        {"id": 111, "name": "windows-guest-disk-image"},
+                        {"id": 999, "name": "other-artifact"},
+                        {"id": 222, "name": "windows-guest-disk-image"},
+                    ]
+                }
+            )
+            return SimpleNamespace(stdout=payload, stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     assert probe.delete_run_artifact("o/r", "42", "windows-guest-disk-image") == 2
     assert "repos/o/r/actions/runs/42/artifacts" in calls[0]
     assert calls[1][-1] == "repos/o/r/actions/artifacts/111"
@@ -854,7 +920,11 @@ def _restore_run_stub(shared, calls):
             target = Path(command[command.index("-D") + 1])
             (target / probe.DISK_EXPORT_NAME).write_bytes(b"x" * 1234)
         if command[:2] == ("gh", "api"):
-            return SimpleNamespace(stdout="8000000000\n", stderr="", returncode=0)
+            return SimpleNamespace(
+                stdout=json.dumps({"active_caches_size_in_bytes": 8000000000}),
+                stderr="",
+                returncode=0,
+            )
         if command[:2] == ("docker", "logs"):
             return SimpleNamespace(
                 stdout='1970-01-01T00:16:50Z BdsDxe: starting Boot0004 "Windows Boot '
@@ -918,7 +988,7 @@ def test_restore_mode_times_download_extract_boot_and_warm_replay(
     shared = tmp_path / "scratch" / "shared"
     calls = []
     fake_run = _restore_run_stub(shared, calls)
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
     args = _restore_args(tmp_path)
     assert probe.run_probe(args) == 0
     report = json.loads(args.output.read_text())
@@ -983,7 +1053,7 @@ def test_cold_mode_exports_only_a_disk_with_the_warm_task(tmp_path, monkeypatch)
             return SimpleNamespace(stdout="true", stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    monkeypatch.setattr(probe, "_run", fake_run)
+    _patch_async_clients(monkeypatch, fake_run)
 
     def cold_args(name):
         return Namespace(

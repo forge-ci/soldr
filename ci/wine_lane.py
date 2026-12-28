@@ -15,6 +15,7 @@ and a release always runs them natively.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import subprocess
@@ -26,7 +27,24 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+# pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- script-relative import precedes this
+    AsyncDockerClient,
+    AsyncDockerOptions,
+    BindMount,
+    ContainerPath,
+    DockerBuildRequest,
+    DockerNetworkMode,
+    DockerRunRequest,
+    ImageRef,
+    StdioMode,
+)
+
 # pylint: disable-next=wrong-import-position
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     changed_paths,
@@ -35,7 +53,6 @@ from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     workspace_crates,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
 TARGET = "x86_64-pc-windows-msvc"
 CRATES = ("soldr-platform", "soldr-fetch", "soldr-nextest-wrapper")
 IMAGE_DIR = ROOT / "docker" / "wine-test"
@@ -161,36 +178,103 @@ def image_tag() -> str:
     return f"soldr-wine-test:{digest}"
 
 
-def ensure_image(out_dir: Path) -> str:
+async def ensure_image_async(
+    out_dir: Path, *, client: AsyncDockerClient | None = None
+) -> str:
+    docker = client or AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     tag = image_tag()
     log = out_dir / "image.log"
-    if _run_to_file(["docker", "image", "inspect", tag], log) != 0:
+    inspected = await docker.image_inspect(
+        ImageRef(tag),
+        stdout_path=log,
+        stdio_mode=StdioMode.MERGE_STDERR,
+        deadline_secs=60.0,
+    )
+    if inspected is None:
         print(f"wine lane: building image {tag}", flush=True)
-        if _run_to_file(["docker", "build", "-t", tag, str(IMAGE_DIR)], log) != 0:
+        built = await docker.build(
+            DockerBuildRequest(tag=ImageRef(tag), context_path=str(IMAGE_DIR)),
+            deadline_secs=1800.0,
+            stdout_path=log,
+            stdio_mode=StdioMode.MERGE_STDERR,
+            check=False,
+        )
+        if built.returncode != 0:
             sys.stdout.write(log.read_text(encoding="utf-8", errors="replace")[-8000:])
             raise SystemExit("wine lane: image build failed")
     return tag
 
 
-def run_exe(tag: str, exe: TestExe, out_dir: Path) -> ExeResult:
+def ensure_image(out_dir: Path) -> str:
+    return asyncio.run(ensure_image_async(out_dir))
+
+
+async def run_exe_async(
+    tag: str,
+    exe: TestExe,
+    out_dir: Path,
+    *,
+    client: AsyncDockerClient | None = None,
+) -> ExeResult:
+    docker = client or AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     log = out_dir / f"{exe.crate}.log"
-    argv = [
-        "docker",
-        "run",
-        "--rm",
-        "--network=none",
-        "-v",
-        f"{ROOT}:{ROOT}:ro",
-        "-w",
-        str(ROOT),
-        tag,
-        "wine",
-        str(exe.path),
-        f"--test-threads={TEST_THREADS}",
-    ]
+    request = DockerRunRequest(
+        image=ImageRef(tag),
+        command=("wine", str(exe.path), f"--test-threads={TEST_THREADS}"),
+        remove=True,
+        network=DockerNetworkMode.NONE,
+        bind_mounts=(
+            BindMount(
+                source=str(ROOT),
+                target=ContainerPath(str(ROOT)),
+                read_only=True,
+            ),
+        ),
+        workdir=ContainerPath(str(ROOT)),
+    )
     start = time.monotonic()
-    code = _run_to_file(argv, log)
-    return ExeResult(exe, code, time.monotonic() - start, log)
+    res = await docker.run(
+        request,
+        deadline_secs=1800.0,
+        stdout_path=log,
+        stdio_mode=StdioMode.MERGE_STDERR,
+        check=False,
+    )
+    return ExeResult(exe, res.returncode, time.monotonic() - start, log)
+
+
+def run_exe(tag: str, exe: TestExe, out_dir: Path) -> ExeResult:
+    return asyncio.run(run_exe_async(tag, exe, out_dir))
+
+
+async def _run_lane_async(out_dir: Path, exes: list[TestExe]) -> int:
+    docker = AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
+    tag = await ensure_image_async(out_dir, client=docker)
+    failed: list[ExeResult] = []
+    for exe in exes:
+        result = await run_exe_async(tag, exe, out_dir, client=docker)
+        summary = next(
+            (
+                ln
+                for ln in result.log.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+                if ln.startswith("test result:")
+            ),
+            "no libtest summary",
+        )
+        print(
+            f"wine lane: {exe.crate}: exit {result.returncode} in {result.secs:.0f}s -- {summary}",
+            flush=True,
+        )
+        if result.returncode != 0:
+            failed.append(result)
+    for result in failed:
+        sys.stdout.write(f"\n===== {result.exe.crate} (wine) =====\n")
+        sys.stdout.write(
+            result.log.read_text(encoding="utf-8", errors="replace")[-12000:]
+        )
+    return 1 if failed else 0
 
 
 def main() -> int:
@@ -206,32 +290,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="soldr-wine-lane-") as tmp:
         out_dir = Path(tmp)
         exes = build(out_dir)
-        tag = ensure_image(out_dir)
-        failed: list[ExeResult] = []
-        for exe in exes:
-            result = run_exe(tag, exe, out_dir)
-            summary = next(
-                (
-                    ln
-                    for ln in result.log.read_text(
-                        encoding="utf-8", errors="replace"
-                    ).splitlines()
-                    if ln.startswith("test result:")
-                ),
-                "no libtest summary",
-            )
-            print(
-                f"wine lane: {exe.crate}: exit {result.returncode} in {result.secs:.0f}s -- {summary}",
-                flush=True,
-            )
-            if result.returncode != 0:
-                failed.append(result)
-        for result in failed:
-            sys.stdout.write(f"\n===== {result.exe.crate} (wine) =====\n")
-            sys.stdout.write(
-                result.log.read_text(encoding="utf-8", errors="replace")[-12000:]
-            )
-        return 1 if failed else 0
+        return asyncio.run(_run_lane_async(out_dir, exes))
 
 
 if __name__ == "__main__":

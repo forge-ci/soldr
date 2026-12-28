@@ -32,41 +32,63 @@ explicit destructive operation that removes both the runner and its volumes.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-import json
 import os
-import shutil
-import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Iterator, TypedDict
+from typing import TypedDict
 
-# Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerErrorKind,
+    AsyncDockerManifest,
+    BindMount,
+    BuilderName,
+    ContainerCopyPath,
+    ContainerName,
+    ContainerPath,
+    DockerBuildRequest,
+    DockerBuildxBuildRequest,
+    DockerBuildxPruneRequest,
+    DockerCapability,
+    DockerCommandResult,
+    DockerCreateRequest,
+    DockerEnvVar,
+    DockerExecRequest,
+    DockerLabel,
+    DockerSecurityOpt,
     GitClient,
     GitOptions,
+    HostCopyPath,
+    ImageRef,
+    InspectField,
+    MountStyle,
     OptionalLocks,
+    StdioMode,
+    VolumeInspectField,
+    VolumeMount,
+    VolumeName,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 IMAGE = "soldr-cook-dev"
 DOCKERFILE = "docker/cook-shared-cache/Dockerfile"
 DOCKER_CONTEXT = "docker/cook-shared-cache"
 CONTAINER_PREFIX = "soldr-perf-local"
 VOLUME_PREFIX = "soldr-perf"
-# Bumped from "1": schema 1 runners are the pre-per-root shared containers.
 RUNNER_SCHEMA = "7"
 LABEL_PREFIX = "io.soldr.perf-local"
 PTRACE_ENV = EnvKey.SOLDR_PERF_LOCAL_PTRACE.value
@@ -77,11 +99,6 @@ GC_STATE_DIR = Path.home() / ".soldr" / "perf-local-gc"
 RUNNER_VOLUME_BUDGET_BYTES = 50 * (1 << 30)
 DEBUG_TRACE_RELATIVE = Path(".perf-local") / "debug-trace"
 
-# The global names used before per-root isolation. Both this script and
-# bench/cook_in_docker.sh have moved off them, but a sibling checkout that has
-# not yet picked up those changes still drives them, so nothing here ever
-# removes them — `--status` only reports them so their disk is not mistaken
-# for this runner's.
 SHARED_CONTAINER = "soldr-perf-local"
 SHARED_VOLUMES = ("soldr-perf-target", "soldr-perf-cargo-home", "soldr-perf-soldr-home")
 
@@ -106,6 +123,10 @@ The runner and its volumes are per-checkout-root, so sibling checkouts
 (soldr, soldr2, soldr3) never share or evict each other's. --status prints
 which root the current runner belongs to.
 """
+
+
+def _make_docker_client() -> AsyncDockerClient:
+    return AsyncDockerClient()
 
 
 @dataclass(frozen=True)
@@ -146,11 +167,7 @@ def root_slug(source_root: Path) -> str:
 
 
 def root_tag(source_root: Path) -> str:
-    """Stable per-root suffix.
-
-    Case-folded because Windows paths are case-insensitive: `C:\\...\\Soldr2`
-    and `c:\\...\\soldr2` are the same checkout and must not get two runners.
-    """
+    """Stable per-root suffix (case-folded for Windows paths)."""
     canonical = str(source_root.resolve()).casefold().encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()[:8]
 
@@ -211,40 +228,25 @@ def mark_runner_used(source_root: Path) -> float:
     return marker.stat().st_mtime
 
 
-def _managed_runner_roots() -> list[Path]:
-    result = run_captured(
-        [
-            "docker",
-            "ps",
-            "-a",
-            "--filter",
-            f"label={LABEL_PREFIX}.source-root",
-            "--format",
-            f'{{{{.Names}}}}\t{{{{.Label "{LABEL_PREFIX}.source-root"}}}}',
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+async def _managed_runner_roots_async(docker: AsyncDockerClient) -> list[Path]:
+    entries = await docker.ps_labeled(
+        f"{LABEL_PREFIX}.source-root", all_containers=True
     )
-    roots = set()
-    for line in result.stdout.splitlines():
-        name, separator, raw_root = line.partition("\t")
-        if not separator or not raw_root.strip():
-            continue
-        source_root = Path(raw_root.strip())
-        if name.strip() == runner_for(source_root).container:
+    roots: set[Path] = set()
+    for entry in entries:
+        source_root = Path(entry.label_value)
+        if entry.name == runner_for(source_root).container:
             roots.add(source_root)
     return sorted(roots, key=lambda path: str(path).casefold())
 
 
-def incremental_gc(current_root: Path) -> None:
+async def incremental_gc_async(current_root: Path, docker: AsyncDockerClient) -> None:
     """Best-effort bounded GC: remove no more than one stale runner group."""
     now = time.time()
     candidates: list[GcCandidate] = []
-    for source_root in _managed_runner_roots():
+    for source_root in await _managed_runner_roots_async(docker):
         marker = activity_marker(source_root)
         if source_root.exists() and not marker.exists():
-            # Migration grace for runners created before activity tracking.
             last_used = mark_runner_used(source_root)
         else:
             try:
@@ -259,18 +261,14 @@ def incremental_gc(current_root: Path) -> None:
         return
     stale_root = selected["source_root"]
     if not stale_root.exists():
-        _remove_runner_group(runner_for(stale_root))
+        await _remove_runner_group_async(runner_for(stale_root), docker)
         return
-    # Serialize against the candidate's command and re-check activity after
-    # acquiring its lock. A long-running build can never be reaped mid-command.
     with runner_lock(stale_root):
         marker = activity_marker(stale_root)
         try:
             last_used = marker.stat().st_mtime
         except OSError:
             last_used = now
-        # If this runner was used after planning, leave it alone and let the
-        # next invocation select a genuinely older group.
         if last_used > selected["last_used_epoch"]:
             return
         count_pressure = len(candidates) > MAX_RUNNER_GROUPS
@@ -280,13 +278,21 @@ def incremental_gc(current_root: Path) -> None:
             and time.time() - last_used < GC_MAX_AGE_SECS
         ):
             return
-        _remove_runner_group(runner_for(stale_root))
+        await _remove_runner_group_async(runner_for(stale_root), docker)
 
 
-def _remove_runner_group(stale: Runner) -> None:
-    removed = subprocess.run(["docker", "rm", "-f", stale.container], check=False)
-    volumes = subprocess.run(
-        ["docker", "volume", "rm", "--force", *stale.volumes], check=False
+async def _remove_runner_group_async(stale: Runner, docker: AsyncDockerClient) -> None:
+    removed = await docker.remove(
+        (ContainerName(stale.container),),
+        force=True,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
+    )
+    volumes = await docker.volume_remove(
+        tuple(VolumeName(v) for v in stale.volumes),
+        force=True,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
     )
     if removed.returncode == 0 and volumes.returncode == 0:
         print(f"incremental gc: removed stale runner {stale.container}")
@@ -298,41 +304,40 @@ def _remove_runner_group(stale: Runner) -> None:
 
 
 def buildkit_prune_command() -> list[str]:
-    return [
-        "docker",
-        "buildx",
-        "prune",
-        "--builder",
-        BUILDER_NAME,
-        "--filter",
-        "until=24h",
-        "--force",
-    ]
+    return list(
+        AsyncDockerManifest()
+        .render(
+            DockerBuildxPruneRequest(
+                builder=BuilderName(BUILDER_NAME), until="24h", force=True
+            )
+        )
+        .argv
+    )
 
 
-def output_excerpt(result: subprocess.CompletedProcess, limit: int = 500) -> str:
+def output_excerpt(result: DockerCommandResult, limit: int = 500) -> str:
     """One-line excerpt of a finished command's stderr (else stdout)."""
     text = (result.stderr or "").strip() or (result.stdout or "").strip()
     flat = " ".join(text.split())
     return flat[:limit] if flat else "<no output>"
 
 
-def _run_small(args: list[str]) -> subprocess.CompletedProcess:
-    """Run a small docker probe; always forward its stderr, prefixed (soldr#3386)."""
-    result = run_captured(args, capture_output=True, text=True, check=False)
-    prefix = " ".join(args[:3])
+def _forward_probe_stderr(prefix: str, result: DockerCommandResult) -> None:
+    """Always forward small probe stderr, prefixed (soldr#3386)."""
     for line in (result.stderr or "").splitlines():
         if line.strip():
             print(f"{prefix}: {line}", file=sys.stderr)
-    return result
 
 
-def _builder_exists() -> bool:
-    return _run_small(["docker", "buildx", "inspect", BUILDER_NAME]).returncode == 0
+async def _builder_exists_async(docker: AsyncDockerClient) -> bool:
+    result = await docker.buildx_inspect(BuilderName(BUILDER_NAME))
+    _forward_probe_stderr("docker buildx inspect", result)
+    return result.returncode == 0
 
 
-def _ensure_builder() -> bool:
-    version = _run_small(["docker", "buildx", "version"])
+async def _ensure_builder_async(docker: AsyncDockerClient) -> bool:
+    version = await docker.buildx_version()
+    _forward_probe_stderr("docker buildx version", version)
     if version.returncode != 0:
         print(
             "warning: docker buildx unavailable; falling back to docker build: "
@@ -340,9 +345,10 @@ def _ensure_builder() -> bool:
             file=sys.stderr,
         )
         return False
-    if _builder_exists():
+    if await _builder_exists_async(docker):
         return True
-    created = _run_small(["docker", "buildx", "create", "--name", BUILDER_NAME])
+    created = await docker.buildx_create(BuilderName(BUILDER_NAME))
+    _forward_probe_stderr("docker buildx create", created)
     if created.returncode != 0:
         print(
             f"warning: could not create BuildKit builder {BUILDER_NAME}; "
@@ -353,10 +359,13 @@ def _ensure_builder() -> bool:
     return True
 
 
-def incremental_buildkit_gc() -> None:
+async def incremental_buildkit_gc_async(docker: AsyncDockerClient) -> None:
     """Prune only soldr's BuildKit records; never touch Docker's default builder."""
-    if _builder_exists():
-        result = _run_small(buildkit_prune_command())
+    if await _builder_exists_async(docker):
+        result = await docker.buildx_prune(
+            BuilderName(BUILDER_NAME), until="24h", force=True
+        )
+        _forward_probe_stderr(" ".join(buildkit_prune_command()[:3]), result)
         if result.returncode != 0:
             print(
                 f"warning: soldr BuildKit GC failed: {output_excerpt(result)}",
@@ -368,20 +377,15 @@ def runner_over_budget(usage_bytes: int) -> bool:
     return usage_bytes > RUNNER_VOLUME_BUDGET_BYTES
 
 
-def runner_volume_usage_bytes(runner: Runner) -> int | None:
-    result = run_captured(
-        [
-            "docker",
-            "exec",
-            runner.container,
-            "du",
-            "-sb",
-            "/target",
-            "/root/.cargo",
-            "/root/.soldr",
-        ],
-        capture_output=True,
-        text=True,
+async def runner_volume_usage_bytes_async(
+    runner: Runner, docker: AsyncDockerClient
+) -> int | None:
+    result = await docker.exec_cmd(
+        DockerExecRequest(
+            container=ContainerName(runner.container),
+            command=("du", "-sb", "/target", "/root/.cargo", "/root/.soldr"),
+        ),
+        deadline_secs=120.0,
         check=False,
     )
     if result.returncode != 0:
@@ -392,104 +396,135 @@ def runner_volume_usage_bytes(runner: Runner) -> int | None:
         return None
 
 
-def enforce_runner_budget(runner: Runner, image_id: str) -> None:
-    usage = runner_volume_usage_bytes(runner)
+async def enforce_runner_budget_async(
+    runner: Runner, image_id: str, docker: AsyncDockerClient
+) -> None:
+    usage = await runner_volume_usage_bytes_async(runner, docker)
     if usage is None or not runner_over_budget(usage):
         return
     print(f"incremental gc: {runner.container} exceeds 50 GiB; rotating warm volumes")
-    if wipe(runner) != 0:
+    if await wipe_async(runner, docker) != 0:
         raise RuntimeError(f"unable to rotate over-budget runner {runner.container}")
-    ensure_runner(runner, image_id)
+    await ensure_runner_async(runner, image_id, docker)
 
 
-def main(argv: list[str]) -> int:  # noqa: C901
+class _LifecycleAction(Enum):
+    STATUS = "--status"
+    STOP = "--stop"
+    RESET_RUNNER = "--reset-runner"
+    WIPE = "--wipe"
+    JOB_END = "--job-end"
+
+
+# stringly: edge
+def _parse_lifecycle_action(arg: str) -> _LifecycleAction | None:
+    for action in _LifecycleAction:
+        if arg == action.value:
+            return action
+    return None
+
+
+# stringly: edge
+def _validate_run_argv(argv: list[str]) -> str | None:
+    smoke_command = argv in (["smoke"], ["smoke-console"], ["smoke-debug"])
+    if argv[0].startswith("smoke") and not smoke_command:
+        return f"error: smoke commands take no arguments\n\n{USAGE}"
+    if not smoke_command and argv[0] != "cargo":
+        return f"error: expected `cargo` as the first arg, got {argv[0]!r}\n\n{USAGE}"
+    return None
+
+
+async def _main_async(argv: list[str]) -> int:  # noqa: C901
     repo_root = Path(__file__).resolve().parent.parent
     source_root = shared_source_root(repo_root)
     runner = runner_for(source_root)
     os.chdir(repo_root)
 
-    if not shutil.which("docker"):
-        print("error: docker not on PATH", file=sys.stderr)
-        return 2
     if not argv:
         print(USAGE, file=sys.stderr)
         return 2
     if argv[0] in ("-h", "--help"):
         print(USAGE)
         return 0
-    if argv[0] == "--status":
-        return status(runner)
-    if argv[0] in ("--stop", "--reset-runner", "--wipe", "--job-end"):
+
+    docker = _make_docker_client()
+    try:
+        action = _parse_lifecycle_action(argv[0])
+        if action is _LifecycleAction.STATUS:
+            return await status_async(runner, docker)
+        if action is not None:
+            with runner_lock(source_root):
+                if action is _LifecycleAction.JOB_END:
+                    return await job_end_async(runner, docker)
+                if action is _LifecycleAction.STOP:
+                    return await stop_runner_async(runner, docker)
+                if action is _LifecycleAction.RESET_RUNNER:
+                    return await reset_runner_async(runner, docker)
+                return await wipe_async(runner, docker)
+        command_argv = container_argv(argv)
+        arg_error = _validate_run_argv(argv)
+        if arg_error is not None:
+            print(arg_error, file=sys.stderr)
+            return 2
+
+        mark_runner_used(source_root)
+        await incremental_gc_async(source_root, docker)
+        await incremental_buildkit_gc_async(docker)
         with runner_lock(source_root):
-            if argv[0] == "--job-end":
-                return job_end(runner)
-            if argv[0] == "--stop":
-                return stop_runner(runner)
-            if argv[0] == "--reset-runner":
-                return reset_runner(runner)
-            return wipe(runner)
-    command_argv = container_argv(argv)
-    smoke_command = argv in (["smoke"], ["smoke-console"], ["smoke-debug"])
-    if argv[0].startswith("smoke") and not smoke_command:
-        print(f"error: smoke commands take no arguments\n\n{USAGE}", file=sys.stderr)
-        return 2
-    if not smoke_command and argv[0] != "cargo":
-        print(
-            f"error: expected `cargo` as the first arg, got {argv[0]!r}\n\n{USAGE}",
-            file=sys.stderr,
-        )
-        return 2
-
-    # Serialize the full command. Cargo can lock a shared target itself, but
-    # parallel LTO builds make every sample slower and invalidate perf data.
-    # The lock is per-root, which is only safe because the runner and volumes
-    # it guards are per-root too.
-    mark_runner_used(source_root)
-    incremental_gc(source_root)
-    incremental_buildkit_gc()
-    with runner_lock(source_root):
-        try:
-            image_id = ensure_image(repo_root)
-        except RuntimeError as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-        ensure_runner(runner, image_id)
-        enforce_runner_budget(runner, image_id)
-        workdir = container_workdir(source_root, repo_root)
-        try:
-            completed = subprocess.run(
-                exec_command(runner, command_argv, workdir, tty=tty_enabled()),
-                check=False,
-            )
-            if argv == ["smoke-debug"]:
-                retain_debug_trace(runner)
-            return completed.returncode
-        finally:
-            mark_runner_used(source_root)
+            try:
+                image_id = await ensure_image_async(repo_root, docker)
+            except RuntimeError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 1
+            await ensure_runner_async(runner, image_id, docker)
+            await enforce_runner_budget_async(runner, image_id, docker)
+            workdir = container_workdir(source_root, repo_root)
+            try:
+                completed = await docker.exec_cmd(
+                    _exec_request(runner, command_argv, workdir, tty=tty_enabled()),
+                    deadline_secs=14400.0,
+                    stdio_mode=StdioMode.INHERIT,
+                    check=False,
+                )
+                if argv == ["smoke-debug"]:
+                    await retain_debug_trace_async(runner, docker)
+                return completed.returncode
+            finally:
+                mark_runner_used(source_root)
+    except AsyncDockerError as exc:
+        if exc.kind is AsyncDockerErrorKind.UNAVAILABLE:
+            print("error: docker not on PATH", file=sys.stderr)
+            return 2
+        print(f"error: {exc}", file=sys.stderr)
+        return exc.returncode or 1
 
 
-def retain_debug_trace(runner: Runner) -> None:
-    """Copy the smoke run's process-trace JSONL out of the runner (soldr#2546).
+def main(argv: list[str]) -> int:
+    return asyncio.run(_main_async(argv))
 
-    Dev-built soldr roots at ``~/.soldr-dev`` inside the container; the
-    timelines land under ``logs/debug-trace/``. The checkout is mounted
-    read-only, so this explicit smoke-debug-only path copies them to
-    ``.perf-local/debug-trace/`` on the host after the command completes.
-    Best-effort: a smoke that spawned no traced child simply retains nothing.
-    """
+
+async def retain_debug_trace_async(
+    runner: Runner, docker: AsyncDockerClient | None = None
+) -> None:
+    """Copy the smoke run's process-trace JSONL out of the runner (soldr#2546)."""
+    client = docker or _make_docker_client()
     output_dir = debug_trace_output_dir(runner)
     output_dir.mkdir(parents=True, exist_ok=True)
+    container = ContainerName(runner.container)
     for source_dir in (
         "/root/.soldr-dev/logs/debug-trace",
         "/root/.soldr/logs/debug-trace",
     ):
-        exists = subprocess.run(
-            ["docker", "exec", runner.container, "test", "-d", source_dir],
+        exists = await client.exec_cmd(
+            DockerExecRequest(container=container, command=("test", "-d", source_dir)),
+            stdio_mode=StdioMode.INHERIT,
             check=False,
         )
         if exists.returncode == 0:
-            subprocess.run(
-                ["docker", "cp", f"{runner.container}:{source_dir}/.", str(output_dir)],
+            await client.cp(
+                ContainerCopyPath(container, ContainerPath(f"{source_dir}/.")),
+                HostCopyPath(str(output_dir)),
+                stdio_mode=StdioMode.INHERIT,
                 check=False,
             )
     retained = sorted(output_dir.glob("*.jsonl"))
@@ -500,6 +535,10 @@ def retain_debug_trace(runner: Runner) -> None:
         )
     else:
         print("smoke-debug: no process timelines were produced by this run")
+
+
+def retain_debug_trace(runner: Runner) -> None:
+    asyncio.run(retain_debug_trace_async(runner))
 
 
 def shared_source_root(repo_root: Path) -> Path:
@@ -531,23 +570,9 @@ def container_argv(argv: list[str]) -> list[str]:
     if argv == ["smoke"]:
         return ["bash", "ci/smoke_local.sh"]
     if argv == ["smoke-console"]:
-        return [
-            "env",
-            "SOLDR_SMOKE_TOKIO_CONSOLE=1",
-            "bash",
-            "ci/smoke_local.sh",
-        ]
+        return ["env", "SOLDR_SMOKE_TOKIO_CONSOLE=1", "bash", "ci/smoke_local.sh"]
     if argv == ["smoke-debug"]:
-        # soldr#2546: the smoke pipeline under `soldr --debug`-equivalent
-        # tracing — every front-door child spawn (and, on observed paths,
-        # descendants) lands in the JSONL timelines that
-        # `retain_debug_trace` copies out after the run.
-        return [
-            "env",
-            "SOLDR_DEBUG_TRACE=1",
-            "bash",
-            "ci/smoke_local.sh",
-        ]
+        return ["env", "SOLDR_DEBUG_TRACE=1", "bash", "ci/smoke_local.sh"]
     return argv
 
 
@@ -567,10 +592,7 @@ class InspectedObject:
     labels: tuple[Label, ...] | None
 
     def label_value(self, key: str) -> str | None:
-        for label in self.labels or ():
-            if label.key == key:
-                return label.value
-        return None
+        return next((lbl.value for lbl in self.labels or () if lbl.key == key), None)
 
 
 def inspected_object(raw: object) -> InspectedObject:
@@ -605,57 +627,60 @@ def dockerfile_digest(repo_root: Path) -> str:
     return hashlib.sha256((repo_root / DOCKERFILE).read_bytes()).hexdigest()
 
 
-def image_info() -> InspectedObject | None:
-    inspected = run_captured(
-        ["docker", "image", "inspect", IMAGE],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inspected.returncode != 0:
+async def image_info_async(docker: AsyncDockerClient) -> InspectedObject | None:
+    info = await docker.image_inspect(ImageRef(IMAGE))
+    if info is None:
         return None
-    decoded = json.loads(inspected.stdout)
-    return inspected_object(decoded[0]) if decoded else None
+    labels = (
+        tuple(Label(lbl.key, lbl.value) for lbl in info.labels)
+        if info.labels is not None
+        else None
+    )
+    return InspectedObject(info.image_id, labels)
 
 
-def ensure_image(repo_root: Path) -> str:
+async def ensure_image_async(repo_root: Path, docker: AsyncDockerClient) -> str:
     digest = dockerfile_digest(repo_root)
     digest_label = f"{LABEL_PREFIX}.dockerfile-sha256"
-    info = image_info()
-    if info is not None:
-        if info.label_value(digest_label) == digest and info.image_id:
-            return info.image_id
+    info = await image_info_async(docker)
+    if info is not None and info.label_value(digest_label) == digest and info.image_id:
+        return info.image_id
 
-    if _ensure_builder():
-        build_command = [
-            "docker",
-            "buildx",
-            "build",
-            "--builder",
-            BUILDER_NAME,
-            "--load",
-        ]
-    else:
-        build_command = ["docker", "build"]
-    build = subprocess.run(
-        [
-            *build_command,
-            "--provenance=false",
-            "--label",
-            f"{LABEL_PREFIX}.managed=true",
-            "--label",
-            f"{digest_label}={digest}",
-            "-f",
-            DOCKERFILE,
-            "-t",
-            IMAGE,
-            DOCKER_CONTEXT,
-        ],
-        check=False,
+    labels = (
+        DockerLabel(f"{LABEL_PREFIX}.managed", "true"),
+        DockerLabel(digest_label, digest),
     )
-    if build.returncode != 0:
-        raise RuntimeError(f"docker build failed with exit code {build.returncode}")
-    info = image_info()
+    if await _ensure_builder_async(docker):
+        built = await docker.buildx_build(
+            DockerBuildxBuildRequest(
+                builder=BuilderName(BUILDER_NAME),
+                tag=ImageRef(IMAGE),
+                context_path=DOCKER_CONTEXT,
+                dockerfile=DOCKERFILE,
+                load=True,
+                provenance_false=True,
+                labels=labels,
+            ),
+            deadline_secs=3600.0,
+            stdio_mode=StdioMode.INHERIT,
+            check=False,
+        )
+    else:
+        built = await docker.build(
+            DockerBuildRequest(
+                tag=ImageRef(IMAGE),
+                context_path=DOCKER_CONTEXT,
+                dockerfile=DOCKERFILE,
+                provenance_false=True,
+                labels=labels,
+            ),
+            deadline_secs=3600.0,
+            stdio_mode=StdioMode.INHERIT,
+            check=False,
+        )
+    if built.returncode != 0:
+        raise RuntimeError(f"docker build failed with exit code {built.returncode}")
+    info = await image_info_async(docker)
     image_id = info.image_id if info is not None else None
     if not image_id:
         raise RuntimeError(f"unable to inspect image {IMAGE} after build")
@@ -668,115 +693,123 @@ def runner_matches(info: InspectedObject, labels: tuple[Label, ...]) -> bool:
     )
 
 
-def create_command(runner: Runner, image_id: str) -> list[str]:
-    command = ["docker", "create", "--name", runner.container, "--init"]
-    if ptrace_enabled():
-        command.extend(["--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined"])
-    for label in expected_labels(runner.source_root, image_id):
-        command.extend(["--label", f"{label.key}={label.value}"])
-    command.extend(
-        [
-            "--mount",
-            f"type=bind,source={runner.source_root.resolve()},target=/repo,readonly",
-            "-v",
-            f"{runner.soldr_home}:/root/.soldr",
-            "-v",
-            f"{runner.uv_cache}:/root/.cache/uv",
-            "-v",
-            f"{runner.venv}:/venv",
-            "-v",
-            f"{runner.target}:/target",
-            "-v",
-            f"{runner.cargo_home}:/root/.cargo",
-            "-e",
-            "CARGO_TARGET_DIR=/target",
-            # Keep temporary executables on the target volume. The smoke
-            # suite materializes aliases of its large unoptimized test binary;
-            # /tmp lives on the container overlay, so that otherwise degrades
-            # every hardlink into a full copy plus content verification.
-            "-e",
-            "TMPDIR=/target/tmp",
-            "-e",
-            "CARGO_BUILD_JOBS=2",
-            "-e",
-            "SOLDR_JOBS=2",
-            "-e",
-            "UV_CACHE_DIR=/root/.cache/uv",
-            "-e",
-            "UV_PROJECT_ENVIRONMENT=/venv",
-            # Docker Desktop commonly exposes host CPU count with a much
-            # smaller VM memory budget. Bound nextest so every wrapped test
-            # process can always start under the full smoke suite.
-            "-e",
-            "NEXTEST_TEST_THREADS=2",
-            # soldr#2739 removed the explicit SOLDR_REENTRANCY_GUARD=strict
-            # export here: enforcement is the default now, so the runner gets
-            # the same invariant as every CI lane without opting in.
-            "-w",
-            "/repo",
-            IMAGE,
-            "tail",
-            "-f",
-            "/dev/null",
-        ]
+def _create_request(runner: Runner, image_id: str) -> DockerCreateRequest:
+    caps = (DockerCapability("SYS_PTRACE"),) if ptrace_enabled() else ()
+    sec_opts = (DockerSecurityOpt("seccomp=unconfined"),) if ptrace_enabled() else ()
+    labels = tuple(
+        DockerLabel(lbl.key, lbl.value)
+        for lbl in expected_labels(runner.source_root, image_id)
     )
-    return command
+    return DockerCreateRequest(
+        name=ContainerName(runner.container),
+        image=ImageRef(IMAGE),
+        init=True,
+        capabilities=caps,
+        security_opts=sec_opts,
+        labels=labels,
+        bind_mounts=(
+            BindMount(
+                source=str(runner.source_root.resolve()),
+                target=ContainerPath("/repo"),
+                read_only=True,
+                style=MountStyle.MOUNT_FLAG,
+            ),
+        ),
+        volume_mounts=(
+            VolumeMount(VolumeName(runner.soldr_home), ContainerPath("/root/.soldr")),
+            VolumeMount(VolumeName(runner.uv_cache), ContainerPath("/root/.cache/uv")),
+            VolumeMount(VolumeName(runner.venv), ContainerPath("/venv")),
+            VolumeMount(VolumeName(runner.target), ContainerPath("/target")),
+            VolumeMount(VolumeName(runner.cargo_home), ContainerPath("/root/.cargo")),
+        ),
+        env_vars=(
+            DockerEnvVar("CARGO_TARGET_DIR", "/target"),
+            DockerEnvVar("TMPDIR", "/target/tmp"),
+            DockerEnvVar("CARGO_BUILD_JOBS", "2"),
+            DockerEnvVar("SOLDR_JOBS", "2"),
+            DockerEnvVar("UV_CACHE_DIR", "/root/.cache/uv"),
+            DockerEnvVar("UV_PROJECT_ENVIRONMENT", "/venv"),
+            DockerEnvVar("NEXTEST_TEST_THREADS", "2"),
+        ),
+        workdir=ContainerPath("/repo"),
+        command=("tail", "-f", "/dev/null"),
+    )
+
+
+def create_command(runner: Runner, image_id: str) -> list[str]:
+    return list(AsyncDockerManifest().render(_create_request(runner, image_id)).argv)
 
 
 def ptrace_enabled() -> bool:
     return _env.flag(EnvKey.SOLDR_PERF_LOCAL_PTRACE)
 
 
+def _exec_request(
+    runner: Runner, argv: list[str], workdir: str, *, tty: bool
+) -> DockerExecRequest:
+    return DockerExecRequest(
+        container=ContainerName(runner.container),
+        command=tuple(argv),
+        interactive=tty,
+        tty=tty,
+        workdir=ContainerPath(workdir),
+    )
+
+
 def exec_command(
     runner: Runner, argv: list[str], workdir: str, *, tty: bool
 ) -> list[str]:
-    command = ["docker", "exec"]
-    if tty:
-        command.append("-it")
-    command.extend(["-w", workdir, runner.container, *argv])
-    return command
-
-
-def ensure_runner(runner: Runner, image_id: str) -> None:
-    labels = expected_labels(runner.source_root, image_id)
-    inspected = run_captured(
-        ["docker", "inspect", runner.container],
-        capture_output=True,
-        text=True,
-        check=False,
+    return list(
+        AsyncDockerManifest().render(_exec_request(runner, argv, workdir, tty=tty)).argv
     )
-    exists = inspected.returncode == 0
-    if exists:
-        info = inspected_object(json.loads(inspected.stdout)[0])
-        # A name collision is now impossible across roots, so a mismatch only
-        # means a stale image or schema for THIS root — safe to recreate.
+
+
+async def ensure_runner_async(
+    runner: Runner, image_id: str, docker: AsyncDockerClient
+) -> None:
+    labels = expected_labels(runner.source_root, image_id)
+    container = ContainerName(runner.container)
+    inspected = await docker.inspect_container(container)
+    exists = inspected is not None
+    if exists and inspected is not None:
+        info = InspectedObject(
+            inspected.container_id,
+            tuple(Label(lbl.key, lbl.value) for lbl in inspected.labels)
+            if inspected.labels is not None
+            else None,
+        )
         if not runner_matches(info, labels):
-            subprocess.run(["docker", "rm", "-f", runner.container], check=True)
+            await docker.remove(
+                (container,), force=True, stdio_mode=StdioMode.INHERIT, check=True
+            )
             exists = False
     if not exists:
+        vol_labels = (
+            DockerLabel(f"{LABEL_PREFIX}.managed", "true"),
+            DockerLabel(
+                f"{LABEL_PREFIX}.source-root", str(runner.source_root.resolve())
+            ),
+        )
         for volume in runner.volumes:
-            subprocess.run(
-                [
-                    "docker",
-                    "volume",
-                    "create",
-                    "--label",
-                    f"{LABEL_PREFIX}.managed=true",
-                    "--label",
-                    f"{LABEL_PREFIX}.source-root={runner.source_root.resolve()}",
-                    volume,
-                ],
+            await docker.volume_create(
+                VolumeName(volume),
+                labels=vol_labels,
+                stdio_mode=StdioMode.INHERIT,
                 check=True,
             )
-        subprocess.run(create_command(runner, image_id), check=True)
+        await docker.create(
+            _create_request(runner, image_id),
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
 
-    running = docker_output(
-        ["inspect", "--format", "{{.State.Running}}", runner.container]
-    )
+    running_res = await docker.inspect_raw(container, field=InspectField.STATE_RUNNING)
+    running = running_res.stdout.strip() if running_res.returncode == 0 else ""
     if not parse_docker_bool(running):
-        subprocess.run(["docker", "start", runner.container], check=True)
-    subprocess.run(
-        ["docker", "exec", runner.container, "mkdir", "-p", "/target/tmp"],
+        await docker.start(container, stdio_mode=StdioMode.INHERIT, check=True)
+    await docker.exec_cmd(
+        DockerExecRequest(container=container, command=("mkdir", "-p", "/target/tmp")),
+        stdio_mode=StdioMode.INHERIT,
         check=True,
     )
 
@@ -801,32 +834,8 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
-def docker_output(args: list[str]) -> str:
-    out = run_captured(["docker", *args], capture_output=True, text=True, check=False)
-    return out.stdout.strip() if out.returncode == 0 else ""
-
-
 def git_common_dir(root: Path) -> Path:
-    """The `.git` directory shared by a checkout and all its worktrees.
-
-    soldr#2008. In a **linked worktree** `.git` is a *file* containing
-    `gitdir: <path>`, not a directory. Code that did
-    `(root / ".git").mkdir(parents=True, exist_ok=True)` therefore raised
-    `FileExistsError` -- `exist_ok` tolerates an existing directory, not an
-    existing file. CLAUDE.md documents running this script from worktrees as
-    the standard agent flow, so that path has to work.
-
-    Resolved by reading the file rather than shelling out to
-    `git rev-parse --git-common-dir`, because the callers that need this most
-    are exactly the ones that stub `subprocess.run`; a subprocess-based lookup
-    silently degrades to the wrong answer under test and is untestable in the
-    place it matters.
-
-    A worktree's `gitdir` points at `<common>/worktrees/<name>`, so the shared
-    parent is two levels up. That matters: the runner lock exists to serialize
-    every worktree against one container, and a per-worktree lock would
-    serialize nothing.
-    """
+    """The `.git` directory shared by a checkout and all its worktrees (soldr#2008)."""
     candidate = root / ".git"
     if candidate.is_dir():
         return candidate
@@ -847,11 +856,6 @@ def runner_lock(source_root: Path) -> Iterator[None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
         if _is_windows():
-            # Both platform imports need `import-error` suppressed, and each
-            # for the OTHER platform's benefit: msvcrt is unresolvable when
-            # linting on Linux (as CI does), fcntl when linting on Windows.
-            # Suppressing only one makes the check pass or fail depending on
-            # who ran it -- which is exactly what CI caught here.
             # pylint: disable-next=import-outside-toplevel,import-error
             import msvcrt  # Windows-only; cannot be imported at module scope
 
@@ -877,72 +881,107 @@ def runner_lock(source_root: Path) -> Iterator[None]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def reset_runner(runner: Runner) -> int:
-    if not docker_output(["inspect", "--format", "{{.Id}}", runner.container]):
+async def _container_id_async(container: str, docker: AsyncDockerClient) -> str:
+    res = await docker.inspect_raw(ContainerName(container), field=InspectField.ID)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+async def reset_runner_async(runner: Runner, docker: AsyncDockerClient) -> int:
+    if not await _container_id_async(runner.container, docker):
         return 0
-    return subprocess.run(
-        ["docker", "rm", "-f", runner.container], check=False
-    ).returncode
+    res = await docker.remove(
+        (ContainerName(runner.container),),
+        force=True,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
+    )
+    return res.returncode
+
+
+def reset_runner(runner: Runner) -> int:
+    return asyncio.run(reset_runner_async(runner, _make_docker_client()))
+
+
+async def stop_runner_async(runner: Runner, docker: AsyncDockerClient) -> int:
+    if not await _container_id_async(runner.container, docker):
+        return 0
+    res = await docker.stop(
+        ContainerName(runner.container), stdio_mode=StdioMode.INHERIT, check=False
+    )
+    return res.returncode
 
 
 def stop_runner(runner: Runner) -> int:
-    if not docker_output(["inspect", "--format", "{{.Id}}", runner.container]):
-        return 0
-    return subprocess.run(["docker", "stop", runner.container], check=False).returncode
+    return asyncio.run(stop_runner_async(runner, _make_docker_client()))
 
 
-def wipe(runner: Runner) -> int:
-    reset_runner(runner)
-    out = subprocess.run(
-        ["docker", "volume", "rm", "--force", *runner.volumes],
+async def wipe_async(runner: Runner, docker: AsyncDockerClient) -> int:
+    await reset_runner_async(runner, docker)
+    out = await docker.volume_remove(
+        tuple(VolumeName(v) for v in runner.volumes),
+        force=True,
+        stdio_mode=StdioMode.INHERIT,
         check=False,
     )
     return out.returncode
 
 
-def job_end(runner: Runner) -> int:
-    """Remove everything this job left on the Docker daemon (soldr#4995).
+def wipe(runner: Runner) -> int:
+    return asyncio.run(wipe_async(runner, _make_docker_client()))
 
-    A CI host's job daemon outlives the job, and the idle runner keeps its own
-    volumes mounted, so no janitor reclaims them. Every step is best effort so a
-    missing builder or an image another run still uses cannot strand the rest.
-    """
-    result = wipe(runner)
-    subprocess.run(
-        ["docker", "buildx", "rm", "--force", BUILDER_NAME],
-        check=False,
+
+async def job_end_async(runner: Runner, docker: AsyncDockerClient | None = None) -> int:
+    """Remove everything this job left on the Docker daemon (soldr#4995)."""
+    client = docker or _make_docker_client()
+    result = await wipe_async(runner, client)
+    await client.buildx_remove(
+        BuilderName(BUILDER_NAME), force=True, stdio_mode=StdioMode.INHERIT, check=False
     )
-    subprocess.run(["docker", "image", "rm", "--force", IMAGE], check=False)
+    await client.image_remove(
+        (ImageRef(IMAGE),), force=True, stdio_mode=StdioMode.INHERIT, check=False
+    )
     return result
 
 
-def status(runner: Runner) -> int:
+def job_end(runner: Runner) -> int:
+    return asyncio.run(job_end_async(runner))
+
+
+async def status_async(runner: Runner, docker: AsyncDockerClient) -> int:
+    state_res = await docker.inspect_raw(
+        ContainerName(runner.container), field=InspectField.STATE_STATUS
+    )
     state = (
-        docker_output(["inspect", "--format", "{{.State.Status}}", runner.container])
-        or "(absent)"
+        state_res.stdout.strip()
+        if state_res.returncode == 0 and state_res.stdout.strip()
+        else "(absent)"
     )
     print(f"root: {runner.source_root}")
     print(f"{runner.container}  {state}")
     rows: list[VolumeRow] = []
     for name in runner.volumes:
-        mountpoint = docker_output(
-            ["volume", "inspect", "--format", "{{.Mountpoint}}", name]
+        mountpoint = await docker.volume_inspect_field(
+            VolumeName(name), VolumeInspectField.MOUNTPOINT
         )
         rows.append(VolumeRow(name, mountpoint or "(absent)"))
     width = max(len(row.name) for row in rows)
     for row in rows:
         print(f"{row.name:<{width}}  {row.mountpoint}")
-    report_shared_resources()
+    await report_shared_resources_async(docker)
     return 0
 
 
-def report_shared_resources() -> None:
+def status(runner: Runner) -> int:
+    return asyncio.run(status_async(runner, _make_docker_client()))
+
+
+async def report_shared_resources_async(docker: AsyncDockerClient) -> None:
     """Report the non-per-root resources, which this runner no longer uses."""
-    present = []
-    if docker_output(["inspect", "--format", "{{.Id}}", SHARED_CONTAINER]):
+    present: list[str] = []
+    if await _container_id_async(SHARED_CONTAINER, docker):
         present.append(f"container {SHARED_CONTAINER}")
     for name in SHARED_VOLUMES:
-        if docker_output(["volume", "inspect", "--format", "{{.Name}}", name]):
+        if await docker.volume_inspect_field(VolumeName(name), VolumeInspectField.NAME):
             present.append(f"volume {name}")
     if not present:
         return

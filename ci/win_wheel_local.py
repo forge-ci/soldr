@@ -36,13 +36,31 @@ Options, all optional::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    BindMount,
+    ContainerPath,
+    DockerBuildRequest,
+    DockerEnvVar,
+    DockerRunRequest,
+    ImageRef,
+    StdioMode,
+    VolumeMount,
+    VolumeName,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -54,15 +72,6 @@ IMAGE = "soldr-win-wheel"
 TARGET = "x86_64-pc-windows-msvc"
 RUST_TOOLCHAIN = "1.100.1"
 
-# The soldr that DRIVES the build is the latest published release. Only
-# setup-soldr's default pins a soldr version; a pin here drifts stale and an
-# old driver is exactly what wedged hosts before (0.9.0's broker could not dial
-# its daemon route).
-
-# `soldr wheel` refuses this workspace ("could not read Cargo metadata, so
-# soldr cannot prove this workspace is abi3-safe") even though `soldr cargo
-# metadata` succeeds. Its own error names the supported alternative, which is
-# what we use.
 BUILD_COMMAND = "soldr maturin build --target {target} --out /out {profile}"
 
 DOCKERFILE = f"""
@@ -120,83 +129,78 @@ def volume_names() -> VolumeNames:
     return VolumeNames(f"{IMAGE}-soldr-{suffix}", f"{IMAGE}-target-{suffix}")
 
 
-def run(command: list[str], *, stdin: str | None = None) -> int:
-    print(f"+ {' '.join(command)}", flush=True)
-    return subprocess.run(
-        command,
-        check=False,
-        input=stdin.encode("utf-8") if stdin is not None else None,
-    ).returncode
-
-
-def docker_available() -> bool:
+async def docker_available_async(client: AsyncDockerClient) -> bool:
     try:
-        return run(["docker", "version", "--format", "{{.Server.Version}}"]) == 0
-    except FileNotFoundError:
+        result = await client.version(
+            server_version_only=True,
+            deadline_secs=20.0,
+            stdio_mode=StdioMode.INHERIT,
+        )
+    except AsyncDockerError:
         return False
+    return result.returncode == 0
 
 
-def build_image(*, rebuild: bool) -> int:
+async def build_image_async(client: AsyncDockerClient, *, rebuild: bool) -> int:
     """Build from stdin so the harness needs no context directory."""
-    command = ["docker", "build", "-t", IMAGE, "-"]
-    if rebuild:
-        command.insert(2, "--no-cache")
-    return run(command, stdin=DOCKERFILE)
+    request = DockerBuildRequest(
+        tag=ImageRef(IMAGE),
+        stdin_dockerfile=DOCKERFILE.encode("utf-8"),
+        no_cache=rebuild,
+    )
+    print(f"+ {' '.join(client.manifest.render(request).argv)}", flush=True)
+    result = await client.build(
+        request,
+        deadline_secs=3600.0,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
+    )
+    return result.returncode
 
 
-def build_wheel(*, release: bool) -> int:
+async def build_wheel_async(client: AsyncDockerClient, *, release: bool) -> int:
     volumes = volume_names()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name in volumes.all():
-        run(["docker", "volume", "create", name])
+        await client.volume_create(
+            VolumeName(name), stdio_mode=StdioMode.INHERIT, check=False
+        )
 
     profile = "--release" if release else ""
     inner = BUILD_COMMAND.format(target=TARGET, profile=profile).strip()
-    return run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            # Bind-mounted, never COPYied, so an edit is visible immediately
-            # and no image layer is invalidated by a source change.
-            "-v",
-            f"{REPO_ROOT}:/work",
-            "-v",
-            f"{OUT_DIR}:/out",
-            "-v",
-            f"{volumes.target}:/work/target",
-            # Seeded from the image on first mount, so the baked toolchain and
-            # SDK survive into the volume and stay warm from then on.
-            "-v",
-            f"{volumes.soldr}:/root/.soldr",
-            # Bounded on purpose: Docker Desktop's memory cap OOM-kills an
-            # unbounded parallel rustc fleet mid-build (observed at 7 jobs;
-            # soldr#2453 names the signature). 2 matches the release wheel
-            # lane's budget. Override via the same env vars if your Docker
-            # has more memory.
-            "-e",
-            f"CARGO_BUILD_JOBS={_env.get(EnvKey.CARGO_BUILD_JOBS, '2')}",
-            "-e",
-            f"SOLDR_JOBS={_env.get(EnvKey.SOLDR_JOBS, '2')}",
-            "-w",
-            "/work",
-            IMAGE,
-            "bash",
-            "-lc",
-            inner,
-        ]
+    request = DockerRunRequest(
+        image=ImageRef(IMAGE),
+        command=("bash", "-lc", inner),
+        remove=True,
+        bind_mounts=(
+            BindMount(source=str(REPO_ROOT), target=ContainerPath("/work")),
+            BindMount(source=str(OUT_DIR), target=ContainerPath("/out")),
+        ),
+        volume_mounts=(
+            VolumeMount(VolumeName(volumes.target), ContainerPath("/work/target")),
+            VolumeMount(VolumeName(volumes.soldr), ContainerPath("/root/.soldr")),
+        ),
+        env_vars=(
+            DockerEnvVar("CARGO_BUILD_JOBS", _env.get(EnvKey.CARGO_BUILD_JOBS, "2")),
+            DockerEnvVar("SOLDR_JOBS", _env.get(EnvKey.SOLDR_JOBS, "2")),
+        ),
+        workdir=ContainerPath("/work"),
     )
+    print(f"+ {' '.join(client.manifest.render(request).argv)}", flush=True)
+    result = await client.run(
+        request,
+        deadline_secs=7200.0,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
+    )
+    return result.returncode
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", action="store_true")
-    parser.add_argument("--rebuild-image", action="store_true")
-    parser.add_argument("--status", action="store_true")
-    parser.add_argument("--wipe", action="store_true")
-    args = parser.parse_args(argv)
-
-    if not docker_available():
+async def _main_async(
+    args: argparse.Namespace, *, client: AsyncDockerClient | None = None
+) -> int:
+    docker = client or AsyncDockerClient()
+    if not await docker_available_async(docker):
         print(
             "win_wheel_local: docker is not available. Start Docker Desktop (or the "
             "daemon) and retry.",
@@ -205,28 +209,32 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.status:
-        run(["docker", "images", IMAGE])
-        run(["docker", "volume", "ls", "--filter", f"name={IMAGE}-"])
+        await docker.image_list(ImageRef(IMAGE), stdio_mode=StdioMode.INHERIT)
+        await docker.volume_list(name_filter=f"{IMAGE}-", stdio_mode=StdioMode.INHERIT)
         return 0
 
     if args.wipe:
-        return run(["docker", "volume", "rm", "--force", *volume_names().all()])
+        res = await docker.volume_remove(
+            tuple(VolumeName(v) for v in volume_names().all()),
+            force=True,
+            stdio_mode=StdioMode.INHERIT,
+            check=False,
+        )
+        return res.returncode
 
     before = (
         {path.name for path in OUT_DIR.glob("*.whl")} if OUT_DIR.is_dir() else set()
     )
 
-    code = build_image(rebuild=args.rebuild_image)
+    code = await build_image_async(docker, rebuild=args.rebuild_image)
     if code != 0:
         return code
-    code = build_wheel(release=args.release)
+    code = await build_wheel_async(docker, release=args.release)
     if code != 0:
         return code
 
     produced = sorted(path for path in OUT_DIR.glob("*.whl") if path.name not in before)
     if not produced:
-        # A zero exit with no new wheel means the build silently produced
-        # nothing; say so rather than reporting success.
         print(
             f"win_wheel_local: build succeeded but no new wheel appeared in {OUT_DIR}",
             file=sys.stderr,
@@ -239,6 +247,16 @@ def main(argv: list[str] | None = None) -> int:
     print("\ninstall it with:")
     print(f'  uv pip install --python <interpreter> "{produced[0]}"')
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--rebuild-image", action="store_true")
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--wipe", action="store_true")
+    args = parser.parse_args(argv)
+    return asyncio.run(_main_async(args))
 
 
 if __name__ == "__main__":
