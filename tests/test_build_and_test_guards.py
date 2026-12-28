@@ -735,8 +735,7 @@ def test_build_log_upload_uses_v7_and_skips_green_runs() -> None:
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7" in body
     )
     assert (
-        "if: (failure() || cancelled()) && steps.host_ci_cache.outcome == 'success'"
-        in body
+        "if: always() && !success() && steps.host_ci_cache.outcome == 'success'" in body
     )
 
 

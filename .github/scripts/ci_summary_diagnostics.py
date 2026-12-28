@@ -20,7 +20,11 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import cast
+from typing import TypeAlias, cast
+
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -246,8 +250,9 @@ class _AttemptJob:
 class _NeedsEntry:
     """Typed boundary projection of one GitHub Actions `needs.<job>` object."""
 
+    job_id: str
     result: JobOutcomeKind
-    outputs: Mapping[str, object]
+    outputs: Mapping[str, JsonValue]
 
 
 # stringly: edge
@@ -328,25 +333,26 @@ def _parse_needs_entry(needs: object, job_id: str) -> _NeedsEntry | None:
         return None
     entry_map = cast(Mapping[str, object], entry)
     raw_out = entry_map.get("outputs")
-    outputs: Mapping[str, object] = (
-        cast(Mapping[str, object], raw_out) if isinstance(raw_out, Mapping) else {}
+    outputs: Mapping[str, JsonValue] = (
+        cast(Mapping[str, JsonValue], raw_out) if isinstance(raw_out, Mapping) else {}
     )
     return _NeedsEntry(
+        job_id=job_id,
         result=parse_outcome_kind(entry_map.get("result")),
         outputs=outputs,
     )
 
 
 # stringly: edge
-def _parse_needs_items(needs: object) -> tuple[tuple[str, _NeedsEntry], ...]:
+def _parse_needs_items(needs: object) -> tuple[_NeedsEntry, ...]:
     if not isinstance(needs, Mapping):
         return ()
     needs_map = cast(Mapping[str, object], needs)
-    parsed: list[tuple[str, _NeedsEntry]] = []
+    parsed: list[_NeedsEntry] = []
     for job_id in needs_map:
         entry = _parse_needs_entry(needs_map, job_id)
         if entry is not None:
-            parsed.append((job_id, entry))
+            parsed.append(entry)
     return tuple(parsed)
 
 
@@ -829,7 +835,7 @@ def _collect_prerequisites(
     attempt_jobs: Sequence[object],
     run_ctx: RunContext,
 ) -> tuple[PrerequisiteState, ...]:
-    needs_by_id = dict(_parse_needs_items(needs))
+    needs_by_id = {entry.job_id: entry for entry in _parse_needs_items(needs)}
     if not needs_by_id:
         return ()
     parsed_job = parse_ci_job_id(job_id)
@@ -1414,7 +1420,8 @@ def _append_needs_only_failures(
     primary: list[FailedJobRecord],
     seen_names: set[str],
 ) -> None:
-    for job_id, entry in _parse_needs_items(needs):
+    for entry in _parse_needs_items(needs):
+        job_id = entry.job_id
         outcome = entry.result
         if outcome not in _PRIMARY_FAILURE_OUTCOMES:
             continue

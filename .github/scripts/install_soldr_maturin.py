@@ -12,6 +12,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -70,7 +71,7 @@ def install_command(python: Path) -> list[str]:
 
 def source_build_environment(
     base: Mapping[str, str], *, rustc: Path, cargo: Path
-) -> dict[str, str]:
+) -> MappingProxyType[str, str]:
     """Expose real rustc to probes while routing Cargo through Soldr.
 
     soldr#3123: the CI smoke installer runs the sdist compile at the
@@ -101,7 +102,7 @@ def source_build_environment(
     for key in list(env):
         if key.startswith("CARGO_TARGET_"):
             env.pop(key, None)
-    return env
+    return MappingProxyType(env)
 
 
 def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:

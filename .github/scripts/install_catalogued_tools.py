@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, TypedDict, TypeGuard, TypeVar
+from typing import Any, TypeAlias, TypedDict, TypeGuard, TypeVar
 from urllib.parse import urlsplit
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
@@ -107,12 +107,16 @@ CATALOGUE_CAPABILITY = 2
 
 T = TypeVar("T")
 
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
+
 
 @dataclass(frozen=True)
 class JsonObject:
     """A strictly parsed JSON object whose schema is validated field by field."""
 
-    fields: Mapping[str, object]
+    fields: Mapping[str, JsonValue]
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.fields.get(key, default)
@@ -255,9 +259,14 @@ def valid_generation(value: object) -> bool:
 
 
 def strict_json_document(raw: bytes, *, label: str) -> JsonObject:
-    def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        document: dict[str, object] = {}
-        for key, value in pairs:
+    def reject_duplicate_keys(
+        pairs: Sequence[Sequence[JsonValue]],
+    ) -> dict[str, JsonValue]:
+        document: dict[str, JsonValue] = {}
+        for pair in pairs:
+            if len(pair) != 2 or not isinstance(pair[0], str):
+                raise ValueError(f"invalid JSON object pair {pair!r}")
+            key, value = pair[0], pair[1]
             if key in document:
                 raise ValueError(f"duplicate JSON key {key!r}")
             document[key] = value
