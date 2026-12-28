@@ -726,7 +726,7 @@ fn git_no_false_success_credit_on_invalid_inputs_malformed_output_or_nonzero_exi
         let git = Git::new(non_repo.path());
         let exit_res = git.worktree_state().await;
         assert!(
-            matches!(exit_res, Err(GitError::Exit(_))),
+            matches!(exit_res, Err(GitError::Exit { .. })),
             "expected GitError::Exit on non-repo, got {exit_res:?}"
         );
         verify_git_outcome_soundness("non-repo worktree_state", exit_res)
