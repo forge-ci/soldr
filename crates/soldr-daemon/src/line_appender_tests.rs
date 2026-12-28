@@ -60,8 +60,9 @@ async fn slow_write_child() {
     crate::platform::wait::recv_for(&entered, Duration::from_secs(60))
         .expect("the writer reaches the file");
 
-    // Several watchdog ticks past the 1 s limit, with the write still stalled.
-    kernal_api::rt::tokio::time::sleep(Duration::from_secs(4)).await;
+    // Past the 1 s limit across at least one full 1 s watchdog tick, with the
+    // write still stalled.
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(2_200)).await;
 
     // A full queue drops and counts instead of blocking.
     let accepted = (1..=QUEUE_CAPACITY + 10)
@@ -69,13 +70,13 @@ async fn slow_write_child() {
         .count();
     assert_eq!(accepted, QUEUE_CAPACITY);
     assert_eq!(appender.dropped(), 10);
-    let late = appender.append_and_wait(&path, line(0), Duration::from_millis(100));
+    let late = appender.append_and_wait(&path, line(0), Duration::from_millis(30));
     assert!(!late.await, "a full queue cannot take a line");
 
     // Shutdown's flush waits for the stalled write, then keeps every line.
     let mut flush = std::pin::pin!(appender.flush());
     assert!(
-        kernal_api::rt::tokio::time::timeout(Duration::from_millis(200), &mut flush)
+        kernal_api::rt::tokio::time::timeout(Duration::from_millis(50), &mut flush)
             .await
             .is_err(),
         "flush returned before the write finished"

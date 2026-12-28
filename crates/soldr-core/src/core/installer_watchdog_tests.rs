@@ -90,7 +90,9 @@ fn quiet_wait_command() -> Command {
         ]);
         command
     } else {
-        unix_shell("sleep 2")
+        // Outlives `test_stall_timeout()` (250 ms) by >2x without holding
+        // an orphaned subshell child open when killed by safety-ceiling tests.
+        unix_shell("exec sleep 0.6")
     }
 }
 /// Deliberately outlives the Windows ten-second stall budget. Keep this
@@ -108,7 +110,7 @@ fn true_stall_command() -> Command {
         ]);
         command
     } else {
-        unix_shell("sleep 2")
+        unix_shell("exec sleep 5")
     }
 }
 fn delayed_path_command() -> Command {
@@ -125,14 +127,15 @@ fn delayed_path_command() -> Command {
         ]);
         command
     } else {
-        unix_shell("sleep 2; printf '%s\\n' /toolchains/nightly/bin/rustc")
+        // Still strictly exceeds the generic 1 s silence budget with 200 ms margin.
+        unix_shell("sleep 1.2; printf '%s\\n' /toolchains/nightly/bin/rustc")
     }
 }
 fn test_stall_timeout() -> Duration {
     if is_windows_test_host() {
         Duration::from_secs(10)
     } else {
-        Duration::from_millis(500)
+        Duration::from_millis(250)
     }
 }
 /// Backstop for subprocess tests that exercise a shorter stall deadline.
@@ -150,7 +153,7 @@ fn test_capture_safety_timeout() -> Duration {
     if is_windows_test_host() {
         Duration::from_secs(2)
     } else {
-        Duration::from_secs(1)
+        Duration::from_millis(350)
     }
 }
 fn wait_for_test_child<P: ProgressProbe>(
@@ -158,6 +161,7 @@ fn wait_for_test_child<P: ProgressProbe>(
     config: InstallerWatchdogConfig,
     probe: P,
 ) -> Result<ExitStatus, SoldrError> {
+    configure_installer_process_tree(&mut command);
     let mut child = command.spawn().unwrap();
     let (_sender, receiver) = mpsc::channel();
     wait_for_child_with_watchdog(

@@ -16,7 +16,7 @@ const PROBE_NAME: &str = "etxtbsy-probe-3098";
 
 /// How long the forked child lingers between fork and exec. The exec of
 /// the restored file happens well inside this window.
-const CHILD_PRE_EXEC_HOLD: Duration = Duration::from_secs(3);
+const CHILD_PRE_EXEC_HOLD: Duration = Duration::from_millis(500);
 
 fn archive_with_executable(root: &Path) -> (PathBuf, PathBuf) {
     let cache = root.join("cache");
@@ -137,7 +137,7 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
     // Give the now-running spawner thread a brief moment to enter the guard
     // (guarded: blocks; unguarded: forks while the descriptor is open) before
     // releasing the extraction worker.
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(100));
     let _ = resume_tx.send(());
 
     let report = loader.join().unwrap().expect("load must succeed");

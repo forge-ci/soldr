@@ -73,7 +73,10 @@ pub(crate) fn capture_on_cpu_profile(dir: &Path) -> ArtifactOutcome {
 /// Core implementation with the `perf` binary path injectable, so tests can
 /// exercise both "not found" and "found but fails" without depending on the
 /// host's actual PATH.
-fn capture_on_cpu_profile_with(dir: &Path, perf_bin: Option<PathBuf>) -> ArtifactOutcome {
+pub(crate) fn capture_on_cpu_profile_with(
+    dir: &Path,
+    perf_bin: Option<PathBuf>,
+) -> ArtifactOutcome {
     if !Path::new("/proc/self").is_dir() {
         return ArtifactOutcome::unavailable(
             "no /proc: on-CPU sampling via perf is Linux-only on this build",
@@ -220,6 +223,16 @@ struct OffCpuThreadSample {
 /// `/proc/self/task/<tid>/schedstat` delta. See module docs for why this is
 /// an approximation rather than a real `sched_switch` trace.
 pub(crate) fn capture_off_cpu_approximation(dir: &Path) -> ArtifactOutcome {
+    capture_off_cpu_approximation_with_window(dir, OFF_CPU_WINDOW)
+}
+
+/// Core implementation with the sampling window injectable so unit tests can
+/// exercise the real `/proc/self/task/<tid>/schedstat` collector without
+/// waiting a full [`OFF_CPU_WINDOW`].
+pub(crate) fn capture_off_cpu_approximation_with_window(
+    dir: &Path,
+    window: Duration,
+) -> ArtifactOutcome {
     let task_dir = Path::new("/proc/self/task");
     if !task_dir.is_dir() {
         return ArtifactOutcome::unavailable(
@@ -228,10 +241,10 @@ pub(crate) fn capture_off_cpu_approximation(dir: &Path) -> ArtifactOutcome {
     }
 
     let before = read_all_schedstat(task_dir);
-    std::thread::sleep(OFF_CPU_WINDOW);
+    std::thread::sleep(window);
     let after = read_all_schedstat(task_dir);
 
-    let window_ns = OFF_CPU_WINDOW.as_nanos() as u64;
+    let window_ns = window.as_nanos() as u64;
     let mut threads = Vec::new();
     for (tid, (run_after, wait_after, _)) in after {
         let Some((run_before, wait_before, _)) = before.get(&tid).copied() else {
@@ -260,7 +273,7 @@ pub(crate) fn capture_off_cpu_approximation(dir: &Path) -> ArtifactOutcome {
         "kernel_capability": "sched_switch tracing requires CAP_PERFMON/CAP_SYS_ADMIN or \
              readable tracefs; unprivileged daemon uses schedstat deltas instead",
         "tracefs_readable": tracefs_readable,
-        "window_ms": OFF_CPU_WINDOW.as_millis() as u64,
+        "window_ms": window.as_millis() as u64,
         "threads": threads,
     });
 
@@ -488,7 +501,8 @@ mod tests {
     #[test]
     fn off_cpu_approximation_writes_thread_samples_when_proc_available() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let outcome = capture_off_cpu_approximation(dir.path());
+        let outcome =
+            capture_off_cpu_approximation_with_window(dir.path(), Duration::from_millis(20));
         if !Path::new("/proc/self/task").is_dir() {
             assert_exactly_one_some(&outcome);
             assert!(outcome.unavailable_reason.is_some());

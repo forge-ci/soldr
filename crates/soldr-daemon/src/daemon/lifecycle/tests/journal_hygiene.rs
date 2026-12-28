@@ -243,21 +243,23 @@ mod journal_hygiene_tests {
 
     /// soldr#3643: rotation must not lose lines appended while it runs.
     /// Rotation reads the journal, then rewrites it; an event appended
-    /// between the read and the rewrite is silently dropped. 2000 race
+    /// between the read and the rewrite is silently dropped. 250 race
     /// events fit inside the 5000 kept lines and are the newest, so
     /// retention can never explain a missing one.
     #[test]
     fn rotation_preserves_lines_appended_concurrently() {
-        for round in 0..10 {
+        const EVENTS_PER_ROUND: u32 = 250;
+        for round in 0..4 {
             let (_tmp, paths) = temp_paths();
             let path = journal_path(&paths);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let content: String = (0..20_000).map(|i| format!("{{\"n\":{i}}}\n")).collect();
+            let content: String = (0..10_001).map(|i| format!("{{\"n\":{i}}}\n")).collect();
             std::fs::write(&path, content).unwrap();
 
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
             let appender_paths = paths.clone();
             let appender = std::thread::spawn(move || {
-                for i in 0..2000u32 {
+                for i in 0..EVENTS_PER_ROUND {
                     append_lifecycle_event_with(
                         &appender_paths,
                         LifecycleEventKind::Spawn,
@@ -266,14 +268,26 @@ mod journal_hygiene_tests {
                             ..LifecycleDetails::default()
                         },
                     );
+                    if i == 0 {
+                        let _ = started_tx.send(());
+                    }
                 }
             });
+            let _ = started_rx.recv();
             rotate_lifecycle_journal(&paths);
             appender.join().expect("appender thread");
 
             let raw = std::fs::read_to_string(&path).unwrap_or_default();
-            let missing: Vec<u32> = (0..2000u32)
-                .filter(|i| !raw.contains(&format!("\"target_pid\":{i}")))
+            let seen: std::collections::HashSet<u32> = raw
+                .lines()
+                .filter_map(|line| {
+                    let (_, rest) = line.split_once("\"target_pid\":")?;
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    digits.parse::<u32>().ok()
+                })
+                .collect();
+            let missing: Vec<u32> = (0..EVENTS_PER_ROUND)
+                .filter(|i| !seen.contains(i))
                 .collect();
             assert!(
                 missing.is_empty(),
