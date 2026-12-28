@@ -50,6 +50,7 @@ pub(in crate::daemon::server) async fn maintain_state_disk(
                     artifact_dir: worker_state.artifact_dir.as_path(),
                     artifacts: &worker_state.artifacts,
                     artifact_store: &worker_state.artifact_store,
+                    fast_hit_cache: &worker_state.fast_hit_cache,
                     index_writer_tx: Some(&maintenance_index_writer_tx),
                     dep_graph: &dep_graph,
                     pending_write_bytes,

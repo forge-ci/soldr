@@ -769,6 +769,39 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
 
     state.fast_hit_cache.remove(&context_key);
 
+    // BS-04: singleflight compile coalescing for concurrent identical misses.
+    let _coalesce_guard = match super::coalesce::enter_compile_coalesce(
+        super::coalesce::CompileCoalesceInput {
+            state,
+            sid: &sid,
+            context_key: &mut context_key,
+            hash_map: &mut hash_map,
+            source_path: &source_path,
+            output_path: &output_path,
+            cwd_path: &cwd_path,
+            ctx: &ctx,
+            compiler_path,
+            effective_args: &effective_args,
+            cwd,
+            request_cache_key_root: &request_cache_key_root,
+            client_env: client_env.as_deref(),
+            dep_flags: if is_rustc { None } else { Some(&dep_flags) },
+            is_rustc,
+            rustc_extern_paths: &rustc_extern_paths,
+            rustc_current_externs: &rustc_current_externs,
+            worktree_bound,
+            compile_start,
+            snap_clock,
+            parse_args_ns,
+            build_context_ns,
+        },
+    )
+    .await
+    {
+        super::coalesce::CompileCoalesceOutcome::Proceed(guard) => guard,
+        super::coalesce::CompileCoalesceOutcome::Hit(response) => return *response,
+    };
+
     // Cache miss — run the compiler
     write_session_log(
         &state.sessions,

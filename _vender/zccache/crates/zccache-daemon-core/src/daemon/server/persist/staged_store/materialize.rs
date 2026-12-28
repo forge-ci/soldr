@@ -9,7 +9,17 @@ use std::path::Path;
 /// Clone without copying bytes. Callers select the requested-output mode or
 /// the independently configured shared-store policy before calling this.
 pub(super) fn clone_staged_payload(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    CLONE_ATTEMPT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     kernal_api::platform::fs::reflink_file(source, destination)
+}
+
+#[cfg(test)]
+static CLONE_ATTEMPT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(super) fn clone_attempt_count() -> u64 {
+    CLONE_ATTEMPT_COUNT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn copy_independent(
@@ -18,28 +28,41 @@ fn copy_independent(
     mode: MaterializationMode,
 ) -> io::Result<(bool, u64)> {
     let destination = output.as_ref();
-    let reflink_allowed = mode != MaterializationMode::Copy && {
-        #[cfg(test)]
-        {
-            super::fault::inject(destination, super::StagedFaultPoint::MaterializeReflink).is_ok()
+    let volume_supports_reflink = if mode == MaterializationMode::Copy {
+        crate::daemon::server::persist::copy_may_reflink_without_probing(source, destination)
+    } else {
+        // MAT-07: consult the mount-cached fs_caps before attempting a doomed
+        // FICLONE ioctl on non-reflink volumes (ext4/tmpfs).
+        let caps = crate::daemon::server::persist::fs_caps_raw(source, destination);
+        let fault_ok = {
+            #[cfg(test)]
+            {
+                super::fault::inject(destination, super::StagedFaultPoint::MaterializeReflink)
+                    .is_ok()
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
+        if caps.reflink && fault_ok {
+            if clone_staged_payload(source, destination).is_ok() {
+                return Ok((true, 0));
+            }
+            // A failed reflink attempt may leave a partial destination,
+            // including platform-specific attributes. Remove it before
+            // attempting the copy tier.
+            if fs::metadata(destination).is_ok() {
+                let _ = crate::platform::fs::permissions::make_writable(destination);
+            }
         }
-        #[cfg(not(test))]
-        {
-            true
-        }
+        caps.reflink
     };
-    if reflink_allowed && clone_staged_payload(source, destination).is_ok() {
-        return Ok((true, 0));
-    }
-    // A failed reflink probe may leave a partial destination, including
-    // platform-specific attributes. Remove it before attempting the copy tier.
-    if fs::metadata(destination).is_ok() {
-        let _ = crate::platform::fs::permissions::make_writable(destination);
-    }
     let _ = output.unlink();
     #[cfg(test)]
     super::fault::inject(destination, super::StagedFaultPoint::MaterializeCopy)?;
-    let bytes = mode.copy_file(source, destination)?;
+    let bytes =
+        mode.copy_file_with_reflink_capability(source, destination, volume_supports_reflink)?;
     Ok((false, bytes))
 }
 
