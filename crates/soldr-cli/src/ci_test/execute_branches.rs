@@ -4,6 +4,77 @@
 
 use super::*;
 
+pub(super) fn tree_populated(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+pub(super) fn verify_target_tree_impl(label: &str, directory: &str) -> Result<(), SoldrError> {
+    let path = std::path::Path::new(directory);
+    if tree_populated(path) {
+        return Ok(());
+    }
+    Err(SoldrError::Other(format!(
+        "soldr ci-test: {label} target tree was not populated at {}; refusing to continue with a different target domain",
+        path.display()
+    )))
+}
+
+pub(super) fn verify_dylint_test_targets_impl(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let shared = std::path::Path::new(&plan.dylint_target_trees.tests);
+    // Legacy Cargo layout keeps dependency artifacts in `debug/deps`; the
+    // build-dir layout the pinned nightly uses keeps them under `debug/build`.
+    let debug = shared.join("debug");
+    let deps = ["deps", "build"]
+        .into_iter()
+        .map(|leaf| debug.join(leaf))
+        .find(|dir| tree_populated(dir))
+        .unwrap_or_else(|| debug.join("deps"));
+    verify_target_tree("Dylint UI-test dependencies", &deps.display().to_string())?;
+
+    let dylints = std::path::Path::new(&plan.workspace_root).join("dylints");
+    let entries = std::fs::read_dir(&dylints).map_err(|error| {
+        SoldrError::Other(format!(
+            "soldr ci-test: cannot inspect {}: {error}",
+            dylints.display()
+        ))
+    })?;
+    for entry in entries {
+        let local_target = entry?.path().join("target");
+        let offenders = super::super::dylint_target_guard::material_artifacts(
+            &local_target,
+            super::super::dylint_target_guard::MATERIAL_ARTIFACT_LIST_LIMIT,
+        )?;
+        if !offenders.is_empty() {
+            // Name what was found, not just where: the writer is whichever
+            // nested tool produced these paths, and that is the only lead a
+            // reader of a CI log has (the tree is gone with the runner).
+            let listing = offenders
+                .iter()
+                .map(|(path, bytes)| {
+                    format!(
+                        "\n    {} ({bytes} bytes)",
+                        path.strip_prefix(&local_target).unwrap_or(path).display()
+                    )
+                })
+                .collect::<String>();
+            let limit = super::super::dylint_target_guard::MATERIAL_ARTIFACT_LIST_LIMIT;
+            let more = if offenders.len() >= limit {
+                format!("\n    ... (first {limit} shown)")
+            } else {
+                String::new()
+            };
+            return Err(SoldrError::Other(format!(
+                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; the suites must use {}. Found:{listing}{more}",
+                local_target.display(),
+                shared.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) trait DylintBranchVerifier {
     fn libraries_complete(&self) -> Result<(), SoldrError>;
     fn analysis_complete(&self) -> Result<(), SoldrError>;
@@ -292,10 +363,11 @@ pub(super) async fn run_stage_with_hooks(
     let result = run_stage_group(spawner, &[stage]).await;
     hooks.after_exit(stage);
     let code = result?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    spawner.record_stage_outcome(&stage.name, elapsed_ms, code);
     eprintln!(
         "soldr ci-test: stage `{}` completed in {} ms",
-        stage.name,
-        started.elapsed().as_millis()
+        stage.name, elapsed_ms
     );
     Ok(code)
 }
@@ -431,10 +503,11 @@ async fn run_stage_lint(
     while let Some(stage) = branch.current() {
         let started = Instant::now();
         let code = run_stage_group(factory, &[stage]).await?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        factory.record_stage_outcome(&stage.name, elapsed_ms, code);
         eprintln!(
             "soldr ci-test: stage `{}` completed in {} ms",
-            stage.name,
-            started.elapsed().as_millis()
+            stage.name, elapsed_ms
         );
         if let Some(failure) = failure_code(code) {
             return Ok(failure);
@@ -498,7 +571,10 @@ async fn run_stage_unit_tests(
         lease: None,
         pressure: None,
     };
-    super::unit_runner::run_unit_tests(factory, plan, &mut hooks).await
+    let started = Instant::now();
+    let code = super::unit_runner::run_unit_tests(factory, plan, &mut hooks).await?;
+    factory.record_stage_outcome("unit-tests", started.elapsed().as_millis() as u64, code);
+    Ok(code)
 }
 
 async fn run_stage_integration_tests(

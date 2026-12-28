@@ -14,13 +14,13 @@ mod parse;
 pub(crate) mod plan;
 mod policy_prefetch;
 mod python_suite;
+mod render;
 pub(crate) mod test_admission;
 mod test_pressure;
 mod test_targets;
 mod warning_gate;
 
 use crate::core::SoldrError;
-use model::OutputFormat;
 
 pub(crate) async fn run(
     args: &[String],
@@ -37,6 +37,7 @@ pub(crate) async fn run(
     let fingerprint_guard = if !invocation.explain
         && !invocation.no_run
         && invocation.stage.is_none()
+        && invocation.receipt_path.is_none()
     {
         let channel = toolchain_manifest.channel.as_deref().unwrap_or("");
         match fingerprint::check(&workspace_root, args, channel, test_config)? {
@@ -67,13 +68,14 @@ pub(crate) async fn run(
         // a real CI run noticed; validating here puts every `--explain-plan`
         // guard test on the executor's side of that contract too.
         execute::validate_executor_contract(&plan)?;
-        render(&plan, invocation.format)?;
+        render::render(&plan, invocation.format)?;
         return Ok(0);
     }
+    let receipt_path = invocation.receipt_path.as_deref();
     let mut code = if plan.stage.is_none() && invocation.scope.has_test_filter() && !plan.no_run {
-        execute::run_filtered_subset(&plan, policy).await?
+        execute::run_filtered_subset(&plan, policy, receipt_path).await?
     } else {
-        execute::run(&plan, policy).await?
+        execute::run(&plan, policy, receipt_path).await?
     };
     if code == 0
         && plan.stage.is_none()
@@ -88,61 +90,6 @@ pub(crate) async fn run(
         guard.finish(code);
     }
     Ok(code)
-}
-
-fn render(plan: &model::CiTestPlan, format: OutputFormat) -> Result<(), SoldrError> {
-    match format {
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(plan).map_err(|error| {
-                SoldrError::Other(format!(
-                    "soldr ci-test: could not encode plan JSON: {error}"
-                ))
-            })?
-        ),
-        OutputFormat::Human => {
-            println!("soldr ci-test plan v{}", plan.schema_version);
-            println!("  workspace: {}", plan.workspace_root);
-            println!("  host: {}", plan.host_triple);
-            println!("  target: {}", plan.target_triple);
-            if let Some(stage) = plan.stage {
-                println!("  stage: {}", stage.as_str());
-            }
-            if plan.skip_attested_lint {
-                println!("  skip-attested-lint: true");
-            }
-            if let Some(archive) = &plan.archive_file {
-                println!("  compile-only archive: {archive}");
-            }
-            println!(
-                "  integration-test link targets: {} (warn above {})",
-                plan.test_target_count, plan.test_target_warn_threshold
-            );
-            println!("  nextest admission: {}", plan.test_admission.summary());
-            if let Some(warning) = &plan.test_admission.warning {
-                println!("  nextest admission warning: {warning}");
-            }
-            println!("  domains:");
-            for domain in &plan.domains {
-                println!(
-                    "    {} ({}) {} -> {} [{}]",
-                    domain.id,
-                    domain.family,
-                    domain.toolchain,
-                    domain.target_directory,
-                    domain.profile
-                );
-            }
-            println!("  stages:");
-            for stage in &plan.stages {
-                println!("    {}: {}", stage.name, stage.command.join(" "));
-            }
-            for step in &plan.subsumed_steps {
-                println!("  {}: {}", step.name, step.subsumed_by);
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(crate) use test_targets::workspace_member_names;

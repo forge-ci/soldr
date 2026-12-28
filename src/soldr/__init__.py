@@ -39,7 +39,38 @@ from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from types import FrameType
-from typing import Any, BinaryIO, Mapping, Optional, Protocol, TextIO, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    BinaryIO,
+    Mapping,
+    Optional,
+    Protocol,
+    TextIO,
+    cast,
+)
+
+if TYPE_CHECKING:
+    from . import _cli_schemas as _cli_schemas_types
+
+    class _CliSchemasModule(Protocol):
+        CliCommand: type[_cli_schemas_types.CliCommand]
+        CliSchemaError: type[_cli_schemas_types.CliSchemaError]
+
+        def decode_root_dir_probe_compat(
+            self,
+            raw_text: str,
+            *,
+            expected_command: _cli_schemas_types.CliCommand,
+        ) -> _cli_schemas_types.RootDirProbePayload: ...
+
+        def decode_session_start_json(
+            self, raw_text: str, *, strict: bool = True
+        ) -> _cli_schemas_types.SessionStartPayload: ...
+
+        def decode_session_end_json(
+            self, raw_text: str, *, strict: bool = True
+        ) -> _cli_schemas_types.SessionEndPayload: ...
 
 
 class _Hasher(Protocol):
@@ -586,9 +617,13 @@ def _stats_mode(env: "dict[str, str]") -> _StatsMode:
     return _StatsMode.SHORT
 
 
-def _session_command(
+def _cli_schemas_module() -> "_CliSchemasModule":
+    return cast("_CliSchemasModule", _sibling_module("_cli_schemas"))
+
+
+def _session_command_stdout(
     subcommand: str, env: "dict[str, str]", *args: str
-) -> "dict[str, object] | None":
+) -> "str | None":
     """Run a best-effort session command without perturbing a wheel build."""
     try:
         result = run_captured(
@@ -602,11 +637,33 @@ def _session_command(
         return None
     if result.returncode != 0:
         return None
-    try:
-        payload: object = json.loads(result.stdout)
-    except (TypeError, ValueError):
+    return result.stdout
+
+
+def _session_start_command(
+    env: "dict[str, str]",
+) -> "Optional[_cli_schemas_types.SessionStartPayload]":
+    raw = _session_command_stdout("session-start", env)
+    if raw is None:
         return None
-    return cast("dict[str, object]", payload) if isinstance(payload, dict) else None
+    schemas = _cli_schemas_module()
+    try:
+        return schemas.decode_session_start_json(raw, strict=False)
+    except schemas.CliSchemaError:
+        return None
+
+
+def _session_end_command(
+    env: "dict[str, str]", session_id: str
+) -> "Optional[_cli_schemas_types.SessionEndPayload]":
+    raw = _session_command_stdout("session-end", env, "--id", session_id)
+    if raw is None:
+        return None
+    schemas = _cli_schemas_module()
+    try:
+        return schemas.decode_session_end_json(raw, strict=False)
+    except schemas.CliSchemaError:
+        return None
 
 
 def _emit_build_stats(
@@ -619,40 +676,21 @@ def _emit_build_stats(
     if mode is _StatsMode.OFF:
         return
 
-    end = (
-        _session_command("session-end", env, "--id", session_id)
-        if session_id is not None
-        else None
-    )
-    stats_raw = end.get("stats") if end else None
+    end = _session_end_command(env, session_id) if session_id is not None else None
+    stats = end.stats if end is not None else None
     elapsed = f"{elapsed_seconds:.1f}s"
-    if not isinstance(stats_raw, dict):
+    if stats is None:
         print(
             f"soldr PEP 517: built {label} in {elapsed} | cache stats unavailable",
             file=sys.stderr,
         )
         return
 
-    stats = cast("dict[str, object]", stats_raw)
-    hits = stats.get("hits", 0)
-    misses = stats.get("misses", 0)
-    hit_rate = stats.get("hit_rate", 0.0)
-    saved_ms = stats.get("time_saved_ms", 0)
-    try:
-        rate = (
-            float(hit_rate) * 100.0 if isinstance(hit_rate, (int, float, str)) else 0.0
-        )
-    except (TypeError, ValueError):
-        rate = 0.0
-    try:
-        saved = (
-            float(saved_ms) / 1000.0 if isinstance(saved_ms, (int, float, str)) else 0.0
-        )
-    except (TypeError, ValueError):
-        saved = 0.0
+    rate = stats.hit_rate * 100.0
+    saved = stats.time_saved_ms / 1000.0
     print(
         f"soldr PEP 517: built {label} in {elapsed} | "
-        f"cache {hits} hits / {misses} misses ({rate:.1f}%) | "
+        f"cache {stats.hits} hits / {stats.misses} misses ({rate:.1f}%) | "
         f"saved {saved:.1f}s",
         file=sys.stderr,
     )
@@ -660,7 +698,7 @@ def _emit_build_stats(
         print(
             "soldr PEP 517 details: "
             + json.dumps(
-                {"build_seconds": round(elapsed_seconds, 3), "cache": stats},
+                {"build_seconds": round(elapsed_seconds, 3), "cache": stats.raw_fields},
                 sort_keys=True,
             ),
             file=sys.stderr,
@@ -1410,15 +1448,13 @@ def _maturin_pep517(
     mode = _stats_mode(env)
     started_at = time.perf_counter()
     start = (
-        _session_command("session-start", env)
+        _session_start_command(env)
         if build_label and mode is not _StatsMode.OFF
         else None
     )
-    session_id = start.get("session_id") if start else None
-    if isinstance(session_id, str):
+    session_id = start.session_id if start is not None else None
+    if session_id is not None:
         env["ZCCACHE_SESSION_ID"] = session_id
-    else:
-        session_id = None
     cmd = ["soldr", "maturin", "pep517", subcommand, *args]
     try:
         # soldr#2742: names a terminated *backend* (uv's bare 0xffffffff).
@@ -1427,7 +1463,7 @@ def _maturin_pep517(
                 _run_pep517_streaming(cmd, env=_env.child_env(env))
     except subprocess.TimeoutExpired as exc:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end_command(env, session_id)
         idle = _pep517_idle_timeout(env)
         raise RuntimeError(
             f"soldr maturin pep517 produced no output for {idle:.0f}s and was "
@@ -1438,7 +1474,7 @@ def _maturin_pep517(
         ) from exc
     except subprocess.CalledProcessError as exc:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end_command(env, session_id)
         # soldr#3401: the build already relayed its diagnosis to stderr. Ending
         # the hook with a bare exception makes the frontend print a Python
         # traceback that buries the one line that matters. `SystemExit` with a
@@ -1448,7 +1484,7 @@ def _maturin_pep517(
         raise SystemExit(_pep517_failure_message(exc)) from None
     except Exception:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end_command(env, session_id)
         raise
     if build_label:
         _emit_build_stats(
@@ -1498,7 +1534,11 @@ def _query_soldr_root(environment: "Mapping[str, str]") -> "Path | None":
         cached = _SOLDR_ROOT_CACHE.get(key)
         if cached is not None:
             return cached
-        for subcommand in ("version", "status"):
+        schemas = _cli_schemas_module()
+        for subcommand, expected_command in (
+            ("version", schemas.CliCommand.VERSION),
+            ("status", schemas.CliCommand.STATUS),
+        ):
             try:
                 result = run_captured(
                     ["soldr", subcommand, "--json"],
@@ -1508,20 +1548,20 @@ def _query_soldr_root(environment: "Mapping[str, str]") -> "Path | None":
                     check=False,
                     timeout=5,
                 )
-                payload: object = (
-                    json.loads(result.stdout) if result.returncode == 0 else None
+                if result.returncode != 0:
+                    continue
+                probe = schemas.decode_root_dir_probe_compat(
+                    result.stdout, expected_command=expected_command
                 )
-                root = (
-                    cast("dict[str, object]", payload).get("root_dir")
-                    if isinstance(payload, dict)
-                    else None
-                )
-                if isinstance(root, str) and root.strip():
-                    selected = Path(root).expanduser()
-                    if selected.is_absolute():
-                        _SOLDR_ROOT_CACHE[key] = selected
-                        return selected
-            except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+                selected = Path(probe.root_dir).expanduser()
+                if selected.is_absolute():
+                    _SOLDR_ROOT_CACHE[key] = selected
+                    return selected
+            except (
+                OSError,
+                subprocess.SubprocessError,
+                schemas.CliSchemaError,
+            ):
                 continue
     return None
 

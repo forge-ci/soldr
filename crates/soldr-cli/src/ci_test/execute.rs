@@ -1,4 +1,5 @@
 use super::dylint_library_marker;
+#[cfg(test)]
 use super::execute_report::{
     format_duplicate_warning, summarize_compiler_report, write_compiler_run_report,
 };
@@ -53,21 +54,40 @@ pub(super) use super::executor_contract::validate_policy_dependencies;
 pub(crate) async fn run(
     plan: &CiTestPlan,
     policy: crate::front_door_policy::FrontDoorPolicy,
+    receipt_path: Option<&std::path::Path>,
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
+    let started = Instant::now();
     let mut factory = StageCommandFactory::new(plan, policy)?;
+    let code = run_plan_inner(&mut factory, plan).await?;
+    if let Some(path) = receipt_path {
+        super::render::finalize_and_write_receipt(
+            path,
+            plan,
+            &factory.ci_test_report_path,
+            &factory.receipt_collector,
+            started.elapsed(),
+            code,
+            factory.policy.cache_enabled(),
+        )
+        .await?;
+    }
+    Ok(code)
+}
+
+async fn run_plan_inner(
+    factory: &mut StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
     if let Some(stage_group) = plan.stage {
-        return run_stage_group_mode(&mut factory, plan, stage_group).await;
+        return run_stage_group_mode(factory, plan, stage_group).await;
     }
     if plan.skip_attested_lint {
-        return run_skip_attested_lint(&factory, plan).await;
+        return run_skip_attested_lint(factory, plan).await;
     }
     if !plan.no_run && crate::core::env_flag::flag("SOLDR_CI_TEST_STATIC_ATTESTED") {
-        return run_attested_tests(&mut factory, plan).await;
+        return run_attested_tests(factory, plan).await;
     }
-    // soldr#3143: the policy stages' tool downloads depend on nothing the DAG
-    // produces. Start them at t=0 beside `[rustfmt, lint-ci]`, then join right
-    // before running the policy preflight group ahead of Clippy.
     let policy_prefetch = super::policy_prefetch::PolicyPrefetch::start(&plan.stages);
     macro_rules! stop_on_failure {
         ($result:expr) => {
@@ -78,12 +98,7 @@ pub(crate) async fn run(
         };
     }
 
-    stop_on_failure!(run_preflight_and_policy(&factory, plan, Some(policy_prefetch)).await);
-    // soldr#3460: resolving Dylint -- cargo-dylint, the nightly's rustc-dev /
-    // rust-src / llvm-tools components (~22 s of download on a fresh runner),
-    // and the prebuilt driver -- touches no stable target tree, so it runs
-    // beside Clippy instead of after it. Clippy's code is reported first; the
-    // preparation is still awaited so it never outlives the run half-done.
+    stop_on_failure!(run_preflight_and_policy(factory, plan, Some(policy_prefetch)).await);
     let dylint_plan = factory
         .dylint
         .clone()
@@ -91,15 +106,14 @@ pub(crate) async fn run(
             message: "soldr ci-test: missing Dylint toolchain plan".into(),
         })?;
     let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
-    let clippy = run_group(&factory, plan, &["clippy"]).await;
-    let prepared = preparing.await.map_err(|error| {
-        SoldrError::Other(format!(
-            "soldr ci-test: Dylint preparation task failed: {error}"
-        ))
-    })?;
+    let clippy = run_group(factory, plan, &["clippy"]).await;
+    let prepared = preparing
+        .await
+        .map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("soldr ci-test: Dylint preparation task failed: {error}"),
+        })?;
     stop_on_failure!(clippy);
     factory.apply_prepared_dylint(prepared?);
-    // soldr#2349: library-skip wiring lives in dylint_library_marker::decide/finish.
     let dylint_ref = factory
         .dylint
         .as_ref()
@@ -112,23 +126,28 @@ pub(crate) async fn run(
             "soldr ci-test: overlapping Nextest compilation with Dylint library/workspace compilation under canonical compiler admission"
         );
         stop_on_failure!(run_parallel_nextest_compile_and_dylint_compile(
-            &factory,
+            factory,
             plan,
             library_decision.skip
         ));
         dylint_library_marker::finish(&library_decision);
-        let archive_file = plan.archive_file.as_ref().ok_or_else(|| {
-            SoldrError::Other("soldr ci-test: compile-only plan has no archive path".into())
-        })?;
+        let archive_file =
+            plan.archive_file
+                .as_ref()
+                .ok_or_else(|| SoldrError::InvalidConfiguration {
+                    message: "soldr ci-test: compile-only plan has no archive path".into(),
+                })?;
         let parent = std::path::Path::new(archive_file).parent().ok_or_else(|| {
-            SoldrError::Other("soldr ci-test: archive path has no parent directory".into())
+            SoldrError::InvalidConfiguration {
+                message: "soldr ci-test: archive path has no parent directory".into(),
+            }
         })?;
         std::fs::create_dir_all(parent)?;
-        stop_on_failure!(run_group(&factory, plan, &["nextest-archive"]).await);
+        stop_on_failure!(run_group(factory, plan, &["nextest-archive"]).await);
         if !std::fs::metadata(archive_file)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
         {
-            return Err(SoldrError::Other(format!(
+            return Err(SoldrError::Archive(format!(
                 "soldr ci-test: Nextest archive stage succeeded without a non-empty archive at {archive_file}"
             )));
         }
@@ -139,7 +158,7 @@ pub(crate) async fn run(
         "soldr ci-test: running Nextest compile -> execution beside the Dylint library -> workspace -> UI-test branch under canonical compiler admission"
     );
     let (code, libraries_built) =
-        run_nextest_and_dylint_branches(&factory, plan, Some(library_decision.skip))?;
+        run_nextest_and_dylint_branches(factory, plan, Some(library_decision.skip))?;
     if libraries_built {
         dylint_library_marker::finish(&library_decision);
     }
@@ -170,14 +189,30 @@ async fn run_preflight_and_policy(
 pub(crate) async fn run_filtered_subset(
     plan: &CiTestPlan,
     policy: crate::front_door_policy::FrontDoorPolicy,
+    receipt_path: Option<&std::path::Path>,
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
+    let started = Instant::now();
     let factory = StageCommandFactory::new(plan, policy)?;
     let compile = run_group(&factory, plan, &["nextest-compile"]).await?;
-    if let Some(failure) = failure_code(compile) {
-        return Ok(failure);
+    let code = if let Some(failure) = failure_code(compile) {
+        failure
+    } else {
+        run_group(&factory, plan, &["nextest"]).await?
+    };
+    if let Some(path) = receipt_path {
+        super::render::finalize_and_write_receipt(
+            path,
+            plan,
+            &factory.ci_test_report_path,
+            &factory.receipt_collector,
+            started.elapsed(),
+            code,
+            factory.policy.cache_enabled(),
+        )
+        .await?;
     }
-    run_group(&factory, plan, &["nextest"]).await
+    Ok(code)
 }
 
 // CI sets this mode only after verifying the static receipt for the exact
@@ -202,6 +237,9 @@ async fn run_attested_tests(
 trait StageSpawner {
     fn spawn_stage(&self, stage: &Stage) -> Result<Child, SoldrError>;
 
+    /// Record completed stage timing and exit status for typed `CiStageReport` emission.
+    fn record_stage_outcome(&self, _stage_name: &str, _duration_ms: u64, _exit_code: i32) {}
+
     /// soldr#4134: whether a failing `cargo-audit` stage blocks under the
     /// soldr#3785 policy. Consulted only after that stage fails.
     async fn audit_finding_blocks(&self, stage: &Stage) -> bool {
@@ -212,6 +250,12 @@ trait StageSpawner {
 impl StageSpawner for StageCommandFactory {
     fn spawn_stage(&self, stage: &Stage) -> Result<Child, SoldrError> {
         self.spawn(stage)
+    }
+
+    fn record_stage_outcome(&self, stage_name: &str, duration_ms: u64, exit_code: i32) {
+        self.receipt_collector
+            .lock()
+            .record(stage_name, duration_ms, exit_code);
     }
 }
 
@@ -305,17 +349,20 @@ async fn run_group(
         })
         .collect::<Result<_, _>>()?;
     let code = run_stage_group(spawner, &stages).await?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    for stage in &stages {
+        spawner.record_stage_outcome(&stage.name, elapsed_ms, code);
+    }
     if stages.len() == 1 {
         eprintln!(
             "soldr ci-test: stage `{}` completed in {} ms",
-            stages[0].name,
-            started.elapsed().as_millis()
+            stages[0].name, elapsed_ms
         );
     } else {
         eprintln!(
             "soldr ci-test: stage group [{}] completed in {} ms",
             names.join(", "),
-            started.elapsed().as_millis()
+            elapsed_ms
         );
     }
     Ok(code)
@@ -358,75 +405,12 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-fn tree_populated(path: &std::path::Path) -> bool {
-    std::fs::read_dir(path)
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false)
-}
-
 fn verify_target_tree(label: &str, directory: &str) -> Result<(), SoldrError> {
-    let path = std::path::Path::new(directory);
-    if tree_populated(path) {
-        return Ok(());
-    }
-    Err(SoldrError::Other(format!(
-        "soldr ci-test: {label} target tree was not populated at {}; refusing to continue with a different target domain",
-        path.display()
-    )))
+    branches::verify_target_tree_impl(label, directory)
 }
 
 fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
-    let shared = std::path::Path::new(&plan.dylint_target_trees.tests);
-    // Legacy Cargo layout keeps dependency artifacts in `debug/deps`; the
-    // build-dir layout the pinned nightly uses keeps them under `debug/build`.
-    let debug = shared.join("debug");
-    let deps = ["deps", "build"]
-        .into_iter()
-        .map(|leaf| debug.join(leaf))
-        .find(|dir| tree_populated(dir))
-        .unwrap_or_else(|| debug.join("deps"));
-    verify_target_tree("Dylint UI-test dependencies", &deps.display().to_string())?;
-
-    let dylints = std::path::Path::new(&plan.workspace_root).join("dylints");
-    let entries = std::fs::read_dir(&dylints).map_err(|error| {
-        SoldrError::Other(format!(
-            "soldr ci-test: cannot inspect {}: {error}",
-            dylints.display()
-        ))
-    })?;
-    for entry in entries {
-        let local_target = entry?.path().join("target");
-        let offenders = super::dylint_target_guard::material_artifacts(
-            &local_target,
-            super::dylint_target_guard::MATERIAL_ARTIFACT_LIST_LIMIT,
-        )?;
-        if !offenders.is_empty() {
-            // Name what was found, not just where: the writer is whichever
-            // nested tool produced these paths, and that is the only lead a
-            // reader of a CI log has (the tree is gone with the runner).
-            let listing = offenders
-                .iter()
-                .map(|(path, bytes)| {
-                    format!(
-                        "\n    {} ({bytes} bytes)",
-                        path.strip_prefix(&local_target).unwrap_or(path).display()
-                    )
-                })
-                .collect::<String>();
-            let limit = super::dylint_target_guard::MATERIAL_ARTIFACT_LIST_LIMIT;
-            let more = if offenders.len() >= limit {
-                format!("\n    ... (first {limit} shown)")
-            } else {
-                String::new()
-            };
-            return Err(SoldrError::Other(format!(
-                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; the suites must use {}. Found:{listing}{more}",
-                local_target.display(),
-                shared.display()
-            )));
-        }
-    }
-    Ok(())
+    branches::verify_dylint_test_targets_impl(plan)
 }
 
 struct StageCommandFactory {
@@ -443,6 +427,7 @@ struct StageCommandFactory {
     dylint_bin_dirs: Vec<PathBuf>,
     dylint_env: Vec<(String, String)>,
     ci_test_report_path: PathBuf,
+    receipt_collector: crate::platform::sync::Mutex<super::render::ReceiptCollector>,
     nextest_admission: super::test_pressure::NextestAdmission,
 }
 
@@ -553,6 +538,9 @@ impl StageCommandFactory {
             dylint_bin_dirs: Vec::new(),
             dylint_env: Vec::new(),
             ci_test_report_path,
+            receipt_collector: crate::platform::sync::Mutex::new(
+                super::render::ReceiptCollector::default(),
+            ),
             nextest_admission: super::test_pressure::NextestAdmission::new(
                 &report_dir,
                 plan.test_admission.clone(),
@@ -906,32 +894,7 @@ fn apply_stage_resource_limits(
 
 impl Drop for StageCommandFactory {
     fn drop(&mut self) {
-        let Ok(report) = summarize_compiler_report(&self.ci_test_report_path) else {
-            eprintln!(
-                "soldr ci-test: compiler-unit report has no compiler events (all units may be Fresh): {}",
-                self.ci_test_report_path.display()
-            );
-            return;
-        };
-        let summary_path = self.ci_test_report_path.with_extension("summary.json");
-        if let Err(error) = write_compiler_run_report(&summary_path, &report) {
-            eprintln!(
-                "warning: soldr ci-test: could not write compiler-unit summary {}: {error}",
-                summary_path.display()
-            );
-        }
-        eprintln!(
-            "soldr ci-test: compiler-unit report: {} executions, {} identities, {} duplicate executions; {}",
-            report.compiler_executions,
-            report.unique_identities,
-            report.duplicate_executions,
-            summary_path.display()
-        );
-        if report.duplicate_executions != 0 {
-            for duplicate in &report.duplicates {
-                eprintln!("{}", format_duplicate_warning(duplicate));
-            }
-        }
+        super::render::log_compiler_run_summary(&self.ci_test_report_path);
     }
 }
 

@@ -32,6 +32,7 @@ from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+import soldr._cli_schemas as _cli_schemas  # noqa: E402  # pylint: disable=wrong-import-position
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -41,11 +42,13 @@ DEFAULT_MAX_CONTEXT_NOT_FOUND: int = 50
 DEFAULT_MIN_THIRD_PARTY_SAMPLES: int = 10
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_LOG_PREFIX = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z\s+|\s*\d+\.\d{2}\s+)?"
 _PLUGIN_SHA_RE = re.compile(
     r"codegen backend=forge\s*\([^)]*plugin sha256=([0-9a-fA-F]{64})\)"
 )
 _NEXTEST_COMPILE_MS_RE = re.compile(
-    r"soldr ci-test: stage `nextest-compile` completed in (\d+) ms"
+    rf"^{_LOG_PREFIX}soldr ci-test: stage `nextest-compile` completed in (\d+) ms\s*$",
+    re.MULTILINE,
 )
 _DRIVER_WALL_SECS_RE = re.compile(r"driver_build_wall_seconds=([0-9]+(?:\.[0-9]+)?)")
 _CARGO_FINISHED_RE = re.compile(
@@ -177,6 +180,14 @@ class JournalParseResult:
 
 
 @dataclass(frozen=True)
+class CiStageReportParseResult:
+    """Outcome of parsing a typed `CiStageReport` JSON receipt."""
+
+    report: _cli_schemas.CiStageReport | None
+    error: str | None
+
+
+@dataclass(frozen=True)
 class SnapshotParseResult:
     """Outcome of eagerly parsing CLI, JSON, and log inputs."""
 
@@ -206,6 +217,7 @@ class BudgetCliArgs:
     summary_json: Path | None
     build_log: Path | None
     ci_test_log: Path | None
+    ci_stage_report: Path | None = None
     alignment_json: Path | None = None
     build_wall_seconds: float | None = None
     nextest_compile_wall_seconds: float | None = None
@@ -485,10 +497,16 @@ def _extract_build_wall_seconds(clean_text: str) -> float | None:
 
 
 def _extract_nextest_compile_wall_seconds(clean_text: str) -> float | None:
-    matches = list(_NEXTEST_COMPILE_MS_RE.finditer(clean_text))
-    if not matches:
+    """Extract Stage 2's `nextest-compile` duration from ci-test logs.
+
+    Takes the first top-level completion line so mock Stage 3 unit-test output
+    emitting a synthetic `nextest-compile` line later in the log can never
+    overwrite Stage 2's real duration (#5748).
+    """
+    match = _NEXTEST_COMPILE_MS_RE.search(clean_text)
+    if match is None:
         return None
-    return int(matches[-1].group(1)) / 1000.0
+    return int(match.group(1)) / 1000.0
 
 
 def parse_log_signals(
@@ -559,8 +577,24 @@ def _parse_alignment_json_bootstrap_sha(alignment_path: Path) -> str | None:
     return None
 
 
+def _parse_ci_stage_report(receipt_path: Path) -> CiStageReportParseResult:
+    """Read and strictly decode a typed `CiStageReport` JSON receipt (#5753, #5748)."""
+    try:
+        raw_text = receipt_path.read_text(encoding="utf-8")
+        report = _cli_schemas.decode_ci_stage_report_json(raw_text)
+    except (OSError, _cli_schemas.CliSchemaError) as exc:
+        return CiStageReportParseResult(
+            report=None,
+            error=(
+                f"check_compile_cache_budget: could not read --ci-stage-report "
+                f"{receipt_path}: {exc}"
+            ),
+        )
+    return CiStageReportParseResult(report=report, error=None)
+
+
 def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
-    """Eagerly assemble a `CompileCacheSnapshot` from CLI args, JSON, and logs."""
+    """Eagerly assemble a `CompileCacheSnapshot` from CLI args, JSON, receipts, and logs."""
     notes: list[str] = []
     journal: JournalMetrics | None = None
     if cli.summary_json is not None:
@@ -569,10 +603,29 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
         if parsed_journal.error is not None:
             notes.append(parsed_journal.error)
 
+    receipt: _cli_schemas.CiStageReport | None = None
+    if cli.ci_stage_report is not None:
+        parsed_receipt = _parse_ci_stage_report(cli.ci_stage_report)
+        receipt = parsed_receipt.report
+        if parsed_receipt.error is not None:
+            notes.append(parsed_receipt.error)
+
     signals = parse_log_signals(cli.build_log, cli.ci_test_log)
     alignment_bootstrap_sha = (
         _parse_alignment_json_bootstrap_sha(cli.alignment_json)
         if cli.alignment_json is not None and cli.alignment_json.is_file()
+        else None
+    )
+    receipt_nextest_wall = (
+        receipt.stage_duration_seconds(_cli_schemas.CiStageId.NEXTEST_COMPILE)
+        if receipt is not None
+        else None
+    )
+    receipt_source_sha = (
+        receipt.codegen.plugin_sha256
+        if receipt is not None
+        and receipt.codegen is not None
+        and receipt.codegen.backend is _cli_schemas.ResolvedCodegenBackend.FORGE
         else None
     )
     build_wall = (
@@ -583,7 +636,11 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
     nextest_wall = (
         cli.nextest_compile_wall_seconds
         if cli.nextest_compile_wall_seconds is not None
-        else signals.nextest_compile_wall_seconds
+        else (
+            receipt_nextest_wall
+            if receipt_nextest_wall is not None
+            else signals.nextest_compile_wall_seconds
+        )
     )
     bootstrap_sha = _normalize_sha256(
         cli.bootstrap_plugin_sha256
@@ -597,20 +654,42 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
     source_sha = _normalize_sha256(
         cli.source_plugin_sha256
         if cli.source_plugin_sha256 is not None
-        else signals.source_plugin_sha256
+        else (
+            receipt_source_sha
+            if receipt_source_sha is not None
+            else signals.source_plugin_sha256
+        )
+    )
+    hits = (
+        journal.third_party_hits
+        if journal is not None
+        else (receipt.zccache.hits if receipt is not None else 0)
+    )
+    misses = (
+        journal.third_party_misses
+        if journal is not None
+        else (receipt.zccache.misses if receipt is not None else 0)
+    )
+    context_not_found = (
+        journal.context_not_found_count
+        if journal is not None
+        else (receipt.zccache.context_not_found if receipt is not None else 0)
+    )
+    duplicate_identities = (
+        receipt.duplicate_identities_count
+        if receipt is not None
+        else signals.duplicate_identities_count
     )
 
     snapshot = CompileCacheSnapshot(
         build_soldr_wall_seconds=build_wall,
         nextest_compile_wall_seconds=nextest_wall,
-        third_party_hits=journal.third_party_hits if journal is not None else 0,
-        third_party_misses=journal.third_party_misses if journal is not None else 0,
-        context_not_found_count=(
-            journal.context_not_found_count if journal is not None else 0
-        ),
+        third_party_hits=hits,
+        third_party_misses=misses,
+        context_not_found_count=context_not_found,
         bootstrap_plugin_sha256=bootstrap_sha,
         source_plugin_sha256=source_sha,
-        duplicate_identities_count=signals.duplicate_identities_count,
+        duplicate_identities_count=duplicate_identities,
         mode=cli.mode,
     )
     return SnapshotParseResult(snapshot=snapshot, notes=tuple(notes))
@@ -807,7 +886,13 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         "--ci-test-log",
         type=Path,
         default=None,
-        help="Path to ci-test.log (for nextest-compile wall time + source plugin sha256).",
+        help="Path to ci-test.log (for nextest-compile wall time + source plugin sha256 fallback).",
+    )
+    parser.add_argument(
+        "--ci-stage-report",
+        type=Path,
+        default=None,
+        help="Path to typed `soldr ci-test --receipt-path` JSON receipt (preferred over stdout scraping).",
     )
     parser.add_argument(
         "--alignment-json",
@@ -893,6 +978,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         summary_json=ns.summary_json,
         build_log=ns.build_log,
         ci_test_log=ns.ci_test_log,
+        ci_stage_report=ns.ci_stage_report,
         alignment_json=ns.alignment_json,
         build_wall_seconds=ns.build_wall_seconds,
         nextest_compile_wall_seconds=ns.nextest_compile_wall_seconds,

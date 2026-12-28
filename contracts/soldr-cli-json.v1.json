@@ -1,0 +1,199 @@
+{
+  "schema": "soldr-cli-json",
+  "contract_version": 1,
+  "description": "Canonical Rust<->Python JSON wire contracts for shipped and CI-consumed `soldr --json` surfaces and `soldr ci-test` typed stage receipts (#5753, #5748).",
+  "enums": {
+    "ci_stage_id": [
+      "rustfmt",
+      "lint-ci",
+      "cargo-deny-bans",
+      "cargo-audit",
+      "cargo-machete",
+      "clippy",
+      "dylint-library",
+      "dylint-cook",
+      "dylint-workspace",
+      "dylint-test",
+      "nextest-compile",
+      "nextest-archive",
+      "nextest",
+      "unit-lib-bins",
+      "unit-guards",
+      "unit-tests",
+      "unknown"
+    ],
+    "ci_stage_group": [
+      "lint",
+      "compile",
+      "unit-tests",
+      "integration-tests",
+      "policy"
+    ],
+    "codegen_backend": [
+      "forge",
+      "llvm"
+    ]
+  },
+  "commands": {
+    "version": {
+      "schema_version": 1,
+      "command": "version",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "soldr_version": "string",
+        "build_commit": "string|null",
+        "root_dir": "string|null"
+      },
+      "optional_fields": {}
+    },
+    "status": {
+      "schema_version": 1,
+      "command": "status",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "soldr_version": "string",
+        "target": "string",
+        "root_dir": "string",
+        "cache_dir": "string",
+        "cache_default_enabled": "boolean",
+        "cache_enabled_for_invocation": "boolean",
+        "managed_zccache_version": "string",
+        "zccache": "object",
+        "maintenance": "object|null",
+        "fallbacks": "object",
+        "cache_bypasses": "object"
+      },
+      "optional_fields": {
+        "adaptive_admission": "object|null",
+        "cargo_home": "string|null",
+        "cargo_home_source": "string|null"
+      }
+    },
+    "session-start": {
+      "schema_version": 1,
+      "command": "session-start",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "session_id": "string",
+        "log_path": "string",
+        "journal_path": "string",
+        "stats_path": "string",
+        "cache_dir": "string",
+        "reused": "boolean"
+      },
+      "optional_fields": {}
+    },
+    "session-end": {
+      "schema_version": 1,
+      "command": "session-end",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "session_id": "string",
+        "stats": "object|null",
+        "already_ended": "boolean",
+        "cleared": "boolean"
+      },
+      "optional_fields": {},
+      "nested": {
+        "stats": {
+          "optional_fields": {
+            "status": "string|null",
+            "session_id": "string|null",
+            "hits": "integer|null",
+            "misses": "integer|null",
+            "non_cacheable": "integer|null",
+            "errors": "integer|null",
+            "compilations": "integer|null",
+            "time_saved_ms": "integer|null",
+            "hit_rate": "number|null",
+            "fresh_units": "integer|null",
+            "phase_profile": "object|null"
+          }
+        }
+      }
+    },
+    "doctor": {
+      "schema_version": 1,
+      "command": "doctor",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "manifest_path": "string|null",
+        "toolchain": "object|null",
+        "components": "array",
+        "targets": "array",
+        "drift": "boolean",
+        "missing_components": "array",
+        "missing_targets": "array",
+        "timeouts": "array",
+        "broker_deadlines": "array",
+        "broker_endpoint": "object",
+        "broker_skew": "object|null",
+        "leaked_processes": "object|null",
+        "fallbacks": "object",
+        "zccache": "object",
+        "soldr_debug_info": "object",
+        "defender_probe": "object|null",
+        "cook": "object|null",
+        "cache_health": "object",
+        "last_daemon_exit": "object|null",
+        "worktree_target": "object|null"
+      },
+      "optional_fields": {}
+    },
+    "ci-test-receipt": {
+      "schema_version": 1,
+      "command": "ci-test",
+      "required_fields": {
+        "schema_version": "integer",
+        "command": "string",
+        "host_triple": "string",
+        "target_triple": "string",
+        "exit_code": "integer",
+        "total_duration_ms": "integer",
+        "zccache": "object",
+        "duplicate_identities_count": "integer",
+        "stages": "array"
+      },
+      "optional_fields": {
+        "stage_group": "string|null",
+        "codegen": "object|null"
+      },
+      "nested": {
+        "codegen": {
+          "required_fields": {
+            "backend": "string"
+          },
+          "optional_fields": {
+            "plugin_sha256": "string|null",
+            "host": "string|null",
+            "rustc_commit": "string|null",
+            "fallback_detail": "string|null"
+          }
+        },
+        "zccache": {
+          "required_fields": {
+            "hits": "integer",
+            "misses": "integer",
+            "errors": "integer",
+            "unknown": "integer",
+            "context_not_found": "integer"
+          }
+        },
+        "stage": {
+          "required_fields": {
+            "stage_id": "string",
+            "stage_name": "string",
+            "duration_ms": "integer",
+            "exit_code": "integer",
+            "zccache": "object"
+          }
+        }
+      }
+    }
+  }
+}

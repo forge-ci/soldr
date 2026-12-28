@@ -196,6 +196,7 @@ mod tests {
             skip_attested_lint: false,
             stage: None,
             nextest_profile: super::super::model::NextestProfileMode::Auto,
+            receipt_path: None,
         }
     }
 

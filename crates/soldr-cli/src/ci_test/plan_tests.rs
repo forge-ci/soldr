@@ -82,6 +82,7 @@ fn skip_attested_lint_plan_runs_policy_preflight_before_nextest_compile() {
         skip_attested_lint: true,
         stage: None,
         nextest_profile: super::super::model::NextestProfileMode::Auto,
+        receipt_path: None,
     };
     let plan = runtime
         .block_on(freeze_in(dir.path(), &invocation, true))
@@ -179,6 +180,7 @@ fn stage_invocation(
         skip_attested_lint: false,
         stage,
         nextest_profile,
+        receipt_path: None,
     }
 }
 

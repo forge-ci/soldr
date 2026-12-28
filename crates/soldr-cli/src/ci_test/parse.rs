@@ -12,6 +12,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
     let mut skip_attested_lint = false;
     let mut stage = None;
     let mut nextest_profile = NextestProfileMode::Auto;
+    let mut receipt_path = None;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -27,6 +28,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
             "--skip-attested-lint" => skip_attested_lint = true,
             "--ci-profile" => nextest_profile = NextestProfileMode::Ci,
             "--stage" => set_stage(&mut stage, &next("--stage", &mut index)?)?,
+            "--receipt-path" => {
+                set_receipt_path(&mut receipt_path, &next("--receipt-path", &mut index)?)?
+            }
             "--format" => format = parse_format(&next("--format", &mut index)?)?,
             "--package" | "-p" => scope.packages.push(next("--package", &mut index)?),
             "--exclude" => add_exclude(&mut scope.exclude, next("--exclude", &mut index)?)?,
@@ -52,6 +56,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
                 &mut scope,
                 &mut requested_target,
                 &mut stage,
+                &mut receipt_path,
             )?,
         }
         index += 1;
@@ -72,6 +77,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
         skip_attested_lint,
         stage,
         nextest_profile,
+        receipt_path,
     })
 }
 
@@ -81,9 +87,13 @@ fn parse_inline_or_reject(
     scope: &mut Scope,
     requested_target: &mut Option<String>,
     stage: &mut Option<CiTestStageGroup>,
+    receipt_path: &mut Option<std::path::PathBuf>,
 ) -> Result<(), SoldrError> {
     if let Some(raw) = arg.strip_prefix("--stage=") {
         return set_stage(stage, raw);
+    }
+    if let Some(raw) = arg.strip_prefix("--receipt-path=") {
+        return set_receipt_path(receipt_path, raw);
     }
     if let Some(raw) = arg.strip_prefix("--format=") {
         *format = parse_format(raw)?;
@@ -121,6 +131,21 @@ fn parse_inline_or_reject(
     Err(SoldrError::Other(format!(
         "soldr test: unsupported option {arg:?}; supported options include --stage, --ci-profile, --target, --no-run, --skip-attested-lint, --package/-p, --exclude, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
     )))
+}
+
+fn set_receipt_path(slot: &mut Option<std::path::PathBuf>, raw: &str) -> Result<(), SoldrError> {
+    if slot.is_some() {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: only one --receipt-path is allowed per invocation".into(),
+        });
+    }
+    if raw.trim().is_empty() {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: --receipt-path requires a non-empty path".into(),
+        });
+    }
+    *slot = Some(std::path::PathBuf::from(raw));
+    Ok(())
 }
 
 fn set_stage(slot: &mut Option<CiTestStageGroup>, raw: &str) -> Result<(), SoldrError> {
@@ -404,5 +429,29 @@ mod tests {
         let compile_archive = parse(&strings(&["--stage", "compile", "--no-run"])).unwrap();
         assert_eq!(compile_archive.stage, Some(CiTestStageGroup::Compile));
         assert!(compile_archive.no_run);
+    }
+
+    #[test]
+    fn parses_receipt_path_flag_and_rejects_empty_or_duplicate() {
+        let split = parse(&strings(&["--receipt-path", "/tmp/ci-receipt.json"])).unwrap();
+        assert_eq!(
+            split.receipt_path,
+            Some(std::path::PathBuf::from("/tmp/ci-receipt.json"))
+        );
+        let inline = parse(&strings(&["--receipt-path=/tmp/inline.json"])).unwrap();
+        assert_eq!(
+            inline.receipt_path,
+            Some(std::path::PathBuf::from("/tmp/inline.json"))
+        );
+        let empty = parse(&strings(&["--receipt-path="])).unwrap_err();
+        assert!(empty.to_string().contains("non-empty path"));
+        let dup = parse(&strings(&[
+            "--receipt-path",
+            "/tmp/a.json",
+            "--receipt-path",
+            "/tmp/b.json",
+        ]))
+        .unwrap_err();
+        assert!(dup.to_string().contains("only one --receipt-path"));
     }
 }
