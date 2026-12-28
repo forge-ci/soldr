@@ -263,8 +263,8 @@ pub(super) fn push_policy_stages(stages: &mut Vec<Stage>, root: &Path, invocatio
         policy_preflight_dependencies(invocation.skip_attested_lint)
     };
     let mut machete_args = vec!["machete"];
-    if root.join("_vender/zccache").exists() {
-        machete_args.extend(["--skip", "./_vender/zccache"]);
+    if root.join("_vender").exists() {
+        machete_args.extend(["--skip", "./_vender"]);
     }
     for (name, args) in [
         (

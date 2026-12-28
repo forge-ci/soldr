@@ -457,6 +457,44 @@ opt-level = 3
 [profile.ci-nextest.package.cpufeatures]
 opt-level = 3
 
+# Mirror `[profile.dev.package.*]` hot compression, storage, serialization, and
+# nextest-wrapper overrides (soldr#5686, forge-ci/ci.yml#764).
+[profile.ci-nextest.package.soldr-nextest-wrapper]
+opt-level = 3
+
+[profile.ci-nextest.package.zstd-sys]
+opt-level = 3
+
+[profile.ci-nextest.package.zstd]
+opt-level = 3
+
+[profile.ci-nextest.package.zstd-safe]
+opt-level = 3
+
+[profile.ci-nextest.package.lz4_flex]
+opt-level = 3
+
+[profile.ci-nextest.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.ci-nextest.package.rusqlite]
+opt-level = 3
+
+[profile.ci-nextest.package.fjall]
+opt-level = 3
+
+[profile.ci-nextest.package.lsm-tree]
+opt-level = 3
+
+[profile.ci-nextest.package.prost]
+opt-level = 3
+
+[profile.ci-nextest.package.serde_json]
+opt-level = 3
+
+[profile.ci-nextest.package.regex-automata]
+opt-level = 3
+
 [workspace.lints.rust]
 future_incompatible = { level = "deny", priority = -1 }
 unused_mut = "deny"

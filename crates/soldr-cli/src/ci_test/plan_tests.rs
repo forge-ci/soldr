@@ -389,11 +389,11 @@ fn lint_stage_plan_includes_only_lint_and_dylint_stages() {
     assert_eq!(CiTestStageGroup::ALL.len(), 5);
 }
 
-/// soldr#5655: `cargo-machete` must only pass `--skip ./_vender/zccache` when
-/// that vendored directory actually exists in the workspace root; external
-/// repositories without `_vender/zccache` otherwise exit 2.
+/// soldr#5655 / forge-ci/ci.yml#764: `cargo-machete` must only pass
+/// `--skip ./_vender` when a vendored crate tree exists in the workspace root;
+/// external repositories without `_vender/` otherwise exit 2.
 #[test]
-fn cargo_machete_skips_vendored_zccache_only_when_directory_exists() {
+fn cargo_machete_skips_vendored_crates_only_when_directory_exists() {
     let dir = fixture_stage_workspace();
     let auto = super::super::model::NextestProfileMode::Auto;
 
@@ -409,6 +409,8 @@ fn cargo_machete_skips_vendored_zccache_only_when_directory_exists() {
     assert_eq!(machete_without.command, ["soldr", "cargo", "machete"]);
 
     std::fs::create_dir_all(dir.path().join("_vender/zccache")).expect("mkdir _vender/zccache");
+    std::fs::create_dir_all(dir.path().join("_vender/kernal-api"))
+        .expect("mkdir _vender/kernal-api");
     let with_vendor = freeze_valid(
         dir.path(),
         &stage_invocation(Some(CiTestStageGroup::Policy), auto, false),
@@ -420,6 +422,6 @@ fn cargo_machete_skips_vendored_zccache_only_when_directory_exists() {
         .expect("cargo-machete stage");
     assert_eq!(
         machete_with.command,
-        ["soldr", "cargo", "machete", "--skip", "./_vender/zccache"]
+        ["soldr", "cargo", "machete", "--skip", "./_vender"]
     );
 }
