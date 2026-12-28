@@ -51,6 +51,7 @@ mod runtime_alias_identity;
 mod rust_lane_include_str_guard;
 mod soldr_error_other_ratchet;
 mod static_liblzma;
+mod target_env_plan_guard;
 mod target_hygiene;
 mod tool_manifest_guard;
 mod version_lockstep;

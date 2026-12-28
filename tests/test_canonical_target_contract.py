@@ -320,35 +320,74 @@ def test_catalogue_mappings_cover_every_target() -> None:
             f"cargo-nextest mapping drifted for {row['triple']}"
         )
 
-    syslib_tables = {
-        "bzip2_sysroot.rs": "BZIP2_TARGETS",
-        "lzma_sysroot.rs": "LZMA_TARGETS",
-        "mimalloc_sysroot.rs": "MIMALLOC_TARGETS",
-        "python_sysroot.rs": "PYTHON_SYSROOT_TARGETS",
-        "sqlite_sysroot.rs": "SQLITE_TARGETS",
-        "uv_tool.rs": "UV_TOOL_HOSTS",
-        "zlib_ng_sysroot.rs": "ZLIB_NG_TARGETS",
-        "zstd_sysroot.rs": "ZSTD_TARGETS",
-    }
     fetch = ROOT / "crates" / "soldr-fetch" / "src" / "fetch"
-    for filename, constant in syslib_tables.items():
-        mapping = rust_tuple_table(fetch / filename, constant)
+    syslib_common = fetch / "syslib_common.rs"
+    syslib_common_text = syslib_common.read_text(encoding="utf-8")
+
+    # soldr#5759 consolidated per-syslib `*_TARGETS` tables into the typed
+    # `CatalogueSlug::ALL_TARGET_SLUGS` + `SyslibKind::supported_targets()`
+    # registry in `syslib_common.rs`.
+    all_target_slugs = rust_tuple_table(syslib_common, "ALL_TARGET_SLUGS")
+    for row in rows:
+        assert all_target_slugs.get(row["triple"]) == row["catalogue"]["syslib_slug"], (
+            f"CatalogueSlug::ALL_TARGET_SLUGS mapping drifted for {row['triple']}"
+        )
+
+    def rust_target_const_idents(constant: str) -> set[str]:
+        match = re.search(
+            rf"const {constant}:\s*&\[TargetTriple\]\s*=\s*&\[(.*?)\];",
+            syslib_common_text,
+            re.DOTALL,
+        )
+        assert match, f"missing Rust target table {constant} in syslib_common.rs"
+        return set(re.findall(r"TargetTriple::([A-Z0-9_]+)", match.group(1)))
+
+    all_nine = rust_target_const_idents("ALL_NINE_TARGETS")
+    python_eight = rust_target_const_idents("PYTHON_EIGHT_TARGETS")
+    supported_match = re.search(
+        r"pub const fn supported_targets\(self\).*?match self \{(.*?)\n        \}",
+        syslib_common_text,
+        re.DOTALL,
+    )
+    assert supported_match, "missing SyslibKind::supported_targets in syslib_common.rs"
+    supported_body = supported_match.group(1)
+
+    syslib_kinds = {
+        "bzip2_sysroot.rs": ("Bzip2", all_nine, "ALL_NINE_TARGETS"),
+        "lzma_sysroot.rs": ("Lzma", all_nine, "ALL_NINE_TARGETS"),
+        "mimalloc_sysroot.rs": ("Mimalloc", all_nine, "ALL_NINE_TARGETS"),
+        "python_sysroot.rs": ("Python", python_eight, "PYTHON_EIGHT_TARGETS"),
+        "sqlite_sysroot.rs": ("Sqlite", all_nine, "ALL_NINE_TARGETS"),
+        "uv_tool.rs": ("Uv", all_nine, "ALL_NINE_TARGETS"),
+        "zlib_ng_sysroot.rs": ("ZlibNg", all_nine, "ALL_NINE_TARGETS"),
+        "zstd_sysroot.rs": ("Zstd", all_nine, "ALL_NINE_TARGETS"),
+    }
+    for filename, (variant, covered_idents, target_const) in syslib_kinds.items():
+        source = (fetch / filename).read_text(encoding="utf-8")
+        assert f"SyslibKind::{variant}" in source, (
+            f"{filename} no longer delegates to SyslibKind::{variant}"
+        )
+        assert re.search(
+            rf"Self::{variant}\b[^=]*=>\s*{target_const}",
+            supported_body,
+            re.DOTALL,
+        ), f"SyslibKind::{variant} no longer maps to {target_const}"
         for row in rows:
             exclusions = set(row["catalogue"].get("syslib_exclusions", []))
+            ident = row["triple"].upper().replace("-", "_")
             if filename in exclusions:
-                assert mapping.get(row["triple"]) is None, (
-                    f"{constant} unexpectedly covers explicitly excluded "
+                assert ident not in covered_idents, (
+                    f"{target_const} unexpectedly covers explicitly excluded "
                     f"target {row['triple']}"
                 )
-                continue
-            expected_slug = (
-                row["catalogue"].get("host_tool_slug", row["catalogue"]["syslib_slug"])
-                if filename == "uv_tool.rs"
-                else row["catalogue"]["syslib_slug"]
-            )
-            assert mapping.get(row["triple"]) == expected_slug, (
-                f"{constant} mapping drifted for {row['triple']}"
-            )
+            else:
+                assert ident in covered_idents, (
+                    f"{target_const} missing canonical target {row['triple']}"
+                )
+    assert (
+        "matches!(self, Self::Uv) && target == TargetTriple::X86_64_PC_WINDOWS_GNU"
+        in syslib_common_text
+    ), "SyslibKind::slug_for_target lost the Windows GNU -> windows-x64 uv override"
 
 
 def test_documented_alias_table_matches_contract() -> None:

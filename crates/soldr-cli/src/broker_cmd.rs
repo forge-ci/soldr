@@ -91,44 +91,11 @@ pub(crate) fn run_broker_command(command: BrokerSubcommand) -> Result<(), SoldrE
     }
 }
 
-/// Typed JSON payload returned by the broker's `AdminVerb::Status` (`json: true`)
-/// reply (soldr#5753). Shared between `broker_cmd` and `broker_spawn` so callers
-/// never parse `AdminReply.body` through untyped `serde_json::Value` maps.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BrokerAdminRoute {
-    #[serde(default)]
-    pub(crate) service_name: String,
-    #[serde(default)]
-    pub(crate) service_version: String,
-    #[serde(default)]
-    pub(crate) pid: u32,
-    #[serde(default)]
-    pub(crate) state: String,
-    #[serde(flatten)]
-    pub(crate) extra: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-/// Typed snapshot decoded from `AdminReply.body` for broker admin STATUS queries
-/// (soldr#5753).
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BrokerAdminSnapshot {
-    #[serde(default)]
-    pub(crate) broker_instance: Option<String>,
-    #[serde(default)]
-    pub(crate) broker_pid: Option<u32>,
-    #[serde(default)]
-    pub(crate) backends: Vec<BrokerAdminRoute>,
-}
-
-impl BrokerAdminSnapshot {
-    pub(crate) fn from_json_str(body: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(body)
-    }
-
-    pub(crate) fn nonzero_broker_pid(&self) -> Option<u32> {
-        self.broker_pid.filter(|pid| *pid != 0)
-    }
-}
+#[path = "broker_admin_types.rs"]
+mod broker_admin_types;
+#[cfg(test)]
+use broker_admin_types::BrokerRouteState;
+pub(crate) use broker_admin_types::{BrokerAdminRoute, BrokerAdminSnapshot};
 
 #[derive(serde::Serialize)]
 struct BrokerRoutesReport<'a> {
@@ -206,11 +173,7 @@ fn run_broker_routes(json: bool) -> Result<(), SoldrError> {
             } else {
                 route.service_version.as_str()
             };
-            let state = if route.state.is_empty() {
-                "unknown"
-            } else {
-                route.state.as_str()
-            };
+            let state = route.state.as_str();
             println!(
                 "{service_name} {service_version} pid={} state={state}",
                 route.pid
@@ -853,7 +816,7 @@ mod retirement_tests {
         assert_eq!(snapshot.backends.len(), 1);
         assert_eq!(snapshot.backends[0].service_name, "soldr-daemon-abc");
         assert_eq!(snapshot.backends[0].pid, 9001);
-        assert_eq!(snapshot.backends[0].state, "ready");
+        assert_eq!(snapshot.backends[0].state, super::BrokerRouteState::Ready);
 
         let reencoded = serde_json::to_string(&snapshot).expect("serialize");
         let reparsed = super::BrokerAdminSnapshot::from_json_str(&reencoded).expect("reparse");
