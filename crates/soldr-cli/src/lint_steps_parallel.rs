@@ -276,7 +276,7 @@ fn prune_ephemeral_target_dir(base_target_dir: &Path, target_dir: &Path) {
     if target_dir.parent() != Some(lint_targets_root.as_path()) {
         return;
     }
-    if let Err(err) = std::fs::remove_dir_all(target_dir) {
+    if let Err(err) = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(target_dir) {
         if err.kind() != std::io::ErrorKind::NotFound {
             eprintln!(
                 "soldr lint: warning: failed to prune ephemeral target dir {}: {err}",

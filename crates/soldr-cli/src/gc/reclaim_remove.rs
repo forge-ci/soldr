@@ -32,7 +32,7 @@ pub(super) fn step(_name: &str) {
 pub(super) fn remove_reclaimed_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     observe::touching(path);
-    std::fs::remove_dir_all(path)
+    crate::cache_lib::artifact_lease::remove_dir_all_exclusive(path)
 }
 
 #[cfg(test)]

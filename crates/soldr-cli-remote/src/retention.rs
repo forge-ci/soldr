@@ -157,7 +157,7 @@ fn collect(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     drop(lock);
-    fs::remove_dir_all(path)
+    soldr_cache::cache_lib::artifact_lease::remove_dir_all_exclusive(path)
 }
 
 pub fn maintain(root: PathBuf) {

@@ -1,0 +1,22 @@
+error: raw `std::fs::remove_dir_all` is forbidden in production code; pass a live `DeletionLeaseProof` to `artifact_lease::remove_dir_all_with_lease` (or use `remove_dir_all_exclusive`, `delete_artifact`, or `target_lease::delete_target`) (soldr#5753)
+  --> $DIR/disallowed.rs:7:5
+   |
+LL |     std::fs::remove_dir_all(path)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_unleased_remove_dir_all)]` on by default
+
+error: raw `std::fs::remove_dir_all` is forbidden in production code; pass a live `DeletionLeaseProof` to `artifact_lease::remove_dir_all_with_lease` (or use `remove_dir_all_exclusive`, `delete_artifact`, or `target_lease::delete_target`) (soldr#5753)
+  --> $DIR/disallowed.rs:11:5
+   |
+LL |     remove_dir_all(path)
+   |     ^^^^^^^^^^^^^^
+
+error: raw `std::fs::remove_dir_all` is forbidden in production code; pass a live `DeletionLeaseProof` to `artifact_lease::remove_dir_all_with_lease` (or use `remove_dir_all_exclusive`, `delete_artifact`, or `target_lease::delete_target`) (soldr#5753)
+  --> $DIR/disallowed.rs:15:19
+   |
+LL |     let remover = std::fs::remove_dir_all::<&Path>;
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+

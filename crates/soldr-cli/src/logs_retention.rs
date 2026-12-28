@@ -118,7 +118,7 @@ pub(crate) fn prune_history(
             report.removed.push(launch.id);
             continue;
         }
-        match std::fs::remove_dir_all(&launch.path) {
+        match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&launch.path) {
             Ok(()) => report.removed.push(launch.id),
             Err(error) => {
                 eprintln!(

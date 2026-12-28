@@ -266,7 +266,7 @@ fn evict_retired_dir(
         }
     };
     let bytes = directory_size(path);
-    match fs::remove_dir_all(path) {
+    match super::artifact_lease::remove_dir_all_exclusive(path) {
         Ok(()) => {
             report.removed += 1;
             report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);

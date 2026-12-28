@@ -306,7 +306,7 @@ fn idle_duration(now: SystemTime, then: SystemTime) -> Duration {
 
 fn remove_entry(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(path)
     } else {
         fs::remove_file(path)
     }

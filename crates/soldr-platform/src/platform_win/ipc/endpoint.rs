@@ -51,7 +51,9 @@ pub fn socket_path_fits(path: &Path, capacity: usize) -> bool {
 /// root-local Unix socket / Windows pipe, so an upgraded client needs the
 /// exact old derivation to retire that daemon gracefully. The user
 /// identity is the current process token's SID.
-pub fn legacy_daemon_endpoint(cache_root: &Path) -> Result<String, String> {
+pub fn legacy_daemon_endpoint(
+    cache_root: &Path,
+) -> Result<String, crate::ipc::endpoint::LegacyDaemonEndpointError> {
     let identity = windows_user_identity()?;
     Ok(format!(
         r"\\.\pipe\{}",
@@ -74,7 +76,8 @@ fn compose_pipe_name(user_identity: &[u8], cache_root: &Path) -> String {
 }
 
 #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
-fn windows_user_identity() -> Result<Vec<u8>, String> {
+fn windows_user_identity() -> Result<Vec<u8>, crate::ipc::endpoint::LegacyDaemonEndpointError> {
+    use crate::ipc::endpoint::LegacyDaemonEndpointError;
     type DWORD = u32;
     type BOOL = i32;
     type HANDLE = *mut std::ffi::c_void;
@@ -111,9 +114,8 @@ fn windows_user_identity() -> Result<Vec<u8>, String> {
     let token = unsafe {
         let mut token = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return Err(format!(
-                "cannot derive legacy daemon endpoint: OpenProcessToken failed ({})",
-                std::io::Error::last_os_error()
+            return Err(LegacyDaemonEndpointError::OpenProcessToken(
+                std::io::Error::last_os_error(),
             ));
         }
         TokenHandle(token)
@@ -132,7 +134,7 @@ fn windows_user_identity() -> Result<Vec<u8>, String> {
         );
     }
     if needed == 0 {
-        return Err("cannot derive legacy daemon endpoint: TokenUser size is zero".into());
+        return Err(LegacyDaemonEndpointError::TokenUserSizeZero);
     }
 
     let mut buffer = vec![0_u8; needed as usize];
@@ -148,13 +150,12 @@ fn windows_user_identity() -> Result<Vec<u8>, String> {
         )
     } == 0
     {
-        return Err(format!(
-            "cannot derive legacy daemon endpoint: TokenUser query failed ({})",
-            std::io::Error::last_os_error()
+        return Err(LegacyDaemonEndpointError::TokenUserQuery(
+            std::io::Error::last_os_error(),
         ));
     }
     if buffer.len() < std::mem::size_of::<*const std::ffi::c_void>() {
-        return Err("cannot derive legacy daemon endpoint: TokenUser buffer too small".into());
+        return Err(LegacyDaemonEndpointError::TokenUserBufferTooSmall);
     }
     // SAFETY: TOKEN_USER starts with a SID pointer. The size check above makes
     // this unaligned pointer read stay within the returned buffer.
@@ -167,12 +168,12 @@ fn windows_user_identity() -> Result<Vec<u8>, String> {
     // SAFETY: a non-null SID pointer returned in TOKEN_USER remains valid while
     // `buffer` is alive.
     if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-        return Err("cannot derive legacy daemon endpoint: invalid TokenUser SID".into());
+        return Err(LegacyDaemonEndpointError::InvalidTokenUserSid);
     }
     // SAFETY: IsValidSid accepted this pointer immediately above.
     let sid_len = unsafe { GetLengthSid(sid) } as usize;
     if sid_len == 0 {
-        return Err("cannot derive legacy daemon endpoint: TokenUser SID is empty".into());
+        return Err(LegacyDaemonEndpointError::EmptyTokenUserSid);
     }
     // SAFETY: GetLengthSid supplies the extent of the valid SID allocation,
     // whose lifetime is tied to `buffer` through this copy.

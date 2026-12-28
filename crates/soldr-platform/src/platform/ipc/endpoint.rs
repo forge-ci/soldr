@@ -26,6 +26,33 @@ pub const WINDOWS_PIPE_NAME_LIMIT: usize = 256;
 /// The Windows named-pipe path prefix.
 pub const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 
+/// Typed failure when deriving the legacy root-local daemon endpoint
+/// (soldr#5753).
+#[derive(Debug, thiserror::Error)]
+pub enum LegacyDaemonEndpointError {
+    /// Legacy pipe derivation is only implemented on Windows hosts.
+    #[error("legacy daemon endpoint derivation is Windows-only")]
+    UnsupportedHost,
+    /// `OpenProcessToken` failed while reading the current user SID.
+    #[error("cannot derive legacy daemon endpoint: OpenProcessToken failed ({0})")]
+    OpenProcessToken(std::io::Error),
+    /// `GetTokenInformation(TokenUser)` returned a zero required size.
+    #[error("cannot derive legacy daemon endpoint: TokenUser size is zero")]
+    TokenUserSizeZero,
+    /// `GetTokenInformation(TokenUser)` failed to populate the buffer.
+    #[error("cannot derive legacy daemon endpoint: TokenUser query failed ({0})")]
+    TokenUserQuery(std::io::Error),
+    /// Returned `TokenUser` buffer is smaller than a pointer.
+    #[error("cannot derive legacy daemon endpoint: TokenUser buffer too small")]
+    TokenUserBufferTooSmall,
+    /// `TokenUser` SID pointer is null or rejected by `IsValidSid`.
+    #[error("cannot derive legacy daemon endpoint: invalid TokenUser SID")]
+    InvalidTokenUserSid,
+    /// `GetLengthSid` returned zero bytes for the current user SID.
+    #[error("cannot derive legacy daemon endpoint: TokenUser SID is empty")]
+    EmptyTokenUserSid,
+}
+
 /// Typed validation failure when deriving a Windows named pipe from an
 /// executable path (soldr#5753).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

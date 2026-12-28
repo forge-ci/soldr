@@ -286,7 +286,7 @@ impl State {
                 sample.freshness = Freshness::Stale {
                     at: sample.last_good.as_ref().map(|v| v.at),
                     failed_at: self.now,
-                    reason,
+                    reason: reason.to_string(),
                 }
             }
         }
@@ -515,20 +515,77 @@ pub fn age(seconds: u64) -> String {
         format!("{}m", seconds / 60)
     }
 }
-pub fn parse(source: Source, reply: &Reply) -> Result<Value, String> {
+#[derive(Debug)]
+pub enum ReplyParseError {
+    CommandFailed {
+        source: Source,
+        stderr: String,
+        stdout: String,
+    },
+    InvalidJson {
+        source: serde_json::Error,
+        stderr: String,
+        stdout: String,
+    },
+    InvalidSchema {
+        source: Source,
+        stderr: String,
+        stdout: String,
+    },
+}
+
+impl std::fmt::Display for ReplyParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CommandFailed {
+                source,
+                stderr,
+                stdout,
+            } => write!(f, "{}: {stderr}\n{stdout}", source.label()),
+            Self::InvalidJson {
+                source,
+                stderr,
+                stdout,
+            } => write!(f, "{source}\n{stderr}\n{stdout}"),
+            Self::InvalidSchema {
+                source,
+                stderr,
+                stdout,
+            } => write!(
+                f,
+                "Invalid {} response.\n{stderr}\n{stdout}",
+                source.label()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReplyParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidJson { source, .. } => Some(source),
+            Self::CommandFailed { .. } | Self::InvalidSchema { .. } => None,
+        }
+    }
+}
+
+pub fn parse(source: Source, reply: &Reply) -> Result<Value, ReplyParseError> {
     if !reply.success {
-        return Err(format!(
-            "{}: {}\n{}",
-            source.label(),
-            reply.stderr,
-            reply.stdout
-        ));
+        return Err(ReplyParseError::CommandFailed {
+            source,
+            stderr: reply.stderr.clone(),
+            stdout: reply.stdout.clone(),
+        });
     }
     parse_json(source, reply)
 }
-pub fn parse_json(source: Source, reply: &Reply) -> Result<Value, String> {
-    let value: Value = serde_json::from_str(&reply.stdout)
-        .map_err(|e| format!("{e}\n{}\n{}", reply.stderr, reply.stdout))?;
+pub fn parse_json(source: Source, reply: &Reply) -> Result<Value, ReplyParseError> {
+    let value: Value =
+        serde_json::from_str(&reply.stdout).map_err(|err| ReplyParseError::InvalidJson {
+            source: err,
+            stderr: reply.stderr.clone(),
+            stdout: reply.stdout.clone(),
+        })?;
     let valid = match source {
         Source::Status => value["soldr_version"].is_string(),
         Source::Daemon => value["running"].is_boolean(),
@@ -542,12 +599,11 @@ pub fn parse_json(source: Source, reply: &Reply) -> Result<Value, String> {
         Source::Dist => value["role"].is_string(),
     };
     if !valid {
-        return Err(format!(
-            "Invalid {} response.\n{}\n{}",
-            source.label(),
-            reply.stderr,
-            reply.stdout
-        ));
+        return Err(ReplyParseError::InvalidSchema {
+            source,
+            stderr: reply.stderr.clone(),
+            stdout: reply.stdout.clone(),
+        });
     }
     Ok(value)
 }

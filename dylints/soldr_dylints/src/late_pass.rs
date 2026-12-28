@@ -8,7 +8,9 @@
 use std::cell::OnceCell;
 
 use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind, Item, LetStmt};
+use rustc_hir::def_id::LocalDefId;
+use rustc_hir::intravisit::FnKind;
+use rustc_hir::{Body, Expr, ExprKind, FnDecl, Item, LetStmt};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
 use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
@@ -16,9 +18,9 @@ use crate::{
     ban_direct_rustc_wrapper_env_mutation, ban_direct_state_db_open_in_cli, ban_raw_command_new,
     ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access, ban_raw_pid_signal,
     ban_raw_process_creation, ban_raw_std_env_consts_cmp, ban_raw_sync_primitive,
-    ban_raw_target_triple_string_ops, ban_sqlite_open_in_loop,
+    ban_raw_target_triple_string_ops, ban_result_err_string, ban_sqlite_open_in_loop,
     ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
-    ban_tool_argv_outside_manifest,
+    ban_tool_argv_outside_manifest, ban_unleased_remove_dir_all,
 };
 
 /// Every lint the merged pass emits. `register_lints` registers exactly this
@@ -41,10 +43,12 @@ pub(crate) fn late_lints() -> LintVec {
         ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
         ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
         ban_raw_target_triple_string_ops::BAN_RAW_TARGET_TRIPLE_STRING_OPS,
+        ban_result_err_string::BAN_RESULT_ERR_STRING,
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
         ban_sqlite_open_in_loop::BAN_SQLITE_OPEN_IN_LOOP,
         ban_stringly_closed_set_struct_field::BAN_STRINGLY_CLOSED_SET_STRUCT_FIELD,
         ban_tool_argv_outside_manifest::BAN_TOOL_ARGV_OUTSIDE_MANIFEST,
+        ban_unleased_remove_dir_all::BAN_UNLEASED_REMOVE_DIR_ALL,
     ]
 }
 
@@ -141,10 +145,24 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_swallowed_child_stdio::check_expr(&ctx);
         ban_sqlite_open_in_loop::check_expr(&ctx);
         ban_tool_argv_outside_manifest::check_expr(&ctx);
+        ban_unleased_remove_dir_all::check_expr(&ctx);
+    }
+
+    fn check_fn(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        kind: FnKind<'tcx>,
+        decl: &'tcx FnDecl<'tcx>,
+        body: &'tcx Body<'tcx>,
+        span: Span,
+        def_id: LocalDefId,
+    ) {
+        ban_result_err_string::check_fn(cx, kind, decl, body, span, def_id);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
         ban_raw_process_creation::check_item(cx, item);
+        ban_result_err_string::check_item(cx, item);
         ban_stringly_closed_set_struct_field::check_item(cx, item);
     }
 
@@ -196,10 +214,12 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_raw_std_env_consts_cmp",
     "ban_raw_sync_primitive",
     "ban_raw_target_triple_string_ops",
+    "ban_result_err_string",
     "ban_sqlite_open_in_loop",
     "ban_stringly_closed_set_struct_field",
     "ban_swallowed_child_stdio",
     "ban_tool_argv_outside_manifest",
+    "ban_unleased_remove_dir_all",
 ];
 
 /// A lint left out of the merged pass is registered nowhere, so its UI tests
@@ -214,7 +234,8 @@ fn merged_pass_carries_every_late_lint() {
         let text = std::fs::read_to_string(&path).expect("read lint source");
         if path.file_name().is_some_and(|name| name != "late_pass.rs")
             && (text.contains("pub(crate) fn check_expr(ctx: &ExprCtx")
-                || text.contains("pub(crate) fn check_item<'tcx>("))
+                || text.contains("pub(crate) fn check_item<'tcx>(")
+                || text.contains("pub(crate) fn check_fn<'tcx>("))
         {
             declared.push(
                 path.file_stem()
@@ -261,6 +282,14 @@ fn merged_pass_carries_every_late_lint() {
             assert!(
                 pass.contains(&format!("{module}::check_item(cx, item);")),
                 "SoldrLatePass::check_item does not call {module}"
+            );
+        }
+        if text.contains("pub(crate) fn check_fn<'tcx>(") {
+            assert!(
+                pass.contains(&format!(
+                    "{module}::check_fn(cx, kind, decl, body, span, def_id);"
+                )),
+                "SoldrLatePass::check_fn does not call {module}"
             );
         }
     }

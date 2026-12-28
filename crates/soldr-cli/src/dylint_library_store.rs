@@ -340,7 +340,7 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
             // soldr#4938: never rename an unverified local directory into the
             // keyed shared store; drop it so the store builds cleanly from its
             // declared workspace library set.
-            std::fs::remove_dir_all(&link)?;
+            crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&link)?;
         }
         Ok(_) => std::fs::remove_file(&link)?,
         Err(_) => {}
@@ -681,7 +681,7 @@ fn retire_duplicate_real_variant_dir(
         swap::restore_variant(variant_path, &retired);
         return None;
     }
-    let _ = std::fs::remove_dir_all(&retired);
+    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&retired);
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
@@ -722,7 +722,7 @@ fn scrub_promoted_build_script_fingerprints(canonical_dir: &Path) {
                 let _ = if crate::platform::fs::links::is_link_or_reparse(&meta) {
                     crate::platform::fs::links::remove(&path)
                 } else if meta.is_dir() {
-                    std::fs::remove_dir_all(&path)
+                    crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path)
                 } else {
                     std::fs::remove_file(&path)
                 };

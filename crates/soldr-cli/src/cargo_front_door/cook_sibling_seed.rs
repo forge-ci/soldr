@@ -808,7 +808,7 @@ fn cleanup_stale_staging_dirs(dst_profile: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name.to_string_lossy().starts_with(".soldr-seed-stage-") && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&entry.path());
         }
     }
 }

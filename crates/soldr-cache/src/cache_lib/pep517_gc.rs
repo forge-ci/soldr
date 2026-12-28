@@ -180,7 +180,7 @@ fn sweep_root(
     for candidate in candidates {
         // soldr#4487: enforce `.cargo-lock` OS flock liveness before deleting
         // any Cargo target namespace so an active PEP 517 build is never wiped.
-        let _cargo_locks = match crate::cache_lib::cargo_lock::probe(&candidate.path) {
+        let cargo_locks = match crate::cache_lib::cargo_lock::probe(&candidate.path) {
             Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
             Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(_)) => {
                 report.retained += 1;
@@ -192,7 +192,10 @@ fn sweep_root(
                 continue;
             }
         };
-        match std::fs::remove_dir_all(&candidate.path) {
+        match crate::cache_lib::artifact_lease::remove_dir_all_with_lease(
+            &candidate.path,
+            &cargo_locks.deletion_proof(),
+        ) {
             Ok(()) => {
                 report.removed += 1;
                 report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(candidate.bytes);

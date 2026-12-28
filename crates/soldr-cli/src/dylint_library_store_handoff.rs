@@ -261,7 +261,7 @@ fn prune(root: &Path) {
     entries.sort_by(|a, b| b.cmp(a));
     for (_, entry) in entries.into_iter().skip(KEEP_PUBLISHED) {
         if let Ok(Some(_lock)) = gc::try_lock_key(&entry) {
-            let _ = std::fs::remove_dir_all(&entry);
+            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&entry);
         }
     }
 }

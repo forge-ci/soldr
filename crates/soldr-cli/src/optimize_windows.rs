@@ -25,7 +25,7 @@ pub(crate) fn relaunch_elevated(
     powershell: &std::path::Path,
     args: &[String],
     helper_output_path: &std::path::Path,
-) -> Result<i32, String> {
+) -> Result<i32, crate::platform::host::user::ElevationError> {
     crate::platform::host::user::relaunch_elevated(
         powershell,
         args,
