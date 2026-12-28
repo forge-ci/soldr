@@ -202,25 +202,33 @@ impl TargetTriple {
         Ok(Self { arch, os, env })
     }
 
-    /// Parse a Rust target triple, tolerating a trailing `.major.minor` glibc
-    /// floor suffix (e.g. `x86_64-unknown-linux-gnu.2.17`) on GNU Linux triples.
-    pub fn parse_ignoring_glibc_floor(raw: &str) -> Result<Self, SoldrError> {
+    /// Split an optional `.major.minor[.patch]` glibc floor suffix from a
+    /// Linux GNU target triple (e.g. `aarch64-unknown-linux-gnu.2.17` ->
+    /// `(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU, Some("2.17"))`).
+    pub fn parse_with_optional_glibc_floor(raw: &str) -> Result<(Self, Option<&str>), SoldrError> {
         let trimmed = raw.trim();
         if let Ok(exact) = Self::from_triple(trimmed) {
-            return Ok(exact);
+            return Ok((exact, None));
         }
         if let Some((base, suffix)) = trimmed.split_once('.') {
             if !suffix.is_empty()
-                && suffix.starts_with(|c: char| c.is_ascii_digit())
-                && suffix.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && suffix
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
             {
                 let parsed = Self::from_triple(base)?;
                 if parsed.is_linux_gnu() {
-                    return Ok(parsed);
+                    return Ok((parsed, Some(suffix)));
                 }
             }
         }
-        Self::from_triple(trimmed)
+        Self::from_triple(trimmed).map(|triple| (triple, None))
+    }
+
+    /// Parse a Rust target triple, tolerating a trailing `.major.minor` glibc
+    /// floor suffix (e.g. `x86_64-unknown-linux-gnu.2.17`) on GNU Linux triples.
+    pub fn parse_ignoring_glibc_floor(raw: &str) -> Result<Self, SoldrError> {
+        Self::parse_with_optional_glibc_floor(raw).map(|(triple, _)| triple)
     }
 
     /// Canonical static Rust target triple string, e.g. `"x86_64-pc-windows-msvc"`.
@@ -634,5 +642,26 @@ mod tests {
         let floor =
             TargetTriple::parse_ignoring_glibc_floor("x86_64-unknown-linux-gnu.2.17").unwrap();
         assert_eq!(floor, TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
+
+        assert_eq!(
+            TargetTriple::parse_with_optional_glibc_floor("aarch64-unknown-linux-gnu.2.17")
+                .unwrap(),
+            (TargetTriple::AARCH64_UNKNOWN_LINUX_GNU, Some("2.17"))
+        );
+        assert_eq!(
+            TargetTriple::parse_with_optional_glibc_floor("x86_64-unknown-linux-gnu").unwrap(),
+            (TargetTriple::X86_64_UNKNOWN_LINUX_GNU, None)
+        );
+        assert!(
+            TargetTriple::parse_with_optional_glibc_floor("aarch64-unknown-linux-musl.2.17")
+                .is_err()
+        );
+        assert!(
+            TargetTriple::parse_with_optional_glibc_floor("aarch64-unknown-linux-gnu.2..17")
+                .is_err()
+        );
+        assert!(
+            TargetTriple::parse_with_optional_glibc_floor("aarch64-unknown-linux-gnu.").is_err()
+        );
     }
 }

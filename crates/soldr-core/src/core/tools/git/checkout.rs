@@ -59,7 +59,7 @@ impl<'a> ShallowCheckout<'a> {
             .await
             .map_err(GitError::Run)?;
         if !out.status.success() {
-            return Err(GitError::Exit(out.status));
+            return Err(GitError::from_exit(&out));
         }
         Ok(())
     }
@@ -92,5 +92,47 @@ mod tests {
         assert!(RemoteUrl::parse("--upload-pack=evil").is_err());
         assert!(RemoteUrl::parse("https://example.com/\0repo").is_err());
         assert!(RemoteUrl::parse("https://git.example.com/o/r.git").is_ok());
+    }
+
+    #[test]
+    fn shallow_checkout_failure_surfaces_git_stderr() {
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("single-thread tokio runtime");
+        rt.block_on(async {
+            let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let missing_remote = temp.path().join("does-not-exist.git");
+            let checkout_dir = temp.path().join("checkout");
+            let url = format!("file://{}", missing_remote.display());
+            let remote = RemoteUrl::parse(&url).unwrap();
+            let rev = Revision::parse("HEAD").unwrap();
+
+            let err = ShallowCheckout::new(&checkout_dir)
+                .fetch_and_detach(remote, rev)
+                .await
+                .unwrap_err();
+            let GitError::Exit {
+                detail: Some(detail),
+                ..
+            } = &err
+            else {
+                panic!("expected GitError::Exit with stderr detail, got: {err:?}");
+            };
+            let lower_detail = detail.to_ascii_lowercase();
+            assert!(
+                lower_detail.contains("fatal:")
+                    || lower_detail.contains("does not exist")
+                    || lower_detail.contains("not appear to be a git"),
+                "expected Git stderr diagnostic, got: {detail:?}"
+            );
+            let rendered = err.to_string().to_ascii_lowercase();
+            assert!(
+                rendered.contains("fatal:")
+                    || rendered.contains("does not exist")
+                    || rendered.contains("not appear to be a git"),
+                "Display of GitError must surface Git stderr, got: {err}"
+            );
+        });
     }
 }

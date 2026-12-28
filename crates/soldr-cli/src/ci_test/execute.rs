@@ -25,23 +25,25 @@ const CI_TEST_CARGO_RUNNER_ENV: &str = "SOLDR_CI_TEST_CARGO_RUNNER";
 
 pub(super) use super::executor_contract::validate_executor_contract;
 #[cfg(test)]
-pub(super) use super::executor_contract::validate_tail_dependencies;
+pub(super) use super::executor_contract::validate_policy_dependencies;
 
-/// Execute the frozen plan in its dependency order. After Clippy, two chains
-/// run side by side: stable Nextest compilation -> Fresh Nextest execution,
-/// and the Dylint library -> workspace-analysis -> UI-test branch. Compiles on
-/// both sides are compiler-bearing, so the daemon's canonical shared/exclusive
-/// admission sees all of their rustc work and grants the measured
-/// `soldr_daemon --test` and `soldr_cli --test` links exclusive access. Fresh
-/// test processes are outside compiler admission, so Nextest execution holds
-/// a resident-capacity lease and runs under the memory monitor for exactly its
-/// own lifetime (soldr#2878, soldr#2885), and starts as soon as its compile
-/// succeeds rather than after Dylint's analysis (soldr#3446). Individual tests
-/// may launch nested compiler fixtures; those and Dylint still share the
-/// daemon's canonical admission gate.
+/// Execute the frozen plan in its dependency order. Preflight runs `[rustfmt,
+/// lint-ci]` while prefetching the managed policy binaries, then runs the
+/// three non-compiling policy checks (`cargo-deny-bans`, `cargo-audit`,
+/// `cargo-machete`) in parallel BEFORE any compiler work so manifest/advisory
+/// failures short-circuit in seconds instead of after compilation and tests.
+/// After Clippy, two chains run side by side: stable Nextest compilation ->
+/// Fresh Nextest execution, and the Dylint library -> workspace-analysis ->
+/// UI-test branch. Compiles on both sides are compiler-bearing, so the
+/// daemon's canonical shared/exclusive admission sees all of their rustc work
+/// and grants the measured `soldr_daemon --test` and `soldr_cli --test` links
+/// exclusive access. Fresh test processes are outside compiler admission, so
+/// Nextest execution holds a resident-capacity lease and runs under the memory
+/// monitor for exactly its own lifetime (soldr#2878, soldr#2885), and starts
+/// as soon as its compile succeeds rather than after Dylint's analysis
+/// (soldr#3446). Individual tests may launch nested compiler fixtures; those
+/// and Dylint still share the daemon's canonical admission gate.
 /// Dylint stages run in sequence with a separate target tree per domain.
-/// After both branches join, the three non-compiling policy consumers run
-/// together from that completed join.
 ///
 /// soldr#2349: the library half of the Dylint branch may be fast-forwarded
 /// by an input-keyed marker skip straight to `dylint-workspace`. The skip is
@@ -58,9 +60,9 @@ pub(crate) async fn run(
     if !plan.no_run && crate::core::env_flag::flag("SOLDR_CI_TEST_STATIC_ATTESTED") {
         return run_attested_tests(&mut factory, plan).await;
     }
-    // soldr#3143: the policy tail's tool downloads depend on nothing the DAG
-    // produces. Start them now, off the critical path, so a GitHub Releases
-    // failure surfaces at the start of the run instead of after the gate.
+    // soldr#3143: the policy stages' tool downloads depend on nothing the DAG
+    // produces. Start them at t=0 beside `[rustfmt, lint-ci]`, then join right
+    // before running the policy preflight group ahead of Clippy.
     let policy_prefetch = super::policy_prefetch::PolicyPrefetch::start(&plan.stages);
     macro_rules! stop_on_failure {
         ($result:expr) => {
@@ -71,7 +73,7 @@ pub(crate) async fn run(
         };
     }
 
-    stop_on_failure!(run_group(&factory, plan, &["rustfmt", "lint-ci"]).await);
+    stop_on_failure!(run_preflight_and_policy(&factory, plan, Some(policy_prefetch)).await);
     // soldr#3460: resolving Dylint -- cargo-dylint, the nightly's rustc-dev /
     // rust-src / llvm-tools components (~22 s of download on a fresh runner),
     // and the prebuilt driver -- touches no stable target tree, so it runs
@@ -126,15 +128,6 @@ pub(crate) async fn run(
             )));
         }
         println!("soldr ci-test: archive: {archive_file}");
-        policy_prefetch.join().await;
-        stop_on_failure!(
-            run_group(
-                &factory,
-                plan,
-                &["cargo-deny-bans", "cargo-audit", "cargo-machete"]
-            )
-            .await
-        );
         return Ok(0);
     }
     eprintln!(
@@ -145,18 +138,26 @@ pub(crate) async fn run(
     if libraries_built {
         dylint_library_marker::finish(&library_decision);
     }
-    if let Some(failure) = failure_code(code) {
+    Ok(failure_code(code).unwrap_or(0))
+}
+
+/// Run the default non-compiling preflight stages (`[rustfmt, lint-ci]`), join
+/// any background policy-tool prefetch, and run the parallel policy group
+/// (`[cargo-deny-bans, cargo-audit, cargo-machete]`). Returns `Ok(0)` only when
+/// both groups succeed; any failure short-circuits before compiler stages start.
+async fn run_preflight_and_policy(
+    spawner: &impl StageSpawner,
+    plan: &CiTestPlan,
+    policy_prefetch: Option<super::policy_prefetch::PolicyPrefetch>,
+) -> Result<i32, SoldrError> {
+    let preflight = run_group(spawner, plan, &super::plan::PREFLIGHT_STAGES).await?;
+    if let Some(failure) = failure_code(preflight) {
         return Ok(failure);
     }
-    policy_prefetch.join().await;
-    // All three tail stages consume the same completed Nextest + Dylint join.
-    // The policy tools inspect manifests/advisories and do not compile.
-    run_group(
-        &factory,
-        plan,
-        &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
-    )
-    .await
+    if let Some(prefetch) = policy_prefetch {
+        prefetch.join().await;
+    }
+    run_group(spawner, plan, &super::plan::POLICY_STAGES).await
 }
 
 // Filtered `soldr test` subset execution (soldr#4811): run only the stages
@@ -280,7 +281,7 @@ fn failure_code(code: i32) -> Option<i32> {
 }
 
 async fn run_group(
-    factory: &StageCommandFactory,
+    spawner: &impl StageSpawner,
     plan: &CiTestPlan,
     names: &[&str],
 ) -> Result<i32, SoldrError> {
@@ -298,7 +299,7 @@ async fn run_group(
                 })
         })
         .collect::<Result<_, _>>()?;
-    let code = run_stage_group(factory, &stages).await?;
+    let code = run_stage_group(spawner, &stages).await?;
     if stages.len() == 1 {
         eprintln!(
             "soldr ci-test: stage `{}` completed in {} ms",
@@ -809,3 +810,7 @@ fn prepend_command_path(command: &mut Command, prefixes: &[PathBuf]) -> Result<(
 #[cfg(test)]
 #[path = "execute_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "policy_preflight_tests.rs"]
+mod policy_preflight_tests;

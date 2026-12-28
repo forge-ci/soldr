@@ -1,24 +1,16 @@
-//! Prefetch the policy tail's tool binaries while the long stages run (soldr#3143).
+//! Prefetch the policy preflight's tool binaries at `t=0` (soldr#3143).
 //!
-//! The tail group — `cargo-deny-bans`, `cargo-audit`, `cargo-machete` —
-//! waits on the Nextest + Dylint join. The three policy stages then each fetch their tool from GitHub Releases at the very end of
-//! the gating job: on main run 34715053480 all three still logged
-//! `downloaded cargo-…` in the seconds after `nextest` exited.
-//!
-//! Those downloads depend on nothing any earlier stage produces, so this starts
-//! them at the top of the run and joins before the tail. Two effects:
-//!
-//! * the tail stops paying the downloads on the critical path — small, since
-//!   soldr#3143 measured the whole tail at 8.6 s; and
-//! * a flaky GitHub Releases fetch surfaces while the run is starting, instead
-//!   of after the rest of a gating job has already succeeded. That is the
-//!   larger benefit.
+//! The policy group — `cargo-deny-bans`, `cargo-audit`, `cargo-machete` —
+//! runs as preflight ahead of `clippy` / `nextest-compile`. Starting tool
+//! downloads at `t=0` overlaps them with `[rustfmt, lint-ci]` on full plans
+//! and warms the managed tool cache cleanly before the three parallel policy
+//! stages spawn, so they never race for the package-cache lock.
 //!
 //! # What this deliberately does not change
 //!
-//! The DAG. `execute::validate_tail_dependencies` still pins the policy stages
-//! to the shared join, and each stage still resolves its own tool — this only
-//! warms the cache it reads. A failed prefetch is reported and otherwise
+//! The DAG. `execute::validate_policy_dependencies` pins the policy stages to
+//! their preflight barrier, and each stage still resolves its own tool — this
+//! only warms the cache it reads. A failed prefetch is reported and otherwise
 //! ignored: the stage then fetches as it always has and reports the error with
 //! full context, so a best-effort prefetch can never turn a green run red.
 //!
@@ -62,8 +54,8 @@ fn cargo_subcommand(command: &[String]) -> Option<&str> {
     }
 }
 
-/// A started prefetch. Join it before the tail group so the policy stages find
-/// the cache warm and never race it for the package-cache lock.
+/// A started prefetch. Join it before the policy group so the policy stages
+/// find the cache warm and never race it for the package-cache lock.
 pub(super) struct PolicyPrefetch {
     task: Option<kernal_api::rt::tokio::task::JoinHandle<()>>,
 }
@@ -111,7 +103,7 @@ async fn prefetch(specs: Vec<&'static ToolSpec>) {
         match crate::fetch::fetch_tool_for_host_with_paths(spec.crate_name, &version, &paths).await
         {
             Ok(result) if !result.cached => eprintln!(
-                "soldr ci-test: prefetched {} v{} for the policy tail",
+                "soldr ci-test: prefetched {} v{} for the policy preflight",
                 spec.crate_name, result.version
             ),
             Ok(_) => {}

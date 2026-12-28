@@ -1127,15 +1127,7 @@ build-affecting env)` and skips when unchanged since the last passing run. Set
 `[soldr.test] python = "<command>"` to run a Python test suite under the same
 fingerprint gate.
 
-By default, the stable host chain runs formatting and the CI policy scan (the scan plain `soldr lint`
-runs), Clippy, exactly one
-Nextest test-profile build/run. After Clippy, Nextest overlaps the serial
-Dylint libraries -> workspace analysis -> UI-test branch. No doctests run
-(soldr#5300); use `soldr cargo test --doc` to run them by hand.
-`soldr cargo check` is not run because
-Clippy subsumes the same workspace/all-targets host scope. Dependency policy
-then fans out, once both branches complete, across `soldr cargo deny check bans`, `soldr cargo audit`, and
-`soldr cargo machete`. A `cargo audit` finding follows the soldr#3785 policy
+By default, the stable host chain runs formatting and the CI policy scan (`soldr lint --ci-only`), followed by dependency policy preflight fanning out in parallel across `soldr cargo deny check bans`, `soldr cargo audit`, and `soldr cargo machete` before any compiler stage starts (so advisory or ban failures short-circuit in seconds). Once preflight passes, Clippy runs, and then Nextest test-profile compilation/execution overlaps the serial Dylint libraries -> workspace analysis -> UI-test branch. No doctests run (soldr#5300); use `soldr cargo test --doc` to run them by hand. `soldr cargo check` is not run because Clippy subsumes the same workspace/all-targets host scope. Under `--skip-attested-lint`, the dependency policy preflight still runs first as roots ahead of `nextest-compile`. A `cargo audit` finding follows the soldr#3785 policy
 (soldr#4134): it blocks on any non-`pull_request` `GITHUB_EVENT_NAME` and on a
 change whose diff against the merge base with `origin/$GITHUB_BASE_REF`
 (default `origin/main`) touches a `Cargo.lock` or `Cargo.toml`; otherwise it is

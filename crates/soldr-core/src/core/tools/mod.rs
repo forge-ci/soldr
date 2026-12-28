@@ -53,8 +53,8 @@ impl ToolchainHomePolicy<'_> {
 }
 
 use async_transport::{
-    canonicalize_under_policy, execute_command_until, AsyncCommandOutcome, AsyncCommandPolicy,
-    AsyncCommandStream, CleanupState, PartialOutputStatus, PipeDrainState,
+    execute_command_until, resolve_git_trust_root_under_policy, AsyncCommandOutcome,
+    AsyncCommandPolicy, AsyncCommandStream, CleanupState, PartialOutputStatus, PipeDrainState,
 };
 
 /// Implement per tool, not per caller. The request type belongs to the
@@ -98,7 +98,13 @@ async fn execute_async<M: ToolManifest>(
     let deadline_at = tokio::time::Instant::now() + policy.deadline;
     let resolved_trust = match manifest.deferred_trust_root() {
         Some(root) => {
-            match canonicalize_under_policy(root, deadline_at, policy.cancellation.as_ref()).await {
+            match resolve_git_trust_root_under_policy(
+                root,
+                deadline_at,
+                policy.cancellation.as_ref(),
+            )
+            .await
+            {
                 Ok(path) => Some(path),
                 Err(reason) => {
                     let outcome = AsyncCommandOutcome {

@@ -329,15 +329,15 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         [
             "rustfmt",
             "lint-ci",
+            "cargo-deny-bans",
+            "cargo-audit",
+            "cargo-machete",
             "clippy",
             "dylint-library-soldr_dylints",
             "dylint-workspace",
             "dylint-test-soldr_dylints",
             "nextest-compile",
             "nextest",
-            "cargo-deny-bans",
-            "cargo-audit",
-            "cargo-machete",
         ],
         "the prescribed host-validation order is a frozen native-ci contract"
     );
@@ -436,6 +436,11 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     let clippy = find_stage(&plan, "clippy");
     assert_eq!(clippy["domain"], "stable");
     assert_eq!(
+        clippy["depends_on"],
+        serde_json::json!(["cargo-deny-bans", "cargo-audit", "cargo-machete"]),
+        "clippy must wait on the policy preflight group so advisory/ban failures short-circuit before compiling"
+    );
+    assert_eq!(
         clippy["command"],
         serde_json::json!([
             "soldr",
@@ -480,8 +485,8 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
         assert_eq!(
             find_stage(&plan, policy)["depends_on"],
-            serde_json::json!(["nextest", ui_test]),
-            "{policy} consumes the shared join so the independent tail can overlap"
+            serde_json::json!(["rustfmt", "lint-ci"]),
+            "{policy} runs at preflight right after rustfmt + lint-ci before any compiler work"
         );
     }
 
@@ -891,48 +896,49 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
 }
 
 #[test]
-fn ci_test_skip_attested_lint_drops_lint_stages_and_promotes_nextest_compile_to_root() {
+fn ci_test_skip_attested_lint_runs_policy_preflight_before_nextest_compile() {
     // Default plan has 11 stages (dylint-cook-soldr_dylints retired in soldr#5466).
     let default_plan = plan_json(&[]);
     assert_eq!(default_plan["skip_attested_lint"], Value::Bool(false));
     assert_eq!(stage_names(&default_plan).len(), 11);
 
     // --skip-attested-lint omits rustfmt, lint-ci, clippy, and all dylint-* stages,
-    // promotes nextest-compile to a root stage, and preserves the policy tail.
+    // runs the policy preflight group as roots, and gates nextest-compile behind it.
     let skipped = plan_json(&["--skip-attested-lint"]);
     assert_eq!(skipped["skip_attested_lint"], Value::Bool(true));
     assert_eq!(
         stage_names(&skipped),
         [
-            "nextest-compile",
-            "nextest",
             "cargo-deny-bans",
             "cargo-audit",
             "cargo-machete",
+            "nextest-compile",
+            "nextest",
         ]
     );
+    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+        assert_eq!(
+            find_stage(&skipped, policy)["depends_on"],
+            serde_json::json!([]),
+            "{policy} must be a root stage when --skip-attested-lint is passed"
+        );
+    }
     assert_eq!(
         find_stage(&skipped, "nextest-compile")["depends_on"],
-        serde_json::json!([]),
-        "nextest-compile must be a root stage when --skip-attested-lint is passed"
+        serde_json::json!(["cargo-deny-bans", "cargo-audit", "cargo-machete"]),
+        "nextest-compile must wait on policy preflight when --skip-attested-lint is passed"
     );
     assert_eq!(
         find_stage(&skipped, "nextest")["depends_on"],
         serde_json::json!(["nextest-compile"])
     );
-    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
-        assert_eq!(
-            find_stage(&skipped, policy)["depends_on"],
-            serde_json::json!(["nextest"])
-        );
-    }
     let domain_ids: Vec<&str> = array(&skipped, "domains")
         .iter()
         .filter_map(|domain| domain["id"].as_str())
         .collect();
     assert_eq!(domain_ids, ["stable"]);
 
-    // --no-run --skip-attested-lint wires nextest-archive directly after root nextest-compile.
+    // --no-run --skip-attested-lint runs policy preflight -> nextest-compile -> nextest-archive.
     let host = skipped["host_triple"].as_str().expect("host triple");
     let no_run_skipped = plan_json(&["--no-run", "--skip-attested-lint", "--target", host]);
     assert_eq!(no_run_skipped["skip_attested_lint"], Value::Bool(true));
@@ -940,27 +946,27 @@ fn ci_test_skip_attested_lint_drops_lint_stages_and_promotes_nextest_compile_to_
     assert_eq!(
         stage_names(&no_run_skipped),
         [
-            "nextest-compile",
-            "nextest-archive",
             "cargo-deny-bans",
             "cargo-audit",
             "cargo-machete",
+            "nextest-compile",
+            "nextest-archive",
         ]
     );
+    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+        assert_eq!(
+            find_stage(&no_run_skipped, policy)["depends_on"],
+            serde_json::json!([])
+        );
+    }
     assert_eq!(
         find_stage(&no_run_skipped, "nextest-compile")["depends_on"],
-        serde_json::json!([])
+        serde_json::json!(["cargo-deny-bans", "cargo-audit", "cargo-machete"])
     );
     assert_eq!(
         find_stage(&no_run_skipped, "nextest-archive")["depends_on"],
         serde_json::json!(["nextest-compile"])
     );
-    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
-        assert_eq!(
-            find_stage(&no_run_skipped, policy)["depends_on"],
-            serde_json::json!(["nextest-archive"])
-        );
-    }
 }
 
 #[test]

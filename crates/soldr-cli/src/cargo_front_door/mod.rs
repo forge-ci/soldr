@@ -423,8 +423,11 @@ fn emit_zig_cross_linker_preflight(
     let Some(target) = zig_cross_target(args) else {
         return Ok(());
     };
+    let base_target = crate::core::TargetTriple::parse_ignoring_glibc_floor(target)
+        .map(crate::core::TargetTriple::as_str)
+        .unwrap_or(target);
     let key = crate::core::EnvFamily::CargoTargetLinker
-        .try_with_segment(&target.replace('-', "_").to_ascii_uppercase())
+        .try_with_segment(&base_target.replace('-', "_").to_ascii_uppercase())
         .ok_or_else(|| SoldrError::Other(format!("invalid linker target {target:?}")))?;
     let linker = command
         .get_envs()
@@ -435,7 +438,7 @@ fn emit_zig_cross_linker_preflight(
     validate_zig_cross_linker(target, linker.as_deref())?;
     let key = key.name();
     eprintln!(
-        "soldr: cross-link preflight requested_target={target} effective_target={target} artifact_target={target} linker={} env={key} status=ok",
+        "soldr: cross-link preflight requested_target={target} effective_target={base_target} artifact_target={base_target} linker={} env={key} status=ok",
         linker.as_deref().unwrap_or_default().to_string_lossy()
     );
     Ok(())
@@ -581,7 +584,12 @@ fn append_zigbuild_env_overrides(
         Err(SoldrError::UnsupportedPlatform(_)) => return Ok(()),
         Err(err) => return Err(err),
     };
-    let suffix = triple.replace('-', "_");
+    // Cargo and cc-rs key their env vars on the base Rust target triple
+    // without cargo-zigbuild's optional `.major.minor` glibc floor suffix.
+    let base_triple = crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
+        .map(crate::core::TargetTriple::as_str)
+        .unwrap_or(triple);
+    let suffix = base_triple.replace('-', "_");
     let upper = suffix.to_uppercase();
     for (key, val) in [
         (
@@ -706,3 +714,5 @@ mod signal_tests;
 mod tests;
 #[cfg(test)]
 mod timeout_tests;
+#[cfg(test)]
+mod zigbuild_glibc_floor_tests;

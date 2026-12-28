@@ -10,7 +10,14 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
     if plan.skip_attested_lint {
         return validate_skip_attested_lint_contract(plan);
     }
-    let mut expected = vec!["rustfmt", "lint-ci", "clippy"];
+    let mut expected = vec![
+        "rustfmt",
+        "lint-ci",
+        "cargo-deny-bans",
+        "cargo-audit",
+        "cargo-machete",
+        "clippy",
+    ];
     expected.extend(
         plan.stages
             .iter()
@@ -36,7 +43,6 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
     } else {
         expected.push("nextest");
     }
-    expected.extend(["cargo-deny-bans", "cargo-audit", "cargo-machete"]);
     let actual: Vec<&str> = plan
         .stages
         .iter()
@@ -60,6 +66,11 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
             }
         }
     }
+    for preflight in super::plan::PREFLIGHT_STAGES {
+        require_dependencies(stage_named(plan, preflight)?, &[])?;
+    }
+    validate_policy_dependencies(&plan.stages, false)?;
+    require_dependencies(stage_named(plan, "clippy")?, &super::plan::POLICY_STAGES)?;
     let libraries: Vec<_> = plan
         .stages
         .iter()
@@ -128,9 +139,6 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
             stage_named(plan, "nextest-archive")?,
             &["nextest-compile", "dylint-workspace"],
         )?;
-        for name in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
-            require_dependencies(stage_named(plan, name)?, &["nextest-archive"])?;
-        }
     } else {
         let nextest = stage_named(plan, "nextest")?;
         require_dependencies(nextest, &["nextest-compile"])?;
@@ -139,21 +147,19 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
                 "soldr ci-test: Nextest execution must not rebuild its planned test profile after nextest-compile; nested compiler fixtures launched by tests remain allowed".into(),
             ));
         }
-        let last_ui_test = &ui_tests
+        let _last_ui_test = ui_tests
             .last()
-            .ok_or_else(|| SoldrError::Other("soldr ci-test: no Dylint UI tests".into()))?
-            .name;
-        validate_tail_dependencies(&plan.stages, last_ui_test)?;
+            .ok_or_else(|| SoldrError::Other("soldr ci-test: no Dylint UI tests".into()))?;
     }
     Ok(())
 }
 
-pub(super) fn validate_tail_dependencies(
+pub(super) fn validate_policy_dependencies(
     stages: &[Stage],
-    last_ui_test: &str,
+    skip_attested_lint: bool,
 ) -> Result<(), SoldrError> {
-    let tail_dependencies = super::plan::tail_join_dependencies(last_ui_test);
-    for stage in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+    let policy_dependencies = super::plan::policy_preflight_dependencies(skip_attested_lint);
+    for stage in super::plan::POLICY_STAGES {
         let planned = stages
             .iter()
             .find(|candidate| candidate.name == stage)
@@ -162,7 +168,7 @@ pub(super) fn validate_tail_dependencies(
                     "soldr ci-test: frozen plan is missing stage {stage:?}"
                 ))
             })?;
-        require_dependencies(planned, &tail_dependencies)?;
+        require_dependencies(planned, policy_dependencies)?;
     }
     Ok(())
 }
@@ -183,13 +189,17 @@ pub(super) fn require_dependencies(stage: &Stage, expected: &[&str]) -> Result<(
 }
 
 fn validate_skip_attested_lint_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
-    let mut expected = vec!["nextest-compile"];
+    let mut expected = vec![
+        "cargo-deny-bans",
+        "cargo-audit",
+        "cargo-machete",
+        "nextest-compile",
+    ];
     if plan.no_run {
         expected.push("nextest-archive");
     } else {
         expected.push("nextest");
     }
-    expected.extend(["cargo-deny-bans", "cargo-audit", "cargo-machete"]);
     let actual: Vec<&str> = plan
         .stages
         .iter()
@@ -217,10 +227,13 @@ fn validate_skip_attested_lint_contract(plan: &CiTestPlan) -> Result<(), SoldrEr
             }
         }
     }
-    require_dependencies(stage_named(plan, "nextest-compile")?, &[])?;
-    let tail_dep = if plan.no_run {
+    validate_policy_dependencies(&plan.stages, true)?;
+    require_dependencies(
+        stage_named(plan, "nextest-compile")?,
+        &super::plan::POLICY_STAGES,
+    )?;
+    if plan.no_run {
         require_dependencies(stage_named(plan, "nextest-archive")?, &["nextest-compile"])?;
-        "nextest-archive"
     } else {
         let nextest = stage_named(plan, "nextest")?;
         require_dependencies(nextest, &["nextest-compile"])?;
@@ -229,10 +242,6 @@ fn validate_skip_attested_lint_contract(plan: &CiTestPlan) -> Result<(), SoldrEr
                 message: "soldr ci-test: Nextest execution must not rebuild its planned test profile after nextest-compile; nested compiler fixtures launched by tests remain allowed".into(),
             });
         }
-        "nextest"
-    };
-    for name in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
-        require_dependencies(stage_named(plan, name)?, &[tail_dep])?;
     }
     Ok(())
 }

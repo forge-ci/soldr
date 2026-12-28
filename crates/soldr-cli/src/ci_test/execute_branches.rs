@@ -300,18 +300,44 @@ pub(super) async fn run_stage_with_hooks(
     Ok(code)
 }
 
-/// Execute a `--skip-attested-lint` plan (soldr#5441): start directly at
-/// `nextest-compile`, run `nextest` under `NextestExecutionHooks` (or
-/// `nextest-archive` when `--no-run`), and finish with the parallel policy tail.
+/// Execute a `--skip-attested-lint` plan (soldr#5441): run the parallel policy
+/// preflight (`cargo-deny-bans`, `cargo-audit`, `cargo-machete`) first so
+/// advisory/ban failures short-circuit before `nextest-compile`, then compile
+/// and run `nextest` under `NextestExecutionHooks` (or `nextest-archive` when
+/// `--no-run`).
 pub(super) async fn run_skip_attested_lint(
     factory: &StageCommandFactory,
     plan: &CiTestPlan,
 ) -> Result<i32, SoldrError> {
     let policy_prefetch = super::super::policy_prefetch::PolicyPrefetch::start(&plan.stages);
     eprintln!(
-        "soldr ci-test: skipping already-attested lint stages (--skip-attested-lint); starting at nextest-compile"
+        "soldr ci-test: skipping already-attested lint stages (--skip-attested-lint); running policy preflight before nextest-compile"
     );
-    let compile = run_group(factory, plan, &["nextest-compile"]).await?;
+    policy_prefetch.join().await;
+    let mut hooks = NextestExecutionHooks {
+        admission: &factory.nextest_admission,
+        lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
+            permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
+            enabled: factory.policy.cache_enabled(),
+        },
+        lease: None,
+        pressure: None,
+    };
+    run_skip_attested_lint_stages(factory, plan, &mut hooks).await
+}
+
+/// Core stage sequence for `--skip-attested-lint`, split out so unit tests can
+/// drive it directly with fixture spawners and hooks.
+pub(super) async fn run_skip_attested_lint_stages(
+    spawner: &impl StageSpawner,
+    plan: &CiTestPlan,
+    hooks: &mut impl PeerStageHooks,
+) -> Result<i32, SoldrError> {
+    let policy = run_group(spawner, plan, &super::super::plan::POLICY_STAGES).await?;
+    if let Some(failure) = failure_code(policy) {
+        return Ok(failure);
+    }
+    let compile = run_group(spawner, plan, &["nextest-compile"]).await?;
     if let Some(failure) = failure_code(compile) {
         return Ok(failure);
     }
@@ -328,7 +354,7 @@ pub(super) async fn run_skip_attested_lint(
             }
         })?;
         std::fs::create_dir_all(parent)?;
-        let archive = run_group(factory, plan, &["nextest-archive"]).await?;
+        let archive = run_group(spawner, plan, &["nextest-archive"]).await?;
         if let Some(failure) = failure_code(archive) {
             return Ok(failure);
         }
@@ -340,27 +366,8 @@ pub(super) async fn run_skip_attested_lint(
             )));
         }
         println!("soldr ci-test: archive: {archive_file}");
+        Ok(0)
     } else {
-        let mut hooks = NextestExecutionHooks {
-            admission: &factory.nextest_admission,
-            lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
-                permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
-                enabled: factory.policy.cache_enabled(),
-            },
-            lease: None,
-            pressure: None,
-        };
-        let nextest =
-            run_stage_with_hooks(factory, stage_named(plan, "nextest")?, &mut hooks).await?;
-        if let Some(failure) = failure_code(nextest) {
-            return Ok(failure);
-        }
+        run_stage_with_hooks(spawner, stage_named(plan, "nextest")?, hooks).await
     }
-    policy_prefetch.join().await;
-    run_group(
-        factory,
-        plan,
-        &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
-    )
-    .await
 }
