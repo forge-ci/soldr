@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use super::host_parsers::{
+    parse_defender_exclusions, parse_defender_status_json, parse_dev_drive_query,
+    parse_df_pk_bytes, parse_du_sk_bytes, parse_ldd_flavor, parse_sysctl_positive_usize,
+    parse_windows_powershell_version_json, parse_windows_registry_os_version,
+};
 use super::shell::{powershell_arg_array_literal, powershell_single_quote};
 use super::{
     execute_async, CommandError, CommandRunner, EnvVarName, InvocationPlan, PlatformManifest,
@@ -82,6 +87,40 @@ pub enum DevDriveState {
     Untrusted,
     /// Volume is not a Dev Drive.
     NotDevDrive,
+}
+
+/// Decoded Windows Defender antivirus status from `Get-MpComputerStatus`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowsDefenderStatus {
+    /// `AntivirusEnabled` reported by Windows Defender.
+    pub present: bool,
+    /// `RealTimeProtectionEnabled` reported by Windows Defender.
+    pub active: bool,
+}
+
+/// Validated filesystem path argument safe for single-quoted PowerShell
+/// rendering (non-empty, no NUL or CR/LF control characters).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SafePath(String);
+
+impl SafePath {
+    /// Validate a path string for sealed PowerShell single-quoted rendering.
+    pub fn parse(raw: &str) -> Result<Self, CommandError> {
+        if raw.trim().is_empty() || raw.contains(['\0', '\r', '\n']) {
+            return Err(CommandError::InvalidInput {
+                context: "Windows Defender exclusion path",
+                detail: "path must be non-empty and contain no NUL or newline characters"
+                    .to_owned(),
+            });
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    /// Borrow the validated path text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Decoded filesystem capacity snapshot from `df -Pk`.
@@ -209,6 +248,21 @@ enum HostRequest<'a> {
     LinuxSecretLookup(&'a SecretLookupQuery),
     WindowsUacRelaunch(&'a WindowsUacRelaunchSpec),
     DesktopOpen(&'a DesktopOpenSpec),
+    WindowsDefenderStatus {
+        powershell: &'a Path,
+        deadline: Duration,
+    },
+    WindowsDefenderListExclusions {
+        powershell: &'a Path,
+    },
+    WindowsDefenderAddExclusion {
+        powershell: &'a Path,
+        path: &'a SafePath,
+    },
+    WindowsDefenderRemoveExclusion {
+        powershell: &'a Path,
+        path: &'a SafePath,
+    },
 }
 
 struct HostOpsManifest;
@@ -294,8 +348,95 @@ impl PlatformManifest for HostOpsManifest {
             }
             HostRequest::WindowsUacRelaunch(spec) => render_windows_uac_relaunch(spec),
             HostRequest::DesktopOpen(spec) => render_desktop_open(spec),
+            HostRequest::WindowsDefenderStatus {
+                powershell,
+                deadline,
+            } => render_windows_defender_status(powershell, deadline),
+            HostRequest::WindowsDefenderListExclusions { powershell } => {
+                render_windows_defender_list_exclusions(powershell)
+            }
+            HostRequest::WindowsDefenderAddExclusion { powershell, path } => {
+                render_windows_defender_exclusion_mutation(
+                    powershell,
+                    WindowsDefenderMutation::Add,
+                    path,
+                )
+            }
+            HostRequest::WindowsDefenderRemoveExclusion { powershell, path } => {
+                render_windows_defender_exclusion_mutation(
+                    powershell,
+                    WindowsDefenderMutation::Remove,
+                    path,
+                )
+            }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum WindowsDefenderMutation {
+    Add,
+    Remove,
+}
+
+fn render_windows_defender_status(powershell: &Path, deadline: Duration) -> InvocationPlan {
+    InvocationPlan::new(
+        powershell.as_os_str().to_owned(),
+        vec![
+            OsString::from("-NoProfile"),
+            OsString::from("-Command"),
+            OsString::from(
+                "Get-MpComputerStatus | Select-Object AntivirusEnabled, RealTimeProtectionEnabled | ConvertTo-Json -Compress",
+            ),
+        ],
+        deadline,
+        StreamPolicy::Capture,
+        PrivilegeClass::ReadOnlyProbe,
+        "Windows Defender status probe",
+    )
+}
+
+fn render_windows_defender_list_exclusions(powershell: &Path) -> InvocationPlan {
+    InvocationPlan::new(
+        powershell.as_os_str().to_owned(),
+        vec![
+            OsString::from("-NoProfile"),
+            OsString::from("-Command"),
+            OsString::from("(Get-MpPreference).ExclusionPath | ForEach-Object { $_ }"),
+        ],
+        wait::PROBE,
+        StreamPolicy::Capture,
+        PrivilegeClass::ReadOnlyProbe,
+        "Windows Defender exclusion list probe",
+    )
+}
+
+fn render_windows_defender_exclusion_mutation(
+    powershell: &Path,
+    mutation: WindowsDefenderMutation,
+    path: &SafePath,
+) -> InvocationPlan {
+    let (cmdlet, context) = match mutation {
+        WindowsDefenderMutation::Add => ("Add-MpPreference", "Windows Defender add exclusion"),
+        WindowsDefenderMutation::Remove => {
+            ("Remove-MpPreference", "Windows Defender remove exclusion")
+        }
+    };
+    InvocationPlan::new(
+        powershell.as_os_str().to_owned(),
+        vec![
+            OsString::from("-NoProfile"),
+            OsString::from("-Command"),
+            OsString::from(format!(
+                "{cmdlet} -ExclusionPath {}",
+                powershell_single_quote(path.as_str())
+            )),
+        ],
+        wait::PROBE,
+        StreamPolicy::Capture,
+        PrivilegeClass::LocalMutation,
+        context,
+    )
 }
 
 fn render_windows_registry(probe: WindowsRegistryProbe) -> InvocationPlan {
@@ -468,6 +609,41 @@ impl<R: CommandRunner + 'static> HostOpsClient<R> {
         HostOpsManifest.render(HostRequest::DesktopOpen(spec))
     }
 
+    /// Render the pure invocation plan for `Get-MpComputerStatus`.
+    #[must_use]
+    pub fn plan_defender_status(&self, powershell: &Path, deadline: Duration) -> InvocationPlan {
+        HostOpsManifest.render(HostRequest::WindowsDefenderStatus {
+            powershell,
+            deadline,
+        })
+    }
+
+    /// Render the pure invocation plan for listing Windows Defender exclusion paths.
+    #[must_use]
+    pub fn plan_list_defender_exclusions(&self, powershell: &Path) -> InvocationPlan {
+        HostOpsManifest.render(HostRequest::WindowsDefenderListExclusions { powershell })
+    }
+
+    /// Render the pure invocation plan for `Add-MpPreference -ExclusionPath`.
+    #[must_use]
+    pub fn plan_add_defender_exclusion(
+        &self,
+        powershell: &Path,
+        path: &SafePath,
+    ) -> InvocationPlan {
+        HostOpsManifest.render(HostRequest::WindowsDefenderAddExclusion { powershell, path })
+    }
+
+    /// Render the pure invocation plan for `Remove-MpPreference -ExclusionPath`.
+    #[must_use]
+    pub fn plan_remove_defender_exclusion(
+        &self,
+        powershell: &Path,
+        path: &SafePath,
+    ) -> InvocationPlan {
+        HostOpsManifest.render(HostRequest::WindowsDefenderRemoveExclusion { powershell, path })
+    }
+
     /// Probe `ldd --version` to classify glibc vs musl (`ReadOnlyProbe`).
     ///
     /// Note: musl's `ldd --version` prints to stderr and exits non-zero, so
@@ -635,176 +811,81 @@ impl<R: CommandRunner + 'static> HostOpsClient<R> {
         }
         Ok(())
     }
-}
 
-/// Classify `ldd --version` stdout/stderr as musl, GNU libc, or unknown.
-#[must_use]
-pub fn parse_ldd_flavor(stdout: &[u8], stderr: &[u8]) -> LddFlavor {
-    let mentions = |bytes: &[u8], needle: &str| {
-        std::str::from_utf8(bytes)
-            .ok()
-            .is_some_and(|s| s.to_ascii_lowercase().contains(needle))
-    };
-    if mentions(stdout, "musl") || mentions(stderr, "musl") {
-        LddFlavor::Musl
-    } else if mentions(stdout, "glibc")
-        || mentions(stdout, "gnu libc")
-        || mentions(stderr, "glibc")
-        || mentions(stderr, "gnu libc")
-    {
-        LddFlavor::Gnu
-    } else {
-        LddFlavor::Unknown
+    /// Probe Windows Defender antivirus presence and real-time protection
+    /// via `Get-MpComputerStatus` (`ReadOnlyProbe`).
+    pub async fn probe_defender_status(
+        &self,
+        powershell: &Path,
+        deadline: Duration,
+    ) -> Result<WindowsDefenderStatus, CommandError> {
+        let plan = self.plan_defender_status(powershell, deadline);
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        parse_defender_status_json(&String::from_utf8_lossy(&out.stdout))
     }
-}
 
-/// Parse a positive integer from `sysctl -n` output.
-pub fn parse_sysctl_positive_usize(raw: &str) -> Result<usize, CommandError> {
-    let trimmed = raw.trim();
-    let value = trimmed
-        .parse::<usize>()
-        .map_err(|err| CommandError::MalformedOutput {
-            context: "macOS sysctl host probe",
-            detail: format!("expected positive integer, got `{trimmed}`: {err}"),
-        })?;
-    if value == 0 {
-        return Err(CommandError::MalformedOutput {
-            context: "macOS sysctl host probe",
-            detail: "sysctl reported 0".to_owned(),
-        });
+    /// Query the current Windows Defender exclusion list via
+    /// `(Get-MpPreference).ExclusionPath` (`ReadOnlyProbe`).
+    pub async fn list_defender_exclusions(
+        &self,
+        powershell: &Path,
+    ) -> Result<Vec<String>, CommandError> {
+        let plan = self.plan_list_defender_exclusions(powershell);
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        Ok(parse_defender_exclusions(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
     }
-    Ok(value)
-}
 
-/// Parse `reg query ... CurrentBuildNumber` output into a [`WindowsOsVersion`].
-pub fn parse_windows_registry_os_version(stdout: &str) -> Result<WindowsOsVersion, CommandError> {
-    let build: u32 = stdout
-        .lines()
-        .find_map(|line| {
-            let mut tokens = line.split_whitespace();
-            let first = tokens.next()?;
-            if first.eq_ignore_ascii_case("CurrentBuildNumber") {
-                tokens.last()?.parse().ok()
-            } else {
-                line.split_whitespace().last()?.parse().ok()
-            }
-        })
-        .ok_or_else(|| CommandError::MalformedOutput {
-            context: "Windows registry CurrentBuildNumber probe",
-            detail: "could not locate numeric CurrentBuildNumber token".to_owned(),
-        })?;
-    Ok(WindowsOsVersion {
-        major: 10,
-        minor: 0,
-        build,
-    })
-}
-
-/// Parse PowerShell `ConvertTo-Json` OSVersion output into a [`WindowsOsVersion`].
-pub fn parse_windows_powershell_version_json(
-    stdout: &str,
-) -> Result<WindowsOsVersion, CommandError> {
-    #[derive(serde::Deserialize)]
-    struct Version {
-        #[serde(rename = "Major")]
-        major: u32,
-        #[serde(rename = "Minor")]
-        minor: u32,
-        #[serde(rename = "Build")]
-        build: u32,
+    /// Add one validated path to Windows Defender's exclusion list via
+    /// `Add-MpPreference -ExclusionPath` (`LocalMutation`).
+    pub async fn add_defender_exclusion(
+        &self,
+        powershell: &Path,
+        path: &SafePath,
+    ) -> Result<(), CommandError> {
+        let plan = self.plan_add_defender_exclusion(powershell, path);
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        Ok(())
     }
-    let parsed: Version =
-        serde_json::from_str(stdout.trim()).map_err(|err| CommandError::MalformedOutput {
-            context: "Windows PowerShell OS version probe",
-            detail: format!("invalid PowerShell version JSON: {err}"),
-        })?;
-    Ok(WindowsOsVersion {
-        major: parsed.major,
-        minor: parsed.minor,
-        build: parsed.build,
-    })
-}
 
-/// Classify `fsutil devdrv query` output into [`DevDriveState`].
-#[must_use]
-pub fn parse_dev_drive_query(stdout: &str) -> DevDriveState {
-    let lower = stdout.to_ascii_lowercase();
-    if lower.contains("not a dev drive") {
-        DevDriveState::NotDevDrive
-    } else if lower.contains("untrusted") || lower.contains("not trusted") {
-        DevDriveState::Untrusted
-    } else if lower.contains("trusted") {
-        DevDriveState::Trusted
-    } else {
-        DevDriveState::NotDevDrive
+    /// Remove one validated path from Windows Defender's exclusion list via
+    /// `Remove-MpPreference -ExclusionPath` (`LocalMutation`).
+    pub async fn remove_defender_exclusion(
+        &self,
+        powershell: &Path,
+        path: &SafePath,
+    ) -> Result<(), CommandError> {
+        let plan = self.plan_remove_defender_exclusion(powershell, path);
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        Ok(())
     }
-}
-
-/// Parse POSIX `df -Pk` output (1024-byte blocks) into [`DiskSpaceBytes`].
-pub fn parse_df_pk_bytes(stdout: &str) -> Result<DiskSpaceBytes, CommandError> {
-    let data_line = stdout
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .ok_or_else(|| CommandError::MalformedOutput {
-            context: "disk free space probe",
-            detail: "df output missing data row".to_owned(),
-        })?;
-    // Anchor on the `Capacity%` column (e.g. `40%`) so spaces in both the
-    // filesystem name (left) and the mountpoint (right) parse unambiguously.
-    let tokens: Vec<&str> = data_line.split_whitespace().collect();
-    let pct_idx = tokens
-        .iter()
-        .position(|tok| {
-            tok.strip_suffix('%')
-                .is_some_and(|prefix| prefix.parse::<u32>().is_ok())
-        })
-        .filter(|&idx| idx >= 4)
-        .ok_or_else(|| CommandError::MalformedOutput {
-            context: "disk free space probe",
-            detail: format!("could not locate capacity percentage column in `{data_line}`"),
-        })?;
-    let parse_kib = |tok: &str| -> Result<u64, CommandError> {
-        tok.parse::<u64>()
-            .map_err(|err| CommandError::MalformedOutput {
-                context: "disk free space probe",
-                detail: format!("invalid KiB column `{tok}`: {err}"),
-            })?
-            .checked_mul(1024)
-            .ok_or_else(|| CommandError::MalformedOutput {
-                context: "disk free space probe",
-                detail: format!("KiB value `{tok}` overflows u64"),
-            })
-    };
-    let available_bytes = parse_kib(tokens[pct_idx - 1])?;
-    let used_bytes = parse_kib(tokens[pct_idx - 2])?;
-    let total_bytes = parse_kib(tokens[pct_idx - 3])?;
-    Ok(DiskSpaceBytes {
-        total_bytes,
-        used_bytes,
-        available_bytes,
-    })
-}
-
-/// Parse `du -sk` output (leading KiB integer) into bytes.
-pub fn parse_du_sk_bytes(stdout: &str) -> Result<u64, CommandError> {
-    let first = stdout
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| CommandError::MalformedOutput {
-            context: "directory disk usage probe",
-            detail: "du output was empty".to_owned(),
-        })?;
-    first
-        .parse::<u64>()
-        .map_err(|err| CommandError::MalformedOutput {
-            context: "directory disk usage probe",
-            detail: format!("expected KiB integer, got `{first}`: {err}"),
-        })?
-        .checked_mul(1024)
-        .ok_or_else(|| CommandError::MalformedOutput {
-            context: "directory disk usage probe",
-            detail: format!("KiB value `{first}` overflows u64"),
-        })
 }

@@ -122,13 +122,13 @@ pub(crate) struct WaveVerdictProber {
 }
 
 impl WaveVerdictProber {
-    pub(crate) fn open(cwd: &Path) -> Option<Self> {
+    pub(crate) async fn open(cwd: &Path) -> Option<Self> {
         let mode = Mode::from_env();
         if mode == Mode::Off || crate::core::EnvKey::SoldrVerdictNested.get_os().is_some() {
             return None;
         }
         let store = Store::default_location()?;
-        let context = Context::discover(cwd).ok()?;
+        let context = Context::discover(cwd).await.ok()?;
         Some(Self {
             cwd: cwd.to_path_buf(),
             store,
@@ -200,12 +200,12 @@ fn cwd() -> Option<PathBuf> {
 }
 
 /// Gate a front-door invocation.
-pub(crate) fn open(args: &[String]) -> Gate {
+pub(crate) async fn open(args: &[String]) -> Gate {
     let mode = Mode::from_env();
     if crate::core::EnvKey::SoldrVerdictNested.get_os().is_some() {
         return Gate::Pass;
     }
-    let gate = open_top_level(args, mode);
+    let gate = open_top_level(args, mode).await;
     // An identity probe runs with the ledger off; it is not job work.
     if matches!(gate, Gate::Pass) && mode != Mode::Off {
         note_ungated(args);
@@ -228,7 +228,7 @@ fn note_ungated(args: &[String]) {
     });
 }
 
-fn open_top_level(args: &[String], mode: Mode) -> Gate {
+async fn open_top_level(args: &[String], mode: Mode) -> Gate {
     if mode == Mode::Off {
         return Gate::Pass;
     }
@@ -243,6 +243,7 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         return Gate::Pass;
     };
     let derived = Context::discover(&cwd)
+        .await
         .and_then(|ctx| ctx.derive(args, &cwd).map(|derivation| (ctx, derivation)));
     let (ctx, derivation) = match derived {
         Ok(pair) => pair,

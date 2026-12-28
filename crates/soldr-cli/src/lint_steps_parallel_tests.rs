@@ -925,7 +925,12 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
     ]
     .map(str::to_owned)
     .into();
-    let ctx = crate::verdict::context::Context::discover(repo.path()).unwrap();
+    let ctx = crate::cli_runtime::drive_sync(
+        crate::verdict::context::Context::discover(repo.path()),
+        crate::platform::wait::PROBE,
+    )
+    .expect("discover runtime")
+    .unwrap();
     let derivation = ctx.derive(&step_args, repo.path()).unwrap();
     let store = crate::verdict::store::Store::default_location().unwrap();
     store
@@ -958,14 +963,18 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
         dylint: 1,
         note: "test".into(),
     };
-    let outcome = run_parallel_wave(
-        &wave,
-        &bogus_soldr,
-        repo.path(),
-        crate::front_door_policy::FrontDoorPolicy::default(),
-        &plan,
-        WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet),
+    let outcome = crate::cli_runtime::drive_sync(
+        run_parallel_wave(
+            &wave,
+            &bogus_soldr,
+            repo.path(),
+            crate::front_door_policy::FrontDoorPolicy::default(),
+            &plan,
+            WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet),
+        ),
+        crate::platform::wait::PROBE,
     )
+    .expect("wave runtime")
     .expect("in-process verdict replay must bypass prepare and child spawns");
     assert_eq!(outcome.failed_result_index, None);
     assert_eq!(outcome.results.len(), 1);

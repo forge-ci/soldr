@@ -69,7 +69,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+# pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    ReleaseProbeClient,
+    ReleaseProbeError,
+    from_completed_process_runner,
+)
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -213,19 +223,15 @@ def run(cmd: list[str | Path]) -> subprocess.CompletedProcess[str]:
     return run_captured(argv, check=True, capture_output=True, text=True)
 
 
+def _probe_client() -> ReleaseProbeClient:
+    return ReleaseProbeClient(
+        transport=from_completed_process_runner(lambda argv: run(list(argv)))
+    )
+
+
 def authenticode_status(binary: Path) -> str:
     """Windows' own verdict on a PE's signature (chain, timestamp, hash)."""
-    literal = str(binary.resolve()).replace("'", "''")
-    completed = run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            f"(Get-AuthenticodeSignature -LiteralPath '{literal}').Status",
-        ]
-    )
-    return completed.stdout.strip()
+    return _probe_client().authenticode_status(binary).raw_label
 
 
 def check_authenticode(extract: Path, wheel: Path) -> None:
@@ -280,16 +286,11 @@ def check_native_wheel_import(wheel: Path, expected: str) -> None:
                 wheel,
             ]
         )
-        imported = run(
-            [
-                python,
-                "-c",
-                f"import {WHEEL_IMPORT_MODULE}; print({WHEEL_IMPORT_MODULE}.__file__)",
-            ]
-        )
-        if not imported.stdout.strip():
+        try:
+            _probe_client().check_module_import(python, WHEEL_IMPORT_MODULE)
+        except ReleaseProbeError as exc:
             sys.exit(
-                f"ERROR: installed release wheel did not expose {WHEEL_IMPORT_MODULE}"
+                f"ERROR: installed release wheel did not expose {WHEEL_IMPORT_MODULE}: {exc}"
             )
         check_version_output(env_dir / "bin" / "soldr", expected, "installed wheel")
 

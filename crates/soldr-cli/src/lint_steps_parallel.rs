@@ -519,7 +519,7 @@ fn spawn_wave_step(
     })
 }
 
-fn probe_wave_verdicts(
+async fn probe_wave_verdicts(
     wave: &[&PlannedStep],
     soldr: &Path,
     cwd: &Path,
@@ -528,7 +528,7 @@ fn probe_wave_verdicts(
 ) -> (Vec<ParallelStepResult>, Vec<usize>) {
     let mut replayed_results: Vec<ParallelStepResult> = Vec::new();
     let mut uncached_indices: Vec<usize> = Vec::with_capacity(wave.len());
-    let prober = crate::verdict::gate::WaveVerdictProber::open(cwd);
+    let prober = crate::verdict::gate::WaveVerdictProber::open(cwd).await;
     for (index, step) in wave.iter().enumerate() {
         if let (Some(prober), PlannedStep::Cargo { label, args }) = (prober.as_ref(), step) {
             let started = Instant::now();
@@ -564,7 +564,7 @@ fn probe_wave_verdicts(
 /// Execute a wave of independent `clippy`/`dylint` steps concurrently with
 /// bounded parallelism and file-backed output. SDK preparation runs outside
 /// the check slots, and its result is shared by both lints for the target.
-pub(crate) fn run_parallel_wave(
+pub(crate) async fn run_parallel_wave(
     wave: &[&PlannedStep],
     soldr: &Path,
     cwd: &Path,
@@ -595,7 +595,7 @@ pub(crate) fn run_parallel_wave(
     // soldr#5559: probe the verdict ledger in-process before provisioning
     // targets or spawning `soldr prepare --target` / child `soldr cargo`.
     let (replayed_results, uncached_indices) = if !attesting {
-        let pair = probe_wave_verdicts(wave, soldr, cwd, policy, verbose_progress);
+        let pair = probe_wave_verdicts(wave, soldr, cwd, policy, verbose_progress).await;
         if pair.1.is_empty() {
             let mut results = pair.0;
             results.sort_by_key(|item| item.index);

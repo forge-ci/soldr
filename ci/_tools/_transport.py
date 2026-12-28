@@ -49,6 +49,7 @@ class ToolId(Enum):
 
     GIT = "git"
     GH = "gh"
+    RELEASE_PROBE = "release-probe"
 
 
 @dataclass(frozen=True)

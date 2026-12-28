@@ -43,7 +43,7 @@ async fn run_cargo_front_door_gated(
 ) -> Result<i32, SoldrError> {
     // soldr#3896: a pure check whose exact inputs already passed is replayed
     // before any setup; otherwise a pass is recorded for the next run.
-    let armed = match crate::verdict::gate::open(args) {
+    let armed = match crate::verdict::gate::open(args).await {
         crate::verdict::gate::Gate::Replayed(code) => return Ok(code),
         crate::verdict::gate::Gate::Armed(armed) => Some(armed),
         crate::verdict::gate::Gate::Pass => None,

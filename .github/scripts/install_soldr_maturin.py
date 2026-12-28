@@ -14,7 +14,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    InvocationPlan,
+    ProcessOutput,
+    ReleaseProbeClient,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -131,15 +140,16 @@ def main() -> int:
     run(install_command(python), env=_env.child_env(env))
     dist = distribution()
     package, version = dist.package, dist.version
-    run(
-        [
-            str(python),
-            "-c",
-            (
-                f"from importlib.metadata import version; assert version('{package}') == '{version}'"
-            ),
-        ],
-        env=_env.child_env(env),
+
+    def _run_probe_transport(plan: InvocationPlan) -> ProcessOutput:
+        run(list(plan.argv), env=_env.child_env(env))
+        return ProcessOutput(returncode=0, stdout="", stderr="")
+
+    ReleaseProbeClient(transport=_run_probe_transport).check_dist_version(
+        python,
+        package,
+        version,
+        inherited_output=True,
     )
     return 0
 

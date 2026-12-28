@@ -2,7 +2,7 @@
 //! Git argv (`soldr#5512`, `soldr#5548`).
 
 use super::manifest::{
-    GitOptions, Manifest, ProbeDeadline, ReplaceObjects, RepositoryTrust, Request,
+    GitOptions, Manifest, ProbeDeadline, ReplaceObjects, RepositoryTrust, Request, UntrackedFiles,
 };
 use crate::core::tools::async_transport::{AsyncCommandPolicy, CancellationToken, OutputLimits};
 use crate::core::tools::ToolManifest;
@@ -99,6 +99,29 @@ pub struct RemoteRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedEntry {
     pub mode: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub mode: String,
+    pub oid: String,
+    pub stage: u8,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PorcelainV1Kind {
+    Modified,
+    Untracked,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PorcelainV1Entry {
+    pub index_status: char,
+    pub worktree_status: char,
+    pub kind: PorcelainV1Kind,
     pub path: String,
 }
 
@@ -420,6 +443,27 @@ impl<'a> Git<'a> {
         Ok(entries)
     }
 
+    /// Tracked index entries with blob object IDs (`git ls-files -s -z`).
+    pub async fn ls_files_index(&self) -> Result<Vec<IndexEntry>, GitError> {
+        let out = self.run(Request::LsFilesIndex).await?;
+        if !out.status.success() {
+            return Err(GitError::from_exit(&out));
+        }
+        decode_ls_files_index(&out.stdout)
+    }
+
+    /// NUL-delimited porcelain v1 working-tree status (`git status --porcelain=v1 -z --no-renames`).
+    pub async fn status_porcelain_v1(
+        &self,
+        untracked: UntrackedFiles,
+    ) -> Result<Vec<PorcelainV1Entry>, GitError> {
+        let out = self.run(Request::StatusPorcelainV1 { untracked }).await?;
+        if !out.status.success() {
+            return Err(GitError::from_exit(&out));
+        }
+        decode_status_porcelain_v1(&out.stdout)
+    }
+
     /// All non-ignored untracked file paths across the repository.
     pub async fn all_untracked_paths(&self) -> Result<Vec<String>, GitError> {
         decode_nul_paths(&self.text(Request::AllUntrackedPaths).await?)
@@ -558,6 +602,74 @@ pub(super) fn decode_nul_paths(raw: &str) -> Result<Vec<String>, GitError> {
     Ok(raw.split_terminator('\0').map(str::to_owned).collect())
 }
 
+fn decode_ls_files_index(raw: &[u8]) -> Result<Vec<IndexEntry>, GitError> {
+    if !raw.is_empty() && !raw.ends_with(&[0]) {
+        return Err(GitError::InvalidOutput);
+    }
+    let mut entries = Vec::new();
+    for record in raw.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(record).map_err(|_| GitError::InvalidOutput)?;
+        let (meta, path) = text.split_once('\t').ok_or(GitError::InvalidOutput)?;
+        let mut fields = meta.split(' ');
+        let mode = fields.next().ok_or(GitError::InvalidOutput)?;
+        let oid = fields.next().ok_or(GitError::InvalidOutput)?;
+        let stage_raw = fields.next().ok_or(GitError::InvalidOutput)?;
+        if fields.next().is_some() || !valid_oid(oid) || path.is_empty() {
+            return Err(GitError::InvalidOutput);
+        }
+        let stage = stage_raw
+            .parse::<u8>()
+            .map_err(|_| GitError::InvalidOutput)?;
+        entries.push(IndexEntry {
+            mode: mode.to_owned(),
+            oid: oid.to_owned(),
+            stage,
+            path: path.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+fn decode_status_porcelain_v1(raw: &[u8]) -> Result<Vec<PorcelainV1Entry>, GitError> {
+    if !raw.is_empty() && !raw.ends_with(&[0]) {
+        return Err(GitError::InvalidOutput);
+    }
+    let mut entries = Vec::new();
+    for record in raw.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(record).map_err(|_| GitError::InvalidOutput)?;
+        let bytes = text.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' {
+            return Err(GitError::InvalidOutput);
+        }
+        let index_status = char::from(bytes[0]);
+        let worktree_status = char::from(bytes[1]);
+        let path = &text[3..];
+        if path.is_empty() {
+            return Err(GitError::InvalidOutput);
+        }
+        let kind = if index_status == '?' && worktree_status == '?' {
+            PorcelainV1Kind::Untracked
+        } else if index_status == 'D' || worktree_status == 'D' {
+            PorcelainV1Kind::Deleted
+        } else {
+            PorcelainV1Kind::Modified
+        };
+        entries.push(PorcelainV1Entry {
+            index_status,
+            worktree_status,
+            kind,
+            path: path.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
 pub enum DiffTarget<'a> {
     Head,
     Worktree,
@@ -565,275 +677,5 @@ pub enum DiffTarget<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
-        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("single-thread tokio runtime");
-        rt.block_on(future)
-    }
-
-    #[test]
-    fn revision_arguments_and_response_ids_are_distinct() {
-        assert!(Revision::parse("--help").is_err());
-        assert!(Revision::parse("HEAD~1").is_ok());
-        assert!(CommitId::parse("HEAD~1").is_err());
-        assert!(CommitId::parse(&"x".repeat(40)).is_err());
-    }
-
-    #[test]
-    fn commit_parser_preserves_parent_order_and_multiline_trailers() {
-        let first = "a".repeat(40);
-        let second = "b".repeat(40);
-        let message = "subject\n\nCi-Attestation: example\n";
-        let raw = format!("{first}\n{first} {second}\n{message}");
-        let meta = CommitMetadata::parse(&raw).unwrap();
-        assert_eq!(meta.parents[0].as_str(), first);
-        assert_eq!(meta.parents[1].as_str(), second);
-        assert_eq!(meta.message, message);
-        assert!(CommitMetadata::parse(&format!("{first}\nbad\n{message}")).is_err());
-    }
-
-    #[test]
-    fn ancestry_worktree_diff_and_untracked_queries_decode_live_repo() {
-        block_on_single_thread(async {
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let fixture = super::super::fixture::Fixture(dir.path());
-            fixture.init();
-            std::fs::write(dir.path().join("base.txt"), "base\n").unwrap();
-            fixture.commit("base");
-            std::fs::create_dir_all(dir.path().join("sub")).unwrap();
-            std::fs::write(dir.path().join("sub/tracked.txt"), "one\n").unwrap();
-            fixture.commit("second");
-
-            let git = Git::for_attestation(dir.path());
-            assert_eq!(git.worktree_state().await.unwrap(), WorktreeState::Clean);
-            assert_eq!(git.head_state().await.unwrap(), HeadState::Attached);
-            let first = git
-                .resolve_commit(Revision::parse("HEAD~1").unwrap())
-                .await
-                .unwrap();
-            let second = git
-                .resolve_commit(Revision::parse("HEAD").unwrap())
-                .await
-                .unwrap();
-            assert!(git.is_ancestor(&first, &second).await.unwrap());
-            assert!(!git.is_ancestor(&second, &first).await.unwrap());
-            assert_eq!(
-                git.symbolic_ref(Revision::parse("HEAD").unwrap())
-                    .await
-                    .unwrap(),
-                Some("refs/heads/main".to_owned())
-            );
-            assert_eq!(
-                git.symbolic_ref(Revision::parse("refs/remotes/origin/HEAD").unwrap())
-                    .await
-                    .unwrap(),
-                None
-            );
-
-            std::fs::write(dir.path().join("sub/tracked.txt"), "dirty\n").unwrap();
-            std::fs::write(dir.path().join("sub/new.txt"), "untracked\n").unwrap();
-            assert_eq!(git.worktree_state().await.unwrap(), WorktreeState::Dirty);
-            assert_eq!(
-                git.changed_paths(&second, DiffTarget::Worktree)
-                    .await
-                    .unwrap(),
-                vec!["sub/tracked.txt"]
-            );
-            assert_eq!(
-                git.untracked_paths("sub").await.unwrap(),
-                vec!["sub/new.txt"]
-            );
-        });
-    }
-
-    #[test]
-    fn clean_head_tree_toplevel_worktree_files_and_snapshot_queries_decode_live_repo() {
-        block_on_single_thread(async {
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let fixture = super::super::fixture::Fixture(dir.path());
-            fixture.init();
-            std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
-            fixture.commit("initial");
-
-            let git = Git::for_snapshot(dir.path());
-            let expected_tree = fixture.tree();
-            assert_eq!(
-                git.clean_head_tree()
-                    .await
-                    .unwrap()
-                    .map(|id| id.as_str().to_owned()),
-                Some(expected_tree)
-            );
-            assert_eq!(
-                git.toplevel().await.unwrap().canonicalize().unwrap(),
-                dir.path().canonicalize().unwrap()
-            );
-            assert!(git.absolute_git_dir().await.unwrap().is_dir());
-            assert_eq!(git.worktree_roots().await.unwrap().len(), 1);
-            assert!(git
-                .ref_exists(Revision::parse("refs/heads/main").unwrap())
-                .await
-                .unwrap());
-            assert!(!git
-                .ref_exists(Revision::parse("refs/heads/nonexistent").unwrap())
-                .await
-                .unwrap());
-
-            let head = git
-                .resolve_commit(Revision::parse("HEAD").unwrap())
-                .await
-                .unwrap();
-            let commit_obj = git
-                .cat_file_commit(Revision::parse(head.as_str()).unwrap())
-                .await
-                .unwrap();
-            assert!(String::from_utf8_lossy(&commit_obj).contains("initial"));
-            let tree = git.tree_entries(&head).await.unwrap();
-            assert_eq!(tree.len(), 1);
-            assert_eq!(tree[0].path, "a.txt");
-            assert_eq!(tree[0].kind, "blob");
-            assert_eq!(tree[0].mode, "100644");
-
-            let staged = git.staged_entries().await.unwrap();
-            assert_eq!(staged.len(), 1);
-            assert_eq!(staged[0].path, "a.txt");
-
-            std::fs::write(dir.path().join("untracked.txt"), "new\n").unwrap();
-            assert_eq!(git.clean_head_tree().await.unwrap(), None);
-            assert_eq!(
-                git.all_untracked_paths().await.unwrap(),
-                vec!["untracked.txt"]
-            );
-            let mut files = git.worktree_files().await.unwrap();
-            files.sort();
-            assert_eq!(
-                files,
-                vec![PathBuf::from("a.txt"), PathBuf::from("untracked.txt")]
-            );
-        });
-    }
-
-    #[test]
-    fn ls_remote_rejects_flag_injection_and_resolves_local_file_remote() {
-        block_on_single_thread(async {
-            assert!(ls_remote("--upload-pack=evil", "HEAD").await.is_err());
-            assert!(ls_remote("file:///tmp/x", "--refs").await.is_err());
-
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let fixture = super::super::fixture::Fixture(dir.path());
-            fixture.init();
-            std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
-            fixture.commit("first");
-            let head = fixture.head();
-
-            let url = format!("file://{}", dir.path().display());
-            let refs = ls_remote(&url, "HEAD").await.unwrap();
-            assert_eq!(refs.len(), 1);
-            assert_eq!(refs[0].oid.as_str(), head);
-            assert_eq!(refs[0].name, "HEAD");
-        });
-    }
-
-    #[test]
-    fn git_cancellation_before_start_returns_run_error_without_spawning() {
-        block_on_single_thread(async {
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let token = CancellationToken::new();
-            token.cancel();
-            let git = Git::for_attestation(dir.path()).with_cancellation(token);
-            let err = git.worktree_state().await.unwrap_err();
-            assert!(
-                matches!(err, GitError::Run(_)),
-                "expected Run error, got {err:?}"
-            );
-            assert!(err.to_string().contains("cancelled"));
-        });
-    }
-
-    #[test]
-    fn git_nonzero_exit_on_non_repo_is_distinct_from_transport_failure() {
-        block_on_single_thread(async {
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let git = Git::new(dir.path());
-            let err = git.worktree_state().await.unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    GitError::Exit {
-                        detail: Some(_),
-                        ..
-                    }
-                ),
-                "expected GitError::Exit with stderr detail outside a git repo, got {err:?}"
-            );
-            assert!(
-                err.to_string()
-                    .to_ascii_lowercase()
-                    .contains("not a git repository"),
-                "expected Git stderr in error display, got: {err}"
-            );
-        });
-    }
-
-    #[test]
-    fn git_trust_root_resolves_enclosing_worktree_from_nested_subdirectory() {
-        block_on_single_thread(async {
-            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let fixture = super::super::fixture::Fixture(dir.path());
-            fixture.init();
-            let nested = dir.path().join("crates").join("subpkg");
-            std::fs::create_dir_all(&nested).unwrap();
-
-            let deadline =
-                kernal_api::rt::tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-            let resolved =
-                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
-                    &nested, deadline, None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(resolved, dir.path().canonicalize().unwrap());
-
-            let git = Git::for_attestation(&nested);
-            assert_eq!(git.worktree_state().await.unwrap(), WorktreeState::Clean);
-
-            // Linked worktree / submodule `.git` file also resolves to its enclosing root.
-            let wt = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            std::fs::write(wt.path().join(".git"), "gitdir: /nonexistent\n").unwrap();
-            let wt_sub = wt.path().join("a").join("b");
-            std::fs::create_dir_all(&wt_sub).unwrap();
-            let wt_resolved =
-                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
-                    &wt_sub, deadline, None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(wt_resolved, wt.path().canonicalize().unwrap());
-
-            // Directory outside any git repository falls back to its own canonical path.
-            let plain = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let plain_sub = plain.path().join("inner");
-            std::fs::create_dir_all(&plain_sub).unwrap();
-            let plain_resolved =
-                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
-                    &plain_sub, deadline, None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(plain_resolved, plain_sub.canonicalize().unwrap());
-        });
-    }
-
-    #[test]
-    fn bound_error_detail_preserves_utf8_boundaries_and_truncates_oversized_stderr() {
-        assert_eq!(bound_error_detail("short error", 32), "short error");
-        let multi = "é".repeat(20); // 40 bytes, 2 bytes per char
-        let bounded = bound_error_detail(&multi, 5);
-        assert_eq!(bounded, "éé... (truncated)");
-    }
-}
+#[path = "repository_tests.rs"]
+mod tests;

@@ -595,7 +595,7 @@ async fn execute_plan_steps(
         // for steps that miss.
         let soldr = crate::current_soldr_binary()?;
         let mut evidence =
-            execute_rust_wave(&rust_steps, &rust_planned, &soldr, cwd, host, policy)?;
+            execute_rust_wave(&rust_steps, &rust_planned, &soldr, cwd, host, policy).await?;
         append_proof_covered_dylint_evidence(plan, host, &mut evidence);
         Ok(evidence)
     })
@@ -774,7 +774,7 @@ fn expand_rust_step_evidence(
         .collect()
 }
 
-fn execute_rust_wave(
+async fn execute_rust_wave(
     rust_steps: &[&AttestPlanStep],
     planned: &[PlannedStep],
     soldr: &Path,
@@ -797,7 +797,8 @@ fn execute_rust_wave(
         lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Verbose,
         ),
-    )?;
+    )
+    .await?;
 
     let mut stderr = std::io::stderr().lock();
     let mut completed_indices = BTreeSet::new();

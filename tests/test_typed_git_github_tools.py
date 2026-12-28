@@ -854,7 +854,11 @@ def _raw_tool_literals(path: Path) -> list[_RawToolHit]:
 
 
 def test_tool_registry_and_sealed_manifest_boundary() -> None:
-    assert {entry.tool_id for entry in TOOL_REGISTRY} == {ToolId.GIT, ToolId.GH}
+    assert {entry.tool_id for entry in TOOL_REGISTRY} == {
+        ToolId.GIT,
+        ToolId.GH,
+        ToolId.RELEASE_PROBE,
+    }
     for entry in TOOL_REGISTRY:
         assert (ROOT / entry.manifest_module).is_file()
         assert (ROOT / entry.client_module).is_file()

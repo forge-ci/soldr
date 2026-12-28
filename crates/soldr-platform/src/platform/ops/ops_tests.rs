@@ -18,8 +18,9 @@ use super::container::{
     ResourceLimits, VolumeName,
 };
 use super::host::{
-    DesktopOpenLauncher, DesktopOpenSpec, DevDriveState, HostOpsClient, LddFlavor,
-    SecretLookupQuery, SysctlKey, WindowsOsVersion, WindowsRegistryProbe, WindowsUacRelaunchSpec,
+    DesktopOpenLauncher, DesktopOpenSpec, DevDriveState, HostOpsClient, LddFlavor, SafePath,
+    SecretLookupQuery, SysctlKey, WindowsDefenderStatus, WindowsOsVersion, WindowsRegistryProbe,
+    WindowsUacRelaunchSpec,
 };
 use super::process::{CpuAffinityList, ProcessId, ProcessOpsClient};
 use super::shell::{
@@ -874,4 +875,137 @@ fn live_dropped_async_future_cancels_child_tree_without_touching_foreign_group()
 
     let _ = crate::platform::process::terminate::terminate_tree(&mut foreign);
     let _ = crate::platform::wait::try_wait_for(&mut foreign, Duration::from_secs(5));
+}
+
+#[test]
+fn windows_defender_status_and_exclusions_decode_responses_and_errors() {
+    let powershell = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+
+    let stub = StubRunner::with_responses(vec![
+        Ok(ok_output(
+            r#"{"AntivirusEnabled":true,"RealTimeProtectionEnabled":false}"#,
+        )),
+        Ok(ok_output("not-json")),
+        Ok(ok_output(
+            "  C:\\Users\\Alice\\.soldr\\cache \r\n\r\nC:\\work\\target\r\n",
+        )),
+    ]);
+    let client = HostOpsClient::with_runner(Arc::clone(&stub));
+
+    block_on_single_thread(async {
+        let status = client
+            .probe_defender_status(powershell, Duration::from_secs(5))
+            .await
+            .expect("defender status");
+        assert_eq!(
+            status,
+            WindowsDefenderStatus {
+                present: true,
+                active: false,
+            }
+        );
+
+        let bad_json = client
+            .probe_defender_status(powershell, Duration::from_secs(5))
+            .await
+            .expect_err("malformed json must error");
+        assert!(matches!(bad_json, CommandError::MalformedOutput { .. }));
+
+        let exclusions = client
+            .list_defender_exclusions(powershell)
+            .await
+            .expect("exclusions");
+        assert_eq!(
+            exclusions,
+            vec![
+                r"C:\Users\Alice\.soldr\cache".to_owned(),
+                r"C:\work\target".to_owned(),
+            ]
+        );
+    });
+
+    let plans = stub.take_recorded();
+    assert_eq!(plans[0].program(), powershell.as_os_str());
+    assert_eq!(plans[0].privilege(), PrivilegeClass::ReadOnlyProbe);
+    assert_eq!(plans[0].deadline(), Duration::from_secs(5));
+    assert_eq!(
+        lossy_args(&plans[0]),
+        [
+            "-NoProfile",
+            "-Command",
+            "Get-MpComputerStatus | Select-Object AntivirusEnabled, RealTimeProtectionEnabled | ConvertTo-Json -Compress",
+        ]
+    );
+    assert_eq!(plans[2].privilege(), PrivilegeClass::ReadOnlyProbe);
+    assert_eq!(
+        lossy_args(&plans[2]),
+        [
+            "-NoProfile",
+            "-Command",
+            "(Get-MpPreference).ExclusionPath | ForEach-Object { $_ }",
+        ]
+    );
+}
+
+#[test]
+fn windows_defender_safe_path_rejects_invalid_and_quotes_exclusions() {
+    assert!(SafePath::parse("").is_err());
+    assert!(SafePath::parse("   ").is_err());
+    assert!(SafePath::parse("C:\\bad\0path").is_err());
+    assert!(SafePath::parse("C:\\bad\nRemove-MpPreference").is_err());
+    assert!(SafePath::parse("C:\\bad\rpath").is_err());
+
+    let quoted_path =
+        SafePath::parse(r"C:\Users\Alice's Cache\target dir").expect("valid safe path");
+    let powershell = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+
+    let stub = StubRunner::with_responses(vec![
+        Ok(ok_output("")),
+        Ok(ok_output("")),
+        Ok(exit_output(1, "", "Access is denied")),
+    ]);
+    let client = HostOpsClient::with_runner(Arc::clone(&stub));
+
+    block_on_single_thread(async {
+        client
+            .add_defender_exclusion(powershell, &quoted_path)
+            .await
+            .expect("add exclusion");
+        client
+            .remove_defender_exclusion(powershell, &quoted_path)
+            .await
+            .expect("remove exclusion");
+
+        let denied = client
+            .add_defender_exclusion(powershell, &quoted_path)
+            .await
+            .expect_err("non-zero exit must fail");
+        assert!(matches!(
+            denied,
+            CommandError::UnexpectedExit {
+                exit_code: Some(1),
+                ..
+            }
+        ));
+    });
+
+    let plans = stub.take_recorded();
+    assert_eq!(plans[0].privilege(), PrivilegeClass::LocalMutation);
+    assert_eq!(
+        lossy_args(&plans[0]),
+        [
+            "-NoProfile",
+            "-Command",
+            "Add-MpPreference -ExclusionPath 'C:\\Users\\Alice''s Cache\\target dir'",
+        ]
+    );
+    assert_eq!(plans[1].privilege(), PrivilegeClass::LocalMutation);
+    assert_eq!(
+        lossy_args(&plans[1]),
+        [
+            "-NoProfile",
+            "-Command",
+            "Remove-MpPreference -ExclusionPath 'C:\\Users\\Alice''s Cache\\target dir'",
+        ]
+    );
 }

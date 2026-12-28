@@ -411,7 +411,8 @@ fn fixture_repo() -> kernal_api::fs::TemporaryDirectory {
 }
 
 fn key_in(root: &Path, args: &str) -> Result<String, String> {
-    Context::discover(root)
+    crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)
+        .expect("discover runtime")
         .and_then(|ctx| ctx.derive(&argv(args), root))
         .map(|d| d.key)
 }
@@ -540,7 +541,9 @@ fn rekey_derives_with_the_recorded_env_not_its_own() {
     // predicts from an earlier step that did not. The recorded env must win.
     let repo = fixture_repo();
     let root = repo.path();
-    let ctx = Context::discover(root).unwrap();
+    let ctx = crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)
+        .expect("discover runtime")
+        .unwrap();
     let args = argv("clippy --workspace");
     let step: BTreeMap<String, String> = [
         ("RUSTFLAGS", "-D warnings"),
@@ -754,7 +757,12 @@ mod per_crate {
                     cwd: root,
                     env: None,
                 },
-                &Snapshot::discover(root).unwrap(),
+                &crate::cli_runtime::drive_sync(
+                    Snapshot::discover(root),
+                    crate::platform::wait::PROBE,
+                )
+                .expect("discover runtime")
+                .unwrap(),
                 &members,
             )
             .unwrap()
@@ -1144,7 +1152,10 @@ fn nextest_adapter_accounts_for_runner_settings_and_workspace_scripts() {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "-m", "virtual workspace"]);
     let derive = |env: &std::collections::BTreeMap<String, String>| {
-        let mut context = Context::discover(root).unwrap();
+        let mut context =
+            crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)
+                .expect("discover runtime")
+                .unwrap();
         // Keep this input-hashing test independent of installed plugin binaries.
         context
             .profiles

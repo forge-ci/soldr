@@ -6,9 +6,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
+
+use crate::platform::ops::host::HostOpsClient;
 
 pub(crate) use crate::defender::find_powershell;
 
@@ -117,8 +118,8 @@ const TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 trait ToolProbe {
     fn find_powershell(&self) -> Option<PathBuf>;
-    fn query_defender_status(&self, powershell: &Path) -> DefenderStatus;
-    fn fsutil_devdrv_is_supported(&self) -> bool;
+    async fn query_defender_status(&self, powershell: &Path) -> DefenderStatus;
+    async fn fsutil_devdrv_is_supported(&self) -> bool;
 }
 
 struct SystemToolProbe;
@@ -128,23 +129,23 @@ impl ToolProbe for SystemToolProbe {
         find_powershell()
     }
 
-    fn query_defender_status(&self, powershell: &Path) -> DefenderStatus {
-        query_defender_status(powershell)
+    async fn query_defender_status(&self, powershell: &Path) -> DefenderStatus {
+        query_defender_status(powershell).await
     }
 
-    fn fsutil_devdrv_is_supported(&self) -> bool {
-        fsutil_devdrv_is_supported()
+    async fn fsutil_devdrv_is_supported(&self) -> bool {
+        fsutil_devdrv_is_supported().await
     }
 }
 
 /// Detect tools relevant to the optimize subcommand. Live detection runs
 /// bounded, side-effect-free helper queries; dry-run detection intentionally
 /// invokes no child process at all.
-pub(crate) fn detect_tools(platform: Platform, mode: ToolDetectionMode) -> InstalledTools {
-    detect_tools_with_probe(platform, mode, &SystemToolProbe)
+pub(crate) async fn detect_tools(platform: Platform, mode: ToolDetectionMode) -> InstalledTools {
+    detect_tools_with_probe(platform, mode, &SystemToolProbe).await
 }
 
-fn detect_tools_with_probe(
+async fn detect_tools_with_probe(
     platform: Platform,
     mode: ToolDetectionMode,
     probe: &impl ToolProbe,
@@ -157,12 +158,12 @@ fn detect_tools_with_probe(
         return InstalledTools::default();
     }
     let powershell = probe.find_powershell();
-    let defender = powershell
-        .as_ref()
-        .map(|ps| probe.query_defender_status(ps))
-        .unwrap_or_default();
+    let defender = match powershell.as_ref() {
+        Some(ps) => probe.query_defender_status(ps).await,
+        None => DefenderStatus::default(),
+    };
     let fsutil_devdrv_supported =
-        matches!(platform, Platform::Windows11Post22H2) && probe.fsutil_devdrv_is_supported();
+        matches!(platform, Platform::Windows11Post22H2) && probe.fsutil_devdrv_is_supported().await;
     InstalledTools {
         powershell,
         defender_present: defender.present,
@@ -177,69 +178,42 @@ pub(crate) struct DefenderStatus {
     pub(crate) active: bool,
 }
 
-fn query_defender_status(powershell: &Path) -> DefenderStatus {
-    let output = crate::core::command_output_with_timeout_duration(
-        Command::new(powershell)
-        .args([
-            "-NoProfile",
-            "-Command",
-            "Get-MpComputerStatus | Select-Object AntivirusEnabled, RealTimeProtectionEnabled | ConvertTo-Json -Compress",
-        ]),
-        "Get-MpComputerStatus",
-        TOOL_PROBE_TIMEOUT,
-    );
-    let Ok(output) = output else {
-        return DefenderStatus::default();
-    };
-    if !output.status.success() {
-        return DefenderStatus::default();
+async fn query_defender_status(powershell: &Path) -> DefenderStatus {
+    match HostOpsClient::new()
+        .probe_defender_status(powershell, TOOL_PROBE_TIMEOUT)
+        .await
+    {
+        Ok(status) => DefenderStatus {
+            present: status.present,
+            active: status.active,
+        },
+        Err(_) => DefenderStatus::default(),
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_defender_status_json(&stdout)
 }
 
 /// Parse the JSON emitted by
 /// `Get-MpComputerStatus | Select-Object ... | ConvertTo-Json`. Public
 /// so tests can verify both shapes (single object vs. array).
+#[cfg(test)]
 pub(crate) fn parse_defender_status_json(stdout: &str) -> DefenderStatus {
-    #[derive(serde::Deserialize)]
-    struct Raw {
-        #[serde(rename = "AntivirusEnabled")]
-        antivirus_enabled: Option<bool>,
-        #[serde(rename = "RealTimeProtectionEnabled")]
-        real_time_protection_enabled: Option<bool>,
-    }
-    let trimmed = stdout.trim();
-    let raw: Raw = serde_json::from_str(trimmed).unwrap_or(Raw {
-        antivirus_enabled: None,
-        real_time_protection_enabled: None,
-    });
-    DefenderStatus {
-        present: raw.antivirus_enabled.unwrap_or(false),
-        active: raw.real_time_protection_enabled.unwrap_or(false),
+    match crate::platform::ops::host::parse_defender_status_json(stdout) {
+        Ok(status) => DefenderStatus {
+            present: status.present,
+            active: status.active,
+        },
+        Err(_) => DefenderStatus::default(),
     }
 }
 
-fn fsutil_devdrv_is_supported() -> bool {
-    let output = crate::core::command_output_with_timeout_duration(
-        Command::new("fsutil").args(["devdrv", "query"]),
-        "fsutil devdrv query",
-        TOOL_PROBE_TIMEOUT,
-    );
-    let Ok(output) = output else {
-        return false;
-    };
-    // On Windows 10 this returns:
-    //   "devdrv" is an invalid parameter.
-    // On Windows 11 22H2+ it either reports info or errors with a different
-    // message ("Usage: ..."). Heuristic: search the merged stdout/stderr
-    // text for the "invalid parameter" sentinel.
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    !combined.to_ascii_lowercase().contains("invalid parameter")
+async fn fsutil_devdrv_is_supported() -> bool {
+    // On Windows 11 22H2+, `fsutil devdrv query C:` resolves to a recognized
+    // DevDriveState (`Trusted`, `Untrusted`, or `NotDevDrive`). On Windows 10
+    // (`"devdrv" is an invalid parameter`) or non-Windows hosts (`AbsentTool`),
+    // `probe_windows_dev_drive` returns `Err(...)`.
+    HostOpsClient::new()
+        .probe_windows_dev_drive(Path::new("C:"))
+        .await
+        .is_ok()
 }
 
 /// Detect whether soldr is currently running inside a CI environment.
@@ -293,7 +267,7 @@ mod tests {
             Some(PathBuf::from("powershell"))
         }
 
-        fn query_defender_status(&self, _powershell: &Path) -> DefenderStatus {
+        async fn query_defender_status(&self, _powershell: &Path) -> DefenderStatus {
             self.defender_calls.set(self.defender_calls.get() + 1);
             DefenderStatus {
                 present: true,
@@ -301,7 +275,7 @@ mod tests {
             }
         }
 
-        fn fsutil_devdrv_is_supported(&self) -> bool {
+        async fn fsutil_devdrv_is_supported(&self) -> bool {
             self.dev_drive_calls.set(self.dev_drive_calls.get() + 1);
             true
         }
@@ -345,11 +319,15 @@ mod tests {
             dev_drive_calls: Cell::new(0),
         };
 
-        let tools = detect_tools_with_probe(
-            Platform::Windows11Post22H2,
-            ToolDetectionMode::DryRun,
-            &probe,
-        );
+        let tools = crate::cli_runtime::drive_sync(
+            detect_tools_with_probe(
+                Platform::Windows11Post22H2,
+                ToolDetectionMode::DryRun,
+                &probe,
+            ),
+            crate::platform::wait::PROBE,
+        )
+        .expect("detect runtime");
 
         assert!(tools.powershell.is_none());
         assert!(!tools.defender_present);
@@ -368,8 +346,11 @@ mod tests {
             dev_drive_calls: Cell::new(0),
         };
 
-        let tools =
-            detect_tools_with_probe(Platform::Windows11Post22H2, ToolDetectionMode::Live, &probe);
+        let tools = crate::cli_runtime::drive_sync(
+            detect_tools_with_probe(Platform::Windows11Post22H2, ToolDetectionMode::Live, &probe),
+            crate::platform::wait::PROBE,
+        )
+        .expect("detect runtime");
 
         assert!(tools.defender_present);
         assert!(tools.defender_active);
