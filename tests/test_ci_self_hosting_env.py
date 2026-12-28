@@ -64,7 +64,7 @@ def test_gnu_proof_ignores_the_runners_toolchain_lower() -> None:
 
 
 def test_gnu_proof_restored_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
-    """Restored root must not inherit an ambient ZCCACHE_CACHE_DIR held by the live source daemon."""
+    """Restored root must not inherit an ambient ZCCACHE_CACHE_DIR or Forge node-cache dir."""
     module = load_script_module(
         SCRIPTS / "gnu_linux_toolchain_e2e.py", "gnu_linux_toolchain_e2e_zccache"
     )
@@ -73,6 +73,8 @@ def test_gnu_proof_restored_env_isolates_zccache_cache_dir(tmp_path: Path) -> No
         "PATH": "/tools",
         "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
         "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "SOLDR_FORGE_NODE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "SOLDR_MANAGED_ZCCACHE_CACHE_DIR": "/opt/forge-cache/managed",
         "RUSTC_WRAPPER": "/setup-soldr/shims/rustc",
     }
     env = module.isolated_restored_env(restored_root, source)
@@ -80,10 +82,20 @@ def test_gnu_proof_restored_env_isolates_zccache_cache_dir(tmp_path: Path) -> No
     assert env["ZCCACHE_CACHE_DIR"] == str(restored_root / "cache" / "zccache")
     assert env["SOLDR_TEST_NO_NETWORK"] == "1"
     assert "RUSTC_WRAPPER" not in env
+    assert "SOLDR_FORGE_NODE_CACHE_DIR" not in env
+    assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in env
+
+    source_root = tmp_path / "source-soldr"
+    src_env = module.isolated_source_env(source_root, source)
+    assert src_env["SOLDR_CACHE_DIR"] == str(source_root)
+    assert src_env["ZCCACHE_CACHE_DIR"] == str(source_root / "cache" / "zccache")
+    assert "SOLDR_TEST_NO_NETWORK" not in src_env
+    assert "SOLDR_FORGE_NODE_CACHE_DIR" not in src_env
+    assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in src_env
 
 
 def test_pep517_smoke_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
-    """PEP 517 daemon smoke scrubs ambient ZCCACHE_CACHE_DIR and binds it under cache_dir."""
+    """PEP 517 daemon smoke scrubs ambient ZCCACHE_CACHE_DIR and Forge node-cache dir."""
     module = load_script_module(
         SCRIPTS / "pep517_daemon_smoke.py", "pep517_daemon_smoke_zccache"
     )
@@ -94,11 +106,15 @@ def test_pep517_smoke_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
         "PATH": "/tools",
         "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
         "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "SOLDR_FORGE_NODE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "SOLDR_MANAGED_ZCCACHE_CACHE_DIR": "/opt/forge-cache/managed",
         "SOLDR_BROKER_SERVICE": "old-route",
     }
     scrubbed = dict(source)
     module.scrub_outer_soldr_env(scrubbed)
     assert "ZCCACHE_CACHE_DIR" not in scrubbed
+    assert "SOLDR_FORGE_NODE_CACHE_DIR" not in scrubbed
+    assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in scrubbed
 
     env = module.build_smoke_env(
         source, venv=venv, cache_dir=cache_dir, target_dir=target_dir
@@ -106,10 +122,12 @@ def test_pep517_smoke_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
     assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
     assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
     assert "SOLDR_BROKER_SERVICE" not in env
+    assert "SOLDR_FORGE_NODE_CACHE_DIR" not in env
+    assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in env
 
 
 def test_source_wheel_shim_smoke_isolates_zccache_cache_dir(tmp_path: Path) -> None:
-    """Source-wheel shim smoke isolates both SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR."""
+    """Source-wheel shim smoke isolates SOLDR_CACHE_DIR + ZCCACHE_CACHE_DIR and scrubs Forge node-cache dir."""
     module = load_script_module(
         SCRIPTS / "source_wheel_shim_smoke.py", "source_wheel_shim_smoke_zccache"
     )
@@ -120,10 +138,14 @@ def test_source_wheel_shim_smoke_isolates_zccache_cache_dir(tmp_path: Path) -> N
             "PATH": "/tools",
             "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
             "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+            "SOLDR_FORGE_NODE_CACHE_DIR": "/opt/forge-cache/zccache",
+            "SOLDR_MANAGED_ZCCACHE_CACHE_DIR": "/opt/forge-cache/managed",
         },
     )
     assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
     assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
+    assert "SOLDR_FORGE_NODE_CACHE_DIR" not in env
+    assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in env
 
 
 def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:

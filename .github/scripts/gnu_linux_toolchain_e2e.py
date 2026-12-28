@@ -24,6 +24,7 @@ from types import MappingProxyType
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
@@ -46,6 +47,11 @@ OUTER_SOLDR_ENV = (
     "SOLDR_TOOLCHAIN_LOWER",
     "SOLDR_TOOLCHAIN_LOWER_STRICT",
     "SOLDR_SHARED_TOOLS_DIR",
+    # Isolate private SOLDR_CACHE_DIR runs from the outer slot's shared Forge
+    # zccache mount and node-cache daemon lock (soldr#5303).
+    EnvKey.ZCCACHE_CACHE_DIR.value,
+    EnvKey.SOLDR_FORGE_NODE_CACHE_DIR.value,
+    EnvKey.SOLDR_MANAGED_ZCCACHE_CACHE_DIR.value,
 )
 
 
@@ -80,6 +86,22 @@ def fresh_checkout_env(
     return MappingProxyType(env)
 
 
+def isolated_source_env(
+    source_root: Path,
+    source: Mapping[str, str] | None = None,
+) -> MappingProxyType[str, str]:
+    """Build a source-root env with private Soldr + zccache dirs.
+
+    Keeps source-build out of the outer runner slot's `SOLDR_CACHE_DIR` and
+    shared Forge node-cache mount so it never collides with a prior slot
+    daemon's `root-owner.lock` (soldr#5303).
+    """
+    env = dict(fresh_checkout_env(source))
+    env[EnvKey.SOLDR_CACHE_DIR.value] = str(source_root)
+    env[EnvKey.ZCCACHE_CACHE_DIR.value] = str(source_root / "cache" / "zccache")
+    return MappingProxyType(env)
+
+
 def isolated_restored_env(
     restored_root: Path,
     source: Mapping[str, str] | None = None,
@@ -87,13 +109,11 @@ def isolated_restored_env(
     """Build an offline restored-root env with isolated Soldr + zccache dirs.
 
     Prevents the restored root's daemon from colliding with a live daemon
-    already holding an ambient runner `ZCCACHE_CACHE_DIR` (e.g.
-    `/opt/forge-cache/zccache`) as writer.
+    already holding an ambient runner `ZCCACHE_CACHE_DIR` or
+    `SOLDR_FORGE_NODE_CACHE_DIR` (e.g. `/opt/forge-cache/zccache`) as writer.
     """
-    env = dict(fresh_checkout_env(source))
-    env["SOLDR_CACHE_DIR"] = str(restored_root)
-    env["ZCCACHE_CACHE_DIR"] = str(restored_root / "cache" / "zccache")
-    env["SOLDR_TEST_NO_NETWORK"] = "1"
+    env = dict(isolated_source_env(restored_root, source))
+    env[EnvKey.SOLDR_TEST_NO_NETWORK.value] = "1"
     return MappingProxyType(env)
 
 
@@ -497,48 +517,61 @@ def main() -> int:
         ) as raw:
             work = Path(raw)
             archive = work / "prepared.tar.zst"
-            source = prepare(
-                soldr,
-                args.target,
-                work / "source-github.env",
-                env=_env.child_env(checkout_env),
-                save=archive,
-            )
-            source_roots = assert_managed_environment(
-                source.build_env, args.target, source.managed
-            )
-            # Warm Cargo's fixture dependencies before proving that the restored
-            # toolchain itself is enough when Soldr is forbidden from networking.
-            build_fixture(soldr, args.target, source.build_env, work / "source-build")
+            source_env = isolated_source_env(work / "source-soldr")
+            source_stop_env: Mapping[str, str] = source_env
+            try:
+                source = prepare(
+                    soldr,
+                    args.target,
+                    work / "source-github.env",
+                    env=_env.child_env(source_env),
+                    save=archive,
+                )
+                source_stop_env = source.build_env
+                source_roots = assert_managed_environment(
+                    source.build_env, args.target, source.managed
+                )
+                # Warm Cargo's fixture dependencies before proving that the restored
+                # toolchain itself is enough when Soldr is forbidden from networking.
+                build_fixture(
+                    soldr, args.target, source.build_env, work / "source-build"
+                )
+            finally:
+                # Stop the source root's daemon and broker BEFORE starting
+                # restored-build so Daemon #2 never collides with Daemon #1's
+                # root ownership or embedded node-cache lock (soldr#5303).
+                stop_soldr_root(soldr, source_stop_env)
 
             restored_env = isolated_restored_env(work / "restored-soldr")
-            restored = prepare(
-                soldr,
-                args.target,
-                work / "restored-github.env",
-                env=_env.child_env(restored_env),
-                restore=archive,
-            )
-            roots = assert_managed_environment(
-                restored.build_env, args.target, restored.managed
-            )
-            if roots.root == source_roots.root:
-                raise RuntimeError(
-                    "prepare archive did not restore into the clean Soldr root"
+            try:
+                restored = prepare(
+                    soldr,
+                    args.target,
+                    work / "restored-github.env",
+                    env=_env.child_env(restored_env),
+                    restore=archive,
                 )
-            binary = build_fixture(
-                soldr, args.target, restored.build_env, work / "restored-build"
-            )
-            verify_artifact(
-                args.repo, args.target, roots.root, binary, restored.build_env
-            )
-            # Stop everything that owns the restored root BEFORE
-            # TemporaryDirectory.__exit__ rmtrees it (soldr#2521 B2): a live
-            # daemon still writing under restored-soldr made teardown die
-            # with "Directory not empty". The `finally` below stops the
-            # checkout root's broker, which is a different root, and runs
-            # only after cleanup has already been attempted.
-            stop_soldr_root(soldr, restored_env)
+                roots = assert_managed_environment(
+                    restored.build_env, args.target, restored.managed
+                )
+                if roots.root == source_roots.root:
+                    raise RuntimeError(
+                        "prepare archive did not restore into the clean Soldr root"
+                    )
+                binary = build_fixture(
+                    soldr, args.target, restored.build_env, work / "restored-build"
+                )
+                verify_artifact(
+                    args.repo, args.target, roots.root, binary, restored.build_env
+                )
+            finally:
+                # Stop everything that owns the restored root BEFORE
+                # TemporaryDirectory.__exit__ rmtrees it (soldr#2521 B2): a live
+                # daemon still writing under restored-soldr made teardown die
+                # with "Directory not empty". The `finally` below stops the
+                # checkout root's broker, which is a different root, and runs
+                # only after cleanup has already been attempted.
+                stop_soldr_root(soldr, restored_env)
     finally:
         stop_soldr_broker(soldr, checkout_env)
     return 0

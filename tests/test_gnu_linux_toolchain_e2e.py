@@ -58,3 +58,122 @@ def test_a_notice_on_stderr_does_not_break_the_plan(tmp_path, capfd) -> None:
 def test_output_that_is_not_json_is_shown(tmp_path) -> None:
     with pytest.raises(RuntimeError, match="did not print JSON(.|\n)*not a plan"):
         _assert_plan(_fake_soldr(tmp_path, "not a plan"))
+
+
+def test_main_isolates_source_root_and_stops_source_before_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5303: source-build must use its own private SOLDR_CACHE_DIR and
+    stop its daemon/broker BEFORE restored-build launches."""
+    from dataclasses import dataclass
+    from types import MappingProxyType
+
+    from soldr import _env
+    from soldr._env import EnvKey
+
+    @dataclass(frozen=True)
+    class _LifecycleEvent:
+        kind: str
+        label: str
+
+    @dataclass(frozen=True)
+    class _PhaseEnv:
+        phase: str
+        values: MappingProxyType[str, str]
+
+    module = _module()
+    fake_soldr = tmp_path / "soldr"
+    fake_soldr.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_soldr.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    events: list[_LifecycleEvent] = []
+    seen_envs: list[_PhaseEnv] = []
+
+    def fake_prepare(
+        soldr: str,
+        target: str,
+        env_file: Path,
+        *,
+        env=None,
+        save=None,
+        restore=None,
+    ):
+        del soldr, target, env_file, restore
+        phase = "source" if save is not None else "restored"
+        captured = MappingProxyType(dict(env or {}))
+        seen_envs.append(_PhaseEnv(phase=phase, values=captured))
+        events.append(_LifecycleEvent(kind="prepare", label=phase))
+        return module.PreparedEnvironment(captured, MappingProxyType({}))
+
+    def fake_assert_managed(env, target, managed):
+        del target, managed
+        root = Path(env["SOLDR_CACHE_DIR"]) / "gnu-root"
+        return module.ManagedRoots(root=root, sysroot=root / "sysroot")
+
+    def fake_build_fixture(soldr: str, target: str, env, work: Path) -> Path:
+        del soldr, target, env
+        events.append(_LifecycleEvent(kind="build", label=work.name))
+        return work / "gnu-toolchain-e2e"
+
+    def fake_stop_root(soldr: str, env) -> None:
+        del soldr
+        events.append(
+            _LifecycleEvent(kind="stop_root", label=Path(env["SOLDR_CACHE_DIR"]).name)
+        )
+
+    def fake_stop_broker(soldr: str, env) -> None:
+        del soldr, env
+        events.append(_LifecycleEvent(kind="stop_broker", label="checkout"))
+
+    monkeypatch.setattr(module, "assert_plan", lambda *_a, **_kw: None)
+    monkeypatch.setattr(module, "prepare", fake_prepare)
+    monkeypatch.setattr(module, "assert_managed_environment", fake_assert_managed)
+    monkeypatch.setattr(module, "build_fixture", fake_build_fixture)
+    monkeypatch.setattr(module, "verify_artifact", lambda *_a, **_kw: None)
+    monkeypatch.setattr(module, "stop_soldr_root", fake_stop_root)
+    monkeypatch.setattr(module, "stop_soldr_broker", fake_stop_broker)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "gnu_linux_toolchain_e2e.py",
+            "--soldr",
+            str(fake_soldr),
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--repo",
+            str(repo),
+        ],
+    )
+
+    with _env.patch(
+        {
+            EnvKey.ZCCACHE_CACHE_DIR: "/opt/forge-cache/zccache",
+            EnvKey.SOLDR_FORGE_NODE_CACHE_DIR: "/opt/forge-cache/zccache",
+            EnvKey.SOLDR_MANAGED_ZCCACHE_CACHE_DIR: "/opt/forge-cache/managed",
+            EnvKey.SOLDR_CACHE_DIR: "/opt/outer/slot-cache",
+        }
+    ):
+        assert module.main() == 0
+
+    assert events == [
+        _LifecycleEvent("prepare", "source"),
+        _LifecycleEvent("build", "source-build"),
+        _LifecycleEvent("stop_root", "source-soldr"),
+        _LifecycleEvent("prepare", "restored"),
+        _LifecycleEvent("build", "restored-build"),
+        _LifecycleEvent("stop_root", "restored-soldr"),
+        _LifecycleEvent("stop_broker", "checkout"),
+    ]
+    by_phase = {item.phase: item.values for item in seen_envs}
+    for phase in ("source", "restored"):
+        env = by_phase[phase]
+        cache_root = Path(env["SOLDR_CACHE_DIR"])
+        assert cache_root.name == f"{phase}-soldr"
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == cache_root / "cache" / "zccache"
+        assert "SOLDR_FORGE_NODE_CACHE_DIR" not in env
+        assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in env
+    assert "SOLDR_TEST_NO_NETWORK" not in by_phase["source"]
+    assert by_phase["restored"]["SOLDR_TEST_NO_NETWORK"] == "1"

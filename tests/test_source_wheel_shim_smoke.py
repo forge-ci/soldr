@@ -464,6 +464,8 @@ def test_isolated_cache_env_isolates_zccache_and_scrubs_outer_soldr_env(
             "RUSTC_WORKSPACE_WRAPPER": "/setup-soldr/shims/workspace-rustc",
             "SOLDR_BROKER_SERVICE": "outer-broker-route",
             "SOLDR_INTERNAL_DAEMON_EXE": "/setup-soldr/soldr-daemon",
+            "SOLDR_FORGE_NODE_CACHE_DIR": "/opt/forge-cache/zccache",
+            "SOLDR_MANAGED_ZCCACHE_CACHE_DIR": "/opt/forge-cache/managed",
         },
     )
     assert env["PATH"] == "/tools"
@@ -474,6 +476,8 @@ def test_isolated_cache_env_isolates_zccache_and_scrubs_outer_soldr_env(
         "RUSTC_WORKSPACE_WRAPPER",
         "SOLDR_BROKER_SERVICE",
         "SOLDR_INTERNAL_DAEMON_EXE",
+        "SOLDR_FORGE_NODE_CACHE_DIR",
+        "SOLDR_MANAGED_ZCCACHE_CACHE_DIR",
     ):
         assert scrubbed not in env, scrubbed
 
