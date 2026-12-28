@@ -16,6 +16,7 @@ pub mod host;
 mod host_parsers;
 pub mod process;
 pub mod shell;
+pub mod systemd;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]

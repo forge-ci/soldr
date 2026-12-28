@@ -322,7 +322,7 @@ mod tests {
             target: MuslLinuxToolchainTarget::X86_64,
         };
         let target_triple = "x86_64-unknown-linux-musl";
-        let mut command = soldr_core::core::env::command_with_path_only(&pkg_config);
+        let mut command = pkg_config_with_path_only(&pkg_config);
         command.env_key(soldr_core::core::EnvKey::PkgConfigPath, &pkgconfig_dir);
         for (key, value) in env_for_target(&toolchain, target_triple) {
             if key.starts_with("PKG_CONFIG_") {
@@ -362,7 +362,7 @@ mod tests {
         // declines to prefix has nothing to demonstrate, so the control half
         // reports and returns rather than failing a lane over a third-party
         // default -- the assertion that guards the fix is the one above.
-        let mut sysrooted = soldr_core::core::env::command_with_path_only(&pkg_config);
+        let mut sysrooted = pkg_config_with_path_only(&pkg_config);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigPath, &pkgconfig_dir);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigSysrootDir, &sysroot);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigFdoSysrootRules, "1");
@@ -391,6 +391,12 @@ mod tests {
         libs.split_whitespace()
             .find_map(|word| word.strip_prefix("-L"))
             .map(std::path::PathBuf::from)
+    }
+
+    fn pkg_config_with_path_only(pkg_config: &std::path::Path) -> std::process::Command {
+        let mut command = std::process::Command::new(pkg_config);
+        soldr_core::core::env::clear_command_to_path_only(&mut command);
+        command
     }
 
     fn pkg_config_on_path() -> Option<std::path::PathBuf> {

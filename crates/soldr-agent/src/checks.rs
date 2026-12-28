@@ -1,16 +1,18 @@
-//! Fresh bounded host probes. Output is captured in private temporary files so
-//! even a pipe-filling child cannot deadlock or grow the agent's resident memory.
+//! Fresh bounded host probes. Subprocess output is captured through the
+//! bounded async transport so even a pipe-filling child cannot deadlock or
+//! grow the agent's resident memory, with nonblocking process-group cleanup.
 use crate::{
     config::Config,
     proto::{Check, Dist, Load},
     Result,
 };
-use soldr_platform::{fs::volume, process::terminate};
-use std::{
-    io::{Read, Seek, SeekFrom},
-    process::{Child, Stdio},
-    time::Duration,
+use soldr_fetch::core::tools::async_transport::{
+    AsyncCommandPolicy, CancellationToken, OutputLimits, PipeDrainState, TerminationReason,
 };
+use soldr_fetch::core::tools::passthrough::{PassthroughCommand, PassthroughKind};
+use soldr_platform::fs::volume;
+use soldr_platform::ops::systemd::{SystemdTool, SystemdUnitName};
+use std::{io::Read, time::Duration};
 
 pub const PROBE_LIMIT: Duration = Duration::from_millis(500);
 const OUTPUT_LIMIT: u64 = 16 * 1024;
@@ -19,48 +21,67 @@ pub struct Probe {
     pub stdout: String,
     pub detail: String,
 }
-struct ProcessGroup(Child);
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        // Also kill descendants that kept running after their parent exited.
-        let _ = terminate::terminate_tree(&mut self.0);
-        if let Err(err) = soldr_platform::wait::wait_for(&mut self.0, Duration::from_millis(100)) {
-            eprintln!("soldr-agent: probe child reap on drop ended with {err}");
-        }
-    }
+
+/// Execute an operator-configured agent health probe command through the
+/// reviewed [`PassthroughKind::AgentHealthProbe`] boundary with bounded async
+/// output capture and process-group cleanup.
+pub async fn probe_agent_health_cmd(program: &str, args: &[String]) -> Result<Probe> {
+    probe_agent_health_cmd_with_cancellation(program, args, None).await
 }
-pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
-    let mut stdout = kernal_api::fs::temporary_file()?;
-    let mut stderr = kernal_api::fs::temporary_file()?;
-    let mut cmd =
-        soldr_fetch::core::ManagedCommand::new(program, soldr_fetch::core::ChildEnvPolicy::Probe)
-            .into_command();
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?);
-    let child = soldr_platform::wait::spawn_owned(&mut cmd)?;
-    let mut group = ProcessGroup(child);
-    let wait = async {
-        loop {
-            if let Some(status) = group.0.try_wait()? {
-                return Ok::<_, std::io::Error>(status);
-            }
-            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let result = kernal_api::rt::tokio::time::timeout(PROBE_LIMIT, wait).await;
-    // Drop kills the entire group before reading output, including on timeout.
-    kernal_api::rt::tokio::task::spawn_blocking(move || drop(group)).await?;
-    let (out, output_truncated) = read_output(&mut stdout)?;
-    let (err, stderr_truncated) = read_output(&mut stderr)?;
-    let (ok, result) = match result {
-        Ok(Ok(status)) => (status.success(), format!("exit {status}")),
-        Ok(Err(error)) => (false, format!("wait failed: {error}")),
-        Err(_) => (
+
+/// Variant of [`probe_agent_health_cmd`] accepting an explicit cooperative
+/// [`CancellationToken`].
+pub async fn probe_agent_health_cmd_with_cancellation(
+    program: &str,
+    args: &[String],
+    cancellation: Option<CancellationToken>,
+) -> Result<Probe> {
+    let passthrough = PassthroughCommand::from_program(PassthroughKind::AgentHealthProbe, program)?;
+    let mut policy = AsyncCommandPolicy::new(PROBE_LIMIT).with_output_limits(OutputLimits {
+        max_stdout_bytes: OUTPUT_LIMIT as usize,
+        max_stderr_bytes: OUTPUT_LIMIT as usize,
+        read_chunk_bytes: 4096,
+    });
+    if let Some(token) = cancellation {
+        policy = policy.with_cancellation(token);
+    }
+    let outcome = passthrough.execute_probe_strings(args, &policy).await;
+    let out = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    let err = String::from_utf8_lossy(&outcome.stderr).into_owned();
+    let output_truncated = outcome.partial.stdout == PipeDrainState::Truncated;
+    let stderr_truncated = outcome.partial.stderr == PipeDrainState::Truncated;
+    let (ok, result) = match outcome.reason {
+        TerminationReason::Completed(status) => (status.success(), format!("exit {status}")),
+        TerminationReason::TimedOut => (
             false,
-            "timed out after 500 ms; process group terminated".into(),
+            format!(
+                "timed out after {} ms; process group terminated ({:?})",
+                PROBE_LIMIT.as_millis(),
+                outcome.partial.cleanup
+            ),
         ),
+        TerminationReason::Cancelled => (
+            false,
+            format!(
+                "cancelled; process group terminated ({:?})",
+                outcome.partial.cleanup
+            ),
+        ),
+        TerminationReason::OutputLimitExceeded { stream } => (
+            false,
+            format!(
+                "{stream} exceeded {OUTPUT_LIMIT} byte limit; process group terminated ({:?})",
+                outcome.partial.cleanup
+            ),
+        ),
+        TerminationReason::SpawnFailed(kind) => {
+            return Err(std::io::Error::new(
+                kind,
+                format!("failed to spawn health probe `{program}`"),
+            )
+            .into());
+        }
+        TerminationReason::IoFailed(kind) => (false, format!("wait failed: {kind:?}")),
     };
     Ok(Probe {
         ok: ok && !output_truncated,
@@ -71,14 +92,6 @@ pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
             if stderr_truncated { " [truncated]" } else { "" }
         ),
     })
-}
-fn read_output(file: &mut std::fs::File) -> Result<(String, bool)> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    file.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > OUTPUT_LIMIT as usize;
-    bytes.truncate(OUTPUT_LIMIT as usize);
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 fn truncate(text: &str) -> String {
     let mut short: String = text.chars().take(256).collect();
@@ -153,7 +166,7 @@ pub async fn capacity(config: &Config) -> (Load, Option<Dist>, Vec<Check>) {
     }
     let mut dist = None;
     if let Some(cmd) = &config.dist_status_cmd {
-        match probe(&cmd[0], &cmd[1..]).await {
+        match probe_agent_health_cmd(&cmd[0], &cmd[1..]).await {
             Ok(p) => {
                 dist = serde_json::from_str::<Dist>(&p.stdout)
                     .ok()
@@ -196,19 +209,37 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T
     serde_json::from_slice(&data).ok()
 }
 pub async fn collect(config: &Config) -> Vec<Check> {
-    let services = config.units.iter().map(|unit| async move {
-        let result = probe("systemctl", &["is-active".into(), unit.clone()]).await;
-        match result {
-            Ok(p) => Check {
-                name: format!("systemd:{unit}"),
-                ok: p.ok && p.stdout.trim() == "active",
-                detail: format!("{}; stdout: {}", p.detail, truncate(&p.stdout)),
-            },
-            Err(e) => Check {
-                name: format!("systemd:{unit}"),
-                ok: false,
-                detail: e.to_string(),
-            },
+    let systemd = SystemdTool::new();
+    let services = config.units.iter().map(|unit| {
+        let systemd = systemd.clone();
+        async move {
+            let unit_name = match SystemdUnitName::parse(unit) {
+                Ok(name) => name,
+                Err(err) => {
+                    return Check {
+                        name: format!("systemd:{unit}"),
+                        ok: false,
+                        detail: err.to_string(),
+                    };
+                }
+            };
+            match systemd.is_active(&unit_name, PROBE_LIMIT).await {
+                Ok(status) => Check {
+                    name: format!("systemd:{unit}"),
+                    ok: status.active,
+                    detail: format!(
+                        "exit {:?}; stderr: {}; stdout: {}",
+                        status.exit_code,
+                        truncate(&status.stderr),
+                        truncate(&status.stdout)
+                    ),
+                },
+                Err(e) => Check {
+                    name: format!("systemd:{unit}"),
+                    ok: false,
+                    detail: e.to_string(),
+                },
+            }
         }
     });
     let (mut checks, (_, _, capacity_checks)) = kernal_api::rt::tokio::join!(

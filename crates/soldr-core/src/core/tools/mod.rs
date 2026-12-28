@@ -13,10 +13,13 @@ pub mod async_transport;
 pub mod cargo;
 pub mod cargo_stream;
 pub mod dylint;
+pub mod gdb;
 pub mod git;
 pub mod passthrough;
+pub mod perf;
 pub mod rustc;
 pub mod rustup;
+pub mod soldr_ui;
 pub mod tailscale;
 
 /// How a toolchain-family child resolves `RUSTUP_HOME` and `CARGO_HOME`.

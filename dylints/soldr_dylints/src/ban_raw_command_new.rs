@@ -6,13 +6,12 @@ use crate::late_pass::{path_ends_with, ExprCtx};
 crate::declare_lint! {
     /// ### What it does
     ///
-    /// Rejects raw `std::process::Command::new` calls in production code under
-    /// `crates/soldr-cli/src/`, `crates/soldr-cli-build/src/`,
-    /// `crates/soldr-fetch/src/`, `crates/soldr-core/src/`,
-    /// `crates/soldr-cache/src/`, `crates/soldr-cli-remote/src/`,
-    /// `crates/soldr-daemon/src/`, and `crates/soldr-agent/src/` outside the
-    /// registered `ManagedCommand` owner and shrinking legacy migration
-    /// allowlist (soldr#5133, soldr#5662).
+    /// Rejects raw `std::process::Command::new` calls in production code across
+    /// all 11 non-platform workspace crates (`soldr-cli`, `soldr-cli-build`,
+    /// `soldr-cli-diagnostics`, `soldr-cli-remote`, `soldr-fetch`, `soldr-core`,
+    /// `soldr-cache`, `soldr-daemon`, `soldr-agent`, `soldr-nextest-wrapper`,
+    /// and `soldr-ui`) outside the registered `ManagedCommand` owner and
+    /// drained legacy migration allowlist (soldr#5133, soldr#5662, soldr#5722).
     ///
     /// ### Why is this bad?
     ///
@@ -84,12 +83,15 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     let in_target_crate = [
         "crates/soldr-cli/src/",
         "crates/soldr-cli-build/src/",
+        "crates/soldr-cli-diagnostics/src/",
         "crates/soldr-fetch/src/",
         "crates/soldr-core/src/",
         "crates/soldr-cache/src/",
         "crates/soldr-cli-remote/src/",
         "crates/soldr-daemon/src/",
         "crates/soldr-agent/src/",
+        "crates/soldr-nextest-wrapper/src/",
+        "crates/soldr-ui/src/",
     ]
     .iter()
     .any(|prefix| normalized.starts_with(prefix) || normalized.contains(&format!("/{prefix}")));
@@ -193,6 +195,10 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
         "crates/soldr-cli-remote/src/attest_snapshot.rs",
         "crates/soldr-daemon/src/daemon/breach_forensics.rs",
         "crates/soldr-agent/src/checks.rs",
+        "crates/soldr-nextest-wrapper/src/dump.rs",
+        "crates/soldr-nextest-wrapper/src/memory.rs",
+        "crates/soldr-nextest-wrapper/src/main.rs",
+        "crates/soldr-ui/src/process.rs",
     ] {
         assert!(
             !UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST.contains(&migrated),
@@ -231,12 +237,17 @@ fn scope_covers_all_workspace_production_crates_except_registered_owners() {
     for covered in [
         "crates/soldr-cli/src/wrapper.rs",
         "crates/soldr-cli-build/src/msvc_host.rs",
+        "crates/soldr-cli-diagnostics/src/lib.rs",
         "crates/soldr-fetch/src/fetch/mod.rs",
         "crates/soldr-core/src/self_relocate.rs",
         "crates/soldr-cache/src/cache_lib/save.rs",
         "crates/soldr-cli-remote/src/attest_snapshot.rs",
         "crates/soldr-daemon/src/daemon/breach_forensics.rs",
         "crates/soldr-agent/src/checks.rs",
+        "crates/soldr-nextest-wrapper/src/main.rs",
+        "crates/soldr-nextest-wrapper/src/dump.rs",
+        "crates/soldr-nextest-wrapper/src/memory.rs",
+        "crates/soldr-ui/src/process.rs",
     ] {
         assert!(
             filename_is_in_scope(covered),
@@ -255,4 +266,94 @@ fn scope_covers_all_workspace_production_crates_except_registered_owners() {
         !filename_is_in_scope("crates/soldr-core/src/core/tool_output_tests.rs"),
         "test files must remain exempted"
     );
+}
+
+#[cfg(test)]
+fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
+    let mut in_workspace = false;
+    let mut in_members = false;
+    let mut members = Vec::new();
+    for raw_line in cargo_toml.lines() {
+        let code = raw_line.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.starts_with('[') && code.ends_with(']') {
+            in_workspace = code == "[workspace]";
+            in_members = false;
+            continue;
+        }
+        if !in_workspace {
+            continue;
+        }
+        let slice = if in_members {
+            code
+        } else if let Some(rest) = code.strip_prefix("members") {
+            let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let Some(after_bracket) = after_eq.trim_start().strip_prefix('[') else {
+                continue;
+            };
+            in_members = true;
+            after_bracket
+        } else {
+            continue;
+        };
+        let (segment, closed) = match slice.find(']') {
+            Some(end) => (&slice[..end], true),
+            None => (slice, false),
+        };
+        let mut rest = segment;
+        while let Some(start) = rest.find('"') {
+            rest = &rest[start + 1..];
+            let Some(end) = rest.find('"') else {
+                break;
+            };
+            let item = rest[..end].trim();
+            if !item.is_empty() {
+                members.push(item.to_owned());
+            }
+            rest = &rest[end + 1..];
+        }
+        if closed {
+            in_members = false;
+        }
+    }
+    members
+}
+
+#[test]
+fn workspace_cargo_toml_covers_every_non_platform_member() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let cargo_toml =
+        std::fs::read_to_string(repo_root.join("Cargo.toml")).expect("read workspace Cargo.toml");
+    let members = parse_workspace_members(&cargo_toml);
+    assert!(
+        members.len() >= 12,
+        "expected all workspace crates in Cargo.toml, found {}: {members:?}",
+        members.len()
+    );
+    let non_platform: Vec<&str> = members
+        .iter()
+        .map(String::as_str)
+        .filter(|member| *member != "crates/soldr-platform")
+        .collect();
+    assert_eq!(
+        non_platform.len(),
+        members.len() - 1,
+        "expected crates/soldr-platform in workspace members: {members:?}"
+    );
+    for member in non_platform {
+        let probe_file = format!("{member}/src/lib.rs");
+        assert!(
+            filename_is_in_scope(&probe_file),
+            "non-platform workspace member `{member}` is NOT covered by BAN_RAW_COMMAND_NEW \
+             (`filename_is_in_scope({probe_file:?}) == false`); add `{member}/src/` to \
+             in_target_crate in dylints/soldr_dylints/src/ban_raw_command_new.rs (soldr#5722)"
+        );
+    }
 }

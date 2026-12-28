@@ -44,14 +44,18 @@ const PLATFORM_OPS_CLIENT_MODULES: &[&str] = &[
     "crates/soldr-platform/src/platform/ops/host.rs",
     "crates/soldr-platform/src/platform/ops/process.rs",
     "crates/soldr-platform/src/platform/ops/shell.rs",
+    "crates/soldr-platform/src/platform/ops/systemd.rs",
 ];
 
 /// Migrated async tool client modules whose public command methods must all be
 /// `pub async fn`.
 const ASYNC_CLIENT_MODULES: &[&str] = &[
+    "crates/soldr-core/src/core/tools/gdb/mod.rs",
     "crates/soldr-core/src/core/tools/git/repository.rs",
     "crates/soldr-core/src/core/tools/git/checkout.rs",
     "crates/soldr-core/src/core/tools/cargo_stream/mod.rs",
+    "crates/soldr-core/src/core/tools/perf/mod.rs",
+    "crates/soldr-core/src/core/tools/soldr_ui/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/archive/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/btrfs/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/erofs/mod.rs",

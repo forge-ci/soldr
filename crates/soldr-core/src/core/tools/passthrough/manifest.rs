@@ -254,6 +254,46 @@ mod tests {
             working_dir: None,
         });
         assert_eq!(args_of(&user_cmd), vec!["build", "--release"]);
+
+        let nextest_bin = DelegatedBinary::new(
+            PassthroughKind::NextestTestBinary,
+            "/work/target/debug/deps/soldr_core-deadbeef",
+        )
+        .expect("nextest test binary allowed");
+        let test_args = vec![OsString::from("--exact"), OsString::from("my_test")];
+        let nextest_cmd = PassthroughManifest::new(nextest_bin).render(PassthroughRequest {
+            env_policy: ChildEnvPolicy::Passthrough,
+            forwarded: ForwardedArgv::OsStrings(&test_args),
+            working_dir: None,
+        });
+        assert_eq!(
+            nextest_cmd.get_program(),
+            OsStr::new("/work/target/debug/deps/soldr_core-deadbeef")
+        );
+        assert_eq!(args_of(&nextest_cmd), vec!["--exact", "my_test"]);
+
+        let agent_probe_bin = DelegatedBinary::new(
+            PassthroughKind::AgentHealthProbe,
+            "/usr/local/bin/dist-status-probe",
+        )
+        .expect("agent health probe allowed");
+        let probe_args = vec!["--format".to_owned(), "json".to_owned()];
+        let agent_probe_cmd =
+            PassthroughManifest::new(agent_probe_bin).render(PassthroughRequest {
+                env_policy: ChildEnvPolicy::Probe,
+                forwarded: ForwardedArgv::Strings(&probe_args),
+                working_dir: None,
+            });
+        assert_eq!(
+            agent_probe_cmd.get_program(),
+            OsStr::new("/usr/local/bin/dist-status-probe")
+        );
+        assert_eq!(args_of(&agent_probe_cmd), vec!["--format", "json"]);
+        let agent_probe_envs = env_map(&agent_probe_cmd);
+        assert_eq!(
+            agent_probe_envs.get(OsStr::new("SOLDR_PORCELAIN")),
+            Some(&None)
+        );
     }
 
     #[test]
@@ -295,6 +335,8 @@ mod tests {
             PassthroughKind::ToolchainTrampoline,
             PassthroughKind::BrokerDaemon,
             PassthroughKind::UserExec,
+            PassthroughKind::NextestTestBinary,
+            PassthroughKind::AgentHealthProbe,
         ] {
             for (sample, expected_tool) in forbidden_samples {
                 let err = DelegatedBinary::new(kind, sample).expect_err(sample);

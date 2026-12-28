@@ -15,7 +15,8 @@ use std::time::Duration;
 pub use super::host_parsers::{
     parse_defender_exclusions, parse_defender_status_json, parse_dev_drive_query,
     parse_df_pk_bytes, parse_du_sk_bytes, parse_ldd_flavor, parse_sysctl_positive_usize,
-    parse_windows_powershell_version_json, parse_windows_registry_os_version,
+    parse_vm_stat_available_bytes, parse_windows_powershell_version_json,
+    parse_windows_registry_os_version,
 };
 use super::shell::{powershell_arg_array_literal, powershell_single_quote};
 use super::{
@@ -240,6 +241,7 @@ impl SecretLookupQuery {
 enum HostRequest<'a> {
     LddVersion,
     MacOsSysctl(SysctlKey),
+    MacOsVmStat,
     WindowsRegistry(WindowsRegistryProbe),
     WindowsPowerShellOsVersion,
     WindowsDevDriveQuery(&'a Path),
@@ -288,6 +290,14 @@ impl PlatformManifest for HostOpsManifest {
                 PrivilegeClass::ReadOnlyProbe,
                 "macOS sysctl host probe",
             ),
+            HostRequest::MacOsVmStat => InvocationPlan::new(
+                "/usr/bin/vm_stat",
+                Vec::new(),
+                Duration::from_secs(5),
+                StreamPolicy::Capture,
+                PrivilegeClass::ReadOnlyProbe,
+                "macOS vm_stat memory probe",
+            ),
             HostRequest::WindowsRegistry(probe) => render_windows_registry(probe),
             HostRequest::WindowsPowerShellOsVersion => InvocationPlan::new(
                 "powershell",
@@ -331,21 +341,7 @@ impl PlatformManifest for HostOpsManifest {
                 PrivilegeClass::ReadOnlyProbe,
                 "directory disk usage probe",
             ),
-            HostRequest::LinuxSecretLookup(query) => {
-                let mut args = vec![OsString::from("lookup")];
-                for (key, value) in query.attributes() {
-                    args.push(OsString::from(key));
-                    args.push(OsString::from(value));
-                }
-                InvocationPlan::new(
-                    "secret-tool",
-                    args,
-                    wait::PROBE,
-                    StreamPolicy::Capture,
-                    PrivilegeClass::ReadOnlyProbe,
-                    "Linux secret-tool lookup",
-                )
-            }
+            HostRequest::LinuxSecretLookup(query) => render_linux_secret_lookup(query),
             HostRequest::WindowsUacRelaunch(spec) => render_windows_uac_relaunch(spec),
             HostRequest::DesktopOpen(spec) => render_desktop_open(spec),
             HostRequest::WindowsDefenderStatus {
@@ -377,6 +373,22 @@ impl PlatformManifest for HostOpsManifest {
 enum WindowsDefenderMutation {
     Add,
     Remove,
+}
+
+fn render_linux_secret_lookup(query: &SecretLookupQuery) -> InvocationPlan {
+    let mut args = vec![OsString::from("lookup")];
+    for (key, value) in query.attributes() {
+        args.push(OsString::from(key));
+        args.push(OsString::from(value));
+    }
+    InvocationPlan::new(
+        "secret-tool",
+        args,
+        wait::PROBE,
+        StreamPolicy::Capture,
+        PrivilegeClass::ReadOnlyProbe,
+        "Linux secret-tool lookup",
+    )
 }
 
 fn render_windows_defender_status(powershell: &Path, deadline: Duration) -> InvocationPlan {
@@ -561,6 +573,12 @@ impl<R: CommandRunner + 'static> HostOpsClient<R> {
         HostOpsManifest.render(HostRequest::MacOsSysctl(key))
     }
 
+    /// Render the pure invocation plan for macOS `/usr/bin/vm_stat`.
+    #[must_use]
+    pub fn plan_macos_vm_stat(&self) -> InvocationPlan {
+        HostOpsManifest.render(HostRequest::MacOsVmStat)
+    }
+
     /// Render the pure invocation plan for a Windows Registry probe.
     #[must_use]
     pub fn plan_windows_registry(&self, probe: WindowsRegistryProbe) -> InvocationPlan {
@@ -666,6 +684,22 @@ impl<R: CommandRunner + 'static> HostOpsClient<R> {
             });
         }
         parse_sysctl_positive_usize(out.stdout_utf8(plan.context())?)
+    }
+
+    /// Probe reclaimable memory bytes via macOS `/usr/bin/vm_stat`.
+    pub async fn probe_macos_vm_stat_available_bytes(&self) -> Result<Option<u64>, CommandError> {
+        let plan = self.plan_macos_vm_stat();
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        Ok(parse_vm_stat_available_bytes(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
     }
 
     /// Probe Windows OS version via `reg query ... CurrentBuildNumber`.

@@ -91,7 +91,7 @@ fn tree_sampling_counts_descendants() {
     if !is_linux() && !is_macos() {
         return; // Windows never runs the wrapper.
     }
-    let mut child = Command::new("/bin/sh")
+    let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", "sleep 30 & sleep 30"])
         .spawn()
         .expect("spawn a two-process tree");

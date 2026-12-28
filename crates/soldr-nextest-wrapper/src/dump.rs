@@ -2,8 +2,9 @@
 
 use crate::memory::is_linux;
 use crate::write_stderr;
+use soldr_core::core::tools::gdb::{GdbBatchBacktraceSpec, GdbTool};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 const DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(12);
@@ -53,25 +54,20 @@ fn proc_thread_dump(pid: u32) {
 }
 
 fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
-    let mut child = Command::new(debugger)
-        .args([
-            "--quiet",
-            "--batch",
-            "--nx",
-            "-ex",
-            "set pagination off",
-            "-ex",
-            "thread apply all backtrace full",
-            "-p",
-            &pid.to_string(),
-        ])
+    let tool = GdbTool::new(debugger).map_err(|error| {
+        format!("nextest timeout: gdb setup failed ({error}); using /proc fallback\n")
+    })?;
+    let spec = GdbBatchBacktraceSpec::new(pid).map_err(|error| {
+        format!("nextest timeout: gdb pid validation failed ({error}); using /proc fallback\n")
+    })?;
+    let mut command = tool.plan_batch_backtrace_all(spec);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::from(std::io::stderr()))
-        .spawn()
-        .map_err(|error| {
-            format!("nextest timeout: gdb failed ({error}); using /proc fallback\n")
-        })?;
+        .stderr(Stdio::from(std::io::stderr()));
+    let mut child = soldr_platform::wait::spawn_owned(&mut command).map_err(|error| {
+        format!("nextest timeout: gdb failed ({error}); using /proc fallback\n")
+    })?;
     match soldr_platform::wait::try_wait_for(&mut child, DIAGNOSTIC_TIMEOUT) {
         Ok(Some(status)) if status.success() => Ok(()),
         Ok(Some(status)) => Err(format!(
@@ -79,7 +75,7 @@ fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
             status.code().unwrap_or(-1)
         )),
         Ok(None) => {
-            let _ = child.kill();
+            let _ = soldr_platform::process::terminate::terminate_tree(&mut child);
             if let Err(err) =
                 soldr_platform::wait::wait_for(&mut child, soldr_platform::wait::PROBE)
             {

@@ -179,6 +179,7 @@ fn scope_rules_cover_all_five_tool_roots_and_allow_manifests_and_transports() {
         "crates/soldr-platform/src/platform/ops/host.rs",
         "crates/soldr-platform/src/platform/ops/process.rs",
         "crates/soldr-platform/src/platform/ops/shell.rs",
+        "crates/soldr-platform/src/platform/ops/systemd.rs",
         "crates/soldr-platform/src/platform/ops/exec.rs",
     ] {
         assert!(

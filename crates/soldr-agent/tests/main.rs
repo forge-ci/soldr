@@ -331,20 +331,91 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
     rt.block_on(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let marker = dir.path().join("escaped");
-        let script = format!(
-            "echo probe-stderr >&2; (sleep 1; touch '{}') & wait",
-            marker.display()
+        let hang_probe = dir.path().join("fake-dist-timeout-probe");
+        std::fs::write(
+            &hang_probe,
+            format!(
+                "#!/bin/sh\necho probe-stderr >&2\n(sleep 1; touch '{}') &\nwait\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        soldr_platform::fs::permissions::make_executable(&hang_probe).unwrap();
+
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticks_bg = std::sync::Arc::clone(&ticks);
+        let ticker = kernal_api::rt::tokio::spawn(async move {
+            let mut interval = kernal_api::rt::tokio::time::interval(Duration::from_millis(25));
+            for _ in 0..8 {
+                interval.tick().await;
+                ticks_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let result = checks::probe_agent_health_cmd(&hang_probe.to_string_lossy(), &[])
+            .await
+            .unwrap();
+        ticker.await.unwrap();
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::Relaxed) >= 3,
+            "single-thread Tokio runtime must keep progressing during probe"
         );
-        let result = checks::probe("sh", &["-c".into(), script]).await.unwrap();
         assert!(!result.ok);
-        assert!(result.detail.contains("timed out"));
-        assert!(result.detail.contains("probe-stderr"));
+        assert!(result.detail.contains("timed out"), "{}", result.detail);
+        assert!(result.detail.contains("probe-stderr"), "{}", result.detail);
+
+        // Cancellation must also terminate the descendant tree.
+        let cancel_marker = dir.path().join("cancel-escaped");
+        let cancel_probe = dir.path().join("fake-dist-cancel-probe");
+        std::fs::write(
+            &cancel_probe,
+            format!(
+                "#!/bin/sh\n(sleep 1; touch '{}') &\nwait\n",
+                cancel_marker.display()
+            ),
+        )
+        .unwrap();
+        soldr_platform::fs::permissions::make_executable(&cancel_probe).unwrap();
+        let token = soldr_fetch::core::tools::async_transport::CancellationToken::new();
+        let token_bg = token.clone();
+        kernal_api::rt::tokio::spawn(async move {
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
+            token_bg.cancel();
+        });
+        let cancelled = checks::probe_agent_health_cmd_with_cancellation(
+            &cancel_probe.to_string_lossy(),
+            &[],
+            Some(token),
+        )
+        .await
+        .unwrap();
+        assert!(!cancelled.ok);
+        assert!(
+            cancelled.detail.contains("cancelled"),
+            "{}",
+            cancelled.detail
+        );
+
         kernal_api::rt::tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(!marker.exists(), "timeout must kill the descendant too");
-        let result = checks::probe("sh", &["-c".into(), "echo diagnostic >&2; exit 7".into()])
+        assert!(
+            !cancel_marker.exists(),
+            "cancellation must kill the descendant too"
+        );
+
+        let fail_probe = dir.path().join("fake-dist-fail-probe");
+        std::fs::write(&fail_probe, "#!/bin/sh\necho diagnostic >&2\nexit 7\n").unwrap();
+        soldr_platform::fs::permissions::make_executable(&fail_probe).unwrap();
+        let result = checks::probe_agent_health_cmd(&fail_probe.to_string_lossy(), &[])
             .await
             .unwrap();
         assert!(!result.ok);
-        assert!(result.detail.contains("diagnostic"));
+        assert!(result.detail.contains("diagnostic"), "{}", result.detail);
+
+        // Reviewed passthrough boundary refuses fixed tools like `sh` / `git`.
+        let err = checks::probe_agent_health_cmd("sh", &["-c".into(), "true".into()])
+            .await
+            .err()
+            .expect("fixed tool sh must be rejected");
+        assert!(err.to_string().contains("refuses fixed tool `sh`"), "{err}");
     });
 }

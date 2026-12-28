@@ -16,7 +16,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::tools::async_transport::{
+    execute_command_async, AsyncCommandOutcome, AsyncCommandPolicy,
+};
 use crate::core::tools::ToolManifest as _;
 use crate::core::{ChildEnvPolicy, SoldrError};
 
@@ -47,6 +49,8 @@ pub enum PassthroughKind {
     ToolchainTrampoline,
     BrokerDaemon,
     UserExec,
+    NextestTestBinary,
+    AgentHealthProbe,
 }
 
 impl PassthroughKind {
@@ -60,6 +64,8 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain-trampoline",
             Self::BrokerDaemon => "broker-daemon",
             Self::UserExec => "user-exec",
+            Self::NextestTestBinary => "nextest-test-binary",
+            Self::AgentHealthProbe => "agent-health-probe",
         }
     }
 
@@ -72,6 +78,8 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain trampoline passthrough",
             Self::BrokerDaemon => "broker daemon launch",
             Self::UserExec => "user command passthrough",
+            Self::NextestTestBinary => "nextest test binary passthrough",
+            Self::AgentHealthProbe => "agent health probe passthrough",
         }
     }
 }
@@ -296,6 +304,24 @@ impl PassthroughCommand {
     pub async fn output(&self, request: PassthroughRequest<'_>) -> Result<Output, SoldrError> {
         let policy = AsyncCommandPolicy::new(self.manifest.deadline());
         crate::core::tools::execute_async(&self.manifest, request, &policy).await
+    }
+
+    /// Execute `args` asynchronously under [`ChildEnvPolicy::Probe`] and an
+    /// explicit [`AsyncCommandPolicy`], returning the full
+    /// [`AsyncCommandOutcome`] including partial stdout/stderr and process-tree
+    /// cleanup metadata. The returned future is `Send` because the rendered
+    /// `Command` is produced before the first `.await`.
+    pub async fn execute_probe_strings(
+        &self,
+        args: &[String],
+        policy: &AsyncCommandPolicy,
+    ) -> AsyncCommandOutcome {
+        let command = self.manifest.render(PassthroughRequest {
+            env_policy: ChildEnvPolicy::Probe,
+            forwarded: ForwardedArgv::Strings(args),
+            working_dir: None,
+        });
+        execute_command_async(command, policy).await
     }
 }
 

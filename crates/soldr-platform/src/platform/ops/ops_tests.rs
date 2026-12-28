@@ -22,11 +22,12 @@ use super::host::{
     SecretLookupQuery, SysctlKey, WindowsDefenderStatus, WindowsOsVersion, WindowsRegistryProbe,
     WindowsUacRelaunchSpec,
 };
-use super::process::{CpuAffinityList, ProcessId, ProcessOpsClient};
+use super::process::{CpuAffinityList, ProcessId, ProcessOpsClient, ProcessTreeEntry};
 use super::shell::{
     posix_shell_quote, powershell_arg_array_literal, powershell_single_quote, FixtureCommand,
     ShellClient, ShellCommand, ShellDialect, ShellLoginMode,
 };
+use super::systemd::{parse_systemd_unit_state, SystemdTool, SystemdUnitName, SystemdUnitState};
 use super::{
     CommandError, CommandOutput, CommandRunner, EnvPolicy, EnvVarName, EnvVarValue, InvocationPlan,
     PrivilegeClass, SecretValue, StreamPolicy,
@@ -1007,5 +1008,161 @@ fn windows_defender_safe_path_rejects_invalid_and_quotes_exclusions() {
             "-Command",
             "Remove-MpPreference -ExclusionPath 'C:\\Users\\Alice''s Cache\\target dir'",
         ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Process tree RSS table, macOS vm_stat, and systemd probes (soldr#5722)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn process_ops_ps_tree_rss_table_golden_plan_and_decoder() {
+    let stub = StubRunner::with_responses(vec![
+        Ok(ok_output(
+            "  0   0 100\n 10   1 2048\n 11  10 1024\nbad line\n",
+        )),
+        Ok(exit_output(1, "", "ps failed")),
+    ]);
+    let client = ProcessOpsClient::with_runner(Arc::clone(&stub));
+
+    let plan = client.plan_ps_tree_rss_table();
+    assert_eq!(plan.program(), "/bin/ps");
+    assert_eq!(lossy_args(&plan), ["-A", "-o", "pid=,ppid=,rss="]);
+    assert_eq!(plan.privilege(), PrivilegeClass::ReadOnlyProbe);
+    assert_eq!(plan.stream_policy(), StreamPolicy::Capture);
+
+    block_on_single_thread(async {
+        let rows = client.ps_tree_rss_table().await.expect("ps tree table");
+        assert_eq!(
+            rows,
+            vec![
+                ProcessTreeEntry {
+                    pid: 0,
+                    ppid: 0,
+                    rss_kib: 100,
+                },
+                ProcessTreeEntry {
+                    pid: 10,
+                    ppid: 1,
+                    rss_kib: 2048,
+                },
+                ProcessTreeEntry {
+                    pid: 11,
+                    ppid: 10,
+                    rss_kib: 1024,
+                },
+            ]
+        );
+        let err = client
+            .ps_tree_rss_table()
+            .await
+            .expect_err("non-zero ps must error");
+        assert!(matches!(
+            err,
+            CommandError::UnexpectedExit {
+                exit_code: Some(1),
+                ..
+            }
+        ));
+    });
+}
+
+#[test]
+fn host_ops_macos_vm_stat_golden_plan_and_decoder() {
+    let sample = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+                  Pages free:                               10.\n\
+                  Pages active:                            999.\n\
+                  Pages inactive:                           20.\n\
+                  Pages speculative:                         3.\n\
+                  Pages purgeable:                           1.\n";
+    let stub = StubRunner::with_responses(vec![
+        Ok(ok_output(sample)),
+        Ok(ok_output("unparseable banner\n")),
+    ]);
+    let client = HostOpsClient::with_runner(Arc::clone(&stub));
+
+    let plan = client.plan_macos_vm_stat();
+    assert_eq!(plan.program(), "/usr/bin/vm_stat");
+    assert!(plan.args().is_empty());
+    assert_eq!(plan.privilege(), PrivilegeClass::ReadOnlyProbe);
+    assert_eq!(plan.stream_policy(), StreamPolicy::Capture);
+
+    block_on_single_thread(async {
+        let bytes = client
+            .probe_macos_vm_stat_available_bytes()
+            .await
+            .expect("vm_stat");
+        assert_eq!(bytes, Some((10 + 20 + 3 + 1) * 16384));
+        let malformed = client
+            .probe_macos_vm_stat_available_bytes()
+            .await
+            .expect("unparseable vm_stat yields None");
+        assert_eq!(malformed, None);
+    });
+}
+
+#[test]
+fn systemd_tool_validates_unit_names_and_renders_golden_is_active_plan() {
+    assert!(SystemdUnitName::parse("").is_err());
+    assert!(SystemdUnitName::parse("--help").is_err());
+    assert!(SystemdUnitName::parse("-q").is_err());
+    assert!(SystemdUnitName::parse("soldr agent.service").is_err());
+    assert!(SystemdUnitName::parse("soldr\0agent").is_err());
+    assert!(SystemdUnitName::parse("soldr\nagent").is_err());
+
+    let unit = SystemdUnitName::parse("soldr-agent@main.service").expect("valid unit name");
+    let stub = StubRunner::with_responses(vec![
+        Ok(ok_output("active\n")),
+        Ok(exit_output(3, "inactive\n", "")),
+        Ok(exit_output(4, "unknown\n", "Unit missing")),
+        Err(CommandError::TimedOut {
+            context: "systemd unit is-active probe",
+            deadline: Duration::from_millis(500),
+        }),
+    ]);
+    let tool = SystemdTool::with_runner(Arc::clone(&stub));
+    let deadline = Duration::from_millis(500);
+
+    let plan = tool.plan_is_active(&unit, deadline);
+    assert_eq!(plan.program(), "systemctl");
+    assert_eq!(
+        lossy_args(&plan),
+        ["is-active", "--", "soldr-agent@main.service"]
+    );
+    assert_eq!(plan.deadline(), deadline);
+    assert_eq!(plan.privilege(), PrivilegeClass::ReadOnlyProbe);
+    assert_eq!(plan.stream_policy(), StreamPolicy::Capture);
+
+    block_on_single_thread(async {
+        let active = tool.is_active(&unit, deadline).await.expect("active");
+        assert!(active.active);
+        assert_eq!(active.state, SystemdUnitState::Active);
+        assert_eq!(active.exit_code, Some(0));
+
+        let inactive = tool.is_active(&unit, deadline).await.expect("inactive");
+        assert!(!inactive.active);
+        assert_eq!(inactive.state, SystemdUnitState::Inactive);
+        assert_eq!(inactive.exit_code, Some(3));
+
+        let unknown = tool.is_active(&unit, deadline).await.expect("unknown");
+        assert!(!unknown.active);
+        assert_eq!(unknown.state, SystemdUnitState::Other("unknown".to_owned()));
+        assert_eq!(unknown.exit_code, Some(4));
+        assert!(unknown.stderr.contains("Unit missing"));
+
+        let timed_out = tool
+            .is_active(&unit, deadline)
+            .await
+            .expect_err("timeout must surface");
+        assert!(matches!(timed_out, CommandError::TimedOut { .. }));
+    });
+
+    assert_eq!(
+        parse_systemd_unit_state("failed\n"),
+        SystemdUnitState::Failed
+    );
+    assert_eq!(
+        parse_systemd_unit_state("activating"),
+        SystemdUnitState::Activating
     );
 }

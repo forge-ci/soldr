@@ -19,6 +19,8 @@
 //!   external termination uses the same process-group cleanup and pipe drain;
 //! * soldr#2885's memory admission and per-test ceiling apply (`guard`).
 
+use soldr_core::core::tools::passthrough::{PassthroughCommand, PassthroughKind};
+use soldr_core::core::ChildEnvPolicy;
 use soldr_core::core::CommandEnvExt as _;
 use soldr_core::core::EnvKey;
 mod dump;
@@ -198,9 +200,17 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let idle_limit = output_idle_limit();
     test_child::install_termination_flag();
     let mut guard = ProcessGuard::new(&command);
-    let mut child_command = Command::new(program);
+    let passthrough =
+        match PassthroughCommand::from_program(PassthroughKind::NextestTestBinary, program) {
+            Ok(passthrough) => passthrough,
+            Err(error) => {
+                let io_err =
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string());
+                return guard.spawn_failed(&io_err);
+            }
+        };
+    let mut child_command = passthrough.render_os_strings(ChildEnvPolicy::Passthrough, args);
     child_command
-        .args(args)
         .env_remove_key(EnvKey::SoldrNextestOutputIdleSecs)
         .env_remove_key(EnvKey::SoldrNextestDaemonAdmission)
         .env_remove_key(EnvKey::SoldrNextestStageCapacityRoot);

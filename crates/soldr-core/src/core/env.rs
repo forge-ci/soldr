@@ -624,16 +624,13 @@ impl<'a> DaemonEnvKey<'a> {
     }
 }
 
-/// Start a tool with only the inherited search path. Explicit child
-/// settings can then be layered on without leaking other caller options.
-pub fn command_with_path_only(program: impl AsRef<OsStr>) -> Command {
-    let mut command =
-        crate::core::ManagedCommand::new(program, crate::core::ChildEnvPolicy::Passthrough)
-            .into_command();
+/// Clear all inherited environment variables on `command` except `PATH`.
+/// Explicit child settings can then be layered on without leaking other
+/// caller options.
+pub fn clear_command_to_path_only(command: &mut Command) {
     command
         .env_clear()
         .env_key(EnvKey::Path, EnvKey::Path.get_os().unwrap_or_default());
-    command
 }
 
 /// Replay a prepared command's explicit changes, including removals.
