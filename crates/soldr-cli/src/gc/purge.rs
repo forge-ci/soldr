@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use super::walks::{walk_cargo_git_checkouts, walk_cargo_registry_src, walk_cargo_target_subtrees};
 use super::{
-    GcCandidateOutput, GcListEntryOutput, GcListKindFilter, GC_JSON_SCHEMA_VERSION,
-    KIND_CARGO_GIT_CHECKOUTS, KIND_CARGO_REGISTRY_SRC, KIND_CARGO_TARGET, PURGE_SAFETY_DERIVED,
+    GcCandidateOutput, GcListEntryOutput, GcListKindFilter, GcOutputMode, GC_JSON_SCHEMA_VERSION,
+    PURGE_SAFETY_DERIVED,
 };
 use crate::platform::sync::Mutex;
 
@@ -25,8 +25,8 @@ use crate::platform::sync::Mutex;
 struct GcPurgeRegistrySrcOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
-    kind: &'static str,
+    mode: GcOutputMode,
+    kind: GcListKindFilter,
     selected_count: usize,
     succeeded_count: usize,
     failed_count: usize,
@@ -120,8 +120,8 @@ pub(crate) fn run_gc_purge_registry_src_command(
         let output = GcPurgeRegistrySrcOutput {
             schema_version: GC_JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "purge",
-            kind: KIND_CARGO_REGISTRY_SRC,
+            mode: GcOutputMode::Purge,
+            kind: GcListKindFilter::CargoRegistrySrc,
             selected_count: selected.len(),
             succeeded_count: deleted_paths.len(),
             failed_count: failures.len(),
@@ -139,8 +139,8 @@ pub(crate) fn run_gc_purge_registry_src_command(
 struct GcPurgeGitCheckoutsOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
-    kind: &'static str,
+    mode: GcOutputMode,
+    kind: GcListKindFilter,
     selected_count: usize,
     succeeded_count: usize,
     failed_count: usize,
@@ -233,8 +233,8 @@ pub(crate) fn run_gc_purge_git_checkouts_command(
         let output = GcPurgeGitCheckoutsOutput {
             schema_version: GC_JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "purge",
-            kind: KIND_CARGO_GIT_CHECKOUTS,
+            mode: GcOutputMode::Purge,
+            kind: GcListKindFilter::CargoGitCheckouts,
             selected_count: selected.len(),
             succeeded_count: deleted_paths.len(),
             failed_count: failures.len(),
@@ -252,8 +252,8 @@ pub(crate) fn run_gc_purge_git_checkouts_command(
 struct GcPurgeTargetSubtreeOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
-    kind: &'static str,
+    mode: GcOutputMode,
+    kind: GcListKindFilter,
     selected_count: usize,
     succeeded_count: usize,
     failed_count: usize,
@@ -390,8 +390,8 @@ pub(crate) fn run_gc_purge_target_subtree_command(
         let output = GcPurgeTargetSubtreeOutput {
             schema_version: GC_JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "purge",
-            kind: kind.kind_name(),
+            mode: GcOutputMode::Purge,
+            kind,
             selected_count: selected.len(),
             succeeded_count: deleted_paths.len(),
             failed_count: failures.len(),
@@ -810,7 +810,7 @@ pub(super) fn gc_candidate_output(c: crate::cache_lib::gc::GcCandidate) -> GcCan
             .skip_reason
             .map(crate::cache_lib::gc::GcSkipReason::as_str),
         reason: c.reason,
-        kind: KIND_CARGO_TARGET,
+        kind: GcListKindFilter::CargoTarget,
         purge_safety: PURGE_SAFETY_DERIVED,
     }
 }

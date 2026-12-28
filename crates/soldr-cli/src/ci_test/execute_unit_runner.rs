@@ -487,9 +487,15 @@ async fn discover_stage_binaries(
         super::super::warning_gate::StderrTap::attach_for_stage(&stage.name, child.stderr.take());
     let stdout_pipe = child.stdout.take();
     let stdout_reader = std::thread::spawn(move || read_pipe_to_end(stdout_pipe));
-    let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
-    let stdout_bytes = join_pipe_reader(stdout_reader, "discovery stdout");
-    let warnings = stderr_tap.finish();
+    let (status, stdout_bytes, warnings) = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        let status =
+            crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
+        let stdout_bytes = join_pipe_reader(stdout_reader, "discovery stdout");
+        let warnings = stderr_tap.finish();
+        Ok::<_, std::io::Error>((status, stdout_bytes, warnings))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let code = super::super::warning_gate::enforce_stage_warnings(
         &stage.name,
         exit_code(status),

@@ -115,10 +115,19 @@ async fn run_cargo_front_door_ungated(
     cache_states::request_tail_stop(session.cache_state_tail.as_ref());
     // soldr#1843: BuildSessionStart must land before any BuildSessionEnd below.
     if let Some(publish) = session.publish.take() {
-        if let Err((_, err)) =
+        match kernal_api::rt::tokio::task::spawn_blocking(move || {
             crate::platform::wait::join_for(publish, crate::platform::wait::HELPER_JOIN)
+                .map_err(|(_, err)| err.to_string())
+        })
+        .await
         {
-            eprintln!("soldr: build session publish thread join failed: {err}");
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                eprintln!("soldr: build session publish thread join failed: {err}");
+            }
+            Err(err) => {
+                eprintln!("soldr: build session publish thread join task failed: {err}");
+            }
         }
     }
     match cargo_run_result {

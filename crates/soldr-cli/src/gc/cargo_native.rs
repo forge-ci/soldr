@@ -12,12 +12,73 @@ use serde::Serialize;
 
 use super::purge::{resolve_gc_dev_roots, run_gc_purge_candidates};
 use super::walks::fast_directory_size_and_files;
+use super::GcOutputMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GcLocationKind {
+    CargoRegistrySrc,
+    CargoRegistryCache,
+    CargoRegistryIndex,
+    CargoGitDb,
+    CargoGitCheckouts,
+    CargoGlobalCache,
+    RustupToolchains,
+    RustupUpdateHashes,
+    SoldrCache,
+    ZccacheEmbeddedStore,
+    SoldrStateDb,
+    SoldrRustup,
+    SoldrBin,
+    SoldrSdk,
+    SoldrToolchainStore,
+    SoldrDylint,
+    SoldrProxy,
+    SoldrCargoTarget,
+    SoldrCargo,
+    SoldrPep517,
+    SoldrVersions,
+}
+
+impl GcLocationKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::CargoRegistrySrc => "cargo_registry_src",
+            Self::CargoRegistryCache => "cargo_registry_cache",
+            Self::CargoRegistryIndex => "cargo_registry_index",
+            Self::CargoGitDb => "cargo_git_db",
+            Self::CargoGitCheckouts => "cargo_git_checkouts",
+            Self::CargoGlobalCache => "cargo_global_cache",
+            Self::RustupToolchains => "rustup_toolchains",
+            Self::RustupUpdateHashes => "rustup_update_hashes",
+            Self::SoldrCache => "soldr_cache",
+            Self::ZccacheEmbeddedStore => "zccache_embedded_store",
+            Self::SoldrStateDb => "soldr_state_db",
+            Self::SoldrRustup => "soldr_rustup",
+            Self::SoldrBin => "soldr_bin",
+            Self::SoldrSdk => "soldr_sdk",
+            Self::SoldrToolchainStore => "soldr_toolchain_store",
+            Self::SoldrDylint => "soldr_dylint",
+            Self::SoldrProxy => "soldr_proxy",
+            Self::SoldrCargoTarget => "soldr_cargo_target",
+            Self::SoldrCargo => "soldr_cargo",
+            Self::SoldrPep517 => "soldr_pep517",
+            Self::SoldrVersions => "soldr_versions",
+        }
+    }
+}
+
+impl std::fmt::Display for GcLocationKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Serialize)]
 pub(super) struct GcCargoOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     toolchain: String,
     pub(super) exit_code: i32,
     dry_run: bool,
@@ -30,7 +91,7 @@ pub(super) struct GcCargoOutput {
 
 #[derive(Serialize)]
 struct GcLocationOutput {
-    kind: &'static str,
+    kind: GcLocationKind,
     path: String,
     exists: bool,
     size_bytes: u64,
@@ -44,7 +105,7 @@ struct GcLocationOutput {
 struct GcLocationsOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     locations: Vec<GcLocationOutput>,
     total_size_bytes: u64,
     total_size_human: String,
@@ -54,7 +115,7 @@ struct GcLocationsOutput {
 struct GcSweepOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     dry_run: bool,
     cargo_gc: Option<GcCargoOutput>,
     cargo_gc_aggressive: Option<GcCargoOutput>,
@@ -202,7 +263,7 @@ pub(super) fn invoke_cargo_native_gc(
                     return Ok(GcCargoOutput {
                         schema_version: JSON_SCHEMA_VERSION,
                         command: "gc",
-                        mode: "cargo",
+                        mode: GcOutputMode::Cargo,
                         toolchain,
                         exit_code: 0,
                         dry_run: args.dry_run,
@@ -231,7 +292,7 @@ pub(super) fn invoke_cargo_native_gc(
             return Ok(GcCargoOutput {
                 schema_version: JSON_SCHEMA_VERSION,
                 command: "gc",
-                mode: "cargo",
+                mode: GcOutputMode::Cargo,
                 toolchain: toolchain.clone(),
                 exit_code: 0,
                 dry_run: args.dry_run,
@@ -281,7 +342,7 @@ pub(super) fn invoke_cargo_native_gc(
     Ok(GcCargoOutput {
         schema_version: JSON_SCHEMA_VERSION,
         command: "gc",
-        mode: "cargo",
+        mode: GcOutputMode::Cargo,
         toolchain,
         exit_code: output.status.code().unwrap_or(1),
         dry_run: args.dry_run,
@@ -352,7 +413,7 @@ pub(crate) fn run_gc_locations_command(json: bool) -> Result<(), SoldrError> {
         let output = GcLocationsOutput {
             schema_version: JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "locations",
+            mode: GcOutputMode::Locations,
             total_size_bytes,
             total_size_human: crate::cache_lib::target_registry::human_size(total_size_bytes),
             locations: entries,
@@ -388,34 +449,39 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
 
     if let Some(cargo_home) = crate::core::resolve_cargo_home() {
         for (kind, suffix, owner, purge_safety) in &[
-            ("cargo_registry_src", "registry/src", "cargo", "regenerable"),
             (
-                "cargo_registry_cache",
+                GcLocationKind::CargoRegistrySrc,
+                "registry/src",
+                "cargo",
+                "regenerable",
+            ),
+            (
+                GcLocationKind::CargoRegistryCache,
                 "registry/cache",
                 "cargo",
                 "regenerable",
             ),
             (
-                "cargo_registry_index",
+                GcLocationKind::CargoRegistryIndex,
                 "registry/index",
                 "cargo",
                 "regenerable",
             ),
-            ("cargo_git_db", "git/db", "cargo", "regenerable"),
+            (GcLocationKind::CargoGitDb, "git/db", "cargo", "regenerable"),
             (
-                "cargo_git_checkouts",
+                GcLocationKind::CargoGitCheckouts,
                 "git/checkouts",
                 "cargo",
                 "regenerable",
             ),
         ] {
             let path = cargo_home.join(suffix);
-            entries.push(gc_location_for(kind, &path, owner, purge_safety));
+            entries.push(gc_location_for(*kind, &path, owner, purge_safety));
         }
         // .global-cache is a single file in cargo's stable tree.
         let global_cache = cargo_home.join(".global-cache");
         entries.push(gc_location_for(
-            "cargo_global_cache",
+            GcLocationKind::CargoGlobalCache,
             &global_cache,
             "cargo",
             "regenerable",
@@ -424,13 +490,13 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
 
     if let Some(rustup_home) = crate::core::resolve_rustup_home() {
         entries.push(gc_location_for(
-            "rustup_toolchains",
+            GcLocationKind::RustupToolchains,
             &rustup_home.join("toolchains"),
             "rustup",
             "user_action",
         ));
         entries.push(gc_location_for(
-            "rustup_update_hashes",
+            GcLocationKind::RustupUpdateHashes,
             &rustup_home.join("update-hashes"),
             "rustup",
             "regenerable",
@@ -444,51 +510,67 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
 
 fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOutput>) {
     use crate::core::SoldrStorageKind;
-    let fixed: [(&'static str, std::path::PathBuf, &'static str); 12] = [
-        ("soldr_cache", paths.cache.clone(), "regenerable"),
+    let fixed: [(GcLocationKind, std::path::PathBuf, &'static str); 12] = [
         (
-            "zccache_embedded_store",
+            GcLocationKind::SoldrCache,
+            paths.cache.clone(),
+            "regenerable",
+        ),
+        (
+            GcLocationKind::ZccacheEmbeddedStore,
             paths.storage_dir(SoldrStorageKind::ZccacheDaemonState),
             "regenerable",
         ),
         (
-            "soldr_state_db",
+            GcLocationKind::SoldrStateDb,
             paths.root.join("state.sqlite3"),
             "user_action",
         ),
         (
-            "soldr_rustup",
+            GcLocationKind::SoldrRustup,
             paths.storage_dir(SoldrStorageKind::RustupHome),
             "regenerable",
         ),
         (
-            "soldr_bin",
+            GcLocationKind::SoldrBin,
             paths.storage_dir(SoldrStorageKind::Bin),
             "regenerable",
         ),
         (
-            "soldr_sdk",
+            GcLocationKind::SoldrSdk,
             paths.storage_dir(SoldrStorageKind::SharedToolsSdk),
             "regenerable",
         ),
         (
-            "soldr_toolchain_store",
+            GcLocationKind::SoldrToolchainStore,
             paths.storage_dir(SoldrStorageKind::Toolchains),
             "regenerable",
         ),
         (
-            "soldr_dylint",
+            GcLocationKind::SoldrDylint,
             paths.storage_dir(SoldrStorageKind::Dylint),
             "regenerable",
         ),
-        ("soldr_proxy", paths.root.join("proxy"), "regenerable"),
         (
-            "soldr_cargo_target",
+            GcLocationKind::SoldrProxy,
+            paths.root.join("proxy"),
+            "regenerable",
+        ),
+        (
+            GcLocationKind::SoldrCargoTarget,
             paths.storage_dir(SoldrStorageKind::CargoTarget),
             "regenerable",
         ),
-        ("soldr_cargo", paths.managed_cargo_home(), "regenerable"),
-        ("soldr_pep517", paths.root.join("pep517"), "regenerable"),
+        (
+            GcLocationKind::SoldrCargo,
+            paths.managed_cargo_home(),
+            "regenerable",
+        ),
+        (
+            GcLocationKind::SoldrPep517,
+            paths.root.join("pep517"),
+            "regenerable",
+        ),
     ];
     for (kind, path, purge_safety) in fixed {
         entries.push(gc_location_for(kind, &path, "soldr", purge_safety));
@@ -523,7 +605,7 @@ fn gc_versions_location(root: &std::path::Path) -> GcLocationOutput {
         }
     }
     GcLocationOutput {
-        kind: "soldr_versions",
+        kind: GcLocationKind::SoldrVersions,
         path: format!("{}/v*", root.display()),
         exists,
         size_bytes,
@@ -535,7 +617,7 @@ fn gc_versions_location(root: &std::path::Path) -> GcLocationOutput {
 }
 
 fn gc_location_for(
-    kind: &'static str,
+    kind: GcLocationKind,
     path: &std::path::Path,
     owner: &'static str,
     purge_safety: &'static str,
@@ -633,7 +715,7 @@ pub(crate) fn run_gc_sweep_command(args: GcSweepArgs) -> Result<(), SoldrError> 
         let output = GcSweepOutput {
             schema_version: JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "sweep",
+            mode: GcOutputMode::Sweep,
             dry_run: args.dry_run,
             cargo_gc: cargo_gc_outcome,
             cargo_gc_aggressive,

@@ -843,13 +843,16 @@ async fn run_cargo_step(
     prepare_cargo_step(args)?;
     let mut command = cargo_step_command(&current_soldr_binary()?, args, policy);
     crate::exit_guard::mark_spoke();
-    let code = spawn_guarded(&mut command)
-        .and_then(|mut child| {
+    let status = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        spawn_guarded(&mut command).and_then(|mut child| {
             crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
         })
-        .map_err(|error| SoldrError::Other(format!("lint: failed to run cargo step: {error}")))?
-        .code()
-        .unwrap_or(1);
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .and_then(|result| result)
+    .map_err(|error| SoldrError::Other(format!("lint: failed to run cargo step: {error}")))?;
+    let code = status.code().unwrap_or(1);
     if code != 0 {
         if let Some(target) = target_arg_value(args) {
             let dylint = cargo_front_door::first_cargo_subcommand(args) == Some("dylint");

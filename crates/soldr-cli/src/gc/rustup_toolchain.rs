@@ -35,7 +35,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::walks::fast_directory_size_and_files;
-use super::{GC_JSON_SCHEMA_VERSION, KIND_RUSTUP_TOOLCHAIN};
+use super::{GcListKindFilter, GcOutputMode, GC_JSON_SCHEMA_VERSION};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// Why a rustup home is in scope for enumeration.
@@ -436,8 +436,8 @@ struct HomePlanReport {
 struct GcPurgeRustupToolchainOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
-    kind: &'static str,
+    mode: GcOutputMode,
+    kind: GcListKindFilter,
     dry_run: bool,
     selected_count: usize,
     uninstalled_count: usize,
@@ -821,8 +821,8 @@ fn emit_output(
         let output = GcPurgeRustupToolchainOutput {
             schema_version: GC_JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "purge",
-            kind: KIND_RUSTUP_TOOLCHAIN,
+            mode: GcOutputMode::Purge,
+            kind: GcListKindFilter::RustupToolchain,
             dry_run,
             selected_count,
             uninstalled_count,

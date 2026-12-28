@@ -1,0 +1,10 @@
+error: blocking wait, sleep, or nested Tokio runtime called directly inside an async body; use an async primitive or `spawn_blocking` (soldr#4769, soldr#5548)
+  --> $DIR/disallowed_sleep_in_async.rs:6:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(1));
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_blocking_in_async)]` on by default
+
+error: aborting due to 1 previous error
+
