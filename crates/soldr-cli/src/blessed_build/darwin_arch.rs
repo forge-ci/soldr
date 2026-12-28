@@ -19,6 +19,8 @@
 //! which is also why setting that env var had no effect — the flag won.
 //! Setting it now does what the ratchet script has always claimed it does.
 
+use crate::core::TargetTriple;
+
 /// Apple Silicon shipped with Big Sur, so there is nothing below 11.0
 /// to support. Not negotiable.
 const AARCH64_MIN_OS: &str = "11.0";
@@ -32,30 +34,26 @@ const X86_64_MIN_OS: &str = "10.12";
 /// the ceiling") is finally true.
 pub(super) const DEPLOYMENT_TARGET_ENV_VAR: &str = "MACOSX_DEPLOYMENT_TARGET";
 
-/// The `--target=` value to hand clang for `target_triple`.
-pub(crate) fn clang_target(target_triple: &str) -> &'static str {
-    if crate::core::TargetTriple::from_triple(target_triple)
-        .is_ok_and(crate::core::TargetTriple::is_aarch64)
-    {
+/// The `--target=` value to hand clang for `target`.
+pub(crate) fn clang_target(target: TargetTriple) -> &'static str {
+    if target.is_aarch64() {
         "arm64-apple-darwin"
     } else {
         "x86_64-apple-darwin"
     }
 }
 
-/// The `-mmacosx-version-min` value for `target_triple`.
-pub(crate) fn deployment_target(target_triple: &str) -> String {
-    let default = default_for(target_triple);
+/// The `-mmacosx-version-min` value for `target`.
+pub(crate) fn deployment_target(target: TargetTriple) -> String {
+    let default = default_for(target);
     match crate::core::EnvKey::MacosxDeploymentTarget.var() {
         Ok(value) => resolve_override(&value, default),
         Err(_) => default.to_string(),
     }
 }
 
-fn default_for(target_triple: &str) -> &'static str {
-    if crate::core::TargetTriple::from_triple(target_triple)
-        .is_ok_and(crate::core::TargetTriple::is_aarch64)
-    {
+fn default_for(target: TargetTriple) -> &'static str {
+    if target.is_aarch64() {
         AARCH64_MIN_OS
     } else {
         X86_64_MIN_OS
@@ -95,19 +93,25 @@ mod tests {
 
     #[test]
     fn each_arch_gets_its_own_floor() {
-        assert_eq!(default_for("aarch64-apple-darwin"), "11.0");
-        assert_eq!(default_for("x86_64-apple-darwin"), "10.12");
+        assert_eq!(default_for(TargetTriple::AARCH64_APPLE_DARWIN), "11.0");
+        assert_eq!(default_for(TargetTriple::X86_64_APPLE_DARWIN), "10.12");
     }
 
     #[test]
     fn both_per_arch_values_branch_on_the_same_input() {
         // The bug was that only one of these two branched. Asserting
         // them side by side is what makes a future divergence obvious.
-        assert_eq!(clang_target("aarch64-apple-darwin"), "arm64-apple-darwin");
-        assert_eq!(clang_target("x86_64-apple-darwin"), "x86_64-apple-darwin");
+        assert_eq!(
+            clang_target(TargetTriple::AARCH64_APPLE_DARWIN),
+            "arm64-apple-darwin"
+        );
+        assert_eq!(
+            clang_target(TargetTriple::X86_64_APPLE_DARWIN),
+            "x86_64-apple-darwin"
+        );
         assert_ne!(
-            default_for("aarch64-apple-darwin"),
-            default_for("x86_64-apple-darwin"),
+            default_for(TargetTriple::AARCH64_APPLE_DARWIN),
+            default_for(TargetTriple::X86_64_APPLE_DARWIN),
             "the deployment target must differ per arch, as the clang triple does"
         );
     }

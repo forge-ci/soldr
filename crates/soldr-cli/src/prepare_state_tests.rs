@@ -1,6 +1,6 @@
 //! Save/restore state tests separated from `prepare_cmd` for the LOC ratchet.
 
-use crate::core::SoldrPaths;
+use crate::core::{SoldrPaths, TargetTriple};
 use crate::prepare_cmd::{
     blessed_xwin_cache_root, classify_target, expected_state_paths, prepare_state_roots,
     restore_prepare_state, save_prepare_state, PrepareSaveOutcome,
@@ -11,7 +11,7 @@ fn expected_state_paths_uses_blessed_msvc_xwin_cache() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let attrs = classify_target("x86_64-pc-windows-msvc").expect("classify");
-    let xwin_root = blessed_xwin_cache_root(&paths, "x86_64-pc-windows-msvc");
+    let xwin_root = blessed_xwin_cache_root(&paths, TargetTriple::X86_64_PC_WINDOWS_MSVC);
 
     let entries = expected_state_paths(&attrs, &paths).expect("expected paths");
     let xwin_entry = entries
@@ -122,7 +122,8 @@ fn prepare_state_archive_restores_to_a_different_soldr_root() {
     std::fs::write(&zlib_marker, b"zlib").expect("write zlib marker");
 
     let archive = tmp.path().join("prepared.tar.zst");
-    save_prepare_state(&archive, &source, "x86_64-unknown-linux-gnu").expect("save prepare state");
+    save_prepare_state(&archive, &source, TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
+        .expect("save prepare state");
 
     let restored = SoldrPaths::with_root(tmp.path().join("restored-soldr"));
     restore_prepare_state(&archive, &restored).expect("restore prepare state");
@@ -153,8 +154,8 @@ fn save_with_nothing_to_save_writes_no_archive_and_reports_no_saved_state() {
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let archive = tmp.path().join("prepared.tar.zst");
 
-    let outcome =
-        save_prepare_state(&archive, &paths, "aarch64-pc-windows-msvc").expect("save prepare");
+    let outcome = save_prepare_state(&archive, &paths, TargetTriple::AARCH64_PC_WINDOWS_MSVC)
+        .expect("save prepare");
 
     assert_eq!(outcome, PrepareSaveOutcome::NothingToSave);
     assert!(!archive.exists(), "no archive may be written");
@@ -175,8 +176,8 @@ fn save_with_state_reports_saved_state() {
     std::fs::write(&marker, b"sdk").expect("write marker");
     let archive = tmp.path().join("prepared.tar.zst");
 
-    let outcome =
-        save_prepare_state(&archive, &paths, "aarch64-pc-windows-msvc").expect("save prepare");
+    let outcome = save_prepare_state(&archive, &paths, TargetTriple::AARCH64_PC_WINDOWS_MSVC)
+        .expect("save prepare");
 
     assert_eq!(outcome, PrepareSaveOutcome::Saved);
     assert!(archive.metadata().expect("archive").len() > 0);

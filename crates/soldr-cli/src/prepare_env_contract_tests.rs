@@ -996,7 +996,8 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
             ],
             ..BlessedPrep::default()
         };
-        crate::target_lifecycle::clippy_batch::scope_linux_bundle_env(&mut prep.env, target);
+        let parsed_target = crate::core::TargetTriple::from_triple(target).expect("canonical");
+        crate::target_lifecycle::clippy_batch::scope_linux_bundle_env(&mut prep.env, parsed_target);
         guards.extend(
             prep.env
                 .iter()

@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::core::CommandEnvExt as _;
-use crate::core::{EnvFamily, EnvKey, EnvName, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan};
+use crate::core::{
+    EnvFamily, EnvKey, EnvName, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan, TargetSpec,
+    TargetTriple,
+};
 
 pub(crate) mod darwin_arch;
 mod links_provider;
@@ -144,11 +147,13 @@ pub async fn prepare(
     }
 
     let target_triple_canonical = target_triple.to_ascii_lowercase();
-    let target_triple = target_triple_canonical.as_str();
+    let target_spec = TargetSpec::parse(&target_triple_canonical)
+        .unwrap_or_else(|_| TargetSpec::from_stored(&target_triple_canonical));
+    let known_target = target_spec.as_known().copied();
     let mut prep = BlessedPrep::default();
 
     // ----------------------------- Windows MSVC ------------------------------
-    if should_prepare_xwin_for_target(target_triple) {
+    if let Some(msvc_target) = known_target.filter(|t| should_prepare_xwin_for_target_triple(*t)) {
         // Keep the shim for ring's literal `clang` calls. cc-rs gets the
         // SDK-configured, targeted clang-cl driver after provisioning.
         let shim_dir = install_clang_shim(paths)?;
@@ -162,7 +167,7 @@ pub async fn prepare(
         // supplied MSVC SDK env while keeping the clang shim active).
         let (llvm_result, xwin_result) = kernal_api::rt::tokio::join!(
             crate::fetch::ensure_llvm_toolchain(paths),
-            crate::fetch::xwin_cache::ensure_xwin_cache(paths, target_triple)
+            crate::fetch::xwin_cache::ensure_xwin_cache(paths, msvc_target.as_str())
         );
 
         let resource = crate::fetch::msvc_resources::ensure(
@@ -170,39 +175,40 @@ pub async fn prepare(
             llvm_result
                 .as_ref()
                 .map_err(|e| SoldrError::Other(e.to_string()))?,
-            target_triple,
+            msvc_target.as_str(),
         )
         .await?;
-        let _ = apply_llvm_toolchain_result(&mut prep, target_triple, llvm_result);
+        let _ = apply_llvm_toolchain_result(&mut prep, msvc_target, llvm_result);
 
-        configure_msvc_sdk(&mut prep, target_triple, xwin_result, &resource)?;
-        let tools = crate::cc_clang_cross::prepare(paths, target_triple).await?;
+        configure_msvc_sdk(&mut prep, msvc_target, xwin_result, &resource)?;
+        let tools = crate::cc_clang_cross::prepare_triple(paths, msvc_target).await?;
         let driver = tools.cc.with_file_name(format!(
-            "{target_triple}-clang-cl{}",
+            "{msvc_target}-clang-cl{}",
             crate::platform::executable::name::script_suffix()
         ));
-        add_msvc_tool_env(&mut prep, target_triple, &driver);
+        add_msvc_tool_env(&mut prep, msvc_target, &driver);
     }
 
     // --------------------------- Windows GNU GCC ----------------------------
-    if target_triple == crate::fetch::mingw_w64_gcc::MINGW_W64_GCC_TARGET {
-        let (mingw_bin, mingw_env) =
-            crate::fetch::mingw_w64_gcc::prepare_win_gnu_env(paths, target_triple).await?;
+    if known_target == Some(TargetTriple::X86_64_PC_WINDOWS_GNU) {
+        let (mingw_bin, mingw_env) = crate::fetch::mingw_w64_gcc::prepare_win_gnu_env(
+            paths,
+            TargetTriple::X86_64_PC_WINDOWS_GNU.as_str(),
+        )
+        .await?;
         prep.path_dirs.insert(0, mingw_bin);
         prep.merge_raw_env(&mingw_env);
     }
 
     // ------------------------------ Apple Darwin -----------------------------
-    if crate::core::TargetTriple::from_triple(target_triple)
-        .is_ok_and(crate::core::TargetTriple::is_darwin)
-    {
+    if let Some(darwin_target) = known_target.filter(|t| t.is_darwin()) {
         // soldr is a bootstrapping tool: it must provision the cross
         // toolchain itself, never lean on a host `apt install clang lld
         // llvm`. The darwin arm sets AR=llvm-ar / RANLIB=llvm-ranlib /
         // CC=clang / linker=clang -fuse-ld=lld — put the managed LLVM
         // binutils (from zackees/clang-tool-chain-bins) on PATH so those
         // resolve on a bare Linux runner (soldr#1309).
-        let managed_llvm_available = ensure_llvm_on_path(paths, &mut prep, target_triple).await;
+        let managed_llvm_available = ensure_llvm_on_path(paths, &mut prep, darwin_target).await;
 
         // Rust's packed Darwin debuginfo invokes `dsymutil` after linking.
         // Respect an explicit usable override before fetching the selective
@@ -232,7 +238,7 @@ pub async fn prepare(
 
         // Apple SDK fetch is the same code path `soldr prepare` uses,
         // so this is reuse rather than new logic.
-        match crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target_triple)).await {
+        match crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(darwin_target.as_str())).await {
             Ok(sdk) => {
                 let sdk_str = sdk.to_string_lossy().into_owned();
                 prep.sdkroot = Some(sdk.clone());
@@ -255,8 +261,8 @@ pub async fn prepare(
                 // System/Library/Frameworks/.
                 // Both per-arch — see `darwin_arch` for why the
                 // deployment target was not (soldr#2146).
-                let clang_arch_target = darwin_arch::clang_target(target_triple);
-                let min_os = darwin_arch::deployment_target(target_triple);
+                let clang_arch_target = darwin_arch::clang_target(darwin_target);
+                let min_os = darwin_arch::deployment_target(darwin_target);
                 let clang_base =
                     format!("clang --target={clang_arch_target} -isysroot {sdk_str} -mmacosx-version-min={min_os}");
                 let clangxx_base = format!(
@@ -310,21 +316,22 @@ pub async fn prepare(
                 } else {
                     ("ar", "ranlib")
                 };
+                let darwin_str = darwin_target.as_str();
                 let mut darwin_env = TargetEnvPlan::new();
                 darwin_env
                     .set_key(EnvKey::Sdkroot, sdk_str)
-                    .set_target_underscored(EnvFamily::Cc, target_triple, clang_base)
-                    .set_target_underscored(EnvFamily::Cxx, target_triple, clangxx_base)
-                    .set_target_underscored(EnvFamily::Ar, target_triple, ar_tool)
-                    .set_target_underscored(EnvFamily::Ranlib, target_triple, ranlib_tool)
-                    .set_target_underscored(EnvFamily::Cflags, target_triple, cflags)
-                    .set_target_underscored(EnvFamily::Cxxflags, target_triple, cxxflags)
-                    .set_target(EnvFamily::CargoTargetLinker, target_triple, "clang")
-                    .merge_target_rustflags(target_triple, &rustflags);
+                    .set_target_underscored(EnvFamily::Cc, darwin_str, clang_base)
+                    .set_target_underscored(EnvFamily::Cxx, darwin_str, clangxx_base)
+                    .set_target_underscored(EnvFamily::Ar, darwin_str, ar_tool)
+                    .set_target_underscored(EnvFamily::Ranlib, darwin_str, ranlib_tool)
+                    .set_target_underscored(EnvFamily::Cflags, darwin_str, cflags)
+                    .set_target_underscored(EnvFamily::Cxxflags, darwin_str, cxxflags)
+                    .set_target(EnvFamily::CargoTargetLinker, darwin_str, "clang")
+                    .merge_target_rustflags(darwin_str, &rustflags);
                 prep.merge_env_plan(&darwin_env);
             }
             Err(e) => {
-                eprintln!("soldr build: apple SDK unavailable for {target_triple}: {e}");
+                eprintln!("soldr build: apple SDK unavailable for {darwin_target}: {e}");
                 // Don't hard-fail; a caller-supplied SDKROOT may still satisfy the build.
             }
         }
@@ -338,7 +345,7 @@ pub async fn prepare(
     // unsupported triple, network failure), log + fall through — the
     // crate's vendored compile path still works.
     if !legacy_vendored_sys_opt_out() {
-        inject_sys_library_overrides(paths, target_triple, &mut prep, feature_args).await?;
+        inject_sys_library_overrides_for_spec(paths, &target_spec, &mut prep, feature_args).await?;
     }
 
     // ----------------------- managed cmake + ninja ---------------------------
@@ -353,10 +360,11 @@ pub async fn prepare(
 
 fn configure_msvc_sdk(
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: TargetTriple,
     xwin_result: Result<crate::core::BundleLocation, SoldrError>,
     resource: &std::path::Path,
 ) -> Result<(), SoldrError> {
+    let target_triple = target.as_str();
     match xwin_result {
         Ok(xwin_location) => {
             let cache_dir = xwin_location.as_path();
@@ -376,12 +384,10 @@ fn configure_msvc_sdk(
             }
 
             // Read the caller's CRT policy at dispatch (soldr#2794).
-            let linkage = requested_crt_linkage(target_triple);
-            let link_args = xwin_msvc_link_args(&xwin_location, target_triple, linkage)?;
+            let linkage = requested_crt_linkage(target);
+            let link_args = xwin_msvc_link_args_for(&xwin_location, target, linkage)?;
             let mut rustflags = RustFlags::from_whitespace(&link_args);
-            if crate::core::TargetTriple::from_triple(target_triple).ok()
-                == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
-            {
+            if target == TargetTriple::X86_64_PC_WINDOWS_MSVC {
                 rustflags.push_link_arg(
                     resource
                         .join("lib/windows/clang_rt.builtins-x86_64.lib")
@@ -395,7 +401,7 @@ fn configure_msvc_sdk(
             prep.merge_env_plan(&msvc_env);
         }
         Err(e) => {
-            eprintln!("soldr build: catalogue xwin-cache unavailable for {target_triple}: {e}");
+            eprintln!("soldr build: catalogue xwin-cache unavailable for {target}: {e}");
             eprintln!(
                 "soldr build: continuing without catalogue XWIN_CACHE_DIR — \
                      caller-supplied MSVC SDK env required (clang shim remains active)"
@@ -405,14 +411,14 @@ fn configure_msvc_sdk(
     Ok(())
 }
 
-fn add_msvc_tool_env(prep: &mut BlessedPrep, target: &str, driver: &Path) {
+fn add_msvc_tool_env(prep: &mut BlessedPrep, target: TargetTriple, driver: &Path) {
     // Keeps an explicit CC/CXX, replaces another soldr root's cc-driver.
     let compiler_env = crate::cc_clang_cross::msvc_compiler_env_from_process(target, driver);
     prep.merge_raw_env(&compiler_env);
     let mut tool_env = TargetEnvPlan::new();
     tool_env
-        .set_target_underscored(EnvFamily::Ar, target, "llvm-lib")
-        .set_target(EnvFamily::CargoTargetLinker, target, "lld-link");
+        .set_target_underscored(EnvFamily::Ar, target.as_str(), "llvm-lib")
+        .set_target(EnvFamily::CargoTargetLinker, target.as_str(), "lld-link");
     prep.merge_env_plan(&tool_env);
 }
 
@@ -789,74 +795,65 @@ fn legacy_vendored_sys_opt_out() -> bool {
         .unwrap_or(false)
 }
 
-/// Per-*-sys-crate catalogue substitution. Each block follows the same
-/// shape: call the consumer module's `ensure_<lib>_sysroot`, and on
-/// success push the override env vars. Failures are logged but never
-/// fatal — the *-sys crate's vendored compile remains the safety net.
+/// Per-*-sys-crate catalogue substitution. Failures are logged but never fatal.
+#[cfg(test)]
 pub(crate) async fn inject_sys_library_overrides(
     paths: &SoldrPaths,
     target_triple: &str,
     prep: &mut BlessedPrep,
     feature_args: &[String],
 ) -> Result<(), SoldrError> {
-    // All syslib env vars below are **target-scoped** via the
-    // `PKG_CONFIG_PATH_<triple>` naming convention pkg-config-rs
-    // honors. Unscoped `PKG_CONFIG_PATH` would leak into host
-    // build-script compilations (cargo runs build scripts with the
-    // same env it spawns cargo with), causing the host-side
-    // build_script_build link step for soldr-cli to try linking
-    // against the cross-target sysroot — e.g. `rust-lld: unable to
-    // find library -lzstd_static` when the catalogue path points
-    // at a Windows-format zstd dir but the host link runs on Linux.
-    //
-    // We also no longer set `ZSTD_SYS_USE_PKG_CONFIG=1` /
-    // `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` / `LZMA_API_STATIC=1`
-    // unconditionally — those flags are NOT target-scoped, so
-    // setting them globally forces every consumer (including the
-    // host build-script side of the same crate) to attempt
-    // pkg-config probing, which then matches against the leaked
-    // unscoped `PKG_CONFIG_PATH` and re-introduces the same link
-    // bug. The catalogue sysroot is still surfaced via the
-    // target-scoped `PKG_CONFIG_PATH_<triple>`; -sys crates that
-    // natively probe pkg-config-rs will find it for the cross
-    // target without us having to flip a global feature flag.
+    let target = TargetSpec::from_stored(target_triple);
+    inject_sys_library_overrides_for_spec(paths, &target, prep, feature_args).await
+}
+
+async fn inject_sys_library_overrides_for_spec(
+    paths: &SoldrPaths,
+    target: &TargetSpec,
+    prep: &mut BlessedPrep,
+    feature_args: &[String],
+) -> Result<(), SoldrError> {
+    let target_triple = target.as_str();
+    // All syslib env vars stay target-scoped (`PKG_CONFIG_PATH_<triple>`);
+    // unscoped `PKG_CONFIG_PATH` or global `*_USE_PKG_CONFIG` flags would leak
+    // cross-target sysroots into host build scripts.
 
     // zstd-sys → PKG_CONFIG_PATH_<triple>
     match crate::fetch::zstd_sysroot::ensure_zstd_sysroot(paths, target_triple).await {
-        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target_triple, &sysroot),
-        Err(e) => log_sys_unavailable("zstd", target_triple, &e),
+        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target, &sysroot),
+        Err(e) => log_sys_unavailable("zstd", target, &e),
     }
 
     // libsqlite3-sys → PKG_CONFIG_PATH_<triple>
     match crate::fetch::sqlite_sysroot::ensure_sqlite_sysroot(paths, target_triple).await {
-        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target_triple, &sysroot),
-        Err(e) => log_sys_unavailable("sqlite", target_triple, &e),
+        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target, &sysroot),
+        Err(e) => log_sys_unavailable("sqlite", target, &e),
     }
 
     // libmimalloc-sys → Cargo build-script override (not pkg-config;
     // it has no target-scoped env hook). Gated on who actually
     // provides `links = "mimalloc"` — see the module docs.
-    mimalloc_override::inject(paths, target_triple, prep, feature_args).await;
+    mimalloc_override::inject(paths, target, prep, feature_args).await;
 
     // libz-ng-sys → PKG_CONFIG_PATH_<triple>
     match crate::fetch::zlib_ng_sysroot::ensure_zlib_ng_sysroot(paths, target_triple).await {
-        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target_triple, &sysroot),
-        Err(e) => log_sys_unavailable("zlib-ng", target_triple, &e),
+        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target, &sysroot),
+        Err(e) => log_sys_unavailable("zlib-ng", target, &e),
     }
 
     // lzma-sys → PKG_CONFIG_PATH_<triple>
-    lzma_override::inject(paths, target_triple, prep, feature_args).await;
+    lzma_override::inject(paths, target, prep, feature_args).await;
 
     // bzip2-sys → PKG_CONFIG_PATH_<triple>
     match crate::fetch::bzip2_sysroot::ensure_bzip2_sysroot(paths, target_triple).await {
-        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target_triple, &sysroot),
-        Err(e) => log_sys_unavailable("bzip2", target_triple, &e),
+        Ok(sysroot) => prepend_pkg_config_path_for_target(prep, target, &sysroot),
+        Err(e) => log_sys_unavailable("bzip2", target, &e),
     }
 
     // openssl-sys → target-scoped `<T>_OPENSSL_{DIR,NO_VENDOR,STATIC}`
     // (+ PKG_CONFIG_PATH_<triple> off MSVC). Gated on `openssl-sys`
     // providing `links = "openssl"`; see the module docs (soldr#3246).
-    openssl_override::inject(paths, target_triple, prep, feature_args).await
+    openssl_override::inject(paths, target, prep, feature_args).await
 }
 
 /// Prepend `<sysroot>/lib/pkgconfig` to the **target-scoped**
@@ -865,10 +862,10 @@ pub(crate) async fn inject_sys_library_overrides(
 /// rationale in `inject_sys_library_overrides`.
 fn prepend_pkg_config_path_for_target(
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: &TargetSpec,
     sysroot: &std::path::Path,
 ) {
-    let key = EnvFamily::PkgConfigPath.target(target_triple);
+    let key = EnvFamily::PkgConfigPath.target(target.as_str());
     let pkgconfig_dir = sysroot.join("lib").join("pkgconfig");
     let new_entry = pkgconfig_dir.to_string_lossy().into_owned();
     let sep = crate::platform::host::facts::path_list_separator();
@@ -895,10 +892,10 @@ fn toml_string(value: &str) -> String {
     out
 }
 
-fn log_sys_unavailable(lib_name: &str, target_triple: &str, err: &SoldrError) {
+fn log_sys_unavailable(lib_name: &str, target: &TargetSpec, err: &SoldrError) {
     eprintln!(
         "soldr build: catalogue {lib_name} sysroot unavailable for \
-         {target_triple}: {err}"
+         {target}: {err}"
     );
     eprintln!(
         "soldr build: continuing — {lib_name}-sys will compile from its \
@@ -906,11 +903,15 @@ fn log_sys_unavailable(lib_name: &str, target_triple: &str, err: &SoldrError) {
     );
 }
 
+fn should_prepare_xwin_for_target_triple(target: TargetTriple) -> bool {
+    target.is_windows_msvc()
+        && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
+}
+
+#[cfg(test)]
 fn should_prepare_xwin_for_target(target_triple: &str) -> bool {
     let lower = target_triple.to_ascii_lowercase();
-    crate::core::TargetTriple::from_triple(&lower)
-        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
-        && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
+    TargetTriple::from_triple(&lower).is_ok_and(should_prepare_xwin_for_target_triple)
 }
 
 /// Install `soldr` under the multicall clang names at
@@ -935,15 +936,15 @@ fn should_prepare_xwin_for_target(target_triple: &str) -> bool {
 async fn ensure_llvm_on_path(
     paths: &SoldrPaths,
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: TargetTriple,
 ) -> bool {
     let result = crate::fetch::ensure_llvm_toolchain(paths).await;
-    apply_llvm_toolchain_result(prep, target_triple, result)
+    apply_llvm_toolchain_result(prep, target, result)
 }
 
 fn apply_llvm_toolchain_result(
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: TargetTriple,
     result: Result<PathBuf, SoldrError>,
 ) -> bool {
     match result {
@@ -956,7 +957,7 @@ fn apply_llvm_toolchain_result(
             true
         }
         Err(e) => {
-            eprintln!("soldr build: managed LLVM toolchain unavailable for {target_triple}: {e}");
+            eprintln!("soldr build: managed LLVM toolchain unavailable for {target}: {e}");
             eprintln!("soldr build: continuing — relying on any host clang/llvm/lld on PATH");
             false
         }

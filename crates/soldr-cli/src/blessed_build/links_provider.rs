@@ -28,7 +28,7 @@
 //! skips the substitution: that costs the prebuilt (the crate's own
 //! vendored compile still works) but can never mis-link.
 
-use crate::core::NonEmptyString;
+use crate::core::{NonEmptyString, TargetSpec};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,7 +65,7 @@ impl LinksProbeResult {
 }
 
 /// Resolve the provider of `links` for the graph rooted at
-/// `workspace_root`, built for `target` (empty string = no filter) with the
+/// `workspace_root`, built for `target` (`None` = no filter) with the
 /// given `feature_args` (the `--features` / `--all-features` /
 /// `--no-default-features` the caller is actually building with).
 ///
@@ -75,7 +75,7 @@ impl LinksProbeResult {
 pub(crate) fn resolve(
     workspace_root: &Path,
     links: &str,
-    target: &str,
+    target: Option<&TargetSpec>,
     feature_args: &[String],
 ) -> LinksProbeResult {
     match links_map(workspace_root, target, feature_args) {
@@ -127,11 +127,12 @@ pub(crate) fn prime_metadata_with_features_for_test(
 ) {
     let result = links_map_from_metadata_json(metadata_json);
     let cache = LINKS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let target_key = (!target.trim().is_empty()).then(|| TargetSpec::from_stored(target));
     let mut guard = cache.lock();
     guard.insert(
         (
             workspace_root.to_path_buf(),
-            target.to_string(),
+            target_key,
             feature_args.to_vec(),
         ),
         result,
@@ -146,17 +147,17 @@ type LinksMap = HashMap<String, BTreeSet<String>>;
     reason = "process-wide OnceLock cache keyed by (manifest, target, features)"
 )]
 static LINKS_CACHE: OnceLock<
-    Mutex<HashMap<(PathBuf, String, Vec<String>), Result<LinksMap, String>>>,
+    Mutex<HashMap<(PathBuf, Option<TargetSpec>, Vec<String>), Result<LinksMap, String>>>,
 > = OnceLock::new();
 
 fn links_map(
     workspace_root: &Path,
-    target: &str,
+    target: Option<&TargetSpec>,
     feature_args: &[String],
 ) -> Result<LinksMap, String> {
     let key = (
         workspace_root.to_path_buf(),
-        target.to_string(),
+        target.cloned(),
         feature_args.to_vec(),
     );
     let cache = LINKS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -178,7 +179,7 @@ fn links_map(
 
 fn probe_links_map(
     workspace_root: &Path,
-    target: &str,
+    target: Option<&TargetSpec>,
     feature_args: &[String],
 ) -> Result<LinksMap, String> {
     // Answer without a subprocess when there is plainly nothing to
@@ -213,7 +214,7 @@ fn has_lockfile(workspace_root: &Path) -> bool {
 fn build_metadata_command(
     cargo: &Path,
     workspace_root: &Path,
-    target: &str,
+    target: Option<&TargetSpec>,
     feature_args: &[String],
     offline_locked: bool,
 ) -> Command {
@@ -233,7 +234,7 @@ fn build_metadata_command(
                 } else {
                     crate::core::tools::cargo::OfflinePolicy::Online
                 },
-                filter_platform: (!target.is_empty()).then_some(target),
+                filter_platform: target.map(TargetSpec::as_str),
                 features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(
                     feature_args,
                 ),
@@ -251,7 +252,7 @@ fn build_metadata_command(
 fn run_metadata_probe(
     cargo: &Path,
     workspace_root: &Path,
-    target: &str,
+    target: Option<&TargetSpec>,
     feature_args: &[String],
     offline_locked: bool,
 ) -> Result<LinksMap, String> {
@@ -376,7 +377,8 @@ mod tests {
         // The point is that this returns promptly and does not depend
         // on a cargo binary being resolvable at all.
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let provider = resolve(tmp.path(), "mimalloc", "x86_64-pc-windows-msvc", &[]);
+        let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC);
+        let provider = resolve(tmp.path(), "mimalloc", Some(&target), &[]);
         match provider {
             LinksProbeResult::Failed(reason) => assert!(
                 reason.contains("no Cargo.toml"),
@@ -398,10 +400,11 @@ mod tests {
     #[test]
     fn metadata_probe_command_scrubs_global_rustflags_and_porcelain() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC);
         let command = build_metadata_command(
             Path::new("cargo"),
             dir.path(),
-            "x86_64-pc-windows-msvc",
+            Some(&target),
             &["--all-features".to_string()],
             true,
         );
