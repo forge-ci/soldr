@@ -114,23 +114,26 @@ pub struct ZccacheModeConfig {
     #[serde(default)]
     pub mode: Option<String>,
     /// Size cap for the embedded zccache artifact store, in gibibytes
-    /// (soldr#4028). `None` uses [`DEFAULT_ZCCACHE_MAX_SIZE_GB`]; `0`
-    /// restores zccache's dynamic disk-relative default. The
+    /// (soldr#4028, soldr#5768). `None` (the default) and `0` defer to
+    /// zccache's volume-aware dynamic budget (5% of the volume, clamped to
+    /// 40–200 GiB); any positive value sets an explicit fixed GiB cap. The
     /// `ZCCACHE_CACHE_SIZE_BYTES` / `ZCCACHE_CACHE_SIZE_PERCENT` env vars
     /// outrank this key.
     #[serde(default)]
     pub max_size_gb: Option<u64>,
 }
 
-/// Default embedded zccache artifact-store cap in GiB (soldr#4028). zccache's
-/// own default (5% of the volume, clamped to 40-200 GiB) let a single store
-/// reach 99 GiB on a large disk; a fixed cap keeps it bounded regardless of
-/// volume size while still holding several toolchains' worth of artifacts.
-pub const DEFAULT_ZCCACHE_MAX_SIZE_GB: u64 = 25;
+/// Default embedded zccache artifact-store cap in GiB (soldr#4028, soldr#5768).
+/// `0` delegates unset `[zccache].max_size_gb` to zccache's volume-aware
+/// dynamic budget (5% of volume capacity, clamped to 40–200 GiB) so large
+/// multi-worktree workstations are not artificially crushed to 25 GiB and
+/// forced into mid-build mass evictions. Explicit positive `max_size_gb` values
+/// in `config.toml` still take precedence.
+pub const DEFAULT_ZCCACHE_MAX_SIZE_GB: u64 = 0;
 
 impl ZccacheModeConfig {
     /// Configured artifact-store cap in bytes. `None` means "defer to
-    /// zccache's dynamic default" (the user set `max_size_gb = 0`).
+    /// zccache's dynamic volume-aware default" (unset or `max_size_gb = 0`).
     pub fn max_size_bytes(&self) -> Option<u64> {
         match self.max_size_gb.unwrap_or(DEFAULT_ZCCACHE_MAX_SIZE_GB) {
             0 => None,

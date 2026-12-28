@@ -14,12 +14,64 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::cache_lib::state_store::{BuildsDomain, DbPath};
 use crate::core::SoldrPaths;
 
 use super::{
-    atomic_write, daemon_policy_actions, legacy_zccache_outcome, measure_store, toolchain_backfill,
-    unix_millis, ComponentOutcome, MaintenanceContext, MaintenanceKind, MaintenanceStatus,
+    atomic_write, daemon_policy_actions, legacy_zccache_outcome, measure_store, state_db_purge,
+    toolchain_backfill, unix_millis, ComponentOutcome, MaintenanceContext, MaintenanceKind,
+    MaintenanceStatus,
 };
+
+#[cfg(test)]
+static TEST_HISTORY_MAX_BYTES_OVERRIDE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn build_safe_history_max_bytes() -> u64 {
+    #[cfg(test)]
+    {
+        let override_bytes =
+            TEST_HISTORY_MAX_BYTES_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        if override_bytes > 0 {
+            return override_bytes;
+        }
+    }
+    crate::daemon::history_gc::DEFAULT_MAX_BYTES
+}
+
+/// Enforce the 1 GiB history retention cap on completed (`.complete-v2`)
+/// archives while builds hold `build_active` (soldr#5768, T6-5).
+///
+/// Active/in-progress `.publishing-v2` archives are strictly preserved by
+/// `history_gc::sweep_yielding`, and one-time migrations / age eviction remain
+/// owned by the idle pass.
+pub(super) fn sweep_published_history_cap(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    now: SystemTime,
+    max_bytes: u64,
+    should_stop: &dyn Fn() -> bool,
+) -> ComponentOutcome {
+    if should_stop() {
+        return ComponentOutcome::default();
+    }
+    let history = crate::daemon::history_gc::sweep_yielding(
+        paths,
+        db_path,
+        &crate::daemon::history_gc::HistoryGcOptions {
+            now,
+            max_age: Duration::MAX,
+            max_bytes,
+            migrate_pre_redaction: false,
+        },
+        should_stop,
+    );
+    ComponentOutcome {
+        items_removed: history.size_removed as u64,
+        bytes_reclaimed: history.bytes_reclaimed,
+        error: (history.failed > 0).then(|| format!("{} history deletion errors", history.failed)),
+    }
+}
 
 /// Minimum cadence between automatic build-safe GC passes (1 hour).
 pub(super) const BUILD_SAFE_GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -195,6 +247,7 @@ pub(super) async fn run_deferred_build_safe_pass(
         return;
     }
     let paths = context.paths.clone();
+    let db_path = context.db_path.clone();
     let shutdown = Arc::clone(&context.shutdown);
     let work = context
         .activity
@@ -204,6 +257,8 @@ pub(super) async fn run_deferred_build_safe_pass(
                     None,
                     ComponentOutcome::default(),
                     BuildSafeGcOutcomes::default(),
+                    ComponentOutcome::default(),
+                    ComponentOutcome::default(),
                 );
             }
             let config = paths.load_config().unwrap_or_default();
@@ -216,11 +271,26 @@ pub(super) async fn run_deferred_build_safe_pass(
             let build_safe = run_if_due(&paths, now, force, &policy_actions, true, &|| {
                 shutdown.is_requested()
             });
-            (legacy, toolchain, build_safe)
+            // soldr#5768 (T6-5): enforce the 1 GiB cap on published archives
+            // during sustained builds without touching `.publishing` dirs.
+            let history = sweep_published_history_cap(
+                &paths,
+                &db_path,
+                now,
+                build_safe_history_max_bytes(),
+                &|| shutdown.is_requested(),
+            );
+            // soldr#5768 (T6-1): non-blocking PASSIVE WAL checkpoint across
+            // SQLite stores during active builds.
+            let wal_ckpt =
+                state_db_purge::checkpoint_all_wal_stores_passive(&paths, &db_path, &|| {
+                    shutdown.is_requested()
+                });
+            (legacy, toolchain, build_safe, history, wal_ckpt)
         })
         .await;
     match work {
-        Ok((legacy, toolchain, build_safe)) => {
+        Ok((legacy, toolchain, build_safe, history, wal_ckpt)) => {
             if let Some(outcome) = legacy {
                 status.legacy_zccache = outcome;
             }
@@ -229,6 +299,10 @@ pub(super) async fn run_deferred_build_safe_pass(
             status.cargo_targets = build_safe.cargo_targets;
             status.retired_versions = build_safe.retired_versions;
             status.pep517_targets = build_safe.pep517_targets;
+            status.history = history;
+            if let Some(error) = wal_ckpt.error {
+                status.daemon_events.error = Some(error);
+            }
         }
         Err(error) => {
             status.legacy_zccache.error = Some(format!("legacy_sweep_worker_failed: {error}"));
@@ -237,6 +311,7 @@ pub(super) async fn run_deferred_build_safe_pass(
             status.dylint_libraries.error = Some(format!("build_safe_gc_worker_failed: {error}"));
             status.cargo_targets.error = Some(format!("build_safe_gc_worker_failed: {error}"));
             status.retired_versions.error = Some(format!("build_safe_gc_worker_failed: {error}"));
+            status.history.error = Some(format!("build_safe_gc_worker_failed: {error}"));
         }
     }
 }
@@ -441,6 +516,122 @@ mod tests {
             .await;
             assert_eq!(due_again.cargo_targets.items_removed, 1, "{due_again:?}");
             assert!(!stale_again.exists());
+
+            drop(build);
+            drop(context);
+            if let Ok(service) = Arc::try_unwrap(service) {
+                service
+                    .shutdown(zccache::embedded::ShutdownMode::Graceful)
+                    .await
+                    .expect("shutdown");
+            }
+        });
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-5): `history_gc` enforces the byte cap
+    /// on published (`.complete-v2`) archives during `build_active`, while
+    /// leaving in-progress `.publishing-v2` archives untouched.
+    #[test]
+    fn run_once_enforces_history_cap_on_published_archives_during_build_active() {
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let paths = SoldrPaths::with_root(temp.path().join("owned"));
+            std::fs::create_dir_all(&paths.root).expect("root");
+            let day = Duration::from_secs(24 * 60 * 60);
+            let t0 = UNIX_EPOCH + 200 * day;
+            let t0_ms = t0.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+
+            let builds_db = crate::cache_lib::builds_db(&paths);
+            let history_root = crate::daemon::history_gc::history_root(&paths);
+            // Seed 6 published archives (~16 KiB each = ~96 KiB) plus 1 active
+            // `.publishing-v2` archive that must never be evicted.
+            let payload = vec![b'h'; 16 * 1024];
+            for id in 1..=6_u64 {
+                let dir = history_root.join(id.to_string());
+                std::fs::create_dir_all(&dir).expect("archive dir");
+                std::fs::write(dir.join("compile_journal.jsonl"), &payload).expect("payload");
+                crate::daemon::history_gc::mark_history_complete(&dir).expect("mark complete");
+                crate::daemon::db::upsert_build(
+                    &builds_db,
+                    &crate::daemon::protocol::BuildRecord {
+                        session_id: id,
+                        repo_root: "/repo".into(),
+                        started_at_ms: t0_ms - (10 - id as i64) * 60_000,
+                        ended_at_ms: Some(t0_ms - (10 - id as i64) * 60_000 + 5_000),
+                        exit_code: Some(0),
+                        total_wall_ms: Some(5_000),
+                        crate_count: 1,
+                        slowest_crate_us: None,
+                        slowest_crate_name: None,
+                        cache_summary: None,
+                        log_paths: None,
+                        miss_reasons: Vec::new(),
+                    },
+                )
+                .expect("seed build row");
+            }
+            let active_dir = history_root.join("999");
+            std::fs::create_dir_all(&active_dir).expect("active dir");
+            std::fs::write(active_dir.join("compile_journal.jsonl"), &payload).expect("active");
+            crate::daemon::history_gc::mark_history_publishing(&active_dir)
+                .expect("mark publishing");
+
+            let service = Arc::new(
+                SoldrZccacheService::start(&paths)
+                    .await
+                    .expect("start embedded zccache service"),
+            );
+            let context = MaintenanceContext {
+                paths: paths.clone(),
+                db_path: builds_db,
+                compile_service: Arc::clone(&service),
+                shutdown: Arc::new(ShutdownSignal::default()),
+                activity: MaintenanceActivity::default(),
+            };
+
+            struct ResetOverride;
+            impl Drop for ResetOverride {
+                fn drop(&mut self) {
+                    TEST_HISTORY_MAX_BYTES_OVERRIDE.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            // Cap to 40 KiB so oldest published archives must be pruned while
+            // keeping the newest published archive(s) and the active publishing dir.
+            TEST_HISTORY_MAX_BYTES_OVERRIDE.store(40 * 1024, std::sync::atomic::Ordering::Relaxed);
+            let _reset = ResetOverride;
+
+            let build = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 14)
+                .expect("build lease");
+            let deferred = run_once(&context, MaintenanceKind::Pressure, t0).await;
+            assert_eq!(deferred.deferred_reason.as_deref(), Some("build_active"));
+            assert_eq!(deferred.history.error, None, "{deferred:?}");
+            assert!(
+                deferred.history.items_removed >= 4,
+                "oldest published archives must be evicted under build_active: {:?}",
+                deferred.history
+            );
+            assert!(
+                deferred.history.bytes_reclaimed >= 4 * 16 * 1024,
+                "{:?}",
+                deferred.history
+            );
+            assert!(
+                !history_root.join("1").exists(),
+                "oldest published archive must be removed"
+            );
+            assert!(
+                history_root.join("6").is_dir(),
+                "newest published archive must be retained"
+            );
+            assert!(
+                active_dir.is_dir(),
+                "in-progress .publishing archive must never be evicted"
+            );
 
             drop(build);
             drop(context);

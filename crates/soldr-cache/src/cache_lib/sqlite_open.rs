@@ -393,6 +393,61 @@ pub fn idle_wal_checkpoint_passive_in(
     conn.idle_wal_checkpoint_passive(should_yield)
 }
 
+/// Default `-wal` size threshold above which confirmed-idle maintenance runs a
+/// bounded `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim dead high-water WAL
+/// tails (soldr#5768, T6-2).
+pub const IDLE_WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Short busy timeout for idle WAL truncation so an arriving reader/writer is
+/// never stalled behind a `TRUNCATE` checkpoint.
+const IDLE_WAL_TRUNCATE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Confirmed-idle WAL truncation boundary (soldr#5768, T6-2).
+///
+/// The ONLY production site permitted to execute `PRAGMA wal_checkpoint(TRUNCATE)`
+/// (enforced by `state_store_tests::no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_truncate`).
+///
+/// Immediately yields (`Ok(false)`) when `should_yield()` is true or the `-wal`
+/// sidecar is missing / at or below `max_bytes`. Uses a short 50 ms busy
+/// timeout so concurrent readers/writers are never blocked; busy contention
+/// yields cleanly as `Ok(false)`.
+pub fn idle_wal_truncate_if_oversized(
+    db_path: &Path,
+    max_bytes: u64,
+    should_yield: &dyn Fn() -> bool,
+) -> rusqlite::Result<bool> {
+    if should_yield() {
+        return Ok(false);
+    }
+    let wal_path = sidecar_path(db_path, "-wal");
+    let wal_len = match std::fs::metadata(&wal_path) {
+        Ok(meta) => meta.len(),
+        Err(_) => return Ok(false),
+    };
+    if wal_len <= max_bytes {
+        return Ok(false);
+    }
+    let conn = match open_read_write(db_path, IDLE_WAL_TRUNCATE_BUSY_TIMEOUT) {
+        Ok(conn) => conn,
+        Err(error) if is_busy(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if should_yield() {
+        return Ok(false);
+    }
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        Ok((
+            row.get::<_, i32>(0)?,
+            row.get::<_, i32>(1)?,
+            row.get::<_, i32>(2)?,
+        ))
+    }) {
+        Ok((busy, _log_frames, _checkpointed)) => Ok(busy == 0),
+        Err(error) if is_busy(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Open an in-memory read-write SQLite database configured with
 /// `TransactionBehavior::Immediate`, wrapped as a [`WalReadWriteConn`].
 pub fn open_in_memory_with_setup(
@@ -789,6 +844,102 @@ mod tests {
         .expect("open db");
         assert!(!idle_wal_checkpoint_passive_in(&conn, &|| true).expect("yield"));
         assert!(idle_wal_checkpoint_passive_in(&conn, &|| false).expect("checkpoint"));
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-2): `idle_wal_checkpoint_passive_in`
+    /// backfills frames without shrinking an oversized `-wal` high-water tail,
+    /// whereas `idle_wal_truncate_if_oversized` truncates `-wal` safely when
+    /// idle and yields without blocking when a concurrent reader holds a read
+    /// snapshot.
+    #[test]
+    fn idle_wal_truncate_if_oversized_shrinks_dead_tail_and_yields_to_readers() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("oversized.sqlite3");
+        let wal_path = sidecar_path(&db_path, "-wal");
+        let writer = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch(
+                "PRAGMA wal_autocheckpoint = 0; \
+                 CREATE TABLE IF NOT EXISTS blob_kv (k INTEGER PRIMARY KEY, v BLOB);",
+            )
+        })
+        .expect("open writer");
+        writer
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .expect("no ckpt on close");
+
+        // Grow the WAL past 2 MiB with autocheckpoint disabled to simulate a
+        // high-water tail left after a heavy write burst.
+        let payload = vec![0xAB_u8; 4_096];
+        writer
+            .write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+                let mut stmt = tx.prepare_cached("INSERT INTO blob_kv(k, v) VALUES(?1, ?2)")?;
+                for i in 0..600_i64 {
+                    stmt.execute(rusqlite::params![i, payload.as_slice()])?;
+                }
+                Ok(())
+            })
+            .expect("seed burst");
+        let wal_before = std::fs::metadata(&wal_path).expect("wal exists").len();
+        assert!(
+            wal_before > 2 * 1024 * 1024,
+            "expected oversized WAL before checkpoint, got {wal_before}"
+        );
+
+        // PASSIVE checkpoint backfills into the main DB but leaves the dead
+        // high-water tail pinned on disk.
+        assert!(idle_wal_checkpoint_passive_in(&writer, &|| false).expect("passive"));
+        let wal_after_passive = std::fs::metadata(&wal_path).expect("wal exists").len();
+        assert!(
+            wal_after_passive >= wal_before,
+            "PASSIVE checkpoint does not shrink -wal tail ({wal_after_passive} vs {wal_before})"
+        );
+
+        // Yield check prevents touching the DB when active.
+        assert!(
+            !idle_wal_truncate_if_oversized(&db_path, 512 * 1024, &|| true)
+                .expect("yield returns false")
+        );
+
+        // Concurrent reader holding a read snapshot pinned to an older WAL frame
+        // (before a newer write commits) causes clean non-blocking yield
+        // (`Ok(false)`) without blocking or erroring.
+        let reader = open_read_only(&db_path, DEFAULT_BUSY_TIMEOUT).expect("open reader");
+        let reader_blocked_truncate = reader
+            .with_read_snapshot(|ro| {
+                let count: i64 =
+                    ro.query_row("SELECT COUNT(*) FROM blob_kv", [], |row| row.get(0))?;
+                assert_eq!(count, 600);
+                // Commit one more frame while `ro` holds its pre-write snapshot
+                // so SQLite cannot reset/truncate the WAL past `ro`'s read mark.
+                writer.write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+                    tx.execute(
+                        "INSERT INTO blob_kv(k, v) VALUES(?1, ?2)",
+                        rusqlite::params![601_i64, payload.as_slice()],
+                    )?;
+                    Ok(())
+                })?;
+                idle_wal_truncate_if_oversized(&db_path, 512 * 1024, &|| false)
+            })
+            .expect("truncate under active reader must yield cleanly");
+        assert!(
+            !reader_blocked_truncate,
+            "truncate must yield rather than block an active WAL reader"
+        );
+        drop(reader);
+
+        // With readers gone and idle, oversized `-wal` shrinks to <= threshold (0).
+        let truncated = idle_wal_truncate_if_oversized(&db_path, 512 * 1024, &|| false)
+            .expect("idle truncate succeeds");
+        assert!(truncated, "idle truncate should succeed when uncontended");
+        let wal_after_truncate = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+        assert!(
+            wal_after_truncate <= 512 * 1024,
+            "expected truncated WAL <= 512 KiB, got {wal_after_truncate}"
+        );
+        drop(writer);
     }
 
     #[test]

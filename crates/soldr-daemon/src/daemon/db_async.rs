@@ -25,16 +25,23 @@
 //! removed database file is reopened instead of served from a stale handle.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::cache_lib::state_db::{StateDb, StateDbError};
 use crate::cache_lib::state_store::{
-    BuildsDomain, CookDomain, DbPath, EventsDomain, StateDbHandle,
+    idle_wal_checkpoint_passive_in, BuildsDomain, CookDomain, DbPath, EventsDomain, StateDbHandle,
 };
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
 use crate::daemon::db;
 use crate::platform::sync::Mutex;
+
+/// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on `builds.sqlite3`
+/// every N pooled operations (soldr#5768, T6-1) so sustained build-record
+/// writes stay bounded even if a long-lived reader briefly delays SQLite's
+/// built-in `wal_autocheckpoint`.
+const BUILDS_CHECKPOINT_EVERY_OPS: u64 = 64;
 
 /// Idle connections kept per database. Handlers rarely overlap on one
 /// database; the cap bounds what a burst leaves open.
@@ -47,11 +54,16 @@ pub(crate) const IDLE_CLOSE: Duration = Duration::from_secs(30);
 /// Opens one connection of a pool's database.
 pub(crate) type Opener<T, E> = fn(&Path) -> Result<T, E>;
 
+/// Periodic non-blocking maintenance hook executed on a pooled connection.
+pub(crate) type MaintenanceHook<T> = fn(&T);
+
 /// Connections to one database, reused across requests.
 pub(crate) struct HandlePool<T, E> {
     path: PathBuf,
     open: Opener<T, E>,
     idle: Mutex<Vec<(T, Instant)>>,
+    ops_completed: AtomicU64,
+    periodic_maintenance: Option<(u64, MaintenanceHook<T>)>,
 }
 
 /// One request's use of a pooled connection. The connection opens on the
@@ -95,6 +107,23 @@ impl<T, E> HandlePool<T, E> {
             path,
             open,
             idle: Mutex::new(Vec::new()),
+            ops_completed: AtomicU64::new(0),
+            periodic_maintenance: None,
+        })
+    }
+
+    pub(crate) fn with_periodic_maintenance(
+        path: PathBuf,
+        open: Opener<T, E>,
+        every_ops: u64,
+        hook: MaintenanceHook<T>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            open,
+            idle: Mutex::new(Vec::new()),
+            ops_completed: AtomicU64::new(0),
+            periodic_maintenance: (every_ops > 0).then_some((every_ops, hook)),
         })
     }
 
@@ -114,8 +143,16 @@ impl<T, E> HandlePool<T, E> {
     /// `work` closes the connection rather than pooling it.
     pub(crate) fn run_blocking<R>(&self, work: impl FnOnce(&T) -> Result<R, E>) -> Result<R, E> {
         let mut lease = self.lease();
-        let result = work(lease.get()?);
-        if result.is_err() {
+        let handle = lease.get()?;
+        let result = work(handle);
+        if result.is_ok() {
+            if let Some((every_ops, hook)) = self.periodic_maintenance {
+                let op = self.ops_completed.fetch_add(1, Ordering::Relaxed) + 1;
+                if op.is_multiple_of(every_ops) {
+                    hook(handle);
+                }
+            }
+        } else {
             lease.discard();
         }
         result
@@ -202,13 +239,22 @@ impl RequestDbs {
     /// Pools for `paths`. Nothing opens until a request leases a connection.
     pub(crate) fn new(paths: RequestDbPaths) -> Self {
         Self {
-            builds: HandlePool::new(paths.builds.as_path().to_path_buf(), open_builds),
+            builds: HandlePool::with_periodic_maintenance(
+                paths.builds.as_path().to_path_buf(),
+                open_builds,
+                BUILDS_CHECKPOINT_EVERY_OPS,
+                checkpoint_builds_passive_hook,
+            ),
             events: HandlePool::new(paths.events.as_path().to_path_buf(), open_events),
             cook: HandlePool::new(paths.cook, crate::cache_lib::cook_index::open_handle),
             targets: HandlePool::new(paths.targets, TargetRegistry::open),
             cli_state: HandlePool::new(paths.cli_state, StateDb::open),
         }
     }
+}
+
+fn checkpoint_builds_passive_hook(db: &StateDbHandle<BuildsDomain>) {
+    let _ = idle_wal_checkpoint_passive_in(db, &|| false);
 }
 
 fn open_builds(path: &Path) -> Result<StateDbHandle<BuildsDomain>, RegistryError> {
@@ -380,5 +426,67 @@ mod tests {
         assert!(stripped.contains("fn keep()"));
         assert!(stripped.contains("fn also_keep()"));
         assert!(!stripped.contains("drop_me"));
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-1): pooled `RequestDbs.builds` keeps
+    /// `builds.sqlite3-wal` bounded under sustained writes via bounded
+    /// autocheckpoint + periodic PASSIVE checkpoints without `SQLITE_BUSY`.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn builds_pool_keeps_wal_bounded_under_sustained_writes() {
+        use crate::cache_lib::state_store::WAL_JOURNAL_SIZE_LIMIT_BYTES;
+        use crate::daemon::protocol::BuildRecord;
+
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
+        std::fs::create_dir_all(&paths.root).expect("root");
+        let builds_path = crate::cache_lib::builds_db(&paths);
+        let dbs = RequestDbs::new(RequestDbPaths {
+            builds: builds_path.clone(),
+            events: crate::cache_lib::events_db(&paths),
+            cook: crate::cache_lib::cook_db_path(&paths),
+            targets: crate::cache_lib::targets_db_path(&paths),
+            cli_state: crate::cache_lib::state_db_path(&paths),
+        });
+        let _lease = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 77)
+            .expect("build lease");
+
+        let padding = "r".repeat(2_048);
+        for i in 0..400_u64 {
+            let repo = format!("/{padding}/repo-{i}");
+            dbs.builds
+                .run(move |db| {
+                    db::upsert_build_in(
+                        db,
+                        &BuildRecord {
+                            session_id: i + 1,
+                            repo_root: repo,
+                            started_at_ms: 1_000 + i as i64,
+                            ended_at_ms: Some(2_000 + i as i64),
+                            exit_code: Some(0),
+                            total_wall_ms: Some(1_000),
+                            crate_count: 10,
+                            slowest_crate_us: Some(500),
+                            slowest_crate_name: Some("demo".into()),
+                            cache_summary: None,
+                            log_paths: None,
+                            miss_reasons: Vec::new(),
+                        },
+                    )
+                })
+                .await
+                .expect("upsert build");
+        }
+        assert!(dbs
+            .builds
+            .run(|db| idle_wal_checkpoint_passive_in(db, &|| false).map_err(RegistryError::from))
+            .await
+            .expect("passive ckpt"));
+
+        let wal_path = dir.path().join("soldr").join("builds.sqlite3-wal");
+        let wal_len = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+        assert!(
+            wal_len <= WAL_JOURNAL_SIZE_LIMIT_BYTES as u64,
+            "builds.sqlite3-wal must stay bounded <= 16 MiB under build_active, got {wal_len}"
+        );
     }
 }
