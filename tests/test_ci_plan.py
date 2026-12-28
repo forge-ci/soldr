@@ -221,12 +221,29 @@ def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group(
     )
     assert unattested_mq.skip_attested_lint is False
 
-    # Full mode (ci-full), push to main, schedule, and dispatch never skip lint.
+    # Non-full pushes to main run full hosted `Lint` (`run_lint_full_steps=True`)
+    # before `build-linux-x64` (`needs: [ci-mode, lint]`), so omitting duplicate
+    # Step 1 inside Linux x64 preserves 100% coverage while saving ~5.5m (soldr#5692).
+    for push_mode in ("minimal", "test"):
+        main_push = PLAN.compute_ci_plan(
+            _inp(
+                mode=push_mode,
+                event="push",
+                ref="refs/heads/main",
+                owner_verified="",
+            )
+        )
+        assert main_push.run_lint is True
+        assert main_push.run_lint_full_steps is True
+        assert main_push.run_build_linux_x64_serial is True
+        assert main_push.skip_attested_lint is True
+
+    # Full mode (ci-full), push in full mode, schedule, dispatch, and closed PRs never skip lint.
     for case in (
         _inp(mode="full", event="pull_request", owner_verified="true"),
         _inp(mode="full", event="pull_request", owner_verified="false"),
         _inp(mode="full", event="merge_group", gate_skip_lint=True),
-        _inp(mode="test", event="push", ref="refs/heads/main", owner_verified="true"),
+        _inp(mode="full", event="push", ref="refs/heads/main", owner_verified="true"),
         _inp(mode="full", event="schedule", ref="refs/heads/main"),
         _inp(mode="full", event="workflow_dispatch", ref="refs/heads/main"),
         _inp(

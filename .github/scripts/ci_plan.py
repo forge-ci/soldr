@@ -784,17 +784,25 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         if not run_build_linux_x64_serial
         else (ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS)
     )
-    # soldr#5441: omit duplicate Rust lint stages inside Linux x64 ci-test only
-    # on non-full PR / merge_group runs where lint was already proven by
-    # owner-attestation/local-gate (`skip_lint`) or hosted `Lint`
-    # (`owner_unattested`). External PRs (where `Lint` runs py-static + guards
-    # only), `ci-full`, `push` to main, schedules, and dispatches keep the full
-    # ci-test DAG.
+    # soldr#5441, soldr#5692: omit duplicate Rust lint stages inside Linux x64
+    # ci-test on non-full runs where full Rust lint was already proven:
+    # - PR / merge_group: owner-attestation/local-gate (`skip_lint`) or hosted
+    #   full `Lint` (`owner_unattested`).
+    # - Push to main (non-full): hosted `Lint` runs `run_lint_full_steps=True`
+    #   and `build-linux-x64` (`needs: [ci-mode, lint]`) starts only after it
+    #   succeeds, so re-running Step 1 (`5m 31s`) inside Linux x64 is redundant.
+    # External PRs (py-static + guards only), unattested merge_group, `ci-full`,
+    # schedules, and dispatches keep the full ci-test DAG.
     skip_attested_lint = (
         (not is_closed)
         and (inp.mode is not CiModeKind.FULL)
-        and (inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP))
-        and (skip_lint or owner_unattested)
+        and (
+            (
+                inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+                and (skip_lint or owner_unattested)
+            )
+            or (inp.event is CiEventKind.PUSH and run_lint and run_lint_full_steps)
+        )
     )
     # soldr#5475: exclude `soldr-ui` and disable `soldr-cli`'s default `ui`
     # feature on non-full PR / merge_group Linux CI runs when no UI crate or
