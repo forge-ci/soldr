@@ -839,3 +839,10 @@ def test_hosted_lint_builds_headless_driver_in_workspace_and_restores_dylint_see
         < lint_job.index("Attach restored Dylint trees to the node cache slot")
         < lint_job.index("Local gate (lint lane)")
     )
+
+
+def test_bootstrap_driver_build_sets_soldr_canonical_off() -> None:
+    # soldr#5586 / #5669 (FLAKE-03): suppress pre-0.9.71 bootstrap
+    # `off-profile cargo invocation` warnings on the driver build step.
+    body = _step_body(WORKFLOW.read_text(encoding="utf-8"), CI_TEST_DRIVER)
+    assert 'SOLDR_CANONICAL: "off"' in body

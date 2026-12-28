@@ -98,6 +98,14 @@ on:
           JSON matrix of nextest partition labels and values. Multiple shards
           run on fresh workers so fixture-local caches stay disk-bounded while
           the union still replays the complete archive.
+      run_reld_live_fetch:
+        type: boolean
+        required: false
+        default: false
+        description: >-
+          soldr#5669 (F2-02): run `ci/reld_live_fetch_probe.py` against the
+          packaged target-native soldr binary on this same runner allocation
+          instead of acquiring a second hosted macOS runner.
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN:
         required: false
@@ -417,6 +425,11 @@ jobs:
       - name: Verify pinned Rust toolchain
         if: ${{ inputs.target_execution != 'x86_64-recovery' }}
         shell: bash
+        env:
+          # soldr#5669 (F2-10): isolate toolchain verification from the shared
+          # runner cache root (/opt/forge-cache/soldr on Dell hosts) so parallel
+          # musl shards never collide on root ownership.
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-verify-toolchain
         run: |
           set -euo pipefail
           compiler_version=$(python .github/scripts/run_target_command.py --execution '${{ inputs.target_execution }}' -- "$SOLDR_BIN" rustc -vV)
@@ -872,6 +885,17 @@ jobs:
           path: ${{ runner.temp }}/pep517-soldr-logs
           if-no-files-found: ignore
           retention-days: 14
+
+      # soldr#5669 (F2-02): fold the live SOLDR_LINKER=reld fetch + link probe
+      # into the macOS ARM64 target-run allocation instead of acquiring a second
+      # hosted macos-15 VM.
+      - name: Live SOLDR_LINKER=reld fetch + link probe
+        if: ${{ inputs.run_reld_live_fetch && matrix.replay.run_followup && inputs.target_execution != 'x86_64-recovery' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset CARGO RUSTC
+          python ci/reld_live_fetch_probe.py --soldr-bin "$SOLDR_BIN"
 
       - name: Upload target-run diagnostics
         if: always()

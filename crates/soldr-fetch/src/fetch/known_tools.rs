@@ -240,18 +240,19 @@ pub const KNOWN_TOOLS: &[ToolSpec] = &[
     // `cargo-machete` — https://github.com/bnjbvr/cargo-machete.
     // Tags are `vX.Y.Z`; asset names embed the version
     // (`cargo-machete-vX.Y.Z-<triple>.tar.gz`).
-    // Audited 2026-10-12 (v0.9.2): x86_64 Linux is musl-only, which the
-    // asset matcher accepts for a gnu target; there is no
+    // Audited 2026-12-27 (v0.10.1, soldr#5669 FLAKE-05): pinned so cold CI
+    // runners and `policy_prefetch` resolve an exact release tag instead of
+    // hitting live `api.github.com/.../releases/latest`. Linux assets are
+    // musl-only, which the asset matcher accepts for gnu targets; there is no
     // `aarch64-pc-windows-msvc` asset, so that target falls through to the
-    // next resolver. Pinned by `github::tests::
-    // known_tools_audited_release_assets_select_documented_targets`.
+    // next resolver.
     ToolSpec {
         crate_name: "cargo-machete",
         cargo_subcommand: Some("machete"),
         binary_name: "cargo-machete",
         repo: Some(("bnjbvr", "cargo-machete")),
         tag_prefix: None,
-        pinned_version: None,
+        pinned_version: Some(CARGO_MACHETE_PINNED_VERSION),
         wraps_inner_cargo_build: false, // filesystem + regex scan, no compilation
     },
     // Dylint, web/wasm, and cache tools.
@@ -416,6 +417,11 @@ pub const CARGO_CHEF_PINNED_VERSION: &str = "0.1.73";
 /// Keep this synchronized with the cargo-nextest Catalog published by
 /// soldr-toolchain so target-run never resolves a moving latest release.
 pub const CARGO_NEXTEST_PINNED_VERSION: &str = "0.9.140";
+
+/// Pinned `cargo-machete` release used by `soldr cargo machete` and
+/// `ci-test` policy prefetch so cold runners do not hit live
+/// `api.github.com/.../releases/latest` (soldr#5669 FLAKE-05).
+pub const CARGO_MACHETE_PINNED_VERSION: &str = "0.10.1";
 
 pub fn lookup_by_crate(crate_name: &str) -> Option<&'static ToolSpec> {
     KNOWN_TOOLS.iter().find(|t| t.crate_name == crate_name)
@@ -683,6 +689,8 @@ mod tests {
         assert_eq!(machete.cargo_subcommand, Some("machete"));
         assert_eq!(machete.binary_name, "cargo-machete");
         assert_eq!(machete.repo, Some(("bnjbvr", "cargo-machete")));
+        assert_eq!(machete.pinned_version, Some(CARGO_MACHETE_PINNED_VERSION));
+        assert_eq!(CARGO_MACHETE_PINNED_VERSION, "0.10.1");
         assert_eq!(
             lookup_by_cargo_subcommand("machete").map(|s| s.crate_name),
             Some("cargo-machete")

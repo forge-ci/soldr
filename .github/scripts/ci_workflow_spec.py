@@ -374,6 +374,7 @@ def build_contract() -> CiWorkflowContract:
             WithInputExpectation(
                 "build-linux-x64-mq", "headless", headless_ci_test.as_gha()
             ),
+            WithInputExpectation("e2e-macos-arm64", "run_reld_live_fetch", "true"),
         ),
         lint_full_steps_expr=run_lint_full_steps.as_gha(),
         lint_full_steps_always_expr=f"${{{{ always() && {run_lint_full_steps.raw} }}}}",

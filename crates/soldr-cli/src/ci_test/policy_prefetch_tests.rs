@@ -110,4 +110,15 @@ fn the_prefetch_version_rule_is_the_front_doors() {
         crate::cargo_front_door::managed_subcommand_version(nextest),
         crate::fetch::VersionSpec::Exact(ref exact) if exact == pin
     ));
+    // soldr#5669 (FLAKE-05): cargo-machete is pinned so policy_prefetch
+    // resolves an exact tag instead of live /releases/latest.
+    let machete = crate::fetch::lookup_by_cargo_subcommand("machete").expect("machete is managed");
+    let machete_pin = machete
+        .pinned_version
+        .expect("cargo-machete carries a registry pin");
+    assert_eq!(machete_pin, crate::fetch::CARGO_MACHETE_PINNED_VERSION);
+    assert!(matches!(
+        crate::cargo_front_door::managed_subcommand_version(machete),
+        crate::fetch::VersionSpec::Exact(ref exact) if exact == machete_pin
+    ));
 }

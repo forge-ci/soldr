@@ -39,15 +39,11 @@ def test_hosted_macos_runner_labels_are_confined_to_opt_in_and_release() -> None
         # Sorted by workflow filename.
         # Note: auto-release.yml smoke_macos_arm64 uses an overridable runner
         # input defaulting to macos-15 (soldr#5403).
+        # soldr#5669 (F2-02): reld live-fetch probe is folded into
+        # e2e-macos-arm64 so ci.yml acquires only one macos-15 runner.
         "auto-release.yml: runs-on: macos-15-intel",
         "ci.yml: runs_on: macos-15-intel",
         "ci.yml: runs_on: macos-15",
-        # soldr#3276 §6: reld live-fetch evidence job. Uses the same hosted
-        # macos-15 runner the existing full-mode macOS e2e lanes already use
-        # (this job depends on e2e-macos-arm64-build and only runs when that
-        # succeeded), so it adds no new runner exposure beyond what full CI
-        # already provisions.
-        "ci.yml: runs-on: macos-15",
     ]
     release_text = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     assert (

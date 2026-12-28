@@ -512,6 +512,11 @@ jobs:
           # (the retired soldr#3043 cargo-chef cook did, runs 33909213118 and
           # 33913622408) cannot swap the driver mid-lane.
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          # soldr#5586 / soldr#5669 (FLAKE-03): pre-0.9.71 fleet bootstrap
+          # soldr emits `off-profile cargo invocation` warnings on the bootstrap
+          # driver build step. Disable canonical-profile enforcement on this
+          # bootstrap step until >= 0.9.71 rolls out to the fleet.
+          SOLDR_CANONICAL: "off"
         run: |
           # setup-soldr's bootstrap writes its historical ci-tests=1 caps
           # through GITHUB_ENV. This lane deliberately leaves both knobs unset

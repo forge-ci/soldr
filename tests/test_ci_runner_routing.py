@@ -443,9 +443,9 @@ def test_cancel_run_sentinels_scope_failure_to_direct_dependency() -> None:
 
 
 def test_macos_15_jobs_do_not_race_concurrently_on_same_build() -> None:
-    # soldr#5011: serialize macos-15 jobs so e2e-macos-arm64 and
-    # reld-live-fetch-macos-arm64 do not compete for the same hosted runner
-    # pool simultaneously after e2e-macos-arm64-build finishes.
+    # soldr#5011, #5669 (F2-02): reld_live_fetch_probe.py is folded into
+    # e2e-macos-arm64 so CI acquires only ONE hosted macos-15 runner per full
+    # run instead of two sequential macos-15 jobs.
     jobs = _jobs("ci.yml")
     macos_15_jobs = sorted(
         job_id
@@ -453,12 +453,8 @@ def test_macos_15_jobs_do_not_race_concurrently_on_same_build() -> None:
         if job.get("runs-on") == "macos-15"
         or (job.get("with") or {}).get("runs_on") == "macos-15"
     )
-    assert {"e2e-macos-arm64", "reld-live-fetch-macos-arm64"} <= set(macos_15_jobs)
-    for i, left in enumerate(macos_15_jobs):
-        for right in macos_15_jobs[i + 1 :]:
-            assert left in _ancestors(jobs, right) or right in _ancestors(jobs, left), (
-                f"ci.yml macos-15 jobs {left!r} and {right!r} can race concurrently"
-            )
-    probe = jobs["reld-live-fetch-macos-arm64"]
-    assert "e2e-macos-arm64" in _needs(probe)
-    assert probe["timeout-minutes"] >= 25
+    assert macos_15_jobs == ["e2e-macos-arm64"]
+    assert "reld-live-fetch-macos-arm64" not in jobs
+    assert (jobs["e2e-macos-arm64"].get("with") or {}).get(
+        "run_reld_live_fetch"
+    ) is True

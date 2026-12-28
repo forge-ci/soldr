@@ -529,6 +529,39 @@ def starved_nightly_probe(job: object, event_name: str) -> bool:
     )
 
 
+_MQ_REF_EVICTION_MARKERS: tuple[str, ...] = (
+    "upload-pack: not our ref",
+    "merge-queue ref evicted",
+)
+
+
+def is_merge_group_ref_eviction(event_name: str, text: str) -> bool:
+    """Return True when a merge_group failure text indicates GitHub evicted the queue ref (#5669)."""
+    if parse_github_event(event_name) is not _GitHubEvent.MERGE_GROUP:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _MQ_REF_EVICTION_MARKERS)
+
+
+def merge_group_ref_eviction_jobs(
+    event_name: str, reason_pairs: Sequence[object]
+) -> list[str]:
+    """Return job names whose failure explanation indicates a merge_group ref eviction."""
+    if parse_github_event(event_name) is not _GitHubEvent.MERGE_GROUP:
+        return []
+    evicted: list[str] = []
+    for pair in reason_pairs:
+        job = getattr(pair, "job", "")
+        detail = getattr(pair, "detail", "")
+        if (
+            isinstance(job, str)
+            and isinstance(detail, str)
+            and is_merge_group_ref_eviction(event_name, detail)
+        ):
+            evicted.append(job)
+    return evicted
+
+
 def run_attempt_failures(jobs: Sequence[object]) -> list[str]:
     """Fail on any job of this run attempt that did not succeed (obs gate_jobs)."""
     if not jobs:
@@ -1493,6 +1526,15 @@ def main() -> int:
         append_step_summary_markdown(env.step_summary_path, md)
         for failure in result.failures:
             print(f"::error::CI summary failed: {failure}")
+        mq_evicted = merge_group_ref_eviction_jobs(env.event_name, result.reason_pairs)
+        if mq_evicted:
+            jobs_csv = ", ".join(mq_evicted)
+            print(
+                "::notice::Merge-queue ref eviction detected "
+                f"(`upload-pack: not our ref`) in job(s): {jobs_csv}. "
+                "GitHub evicted this temporary merge-group ref when the queue "
+                "rebuilt; this is queue churn, not a code regression (soldr#5669)."
+            )
         if result.infrastructure_jobs and not result.failures:
             print(
                 "::warning::Nightly infrastructure incomplete: macos-15 probe had "

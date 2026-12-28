@@ -118,15 +118,24 @@ impl Store {
     }
 
     /// Append one line to `seen.jsonl`. The log is a per-job prediction
-    /// input, not history: past [`MAX_SEEN_BYTES`] it starts over.
+    /// input, not history: past [`MAX_SEEN_BYTES`] it rotates atomically via
+    /// a temp-file swap so concurrent writers never collide on `remove_file`
+    /// or observe a missing file (soldr#5669 VR-01).
     pub fn note_seen(&self, seen: &Seen) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.root)?;
         let path = self.seen_path();
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SEEN_BYTES) {
-            std::fs::remove_file(&path)?;
-        }
         let mut line = serde_json::to_string(seen)?;
         line.push('\n');
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SEEN_BYTES) {
+            match write_atomic(&path, line.as_bytes()) {
+                Ok(()) => return Ok(()),
+                // On Windows a concurrent handle without FILE_SHARE_DELETE can
+                // fail MoveFileExW with PermissionDenied; degrade to append
+                // instead of unlinking or dropping the record.
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(err) => return Err(err),
+            }
+        }
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)

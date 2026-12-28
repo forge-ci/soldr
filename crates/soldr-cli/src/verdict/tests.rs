@@ -1017,3 +1017,89 @@ fn ci_test_replay_marker_matches_only_expected_stage_and_tool() {
         &report, "clippy", "dylint"
     ));
 }
+
+/// soldr#5669 (VR-01): `run_probe` must surface exit status and truncated
+/// stderr when an identity probe fails instead of discarding diagnostics.
+#[test]
+fn run_probe_failure_includes_exit_status_and_stderr() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let err = super::key::run_probe("git --not-a-real-verdict-probe-flag", dir.path())
+        .expect_err("invalid git flag must fail probe");
+    assert!(
+        err.contains("identity probe `git --not-a-real-verdict-probe-flag` failed ("),
+        "missing probe header and status: {err}"
+    );
+    assert!(
+        err.contains("unknown option") || err.contains("usage:"),
+        "expected git stderr in probe failure: {err}"
+    );
+
+    // Empty-stderr failure still surfaces exit status without trailing colon.
+    let quiet_err = super::key::run_probe(
+        "git rev-parse --verify --quiet 0000000000000000000000000000000000000000",
+        dir.path(),
+    )
+    .expect_err("rev-parse outside git repo must fail");
+    assert!(
+        quiet_err.contains("failed ("),
+        "expected exit status in quiet failure: {quiet_err}"
+    );
+}
+
+/// soldr#5669 (VR-01): `Store::note_seen` rotates `seen.jsonl` atomically via
+/// temp-file swap rather than unlocked `remove_file`, so concurrent writers
+/// never fail with `NotFound` or leave a missing file.
+#[test]
+fn store_note_seen_rotates_atomically_under_concurrency() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let store = Store::at(dir.path());
+    let oversized = vec![b'x'; (super::store::MAX_SEEN_BYTES as usize) + 64];
+    std::fs::write(store.seen_path(), &oversized).expect("seed oversized seen.jsonl");
+
+    let make_seen = |idx: usize| Seen {
+        tool: "clippy".into(),
+        args: vec![format!("--idx={idx}")],
+        cwd: ".".into(),
+        key: format!("k-{idx}"),
+        hit: false,
+        env: None,
+    };
+
+    // Single-threaded rotation replaces oversized file with just the new entry.
+    store.note_seen(&make_seen(0)).expect("single rotation");
+    let after_single = std::fs::read_to_string(store.seen_path()).expect("read seen.jsonl");
+    let lines: Vec<&str> = after_single.lines().collect();
+    assert_eq!(lines.len(), 1);
+    let parsed: Seen = serde_json::from_str(lines[0]).expect("valid Seen JSON");
+    assert_eq!(parsed.key, "k-0");
+
+    // Re-seed oversized file and hammer rotation from 8 concurrent threads.
+    std::fs::write(store.seen_path(), &oversized).expect("re-seed oversized seen.jsonl");
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for idx in 1..=8 {
+            let s = store.clone();
+            let entry = make_seen(idx);
+            handles.push(scope.spawn(move || s.note_seen(&entry)));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .expect("worker thread panicked")
+                .expect("concurrent note_seen rotation must not fail");
+        }
+    });
+
+    assert!(store.seen_path().is_file());
+    let final_text = std::fs::read_to_string(store.seen_path()).expect("read final seen.jsonl");
+    assert!(!final_text.is_empty());
+    assert!(
+        (final_text.len() as u64) < super::store::MAX_SEEN_BYTES,
+        "rotated seen.jsonl must be smaller than MAX_SEEN_BYTES"
+    );
+    for line in final_text.lines() {
+        let entry: Seen =
+            serde_json::from_str(line).expect("every rotated line must be valid JSON");
+        assert_eq!(entry.tool, "clippy");
+    }
+}

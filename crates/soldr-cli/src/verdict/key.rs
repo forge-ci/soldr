@@ -455,11 +455,28 @@ pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process
 
 /// Run an identity probe. A probe starting with `cargo` goes through this
 /// soldr's own front door so it resolves the same tool the check will.
-fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
+pub(super) fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
+    const MAX_PROBE_STDERR_CHARS: usize = 240;
     let mut command = probe_command(probe_line, cwd)?;
     let output = probe(&mut command, "verdict identity probe")?;
     if !output.status.success() {
-        return Err(format!("identity probe `{probe_line}` failed"));
+        let stderr_lossy = String::from_utf8_lossy(&output.stderr);
+        let collapsed = stderr_lossy
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut detail: String = collapsed.chars().take(MAX_PROBE_STDERR_CHARS).collect();
+        if collapsed.chars().count() > MAX_PROBE_STDERR_CHARS {
+            detail.push_str("...");
+        }
+        return Err(if detail.is_empty() {
+            format!("identity probe `{probe_line}` failed ({})", output.status)
+        } else {
+            format!(
+                "identity probe `{probe_line}` failed ({}): {detail}",
+                output.status
+            )
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
