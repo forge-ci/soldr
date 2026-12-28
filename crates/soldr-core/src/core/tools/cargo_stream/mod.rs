@@ -496,9 +496,15 @@ mod tests {
             .unwrap();
             std::fs::write(src_dir.join("lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
 
+            let program = crate::core::EnvKey::Cargo
+                .get_os()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .map_or(CargoProgram::PathCargo, CargoProgram::Explicit);
             let client = CargoStreamClient::with_options(
                 tmp.path(),
                 CargoStreamOptions {
+                    program,
                     resolution: CargoResolutionMode::Default,
                     ..CargoStreamOptions::default()
                 },
