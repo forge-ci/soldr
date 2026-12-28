@@ -195,14 +195,63 @@ pub(super) fn build_script_out_dir_root(
     }
     let writes_into_out_dir = compiler_supports_ffile_prefix_map(compiler_path)
         && cc_output_path(args).is_some_and(|output| cwd.join(output).starts_with(out_dir));
-    let shares_with_worktree = worktree_root.is_some_and(|root| {
-        out_dir.starts_with(root.as_path())
-            && cc_source_operands(args).any(|source| {
-                let source = cwd.join(source);
-                source.starts_with(root.as_path()) && !source.starts_with(out_dir)
-            })
+    let has_worktree_source = worktree_root.is_some_and(|root| {
+        cc_source_operands(args).any(|source| {
+            let source = cwd.join(source);
+            source.starts_with(root.as_path()) && !source.starts_with(out_dir)
+        })
     });
+    let shares_with_worktree = has_worktree_source
+        && (worktree_root.is_some_and(|root| out_dir.starts_with(root.as_path()))
+            || !cc_non_output_args_reference_dir(args, cwd, out_dir));
     (writes_into_out_dir && !shares_with_worktree).then(|| out_dir.into())
+}
+
+/// True when any compiler argument other than `-o` references a path inside `dir`.
+fn cc_non_output_args_reference_dir(args: &[String], cwd: &Path, dir: &Path) -> bool {
+    let dir_norm = crate::core::path::normalize_for_key(dir);
+    let dir_prefix = format!("{}/", dir_norm.trim_end_matches('/'));
+    let candidate_matches = |value: &str| {
+        let path = Path::new(value);
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        };
+        let key = crate::core::path::normalize_for_key(&resolved);
+        key == dir_norm || key.starts_with(&dir_prefix)
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-o" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with("-o") && arg.len() > 2 {
+            continue;
+        }
+        if arg.replace('\\', "/").contains(dir_norm.as_str()) || candidate_matches(arg) {
+            return true;
+        }
+        if ["-I", "-isystem", "-iquote", "-include", "-L", "-F"]
+            .into_iter()
+            .any(|prefix| {
+                arg.strip_prefix(prefix)
+                    .filter(|rest| !rest.is_empty())
+                    .is_some_and(&candidate_matches)
+            })
+        {
+            return true;
+        }
+        if arg
+            .split_once('=')
+            .filter(|(_, rhs)| !rhs.is_empty())
+            .is_some_and(|(_, rhs)| candidate_matches(rhs))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The C/C++ source operands of a GCC/clang command line: positional
