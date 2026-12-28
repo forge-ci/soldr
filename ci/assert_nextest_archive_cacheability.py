@@ -58,6 +58,7 @@ BASH_SCRIPT = r"""
 set -euo pipefail
 
 export CARGO_HOME=/root/.cargo
+export CARGO_INCREMENTAL=0
 export CARGO_TERM_COLOR=always
 export RUST_BACKTRACE=1
 export SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS="${SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS:-120000}"
@@ -76,12 +77,16 @@ report_memory_pressure() {
 echo "## environment"
 rustc --version
 cargo --version
+df -h /work/target /root/.soldr /tmp/soldr-cacheability || true
 report_memory_pressure startup
 
 echo "## bootstrap soldr"
 export CARGO_TARGET_DIR=/root/.soldr/bootstrap-target
-cargo build -p soldr-cli --bin soldr
-SOLDR_BIN=/root/.soldr/bootstrap-target/debug/soldr
+CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo build -p soldr-cli --bin soldr
+mkdir -p /root/.soldr/bin
+cp /root/.soldr/bootstrap-target/debug/soldr /root/.soldr/bin/soldr
+rm -rf /root/.soldr/bootstrap-target
+SOLDR_BIN=/root/.soldr/bin/soldr
 "$SOLDR_BIN" --version
 
 DIAGNOSTICS_DIR=/tmp/soldr-cacheability
@@ -148,6 +153,7 @@ print_daemon_diagnostics() {
   # with a `##` marker too, so without it the last marker before the stream
   # ends is a diagnostic section rather than the phase that actually failed.
   echo "## post-failure diagnostics" >&2
+  df -h /work/target /root/.soldr /tmp/soldr-cacheability >&2 || true
   report_memory_pressure failure
   echo "## soldr daemon diagnostics" >&2
   cat "$DIAGNOSTICS_DIR/soldr-daemon-status.json" >&2 || true
@@ -248,6 +254,7 @@ cold_end=$(date +%s%3N)
 "$SOLDR_BIN" cache flush --json
 "$SOLDR_BIN" cache report --json > /tmp/cold-report.json
 ls -lh "$ARCHIVE_DIR/cold-tests.tar.zst"
+rm -f "$ARCHIVE_DIR/cold-tests.tar.zst"
 "$SOLDR_BIN" cache shutdown --no-wait --json || true
 stop_soldr_daemon
 
