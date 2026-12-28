@@ -56,7 +56,8 @@ impl ToolchainHomePolicy<'_> {
 
 use async_transport::{
     execute_command_until, resolve_git_trust_root_under_policy, AsyncCommandOutcome,
-    AsyncCommandPolicy, AsyncCommandStream, CleanupState, PartialOutputStatus, PipeDrainState,
+    AsyncCommandPolicy, AsyncCommandStream, AsyncDuplexChild, CleanupState, PartialOutputStatus,
+    PipeDrainState,
 };
 
 /// Implement per tool, not per caller. The request type belongs to the
@@ -130,6 +131,67 @@ async fn execute_async<M: ToolManifest>(
     let program = command.get_program().to_string_lossy().into_owned();
     let outcome = execute_command_until(command, policy, started, deadline_at).await;
     outcome.into_output(manifest.context(), &program)
+}
+
+/// Spawn a bidirectional (stdin + stdout + stderr) `ToolManifest` request
+/// asynchronously under `policy`, sharing the monotonic deadline with any
+/// `deferred_trust_root` resolution.
+async fn spawn_duplex<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: AsyncCommandPolicy,
+) -> Result<AsyncDuplexChild, SoldrError> {
+    let started = Instant::now();
+    let deadline_at = tokio::time::Instant::now() + policy.deadline;
+    let resolved_trust = match manifest.deferred_trust_root() {
+        Some(root) => {
+            match resolve_git_trust_root_under_policy(
+                root,
+                deadline_at,
+                policy.cancellation.as_ref(),
+            )
+            .await
+            {
+                Ok(path) => Some(path),
+                Err(reason) => {
+                    let outcome = AsyncCommandOutcome {
+                        reason,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        partial: PartialOutputStatus {
+                            stdout: PipeDrainState::Partial,
+                            stderr: PipeDrainState::Partial,
+                            cleanup: CleanupState::NotNeeded,
+                        },
+                        elapsed: started.elapsed(),
+                    };
+                    return match outcome.into_output(manifest.context(), "canonicalize") {
+                        Err(err) => Err(err),
+                        Ok(_) => Err(SoldrError::CommandFailed {
+                            message: format!(
+                                "{}: unexpected empty trust-resolution failure",
+                                manifest.context()
+                            ),
+                        }),
+                    };
+                }
+            }
+        }
+        None => None,
+    };
+    let command = manifest.render_with_resolved_trust(request, resolved_trust.as_deref());
+    let program = command.get_program().to_string_lossy().into_owned();
+    AsyncDuplexChild::spawn_until(command, policy, started, deadline_at).map_err(|outcome| {
+        match outcome.into_output(manifest.context(), &program) {
+            Err(err) => err,
+            Ok(_) => SoldrError::CommandFailed {
+                message: format!(
+                    "{}: unexpected empty duplex startup failure",
+                    manifest.context()
+                ),
+            },
+        }
+    })
 }
 
 /// Spawn a streaming `ToolManifest` request asynchronously under `policy`.

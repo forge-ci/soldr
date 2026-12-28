@@ -15,7 +15,7 @@
 //! embeds `env!("OUT_DIR")` as a string is the correctness control: its output
 //! really does differ per worktree, so it must keep missing.
 
-use crate::agent_worktree_share::{git, FixtureGuard};
+use crate::agent_worktree_share::FixtureGuard;
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
@@ -146,35 +146,16 @@ fn include_only_out_dir_crate_hits_with_external_target_dirs() {
 }
 
 fn add_worktrees(repo: &Path, workdir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    git(&["init", "-q"], repo);
-    git(&["add", "."], repo);
-    git(
-        &[
-            "-c",
-            "user.email=test@soldr.invalid",
-            "-c",
-            "user.name=test",
-            "commit",
-            "-q",
-            "-m",
-            "initial",
-        ],
-        repo,
-    );
     let first = workdir.join("wt-first");
     let second = workdir.join("wt-second");
-    for worktree in [&first, &second] {
-        git(
-            &[
-                "worktree",
-                "add",
-                "-q",
-                worktree.to_str().expect("utf-8 worktree path"),
-                "HEAD",
-            ],
-            repo,
-        );
-    }
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(repo);
+        git.init().await;
+        git.commit("initial").await;
+        for worktree in [&first, &second] {
+            git.worktree_add_detached(worktree, "HEAD").await;
+        }
+    });
     (first, second)
 }
 
@@ -505,16 +486,16 @@ impl RegistryHomeFixture {
         let index = self.registry.join("index/3/d");
         fs::create_dir_all(&index).expect("local registry index");
         let archive = self.registry.join("dep-1.0.0.crate");
-        let packaged = soldr_platform::wait::output_for(
-            std::process::Command::new("tar")
-                .current_dir(&self.home)
-                .args(["-czf"])
-                .arg(&archive)
-                .arg("dep-1.0.0"),
-            std::time::Duration::from_secs(10),
+        common::block_on_single_thread(
+            soldr_cache::cache_lib::tools::archive::TarTool::new(
+                soldr_cache::cache_lib::tools::archive::TarOptions {
+                    compression: soldr_cache::cache_lib::tools::archive::TarCompression::Gzip,
+                    ..soldr_cache::cache_lib::tools::archive::TarOptions::default()
+                },
+            )
+            .create(&archive, &self.home, &[Path::new("dep-1.0.0")]),
         )
         .expect("package local registry dependency");
-        assert!(packaged.status.success(), "{:?}", packaged.stderr);
         let checksum =
             kernal_api::hash::Sha256Hasher::digest(fs::read(archive).expect("read crate"));
         let row = serde_json::json!({

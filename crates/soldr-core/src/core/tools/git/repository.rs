@@ -43,7 +43,7 @@ impl CommitId {
     }
 }
 
-fn valid_oid(raw: &str) -> bool {
+pub(super) fn valid_oid(raw: &str) -> bool {
     matches!(raw.len(), 40 | 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -187,6 +187,11 @@ const MAX_GIT_ERROR_DETAIL_BYTES: usize = 2048;
 pub enum GitError {
     InvalidRevision,
     InvalidOutput,
+    BlobTooLarge {
+        object: String,
+        size: usize,
+        limit: usize,
+    },
     Run(SoldrError),
     Exit {
         status: std::process::ExitStatus,
@@ -229,6 +234,14 @@ impl std::fmt::Display for GitError {
         match self {
             Self::InvalidRevision => f.write_str("invalid Git revision"),
             Self::InvalidOutput => f.write_str("malformed or non-UTF-8 Git output"),
+            Self::BlobTooLarge {
+                object,
+                size,
+                limit,
+            } => write!(
+                f,
+                "Git blob {object} size {size} exceeds limit of {limit} bytes"
+            ),
             Self::Run(error) => error.fmt(f),
             Self::Exit {
                 status,
@@ -514,10 +527,22 @@ impl<'a> Git<'a> {
         Ok(entries)
     }
 
-    /// Purely render a `git cat-file --batch` invocation plan for callers that
-    /// stream blobs over bidirectional pipes (no process execution).
-    pub fn cat_file_batch_command(&self) -> std::process::Command {
-        self.manifest.render(Request::CatFileBatch)
+    /// Read all unique blob objects in `objects` asynchronously over a single
+    /// `git cat-file --batch` subprocess with bounded deadline, per-blob size
+    /// cap enforced before allocation, cancellation, and drop-safe
+    /// process-group cleanup (`soldr#5728`).
+    pub async fn read_blobs_batch(
+        &self,
+        objects: &[&str],
+        max_blob_bytes: usize,
+    ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, GitError> {
+        super::batch::read_blobs_batch(&self.manifest, self.policy(), objects, max_blob_bytes).await
+    }
+
+    /// Open a sealed, drop-safe async `git cat-file --batch` session for
+    /// incremental blob reads (`soldr#5728`).
+    pub async fn open_cat_file_batch(&self) -> Result<super::batch::CatFileBatch, GitError> {
+        super::batch::CatFileBatch::spawn(&self.manifest, self.policy()).await
     }
 
     pub async fn head_state(&self) -> Result<HeadState, GitError> {

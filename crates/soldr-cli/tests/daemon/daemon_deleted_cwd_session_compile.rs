@@ -57,17 +57,11 @@ fn resolve_rustc() -> PathBuf {
     if rustc.is_absolute() {
         return rustc;
     }
-    let output = Command::new("rustup")
-        .args(["which", "rustc"])
-        .output()
-        .ok();
-    if let Some(out) = output {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !text.is_empty() {
-                return PathBuf::from(text);
-            }
-        }
+    if let Ok(Some(resolved)) = common::block_on_single_thread(
+        soldr_core::core::tools::rustup::Rustup::ambient()
+            .which(soldr_core::core::tools::rustup::ToolchainTool::RUSTC, None),
+    ) {
+        return resolved;
     }
     rustc
 }

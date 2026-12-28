@@ -8,34 +8,24 @@ fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn run_git_in(dir: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .expect("git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}\nstderr: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 fn init_git_repo_with_tracked_lock(repo: &Path) {
     std::fs::create_dir_all(repo).unwrap();
-    run_git_in(repo, &["init", "-q", "-b", "main"]);
-    run_git_in(repo, &["config", "user.email", "cook@example.com"]);
-    run_git_in(repo, &["config", "user.name", "cook test"]);
     std::fs::write(
         repo.join("Cargo.toml"),
         "[package]\nname = \"cook_index_no_daemon\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
     std::fs::write(repo.join("Cargo.lock"), "# lockfile\n").unwrap();
-    run_git_in(repo, &["add", "Cargo.toml", "Cargo.lock"]);
-    run_git_in(repo, &["commit", "-q", "-m", "init"]);
+    crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(repo);
+            git.init().await;
+            git.commit_paths(&["Cargo.toml", "Cargo.lock"], "init")
+                .await;
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
 }
 
 #[test]

@@ -14,7 +14,6 @@ doctest = false
 [dependencies]
 clap = { workspace = true }
 prost = { workspace = true }
-running-process = { version = "=4.10.21", default-features = false, features = ["client"] }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

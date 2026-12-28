@@ -1,4 +1,5 @@
 use super::*;
+use soldr_core::core::tools::git::fixture::Fixture;
 use std::process::Command;
 
 const NINE_TARGETS: [&str; 9] = [
@@ -104,27 +105,11 @@ fn sha1_matches_fips_test_vectors() {
     );
 }
 
-#[test]
-fn worker_derived_git_tree_matches_real_git_rev_parse_head_tree() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn worker_derived_git_tree_matches_real_git_rev_parse_head_tree() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let run_git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .expect("git must be installed");
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-
-    run_git(&["init", "-q"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test"]);
+    let fixture = Fixture(dir.path());
+    fixture.init().await;
 
     // Include nested directory AND Git's tricky `foo-bar` vs `foo/` sort order!
     fs::create_dir_all(dir.path().join("foo/sub")).unwrap();
@@ -135,9 +120,8 @@ fn worker_derived_git_tree_matches_real_git_rev_parse_head_tree() {
     fs::write(dir.path().join("run.sh"), b"#!/bin/sh\necho hi\n").unwrap();
     crate::platform::fs::permissions::make_executable(&dir.path().join("run.sh")).unwrap();
 
-    run_git(&["add", "."]);
-    run_git(&["commit", "-q", "-m", "seed"]);
-    let expected_tree = run_git(&["rev-parse", "HEAD^{tree}"]);
+    fixture.commit("seed").await;
+    let expected_tree = fixture.tree().await;
 
     let derived = compute_git_tree_id_in_memory(&[
         ("Cargo.toml", "100644", b"[workspace]\n"),

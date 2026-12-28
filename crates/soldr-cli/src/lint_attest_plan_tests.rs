@@ -100,60 +100,66 @@ fn make_trailer(gate: &str, tree: &str, parents: &[String], lane: &str) -> Strin
     format!("Ci-Attestation: {}", serde_json::to_string(&body).unwrap())
 }
 
+fn drive_fixture<F: std::future::Future>(future: F) -> F::Output {
+    crate::cli_runtime::drive_sync(future, crate::platform::wait::PROBE).expect("drive git fixture")
+}
+
 fn seed_git_repo(dir: &Path, attest_base: bool) -> String {
-    let git = Fixture(dir);
-    git.init();
-    write_nine_target_workspace(dir);
-    write_local_gate_toml(dir);
-    fs::create_dir_all(dir.join("crates/soldr-cli/src")).unwrap();
-    fs::write(
-        dir.join("crates/soldr-cli/Cargo.toml"),
-        "[package]\nname = \"soldr-cli\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    fs::write(dir.join("crates/soldr-cli/src/lib.rs"), "pub fn ok() {}\n").unwrap();
-    fs::create_dir_all(dir.join("crates/soldr-platform/src")).unwrap();
-    fs::write(
-        dir.join("crates/soldr-platform/Cargo.toml"),
-        "[package]\nname = \"soldr-platform\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.join("crates/soldr-platform/src/lib.rs"),
-        "pub fn plat() {}\n",
-    )
-    .unwrap();
-    fs::create_dir_all(dir.join("src/soldr")).unwrap();
-    for py in scope::WHEEL_BUNDLE_EMBEDDED_PY {
-        fs::write(dir.join(py), "# embedded\n").unwrap();
-    }
-    fs::write(dir.join("src/soldr/__init__.py"), "# package\n").unwrap();
-    fs::create_dir_all(dir.join("docs")).unwrap();
-    fs::write(dir.join("docs/notes.md"), "base\n").unwrap();
-    git.commit("base");
-    if attest_base {
-        let tree = git.tree();
-        let mut trailers = Vec::new();
-        for target in NINE_TRIPLES {
-            trailers.push(make_trailer(
-                &format!("rust/{target}/clippy"),
-                &tree,
-                &[],
-                "rust",
-            ));
-            trailers.push(make_trailer(
-                &format!("rust/{target}/dylint"),
-                &tree,
-                &[],
-                "rust",
-            ));
+    drive_fixture(async {
+        let git = Fixture(dir);
+        git.init().await;
+        write_nine_target_workspace(dir);
+        write_local_gate_toml(dir);
+        fs::create_dir_all(dir.join("crates/soldr-cli/src")).unwrap();
+        fs::write(
+            dir.join("crates/soldr-cli/Cargo.toml"),
+            "[package]\nname = \"soldr-cli\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("crates/soldr-cli/src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        fs::create_dir_all(dir.join("crates/soldr-platform/src")).unwrap();
+        fs::write(
+            dir.join("crates/soldr-platform/Cargo.toml"),
+            "[package]\nname = \"soldr-platform\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("crates/soldr-platform/src/lib.rs"),
+            "pub fn plat() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("src/soldr")).unwrap();
+        for py in scope::WHEEL_BUNDLE_EMBEDDED_PY {
+            fs::write(dir.join(py), "# embedded\n").unwrap();
         }
-        let msg = format!("base\n\n{}", trailers.join("\n"));
-        git.amend(&msg);
-    }
-    let base_sha = git.head();
-    git.branch("topic");
-    base_sha
+        fs::write(dir.join("src/soldr/__init__.py"), "# package\n").unwrap();
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        fs::write(dir.join("docs/notes.md"), "base\n").unwrap();
+        git.commit("base").await;
+        if attest_base {
+            let tree = git.tree().await;
+            let mut trailers = Vec::new();
+            for target in NINE_TRIPLES {
+                trailers.push(make_trailer(
+                    &format!("rust/{target}/clippy"),
+                    &tree,
+                    &[],
+                    "rust",
+                ));
+                trailers.push(make_trailer(
+                    &format!("rust/{target}/dylint"),
+                    &tree,
+                    &[],
+                    "rust",
+                ));
+            }
+            let msg = format!("base\n\n{}", trailers.join("\n"));
+            git.amend(&msg).await;
+        }
+        let base_sha = git.head().await;
+        git.branch("topic").await;
+        base_sha
+    })
 }
 
 fn expand_evidence(plan: &AttestationPlan) -> Vec<StepEvidence> {
@@ -374,7 +380,7 @@ fn non_platform_rust_diff_skips_cross_dylint_and_requires_host_dylint_proof() {
         "pub fn ok() { let _ = 1; }\n",
     )
     .unwrap();
-    Fixture(dir.path()).commit("touch cli");
+    drive_fixture(Fixture(dir.path()).commit("touch cli"));
 
     let host = "x86_64-unknown-linux-gnu";
     let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
@@ -451,7 +457,7 @@ fn red_modifying_any_wheel_bundle_embedded_python_or_rust_never_hits_unchanged()
         let mut contents = fs::read_to_string(&full_path).unwrap();
         contents.push_str("\n# modified\n");
         fs::write(&full_path, contents).unwrap();
-        Fixture(dir.path()).commit(&format!("edit {sensitive}"));
+        drive_fixture(Fixture(dir.path()).commit(&format!("edit {sensitive}")));
 
         let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
         let decision = scope::decide_rust_plan(
@@ -475,7 +481,7 @@ fn red_unverified_or_tampered_base_fails_closed_on_docs_only_diff() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let base = seed_git_repo(dir.path(), false);
     fs::write(dir.path().join("docs/notes.md"), "docs change\n").unwrap();
-    Fixture(dir.path()).commit("docs only");
+    drive_fixture(Fixture(dir.path()).commit("docs only"));
     let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
     let decision = scope::decide_rust_plan(
         dir.path(),
@@ -491,15 +497,18 @@ fn red_unverified_or_tampered_base_fails_closed_on_docs_only_diff() {
     // 2. Tampered base attestation -> fail closed.
     let dir2 = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let _ = seed_git_repo(dir2.path(), true);
-    let git = Fixture(dir2.path());
-    git.switch("main");
-    let orig_msg = git.message();
-    let tampered_msg = orig_msg.replacen("\"via\":\"run\"", "\"via\":\"reused\"", 1);
-    git.amend(&tampered_msg);
-    let tampered_base = git.head();
-    git.branch("topic-tampered");
-    fs::write(dir2.path().join("docs/notes.md"), "docs change\n").unwrap();
-    git.commit("docs only");
+    let tampered_base = drive_fixture(async {
+        let git = Fixture(dir2.path());
+        git.switch("main").await;
+        let orig_msg = git.message().await;
+        let tampered_msg = orig_msg.replacen("\"via\":\"run\"", "\"via\":\"reused\"", 1);
+        git.amend(&tampered_msg).await;
+        let tampered_base = git.head().await;
+        git.branch("topic-tampered").await;
+        fs::write(dir2.path().join("docs/notes.md"), "docs change\n").unwrap();
+        git.commit("docs only").await;
+        tampered_base
+    });
     let decision2 = scope::decide_rust_plan(
         dir2.path(),
         Some(&tampered_base),
@@ -522,7 +531,7 @@ fn green_docs_workflow_and_non_embedded_python_diff_against_verified_base_hits_r
     fs::write(dir.path().join("src/soldr/__init__.py"), "# non-embedded\n").unwrap();
     fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
     fs::write(dir.path().join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
-    Fixture(dir.path()).commit("docs + non-embedded py");
+    drive_fixture(Fixture(dir.path()).commit("docs + non-embedded py"));
 
     let started = Instant::now();
     let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
@@ -780,19 +789,23 @@ async fn plan_requires_rustfmt_for_the_ci_static_gate() {
 
 fn seed_squash_merged_origin_main(dir: &Path) -> (String, String) {
     let base1 = seed_git_repo(dir, false);
-    let git = Fixture(dir);
-    git.switch("main");
-    fs::write(dir.join("docs/notes.md"), "squash commit\n").unwrap();
-    let stale_trailer = make_trailer(
-        "rust/x86_64-unknown-linux-gnu/clippy",
-        &"a".repeat(40),
-        &["b".repeat(40)],
-        "rust",
-    );
-    let squash_msg = format!("feat: squash merged (#999)\n\n{stale_trailer}");
-    git.commit(&squash_msg);
-    let squash_head = git.head();
-    git.update_ref("refs/remotes/origin/main", &squash_head);
+    let squash_head = drive_fixture(async {
+        let git = Fixture(dir);
+        git.switch("main").await;
+        fs::write(dir.join("docs/notes.md"), "squash commit\n").unwrap();
+        let stale_trailer = make_trailer(
+            "rust/x86_64-unknown-linux-gnu/clippy",
+            &"a".repeat(40),
+            &["b".repeat(40)],
+            "rust",
+        );
+        let squash_msg = format!("feat: squash merged (#999)\n\n{stale_trailer}");
+        git.commit(&squash_msg).await;
+        let squash_head = git.head().await;
+        git.update_ref("refs/remotes/origin/main", &squash_head)
+            .await;
+        squash_head
+    });
     (base1, squash_head)
 }
 
@@ -802,11 +815,13 @@ fn squash_merged_origin_main_triggers_rust_unchanged_fast_path() {
     let host = "x86_64-unknown-linux-gnu";
     let (base1, squash_head) = seed_squash_merged_origin_main(dir.path());
 
-    let git = Fixture(dir.path());
-    git.branch("pr-docs-on-squash-main");
-    fs::write(dir.path().join("docs/notes.md"), "pr docs\n").unwrap();
-    fs::write(dir.path().join("src/soldr/__init__.py"), "# pr py\n").unwrap();
-    git.commit("docs on squash main");
+    drive_fixture(async {
+        let git = Fixture(dir.path());
+        git.branch("pr-docs-on-squash-main").await;
+        fs::write(dir.path().join("docs/notes.md"), "pr docs\n").unwrap();
+        fs::write(dir.path().join("src/soldr/__init__.py"), "# pr py\n").unwrap();
+        git.commit("docs on squash main").await;
+    });
 
     let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
     let decision = scope::decide_rust_plan(
@@ -872,7 +887,7 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
     let git = Fixture(dir.path());
 
     // RED 1: dirty worktree fails closed.
-    git.branch_from("dirty-docs", &squash_head);
+    drive_fixture(git.branch_from("dirty-docs", &squash_head));
     fs::write(dir.path().join("docs/notes.md"), "dirty\n").unwrap();
     assert!(matches!(
         scope::decide_rust_plan(
@@ -883,20 +898,23 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
         ),
         scope::RustPlanDecision::Compile { .. }
     ));
-    git.restore_file("docs/notes.md");
+    drive_fixture(git.restore_file("docs/notes.md"));
 
     // RED 2: arbitrary unverified topic branch base fails closed even when origin/main exists.
-    git.branch_from("unverified-topic-base", &squash_head);
-    fs::write(
-        dir.path().join("crates/soldr-cli/src/lib.rs"),
-        "pub fn unverified() {}\n",
-    )
-    .unwrap();
-    git.commit("unverified rust topic");
-    let topic_base = git.head();
-    git.branch("stacked-docs");
-    fs::write(dir.path().join("docs/notes.md"), "stacked docs\n").unwrap();
-    git.commit("stacked docs");
+    let topic_base = drive_fixture(async {
+        git.branch_from("unverified-topic-base", &squash_head).await;
+        fs::write(
+            dir.path().join("crates/soldr-cli/src/lib.rs"),
+            "pub fn unverified() {}\n",
+        )
+        .unwrap();
+        git.commit("unverified rust topic").await;
+        let topic_base = git.head().await;
+        git.branch("stacked-docs").await;
+        fs::write(dir.path().join("docs/notes.md"), "stacked docs\n").unwrap();
+        git.commit("stacked docs").await;
+        topic_base
+    });
     assert!(matches!(
         scope::decide_rust_plan(
             dir.path(),
@@ -915,14 +933,16 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ] {
-        git.detach(&squash_head);
-        let branch = format!("edit-{}", sensitive.replace(['/', '.'], "-"));
-        git.branch(&branch);
-        let full = dir.path().join(sensitive);
-        let mut content = fs::read_to_string(&full).unwrap();
-        content.push_str("\n// modified\n");
-        fs::write(&full, content).unwrap();
-        git.commit(&format!("edit {sensitive}"));
+        drive_fixture(async {
+            git.detach(&squash_head).await;
+            let branch = format!("edit-{}", sensitive.replace(['/', '.'], "-"));
+            git.branch(&branch).await;
+            let full = dir.path().join(sensitive);
+            let mut content = fs::read_to_string(&full).unwrap();
+            content.push_str("\n// modified\n");
+            fs::write(&full, content).unwrap();
+            git.commit(&format!("edit {sensitive}")).await;
+        });
         assert!(
             matches!(
                 scope::decide_rust_plan(

@@ -1175,20 +1175,15 @@ fn cargo_build_warns_in_yellow_when_git_autocrlf_is_true() {
         "[package]\nname = \"crlf_warning\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .expect("manifest");
-    let git_init = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["init", "-q"])
-        .status()
-        .expect("git init");
-    assert!(git_init.success());
-    let git_config = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["config", "--local", "core.autocrlf", "true"])
-        .status()
-        .expect("git config");
-    assert!(git_config.success());
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
+        git.configure(
+            soldr_core::core::tools::git::fixture::Config::AutoCrlf,
+            "true",
+        )
+        .await;
+    });
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
 
     let output = common::isolated_soldr_command()

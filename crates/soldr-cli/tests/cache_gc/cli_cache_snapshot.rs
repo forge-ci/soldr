@@ -16,7 +16,7 @@ use soldr_cli::cache_lib::cook_archive::{
 };
 use soldr_cli::cache_lib::reflink_tree::{publish_immutable_dir, PublishOutcome};
 
-use crate::agent_worktree_share::{git, FixtureGuard};
+use crate::agent_worktree_share::FixtureGuard;
 use crate::common::{self, unique_temp_dir};
 
 const CHECKSUM: &str =
@@ -159,45 +159,22 @@ fn setup_three_worktrees(workdir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let vendor = workdir.join("vendor");
     let repo = workdir.join("repo");
     write_portable_fixture(&repo, &vendor, "portable-dep");
-    git(&["init", "-q", "-b", "main"], &repo);
-    git(
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/forge-ci/soldr-snapshot-fixture.git",
-        ],
-        &repo,
-    );
-    git(&["add", "."], &repo);
-    git(
-        &[
-            "-c",
-            "user.email=test@soldr.invalid",
-            "-c",
-            "user.name=test",
-            "commit",
-            "-q",
-            "-m",
-            "initial",
-        ],
-        &repo,
-    );
     let wt_a = workdir.join("wt-a");
     let wt_b = workdir.join("wt-b");
     let wt_c = workdir.join("wt-c");
-    for wt in [&wt_a, &wt_b, &wt_c] {
-        git(
-            &[
-                "worktree",
-                "add",
-                "-q",
-                wt.to_str().expect("utf8 wt"),
-                "HEAD",
-            ],
-            &repo,
-        );
-    }
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
+        git.remote_add(
+            "origin",
+            "https://github.com/forge-ci/soldr-snapshot-fixture.git",
+        )
+        .await;
+        git.commit("initial").await;
+        for wt in [&wt_a, &wt_b, &wt_c] {
+            git.worktree_add_detached(wt, "HEAD").await;
+        }
+    });
     (wt_a, wt_b, wt_c)
 }
 

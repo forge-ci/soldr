@@ -93,20 +93,20 @@ async fn changed_paths_needs_history_and_sees_moved_manifests() {
     let origin = temp.path().join("origin");
     std::fs::create_dir_all(origin.join("a")).expect("mkdir");
     let git = Fixture(&origin);
-    git.init();
+    git.init().await;
     std::fs::write(origin.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").expect("write");
-    git.commit("base");
-    git.branch("pr");
-    git.move_file("a/Cargo.toml", "a/old-manifest.txt");
-    git.commit("move");
-    git.switch("main");
-    git.empty_commit("main moved on");
+    git.commit("base").await;
+    git.branch("pr").await;
+    git.move_file("a/Cargo.toml", "a/old-manifest.txt").await;
+    git.commit("move").await;
+    git.switch("main").await;
+    git.empty_commit("main moved on").await;
     let shallow = temp.path().join("shallow");
-    git.clone_branch("pr", &shallow, History::Shallow);
+    git.clone_branch("pr", &shallow, History::Shallow).await;
     assert_eq!(changed_paths_async(&shallow, "origin/main").await, None);
 
     let full = temp.path().join("full");
-    git.clone_branch("pr", &full, History::Full);
+    git.clone_branch("pr", &full, History::Full).await;
     let changed = changed_paths_async(&full, "origin/main")
         .await
         .expect("history is present");

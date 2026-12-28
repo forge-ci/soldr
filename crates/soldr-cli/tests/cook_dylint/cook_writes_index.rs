@@ -14,7 +14,6 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use soldr_cli::cache_lib::cook_archive::{
@@ -115,33 +114,20 @@ fn write_synthetic_target_release(root: &Path) {
     write_file(&root.join("deps").join("libbaz-ghi.rlib"), b"rlib baz\n");
 }
 
-fn run_git_in(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("git");
-    assert!(status.success(), "git {args:?} failed in {}", dir.display());
-}
-
 /// Initialize a real git repo with `Cargo.lock` committed and an
 /// `origin` remote pointed at `origin_url`.
-fn init_git_repo_with_origin(repo: &Path, origin: &str) {
+async fn init_git_repo_with_origin(repo: &Path, origin: &str) {
     std::fs::create_dir_all(repo).unwrap();
-    run_git_in(repo, &["init", "-q", "-b", "main"]);
-    run_git_in(repo, &["config", "user.email", "cook@example.com"]);
-    run_git_in(repo, &["config", "user.name", "cook test"]);
-    run_git_in(repo, &["remote", "add", "origin", origin]);
+    let git = soldr_core::core::tools::git::fixture::Fixture(repo);
+    git.init().await;
+    git.remote_add("origin", origin).await;
     write_file(
         &repo.join("Cargo.toml"),
         b"[package]\nname='ci'\nversion='0'\n",
     );
     write_file(&repo.join("Cargo.lock"), b"# lockfile\n");
-    run_git_in(repo, &["add", "Cargo.toml", "Cargo.lock"]);
-    run_git_in(repo, &["commit", "-q", "-m", "init"]);
+    git.commit_paths(&["Cargo.toml", "Cargo.lock"], "init")
+        .await;
 }
 
 #[test]
@@ -248,7 +234,7 @@ fn origin_url_helper_extracts_and_normalizes() {
     block_on_single_thread(async {
         let repo_dir = unique_temp_dir("origin-repo");
         let repo = repo_dir.path().to_path_buf();
-        init_git_repo_with_origin(&repo, "https://User:PASS@GitHub.com/Owner/Repo.git");
+        init_git_repo_with_origin(&repo, "https://User:PASS@GitHub.com/Owner/Repo.git").await;
         let out = origin_url(&repo).await.expect("origin_url");
         assert_eq!(out, "https://github.com/Owner/Repo");
 
@@ -272,7 +258,7 @@ fn cargo_lock_tracked_returns_true_after_commit() {
     block_on_single_thread(async {
         let repo_dir = unique_temp_dir("tracked-repo");
         let repo = repo_dir.path().to_path_buf();
-        init_git_repo_with_origin(&repo, "git@github.com:zackees/soldr.git");
+        init_git_repo_with_origin(&repo, "git@github.com:zackees/soldr.git").await;
         assert!(cargo_lock_is_tracked(&repo).await);
         assert!(!cargo_lock_is_gitignored(&repo).await);
     });
@@ -287,16 +273,14 @@ fn cargo_lock_tracked_returns_false_when_lock_is_untracked() {
         let repo_dir = unique_temp_dir("untracked-repo");
         let repo = repo_dir.path().to_path_buf();
         std::fs::create_dir_all(&repo).unwrap();
-        run_git_in(&repo, &["init", "-q", "-b", "main"]);
-        run_git_in(&repo, &["config", "user.email", "u@example.com"]);
-        run_git_in(&repo, &["config", "user.name", "u"]);
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
         write_file(
             &repo.join("Cargo.toml"),
             b"[package]\nname='x'\nversion='0'\n",
         );
         write_file(&repo.join("Cargo.lock"), b"# lock\n");
-        run_git_in(&repo, &["add", "Cargo.toml"]);
-        run_git_in(&repo, &["commit", "-q", "-m", "no lock"]);
+        git.commit_paths(&["Cargo.toml"], "no lock").await;
         // Cargo.lock exists on disk but is NOT in git.
         assert!(!cargo_lock_is_tracked(&repo).await);
     });
@@ -311,17 +295,16 @@ fn cargo_lock_gitignored_returns_true_when_pattern_matches() {
         let repo_dir = unique_temp_dir("gitignored-repo");
         let repo = repo_dir.path().to_path_buf();
         std::fs::create_dir_all(&repo).unwrap();
-        run_git_in(&repo, &["init", "-q", "-b", "main"]);
-        run_git_in(&repo, &["config", "user.email", "u@example.com"]);
-        run_git_in(&repo, &["config", "user.name", "u"]);
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
         write_file(&repo.join(".gitignore"), b"Cargo.lock\n");
         write_file(
             &repo.join("Cargo.toml"),
             b"[package]\nname='x'\nversion='0'\n",
         );
         write_file(&repo.join("Cargo.lock"), b"# ignored lock\n");
-        run_git_in(&repo, &["add", "Cargo.toml", ".gitignore"]);
-        run_git_in(&repo, &["commit", "-q", "-m", "gitignore"]);
+        git.commit_paths(&["Cargo.toml", ".gitignore"], "gitignore")
+            .await;
         assert!(cargo_lock_is_gitignored(&repo).await);
         assert!(!cargo_lock_is_tracked(&repo).await);
     });

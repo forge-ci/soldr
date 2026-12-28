@@ -52,35 +52,11 @@ mod tests {
     use crate::install::target::InstallTarget;
     use std::path::{Path, PathBuf};
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe)
-            .into_command()
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
-    fn commit(work: &Path, file: &str) -> String {
+    async fn commit(work: &Path, file: &str) -> String {
         std::fs::write(work.join(file), file).unwrap();
-        git(work, &["add", "."]);
-        git(work, &["commit", "-q", "-m", file]);
-        git(work, &["rev-parse", "HEAD"])
+        let git = crate::git_fixture::Fixture(work);
+        git.commit(file).await;
+        git.head().await
     }
 
     fn resolved(git_ref: Ref, sha: String) -> ResolvedInstall {
@@ -115,16 +91,13 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
+        let git = crate::git_fixture::Fixture(&work);
+        git.init().await;
         std::fs::write(work.join("Cargo.toml"), "[package]\nname = \"foo\"\n").unwrap();
-        let first = commit(&work, "one.txt");
-        git(&work, &["tag", "-a", "v1", "-m", "v1"]);
+        let first = commit(&work, "one.txt").await;
+        git.tag_annotated("v1", "v1").await;
         let bare = tmp.path().join("bare.git");
-        let bare_s = bare.to_str().unwrap();
-        git(
-            tmp.path(),
-            &["clone", "-q", "--bare", work.to_str().unwrap(), bare_s],
-        );
+        git.clone_bare(&bare).await;
         let url = format!("file://{}", bare.display());
         let paths = SoldrPaths::with_root(tmp.path().join("soldr-home"));
         paths.ensure_dirs().unwrap();
@@ -137,7 +110,8 @@ mod tests {
                 let checkout = acquire_shallow_clone(&paths, &resolved(git_ref, sha.clone()), &url)
                     .await
                     .expect("clone");
-                (sha, git(&checkout, &["rev-parse", "HEAD"]))
+                let checked_out_head = crate::git_fixture::Fixture(&checkout).head().await;
+                (sha, checked_out_head)
             }
         };
 
@@ -147,8 +121,8 @@ mod tests {
             (first.clone(), first.clone())
         );
 
-        let second = commit(&work, "two.txt");
-        git(&work, &["push", "-q", bare_s, "main"]);
+        let second = commit(&work, "two.txt").await;
+        git.push_branch(&bare, "main").await;
 
         assert_eq!(install(Ref::Head).await, (second.clone(), second.clone()));
         let branch = install(Ref::Branch("main".into())).await;

@@ -899,18 +899,6 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let verdict_dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let run_git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(repo.path())
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    run_git(&["init", "-q", "-b", "main"]);
-    run_git(&["config", "user.name", "Test"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "commit.gpgsign", "false"]);
     std::fs::write(
         repo.path().join("rust-toolchain.toml"),
         "[toolchain]\nchannel = \"1.100.1\"\n",
@@ -923,8 +911,15 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
     .unwrap();
     std::fs::create_dir_all(repo.path().join("src")).unwrap();
     std::fs::write(repo.path().join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
-    run_git(&["add", "."]);
-    run_git(&["commit", "-qm", "init"]);
+    crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(repo.path());
+            git.init().await;
+            git.commit("init").await;
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
 
     let _vdir = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrVerdictDir, verdict_dir.path());
     let _vmode = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrVerdicts, "on");

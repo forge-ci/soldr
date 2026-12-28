@@ -88,22 +88,6 @@ fn soldr_bin() -> PathBuf {
     common::soldr_bin()
 }
 
-fn run_git_in(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .expect("git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}\nstdout:\n{}\nstderr:\n{}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
 fn run_command_success(mut command: Command, label: &str) {
     let output = command.output().expect(label);
     assert!(
@@ -449,10 +433,11 @@ fn feature_branch_soldr_cargo_build_hydrates_from_main_fallback() {
     let origin = "https://github.com/example/branch-fallback-demo";
     let repo_dir = unique_temp_dir("branch-fallback-repo");
     let repo = repo_dir.path().to_path_buf();
-    run_git_in(&repo, &["init", "-q", "-b", "main"]);
-    run_git_in(&repo, &["config", "user.email", "cook@example.com"]);
-    run_git_in(&repo, &["config", "user.name", "cook test"]);
-    run_git_in(&repo, &["remote", "add", "origin", origin]);
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
+        git.remote_add("origin", origin).await;
+    });
 
     write_file(
         &repo.join("Cargo.toml"),
@@ -473,8 +458,10 @@ marker = "main"
     common::scrub_outer_soldr_env(&mut generate_lock);
     generate_lock.arg("generate-lockfile").current_dir(&repo);
     run_command_success(generate_lock, "cargo generate-lockfile");
-    run_git_in(&repo, &["add", "Cargo.toml", "Cargo.lock", "src/main.rs"]);
-    run_git_in(&repo, &["commit", "-q", "-m", "main"]);
+    common::block_on_single_thread(
+        soldr_core::core::tools::git::fixture::Fixture(&repo)
+            .commit_paths(&["Cargo.toml", "Cargo.lock", "src/main.rs"], "main"),
+    );
 
     let main_recipe = compute_recipe_hash_proxy(&repo).expect("main recipe hash");
     let target_triple = TargetTriple::detect_in_dir(&repo)
@@ -515,7 +502,9 @@ marker = "main"
     )
     .expect("record main cook artifact");
 
-    run_git_in(&repo, &["checkout", "-q", "-b", "feature/reuse-main"]);
+    common::block_on_single_thread(
+        soldr_core::core::tools::git::fixture::Fixture(&repo).branch("feature/reuse-main"),
+    );
     write_file(
         &repo.join("Cargo.toml"),
         br#"[package]
@@ -527,8 +516,10 @@ edition = "2021"
 marker = "feature"
 "#,
     );
-    run_git_in(&repo, &["add", "Cargo.toml"]);
-    run_git_in(&repo, &["commit", "-q", "-m", "feature recipe drift"]);
+    common::block_on_single_thread(
+        soldr_core::core::tools::git::fixture::Fixture(&repo)
+            .commit_paths(&["Cargo.toml"], "feature recipe drift"),
+    );
 
     let feature_recipe = compute_recipe_hash_proxy(&repo).expect("feature recipe hash");
     assert_ne!(

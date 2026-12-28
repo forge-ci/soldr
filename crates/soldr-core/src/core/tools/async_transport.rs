@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use kernal_api::rt::tokio;
 use kernal_api::rt::tokio::io::AsyncReadExt as _;
-use kernal_api::rt::tokio::process::{Child, ChildStderr, ChildStdout};
+use kernal_api::rt::tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use kernal_api::rt::tokio::sync::watch;
 
 use crate::core::{CommandEnvExt as _, EnvKey, SoldrError};
@@ -305,12 +305,20 @@ impl OwnedChildGuard {
         }
     }
 
+    fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.child.as_mut().and_then(|c| c.stdin.take())
+    }
+
     fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.child.as_mut().and_then(|c| c.stdout.take())
     }
 
     fn take_stderr(&mut self) -> Option<ChildStderr> {
         self.child.as_mut().and_then(|c| c.stderr.take())
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     fn child_mut(&mut self) -> Option<&mut Child> {
@@ -834,9 +842,13 @@ async fn finish_child_wait(
     }
 }
 
+#[path = "async_transport_duplex.rs"]
+mod duplex;
 #[path = "async_transport_stream.rs"]
 mod stream;
 
+pub(crate) use duplex::drain_stderr_pipe;
+pub use duplex::AsyncDuplexChild;
 pub use stream::{AsyncCommandStream, StreamChunk};
 
 #[cfg(test)]

@@ -15,7 +15,6 @@ use crate::common::unique_temp_dir;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Panic-safe ownership of every process and file created by this fixture.
@@ -111,7 +110,6 @@ fn pid_is_alive(pid: u32) -> bool {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn windows_long_path_publication_survives_fresh_worktree_reuse() {
     if !matches!(
         soldr_platform::host::facts::os(),
@@ -140,48 +138,15 @@ fn windows_long_path_publication_survives_fresh_worktree_reuse() {
     // A real `.git/` checkout makes this match the user-facing fresh
     // worktree case, and makes zccache's path-remap auto mode use the
     // common checkout root.
-    git(&["init", "-q"], &crate_dir);
-    git(&["add", "."], &crate_dir);
-    git(
-        &[
-            "-c",
-            "user.email=test@soldr.invalid",
-            "-c",
-            "user.name=test",
-            "commit",
-            "-q",
-            "-m",
-            "initial",
-        ],
-        &crate_dir,
-    );
-
     let first_worktree = crate_dir.join(".claude/worktrees/cold");
     let second_worktree = crate_dir.join(".codex/worktrees/warm");
-    git(
-        &[
-            "worktree",
-            "add",
-            "-q",
-            first_worktree
-                .to_str()
-                .expect("worktree path must be utf-8"),
-            "HEAD",
-        ],
-        &crate_dir,
-    );
-    git(
-        &[
-            "worktree",
-            "add",
-            "-q",
-            second_worktree
-                .to_str()
-                .expect("worktree path must be utf-8"),
-            "HEAD",
-        ],
-        &crate_dir,
-    );
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(&crate_dir);
+        git.init().await;
+        git.commit("initial").await;
+        git.worktree_add_detached(&first_worktree, "HEAD").await;
+        git.worktree_add_detached(&second_worktree, "HEAD").await;
+    });
 
     let cold_output = soldr_cargo_check(&first_worktree, &cache_dir, &workdir.join("cold-target"));
     let cold = read_json(&latest_archived_session_stats(&cache_dir, &cold_output));
@@ -336,20 +301,6 @@ fn main() {
 "#,
     )
     .expect("write src/main.rs");
-}
-
-pub(crate) fn git(args: &[&str], cwd: &Path) {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("spawn git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed (cwd: {}): stderr={}",
-        cwd.display(),
-        String::from_utf8_lossy(&output.stderr),
-    );
 }
 
 /// Runs the fixture build and returns soldr's combined output.
