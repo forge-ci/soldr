@@ -591,9 +591,10 @@ mod per_crate {
     use std::collections::BTreeMap;
 
     use super::super::crates::{
-        merkle, metadata_selector, narrow, owner, parse_metadata, selects_workspace, Member,
+        filter_narrowable_members, merkle, metadata_selector, narrow, owner, parse_metadata,
+        selects_lib_only, selects_workspace, Member,
     };
-    use super::super::key::{derive_crates, KeyRequest, Snapshot};
+    use super::super::key::{derive, derive_crates, KeyRequest, Snapshot};
     use super::super::profiles;
     use super::{argv, fixture_repo, git};
 
@@ -602,6 +603,14 @@ mod per_crate {
             name: name.into(),
             dir: dir.into(),
             deps: deps.iter().map(|d| (*d).to_string()).collect(),
+            has_lib: true,
+        }
+    }
+
+    fn bin_member(name: &str, dir: &str, deps: &[&str]) -> Member {
+        Member {
+            has_lib: false,
+            ..member(name, dir, deps)
         }
     }
 
@@ -769,13 +778,347 @@ mod per_crate {
     }
 
     #[test]
-    fn only_fmt_narrows_by_default() {
+    fn only_fmt_and_nextest_unit_narrow_by_default() {
         let narrowing: Vec<String> = profiles::builtin()
             .into_iter()
             .filter(|p| p.per_package)
             .map(|p| p.name)
             .collect();
-        assert_eq!(narrowing, vec!["fmt".to_string()]);
+        assert_eq!(
+            narrowing,
+            vec!["fmt".to_string(), "nextest-unit".to_string()]
+        );
+    }
+
+    #[test]
+    fn filter_narrowable_members_excludes_bin_only_crates_for_lib_runs() {
+        let repo = fixture_repo();
+        let root = repo.path().canonicalize().unwrap();
+        let json = format!(
+            r#"{{"workspace_members":["core-id","wrap-id"],"packages":[
+              {{"id":"core-id","name":"soldr-core","manifest_path":"{r}/crates/soldr-core/Cargo.toml",
+                "dependencies":[],"targets":[{{"kind":["lib"]}}]}},
+              {{"id":"wrap-id","name":"soldr-nextest-wrapper","manifest_path":"{r}/crates/soldr-nextest-wrapper/Cargo.toml",
+                "dependencies":[{{"name":"soldr-core","path":"{r}/crates/soldr-core"}}],
+                "targets":[{{"kind":["bin"]}},{{"kind":["test"]}}]}}]}}"#,
+            r = root.display()
+        );
+        let parsed = parse_metadata(&json, &root).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                member("soldr-core", "crates/soldr-core", &[]),
+                bin_member(
+                    "soldr-nextest-wrapper",
+                    "crates/soldr-nextest-wrapper",
+                    &["soldr-core"]
+                ),
+            ]
+        );
+        assert!(selects_lib_only(&argv("nextest run --workspace --lib")));
+        assert!(!selects_lib_only(&argv(
+            "nextest run --workspace --lib --tests"
+        )));
+        assert!(!selects_lib_only(&argv("fmt --all -- --check")));
+
+        let lib_only =
+            filter_narrowable_members(parsed.clone(), &argv("nextest run --workspace --lib"));
+        assert_eq!(
+            lib_only,
+            vec![member("soldr-core", "crates/soldr-core", &[])]
+        );
+
+        let fmt_all = filter_narrowable_members(parsed.clone(), &argv("fmt --all -- --check"));
+        assert_eq!(fmt_all, parsed);
+    }
+
+    fn write_file(root: &std::path::Path, rel: &str, contents: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+    }
+
+    struct NextestFixture {
+        repo: kernal_api::fs::TemporaryDirectory,
+        lib_members: Vec<Member>,
+        unit_profile: profiles::Profile,
+        full_profile: profiles::Profile,
+        config: profiles::WorkspaceConfig,
+        unit_args: Vec<String>,
+        full_args: Vec<String>,
+    }
+
+    impl NextestFixture {
+        fn seed_workspace_files(root: &std::path::Path) {
+            std::fs::remove_dir_all(root.join("src")).unwrap();
+            let crates_spec: &[(&str, &str, bool)] = &[
+                ("soldr-platform", "", true),
+                ("soldr-core", "soldr-platform = { path = \"../soldr-platform\" }\n", true),
+                ("soldr-cache", "soldr-core = { path = \"../soldr-core\" }\n", true),
+                ("soldr-daemon", "soldr-cache = { path = \"../soldr-cache\" }\nsoldr-core = { path = \"../soldr-core\" }\n", true),
+                ("soldr-cli", "soldr-daemon = { path = \"../soldr-daemon\" }\nsoldr-core = { path = \"../soldr-core\" }\n", true),
+                ("soldr-agent", "soldr-platform = { path = \"../soldr-platform\" }\n", true),
+                ("soldr-nextest-wrapper", "soldr-core = { path = \"../soldr-core\" }\n", false),
+            ];
+            for (name, deps, is_lib) in crates_spec {
+                write_file(
+                    root,
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"),
+                );
+                let (src, body) = if *is_lib {
+                    ("src/lib.rs", "pub fn f() {}\n")
+                } else {
+                    ("src/main.rs", "fn main() {}\n")
+                };
+                write_file(root, &format!("crates/{name}/{src}"), body);
+            }
+            write_file(
+                root,
+                "Cargo.toml",
+                "[workspace]\nmembers = [\n  \"crates/soldr-platform\",\n  \"crates/soldr-core\",\n  \"crates/soldr-cache\",\n  \"crates/soldr-daemon\",\n  \"crates/soldr-cli\",\n  \"crates/soldr-agent\",\n  \"crates/soldr-nextest-wrapper\",\n]\n",
+            );
+            for (rel, contents) in [
+                ("README.md", "# soldr\n"),
+                ("CLAUDE.md", "MSRV 1.100\n"),
+                ("docs/ARCHITECTURE.md", "# arch\n"),
+                ("docs/env.json", "{}\n"),
+                ("tests/test_foo.py", "def test_ok(): pass\n"),
+                (".config/nextest.toml", "[profile.default]\n"),
+                ("ci/canonical-targets.json", "[]\n"),
+                ("ci/fixtures/soldr-cc-cmake/hello.c", "int main(){}\n"),
+                ("contracts/soldr-host-contract.v1.json", "{}\n"),
+                ("src/soldr/_env.py", "X = 1\n"),
+            ] {
+                write_file(root, rel, contents);
+            }
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "-q", "-m", "multi-crate workspace"]);
+        }
+
+        fn new() -> Self {
+            let repo = fixture_repo();
+            Self::seed_workspace_files(repo.path());
+
+            let unit_args = argv("nextest run --workspace --lib");
+            let full_args = argv("nextest run --workspace --lib --tests");
+            let all_members = vec![
+                member("soldr-platform", "crates/soldr-platform", &[]),
+                member("soldr-core", "crates/soldr-core", &["soldr-platform"]),
+                member("soldr-cache", "crates/soldr-cache", &["soldr-core"]),
+                member(
+                    "soldr-daemon",
+                    "crates/soldr-daemon",
+                    &["soldr-cache", "soldr-core"],
+                ),
+                member(
+                    "soldr-cli",
+                    "crates/soldr-cli",
+                    &["soldr-core", "soldr-daemon"],
+                ),
+                member("soldr-agent", "crates/soldr-agent", &["soldr-platform"]),
+                bin_member(
+                    "soldr-nextest-wrapper",
+                    "crates/soldr-nextest-wrapper",
+                    &["soldr-core"],
+                ),
+            ];
+            let lib_members = filter_narrowable_members(all_members, &unit_args);
+            assert!(
+                !lib_members
+                    .iter()
+                    .any(|m| m.name == "soldr-nextest-wrapper"),
+                "bin-only wrapper must not be a narrowable --lib member"
+            );
+            let mut unit_profile = profiles::builtin()
+                .into_iter()
+                .find(|p| p.name == "nextest-unit")
+                .expect("nextest-unit profile");
+            unit_profile.identity.clear();
+            let mut full_profile = profiles::builtin()
+                .into_iter()
+                .find(|p| p.name == "nextest")
+                .expect("nextest profile");
+            full_profile.identity.clear();
+            Self {
+                repo,
+                lib_members,
+                unit_profile,
+                full_profile,
+                config: profiles::WorkspaceConfig::default(),
+                unit_args,
+                full_args,
+            }
+        }
+
+        fn write(&self, rel: &str, contents: &str) {
+            write_file(self.repo.path(), rel, contents);
+        }
+
+        fn unit_crates(&self) -> BTreeMap<String, String> {
+            derive_crates(
+                &KeyRequest {
+                    profile: &self.unit_profile,
+                    config: &self.config,
+                    args: &self.unit_args,
+                    cwd: self.repo.path(),
+                    env: None,
+                },
+                &Snapshot::discover(self.repo.path()).unwrap(),
+                &self.lib_members,
+            )
+            .unwrap()
+        }
+
+        fn unit_ws(&self) -> String {
+            derive(
+                &KeyRequest {
+                    profile: &self.unit_profile,
+                    config: &self.config,
+                    args: &self.unit_args,
+                    cwd: self.repo.path(),
+                    env: None,
+                },
+                &Snapshot::discover(self.repo.path()).unwrap(),
+            )
+            .unwrap()
+            .key
+        }
+
+        fn full_ws(&self) -> String {
+            derive(
+                &KeyRequest {
+                    profile: &self.full_profile,
+                    config: &self.config,
+                    args: &self.full_args,
+                    cwd: self.repo.path(),
+                    env: None,
+                },
+                &Snapshot::discover(self.repo.path()).unwrap(),
+            )
+            .unwrap()
+            .key
+        }
+    }
+
+    /// soldr#5687: editing a leaf crate only invalidates that crate, while
+    /// editing `soldr-core` invalidates `soldr-core` and every transitive
+    /// dependent while keeping independent crates cached.
+    #[test]
+    fn nextest_unit_narrows_leaf_and_core_edits_via_merkle_graph() {
+        let fx = NextestFixture::new();
+        let base_crates = fx.unit_crates();
+
+        // Leaf edit: only `soldr-cli` misses; upstream and sibling crates hit.
+        fx.write("crates/soldr-cli/src/lib.rs", "pub fn f() { let _ = 1; }\n");
+        let after_cli = fx.unit_crates();
+        assert_ne!(after_cli["soldr-cli"], base_crates["soldr-cli"]);
+        for untouched in [
+            "soldr-platform",
+            "soldr-core",
+            "soldr-cache",
+            "soldr-daemon",
+            "soldr-agent",
+        ] {
+            assert_eq!(
+                after_cli[untouched], base_crates[untouched],
+                "editing leaf soldr-cli must not invalidate upstream/sibling {untouched}"
+            );
+        }
+        fx.write("crates/soldr-cli/src/lib.rs", "pub fn f() {}\n");
+
+        // Core edit: `soldr-core` + all transitive dependents miss; independent crates hit.
+        fx.write(
+            "crates/soldr-core/src/lib.rs",
+            "pub fn f() { let _ = 2; }\n",
+        );
+        let after_core = fx.unit_crates();
+        for affected in ["soldr-core", "soldr-cache", "soldr-daemon", "soldr-cli"] {
+            assert_ne!(
+                after_core[affected], base_crates[affected],
+                "editing soldr-core must invalidate {affected}"
+            );
+        }
+        for independent in ["soldr-platform", "soldr-agent"] {
+            assert_eq!(
+                after_core[independent], base_crates[independent],
+                "editing soldr-core must not invalidate independent {independent}"
+            );
+        }
+    }
+
+    /// soldr#5687: tight input globs ignore unrelated docs/Python tests for
+    /// unit verdicts while invalidating on real test/runner/embedded inputs and
+    /// keeping `guards`/`integration` (`nextest`) conservatively sound.
+    #[test]
+    fn nextest_tight_input_globs_ignore_unrelated_files_and_invalidate_real_inputs() {
+        let fx = NextestFixture::new();
+        let base_crates = fx.unit_crates();
+        let base_unit_ws = fx.unit_ws();
+        let base_full_ws = fx.full_ws();
+
+        // 1. Unrelated README / Python tests do not bust Rust verdicts.
+        fx.write("README.md", "# updated readme\n");
+        fx.write("tests/test_foo.py", "def test_ok(): assert True\n");
+        assert_eq!(fx.unit_ws(), base_unit_ws, "README/py keeps unit ws key");
+        assert_eq!(fx.unit_crates(), base_crates, "README/py keeps crate keys");
+        assert_eq!(
+            fx.full_ws(),
+            base_full_ws,
+            "README/py keeps full nextest key"
+        );
+
+        // 2. Guard/integration-only repo files keep `--lib` unit verdicts intact
+        //    but invalidate full `nextest` so `guards` & `integration` stay sound.
+        for (rel, orig, modified) in [
+            ("docs/ARCHITECTURE.md", "# arch\n", "# updated arch\n"),
+            ("CLAUDE.md", "MSRV 1.100\n", "MSRV 1.101\n"),
+            (
+                "ci/fixtures/soldr-cc-cmake/hello.c",
+                "int main(){}\n",
+                "int main(){return 0;}\n",
+            ),
+        ] {
+            fx.write(rel, modified);
+            assert_eq!(fx.unit_ws(), base_unit_ws, "{rel} does not bust unit ws");
+            assert_ne!(fx.full_ws(), base_full_ws, "{rel} invalidates full nextest");
+            fx.write(rel, orig);
+        }
+
+        // 3. Shared runner/config/contract/embedded/wrapper inputs invalidate ALL.
+        for (rel, orig, modified) in [
+            (
+                ".config/nextest.toml",
+                "[profile.default]\n",
+                "[profile.ci]\n",
+            ),
+            ("docs/env.json", "{}\n", "{\"k\":1}\n"),
+            ("ci/canonical-targets.json", "[]\n", "[\"x\"]\n"),
+            (
+                "contracts/soldr-host-contract.v1.json",
+                "{}\n",
+                "{\"v\":2}\n",
+            ),
+            ("src/soldr/_env.py", "X = 1\n", "X = 2\n"),
+            (
+                "crates/soldr-nextest-wrapper/src/main.rs",
+                "fn main() {}\n",
+                "fn main() { let _ = 1; }\n",
+            ),
+        ] {
+            fx.write(rel, modified);
+            let invalidated = fx.unit_crates();
+            for (name, before) in &base_crates {
+                assert_ne!(
+                    &invalidated[name], before,
+                    "editing shared input {rel} must invalidate unit crate {name}"
+                );
+            }
+            assert_ne!(fx.full_ws(), base_full_ws, "{rel} invalidates full nextest");
+            fx.write(rel, orig);
+        }
     }
 }
 
@@ -833,11 +1176,69 @@ fn nextest_adapter_accounts_for_runner_settings_and_workspace_scripts() {
 fn nextest_external_inputs_and_nonworkspace_runs_stay_ungated() {
     for invocation in [
         "nextest run -p member",
+        "nextest run -p member --lib",
         "nextest run --workspace --archive-file /outside/tests.tar.zst",
+        "nextest run --workspace --lib --archive-file /outside/tests.tar.zst",
         "nextest run --workspace --config-file /outside/nextest.toml",
         "nextest run --workspace --tool-config-file tool:/outside/tool.toml",
     ] {
         assert_eq!(matched(invocation), None, "{invocation}");
+    }
+}
+
+#[test]
+fn nextest_unit_claims_pure_lib_runs_and_leaves_tests_guards_and_compile_to_nextest() {
+    for unit_invocation in [
+        "nextest run --workspace --lib",
+        "nextest run --all --lib",
+        "nextest run --no-fail-fast --workspace --lib --target x86_64-unknown-linux-gnu",
+        "nextest run --workspace --lib -E 'not test(slow)'",
+    ] {
+        assert_eq!(
+            matched(unit_invocation).as_deref(),
+            Some("nextest-unit"),
+            "{unit_invocation}"
+        );
+    }
+    for full_invocation in [
+        "nextest run --workspace",
+        "nextest run --all",
+        "nextest run --workspace --lib --tests",
+        "nextest run --workspace --test guards",
+        "nextest run --workspace --test integration",
+        "nextest run --workspace --lib --all-targets",
+        "nextest run --workspace --lib --bins",
+        "nextest run --no-run --workspace --lib",
+        "nextest run --workspace --lib --no-tests=fail",
+    ] {
+        assert_eq!(
+            matched(full_invocation).as_deref(),
+            Some("nextest"),
+            "{full_invocation}"
+        );
+    }
+}
+
+#[test]
+fn workspace_override_preserves_nextest_unit_precedence() {
+    let config = profiles::parse_workspace_config(
+        r#"
+[workspace]
+members = []
+[workspace.metadata.soldr.verdict.tools.nextest-unit]
+inputs = [".config/nextest.toml"]
+"#,
+    );
+    let effective = profiles::effective(&config);
+    match match_invocation(&effective, &argv("nextest run --workspace --lib")) {
+        Match::Check(profile) => assert_eq!(profile.name, "nextest-unit"),
+        Match::NotPure(profile, reason) => {
+            panic!(
+                "expected nextest-unit check, got NotPure({}, {reason})",
+                profile.name
+            )
+        }
+        Match::Unknown => panic!("expected nextest-unit check, got Unknown"),
     }
 }
 

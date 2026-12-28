@@ -54,9 +54,12 @@ pub struct Profile {
     #[serde(default = "default_true")]
     pub pure: bool,
     /// A workspace-wide run may be narrowed to the members whose inputs
-    /// changed (soldr#3897). Only sound for a tool whose per-crate result
-    /// does not depend on Cargo's feature unification across the selected
-    /// packages, so it is on for `fmt` alone by default.
+    /// changed (soldr#3897, soldr#5687). Only sound for a tool whose per-crate
+    /// result does not depend on Cargo's feature unification across the
+    /// selected packages (or when canonical unified features keep every member's
+    /// resolved feature graph invariant, enforced by
+    /// `feature_unification_guard.rs`), so it is on by default for `fmt` and
+    /// `nextest-unit`.
     #[serde(default)]
     pub per_package: bool,
 }
@@ -96,6 +99,115 @@ fn row(
     }
 }
 
+/// Shared non-crate inputs that can affect `--lib` unit test verdicts
+/// (soldr#5687). Covers Nextest config/wrapper scripts, canonical target and
+/// ownership tables, `docs/env.json`, `package.json`, `dylints/**`,
+/// `tests/fixtures/**`, and every file outside `crates/` embedded by Rust
+/// sources via `include_str!` / `include_bytes!`.
+const NEXTEST_UNIT_INPUTS: &[&str] = &[
+    "**/.config/nextest.toml",
+    ".github/scripts/nextest_wrapper.sh",
+    "ci/canonical-targets.json",
+    "ci/target-run-ownership.json",
+    "ci/audit-policy-cases.json",
+    "ci/local_gate.py",
+    "ci.toml",
+    "local-gate.toml",
+    "contracts/*.json",
+    "docs/env.json",
+    "package.json",
+    "src/soldr/_bundle_bins.py",
+    "src/soldr/_process.py",
+    "src/soldr/_env.py",
+    "src/soldr/_env_keys.py",
+    "tests/fixtures/**",
+    "dylints/**",
+];
+
+/// Additional repo-wide inputs read at runtime by `guards` and `integration`
+/// test binaries (e.g. `msrv_doc_matches_manifest`, `daemon_env_docs_guard`,
+/// `env_registry_guard`, `cli_cc*`). Included on the non-narrowed `nextest`
+/// profile so `guards` and `integration` are never falsely skipped.
+const NEXTEST_GUARD_AND_INTEGRATION_INPUTS: &[&str] =
+    &["CLAUDE.md", "AGENTS.md", "docs/**/*.md", "ci/fixtures/**"];
+
+fn nextest_profile(
+    name: &str,
+    requires: &[&str],
+    forbids: &[&str],
+    inputs: Vec<String>,
+    per_package: bool,
+) -> Profile {
+    let mut profile = row(
+        name,
+        "nextest",
+        requires,
+        &["--workspace", "--all"],
+        forbids,
+        &[],
+        &["cargo nextest --version"],
+        true,
+    );
+    profile.inputs = inputs;
+    profile.per_package = per_package;
+    // Test runners, profiles, wrappers and fixture scripts all affect a pass.
+    profile.env.push("NEXTEST_*".into());
+    // soldr#4637: the thread count only schedules tests. `soldr ci-test`
+    // picks it from live memory each run, so keying on it meant the stage
+    // never replayed. A test whose result depends on it is flaky, and keying
+    // on the count would hide that rather than protect against it.
+    profile
+        .env_exclude
+        .push(crate::ci_test::test_admission::NEXTEST_TEST_THREADS_ENV.into());
+    profile
+}
+
+fn nextest_profiles() -> (Profile, Profile) {
+    // soldr#5687: pure workspace `--lib` unit test runs narrow per crate via
+    // the Merkle dependency graph, backed by canonical unified features
+    // (`feature_unification_guard.rs`). Listed before `nextest` so pure
+    // `--lib` runs match here while `--tests`, `--test`, `--all-targets`,
+    // `--bins`, and `--no-run` fall through to the non-narrowed `nextest` row.
+    let unit = nextest_profile(
+        "nextest-unit",
+        &["run", "--lib"],
+        &[
+            "--archive-file",
+            "--config-file",
+            "--tool-config-file",
+            "--no-run",
+            "--no-tests",
+            "--tests",
+            "--test",
+            "--bins",
+            "--bin",
+            "--examples",
+            "--example",
+            "--benches",
+            "--bench",
+            "--all-targets",
+        ],
+        NEXTEST_UNIT_INPUTS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        true,
+    );
+    let full_inputs: Vec<String> = NEXTEST_UNIT_INPUTS
+        .iter()
+        .chain(NEXTEST_GUARD_AND_INTEGRATION_INPUTS.iter())
+        .map(|s| (*s).to_string())
+        .collect();
+    let full = nextest_profile(
+        "nextest",
+        &["run"],
+        &["--archive-file", "--config-file", "--tool-config-file"],
+        full_inputs,
+        false,
+    );
+    (unit, full)
+}
+
 /// The built-in adapter table.
 pub fn builtin() -> Vec<Profile> {
     let mut clippy = row(
@@ -122,28 +234,11 @@ pub fn builtin() -> Vec<Profile> {
         true,
     );
     fmt.per_package = true;
-    let mut nextest = row(
-        "nextest",
-        "nextest",
-        &["run", "--workspace"],
-        &[],
-        &["--archive-file", "--config-file", "--tool-config-file"],
-        &["**/*"],
-        &["cargo nextest --version"],
-        true,
-    );
-    // Test runners, profiles, wrappers and fixture scripts all affect a pass.
-    nextest.env.push("NEXTEST_*".into());
-    // soldr#4637: the thread count only schedules tests. `soldr ci-test`
-    // picks it from live memory each run, so keying on it meant the stage
-    // never replayed. A test whose result depends on it is flaky, and keying
-    // on the count would hide that rather than protect against it.
-    nextest
-        .env_exclude
-        .push(crate::ci_test::test_admission::NEXTEST_TEST_THREADS_ENV.into());
+    let (nextest_unit, nextest) = nextest_profiles();
     vec![
         clippy,
         fmt,
+        nextest_unit,
         nextest,
         // The dylint driver is built and resolved by soldr, so soldr's own
         // version is part of the tool identity.
@@ -280,7 +375,7 @@ pub fn effective(config: &WorkspaceConfig) -> Vec<Profile> {
     for (name, user) in &config.tools {
         let base = profiles.iter().position(|p| &p.name == name);
         let mut profile = match base {
-            Some(index) => profiles.remove(index),
+            Some(index) => profiles[index].clone(),
             None => row(name, name, &[], &[], &[], &[], &[], true),
         };
         if let Some(sub) = &user.subcommand {
@@ -306,7 +401,10 @@ pub fn effective(config: &WorkspaceConfig) -> Vec<Profile> {
         if let Some(per_package) = user.per_package {
             profile.per_package = per_package;
         }
-        profiles.push(profile);
+        match base {
+            Some(index) => profiles[index] = profile,
+            None => profiles.push(profile),
+        }
     }
     profiles
 }
