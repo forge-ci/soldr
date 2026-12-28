@@ -197,8 +197,10 @@ jobs:
           SCCACHE_URL="https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${SCCACHE_ARCHIVE}"
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
-          curl -fsSL -o "$TMP_DIR/$SCCACHE_ARCHIVE" "$SCCACHE_URL"
-          printf '%s  %s\n' "$SCCACHE_SHA256" "$TMP_DIR/$SCCACHE_ARCHIVE" | sha256sum -c -
+          bash soldr/.github/scripts/download_large_asset.sh \
+            --url "$SCCACHE_URL" \
+            --output "$TMP_DIR/$SCCACHE_ARCHIVE" \
+            --sha256 "$SCCACHE_SHA256"
           tar -xzf "$TMP_DIR/$SCCACHE_ARCHIVE" -C "$TMP_DIR"
           BIN_DIR="$HOME/sccache/bin"
           mkdir -p "$BIN_DIR"
@@ -258,9 +260,10 @@ jobs:
         working-directory: soldr
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO_FULL: ${{ github.repository }}
-          GIT_SHA: ${{ github.sha }}
-        run: bash bench/publish_benchmark_stats.sh
+        run: >-
+          python3 bench/publish_benchmark_stats.py
+          --repo-full "${{ github.repository }}"
+          --git-sha "${{ github.sha }}"
 
       - name: Configure Pages
         if: ${{ success() && env.PUBLISH_PAGES == 'true' }}

@@ -170,6 +170,7 @@ async def default_async_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutc
         output_limits=plan.policy.output_limits,
         cancellation=plan.policy.cancellation,
         env_overrides=plan.policy.env_overrides,
+        stdin_data=plan.policy.stdin_data,
     )
     return await execute_async(resolved.argv, cwd=plan.cwd, policy=adjusted_policy)
 

@@ -421,6 +421,14 @@ def checks(base: str | None = None) -> list[Check]:
             script("indirect_launch_ratchet.py"),
             Lane.GUARDS,
         ),
+        # soldr#5521/#5719 — fast (<1s) zero-slack YAML & shell command guard
+        # (WSH-001..WSH-005): bans python/sh/bash -c, eval, unverified curl/wget,
+        # unresolved dynamic executables, and ratchets raw gh/git in workflows.
+        Check(
+            "Workflow & shell tool guard",
+            script("workflow_shell_tool_guard.py"),
+            Lane.GUARDS,
+        ),
         # soldr#5548 — enforce Python async typed-command boundary on migrated
         # async tool families (no sync public twins, no blocking waits/resolve).
         Check(

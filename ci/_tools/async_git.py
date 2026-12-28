@@ -29,18 +29,30 @@ from .async_git_manifest import (
     AsyncGitManifest,
     AsyncGitOptions,
     AsyncGitRequest,
+    CatFileBatchCheckObjectsRequest,
     CatFileCommitExistsRequest,
     ChangedPathsRequest,
+    CheckoutBranchRequest,
+    CloneRequest,
     CommitId,
     CommitMetadataRequest,
+    CreateCommitRequest,
+    DiffCachedQuietRequest,
     DiffFilter,
+    FetchOidsStdinRequest,
     FetchRefRequest,
+    GitConfigKey,
     HeadStateRequest,
+    InitRepoRequest,
     IsAncestorRequest,
     LogTimestampsAuthorsRequest,
     LsRemoteRefRequest,
+    LsTreeRecursiveRequest,
     MergeBaseRequest,
     ProbeDeadline,
+    PushBranchRequest,
+    RemoteAddRequest,
+    RemoteGetUrlRequest,
     RepositoryTrust,
     ResolveCommitRequest,
     RestorePathsRequest,
@@ -48,12 +60,29 @@ from .async_git_manifest import (
     RevParseAbsoluteGitDirRequest,
     RevParseGitCommonDirRequest,
     RevParseRequest,
+    SetConfigRequest,
     ShowBlobRequest,
+    StageAllRequest,
     SymbolicRefRequest,
     WorktreeStateRequest,
 )
-from .git import CommitMetadata, HeadState, WorktreeState
+from .git import CommitMetadata, HeadState, TreeEntry, WorktreeState
 from .git_manifest import RefSpec, RemoteName, RepoRelPath
+
+
+class _GitObjectKind(Enum):
+    BLOB = "blob"
+    MISSING = "missing"
+    OTHER = "other"
+
+
+# stringly: edge
+def parse_git_object_kind(raw: str) -> _GitObjectKind:
+    if raw == "blob":
+        return _GitObjectKind.BLOB
+    if raw == "missing":
+        return _GitObjectKind.MISSING
+    return _GitObjectKind.OTHER
 
 
 class AsyncGitErrorKind(Enum):
@@ -430,3 +459,146 @@ class AsyncGitClient:
         """Restore working-tree paths; returns True when exit code is 0."""
         run = await self._run(RestorePathsRequest(paths=tuple(paths)))
         return run.returncode == 0
+
+    async def set_local_config(self, key: GitConfigKey, value: str) -> None:
+        """Set a repository-local Git config key."""
+        await self._run_text(SetConfigRequest(key=key, value=value))
+
+    async def ls_tree_blobs(self, rev: Revision) -> tuple[TreeEntry, ...]:
+        """List all blob entries recursively at ``rev``."""
+        raw = await self._run_text(LsTreeRecursiveRequest(rev=rev))
+        entries: list[TreeEntry] = []
+        for line in raw.splitlines():
+            if "\t" not in line:
+                continue
+            meta, path = line.split("\t", 1)
+            parts = meta.split()
+            if len(parts) < 3:
+                continue
+            if parse_git_object_kind(parts[1]) is not _GitObjectKind.BLOB:
+                continue
+            entries.append(
+                TreeEntry(
+                    filemode=parts[0],
+                    blob_sha=_decode_commit_id("ls_tree_recursive", parts[2]),
+                    path=path,
+                )
+            )
+        return tuple(sorted(entries, key=lambda item: item.path))
+
+    async def find_missing_objects(
+        self, oids: Sequence[CommitId], *, no_lazy_fetch: bool = True
+    ) -> tuple[CommitId, ...]:
+        """Return the subset of ``oids`` missing from the local object store."""
+        oid_tuple = tuple(oids)
+        if not oid_tuple:
+            return ()
+        raw = await self._run_text(
+            CatFileBatchCheckObjectsRequest(oids=oid_tuple, no_lazy_fetch=no_lazy_fetch)
+        )
+        missing: list[CommitId] = []
+        for line in raw.splitlines():
+            parts = line.split()
+            if (
+                len(parts) >= 2
+                and parse_git_object_kind(parts[1]) is _GitObjectKind.MISSING
+            ):
+                missing.append(
+                    _decode_commit_id("cat_file_batch_check_objects", parts[0])
+                )
+        return tuple(missing)
+
+    async def fetch_oids_stdin(
+        self, remote: RemoteName, oids: Sequence[CommitId]
+    ) -> None:
+        """Batch-fetch ``oids`` from ``remote`` over stdin in one promisor pack."""
+        oid_tuple = tuple(oids)
+        if not oid_tuple:
+            return
+        await self._run_text(FetchOidsStdinRequest(remote=remote, oids=oid_tuple))
+
+    async def clone(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        branch: RefSpec | None = None,
+        depth: int | None = None,
+        git_config_global: Path | None = None,
+    ) -> None:
+        """Clone a repository without embedding credentials in the remote URL."""
+        await self._run_text(
+            CloneRequest(
+                url=url,
+                dest=dest,
+                branch=branch,
+                depth=depth,
+                git_config_global=git_config_global,
+            )
+        )
+
+    async def init_repo(self) -> None:
+        """Initialize a fresh Git repository in ``root``."""
+        await self._run_text(InitRepoRequest())
+
+    async def checkout_branch(
+        self, branch: RefSpec, *, force_create: bool = False
+    ) -> None:
+        """Create and switch to ``branch`` via ``git checkout -b/-B``."""
+        await self._run_text(
+            CheckoutBranchRequest(branch=branch, force_create=force_create)
+        )
+
+    async def stage_all(self) -> None:
+        """Stage all working-tree changes via ``git add -A``."""
+        await self._run_text(StageAllRequest())
+
+    async def has_staged_changes(self) -> bool:
+        """Return True when staged index changes exist (``git diff --cached --quiet``)."""
+        run = await self._run(DiffCachedQuietRequest())
+        if run.returncode == 0:
+            return False
+        if run.returncode == 1:
+            return True
+        err_text = run.outcome.stderr.decode("utf-8", errors="replace").strip()
+        raise AsyncGitError(
+            AsyncGitErrorKind.EXIT_ERROR,
+            "diff_cached_quiet",
+            err_text or f"exit {run.returncode}",
+            returncode=run.returncode,
+            partial=run.outcome.partial,
+        )
+
+    async def create_commit(self, message: str) -> None:
+        """Create a commit with ``git commit -m <message>``."""
+        await self._run_text(CreateCommitRequest(message=message))
+
+    async def remote_get_url(self, remote: RemoteName) -> str | None:
+        """Return the configured URL for ``remote``, or ``None`` if absent."""
+        run = await self._run(RemoteGetUrlRequest(remote=remote))
+        if run.returncode != 0:
+            return None
+        value = _decode_utf8("remote_get_url", run.outcome.stdout).strip()
+        return value or None
+
+    async def remote_add(self, remote: RemoteName, url: str) -> None:
+        """Register ``remote`` pointing at clean ``url``."""
+        await self._run_text(RemoteAddRequest(remote=remote, url=url))
+
+    async def push_branch(
+        self,
+        remote: RemoteName,
+        branch: RefSpec,
+        *,
+        force: bool = False,
+        git_config_global: Path | None = None,
+    ) -> None:
+        """Push ``branch`` to ``remote`` with optional ephemeral ``GIT_CONFIG_GLOBAL``."""
+        await self._run_text(
+            PushBranchRequest(
+                remote=remote,
+                branch=branch,
+                force=force,
+                git_config_global=git_config_global,
+            )
+        )

@@ -235,19 +235,19 @@ jobs:
 
       # crgx + cargo-chef were previously source-built here every run
       # (~60s + ~42s of warm wall time). The
-      # `fetch_or_build_tool.sh` helper checks the public soldr-toolchain
+      # `fetch_or_build_tool.py` helper checks the public soldr-toolchain
       # catalogue for a prebuilt asset first and falls back to the
       # source-build path only on a catalogue miss.
       - name: Fetch or build crgx — x86_64-unknown-linux-gnu
         run: |
           set -euo pipefail
-          .github/scripts/fetch_or_build_tool.sh \
+          python3 .github/scripts/fetch_or_build_tool.py \
               crgx x86_64-unknown-linux-gnu soldr-build "" dist/package
 
       - name: Fetch or build cargo-chef — x86_64-unknown-linux-gnu
         run: |
           set -euo pipefail
-          .github/scripts/fetch_or_build_tool.sh \
+          python3 .github/scripts/fetch_or_build_tool.py \
               cargo-chef x86_64-unknown-linux-gnu soldr-build "" dist/package
 
       - name: Write linux-x86 manifest.json + package
@@ -492,14 +492,14 @@ jobs:
       - name: Fetch or build crgx — ${{ matrix.target }}
         run: |
           set -euo pipefail
-          .github/scripts/fetch_or_build_tool.sh \
+          python3 .github/scripts/fetch_or_build_tool.py \
               crgx "${{ matrix.target }}" soldr-build \
               "${{ matrix.exe_suffix }}" dist/package
 
       - name: Fetch or build cargo-chef — ${{ matrix.target }}
         run: |
           set -euo pipefail
-          .github/scripts/fetch_or_build_tool.sh \
+          python3 .github/scripts/fetch_or_build_tool.py \
               cargo-chef "${{ matrix.target }}" soldr-build \
               "${{ matrix.exe_suffix }}" dist/package
 

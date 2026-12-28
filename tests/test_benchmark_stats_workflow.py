@@ -45,6 +45,8 @@ def test_benchmark_stats_installs_pinned_sha256_verified_sccache_tarball() -> No
     assert re.search(r"\b[0-9a-f]{64}\b", run_body), (
         "sccache install step must pin a 64-hex SHA-256 checksum"
     )
-    assert "sha256sum -c" in run_body
+    assert "download_large_asset.sh" in run_body
+    assert "--sha256" in run_body
+    assert "curl " not in run_body
     assert "GITHUB_PATH" in run_body
     assert "sccache --version" in run_body

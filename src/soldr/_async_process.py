@@ -147,6 +147,7 @@ class AsyncCommandPolicy:
     output_limits: OutputLimits = field(default_factory=OutputLimits)
     cancellation: CancellationToken | None = None
     env_overrides: tuple[EnvOverride, ...] = ()
+    stdin_data: bytes | None = None
 
     def is_cancelled(self) -> bool:
         return self.cancellation is not None and self.cancellation.is_cancelled
@@ -201,6 +202,11 @@ async def _spawn_isolated(
             override.key for override in policy.env_overrides if override.value is None
         ),
     )
+    stdin_mode = (
+        asyncio.subprocess.PIPE
+        if policy.stdin_data is not None
+        else asyncio.subprocess.DEVNULL
+    )
     if _HOST_OS is _HostOs.WINDOWS:
         create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -208,7 +214,7 @@ async def _spawn_isolated(
             *argv,
             cwd=cwd_str,
             env=env_map,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=stdin_mode,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             creationflags=create_new_group | create_no_window,
@@ -217,7 +223,7 @@ async def _spawn_isolated(
         *argv,
         cwd=cwd_str,
         env=env_map,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=stdin_mode,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
@@ -334,6 +340,25 @@ async def _cancel_tasks(tasks: Sequence[asyncio.Task[object]]) -> None:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+def _spawn_failed_outcome(
+    started: float, spawn_error: str, *, missing_executable: bool = False
+) -> AsyncCommandOutcome:
+    return AsyncCommandOutcome(
+        reason=TerminationReason.SPAWN_FAILED,
+        returncode=None,
+        stdout=b"",
+        stderr=b"",
+        partial=PartialOutputStatus(
+            stdout=PipeDrainState.PARTIAL,
+            stderr=PipeDrainState.PARTIAL,
+            cleanup=CleanupState.NOT_NEEDED,
+        ),
+        elapsed_secs=time.monotonic() - started,
+        missing_executable=missing_executable,
+        spawn_error=spawn_error,
+    )
+
+
 async def execute_async(
     argv: Sequence[str],
     *,
@@ -348,51 +373,14 @@ async def execute_async(
     if active_policy.is_cancelled():
         return _pre_cancelled_outcome(started)
     if not argv:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            spawn_error="empty command argv",
-        )
+        return _spawn_failed_outcome(started, "empty command argv")
 
     try:
         proc = await _spawn_isolated(argv, cwd=cwd, policy=active_policy)
     except FileNotFoundError as exc:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            missing_executable=True,
-            spawn_error=str(exc),
-        )
+        return _spawn_failed_outcome(started, str(exc), missing_executable=True)
     except OSError as exc:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            spawn_error=str(exc),
-        )
+        return _spawn_failed_outcome(started, str(exc))
 
     return await _supervise_buffered(proc, active_policy, started, deadline_at)
 
@@ -526,6 +514,21 @@ async def _finish_buffered_wait(
     )
 
 
+async def _feed_stdin(
+    writer: asyncio.StreamWriter | None, data: bytes
+) -> PipeDrainState:
+    if writer is None:
+        return PipeDrainState.COMPLETE
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+        if data:
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+        with contextlib.suppress(AttributeError):
+            await writer.wait_closed()
+    return PipeDrainState.COMPLETE
+
+
 async def _supervise_buffered(
     proc: asyncio.subprocess.Process,
     policy: AsyncCommandPolicy,
@@ -552,6 +555,11 @@ async def _supervise_buffered(
             chunk_size,
         )
     )
+    stdin_task = (
+        asyncio.create_task(_feed_stdin(proc.stdin, policy.stdin_data))
+        if policy.stdin_data is not None
+        else None
+    )
     overflow_task = asyncio.create_task(tracker.overflow_event.wait())
     cancel_task = (
         asyncio.create_task(policy.cancellation.wait())
@@ -560,12 +568,14 @@ async def _supervise_buffered(
     )
     all_tasks = [
         t
-        for t in (stdout_task, stderr_task, overflow_task, cancel_task)
+        for t in (stdout_task, stderr_task, stdin_task, overflow_task, cancel_task)
         if t is not None
     ]
 
     try:
         drainers: set[asyncio.Task[object]] = {stdout_task, stderr_task}  # type: ignore[assignment]
+        if stdin_task is not None:
+            drainers.add(stdin_task)  # type: ignore[arg-type]
         abort_reason = await _wait_for_drainers(
             drainers, overflow_task, cancel_task, deadline_at
         )

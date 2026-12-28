@@ -199,29 +199,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dest_dir="${RUNNER_TEMP}/cross-bin"
-          mkdir -p "$dest_dir"
-          query_args=(--platform linux --arch x86 --extra gnu)
-          asset_metadata=$(python3 .github/scripts/toolchain_asset_query.py \
-              "${query_args[@]}" --json cargo-zigbuild \
-              || { query_args=(--platform linux --arch x86 --extra musl); \
-                   python3 .github/scripts/toolchain_asset_query.py \
-                     "${query_args[@]}" --json cargo-zigbuild; })
-          asset_filename=$(printf '%s' "$asset_metadata" | \
-            python3 -c 'import json,sys; print(json.load(sys.stdin)["filename"])')
-          python3 .github/scripts/download_catalogued_asset.py \
-            "${query_args[@]}" cargo-zigbuild \
-            --output "/tmp/${asset_filename}"
-          extract_tmp=$(mktemp -d)
-          tar -xaf "/tmp/${asset_filename}" -C "$extract_tmp"
-          binary_src=$(find "$extract_tmp" -type f -name cargo-zigbuild -print -quit)
-          if [ -z "$binary_src" ]; then
-            echo "cargo-zigbuild not found in $asset_filename" >&2
-            find "$extract_tmp" -maxdepth 3 -type f -print >&2
-            exit 1
-          fi
-          cp "$binary_src" "$dest_dir/cargo-zigbuild"
-          chmod +x "$dest_dir/cargo-zigbuild"
           zig_version="0.13.0"
           zig_asset="zig-linux-x86_64-${zig_version}.tar.xz"
           bash .github/scripts/download_large_asset.sh \
@@ -229,16 +206,9 @@ jobs:
             --output "/tmp/${zig_asset}" \
             --sha256 d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea \
             --expected-size 47082308
-          # Extract zig to a stable subdir of cross-bin so actions/cache
-          # captures both binaries under one path.
-          zig_dest="$dest_dir/zig"
-          mkdir -p "$zig_dest"
-          tar -xaf "/tmp/${zig_asset}" -C "$zig_dest" --strip-components=1
-          test -x "$zig_dest/zig" || {
-            echo "zig binary missing from $zig_dest after extract" >&2
-            find "$zig_dest" -maxdepth 2 -type f -print >&2
-            exit 1
-          }
+          python3 .github/scripts/prefetch_zigbuild_toolchain.py \
+            --dest-dir "${RUNNER_TEMP}/cross-bin" \
+            --zig-archive "/tmp/${zig_asset}"
 
       - name: Expose zigbuild toolchain on PATH
         shell: bash
