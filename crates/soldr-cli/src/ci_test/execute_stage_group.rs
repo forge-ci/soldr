@@ -32,7 +32,8 @@ async fn wait_one(
     mut child: Child,
     stage: &Stage,
 ) -> Result<i32, SoldrError> {
-    let stderr_tap = super::super::warning_gate::StderrTap::attach(child.stderr.take());
+    let stderr_tap =
+        super::super::warning_gate::StderrTap::attach_for_stage(&stage.name, child.stderr.take());
     let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
     report_status(stage, &child, status);
     let warnings = stderr_tap.finish();
@@ -64,8 +65,9 @@ pub(super) async fn wait_parallel(
     let mut codes: Vec<Option<i32>> = vec![None; children.len()];
     let mut taps: Vec<Option<super::super::warning_gate::StderrTap>> = children
         .iter_mut()
-        .map(|(_, child)| {
-            Some(super::super::warning_gate::StderrTap::attach(
+        .map(|(stage, child)| {
+            Some(super::super::warning_gate::StderrTap::attach_for_stage(
+                &stage.name,
                 child.stderr.take(),
             ))
         })

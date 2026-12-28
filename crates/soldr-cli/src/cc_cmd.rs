@@ -444,9 +444,16 @@ fn unsupported_host(target: &str) -> SoldrError {
 }
 
 fn path_with_prepend(dir: &Path) -> Result<std::ffi::OsString, SoldrError> {
+    path_with_prepend_from(dir, crate::core::EnvKey::Path.get_os().as_deref())
+}
+
+fn path_with_prepend_from(
+    dir: &Path,
+    existing: Option<&std::ffi::OsStr>,
+) -> Result<std::ffi::OsString, SoldrError> {
     let mut entries = vec![dir.to_path_buf()];
-    if let Some(path) = crate::core::EnvKey::Path.get_os() {
-        entries.extend(std::env::split_paths(&path).filter(|entry| entry != dir));
+    if let Some(path) = existing {
+        entries.extend(std::env::split_paths(path).filter(|entry| entry != dir));
     }
     std::env::join_paths(entries)
         .map_err(|error| SoldrError::Other(format!("soldr C/C++: failed to prepare PATH: {error}")))
@@ -640,9 +647,6 @@ mod tests {
 
     #[test]
     fn path_prefix_keeps_the_managed_bin_first() {
-        let _env = crate::TEST_PROCESS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (managed, host, other) = if crate::platform::host::facts::os()
             == crate::platform::host::facts::HostOs::Windows
         {
@@ -650,12 +654,11 @@ mod tests {
         } else {
             ("/managed/bin", "/host/bin", "/other")
         };
-        let _path = crate::EnvVarGuard::set(
-            crate::core::EnvKey::Path,
-            std::env::join_paths([host, other]).unwrap(),
-        );
-        let value = path_with_prepend(Path::new(managed)).unwrap();
+        let existing = std::env::join_paths([host, other]).unwrap();
+        let value = path_with_prepend_from(Path::new(managed), Some(existing.as_os_str())).unwrap();
         let entries = std::env::split_paths(&value).collect::<Vec<_>>();
         assert_eq!(entries.first(), Some(&PathBuf::from(managed)));
+        assert_eq!(entries.get(1), Some(&PathBuf::from(host)));
+        assert_eq!(entries.get(2), Some(&PathBuf::from(other)));
     }
 }
