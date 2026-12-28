@@ -39,18 +39,20 @@ pub(super) fn validate_program(
     if basename.is_empty() {
         return Err(PassthroughError::EmptyProgram);
     }
-    let lowered = basename.to_ascii_lowercase();
-    let stem = lowered
-        .strip_suffix(".exe")
-        .or_else(|| lowered.strip_suffix(".cmd"))
-        .or_else(|| lowered.strip_suffix(".bat"))
-        .unwrap_or(&lowered);
-    if let Some(&tool) = FORBIDDEN_FIXED_TOOLS.iter().find(|&&fixed| fixed == stem) {
-        return Err(PassthroughError::ForbiddenFixedTool {
-            kind,
-            tool,
-            program: lossy.into_owned(),
-        });
+    if kind.forbids_fixed_tools() {
+        let lowered = basename.to_ascii_lowercase();
+        let stem = lowered
+            .strip_suffix(".exe")
+            .or_else(|| lowered.strip_suffix(".cmd"))
+            .or_else(|| lowered.strip_suffix(".bat"))
+            .unwrap_or(&lowered);
+        if let Some(&tool) = FORBIDDEN_FIXED_TOOLS.iter().find(|&&fixed| fixed == stem) {
+            return Err(PassthroughError::ForbiddenFixedTool {
+                kind,
+                tool,
+                program: lossy.into_owned(),
+            });
+        }
     }
     Ok(())
 }
@@ -314,6 +316,51 @@ mod tests {
             );
             assert_eq!(
                 DelegatedBinary::new(kind, "   "),
+                Err(PassthroughError::EmptyProgram)
+            );
+            assert_eq!(
+                DelegatedBinary::new(kind, "bad\0bin"),
+                Err(PassthroughError::NullByteInProgram)
+            );
+        }
+    }
+
+    #[test]
+    fn golden_render_operator_configured_passthrough_kinds() {
+        for (kind, program, args) in [
+            (
+                PassthroughKind::PythonTestRunner,
+                "/opt/custom/pytest-wrapper",
+                vec!["-k".to_owned(), "fast suite".to_owned()],
+            ),
+            (
+                PassthroughKind::LintExtra,
+                "sh",
+                vec!["-c".to_owned(), "echo lint".to_owned()],
+            ),
+            (
+                PassthroughKind::TestCapacityRunner,
+                "/tmp/target/debug/deps/unit-1234",
+                vec!["--nocapture".to_owned(), "--exact".to_owned()],
+            ),
+            (
+                PassthroughKind::VerdictProbe,
+                "git",
+                vec!["--version".to_owned()],
+            ),
+        ] {
+            assert!(!kind.forbids_fixed_tools());
+            let bin = DelegatedBinary::new(kind, program).expect("operator binary allowed");
+            let cmd = PassthroughManifest::new(bin).render(PassthroughRequest {
+                env_policy: ChildEnvPolicy::Probe,
+                forwarded: ForwardedArgv::Strings(&args),
+                working_dir: Some(Path::new("/repo/sub dir")),
+            });
+            assert_eq!(cmd.get_program(), OsStr::new(program));
+            assert_eq!(cmd.get_current_dir(), Some(Path::new("/repo/sub dir")));
+            assert_eq!(args_of(&cmd), args);
+            assert_eq!(
+                DelegatedBinary::new(kind, ""),
                 Err(PassthroughError::EmptyProgram)
             );
             assert_eq!(

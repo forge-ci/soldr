@@ -42,7 +42,7 @@ const FALLIBLE_PRE_SPAWN_STEPS: &[(&str, &str)] = &[
         "cache-plan finalization and application",
     ),
     (
-        "let capture_cargo_artifacts = run_pre_spawn_checks(",
+        "run_pre_spawn_checks(",
         "pre-spawn checks including no-cache ownership detachment",
     ),
 ];

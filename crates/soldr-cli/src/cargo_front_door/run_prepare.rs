@@ -111,7 +111,7 @@ async fn prepare_child_cargo(
     let (tool_bootstrap, args, nested_library_build) =
         prepare_tool_bootstrap_and_args(&paths, &normalized.args, early_bootstrap, scope).await?;
     let fresh_units = fresh_units::FreshUnits::for_front_door(&args, cache_enabled);
-    let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
+    let mut built = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: fresh_units.mode(),
         args: &args,
         paths: &paths,
@@ -127,7 +127,7 @@ async fn prepare_child_cargo(
     })?;
     run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile).await;
     let child_path = apply_child_path_and_target(
-        &mut command,
+        &mut built.command,
         ChildPathSpec {
             args: &args,
             paths: &paths,
@@ -143,7 +143,7 @@ async fn prepare_child_cargo(
     )
     .await?;
     let cache_plan = finalize_child_cache_plan(
-        &mut command,
+        &mut built.command,
         cache_plan_prefetch,
         cache_enabled,
         child_path.native_cache_target.as_deref(),
@@ -156,7 +156,7 @@ async fn prepare_child_cargo(
         let codegen = (build_like_cargo && !dylint_requested && dylint_plan.is_none())
             .then_some(rustc.as_path());
         prepare_compilers(
-            &mut command,
+            &mut built.command,
             &paths,
             &args,
             codegen,
@@ -171,14 +171,13 @@ async fn prepare_child_cargo(
         normalized,
         paths,
         cargo,
-        command,
+        built,
         cache_plan,
         subcommand_kind,
         build_like_cargo,
         cache_enabled,
         dylint_entrypoint,
         dylint_plan,
-        cargo_job_budget,
         fresh_units,
         child_path,
         library_key_lease,
@@ -193,22 +192,26 @@ fn assemble_prepared_cargo(
     normalized: &NormalizedArgs,
     paths: SoldrPaths,
     cargo: PathBuf,
-    mut command: std::process::Command,
+    built: BuiltChildCargo,
     cache_plan: CargoCachePlan,
     subcommand_kind: subcommand::CargoSubcommandKind,
     build_like_cargo: bool,
     cache_enabled: bool,
     dylint_entrypoint: bool,
     dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
-    cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
     fresh_units: fresh_units::FreshUnits,
     child_path: ChildPathOutcome,
     library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
     dylint_nested_library_build: Option<crate::dylint_library_store::NestedLibraryBuildGuard>,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<(PreparedCargo, std::process::Command), SoldrError> {
-    let capture_cargo_artifacts = run_pre_spawn_checks(
-        &mut command,
+    let BuiltChildCargo {
+        mut command,
+        cargo_job_budget,
+        capture_cargo_artifacts,
+    } = built;
+    run_pre_spawn_checks(
+        &command,
         &cache_plan,
         &args,
         &cargo,
@@ -461,15 +464,13 @@ struct ChildCargoSpec<'a> {
     fresh_units: fresh_units::FreshUnitsMode,
 }
 
-fn build_child_cargo_command(
-    spec: &ChildCargoSpec<'_>,
-) -> Result<
-    (
-        std::process::Command,
-        Option<job_budget::AppliedCargoJobBudget>,
-    ),
-    SoldrError,
-> {
+struct BuiltChildCargo {
+    command: std::process::Command,
+    cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
+    capture_cargo_artifacts: bool,
+}
+
+fn build_child_cargo_command(spec: &ChildCargoSpec<'_>) -> Result<BuiltChildCargo, SoldrError> {
     let args = spec.args;
     // Compute env-var overrides keyed off the subcommand + its
     // --target argument. Today this fixes ring's build.rs on
@@ -478,14 +479,10 @@ fn build_child_cargo_command(
     // `compute_subcommand_env_overrides` for the full rule set.
     let subcommand_env_overrides = compute_subcommand_env_overrides(args);
 
-    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-        spec.cargo,
-    )?
-    .render_empty(crate::core::ChildEnvPolicy::Passthrough);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
+    let start_dir = std::env::current_dir().ok();
+    let cargo_home = crate::binaries::resolved_build_cargo_home(start_dir.as_deref());
     let runner = if spec.test_admission.is_enabled() {
-        crate::test_capacity_runner::config_option(&command, args)?
+        crate::test_capacity_runner::config_option(cargo_home.as_deref(), args)?
     } else {
         None
     };
@@ -503,7 +500,19 @@ fn build_child_cargo_command(
         cleaned_args.into_owned()
     };
     let final_args = fresh_units::with_injected_format(spec.fresh_units, &final_args);
-    append_child_cargo_args(&mut command, &final_args);
+    // soldr#2996/#2997: packed-DWARF embedding (soldr#1775) opts into Cargo's
+    // JSON artifact stream only when explicitly enabled. Compute the flag here
+    // so the complete child argv is finalized before rendering PassthroughCommand.
+    let capture_cargo_artifacts = spec.build_like_cargo
+        && !cargo_args_have_message_format(args)
+        && fresh_units::embeds_packed_dwarf();
+    let rendered_args = build_child_cargo_args(&final_args, capture_cargo_artifacts);
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        spec.cargo,
+    )?
+    .render_os_strings(crate::core::ChildEnvPolicy::Passthrough, &rendered_args);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
     if bypass_active {
         crate::cache_bypass::enforce_and_record_zccache_disable(
             &mut command,
@@ -593,24 +602,38 @@ fn build_child_cargo_command(
     }
 
     emit_zig_cross_linker_preflight(&command, args)?;
-    Ok((command, cargo_job_budget))
+    Ok(BuiltChildCargo {
+        command,
+        cargo_job_budget,
+        capture_cargo_artifacts,
+    })
 }
 
-fn append_child_cargo_args(command: &mut std::process::Command, final_args: &[String]) {
+fn build_child_cargo_args(
+    final_args: &[String],
+    capture_cargo_artifacts: bool,
+) -> Vec<std::ffi::OsString> {
     let mirror_config = crate::core::EnvKey::ForgeCargoMirrorConfig
         .get_os()
         .filter(|path| !path.is_empty());
-    append_child_cargo_args_with_mirror(command, final_args, mirror_config.as_deref());
+    let mut rendered = build_child_cargo_args_with_mirror(final_args, mirror_config.as_deref());
+    if capture_cargo_artifacts {
+        // Cargo's JSON stream is line-oriented and preserves rendered
+        // diagnostics in the message payload. It lets us build an exact
+        // package-aware closure while teeing the bytes unchanged downstream.
+        rendered.push(std::ffi::OsString::from("--message-format=json"));
+    }
+    rendered
 }
 
-fn append_child_cargo_args_with_mirror(
-    command: &mut std::process::Command,
+fn build_child_cargo_args_with_mirror(
     final_args: &[String],
     mirror_config: Option<&std::ffi::OsStr>,
-) {
+) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::with_capacity(final_args.len() + 3);
     let Some(config) = mirror_config.filter(|path| !path.is_empty()) else {
-        command.args(final_args.iter());
-        return;
+        out.extend(final_args.iter().map(std::ffi::OsString::from));
+        return out;
     };
     let sub_idx = subcommand::first_cargo_subcommand_index(final_args);
     // Nextest starts its own Cargo build. It needs the config on its
@@ -626,24 +649,22 @@ fn append_child_cargo_args_with_mirror(
         })
     {
         let (leading, trailing) = final_args.split_at(nextest_verb_idx + 1);
-        command
-            .args(leading)
-            .arg("--config")
-            .arg(config)
-            .args(trailing);
-        return;
+        out.extend(leading.iter().map(std::ffi::OsString::from));
+        out.push(std::ffi::OsString::from("--config"));
+        out.push(config.to_os_string());
+        out.extend(trailing.iter().map(std::ffi::OsString::from));
+        return out;
     }
     if let Some(sub) = sub_idx {
         // `cargo xwin build` accepts `--config` after `build`, matching
         // `cli_dispatch::insert_cargo_config_args`.
         if final_args[sub] == "xwin" && final_args.get(sub + 1).is_some_and(|arg| arg == "build") {
             let (leading, trailing) = final_args.split_at(sub + 2);
-            command
-                .args(leading)
-                .arg("--config")
-                .arg(config)
-                .args(trailing);
-            return;
+            out.extend(leading.iter().map(std::ffi::OsString::from));
+            out.push(std::ffi::OsString::from("--config"));
+            out.push(config.to_os_string());
+            out.extend(trailing.iter().map(std::ffi::OsString::from));
+            return out;
         }
         // Cargo's Clap parser defines `--config` as `global = true`: when
         // `--config` appears BOTH before and after a subcommand (for example
@@ -660,20 +681,19 @@ fn append_child_cargo_args_with_mirror(
         {
             let (leading_non_config, leading_configs) =
                 config_args::extract_config_args(&final_args[..sub]);
-            command
-                .args(leading_non_config)
-                .arg(&final_args[sub])
-                .arg("--config")
-                .arg(config)
-                .args(leading_configs)
-                .args(&final_args[sub + 1..]);
-            return;
+            out.extend(leading_non_config.into_iter().map(std::ffi::OsString::from));
+            out.push(std::ffi::OsString::from(&final_args[sub]));
+            out.push(std::ffi::OsString::from("--config"));
+            out.push(config.to_os_string());
+            out.extend(leading_configs.into_iter().map(std::ffi::OsString::from));
+            out.extend(final_args[sub + 1..].iter().map(std::ffi::OsString::from));
+            return out;
         }
     }
-    command
-        .arg("--config")
-        .arg(config)
-        .args(final_args.iter());
+    out.push(std::ffi::OsString::from("--config"));
+    out.push(config.to_os_string());
+    out.extend(final_args.iter().map(std::ffi::OsString::from));
+    out
 }
 
 /// The child cargo's toolchain pin and the Dylint plan's environment.

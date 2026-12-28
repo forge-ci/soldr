@@ -15,6 +15,7 @@ mod canonical_profile_plan;
 mod canonical_targets_parity;
 mod cfg_test_strip;
 mod cli_ci_test;
+mod cli_command_boundary_guard;
 mod cli_lint;
 mod cli_startup_smoke;
 mod color_predicate_guard;

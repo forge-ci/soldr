@@ -16,6 +16,7 @@ pub mod dylint;
 pub mod git;
 pub mod passthrough;
 pub mod rustc;
+pub mod rustfmt;
 pub mod rustup;
 pub mod tailscale;
 

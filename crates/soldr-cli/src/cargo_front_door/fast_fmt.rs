@@ -235,22 +235,31 @@ fn run_edition_check(
         .max(1)
         .min(files.len().div_ceil(MIN_FILES_PER_WORKER).max(1));
     let chunk_size = files.len().div_ceil(worker_count);
-    let flags_ref = &base_flags;
+    let check_flags = crate::core::tools::rustfmt::RustfmtCheckFlags {
+        edition: Some(edition),
+        skip_children: true,
+        color: color_arg.map(crate::core::tools::rustfmt::RustfmtColor::parse),
+    };
     let outcomes: Vec<Result<i32, SoldrError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = files
             .chunks(chunk_size)
             .map(|chunk| {
                 scope.spawn(move || -> Result<i32, SoldrError> {
-                    let mut command = crate::core::ManagedCommand::new(
-                        rustfmt,
-                        crate::core::ChildEnvPolicy::Probe,
+                    let mut command = crate::core::tools::rustfmt::RustfmtTool::with_options(
+                        crate::core::tools::rustfmt::RustfmtOptions {
+                            executable: crate::core::tools::rustfmt::RustfmtExecutable::Path(
+                                rustfmt,
+                            ),
+                            working_dir: Some(cwd),
+                            ..crate::core::tools::rustfmt::RustfmtOptions::default()
+                        },
                     )
-                    .into_command();
-                    command.args(flags_ref);
-                    for file in chunk {
-                        command.arg(file);
-                    }
-                    command.current_dir(cwd);
+                    .plan_command(
+                        crate::core::tools::rustfmt::RustfmtRequest::CheckFiles {
+                            flags: check_flags,
+                            files: chunk,
+                        },
+                    );
                     crate::binaries::apply_resolved_toolchain_homes(&mut command, rustfmt);
                     let status = crate::toolchain::run_toolchain_command(
                         &mut command,

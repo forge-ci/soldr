@@ -8,7 +8,7 @@ use crate::core::{CommandEnvExt as _, EnvFamily, EnvKey, SoldrError};
 pub(crate) const SHIM_NAME: &str = "test-capacity-runner";
 
 pub(crate) fn config_option(
-    command: &Command,
+    cargo_home: Option<&Path>,
     args: &[String],
 ) -> Result<Option<String>, SoldrError> {
     if !runs_test_executables(args)
@@ -33,18 +33,14 @@ pub(crate) fn config_option(
     }
     let runner_env = EnvFamily::CargoTargetRunner.target(&target);
     let cwd = std::env::current_dir()?;
-    if cargo_config_has(&cwd, command, |config| configured_runner(config, &target)) {
+    if cargo_config_has_for_home(&cwd, cargo_home, |config| {
+        configured_runner(config, &target)
+    }) {
         return Ok(None);
     }
     let paths = crate::core::SoldrPaths::new()?;
     let runner = crate::binaries::tool_shim_binary(&paths, SHIM_NAME)?;
-    let existing = command
-        .get_envs()
-        .find(|(key, _)| *key == runner_env.name())
-        .map_or_else(
-            || runner_env.get_os(),
-            |(_, value)| value.map(std::ffi::OsStr::to_os_string),
-        );
+    let existing = runner_env.get_os();
     let mut runner = vec![toml::Value::String(runner.to_string_lossy().into_owned())];
     if let Some(existing) = existing {
         let Ok(path) = existing.into_string() else {
@@ -126,7 +122,17 @@ fn cargo_config_has(cwd: &Path, command: &Command, matches: impl Fn(&toml::Table
     let cargo_home = command
         .get_envs()
         .find(|(key, _)| *key == EnvKey::CargoHome.name())
-        .and_then(|(_, value)| value.map(PathBuf::from))
+        .and_then(|(_, value)| value.map(PathBuf::from));
+    cargo_config_has_for_home(cwd, cargo_home.as_deref(), matches)
+}
+
+fn cargo_config_has_for_home(
+    cwd: &Path,
+    explicit_cargo_home: Option<&Path>,
+    matches: impl Fn(&toml::Table) -> bool,
+) -> bool {
+    let cargo_home = explicit_cargo_home
+        .map(Path::to_path_buf)
         .or_else(|| EnvKey::CargoHome.get_os().map(PathBuf::from))
         .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")));
     cwd.ancestors()
@@ -182,15 +188,17 @@ pub(crate) fn run(
     } else {
         acquire_test_capacity()?
     };
-    let mut command = crate::core::ManagedCommand::new(
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::TestCapacityRunner,
         program,
+    )?
+    .render_strings(
         crate::core::ChildEnvPolicy::ChildCargo {
             wrapper: crate::core::WrapperEnvAction::Inherit,
             scrub_cache_lifecycle: false,
         },
-    )
-    .into_command();
-    command.args(args);
+        args,
+    );
     inherited_provenance.restore_to(&mut command);
     // Descendant test orchestrators use this lease while they stay in the
     // same cache root, just as nested compilers share the resident budget.

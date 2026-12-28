@@ -47,6 +47,10 @@ pub enum PassthroughKind {
     ToolchainTrampoline,
     BrokerDaemon,
     UserExec,
+    PythonTestRunner,
+    LintExtra,
+    TestCapacityRunner,
+    VerdictProbe,
 }
 
 impl PassthroughKind {
@@ -60,6 +64,32 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain-trampoline",
             Self::BrokerDaemon => "broker-daemon",
             Self::UserExec => "user-exec",
+            Self::PythonTestRunner => "python-test-runner",
+            Self::LintExtra => "lint-extra",
+            Self::TestCapacityRunner => "test-capacity-runner",
+            Self::VerdictProbe => "verdict-probe",
+        }
+    }
+
+    /// Whether this passthrough category refuses hardcoded fixed-tool names
+    /// (`git`, `sh`, `bash`, `rustup`, etc.). Operator-configured categories
+    /// whose program string comes verbatim from repository metadata or Cargo's
+    /// test runner still enforce non-empty/NUL-free validation and immutable
+    /// single-call rendering inside [`PassthroughManifest`].
+    #[must_use]
+    pub const fn forbids_fixed_tools(self) -> bool {
+        match self {
+            Self::CargoFrontDoor
+            | Self::LinkerOrCompiler
+            | Self::MulticallDispatch
+            | Self::RemoteTestHarness
+            | Self::ToolchainTrampoline
+            | Self::BrokerDaemon
+            | Self::UserExec => true,
+            Self::PythonTestRunner
+            | Self::LintExtra
+            | Self::TestCapacityRunner
+            | Self::VerdictProbe => false,
         }
     }
 
@@ -72,6 +102,10 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain trampoline passthrough",
             Self::BrokerDaemon => "broker daemon launch",
             Self::UserExec => "user command passthrough",
+            Self::PythonTestRunner => "python test runner passthrough",
+            Self::LintExtra => "lint extra tool passthrough",
+            Self::TestCapacityRunner => "test capacity runner passthrough",
+            Self::VerdictProbe => "verdict identity probe passthrough",
         }
     }
 }

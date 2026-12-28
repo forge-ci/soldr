@@ -50,7 +50,7 @@ fn child_rustup_home(
 ) -> Option<PathBuf> {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     let paths = SoldrPaths::with_root(fixture._root.path().join("soldr"));
-    let (command, _) = build_child_cargo_command(&ChildCargoSpec {
+    let command = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: Default::default(),
         args: &args,
         paths: &paths,
@@ -64,7 +64,8 @@ fn child_rustup_home(
         dylint_dependency_cook: false,
         transitive_env_overrides: &[],
     })
-    .expect("child cargo command");
+    .expect("child cargo command")
+    .command;
     command
         .get_envs()
         .find_map(|(name, value)| (name == crate::core::RUSTUP_HOME_ENV_VAR).then_some(value))

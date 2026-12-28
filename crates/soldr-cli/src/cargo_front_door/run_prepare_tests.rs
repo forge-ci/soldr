@@ -1,13 +1,10 @@
-use super::{append_child_cargo_args_with_mirror, prepared_nightly_covers_library_manifest};
+use super::{build_child_cargo_args_with_mirror, prepared_nightly_covers_library_manifest};
 use std::ffi::OsStr;
-use std::process::Command;
 
 fn child_args(args: &[&str], mirror: Option<&str>) -> Vec<String> {
     let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let mut command = Command::new("cargo");
-    append_child_cargo_args_with_mirror(&mut command, &owned, mirror.map(OsStr::new));
-    command
-        .get_args()
+    build_child_cargo_args_with_mirror(&owned, mirror.map(OsStr::new))
+        .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect()
 }

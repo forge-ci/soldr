@@ -887,6 +887,8 @@ pub(crate) fn cargo_install_plugin(
                 version,
                 target: None,
                 locked: locked == Some(true),
+                profile: crate::core::tools::cargo::InstallProfile::Release,
+                bins: &[],
                 no_default_features: no_default_features == Some(true),
                 features: joined_features,
                 root: None,

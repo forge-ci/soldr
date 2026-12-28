@@ -114,13 +114,18 @@ pub(crate) fn spawn_guarded(command: &mut Command) -> std::io::Result<Child> {
     child
 }
 
-pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
-    let mut command =
-        crate::core::ManagedCommand::new(&extra.program, crate::core::ChildEnvPolicy::Probe)
-            .into_command();
-    command.args(&extra.args).current_dir(&extra.cwd);
+pub(crate) fn extra_command(extra: &ExtraCommand) -> Result<Command, SoldrError> {
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LintExtra,
+        &extra.program,
+    )?
+    .render_request(crate::core::tools::passthrough::PassthroughRequest {
+        env_policy: crate::core::ChildEnvPolicy::Probe,
+        forwarded: crate::core::tools::passthrough::ForwardedArgv::Strings(&extra.args),
+        working_dir: Some(&extra.cwd),
+    });
     command.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
-    command
+    Ok(command)
 }
 
 /// Admit an external lint tool, leaving a slot for any wrapped compiler it
@@ -262,8 +267,8 @@ fn run_porcelain_single_step(
             prepare_cargo_step(args)?;
             cargo_step_command(soldr, args, policy)
         }
-        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra),
-        PlannedStep::Check(check) => extra_command(&check.command),
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra)?,
+        PlannedStep::Check(check) => extra_command(&check.command)?,
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
     let mark = sink.mark;
@@ -430,19 +435,19 @@ pub(crate) async fn run_planned_steps(
             PlannedStep::Cargo { args, .. } => run_cargo_step(args, policy).await?,
             PlannedStep::Extra(extra) => crate::lint_extra::run(
                 extra,
-                extra_command(extra),
+                extra_command(extra)?,
                 None,
                 crate::lint_extra::ExternalAdmission::DaemonCapacity,
             )?,
             PlannedStep::Python(extra) => crate::lint_extra::run(
                 extra,
-                extra_command(extra),
+                extra_command(extra)?,
                 None,
                 crate::lint_extra::ExternalAdmission::None,
             )?,
             PlannedStep::Check(check) => crate::lint_extra::run(
                 &check.command,
-                extra_command(&check.command),
+                extra_command(&check.command)?,
                 None,
                 crate::lint_extra::ExternalAdmission::DaemonCapacity,
             )?,
@@ -878,120 +883,5 @@ pub(crate) fn fixed_files(output: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_extra_tool_fails_naming_the_tool() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        let error = plan_extras(
-            &[vec![
-                "definitely-not-a-real-tool-3958".into(),
-                "check".into(),
-            ]],
-            tmp.path(),
-        )
-        .expect_err("missing tool");
-        let message = error.to_string();
-        assert!(
-            message.contains("definitely-not-a-real-tool-3958"),
-            "{message}"
-        );
-        assert!(message.contains("not found"), "{message}");
-    }
-
-    #[test]
-    fn extra_with_a_path_resolves_against_the_workspace_root() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-        std::fs::create_dir_all(tmp.path().join("ci")).expect("dir");
-        std::fs::write(tmp.path().join("ci/guard.sh"), "").expect("script");
-        let planned = plan_extras(&[vec!["ci/guard.sh".into(), "--strict".into()]], tmp.path())
-            .expect("plan");
-        let PlannedStep::Extra(extra) = &planned[0] else {
-            panic!("expected an extra step");
-        };
-        assert_eq!(extra.program, tmp.path().join("ci/guard.sh"));
-        assert_eq!(extra.args, vec!["--strict".to_string()]);
-        assert_eq!(extra.cwd, tmp.path());
-        assert_eq!(planned[0].label(), "ci/guard.sh --strict");
-    }
-
-    // soldr#4016: every runner executes a cargo step as a `soldr cargo`
-    // child, so cross Clippy and cross Dylint get the same per-target C
-    // toolchain prep the `soldr cargo` dispatch applies, scoped to that child.
-    #[test]
-    fn cargo_steps_run_through_the_soldr_cargo_dispatch() {
-        let args = vec![
-            "clippy".to_string(),
-            "--target".into(),
-            "x86_64-pc-windows-msvc".into(),
-        ];
-        let command = cargo_step_command(
-            Path::new("/bin/soldr"),
-            &args,
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        );
-        let argv: Vec<String> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(command.get_program(), "/bin/soldr");
-        assert_eq!(
-            argv,
-            ["cargo", "clippy", "--target", "x86_64-pc-windows-msvc"]
-        );
-    }
-
-    #[test]
-    fn clippy_step_scrubs_dylint_scope_env_while_dylint_step_preserves_override() {
-        let clippy = cargo_step_command(
-            Path::new("/bin/soldr"),
-            &["clippy".to_string(), "--workspace".into()],
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        );
-        let clippy_envs: std::collections::HashMap<_, _> = clippy.get_envs().collect();
-        for key in [
-            crate::dylint_toolchain::TOOLCHAIN_ENV_VAR,
-            crate::dylint_toolchain::PREPARED_IDENTITY_ENV_VAR,
-            crate::dylint_toolchain::CACHE_IDENTITY_ENV_VAR,
-        ] {
-            assert_eq!(
-                clippy_envs.get(std::ffi::OsStr::new(key)),
-                Some(&None),
-                "clippy step must remove {key}"
-            );
-        }
-
-        let dylint = cargo_step_command(
-            Path::new("/bin/soldr"),
-            &["dylint".to_string(), "--all".into()],
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        );
-        let dylint_envs: std::collections::HashMap<_, _> = dylint.get_envs().collect();
-        assert!(
-            !dylint_envs.contains_key(std::ffi::OsStr::new(
-                crate::dylint_toolchain::TOOLCHAIN_ENV_VAR
-            )),
-            "dylint step must preserve caller SOLDR_DYLINT_TOOLCHAIN"
-        );
-    }
-
-    #[test]
-    fn extra_command_scrubs_soldr_porcelain() {
-        let extra = ExtraCommand {
-            label: "custom check".into(),
-            program: PathBuf::from("/bin/true"),
-            args: Vec::new(),
-            cwd: PathBuf::from("."),
-        };
-        let cmd = extra_command(&extra);
-        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new(
-                crate::core::EnvKey::SoldrPorcelain.name()
-            )),
-            Some(&None),
-            "extra_command must scrub SOLDR_PORCELAIN"
-        );
-    }
-}
+#[path = "lint_steps_tests.rs"]
+mod tests;

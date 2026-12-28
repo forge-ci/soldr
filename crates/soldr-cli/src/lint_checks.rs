@@ -262,7 +262,7 @@ pub(crate) fn run_checks_concurrently(
 }
 
 fn run_one_check(check: &DeclaredCheck) -> Result<CheckRunResult, SoldrError> {
-    let mut command = lint_steps::extra_command(&check.command);
+    let mut command = lint_steps::extra_command(&check.command)?;
     command.stdin(Stdio::null());
     let started = Instant::now();
     crate::exit_guard::mark_spoke();

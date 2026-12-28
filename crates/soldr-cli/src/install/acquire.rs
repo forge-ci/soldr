@@ -270,38 +270,38 @@ pub(crate) fn cargo_install_from_path(
     std::fs::create_dir_all(staging_root)?;
     let staging_bin = staging_root.join("bin");
 
-    let mut command = crate::core::ManagedCommand::new(
-        &cargo,
-        crate::core::ChildEnvPolicy::ChildCargo {
-            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-            scrub_cache_lifecycle: true,
-        },
-    )
-    .into_command();
+    let features = (!resolved.features.is_empty()).then(|| resolved.features.join(","));
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+                scrub_cache_lifecycle: true,
+            },
+            // Neutral working dir before opting back into the cache wrapper.
+            working_dir: Some(source_dir),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Install(
+            crate::core::tools::cargo::InstallRequest {
+                crate_spec: crate::core::tools::cargo::InstallCrateSpec::Path(source_dir),
+                version: None,
+                target: Some(&resolved.triple),
+                locked: resolved.locked,
+                profile: if resolved.debug {
+                    crate::core::tools::cargo::InstallProfile::Debug
+                } else {
+                    crate::core::tools::cargo::InstallProfile::Release
+                },
+                bins: &resolved.bins,
+                no_default_features: false,
+                features,
+                root: Some(staging_root),
+                force: true,
+            },
+        ));
+    // Scrub makeflags before opting back into the cache wrapper.
     command
-        .arg("install")
-        .arg("--path")
-        .arg(source_dir)
-        .arg("--root")
-        .arg(staging_root)
-        .arg("--force");
-    if resolved.locked {
-        command.arg("--locked");
-    }
-    if resolved.debug {
-        command.arg("--debug");
-    }
-    for bin in &resolved.bins {
-        command.arg("--bin").arg(bin);
-    }
-    if !resolved.features.is_empty() {
-        command.arg("--features").arg(resolved.features.join(","));
-    }
-    command
-        .arg("--target")
-        .arg(&resolved.triple)
-        // Neutral working dir + scrub makeflags before opting back into the cache wrapper.
-        .current_dir(source_dir)
         .env_remove_key(crate::core::EnvKey::Makeflags)
         .env_remove_key(crate::core::EnvKey::CargoMakeflags);
     apply_source_build_cache_wrapper(&mut command);

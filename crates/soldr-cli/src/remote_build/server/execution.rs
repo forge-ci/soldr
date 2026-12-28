@@ -11,8 +11,8 @@ use crate::attestation_stats::live::{ActiveSessionGuard, LiveTracker, SessionCon
 use crate::attestation_stats::WorkerTimer;
 
 use super::{
-    compile_args, lock_session, manifest, prepare_sources, relative_path, runner_soldr, runtime,
-    slots, test_outputs, Action, Start, Transcript,
+    compile_args, lock_session, manifest, prepare_sources, relative_path, runtime, slots,
+    test_outputs, worker_soldr_command, Action, Start, Transcript,
 };
 
 pub(super) struct PreparedRun {
@@ -145,12 +145,9 @@ pub(super) fn execute_action(
         None => source.to_path_buf(),
     };
     let target = build_output.join("target");
-    let command = || {
-        let mut command = runner_soldr(soldr, cache_root);
-        command
-            .current_dir(&directory)
-            .env_key(crate::core::EnvKey::CargoTargetDir, &target)
-            .arg(action);
+    let build_command = |request: soldr_cli_build::tools::soldr::SoldrRequest<'_>| {
+        let mut command = worker_soldr_command(soldr, cache_root, &directory, request);
+        command.env_key(crate::core::EnvKey::CargoTargetDir, &target);
         if action_kind == Action::Lint {
             command.env_key(
                 crate::core::EnvKey::SoldrLintStepReportPath,
@@ -159,16 +156,18 @@ pub(super) fn execute_action(
         }
         command
     };
-    let result = transcript.run(command().args(&arguments))?;
+    let mut action_command =
+        build_command(soldr_cli_build::tools::soldr::SoldrRequest::RemoteAction {
+            action,
+            arguments: &arguments,
+        });
+    let result = transcript.run(&mut action_command)?;
     if result.status.success() && test_outputs::requested(request) {
-        test_outputs::save(
-            transcript,
-            source,
-            &target,
-            build_output,
-            command(),
-            &arguments,
-        )?;
+        let listing = build_command(soldr_cli_build::tools::soldr::SoldrRequest::TestList {
+            action,
+            arguments: &arguments,
+        });
+        test_outputs::save(transcript, source, &target, build_output, listing)?;
     }
     Ok((result, action, full_lint))
 }

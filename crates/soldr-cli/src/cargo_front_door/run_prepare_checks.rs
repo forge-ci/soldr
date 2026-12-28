@@ -53,38 +53,16 @@ pub(super) async fn finalize_child_cache_plan(
 }
 
 /// The checks between the finalized cache plan and the build session:
-/// artifact capture, the test-suite guard, the disk watchdog, the no-cache
-/// detach and the stale fallback-notice scrub. Returns whether cargo's JSON
-/// artifact stream is captured.
+/// the test-suite guard, the disk watchdog, the no-cache detach, and the
+/// stale fallback-notice scrub.
 pub(super) fn run_pre_spawn_checks(
-    command: &mut std::process::Command,
+    command: &std::process::Command,
     cache_plan: &CargoCachePlan,
     args: &[String],
     cargo: &Path,
     build_like_cargo: bool,
     profile: &mut crate::startup_profile::WrapperProfile,
-) -> Result<bool, SoldrError> {
-    // soldr#2996/#2997: packed-DWARF embedding (soldr#1775) used to be reachable
-    // only when a target-cache plan existed, because this capture -- which
-    // produces the artifact closure the embed consumes -- required one. That
-    // coupling was accidental, so removing the target cache would have silently
-    // deleted the feature.
-    //
-    // It gets its own explicit gate instead. Enabling the capture unconditionally
-    // is not an option: it appends `--message-format=json` to every build-like
-    // invocation, clippy and dylint included, which changes the command line the
-    // whole toolchain sees. Default-off preserves exactly the behaviour every
-    // caller has today; opting in is now a decision rather than a side effect of
-    // a cache setting.
-    let capture_cargo_artifacts = build_like_cargo
-        && !cargo_args_have_message_format(args)
-        && fresh_units::embeds_packed_dwarf();
-    if capture_cargo_artifacts {
-        // Cargo's JSON stream is line-oriented and preserves rendered
-        // diagnostics in the message payload. It lets us build an exact
-        // package-aware closure while teeing the bytes unchanged below.
-        command.arg("--message-format=json");
-    }
+) -> Result<(), SoldrError> {
     if build_like_cargo || cargo_args_may_compile_unmediated(args) {
         forbid_test_suite_target(args)?;
     }
@@ -98,7 +76,7 @@ pub(super) fn run_pre_spawn_checks(
     if build_like_cargo {
         scrub_stale_fallback_notices(cache_plan, args);
     }
-    Ok(capture_cargo_artifacts)
+    Ok(())
 }
 
 /// The low-disk advisory and the host-volume disk watchdog.

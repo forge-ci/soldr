@@ -52,6 +52,7 @@ const ASYNC_CLIENT_MODULES: &[&str] = &[
     "crates/soldr-core/src/core/tools/git/repository.rs",
     "crates/soldr-core/src/core/tools/git/checkout.rs",
     "crates/soldr-core/src/core/tools/cargo_stream/mod.rs",
+    "crates/soldr-core/src/core/tools/rustfmt/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/archive/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/btrfs/mod.rs",
     "crates/soldr-cache/src/cache_lib/tools/erofs/mod.rs",

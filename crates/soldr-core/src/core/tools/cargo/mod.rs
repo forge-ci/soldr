@@ -163,6 +163,79 @@ pub struct MetadataRequest<'a> {
     pub config_overrides: Vec<String>,
 }
 
+impl<'a> MetadataRequest<'a> {
+    /// Build a `--no-deps --format-version 1` metadata probe carrying over the
+    /// manifest, offline/lock, feature, platform-filter, and `--config` flags
+    /// from an outer Cargo invocation (stopping at `--`).
+    #[must_use]
+    pub fn no_deps_from_cargo_args(args: &'a [String]) -> Self {
+        let mut req = Self {
+            format: MetadataFormat::V1,
+            no_deps: true,
+            ..Self::default()
+        };
+        let mut locked = false;
+        let mut offline = false;
+        let mut frozen = false;
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--" {
+                break;
+            }
+            match arg.as_str() {
+                "--locked" => locked = true,
+                "--offline" => offline = true,
+                "--frozen" => frozen = true,
+                "--all-features" => req.features.all_features = true,
+                "--no-default-features" => req.features.no_default_features = true,
+                "--manifest-path" => {
+                    if let Some(value) = iter.next() {
+                        req.manifest_path = Some(Path::new(value.as_str()));
+                    }
+                }
+                "--filter-platform" => {
+                    if let Some(value) = iter.next() {
+                        req.filter_platform = Some(value.as_str());
+                    }
+                }
+                "--features" => {
+                    if let Some(value) = iter.next() {
+                        req.features.features.push(value.clone());
+                    }
+                }
+                "--config" => {
+                    if let Some(value) = iter.next() {
+                        req.config_overrides.push(value.clone());
+                    }
+                }
+                other => {
+                    if let Some(value) = other.strip_prefix("--manifest-path=") {
+                        req.manifest_path = Some(Path::new(value));
+                    } else if let Some(value) = other.strip_prefix("--filter-platform=") {
+                        req.filter_platform = Some(value);
+                    } else if let Some(value) = other.strip_prefix("--features=") {
+                        req.features.features.push(value.to_owned());
+                    } else if let Some(value) = other.strip_prefix("--config=") {
+                        req.config_overrides.push(value.to_owned());
+                    }
+                }
+            }
+        }
+        req.offline = if frozen {
+            OfflinePolicy::Frozen
+        } else if offline && locked {
+            OfflinePolicy::OfflineLocked
+        } else if offline {
+            OfflinePolicy::Offline
+        } else if locked {
+            OfflinePolicy::Locked
+        } else {
+            OfflinePolicy::Online
+        };
+        req
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BuildRequest<'a> {
     pub package_scope: PackageScope<'a>,
@@ -225,6 +298,14 @@ pub struct ClippyRequest<'a> {
 pub enum InstallCrateSpec<'a> {
     Name(&'a str),
     NameAtVersion { name: &'a str, version: &'a str },
+    Path(&'a Path),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InstallProfile {
+    #[default]
+    Release,
+    Debug,
 }
 
 #[derive(Clone, Debug)]
@@ -233,6 +314,8 @@ pub struct InstallRequest<'a> {
     pub version: Option<&'a str>,
     pub target: Option<&'a str>,
     pub locked: bool,
+    pub profile: InstallProfile,
+    pub bins: &'a [String],
     pub no_default_features: bool,
     pub features: Option<String>,
     pub root: Option<&'a Path>,

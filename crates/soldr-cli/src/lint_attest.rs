@@ -520,9 +520,9 @@ impl AttestationJobs {
         let mut command = match &step {
             PlannedStep::Cargo { args, .. } => lint_steps::cargo_step_command(soldr, args, policy),
             PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
-                lint_steps::extra_command(extra)
+                lint_steps::extra_command(extra)?
             }
-            PlannedStep::Check(check) => lint_steps::extra_command(&check.command),
+            PlannedStep::Check(check) => lint_steps::extra_command(&check.command)?,
         };
         command.current_dir(root);
         crate::cargo_front_door::porcelain_lint::scrub_child_env(&mut command);

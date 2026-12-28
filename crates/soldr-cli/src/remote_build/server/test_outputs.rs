@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -25,7 +24,6 @@ pub(super) fn save(
     target: &Path,
     output: &Path,
     mut listing: std::process::Command,
-    arguments: &[String],
 ) -> io::Result<()> {
     transcript.writer.lock().flush()?;
     let file = fs::File::open(transcript.file.path())?;
@@ -37,15 +35,8 @@ pub(super) fn save(
         })
         .collect::<io::Result<Vec<_>>>()?;
     // Cargo emits compiler artifacts as they finish. Its human-readable
-    // no-run listing is ordered exactly as Cargo would start the tests.
-    listing.args(
-        arguments
-            .iter()
-            .filter(|arg| *arg != "--message-format=json"),
-    );
-    listing
-        .env_key(crate::core::EnvKey::CargoTermColor, "never")
-        .env_key(crate::core::EnvKey::SoldrTimestampLines, "0");
+    // no-run listing (rendered by `SoldrRequest::TestList`) is ordered
+    // exactly as Cargo would start the tests.
     let result =
         crate::platform::wait::output_for(&mut listing, crate::platform::wait::WHOLE_COMMAND)?;
     if !result.status.success() {
