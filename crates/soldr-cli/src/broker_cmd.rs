@@ -91,6 +91,54 @@ pub(crate) fn run_broker_command(command: BrokerSubcommand) -> Result<(), SoldrE
     }
 }
 
+/// Typed JSON payload returned by the broker's `AdminVerb::Status` (`json: true`)
+/// reply (soldr#5753). Shared between `broker_cmd` and `broker_spawn` so callers
+/// never parse `AdminReply.body` through untyped `serde_json::Value` maps.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BrokerAdminRoute {
+    #[serde(default)]
+    pub(crate) service_name: String,
+    #[serde(default)]
+    pub(crate) service_version: String,
+    #[serde(default)]
+    pub(crate) pid: u32,
+    #[serde(default)]
+    pub(crate) state: String,
+    #[serde(flatten)]
+    pub(crate) extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Typed snapshot decoded from `AdminReply.body` for broker admin STATUS queries
+/// (soldr#5753).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BrokerAdminSnapshot {
+    #[serde(default)]
+    pub(crate) broker_instance: Option<String>,
+    #[serde(default)]
+    pub(crate) broker_pid: Option<u32>,
+    #[serde(default)]
+    pub(crate) backends: Vec<BrokerAdminRoute>,
+}
+
+impl BrokerAdminSnapshot {
+    pub(crate) fn from_json_str(body: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(body)
+    }
+
+    pub(crate) fn nonzero_broker_pid(&self) -> Option<u32> {
+        self.broker_pid.filter(|pid| *pid != 0)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct BrokerRoutesReport<'a> {
+    schema_version: u32,
+    running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<&'a str>,
+    routes: &'a [BrokerAdminRoute],
+}
+
 fn run_broker_routes(json: bool) -> Result<(), SoldrError> {
     use running_process::broker::client::{send_admin_request, BrokerClientError};
     use running_process::broker::protocol::{AdminRequest, AdminVerb};
@@ -107,9 +155,16 @@ fn run_broker_routes(json: bool) -> Result<(), SoldrError> {
         Ok(reply) => reply,
         Err(BrokerClientError::BrokerConnect(_)) => {
             if json {
+                let report = BrokerRoutesReport {
+                    schema_version: 1,
+                    running: false,
+                    endpoint: None,
+                    routes: &[],
+                };
                 println!(
                     "{}",
-                    serde_json::json!({"schema_version": 1, "running": false, "routes": []})
+                    serde_json::to_string(&report)
+                        .map_err(|error| SoldrError::Other(error.to_string()))?
                 );
             } else {
                 println!("soldr broker: not running (no routes)");
@@ -122,46 +177,43 @@ fn run_broker_routes(json: bool) -> Result<(), SoldrError> {
             )))
         }
     };
-    let snapshot: serde_json::Value = serde_json::from_str(&reply.body).map_err(|error| {
+    let snapshot = BrokerAdminSnapshot::from_json_str(&reply.body).map_err(|error| {
         SoldrError::Other(format!("soldr broker: invalid routes snapshot: {error}"))
     })?;
-    let routes = snapshot
-        .get("backends")
-        .cloned()
-        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
     if json {
+        let report = BrokerRoutesReport {
+            schema_version: 1,
+            running: true,
+            endpoint: Some(&socket_path),
+            routes: &snapshot.backends,
+        };
         println!(
             "{}",
-            serde_json::json!({
-                "schema_version": 1,
-                "running": true,
-                "endpoint": socket_path,
-                "routes": routes,
-            })
+            serde_json::to_string(&report).map_err(|error| SoldrError::Other(error.to_string()))?
         );
-    } else if let Some(routes) = routes.as_array() {
-        if routes.is_empty() {
+    } else {
+        if snapshot.backends.is_empty() {
             println!("soldr broker: no routes");
         }
-        for route in routes {
+        for route in &snapshot.backends {
+            let service_name = if route.service_name.is_empty() {
+                "?"
+            } else {
+                route.service_name.as_str()
+            };
+            let service_version = if route.service_version.is_empty() {
+                "?"
+            } else {
+                route.service_version.as_str()
+            };
+            let state = if route.state.is_empty() {
+                "unknown"
+            } else {
+                route.state.as_str()
+            };
             println!(
-                "{} {} pid={} state={}",
-                route
-                    .get("service_name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("?"),
-                route
-                    .get("service_version")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("?"),
-                route
-                    .get("pid")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0),
-                route
-                    .get("state")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("unknown"),
+                "{service_name} {service_version} pid={} state={state}",
+                route.pid
             );
         }
     }
@@ -334,19 +386,11 @@ fn stop_verified_broker(
         return Ok(VerifiedBrokerStop::NotRunning);
     };
     if let Some(expected_instance) = expected_instance {
-        if snapshot
-            .get("broker_instance")
-            .and_then(serde_json::Value::as_str)
-            != Some(expected_instance)
-        {
+        if snapshot.broker_instance.as_deref() != Some(expected_instance) {
             return Ok(VerifiedBrokerStop::IdentityChanged);
         }
     }
-    let broker_pid = snapshot
-        .get("broker_pid")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|pid| *pid != 0)
-        .map(|pid| pid as u32);
+    let broker_pid = snapshot.nonzero_broker_pid();
 
     let Some(broker_pid) = broker_pid else {
         return Err(SoldrError::Other(format!(
@@ -460,7 +504,7 @@ fn stop_verified_broker(
 fn broker_status_snapshot(
     socket_path: &str,
     operation: &str,
-) -> Result<Option<serde_json::Value>, SoldrError> {
+) -> Result<Option<BrokerAdminSnapshot>, SoldrError> {
     use running_process::broker::client::{send_admin_request, BrokerClientError};
     use running_process::broker::protocol::{AdminRequest, AdminVerb};
 
@@ -480,11 +524,13 @@ fn broker_status_snapshot(
             )))
         }
     };
-    serde_json::from_str(&reply.body).map(Some).map_err(|err| {
-        SoldrError::Other(format!(
-            "soldr broker: could not parse broker status snapshot before {operation}: {err}"
-        ))
-    })
+    BrokerAdminSnapshot::from_json_str(&reply.body)
+        .map(Some)
+        .map_err(|err| {
+            SoldrError::Other(format!(
+                "soldr broker: could not parse broker status snapshot before {operation}: {err}"
+            ))
+        })
 }
 
 /// `soldr broker remove` (soldr#2549): the explicit operator recovery for a
@@ -506,8 +552,8 @@ fn run_broker_remove() -> Result<(), SoldrError> {
     match broker_status_snapshot(&socket_path, "remove")? {
         Some(snapshot) => {
             let observed = snapshot
-                .get("broker_instance")
-                .and_then(serde_json::Value::as_str)
+                .broker_instance
+                .as_deref()
                 .unwrap_or("<unreported>");
             println!("soldr broker: removing the broker bound at {socket_path}");
             println!("soldr broker:   running broker: {observed}");
@@ -782,6 +828,42 @@ mod retirement_tests {
                 staged_image_removed: true,
             }
         );
+    }
+    #[test]
+    fn broker_admin_snapshot_round_trips_instance_pid_and_backends() {
+        let raw = r#"{
+            "broker_instance": "soldr-0.9.99-deadbeef",
+            "broker_pid": 4242,
+            "backends": [
+                {
+                    "service_name": "soldr-daemon-abc",
+                    "service_version": "0.9.99",
+                    "pid": 9001,
+                    "state": "ready",
+                    "extra_field": "kept"
+                }
+            ]
+        }"#;
+        let snapshot = super::BrokerAdminSnapshot::from_json_str(raw).expect("parse snapshot");
+        assert_eq!(
+            snapshot.broker_instance.as_deref(),
+            Some("soldr-0.9.99-deadbeef")
+        );
+        assert_eq!(snapshot.nonzero_broker_pid(), Some(4242));
+        assert_eq!(snapshot.backends.len(), 1);
+        assert_eq!(snapshot.backends[0].service_name, "soldr-daemon-abc");
+        assert_eq!(snapshot.backends[0].pid, 9001);
+        assert_eq!(snapshot.backends[0].state, "ready");
+
+        let reencoded = serde_json::to_string(&snapshot).expect("serialize");
+        let reparsed = super::BrokerAdminSnapshot::from_json_str(&reencoded).expect("reparse");
+        assert_eq!(reparsed, snapshot);
+
+        let zero_pid = super::BrokerAdminSnapshot {
+            broker_pid: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(zero_pid.nonzero_broker_pid(), None);
     }
 }
 

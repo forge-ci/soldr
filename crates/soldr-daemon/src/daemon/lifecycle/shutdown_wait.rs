@@ -1,3 +1,4 @@
+use super::journal_hygiene::LifecycleJournalRow;
 use super::{classify_shutdown_observation, pid_is_alive, ShutdownWaitOutcome};
 use crate::cache_lib::daemon_lifecycle_log_path;
 use crate::core::SoldrPaths;
@@ -72,19 +73,15 @@ pub(crate) fn latest_shutdown_phase(
         .ok()?
         .lines()
         .rev()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|event| {
-            let event_pid = event.get("target_pid")?.as_u64()? as u32;
-            let generation = event.get("target_generation")?.as_u64()?;
-            let endpoint = event
-                .get("target_endpoint")
-                .and_then(|value| value.as_str());
-            let kind = super::LifecycleEventKind::parse(event.get("event")?.as_str()?)?;
-            (event_pid == pid
-                && generation == responder_generation
-                && responder_endpoint.is_none_or(|expected| endpoint == Some(expected)))
-            .then(|| kind.shutdown_phase_name().map(str::to_owned))
-            .flatten()
+        .filter_map(LifecycleJournalRow::parse)
+        .find_map(|row| {
+            let matches_target = row.target_pid == Some(pid)
+                && row.target_generation == Some(responder_generation)
+                && responder_endpoint
+                    .is_none_or(|expected| row.target_endpoint.as_deref() == Some(expected));
+            matches_target
+                .then(|| row.event.shutdown_phase_name().map(str::to_owned))
+                .flatten()
         })
 }
 
@@ -105,18 +102,9 @@ pub(crate) fn pid_is_draining_in_journal(journal: &str, pid: u32) -> bool {
     journal
         .lines()
         .rev()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|event| {
-            let self_pid = event.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(pid));
-            let target_pid =
-                event.get("target_pid").and_then(|v| v.as_u64()) == Some(u64::from(pid));
-            self_pid || target_pid
-        })
-        .and_then(|event| {
-            let kind = super::LifecycleEventKind::parse(event.get("event")?.as_str()?)?;
-            Some(kind.is_draining_shutdown())
-        })
-        .unwrap_or(false)
+        .filter_map(LifecycleJournalRow::parse)
+        .find(|row| row.mentions_pid(pid))
+        .is_some_and(|row| row.event.is_draining_shutdown())
 }
 
 /// Pure policy (soldr#4204): never take the `protocol-mismatch` signal kill

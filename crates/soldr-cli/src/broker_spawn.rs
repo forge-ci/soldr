@@ -717,19 +717,13 @@ pub(crate) fn broker_snapshot_at(
                         reply.exit_code
                     )));
                 }
-                let snapshot: serde_json::Value =
-                    serde_json::from_str(&reply.body).map_err(std::io::Error::other)?;
-                let instance = snapshot
-                    .get("broker_instance")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        std::io::Error::other("readiness reply omitted broker_instance")
-                    })?;
+                let snapshot = crate::broker_cmd::BrokerAdminSnapshot::from_json_str(&reply.body)
+                    .map_err(std::io::Error::other)?;
+                let instance = snapshot.broker_instance.ok_or_else(|| {
+                    std::io::Error::other("readiness reply omitted broker_instance")
+                })?;
                 let pid = snapshot
-                    .get("broker_pid")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|pid| u32::try_from(pid).ok())
+                    .broker_pid
                     .ok_or_else(|| std::io::Error::other("readiness reply omitted broker_pid"))?;
                 Ok((instance, pid))
             };

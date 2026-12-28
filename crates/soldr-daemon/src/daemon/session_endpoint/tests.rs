@@ -54,6 +54,61 @@ fn private_endpoints_are_sibling_names_of_the_daemon_session_path() {
     );
 }
 
+#[test]
+fn typed_endpoint_views_distinguish_logical_and_dialable_on_unix_and_windows() {
+    let unix_session = super::SessionEndpoint::from_wire(
+        "/home/me/.soldr/routes/a/soldr-daemon.session.sock",
+        false,
+    );
+    let unix_control = unix_session.control_endpoint();
+    let unix_handoff = unix_session.handoff_endpoint();
+    assert_eq!(
+        unix_control.logical(),
+        "/home/me/.soldr/routes/a/soldr-daemon.control.sock"
+    );
+    assert_eq!(unix_control.dialable(), unix_control.logical());
+    assert_eq!(
+        unix_handoff.logical(),
+        "/home/me/.soldr/routes/a/soldr-daemon.handoff.sock"
+    );
+    assert_eq!(unix_handoff.dialable(), unix_handoff.logical());
+
+    let win_session =
+        super::SessionEndpoint::from_wire("c%3A%5Csoldr%5Csoldr-daemon.session.sock", true);
+    let win_control = win_session.control_endpoint();
+    let win_handoff = win_session.handoff_endpoint();
+    assert_eq!(
+        win_control.logical(),
+        "c%3A%5Csoldr%5Csoldr-daemon.control.sock"
+    );
+    assert_eq!(
+        win_control.dialable(),
+        r"\\.\pipe\c%3A%5Csoldr%5Csoldr-daemon.control.sock"
+    );
+    assert_eq!(
+        win_handoff.logical(),
+        "c%3A%5Csoldr%5Csoldr-daemon.handoff.sock"
+    );
+    assert_eq!(
+        win_handoff.dialable(),
+        r"\\.\pipe\c%3A%5Csoldr%5Csoldr-daemon.handoff.sock"
+    );
+
+    // An already-prefixed Windows pipe path must not double-prefix.
+    let prefixed = super::ControlEndpoint::from_wire(
+        r"\\.\pipe\c%3A%5Csoldr%5Csoldr-daemon.control.sock",
+        true,
+    );
+    assert_eq!(
+        prefixed.logical(),
+        "c%3A%5Csoldr%5Csoldr-daemon.control.sock"
+    );
+    assert_eq!(
+        prefixed.dialable(),
+        r"\\.\pipe\c%3A%5Csoldr%5Csoldr-daemon.control.sock"
+    );
+}
+
 fn test_daemon_identity() -> DaemonProcess {
     let endpoint = Endpoint {
         namespace_id: "shared".into(),

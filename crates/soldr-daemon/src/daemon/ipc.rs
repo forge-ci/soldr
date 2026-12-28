@@ -44,6 +44,17 @@ pub const REJECT_RECORD_VERSION: u32 = u32::MAX;
 /// allocate on its behalf.
 const MAX_REJECT_REASON_BYTES: usize = 512;
 
+/// Typed pre-handshake / frame-header error carried inside an `io::Error`
+/// so [`crate::daemon::client::ClientError::from`] classifies version skew
+/// and pre-handshake rejections without string matching (#1853, soldr#5753).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DaemonHandshakeError {
+    #[error("protocol version mismatch: peer={peer}, expected={expected}")]
+    VersionMismatch { peer: u32, expected: u32 },
+    #[error("daemon rejected connection: {reason}")]
+    Rejected { reason: String },
+}
+
 /// Encode a pre-handshake reject record: `[u32 LE len][u32 LE sentinel][utf-8]`.
 pub fn encode_reject_record(reason: &str) -> Vec<u8> {
     // Truncate on a char boundary so the peer still receives valid UTF-8.
@@ -157,7 +168,10 @@ pub(crate) fn read_frame_sync_for_version<R: Read, T: WireBody>(
     if version != expected_version {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("protocol version mismatch: peer={version}, expected={expected_version}"),
+            DaemonHandshakeError::VersionMismatch {
+                peer: version,
+                expected: expected_version,
+            },
         ));
     }
     if body_len > MAX_BODY_BYTES {
@@ -185,7 +199,7 @@ fn read_reject_record_sync<R: Read>(r: &mut R, body_len: u32) -> io::Error {
     };
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("daemon rejected connection: {reason}"),
+        DaemonHandshakeError::Rejected { reason },
     )
 }
 
@@ -277,7 +291,10 @@ where
     if version != expected_version {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("protocol version mismatch: peer={version}, expected={expected_version}"),
+            DaemonHandshakeError::VersionMismatch {
+                peer: version,
+                expected: expected_version,
+            },
         ));
     }
     if body_len > MAX_BODY_BYTES {
@@ -324,6 +341,14 @@ mod tests {
         let mut cursor = Cursor::new(bytes);
         let err = read_frame_sync::<_, Request>(&mut cursor).expect_err("must error");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.get_ref()
+                .and_then(|source| source.downcast_ref::<DaemonHandshakeError>()),
+            Some(&DaemonHandshakeError::VersionMismatch {
+                peer: 999,
+                expected: PROTOCOL_VERSION,
+            })
+        );
     }
 
     /// #1853: the reject record must be decodable by a reader expecting ANY
@@ -338,6 +363,13 @@ mod tests {
             let err = read_frame_sync_for_version::<_, Request>(&mut cursor, reader_version)
                 .expect_err("a reject record is never a valid frame");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                err.get_ref()
+                    .and_then(|source| source.downcast_ref::<DaemonHandshakeError>()),
+                Some(&DaemonHandshakeError::Rejected {
+                    reason: "protocol version mismatch: peer=9, daemon=18".to_string(),
+                })
+            );
             let message = err.to_string();
             assert!(
                 message.contains("daemon rejected connection"),

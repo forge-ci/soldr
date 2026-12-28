@@ -33,7 +33,11 @@ use running_process::broker::protocol::SESSION_PAYLOAD_PROTOCOL;
 use crate::core::SoldrPaths;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::session_serve::serve_session_compile;
+pub use crate::daemon::session_sink::SessionExitMeta;
 use crate::zccache_embedded::SoldrZccacheService;
+
+mod views;
+pub use views::{ControlEndpoint, HandoffEndpoint, SessionEndpoint};
 
 /// Concrete legacy detector type of the SESSION mux — a plain `fn` pointer so
 /// the mux (and therefore the accept-loop `Arc<..>`) has a nameable type.
@@ -161,21 +165,16 @@ pub const SOLDR_SESSION_ENDPOINT_PATH_ENV: &str = "SOLDR_SESSION_ENDPOINT_PATH";
 pub const SOLDR_CONTROL_ENDPOINT_PATH_ENV: &str = "SOLDR_DAEMON_CONTROL_ENDPOINT_PATH";
 
 pub fn private_control_endpoint_from_session(session_endpoint: &str) -> String {
-    sibling_endpoint(session_endpoint, ".control.sock")
+    SessionEndpoint::from_host_wire(session_endpoint)
+        .control_endpoint()
+        .logical()
 }
 
-fn sibling_endpoint(session_endpoint: &str, suffix: &str) -> String {
-    session_endpoint.strip_suffix(".session.sock").map_or_else(
-        || format!("{session_endpoint}{suffix}"),
-        |base| format!("{base}{suffix}"),
-    )
-}
-
-pub fn resolved_control_endpoint_path(_paths: &SoldrPaths) -> io::Result<std::path::PathBuf> {
+pub fn resolved_control_endpoint(_paths: &SoldrPaths) -> io::Result<ControlEndpoint> {
     let logical = soldr_core::core::EnvKey::SoldrDaemonControlEndpointPath
         .get_os()
         .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
+        .map(|path| path.to_string_lossy().into_owned())
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -184,7 +183,11 @@ pub fn resolved_control_endpoint_path(_paths: &SoldrPaths) -> io::Result<std::pa
                 ),
             )
         })?;
-    Ok(runtime_control_endpoint_path(logical))
+    Ok(ControlEndpoint::from_host_wire(&logical))
+}
+
+pub fn resolved_control_endpoint_path(paths: &SoldrPaths) -> io::Result<std::path::PathBuf> {
+    Ok(resolved_control_endpoint(paths)?.dialable_path())
 }
 
 /// Convert a logical endpoint value into the path the transport actually
@@ -199,19 +202,7 @@ pub fn resolved_control_endpoint_path(_paths: &SoldrPaths) -> io::Result<std::pa
 /// deterministic, Windows-only `daemon registry query: NotRunning` failure
 /// on the msvc target-run lanes.
 pub fn runtime_control_endpoint_path(logical: std::path::PathBuf) -> std::path::PathBuf {
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        // The broker assigns a filesystem-looking logical path; the
-        // Windows transport dials it under the named-pipe namespace.
-        const PREFIX: &str = r"\\.\pipe\";
-        let rendered = logical.to_string_lossy();
-        if rendered.starts_with(PREFIX) {
-            logical
-        } else {
-            std::path::PathBuf::from(format!("{PREFIX}{rendered}"))
-        }
-    } else {
-        logical
-    }
+    ControlEndpoint::from_host_wire(&logical.to_string_lossy()).dialable_path()
 }
 
 /// The mux for the SESSION endpoint: serves the `0x5350` lane and declares
@@ -406,7 +397,9 @@ pub fn resolved_session_endpoint_path(_paths: &SoldrPaths) -> io::Result<String>
 /// SCM_RIGHTS/DuplicateHandle transport. Clients always dial the one stable
 /// broker listener.
 pub fn handoff_endpoint_path(session_endpoint: &str) -> String {
-    sibling_endpoint(session_endpoint, ".handoff.sock")
+    SessionEndpoint::from_host_wire(session_endpoint)
+        .handoff_endpoint()
+        .logical()
 }
 
 /// The handoff endpoint the control plane binds for `paths`' SESSION endpoint.

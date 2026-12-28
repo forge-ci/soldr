@@ -57,13 +57,20 @@ fn busy_class_is_bounded_and_missing_endpoints_are_concrete() {
 
 #[test]
 fn only_a_relay_lost_before_any_output_is_retried() {
+    let lost_typed = |output_started| SessionError {
+        output_started,
+        broker_unreachable: false,
+        source: io::Error::new(io::ErrorKind::UnexpectedEof, RelayClosedBeforeExit),
+    };
     let lost = |output_started, kind, text: &str| SessionError {
         output_started,
         broker_unreachable: false,
         source: io::Error::new(kind, text.to_string()),
     };
     let eof = io::ErrorKind::UnexpectedEof;
-    assert!(relay_lost_before_output(&lost(
+    assert!(relay_lost_before_output(&lost_typed(false)));
+    // An untyped UnexpectedEof without RelayClosedBeforeExit must not match by string alone.
+    assert!(!relay_lost_before_output(&lost(
         false,
         eof,
         "SESSION relay closed before Exit"
@@ -81,11 +88,7 @@ fn only_a_relay_lost_before_any_output_is_retried() {
         "Connection reset by peer"
     )));
     // Output already reached the terminal: a retry would print it twice.
-    assert!(!relay_lost_before_output(&lost(
-        true,
-        eof,
-        "SESSION relay closed before Exit"
-    )));
+    assert!(!relay_lost_before_output(&lost_typed(true)));
     assert!(!relay_lost_before_output(&lost(
         true,
         io::ErrorKind::BrokenPipe,
@@ -107,7 +110,7 @@ fn only_a_relay_lost_before_any_output_is_retried() {
         io::ErrorKind::TimedOut,
         "broker first-response deadline exceeded"
     )));
-    let mut unreachable = lost(false, eof, "SESSION relay closed before Exit");
+    let mut unreachable = lost_typed(false);
     unreachable.broker_unreachable = true;
     assert!(!relay_lost_before_output(&unreachable));
 }
@@ -115,6 +118,10 @@ fn only_a_relay_lost_before_any_output_is_retried() {
 #[test]
 fn hello_retry_is_limited_to_pre_reply_disconnects() {
     assert!(broker_hello_retryable(&io::Error::other(
+        BrokerClosedBeforeHelloReply
+    )));
+    // An untyped Other error with matching text must not match by string equality.
+    assert!(!broker_hello_retryable(&io::Error::other(
         "broker closed before Hello reply"
     )));
     assert!(broker_hello_retryable(&io::Error::new(
@@ -448,10 +455,7 @@ fn connection_loss_is_a_loud_error_with_recovery_steps() {
     let eof = SessionError {
         output_started: true,
         broker_unreachable: false,
-        source: io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "SESSION relay closed before Exit",
-        ),
+        source: io::Error::new(io::ErrorKind::UnexpectedEof, RelayClosedBeforeExit),
     };
     assert!(connection_failure_message(&eof, "x", Duration::ZERO, false)
         .contains("lost the connection"));

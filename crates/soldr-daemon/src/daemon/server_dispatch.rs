@@ -24,8 +24,7 @@ where
         match Arc::clone(&control.in_flight).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                let _ =
-                    write_frame_async(&mut stream, &Response::Error(control_busy_message())).await;
+                let _ = write_frame_async(&mut stream, &Response::busy(control_busy_message())).await;
                 return Ok(());
             }
         }
@@ -231,6 +230,34 @@ fn build_daemon_diagnostics_dump(state: &State) -> String {
     out
 }
 
+fn registry_error_response(
+    context: &str,
+    error: &crate::cache_lib::target_registry::RegistryError,
+) -> Response {
+    let message = format!("{context}: {error}");
+    if error.is_busy() {
+        Response::contention(message)
+    } else {
+        Response::Error(message)
+    }
+}
+
+fn embedded_flush_error_response(prefix: &str, error: impl std::fmt::Display) -> Response {
+    let detail = error.to_string();
+    let message = format!("{prefix}: {detail}");
+    // Classify zccache/durability SQLite lock contention once at the daemon
+    // boundary so CLI callers match `ClientError::Contention` without parsing
+    // error strings (soldr#5753).
+    if detail.contains("database is locked")
+        || detail.contains("database table is locked")
+        || detail.contains("SQLITE_BUSY")
+    {
+        Response::contention(message)
+    } else {
+        Response::Error(message)
+    }
+}
+
 // Explicit persistence boundary used by archive export and soldr cache flush.
 async fn flush_caches(state: &State) -> Response {
     // Event rows are diagnostic. A snapshot conflict there must not prevent
@@ -245,8 +272,8 @@ async fn flush_caches(state: &State) -> Response {
     let durability = soldr_platform::durability::flush_process().await;
     match (compile, durability) {
         (Ok(report), Ok(())) => Response::CacheFlushed(report),
-        (Ok(_), Err(error)) => Response::Error(format!("soldr deferred flush failed: {error}")),
-        (Err(error), _) => Response::Error(format!("embedded zccache flush failed: {error}")),
+        (Ok(_), Err(error)) => embedded_flush_error_response("soldr deferred flush failed", error),
+        (Err(error), _) => embedded_flush_error_response("embedded zccache flush failed", error),
     }
 }
 
@@ -289,7 +316,7 @@ where
                             .collect(),
                     )
                 })
-                .unwrap_or_else(|error| Response::Error(format!("list target registry: {error}")));
+                .unwrap_or_else(|error| registry_error_response("list target registry", &error));
             let _ = write_frame_async(&mut stream, &response).await;
         }
         Request::RemoveTargetRegistry { paths } => {
@@ -309,7 +336,7 @@ where
                     removed: removed as u32,
                 })
                 .unwrap_or_else(|error| {
-                    Response::Error(format!("remove target registry rows: {error}"))
+                    registry_error_response("remove target registry rows", &error)
                 });
             let _ = write_frame_async(&mut stream, &response).await;
         }
@@ -532,7 +559,7 @@ where
                     // without it. Only a genuine events read failure is reported.
                     record: record_res.ok().flatten().map(Box::new),
                 },
-                Err(err) => Response::Error(format!("build log inputs: {err}")),
+                Err(err) => registry_error_response("build log inputs", &err),
             };
             let _ = write_frame_async(&mut stream, &response).await;
         }
@@ -552,7 +579,7 @@ where
                 ))
             })
             .await
-            .unwrap_or_else(|err| Response::Error(format!("read build history: {err}")));
+            .unwrap_or_else(|err| registry_error_response("read build history", &err));
             let _ = write_frame_async(&mut stream, &response).await;
         }
         Request::ShouldWarnCargoDebugDefault { repo_root } => {
@@ -582,7 +609,7 @@ where
                 .await
             {
                 Ok(rows) => Response::Builds(rows),
-                Err(err) => Response::Error(format!("list builds: {err}")),
+                Err(err) => registry_error_response("list builds", &err),
             };
             let _ = write_frame_async(&mut stream, &response).await;
         }
@@ -597,7 +624,7 @@ where
                 .await
             {
                 Ok(rows) => Response::Builds(rows),
-                Err(err) => Response::Error(format!("list slow builds: {err}")),
+                Err(err) => registry_error_response("list slow builds", &err),
             };
             let _ = write_frame_async(&mut stream, &response).await;
         }
@@ -626,7 +653,7 @@ where
                 let mut lease = state.dbs.cook.lease();
                 let db = match lease.get() {
                     Ok(db) => db,
-                    Err(e) => return Response::Error(format!("cook_index open failed: {e}")),
+                    Err(e) => return registry_error_response("cook_index open failed", &e),
                 };
                 match cook_index::lookup_in(db, &key) {
                     Ok(Some(entry)) => {
@@ -683,11 +710,11 @@ where
                                 }
                             }
                             Err(e) => {
-                                Response::Error(format!("cook_index fallback lookup failed: {e}"))
+                                registry_error_response("cook_index fallback lookup failed", &e)
                             }
                         }
                     }
-                    Err(e) => Response::Error(format!("cook_index lookup failed: {e}")),
+                    Err(e) => registry_error_response("cook_index lookup failed", &e),
                 }
             })
             .await
@@ -739,7 +766,7 @@ where
                 Err(e) => {
                     let _ = write_frame_async(
                         &mut stream,
-                        &Response::Error(format!("cook_index upsert failed: {e}")),
+                        &registry_error_response("cook_index upsert failed", &e),
                     )
                     .await;
                 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::host::facts::HostOs;
 use crate::platform::ipc::endpoint::{
-    windows_pipe_from_executable_with_suffix, WINDOWS_PIPE_PREFIX,
+    windows_pipe_from_executable_with_suffix, WindowsPipePathError, WINDOWS_PIPE_PREFIX,
 };
 
 /// Why the physical endpoint differs from the canonical logical socket path.
@@ -434,19 +434,24 @@ fn resolve_windows_for_executable(
     })
 }
 
-/// Map the platform's neutral windows-path derivation errors back onto
-/// the broker-identity error vocabulary.
-#[doc(hidden)]
-pub fn broker_windows_error(message: String) -> BrokerIdentityError {
-    if message.contains("must be absolute") {
-        BrokerIdentityError::RelativeWindowsExecutable(message)
-    } else if message.contains("'..'") {
-        BrokerIdentityError::WindowsParentComponent(message)
-    } else if message.contains(".exe") {
-        BrokerIdentityError::MissingWindowsExeExtension(message)
-    } else {
-        BrokerIdentityError::UnsupportedWindowsPath(message)
+impl From<WindowsPipePathError> for BrokerIdentityError {
+    fn from(error: WindowsPipePathError) -> Self {
+        match error {
+            WindowsPipePathError::NotAbsolute(path) => Self::RelativeWindowsExecutable(path),
+            WindowsPipePathError::ParentComponent(path) => Self::WindowsParentComponent(path),
+            WindowsPipePathError::MissingExeExtension(path) => {
+                Self::MissingWindowsExeExtension(path)
+            }
+            WindowsPipePathError::UnsupportedPath(path) => Self::UnsupportedWindowsPath(path),
+        }
     }
+}
+
+/// Map the platform's typed windows-path derivation error onto the
+/// broker-identity error vocabulary (soldr#5753).
+#[doc(hidden)]
+pub fn broker_windows_error(error: WindowsPipePathError) -> BrokerIdentityError {
+    BrokerIdentityError::from(error)
 }
 
 #[doc(hidden)]

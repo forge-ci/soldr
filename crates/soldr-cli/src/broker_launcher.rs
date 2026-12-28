@@ -7,11 +7,13 @@
 
 use crate::core::CommandEnvExt as _;
 mod image_source;
+mod route_state;
 pub(crate) use image_source::routes_root;
 use image_source::{
     file_fingerprint, image_hash_memo_dir, memoized_image_digest, resolve_image_source,
-    route_image_hash, route_image_paths, FileFingerprint, ImageSource,
+    route_image_hash, route_image_paths, ImageSource,
 };
+use route_state::{PlacedImage, RouteEntry, RouteLaunchState, RouteName};
 
 use crate::platform::sync::Mutex;
 use running_process::broker::backend_handle::BackendHandle;
@@ -30,18 +32,7 @@ use std::time::Duration;
 const DAEMON_ROUTE_READINESS_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub(crate) struct SoldrBackendLauncher {
-    /// Short-held map of already-verified placed daemon images.
-    placed_images: Mutex<HashMap<String, PlacedImage>>,
-    /// Per-`(service_name, image_hash)` placement locks (soldr#4519 P1.2):
-    /// each entry uses a raw `std::sync::Mutex` so slow hashing/copying of one
-    /// route's image neither triggers the short critical-section watchdog
-    /// (soldr#3836) nor blocks unrelated broker routes.
-    placement_locks: Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
-    route_deadlines: Mutex<HashMap<String, std::time::Instant>>,
-    active_launches: Mutex<HashMap<String, (LauncherProgress, Option<u32>)>>,
-    /// Why each route's last launch failed. Once the spawn budget is exhausted
-    /// no launch runs, and this is the only remaining cause (soldr#5251).
-    failed_launches: Mutex<HashMap<String, String>>,
+    routes: Mutex<HashMap<RouteName, RouteEntry>>,
     progress: kernal_api::rt::tokio::sync::broadcast::Sender<LauncherProgress>,
 }
 
@@ -52,39 +43,37 @@ pub(crate) struct LauncherProgress {
     pub(crate) latest_result: String,
 }
 
-struct PlacedImage {
-    path: PathBuf,
-    placed_fingerprint: FileFingerprint,
-}
-
 impl SoldrBackendLauncher {
     pub(crate) fn new() -> Self {
         let (progress, _) = kernal_api::rt::tokio::sync::broadcast::channel(256);
         Self {
-            placed_images: Mutex::new(HashMap::new()),
-            placement_locks: Mutex::new(HashMap::new()),
-            route_deadlines: Mutex::new(HashMap::new()),
-            active_launches: Mutex::new(HashMap::new()),
-            failed_launches: Mutex::new(HashMap::new()),
+            routes: Mutex::new(HashMap::new()),
             progress,
         }
     }
 
     #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
-    fn placement_lock_for(&self, cache_key: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
-        let mut locks = self.placement_locks.lock();
-        locks
-            .entry(cache_key.to_string())
+    fn placement_lock_for(
+        &self,
+        service_name: &str,
+        image_hash: &str,
+    ) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut routes = self.routes.lock();
+        routes
+            .entry(RouteName::new(service_name))
+            .or_default()
+            .placement_locks
+            .entry(image_hash.to_string())
             .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
             .clone()
     }
 
     pub(crate) fn note_route_deadline(&self, service_name: &str, deadline: std::time::Instant) {
-        let mut deadlines = self.route_deadlines.lock();
-        deadlines
-            .entry(service_name.to_string())
-            .and_modify(|current| *current = (*current).max(deadline))
-            .or_insert(deadline);
+        self.routes
+            .lock()
+            .entry(RouteName::new(service_name))
+            .or_default()
+            .note_deadline(deadline);
     }
 
     fn ensure_route_deadline(
@@ -92,10 +81,10 @@ impl SoldrBackendLauncher {
         request: &BackendLaunchRequest<'_>,
     ) -> Result<(), BackendLaunchError> {
         let deadline = self
-            .route_deadlines
+            .routes
             .lock()
-            .get(&request.key.service_name)
-            .copied();
+            .get(request.key.service_name.as_str())
+            .and_then(|entry| entry.deadline);
         if deadline.is_some_and(|value| std::time::Instant::now() >= value) {
             return Err(BackendLaunchError::Launcher(format!(
                 "route {} expired before daemon launch completed",
@@ -224,9 +213,18 @@ impl SoldrBackendLauncher {
     }
 
     pub(crate) fn spawner_diagnostic(&self, route: &str) -> String {
-        let snapshot = self.active_launches.lock().get(route).cloned();
-        match snapshot {
-            Some((progress, Some(pid))) => {
+        let state = self
+            .routes
+            .lock()
+            .get(route)
+            .map(|entry| entry.launch.clone())
+            .unwrap_or_default();
+        let idle = "spawner phase=unavailable daemon_pid=unknown daemon_exists=unknown";
+        match state {
+            RouteLaunchState::Launching {
+                progress,
+                child_pid: Some(pid),
+            } => {
                 let exists =
                     running_process::broker::backend_lifecycle::verify_pid::process_is_alive(pid);
                 format!(
@@ -234,17 +232,17 @@ impl SoldrBackendLauncher {
                     progress.stage, progress.latest_result
                 )
             }
-            Some((progress, None)) => format!(
+            RouteLaunchState::Launching {
+                progress,
+                child_pid: None,
+            } => format!(
                 "spawner phase={} daemon_pid=unassigned daemon_exists=false: {}",
                 progress.stage, progress.latest_result
             ),
-            None => {
-                let idle = "spawner phase=unavailable daemon_pid=unknown daemon_exists=unknown";
-                match self.failed_launches.lock().get(route) {
-                    Some(error) => format!("{idle}; last launch failed: {error}"),
-                    None => idle.into(),
-                }
+            RouteLaunchState::Failed { error } => {
+                format!("{idle}; last launch failed: {error}")
             }
+            RouteLaunchState::Idle => idle.into(),
         }
     }
 
@@ -265,13 +263,11 @@ impl SoldrBackendLauncher {
             stage,
             latest_result,
         };
-        {
-            let mut launches = self.active_launches.lock();
-            launches
-                .entry(route.clone())
-                .and_modify(|(last, _)| *last = progress.clone())
-                .or_insert_with(|| (progress.clone(), None));
-        }
+        self.routes
+            .lock()
+            .entry(RouteName::new(route.clone()))
+            .or_default()
+            .note_progress(progress.clone());
         let _ = self.progress.send(progress);
     }
 }
@@ -287,15 +283,15 @@ impl BackendLauncher for SoldrBackendLauncher {
             &request.key.service_name,
             || {
                 let result = self.launch_keyed(request);
-                let route = &request.key.service_name;
-                match &result {
-                    Ok(_) => self.failed_launches.lock().remove(route),
-                    Err(error) => self
-                        .failed_launches
-                        .lock()
-                        .insert(route.clone(), error.to_string()),
+                let outcome = match &result {
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error.to_string()),
                 };
-                self.active_launches.lock().remove(route);
+                self.routes
+                    .lock()
+                    .entry(RouteName::new(request.key.service_name.clone()))
+                    .or_default()
+                    .finish_launch(outcome);
                 result
             },
         )
@@ -428,12 +424,12 @@ impl SoldrBackendLauncher {
             running_process::EnvironmentPolicy::UserBaseline,
         )
         .map_err(BackendLaunchError::Spawn)?;
-        if let Some((_, pid)) = self
-            .active_launches
+        if let Some(entry) = self
+            .routes
             .lock()
-            .get_mut(&request.key.service_name)
+            .get_mut(request.key.service_name.as_str())
         {
-            *pid = Some(child.id());
+            entry.note_spawned(child.id());
         }
         self.report_progress(
             request,
@@ -663,15 +659,16 @@ impl SoldrBackendLauncher {
         request: &BackendLaunchRequest<'_>,
     ) -> Result<Option<PathBuf>, BackendLaunchError> {
         let image_hash = route_image_hash(request)?;
-        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
-        let mut placed = self.placed_images.lock();
-        if let Some(image) = placed.get(&cache_key) {
-            let placed_unchanged = file_fingerprint(&image.path)
-                .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
-            if placed_unchanged {
-                return Ok(Some(image.path.clone()));
+        let mut routes = self.routes.lock();
+        if let Some(entry) = routes.get_mut(request.key.service_name.as_str()) {
+            if let Some(image) = entry.placed_images.get(image_hash) {
+                let placed_unchanged = file_fingerprint(&image.path)
+                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+                if placed_unchanged {
+                    return Ok(Some(image.path.clone()));
+                }
+                entry.placed_images.remove(image_hash);
             }
-            placed.remove(&cache_key);
         }
         Ok(None)
     }
@@ -684,10 +681,9 @@ impl SoldrBackendLauncher {
         source_binary: &std::path::Path,
     ) -> Result<PathBuf, BackendLaunchError> {
         let image_hash = route_image_hash(request)?;
-        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
         let lock_started = std::time::Instant::now();
         let mut next_lock_progress = Duration::from_secs(1);
-        let key_lock = self.placement_lock_for(&cache_key);
+        let key_lock = self.placement_lock_for(&request.key.service_name, image_hash);
         let _placement_guard = loop {
             match key_lock.try_lock() {
                 Ok(guard) => break guard,
@@ -711,16 +707,8 @@ impl SoldrBackendLauncher {
                 }
             }
         };
-        {
-            let mut placed = self.placed_images.lock();
-            if let Some(image) = placed.get(&cache_key) {
-                let placed_unchanged = file_fingerprint(&image.path)
-                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
-                if placed_unchanged {
-                    return Ok(image.path.clone());
-                }
-                placed.remove(&cache_key);
-            }
+        if let Some(cached) = self.cached_placed_image(request)? {
+            return Ok(cached);
         }
         let source_fingerprint = file_fingerprint(source_binary).map_err(|err| {
             BackendLaunchError::Launcher(format!(
@@ -832,13 +820,18 @@ impl SoldrBackendLauncher {
                 path.display()
             )));
         }
-        self.placed_images.lock().insert(
-            cache_key,
-            PlacedImage {
-                path: path.clone(),
-                placed_fingerprint,
-            },
-        );
+        self.routes
+            .lock()
+            .entry(RouteName::new(request.key.service_name.clone()))
+            .or_default()
+            .placed_images
+            .insert(
+                image_hash.to_string(),
+                PlacedImage {
+                    path: path.clone(),
+                    placed_fingerprint,
+                },
+            );
         Ok(path)
     }
 }
@@ -885,13 +878,15 @@ fn configure_backend_command(
             crate::core::EnvKey::RunningProcessBrokerV1Instance,
             request.key.instance.id(),
         );
+    let session_endpoint =
+        crate::daemon::session_endpoint::SessionEndpoint::from_host_wire(&endpoint.path);
     command.env_key(
         crate::core::EnvKey::SoldrSessionEndpointPath,
-        &endpoint.path,
+        session_endpoint.logical(),
     );
     command.env_key(
         crate::core::EnvKey::SoldrDaemonControlEndpointPath,
-        crate::daemon::session_endpoint::private_control_endpoint_from_session(&endpoint.path),
+        session_endpoint.control_endpoint().logical(),
     );
     if !request.trace_context.traceparent.is_empty() {
         command.env_key(

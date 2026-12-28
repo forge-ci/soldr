@@ -1,6 +1,11 @@
 //! Outbound WebSocket lifecycle; all transport waits have explicit deadlines.
 use crate::{
-    backoff::Backoff, checks, config::Config, host_identity::HostKey, proto::*, status::Status,
+    backoff::Backoff,
+    checks,
+    config::Config,
+    host_identity::HostKey,
+    proto::*,
+    status::{AgentState, Status},
     Result,
 };
 use kernal_api::rt::futures_util::{SinkExt, StreamExt};
@@ -44,7 +49,7 @@ pub async fn run_with_heartbeat_interval(
         loop {
             Status::write(
                 &config.state_dir,
-                "connecting",
+                AgentState::Connecting,
                 &url,
                 "opening outbound WebSocket",
             )?;
@@ -62,7 +67,7 @@ pub async fn run_with_heartbeat_interval(
                 "soldr agent: warning: {url}: {detail}; retrying in {:.2}s",
                 delay.as_secs_f64()
             );
-            Status::write(&config.state_dir, "disconnected", &url, &detail)?;
+            Status::write(&config.state_dir, AgentState::Disconnected, &url, &detail)?;
             kernal_api::rt::tokio::time::sleep(delay).await;
         }
         #[expect(
@@ -76,7 +81,12 @@ pub async fn run_with_heartbeat_interval(
         result = phone_home => result?,
         _ = async { if !*shutdown.borrow() { let _ = shutdown.changed().await; } } => {}
     }
-    Status::write(&config.state_dir, "stopped", &url, "agent stopped")?;
+    Status::write(
+        &config.state_dir,
+        AgentState::Stopped,
+        &url,
+        "agent stopped",
+    )?;
     Ok(())
 }
 async fn session_with_status(
@@ -89,7 +99,7 @@ async fn session_with_status(
     let mut socket = connect(config, key, url).await?;
     Status::write(
         &config.state_dir,
-        "connected",
+        AgentState::Connected,
         url,
         "hello sent; signal protocol has no authentication acknowledgement",
     )?;
@@ -103,7 +113,12 @@ async fn session_with_status(
                 let (load, dist, _) = checks::capacity(config).await;
                 send(&mut socket, &FromHost::Heartbeat { load, dist }).await?;
                 if started.elapsed() >= Duration::from_secs(TTL_MS as u64 / 1000) { backoff.reset(); }
-                Status::write(&config.state_dir, "connected", url, "heartbeat sent")?;
+                Status::write(
+                    &config.state_dir,
+                    AgentState::Connected,
+                    url,
+                    "heartbeat sent",
+                )?;
             }
             message = receive(&mut socket) => {
                 match message? {

@@ -44,9 +44,9 @@ pub const CHUNK_BYTES: usize = 64 * 1024;
 /// this cap (large diagnostics or build-history replies are the main users).
 pub const MAX_BODY_BYTES: u32 = 4 * 1024 * 1024;
 
-/// Re-export of the wire decode error defined alongside the prost types in
-/// `core::wire`.
-pub use crate::core::wire::WireDecodeError;
+/// Re-export of the wire decode error and error-kind enum defined alongside the
+/// prost types in `core::wire`.
+pub use crate::core::wire::{proto::WireErrorKind, WireDecodeError};
 
 #[derive(Debug, Clone)]
 pub enum Request {
@@ -320,6 +320,12 @@ pub enum Response {
     ShuttingDown(ShutdownAck),
     Builds(Vec<BuildRecord>),
     Error(String),
+    /// Typed error response carrying a structured [`WireErrorKind`] alongside
+    /// the human-readable detail (soldr#5753).
+    TypedError {
+        kind: WireErrorKind,
+        message: String,
+    },
     /// The daemon is retiring and will not serve this request.
     ///
     /// soldr#1838 Phase 2. Distinct from [`Response::Error`], which means the
@@ -408,6 +414,35 @@ pub enum Response {
     DiagnosticsDump {
         report: String,
     },
+}
+
+impl Response {
+    /// Construct a typed `Busy` error response (e.g. control concurrency limit reached).
+    #[must_use]
+    pub fn busy(message: impl Into<String>) -> Self {
+        Self::TypedError {
+            kind: WireErrorKind::Busy,
+            message: message.into(),
+        }
+    }
+
+    /// Construct a typed `Contention` error response (e.g. SQLite WAL/busy lock contention).
+    #[must_use]
+    pub fn contention(message: impl Into<String>) -> Self {
+        Self::TypedError {
+            kind: WireErrorKind::Contention,
+            message: message.into(),
+        }
+    }
+
+    /// Construct a typed `VersionMismatch` error response.
+    #[must_use]
+    pub fn version_mismatch(message: impl Into<String>) -> Self {
+        Self::TypedError {
+            kind: WireErrorKind::VersionMismatch,
+            message: message.into(),
+        }
+    }
 }
 
 /// Identity of the daemon generation that accepted a shutdown request.

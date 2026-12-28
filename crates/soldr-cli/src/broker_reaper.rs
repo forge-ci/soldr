@@ -524,9 +524,10 @@ fn probe_daemon_load(
         let registry = lock_registry(registry);
         let found = registry.iter().find_map(|(key, handle)| {
             (key.service_name == service_name).then(|| {
-                crate::daemon::session_endpoint::private_control_endpoint_from_session(
+                crate::daemon::session_endpoint::SessionEndpoint::from_host_wire(
                     &handle.daemon_process.ipc_endpoint.path,
                 )
+                .control_endpoint()
             })
         });
         found
@@ -535,7 +536,7 @@ fn probe_daemon_load(
     let Some(endpoint) = endpoint else {
         return DaemonLoad::Idle;
     };
-    match status_direct(std::path::Path::new(&endpoint)) {
+    match status_direct(&endpoint.dialable_path()) {
         Ok(info) => daemon_load(
             info.in_flight_compiles,
             info.maintenance_active,
@@ -660,9 +661,11 @@ fn claim_and_quarantine_idle_backend(
         (key.service_name == service_name).then(|| {
             (
                 handle.daemon_process.pid,
-                crate::daemon::session_endpoint::private_control_endpoint_from_session(
+                crate::daemon::session_endpoint::SessionEndpoint::from_host_wire(
                     &handle.daemon_process.ipc_endpoint.path,
-                ),
+                )
+                .control_endpoint()
+                .dialable(),
             )
         })
     });

@@ -165,16 +165,22 @@ fn endpoint_identity_contains_no_route_or_version_inputs() {
 
 #[test]
 fn error_mapper_keeps_the_broker_vocabulary() {
+    use soldr_platform::ipc::endpoint::WindowsPipePathError;
+
     assert!(matches!(
-        broker_windows_error("windows executable path must be absolute: x".to_string()),
+        broker_windows_error(WindowsPipePathError::NotAbsolute("x".to_string())),
         BrokerIdentityError::RelativeWindowsExecutable(_)
     ));
     assert!(matches!(
-        broker_windows_error("windows executable path contains unresolved '..': x".to_string()),
+        broker_windows_error(WindowsPipePathError::ParentComponent("x".to_string())),
         BrokerIdentityError::WindowsParentComponent(_)
     ));
     assert!(matches!(
-        broker_windows_error("windows executable path must end in .exe: x".to_string()),
+        broker_windows_error(WindowsPipePathError::MissingExeExtension("x".to_string())),
         BrokerIdentityError::MissingWindowsExeExtension(_)
+    ));
+    assert!(matches!(
+        broker_windows_error(WindowsPipePathError::UnsupportedPath("x".to_string())),
+        BrokerIdentityError::UnsupportedWindowsPath(_)
     ));
 }

@@ -169,6 +169,17 @@ message WireCookTouch {
 // Response (daemon -> client)
 // =========================================================================
 
+// soldr#5753: typed classification for WireResponse.error (additive, wire-compatible).
+// Older daemons omit tag 23, which decodes as WIRE_ERROR_KIND_UNSPECIFIED (0)
+// and maps to ClientError::Protocol.
+enum WireErrorKind {
+  WIRE_ERROR_KIND_UNSPECIFIED = 0;
+  WIRE_ERROR_KIND_PROTOCOL = 1;
+  WIRE_ERROR_KIND_BUSY = 2;
+  WIRE_ERROR_KIND_CONTENTION = 3;
+  WIRE_ERROR_KIND_VERSION_MISMATCH = 4;
+}
+
 message WireResponse {
   oneof kind {
     WireStatusInfo status = 1;
@@ -212,6 +223,8 @@ message WireResponse {
     // v29 / soldr#3813: reply to dump_diagnostics.
     WireDiagnosticsDump diagnostics_dump = 22;
   }
+  // Additive tag 23 (soldr#5753): typed error category when `kind` is `error`.
+  WireErrorKind error_kind = 23;
 }
 
 message WireDiagnosticsDump {

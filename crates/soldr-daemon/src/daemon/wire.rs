@@ -650,20 +650,33 @@ impl TryFrom<proto::WireRequest> for Request {
 // Conversions: Response
 // =========================================================================
 
+fn wire_error_kind_for(resp: &Response) -> i32 {
+    if let Response::TypedError { kind, .. } = resp {
+        *kind as i32
+    } else {
+        proto::WireErrorKind::Unspecified as i32
+    }
+}
+
+fn target_registry_rows_to_wire(rows: &[TargetRegistryRow]) -> proto::WireTargetRegistryRows {
+    proto::WireTargetRegistryRows {
+        rows: rows
+            .iter()
+            .map(|row| proto::WireTargetRegistryRow {
+                path: row.path.clone(),
+                last_used: row.last_used,
+            })
+            .collect(),
+    }
+}
+
 impl From<&Response> for proto::WireResponse {
     fn from(resp: &Response) -> Self {
+        let error_kind = wire_error_kind_for(resp);
         let kind = match resp {
             Response::Status(info) => proto::WireResponseKind::Status(status_info_to_wire(info)),
             Response::TargetRegistryRows(rows) => {
-                proto::WireResponseKind::TargetRegistryRows(proto::WireTargetRegistryRows {
-                    rows: rows
-                        .iter()
-                        .map(|row| proto::WireTargetRegistryRow {
-                            path: row.path.clone(),
-                            last_used: row.last_used,
-                        })
-                        .collect(),
-                })
+                proto::WireResponseKind::TargetRegistryRows(target_registry_rows_to_wire(rows))
             }
             Response::TargetRegistryRemoved { removed } => {
                 proto::WireResponseKind::TargetRegistryRemoved(proto::WireTargetRegistryRemoved {
@@ -690,6 +703,7 @@ impl From<&Response> for proto::WireResponse {
                 items: rows.iter().map(build_record_to_wire).collect(),
             }),
             Response::Error(msg) => proto::WireResponseKind::Error(msg.clone()),
+            Response::TypedError { message, .. } => proto::WireResponseKind::Error(message.clone()),
             Response::BuildSessionStarted {
                 compile_jobs,
                 compile_jobs_source,
@@ -749,7 +763,10 @@ impl From<&Response> for proto::WireResponse {
                 })
             }
         };
-        Self { kind: Some(kind) }
+        Self {
+            kind: Some(kind),
+            error_kind,
+        }
     }
 }
 
@@ -757,6 +774,8 @@ impl TryFrom<proto::WireResponse> for Response {
     type Error = WireDecodeError;
 
     fn try_from(wire: proto::WireResponse) -> Result<Self, WireDecodeError> {
+        let error_kind = proto::WireErrorKind::try_from(wire.error_kind)
+            .unwrap_or(proto::WireErrorKind::Unspecified);
         let kind = wire.kind.ok_or(WireDecodeError::EmptyOneof("Response"))?;
         Ok(match kind {
             proto::WireResponseKind::Status(m) => Response::Status(status_info_from_wire(m)),
@@ -785,7 +804,17 @@ impl TryFrom<proto::WireResponse> for Response {
             proto::WireResponseKind::Builds(m) => {
                 Response::Builds(m.items.into_iter().map(build_record_from_wire).collect())
             }
-            proto::WireResponseKind::Error(msg) => Response::Error(msg),
+            proto::WireResponseKind::Error(msg) => match error_kind {
+                proto::WireErrorKind::Unspecified | proto::WireErrorKind::Protocol => {
+                    Response::Error(msg)
+                }
+                proto::WireErrorKind::Busy
+                | proto::WireErrorKind::Contention
+                | proto::WireErrorKind::VersionMismatch => Response::TypedError {
+                    kind: error_kind,
+                    message: msg,
+                },
+            },
             proto::WireResponseKind::BuildSessionStarted(m) => Response::BuildSessionStarted {
                 compile_jobs: m.compile_jobs,
                 compile_jobs_source: m.compile_jobs_source,

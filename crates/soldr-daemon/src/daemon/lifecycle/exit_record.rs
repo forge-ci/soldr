@@ -6,7 +6,7 @@
 //! successor-detected unclean exit — appends one structured `daemon_exit` JSONL
 //! line to `<root>/cache/soldr-daemon/lifecycle.jsonl`.
 
-use super::journal_hygiene::with_lifecycle_journal_lock;
+use super::journal_hygiene::{with_lifecycle_journal_lock, LifecycleJournalRow};
 use super::{append_lifecycle_event_with, LifecycleDetails, LifecycleEventKind, LifecycleReason};
 use crate::cache_lib::daemon_lifecycle_log_path;
 use crate::core::SoldrPaths;
@@ -205,12 +205,6 @@ impl DaemonExitRecord {
     }
 }
 
-/// Minimal typed envelope for inspecting `lifecycle.jsonl` event kinds.
-#[derive(Deserialize)]
-struct LifecycleEventEnvelope {
-    event: super::event_kind::LifecycleEventKind,
-}
-
 /// Return true when the latest lifecycle journal state for `paths` shows
 /// either a clean zero-compile daemon exit or an in-progress graceful shutdown
 /// (never a crash, signal kill, watchdog expiry, cut compile, or live `spawn`
@@ -223,10 +217,10 @@ pub fn daemon_lifecycle_shows_clean_shutdown(paths: &SoldrPaths) -> bool {
     };
     let mut saw_graceful_marker = false;
     for line in content.lines().rev() {
-        let Ok(envelope) = serde_json::from_str::<LifecycleEventEnvelope>(line) else {
+        let Some(row) = LifecycleJournalRow::parse(line) else {
             continue;
         };
-        match envelope.event {
+        match row.event {
             LifecycleEventKind::DiedIdle | LifecycleEventKind::DiedShutdown => {
                 saw_graceful_marker = true;
             }
@@ -395,15 +389,17 @@ fn classify_stop_request_reason(
     requester_exe: Option<&str>,
 ) -> DaemonExitReason {
     if let Ok(content) = fs::read_to_string(daemon_lifecycle_log_path(paths)) {
-        let target_needle = format!("\"target_pid\":{pid}");
         for line in content.lines().rev().take(32) {
-            if !line.contains(&target_needle) {
+            let Some(row) = LifecycleJournalRow::parse(line) else {
+                continue;
+            };
+            if row.target_pid != Some(pid) {
                 continue;
             }
-            if line.contains("\"event\":\"broker-reap-requested\"") {
+            if row.event == LifecycleEventKind::BrokerReapRequested {
                 return DaemonExitReason::BrokerReap;
             }
-            if line.contains("\"event\":\"displace-stale-requested\"") {
+            if row.event == LifecycleEventKind::DisplaceStaleRequested {
                 return DaemonExitReason::Displaced;
             }
         }
@@ -487,7 +483,8 @@ pub fn read_previous_generation_exit(
 }
 
 fn parse_daemon_exit_line(line: &str) -> Option<DaemonExitRecord> {
-    if !line.contains("\"event\":\"daemon_exit\"") {
+    let row = LifecycleJournalRow::parse(line)?;
+    if row.event != LifecycleEventKind::DaemonExit {
         return None;
     }
     let record: DaemonExitRecord = serde_json::from_str(line).ok()?;

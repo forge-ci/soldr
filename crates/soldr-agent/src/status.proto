@@ -1,8 +1,18 @@
 syntax = "proto3";
 package soldr.agent;
+enum AgentState {
+  AGENT_STATE_UNSPECIFIED = 0;
+  AGENT_STATE_CONNECTING = 1;
+  AGENT_STATE_CONNECTED = 2;
+  AGENT_STATE_DISCONNECTED = 3;
+  AGENT_STATE_STOPPED = 4;
+}
 message Status {
   string state = 1;
   uint64 updated_ms = 2;
   string signal_url = 3;
   string detail = 4;
+  // Additive typed state enum (soldr#5753); tag 1 remains populated with the
+  // canonical snake_case wire label for older readers and JSON compatibility.
+  AgentState state_kind = 5;
 }

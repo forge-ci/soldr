@@ -8,10 +8,11 @@ use crate::core::SoldrPaths;
 use crate::daemon::ipc::{
     read_frame_async, read_frame_async_for_version, read_frame_sync, read_frame_sync_for_version,
     write_frame_async, write_frame_async_for_version, write_frame_sync,
-    write_frame_sync_for_version,
+    write_frame_sync_for_version, DaemonHandshakeError,
 };
 use crate::daemon::protocol::{
     BuildRecord, CacheFlushInfo, CompileStatsInfo, Request, Response, ShutdownAck, StatusInfo,
+    WireErrorKind,
 };
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -142,8 +143,14 @@ pub enum ClientError {
     NotRunning,
     /// Endpoint exists but the connect / read / write failed.
     Io(std::io::Error),
-    /// Daemon answered something we didn't ask for (or an Error variant).
+    /// Daemon answered something we didn't ask for (or an untyped Error variant).
     Protocol(String),
+    /// Daemon rejected the request because it is temporarily busy (control
+    /// in-flight saturation or Windows named-pipe busy retry exhaustion).
+    Busy(String),
+    /// Daemon reported SQLite/state-store write contention (`SQLITE_BUSY` /
+    /// `SQLITE_LOCKED` / WAL snapshot conflict). Safe to retry (soldr#5753).
+    Contention(String),
     /// The daemon answered, but speaks a protocol this binary cannot parse
     /// (#1853).
     ///
@@ -152,6 +159,17 @@ pub enum ClientError {
     /// attempts remain. The caller must displace the daemon or fall back to a
     /// direct compile rather than burning its retry budget.
     VersionMismatch(String),
+}
+
+/// Convert a wire-level `(WireErrorKind, message)` pair into a typed [`ClientError`]
+/// (soldr#5753).
+pub(crate) fn client_error_from_wire(kind: WireErrorKind, message: String) -> ClientError {
+    match kind {
+        WireErrorKind::Busy => ClientError::Busy(message),
+        WireErrorKind::Contention => ClientError::Contention(message),
+        WireErrorKind::VersionMismatch => ClientError::VersionMismatch(message),
+        WireErrorKind::Unspecified | WireErrorKind::Protocol => ClientError::Protocol(message),
+    }
 }
 
 impl From<std::io::Error> for ClientError {
@@ -163,21 +181,16 @@ impl From<std::io::Error> for ClientError {
             // The retry cap only bounds a single client call; it does not
             // change daemon liveness. Keep this out of the caller's generic
             // I/O-recovery branch, which is allowed to spawn a missing daemon.
-            return ClientError::Protocol(
-                "Windows named pipe remained busy after retry budget".into(),
-            );
+            return ClientError::Busy("Windows named pipe remained busy after retry budget".into());
         }
-        // #1853: both the version-mismatch branch and the pre-handshake
-        // reject record surface as InvalidData from the frame reader. Classify
-        // them here, in the shared conversion, so Unix and Windows transports
-        // both get it from one place.
-        if e.kind() == std::io::ErrorKind::InvalidData {
-            let message = e.to_string();
-            if message.contains("protocol version mismatch")
-                || message.contains("daemon rejected connection")
-            {
-                return ClientError::VersionMismatch(message);
-            }
+        // #1853 / #5753: both the version-mismatch branch and the pre-handshake
+        // reject record attach a typed `DaemonHandshakeError` source to the
+        // `io::Error`. Classify via downcast rather than substring matching.
+        if let Some(handshake) = e
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<DaemonHandshakeError>())
+        {
+            return ClientError::VersionMismatch(handshake.to_string());
         }
         match e.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
@@ -278,6 +291,7 @@ pub fn status_direct(sock_path: &Path) -> Result<StatusInfo, ClientError> {
         crate::daemon::protocol::PROTOCOL_VERSION,
     )? {
         Response::Status(info) => Ok(info),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -300,6 +314,7 @@ pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
         crate::daemon::protocol::PROTOCOL_VERSION,
     )? {
         Response::ShuttingDown(ack) => Ok(ack),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -311,6 +326,7 @@ pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
 pub fn status(sock_path: &Path) -> Result<StatusInfo, ClientError> {
     match submit_request(sock_path, &Request::Status)? {
         Response::Status(info) => Ok(info),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -325,6 +341,7 @@ pub fn dump_diagnostics(sock_path: &Path) -> Result<String, ClientError> {
     match submit_request_with_timeout(sock_path, &Request::DumpDiagnostics, Duration::from_secs(3))?
     {
         Response::DiagnosticsDump { report } => Ok(report),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -340,6 +357,7 @@ pub fn dump_diagnostics(sock_path: &Path) -> Result<String, ClientError> {
 pub fn compile_stats(sock_path: &Path) -> Result<CompileStatsInfo, ClientError> {
     match submit_request(sock_path, &Request::CompileStats)? {
         Response::CompileStats(info) => Ok(info),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -384,6 +402,7 @@ impl ResidentCapacityLease {
         write_frame_sync(&mut stream, &Request::ReleaseResidentCapacity)?;
         match read_frame_sync(&mut stream)? {
             Response::Ack => Ok(()),
+            Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
             Response::Error(message) => Err(ClientError::Protocol(message)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected resident-capacity release response: {other:?}"
@@ -466,6 +485,7 @@ fn acquire_resident_capacity_on_stream(
         Response::ResidentCapacityAcquired { permits: acquired } => Err(ClientError::Protocol(
             format!("daemon acquired {acquired} resident permits; requested {permits}"),
         )),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(message) => Err(ClientError::Protocol(message)),
         other => Err(ClientError::Protocol(format!(
             "unexpected resident-capacity acquire response: {other:?}"
@@ -476,6 +496,9 @@ fn acquire_resident_capacity_on_stream(
 pub fn shutdown(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
     let current_error = match submit_request(sock_path, &Request::Shutdown) {
         Ok(Response::ShuttingDown(ack)) => return Ok(ack),
+        Ok(Response::TypedError { kind, message }) => {
+            return Err(client_error_from_wire(kind, message))
+        }
         Ok(Response::Error(msg)) => return Err(ClientError::Protocol(msg)),
         Ok(other) => {
             return Err(ClientError::Protocol(format!(
@@ -536,6 +559,7 @@ pub fn flush_caches(sock_path: &Path) -> Result<CacheFlushInfo, ClientError> {
     match submit_request_with_timeout(sock_path, &Request::FlushCaches, CACHE_FLUSH_REPLY_TIMEOUT)?
     {
         Response::CacheFlushed(info) => Ok(info),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -551,6 +575,7 @@ pub fn list_builds(
 ) -> Result<Vec<BuildRecord>, ClientError> {
     match submit_request(sock_path, &Request::ListBuilds { limit, since_ms })? {
         Response::Builds(rows) => Ok(rows),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -568,6 +593,7 @@ pub fn list_target_registry(
         STATE_DB_REPLY_TIMEOUT,
     )? {
         Response::TargetRegistryRows(rows) => Ok(rows),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -583,6 +609,7 @@ pub fn remove_target_registry(sock_path: &Path, paths: Vec<String>) -> Result<u3
         STATE_DB_REPLY_TIMEOUT,
     )? {
         Response::TargetRegistryRemoved { removed } => Ok(removed),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -603,6 +630,7 @@ pub fn build_log_inputs(
 ) -> Result<(Vec<crate::daemon::db::Event>, Option<Box<BuildRecord>>), ClientError> {
     match submit_request(sock_path, &Request::BuildLogInputs { session_id })? {
         Response::BuildLogInputs { events, record } => Ok((events, record)),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -630,6 +658,7 @@ pub fn should_warn_cargo_debug_default(
     // fail-open.
     match submit_request_with_timeout(sock_path, &req, STATE_DB_REPLY_TIMEOUT)? {
         Response::CargoDebugWarning { emit } => Ok(emit),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -649,6 +678,7 @@ pub fn attach_build_log_history(
 ) -> Result<(), ClientError> {
     match submit_request(sock_path, &Request::AttachBuildLogHistory(Box::new(update)))? {
         Response::Ack => Ok(()),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -670,6 +700,7 @@ pub fn list_slow_builds(
         },
     )? {
         Response::Builds(rows) => Ok(rows),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"
@@ -700,8 +731,9 @@ pub fn build_session_start(
             compile_jobs_source,
         } => Ok(DaemonCompileLimit {
             jobs: compile_jobs as usize,
-            source: compile_jobs_source,
+            source: DaemonJobsSource::parse(&compile_jobs_source),
         }),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected build_session_start response: {other:?}"
@@ -709,12 +741,65 @@ pub fn build_session_start(
     }
 }
 
+/// Typed provenance of the daemon's applied compile concurrency limit, parsed
+/// once at the wire boundary from `BuildSessionStarted.compile_jobs_source`
+/// (soldr#2023, soldr#5753).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonJobsSource {
+    Known(crate::core::jobs::JobsSource),
+    Other(String),
+}
+
+impl DaemonJobsSource {
+    /// Parse a wire `compile_jobs_source` description into a typed variant.
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        use crate::core::jobs::JobsSource;
+        for candidate in [
+            JobsSource::SoldrJobsEnv,
+            JobsSource::Config,
+            JobsSource::ZccacheCompatEnv,
+            JobsSource::Default,
+        ] {
+            if raw == candidate.describe() {
+                return Self::Known(candidate);
+            }
+        }
+        Self::Other(raw.to_owned())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(source) => source.describe(),
+            Self::Other(raw) => raw.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Known(crate::core::jobs::JobsSource::Default))
+    }
+}
+
+impl From<crate::core::jobs::JobsSource> for DaemonJobsSource {
+    fn from(source: crate::core::jobs::JobsSource) -> Self {
+        Self::Known(source)
+    }
+}
+
+impl std::fmt::Display for DaemonJobsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The compile limit a running daemon reported (soldr#2023).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonCompileLimit {
     pub jobs: usize,
-    /// Human-readable precedence tier, from `JobsSource::describe`.
-    pub source: String,
+    /// Typed precedence tier, parsed at the wire edge from `JobsSource::describe`.
+    pub source: DaemonJobsSource,
 }
 
 /// Acknowledged finalization (soldr#1536): blocks until the daemon has
@@ -741,6 +826,7 @@ pub fn build_session_end(
     )? {
         Response::Ack => Ok(None),
         Response::CompileStats(stats) => Ok(Some(stats)),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected build_session_end response: {other:?}"

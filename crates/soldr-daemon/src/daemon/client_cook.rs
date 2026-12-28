@@ -89,6 +89,7 @@ pub fn cook_lookup_with_branch_lineage(
         } => Ok(CookLookupOutcome::Miss {
             previous_origin_recipe_hashes,
         }),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected cook_lookup response: {other:?}"
@@ -223,6 +224,7 @@ pub fn cook_record_with_branch_timing(
     };
     match submit_request_with_timeout(sock_path, &req, COOK_REPLY_TIMEOUT)? {
         Response::Ack => Ok(()),
+        Response::TypedError { kind, message } => Err(client_error_from_wire(kind, message)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected cook_record response: {other:?}"
