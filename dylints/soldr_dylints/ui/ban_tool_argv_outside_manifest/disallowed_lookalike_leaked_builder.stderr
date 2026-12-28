@@ -1,0 +1,16 @@
+error: `std::process::Command::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_lookalike_leaked_builder.rs:9:19
+   |
+LL |     let mut cmd = lookalike_manifest::ToolCmd::new("git");
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_lookalike_leaked_builder.rs:10:5
+   |
+LL |     cmd.arg("status");
+   |     ^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

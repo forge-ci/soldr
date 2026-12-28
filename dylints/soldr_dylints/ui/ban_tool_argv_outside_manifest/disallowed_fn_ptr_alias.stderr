@@ -1,0 +1,22 @@
+error: `std::process::Command::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_fn_ptr_alias.rs:7:16
+   |
+LL |     let ctor = Command::new::<&str>;
+   |                ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_fn_ptr_alias.rs:9:81
+   |
+LL |     let add_arg: for<'a> fn(&'a mut Command, &'static str) -> &'a mut Command = Command::arg;
+   |                                                                                 ^^^^^^^^^^^^
+
+error: `std::process::Command::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_fn_ptr_alias.rs:11:87
+   |
+LL |     let add_args: for<'a> fn(&'a mut Command, [&'static str; 2]) -> &'a mut Command = Command::args;
+   |                                                                                       ^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+

@@ -1,0 +1,16 @@
+error: `std::process::Command::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_helper_indirection.rs:7:5
+   |
+LL |     cmd.arg(a)
+   |     ^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_helper_indirection.rs:11:5
+   |
+LL |     cmd.args(extra)
+   |     ^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

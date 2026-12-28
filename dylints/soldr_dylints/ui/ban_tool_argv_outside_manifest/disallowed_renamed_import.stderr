@@ -1,0 +1,22 @@
+error: `std::process::Command::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_renamed_import.rs:8:19
+   |
+LL |     let mut cmd = Proc::new("git");
+   |                   ^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_renamed_import.rs:9:13
+   |
+LL |     let _ = proc_mod::Command::arg(&mut cmd, "--no-optional-locks");
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+error: `std::process::Command::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_renamed_import.rs:10:13
+   |
+LL |     let _ = proc_mod::Command::args(&mut cmd, ["rev-parse", "HEAD"]);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+
