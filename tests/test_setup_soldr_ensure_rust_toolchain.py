@@ -43,6 +43,14 @@ def test_main_bootstraps_rustup_when_missing_and_exports_rustup_toolchain(
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
     monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
 
+    from soldr._async_process import (
+        AsyncCommandOutcome,
+        CleanupState,
+        PartialOutputStatus,
+        PipeDrainState,
+        TerminationReason,
+    )
+
     commands: list[list[str]] = []
     bootstrap_installed = {"value": False}
 
@@ -55,18 +63,30 @@ def test_main_bootstraps_rustup_when_missing_and_exports_rustup_toolchain(
         }.get(name)
 
     monkeypatch.setattr(
-        module, "download_rustup_init", lambda _: "C:/tools/rustup-init.exe"
+        module, "download_rustup_init", lambda _: Path("C:/tools/rustup-init.exe")
     )
     monkeypatch.setattr(module.shutil, "which", fake_which)
 
-    def fake_run(command):
-        commands.append(command)
-        if command[0] == "C:/tools/rustup-init.exe":
+    async def fake_transport(plan) -> AsyncCommandOutcome:
+        cmd = list(plan.argv)
+        commands.append(cmd)
+        if cmd[0] == "C:/tools/rustup-init.exe":
             bootstrap_installed["value"] = True
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=0,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
 
-    monkeypatch.setattr(module, "run", fake_run)
-
-    module.main()
+    client = module.AsyncBootstrapToolsClient(transport=fake_transport)
+    module.main(client=client)
 
     assert commands == [
         [

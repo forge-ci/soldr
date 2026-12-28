@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import platform
 import shutil
 import stat
-import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -15,12 +15,13 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap_tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBootstrapToolsClient,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-
-
-def run(command: list[str]) -> None:
-    subprocess.run(command, check=True, timeout=600)
 
 
 def append_github_env(name: EnvKey, value: str) -> None:
@@ -134,15 +135,20 @@ def download_rustup_init(destination_dir: Path) -> Path:
     return destination
 
 
-def ensure_rustup_available(soldr_root: Path) -> str:
+async def ensure_rustup_available_async(
+    soldr_root: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str:
     rustup = shutil.which("rustup")
     if rustup is not None:
         return rustup
 
     installer_dir = soldr_root / "cache"
     installer_dir.mkdir(parents=True, exist_ok=True)
-    installer = download_rustup_init(installer_dir)
-    run([str(installer), "-y", "--no-modify-path", "--default-toolchain", "none"])
+    installer = Path(download_rustup_init(installer_dir))
+    active_client = client or AsyncBootstrapToolsClient()
+    await active_client.rustup_init(installer, deadline_secs=600.0, echo=True)
 
     rustup = shutil.which("rustup")
     if rustup is None:
@@ -151,7 +157,16 @@ def ensure_rustup_available(soldr_root: Path) -> str:
     return rustup
 
 
-def main() -> None:
+def ensure_rustup_available(
+    soldr_root: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str:
+    return asyncio.run(ensure_rustup_available_async(soldr_root, client=client))
+
+
+async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
+    active_client = client or AsyncBootstrapToolsClient()
     cargo_home = Path(_env.require(EnvKey.CARGO_HOME))
     rustup_home = Path(_env.require(EnvKey.RUSTUP_HOME))
     soldr_root = Path(_env.require(EnvKey.SOLDR_CACHE_DIR))
@@ -167,21 +182,28 @@ def main() -> None:
     ):
         path.mkdir(parents=True, exist_ok=True)
 
-    rustup = ensure_rustup_available(soldr_root)
+    rustup = await ensure_rustup_available_async(soldr_root, client=active_client)
 
     channel = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_CHANNEL, "").strip() or "stable"
     profile = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_PROFILE, "").strip() or "minimal"
-    components = json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_COMPONENTS, "[]"))
-    targets = json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_TARGETS, "[]"))
+    components = tuple(
+        json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_COMPONENTS, "[]"))
+    )
+    targets = tuple(json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_TARGETS, "[]")))
 
-    run([rustup, "set", "profile", profile])
-    install_command = [rustup, "toolchain", "install", channel, "--profile", profile]
-    for component in components:
-        install_command.extend(["--component", component])
-    for target in targets:
-        install_command.extend(["--target", target])
-    run(install_command)
-    run([rustup, "default", channel])
+    await active_client.rustup_set_profile(
+        rustup, profile, deadline_secs=600.0, echo=True
+    )
+    await active_client.rustup_toolchain_install(
+        rustup,
+        channel,
+        profile,
+        components=components,
+        targets=targets,
+        deadline_secs=600.0,
+        echo=True,
+    )
+    await active_client.rustup_default(rustup, channel, deadline_secs=600.0, echo=True)
     _env.set_value(EnvKey.RUSTUP_TOOLCHAIN, channel)
     append_github_env(EnvKey.RUSTUP_TOOLCHAIN, channel)
 
@@ -192,8 +214,8 @@ def main() -> None:
             "setup-soldr failed to expose cargo/rustc after rustup configured the toolchain"
         )
 
-    run([cargo, "--version"])
-    run([rustc, "--version"])
+    await active_client.cargo_version(cargo, deadline_secs=600.0, echo=True)
+    await active_client.rustc_version(rustc, deadline_secs=600.0, echo=True)
 
     output = _env.get(EnvKey.GITHUB_OUTPUT)
     if output:
@@ -201,8 +223,12 @@ def main() -> None:
             fh.write(f"toolchain={channel}\n")
 
 
+def main(client: AsyncBootstrapToolsClient | None = None) -> None:
+    asyncio.run(main_async(client=client))
+
+
 if __name__ == "__main__":
     try:
         main()
-    except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+    except (RuntimeError, OSError) as exc:
         sys.exit(str(exc))

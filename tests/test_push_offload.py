@@ -845,7 +845,9 @@ def test_push_skips_dell_offload_on_rust_unchanged_and_offloads_on_embedded_py(
         "__init__.py",
         "_env.py",
         "_env_keys.py",
-        "_process.py",
+        "_async_process.py",
+        "_soldr_manifest.py",
+        "_soldr_client.py",
         "_bundle_bins.py",
     ):
         shutil.copy2(ROOT / "src" / "soldr" / name, repo_root / "src" / "soldr" / name)

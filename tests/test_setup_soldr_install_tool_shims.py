@@ -50,7 +50,12 @@ def test_main_writes_cargo_shim_and_real_tool_env(tmp_path: Path, monkeypatch) -
     monkeypatch.setenv("SETUP_SOLDR_SHIM_DIR", str(shim_dir))
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
     monkeypatch.setenv("GITHUB_PATH", str(github_path))
-    monkeypatch.setattr(module, "resolve_tool", lambda tool: str(real_cargo))
+
+    async def fake_resolve_tool_async(tool: str, *, client=None) -> str:
+        assert tool == "cargo"
+        return str(real_cargo)
+
+    monkeypatch.setattr(module, "resolve_tool_async", fake_resolve_tool_async)
 
     module.main()
 

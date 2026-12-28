@@ -43,8 +43,41 @@ RAW_TOOL_SCAN_DIRS: tuple[str, ...] = (
     "src",
     "ci",
     ".github/scripts",
+    ".github/actions/setup-soldr",
     "tools",
     ".claude/hooks",
+)
+
+# Sealed standalone runtime surfaces where raw `subprocess.*` / `run_captured`
+# launches are unconditionally forbidden (0/0, soldr#5725).
+SEALED_RAW_SUBPROCESS_FILES: tuple[str, ...] = (
+    "src/soldr/__init__.py",
+    "src/soldr/_bundle_bins.py",
+)
+SEALED_RAW_SUBPROCESS_DIRS: tuple[str, ...] = (".github/actions/setup-soldr",)
+
+_SEALED_FORBIDDEN_CALLS: frozenset[str] = frozenset(
+    {
+        "subprocess.run",
+        "subprocess.Popen",
+        "subprocess.check_call",
+        "subprocess.check_output",
+        "subprocess.call",
+        "Popen",
+        "run_captured",
+        "checked_output",
+        "os.system",
+        "asyncio.create_subprocess_exec",
+        "asyncio.create_subprocess_shell",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+    }
+)
+_SEALED_FORBIDDEN_ATTR_TAILS: frozenset[str] = frozenset(
+    {
+        "run_captured",
+        "checked_output",
+    }
 )
 
 # Bidirectional zero-slack baselines for raw `git` and `gh` subprocess calls
@@ -475,17 +508,125 @@ def migrated_async_files(root: Path = ROOT) -> list[Path]:
         for path in sorted(tools_dir.glob("*.py")):
             if path.name.startswith(("async_", "_async_")):
                 files.append(path)
+    setup_soldr_dir = root / ".github" / "actions" / "setup-soldr"
+    if setup_soldr_dir.is_dir():
+        for path in sorted(setup_soldr_dir.glob("_bootstrap_*.py")):
+            files.append(path)
+    pkg_dir = root / "src" / "soldr"
+    if pkg_dir.is_dir():
+        for path in sorted(pkg_dir.glob("_soldr_*.py")):
+            files.append(path)
     return files
 
 
+def sealed_raw_subprocess_files(root: Path = ROOT) -> list[Path]:
+    """Return every sealed standalone Python file banned from raw subprocesses (soldr#5725)."""
+    files: list[Path] = []
+    seen: set[Path] = set()
+    for rel in SEALED_RAW_SUBPROCESS_FILES:
+        path = root / rel
+        if path.is_file() and path not in seen:
+            seen.add(path)
+            files.append(path)
+    for rel_dir in SEALED_RAW_SUBPROCESS_DIRS:
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.py")):
+            if _PYCACHE_DIRS.intersection(path.parts):
+                continue
+            if path.name.startswith("test_"):
+                continue
+            if path not in seen:
+                seen.add(path)
+                files.append(path)
+    return files
+
+
+@dataclass(frozen=True)
+class _SealedScanPass:
+    violations: tuple[str, ...]
+    call_func_nodes: frozenset[int]
+
+
+def _scan_sealed_calls_and_imports(rel_path: str, tree: ast.AST) -> _SealedScanPass:
+    violations: list[str] = []
+    call_func_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            call_func_nodes.add(id(node.func))
+            callee = _dotted_name(node.func)
+            if callee is None:
+                continue
+            tail = callee.rsplit(".", 1)[-1]
+            if (
+                callee in _SEALED_FORBIDDEN_CALLS
+                or tail in _SEALED_FORBIDDEN_ATTR_TAILS
+            ):
+                violations.append(
+                    f"{rel_path}:{node.lineno}: raw subprocess call `{callee}` is "
+                    "forbidden in sealed surface; route via typed async client (soldr#5725)"
+                )
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in _SEALED_FORBIDDEN_ATTR_TAILS:
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: importing `{alias.name}` is "
+                        "forbidden in sealed surface; route via typed async client (soldr#5725)"
+                    )
+    return _SealedScanPass(
+        violations=tuple(violations),
+        call_func_nodes=frozenset(call_func_nodes),
+    )
+
+
+def scan_sealed_raw_subprocess_source(rel_path: str, source: str) -> list[str]:
+    """AST-scan one sealed Python file for raw ``subprocess.*`` / ``run_captured`` usage."""
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        return [f"{rel_path}:{exc.lineno or 1}: syntax error: {exc.msg}"]
+
+    first_pass = _scan_sealed_calls_and_imports(rel_path, tree)
+    violations: list[str] = list(first_pass.violations)
+    for node in ast.walk(tree):
+        if id(node) in first_pass.call_func_nodes:
+            continue
+        if isinstance(node, ast.Name) and node.id in _SEALED_FORBIDDEN_ATTR_TAILS:
+            violations.append(
+                f"{rel_path}:{node.lineno}: raw `{node.id}` reference is forbidden in "
+                "sealed surface; route via typed async client (soldr#5725)"
+            )
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in _SEALED_FORBIDDEN_ATTR_TAILS
+        ):
+            violations.append(
+                f"{rel_path}:{node.lineno}: raw `{node.attr}` reference is forbidden in "
+                "sealed surface; route via typed async client (soldr#5725)"
+            )
+    return sorted(set(violations))
+
+
+def check_sealed_raw_subprocess_tree(root: Path = ROOT) -> list[str]:
+    """Enforce zero raw ``subprocess.*`` / ``run_captured`` calls in sealed surfaces."""
+    violations: list[str] = []
+    for path in sealed_raw_subprocess_files(root):
+        rel = path.relative_to(root).as_posix()
+        source = path.read_text(encoding="utf-8")
+        violations.extend(scan_sealed_raw_subprocess_source(rel, source))
+    return violations
+
+
 def check_tree(root: Path = ROOT) -> list[str]:
-    """Run both the async boundary audit and the 0/0 raw git/gh AST ban."""
+    """Run async boundary audit, 0/0 raw git/gh AST ban, and sealed subprocess ban."""
     violations: list[str] = []
     for path in migrated_async_files(root):
         rel = path.relative_to(root).as_posix()
         source = path.read_text(encoding="utf-8")
         violations.extend(audit_python_async_source(rel, source))
     violations.extend(check_raw_git_gh_tree(root))
+    violations.extend(check_sealed_raw_subprocess_tree(root))
     return violations
 
 

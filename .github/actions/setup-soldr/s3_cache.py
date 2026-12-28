@@ -25,13 +25,13 @@ Usage: ``s3_cache.py restore`` / ``s3_cache.py save`` (env-driven).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -45,6 +45,15 @@ from typing import Any, Callable, Iterable, Union
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bootstrap_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    TarZstdMode,
+)
+from _bootstrap_tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBootstrapToolsClient,
+    BootstrapToolError,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -708,10 +717,29 @@ def _write_kv(var: EnvKey, values: dict) -> None:
             fh.write(f"{k}={v}\n")
 
 
-def _zstd_tar(args: list[str]) -> None:
+async def _extract_zstd_tar_async(
+    archive: Path,
+    dest: Path,
+    client: AsyncBootstrapToolsClient,
+) -> None:
     if not shutil.which("zstd"):
         raise S3Error("zstd is not on PATH; cannot (un)pack .tar.zst")
-    subprocess.run(["tar", "--use-compress-program=zstd -T0", *args], check=True)
+    await client.extract_tar_zstd(
+        archive,
+        dest,
+        mode=TarZstdMode.ZSTD_T0_PROGRAM,
+        deadline_secs=600.0,
+    )
+
+
+async def _create_zstd_tar_async(
+    archive: Path,
+    source_dir: Path,
+    client: AsyncBootstrapToolsClient,
+) -> None:
+    if not shutil.which("zstd"):
+        raise S3Error("zstd is not on PATH; cannot (un)pack .tar.zst")
+    await client.create_tar_zstd(archive, source_dir, deadline_secs=600.0)
 
 
 def _l2_lookup(
@@ -731,7 +759,13 @@ def _l2_lookup(
     return None
 
 
-def _restore_family(client: S3Client, bucket: str, l2: Path, fam: dict) -> RestoreState:
+async def _restore_family_async(
+    client: S3Client,
+    bucket: str,
+    l2: Path,
+    fam: dict,
+    tools: AsyncBootstrapToolsClient,
+) -> RestoreState:
     """Restore one family from S3, else from the L2 seed; never raises."""
     name = fam["family"]
     try:
@@ -752,26 +786,32 @@ def _restore_family(client: S3Client, bucket: str, l2: Path, fam: dict) -> Resto
                 if source:
                     print(f"s3-cache: restoring {name} from L2 seed {source}")
             if source is not None:
-                Path(fam["path"]).mkdir(parents=True, exist_ok=True)
-                _zstd_tar(["-xf", str(source), "-C", fam["path"]])
-        except (S3Error, OSError, subprocess.CalledProcessError) as err:
+                dest = Path(fam["path"])
+                dest.mkdir(parents=True, exist_ok=True)
+                await _extract_zstd_tar_async(source, dest, tools)
+        except (S3Error, OSError, BootstrapToolError) as err:
             print(f"::warning::s3-cache: restore {name} failed: {err}")
     return state
 
 
-def cmd_restore(env: dict) -> int:
+async def cmd_restore_async(
+    env: dict,
+    *,
+    tools: AsyncBootstrapToolsClient | None = None,
+) -> int:
     cfg = config_from_env(env)
     if cfg is None:
         print("s3-cache: not configured (bucket/endpoint/credentials absent); disabled")
         _write_kv(EnvKey.GITHUB_OUTPUT, {"enabled": "false"})
         return 0
+    active_tools = tools or AsyncBootstrapToolsClient()
     client = cfg.client()
     l2 = _l2_root(env)
     states: dict[str, dict] = {}
     outputs = {"enabled": "true", "cache_hit": "false", "build_cache_hit": "false"}
     for fam in _families_from_env(env):
         name = fam["family"]
-        state = _restore_family(client, cfg.bucket, l2, fam)
+        state = await _restore_family_async(client, cfg.bucket, l2, fam, active_tools)
         states[name] = {
             **fam,
             "hit": state.hit,
@@ -799,12 +839,25 @@ def cmd_restore(env: dict) -> int:
     return 0
 
 
-def cmd_save(env: dict) -> int:
+def cmd_restore(
+    env: dict,
+    *,
+    tools: AsyncBootstrapToolsClient | None = None,
+) -> int:
+    return asyncio.run(cmd_restore_async(env, tools=tools))
+
+
+async def cmd_save_async(
+    env: dict,
+    *,
+    tools: AsyncBootstrapToolsClient | None = None,
+) -> int:
     cfg = config_from_env(env)
     state_file = env.get(STATE_ENV, "").strip()
     if cfg is None or not state_file:
         print("s3-cache: not enabled; nothing to save")
         return 0
+    active_tools = tools or AsyncBootstrapToolsClient()
     saved = json.loads(Path(state_file).read_text(encoding="utf-8"))
     client = cfg.client()
     event = env.get(EnvKey.SOLDR_S3_EVENT_NAME.value, "").strip()
@@ -820,7 +873,9 @@ def cmd_save(env: dict) -> int:
             archive = Path(tmp) / "save.tar.zst"
             try:
                 if not state.exact:
-                    _zstd_tar(["-cf", str(archive), "-C", fam["path"], "."])
+                    await _create_zstd_tar_async(
+                        archive, Path(fam["path"]), active_tools
+                    )
                 save_phase(
                     client,
                     family=name,
@@ -833,9 +888,17 @@ def cmd_save(env: dict) -> int:
                     l2_root=Path(saved["l2_root"]),
                     protected=protected,
                 )
-            except (S3Error, OSError, subprocess.CalledProcessError) as err:
+            except (S3Error, OSError, BootstrapToolError) as err:
                 print(f"::warning::s3-cache: save {name} failed: {err}")
     return 0
+
+
+def cmd_save(
+    env: dict,
+    *,
+    tools: AsyncBootstrapToolsClient | None = None,
+) -> int:
+    return asyncio.run(cmd_save_async(env, tools=tools))
 
 
 # --- placement CLI -----------------------------------------------------------

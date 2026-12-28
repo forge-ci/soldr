@@ -80,7 +80,7 @@ def test_compiled_or_gate_inputs_outside_crates_still_run() -> None:
     # Repo-root src/ is include_str!'d into soldr-cli; ci/ and the gate config
     # define what runs; Markdown below the root is not exempt.
     for path in (
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
         "ci/cross_dylint.py",
         "local-gate.toml",
         "dylints/x/src/lib.rs",

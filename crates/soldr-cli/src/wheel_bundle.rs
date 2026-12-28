@@ -26,7 +26,6 @@ use crate::platform::sync::Mutex;
 
 /// The staging helper, byte-for-byte the PEP 517 backend's own module.
 const BUNDLE_BINS_PY: &str = include_str!("../../../src/soldr/_bundle_bins.py");
-const PROCESS_CAPTURE_PY: &str = include_str!("../../../src/soldr/_process.py");
 
 /// How the bins are built so they match the extension.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -170,9 +169,8 @@ pub(crate) async fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
     .map_err(|error| failure(error.to_string()))?;
     let script = scripts.path().join("_bundle_bins.py");
     std::fs::write(&script, BUNDLE_BINS_PY).map_err(|error| failure(error.to_string()))?;
-    std::fs::write(scripts.path().join("_process.py"), PROCESS_CAPTURE_PY)
-        .map_err(|error| failure(error.to_string()))?;
-    // Only stage the adapter and registry. The backend itself is not needed.
+    // Only stage the env, async transport, and typed manifest/client helpers.
+    // The PEP 517 backend in `__init__.py` is not needed here.
     let package = scripts.path().join("soldr");
     std::fs::create_dir_all(&package).map_err(|error| failure(error.to_string()))?;
     for (name, source) in [
@@ -181,6 +179,18 @@ pub(crate) async fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         (
             "_env_keys.py",
             include_str!("../../../src/soldr/_env_keys.py"),
+        ),
+        (
+            "_async_process.py",
+            include_str!("../../../src/soldr/_async_process.py"),
+        ),
+        (
+            "_soldr_manifest.py",
+            include_str!("../../../src/soldr/_soldr_manifest.py"),
+        ),
+        (
+            "_soldr_client.py",
+            include_str!("../../../src/soldr/_soldr_client.py"),
         ),
     ] {
         std::fs::write(package.join(name), source).map_err(|error| failure(error.to_string()))?;

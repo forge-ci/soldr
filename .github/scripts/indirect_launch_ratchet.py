@@ -46,7 +46,14 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PY_PRODUCTION_DIRS = ("src", "ci", ".github/scripts", "tools", ".claude/hooks")
+PY_PRODUCTION_DIRS = (
+    "src",
+    "ci",
+    ".github/scripts",
+    ".github/actions/setup-soldr",
+    "tools",
+    ".claude/hooks",
+)
 EXEMPT_SHELL_OWNER = "crates/soldr-platform/src/platform/ops/shell.rs"
 GIT_TOOL_OWNER_PREFIX = "crates/soldr-core/src/core/tools/git/"
 TOOLS_ROOT_REL = Path("crates/soldr-core/src/core/tools")

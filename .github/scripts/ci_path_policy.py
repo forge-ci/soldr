@@ -66,7 +66,9 @@ RUST_COUPLED_EXACT_PATHS: frozenset[str] = frozenset(
         "ci/canonical-targets.json",
         "ci/target-run-ownership.json",
         "src/soldr/_bundle_bins.py",
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     }

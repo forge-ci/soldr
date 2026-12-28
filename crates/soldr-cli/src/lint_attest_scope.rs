@@ -25,9 +25,11 @@ pub(crate) const RUST_UNCHANGED_GATE: &str = "rust/all/unchanged";
     not(test),
     expect(dead_code, reason = "referenced by lint_attest_plan_tests")
 )]
-pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 4] = [
+pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 6] = [
     "src/soldr/_bundle_bins.py",
-    "src/soldr/_process.py",
+    "src/soldr/_async_process.py",
+    "src/soldr/_soldr_manifest.py",
+    "src/soldr/_soldr_client.py",
     "src/soldr/_env.py",
     "src/soldr/_env_keys.py",
 ];
@@ -48,7 +50,9 @@ const MANDATORY_RUST_INPUTS: &[&str] = &[
     "contracts/soldr-host-contract.v1.json",
     "contracts/cache-runtime-paths.v1.json",
     "src/soldr/_bundle_bins.py",
-    "src/soldr/_process.py",
+    "src/soldr/_async_process.py",
+    "src/soldr/_soldr_manifest.py",
+    "src/soldr/_soldr_client.py",
     "src/soldr/_env.py",
     "src/soldr/_env_keys.py",
 ];

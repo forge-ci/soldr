@@ -703,7 +703,9 @@ def test_local_gate_rust_lane_tracks_all_four_wheel_bundle_embedded_python_files
     assert rules is not None
     for embedded in (
         "src/soldr/_bundle_bins.py",
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ):

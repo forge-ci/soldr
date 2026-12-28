@@ -33,6 +33,7 @@ wheel verb and the PEP 517 backend cannot drift apart.
 # pyright: strict
 
 import argparse
+import asyncio
 import base64
 import csv
 import hashlib
@@ -51,8 +52,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence, cast
 
-# The native wheel verb extracts the capture helper and typed environment package.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The native wheel verb extracts `_bundle_bins.py` beside a `soldr/` package
+# directory (`_env.py`, `_env_keys.py`, `_async_process.py`, `_soldr_manifest.py`,
+# `_soldr_client.py`). Tests also load this file directly from `src/soldr/`.
+_THIS_DIR = Path(__file__).resolve().parent
+_SRC_CANDIDATE = _THIS_DIR.parent
+for _candidate in (_THIS_DIR, _SRC_CANDIDATE):
+    if (_candidate / "soldr").is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 
@@ -62,18 +69,31 @@ def _is_soldr_package() -> bool:
 
 
 if _is_soldr_package():
-    from ._process import run_captured
+    from ._async_process import TerminationReason as _TerminationReason
+    from ._soldr_client import AsyncSoldrClient as _AsyncSoldrClient
+    from ._soldr_manifest import (
+        BundleBinBuildRequest as _BundleBinBuildRequest,
+    )
+    from ._soldr_manifest import (
+        SoldrManifest as _SoldrManifest,
+    )
     from ._toml import available as _toml_available
     from ._toml import loads_optional as _toml_loads_optional
 else:
-    run_captured = importlib.import_module("_process").run_captured
+    _TerminationReason = importlib.import_module(
+        "soldr._async_process"
+    ).TerminationReason
+    _AsyncSoldrClient = importlib.import_module("soldr._soldr_client").AsyncSoldrClient
+    _manifest_mod = importlib.import_module("soldr._soldr_manifest")
+    _BundleBinBuildRequest = _manifest_mod.BundleBinBuildRequest
+    _SoldrManifest = _manifest_mod.SoldrManifest
     try:
         _toml_mod = importlib.import_module("soldr._toml")
         _toml_available = _toml_mod.available
         _toml_loads_optional = _toml_mod.loads_optional
     except ImportError:
         # Standalone extraction by `soldr wheel` (`wheel_bundle.rs`) ships only
-        # `_bundle_bins.py`, `_process.py`, `_env.py`, and `_env_keys.py`.
+        # `_bundle_bins.py` plus `soldr/{_env,_env_keys,_async_process,_soldr_manifest,_soldr_client}.py`.
         class _FallbackToml(Protocol):
             def loads(self, s: str, /) -> "dict[str, object]": ...
 
@@ -351,6 +371,40 @@ def _normalize_dest(where: str, dest: str) -> str:
     return "/".join(parts)
 
 
+def _make_soldr_client() -> Any:
+    """Construct the package-internal async ``soldr`` client."""
+    return _AsyncSoldrClient()
+
+
+def _target_from_args(target_args: Sequence[str]) -> Optional[str]:
+    if not target_args:
+        return None
+    if len(target_args) == 2 and target_args[0] == "--target":
+        return target_args[1]
+    raise BundleBinsError(f"unsupported target args: {list(target_args)!r}")
+
+
+def bundle_bin_build_request(
+    entry: BundleBin,
+    *,
+    manifest_path: Optional[Path],
+    profile_args: Sequence[str],
+    target_args: Sequence[str],
+    soldr: str = "soldr",
+) -> Any:
+    """Build a typed ``BundleBinBuildRequest`` for one bundled bin target."""
+    resolved_target_args = entry_target_args(entry, target_args)
+    return _BundleBinBuildRequest(
+        bin_name=entry.bin,
+        package=entry.package,
+        features=entry.features,
+        manifest_path=manifest_path,
+        profile_args=tuple(profile_args),
+        target=_target_from_args(resolved_target_args),
+        soldr=soldr,
+    )
+
+
 def cargo_build_command(
     entry: BundleBin,
     *,
@@ -359,21 +413,15 @@ def cargo_build_command(
     target_args: Sequence[str],
     soldr: str = "soldr",
 ) -> "list[str]":
-    """Build one bin through soldr's blessed build surface."""
-    command = [
-        soldr,
-        "build",
-        "--bin",
-        entry.bin,
-        "--message-format=json-render-diagnostics",
-    ]
-    if entry.package:
-        command += ["--package", entry.package]
-    if entry.features:
-        command += ["--features", ",".join(entry.features)]
-    if manifest_path is not None:
-        command += ["--manifest-path", str(manifest_path)]
-    return [*command, *profile_args, *entry_target_args(entry, target_args)]
+    """Build one bin through soldr's blessed typed manifest surface."""
+    request = bundle_bin_build_request(
+        entry,
+        manifest_path=manifest_path,
+        profile_args=profile_args,
+        target_args=target_args,
+        soldr=soldr,
+    )
+    return list(_SoldrManifest().render(request).argv)
 
 
 def _host_linux_triple() -> Optional[str]:
@@ -482,31 +530,57 @@ def executable_from_messages(stdout: str, bin_name: str) -> Path:
     return found
 
 
+def _execute_bundle_bin(
+    entry: BundleBin,
+    command: Sequence[str],
+    env: "dict[str, str]",
+    run: "Optional[Callable[..., Any]]",
+) -> "tuple[int, str]":
+    child_env = _env.child_env(env)
+    if run is not None:
+        result = run(
+            list(command),
+            env=child_env,
+            capture_stdout=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return int(result.returncode), str(result.stdout or "")
+
+    outcome = asyncio.run(
+        _make_soldr_client().run_bundle_bin_argv(command, env=child_env)
+    )
+    stderr_text = outcome.stderr.decode("utf-8", errors="replace")
+    if stderr_text:
+        print(stderr_text, end="", file=sys.stderr)
+    if outcome.reason is not _TerminationReason.COMPLETED:
+        detail = outcome.spawn_error or str(outcome.reason.value)
+        raise BundleBinsError(
+            f"`{' '.join(command)}` failed ({detail}) while building "
+            f"bundled bin `{entry.bin}`"
+        )
+    returncode = 1 if outcome.returncode is None else int(outcome.returncode)
+    return returncode, outcome.stdout.decode("utf-8", errors="replace")
+
+
 def build_bundle_bin(
     entry: BundleBin,
     command: Sequence[str],
     env: "dict[str, str]",
-    run: Callable[..., Any] = run_captured,
+    run: "Optional[Callable[..., Any]]" = None,
 ) -> Path:
     """Run ``command`` and return the built executable for ``entry``."""
-    result = run(
-        list(command),
-        env=_env.child_env(env),
-        capture_stdout=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    stdout = result.stdout or ""
+    returncode, stdout = _execute_bundle_bin(entry, command, env, run)
     # Cargo's rendered diagnostics and progress already go to stderr; relay
     # any non-JSON stdout too so the frontend shows the whole build.
     for line in stdout.splitlines():
         if line.strip() and not line.lstrip().startswith("{"):
             print(line, file=sys.stderr)
-    if result.returncode != 0:
+    if returncode != 0:
         raise BundleBinsError(
-            f"`{' '.join(command)}` exited with {result.returncode} while building "
+            f"`{' '.join(command)}` exited with {returncode} while building "
             f"bundled bin `{entry.bin}`"
         )
     executable = executable_from_messages(stdout, entry.bin)
@@ -810,7 +884,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
                 target_args=target_args,
                 soldr=args.soldr,
             )
-            return build_bundle_bin(entry, command, env, run=run_captured)
+            return build_bundle_bin(entry, command, env)
 
         added = bundle_into_wheel(args.wheel, entries, build)
     except BundleBinsError as error:

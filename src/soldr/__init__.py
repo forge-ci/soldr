@@ -20,6 +20,7 @@ acquisition itself.
 """
 # pyright: strict
 
+import asyncio
 import codecs
 import hashlib
 import importlib
@@ -61,13 +62,11 @@ def _is_soldr_package() -> bool:
 if _is_soldr_package():
     from . import _env
     from ._env import EnvKey
-    from ._process import run_captured
 else:
     # Backend fixtures load this file directly under an isolated module name.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     _env = importlib.import_module("soldr._env")
     EnvKey = _env.EnvKey
-    run_captured = importlib.import_module("soldr._process").run_captured
 
 _FAST_PROFILE_ENV = "SOLDR_PEP517_PROFILE"
 _STATS_ENV = "SOLDR_PEP517_STATS"
@@ -299,6 +298,11 @@ def _managed_pep517_environment(
                 _env.set_value(key, previous_value)
 
 
+def _make_soldr_client() -> Any:
+    """Lazily construct the package-internal async ``soldr`` client."""
+    return _sibling_module("_soldr_client").AsyncSoldrClient()
+
+
 @contextmanager
 def _hold_build_lease(environment: dict[str, str]) -> Generator[None, None, None]:
     """Hold Soldr's OS-backed root lease for an in-process delegate hook.
@@ -307,30 +311,12 @@ def _hold_build_lease(environment: dict[str, str]) -> Generator[None, None, None
     this Python backend is killed, the pipe closes and the helper exits, so a
     long-lived daemon can never inherit an immortal lease.
     """
-    process = subprocess.Popen(
-        ["soldr", "gc", "hold-build-lease"],
-        env=_env.child_env(environment),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert process.stdin is not None
-    assert process.stdout is not None
-    assert process.stderr is not None
-    ready = process.stdout.readline()
-    if ready != b"ready\n":
-        error = process.stderr.read().decode("utf-8", errors="replace").strip()
-        process.wait()
-        raise RuntimeError(f"soldr build lease helper failed to start: {error}")
-    try:
+    client_mod = _sibling_module("_soldr_client")
+    with client_mod.hold_build_lease_sync(
+        _env.child_env(environment),
+        client=_make_soldr_client(),
+    ):
         yield
-    finally:
-        process.stdin.close()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
 
 
 def _delegate_hook(
@@ -586,27 +572,24 @@ def _stats_mode(env: "dict[str, str]") -> _StatsMode:
     return _StatsMode.SHORT
 
 
-def _session_command(
-    subcommand: str, env: "dict[str, str]", *args: str
-) -> "dict[str, object] | None":
-    """Run a best-effort session command without perturbing a wheel build."""
-    try:
-        result = run_captured(
-            ["soldr", subcommand, *args, "--json"],
-            env=_env.child_env(env),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if result.returncode != 0:
+def _session_start(env: "dict[str, str]") -> "str | None":
+    """Run a best-effort ``soldr session-start --json`` without perturbing a wheel build."""
+    info = asyncio.run(_make_soldr_client().session_start(env=_env.child_env(env)))
+    return cast("str | None", info.session_id) if info is not None else None
+
+
+def _session_end(env: "dict[str, str]", session_id: str) -> "dict[str, object] | None":
+    """Run a best-effort ``soldr session-end --id <id> --json`` without perturbing a build."""
+    info = asyncio.run(
+        _make_soldr_client().session_end(session_id, env=_env.child_env(env))
+    )
+    if info is None or info.stats_json is None:
         return None
     try:
-        payload: object = json.loads(result.stdout)
+        parsed: object = json.loads(info.stats_json)
     except (TypeError, ValueError):
         return None
-    return cast("dict[str, object]", payload) if isinstance(payload, dict) else None
+    return cast("dict[str, object]", parsed) if isinstance(parsed, dict) else None
 
 
 def _emit_build_stats(
@@ -619,21 +602,15 @@ def _emit_build_stats(
     if mode is _StatsMode.OFF:
         return
 
-    end = (
-        _session_command("session-end", env, "--id", session_id)
-        if session_id is not None
-        else None
-    )
-    stats_raw = end.get("stats") if end else None
+    stats = _session_end(env, session_id) if session_id is not None else None
     elapsed = f"{elapsed_seconds:.1f}s"
-    if not isinstance(stats_raw, dict):
+    if stats is None:
         print(
             f"soldr PEP 517: built {label} in {elapsed} | cache stats unavailable",
             file=sys.stderr,
         )
         return
 
-    stats = cast("dict[str, object]", stats_raw)
     hits = stats.get("hits", 0)
     misses = stats.get("misses", 0)
     hit_rate = stats.get("hit_rate", 0.0)
@@ -1198,20 +1175,7 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
             EnvKey.SOLDR_TIMESTAMP_LINES: "0",
         },
     )
-    # pylint: disable=consider-using-with  # the child outlives this scope;
-    # it is waited on explicitly below. A `with` block would close its pipes
-    # before the relay threads have drained them.
-    process = subprocess.Popen(
-        cmd,
-        env=child_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-    last_output = time.monotonic()
-    output_lock = threading.Lock()
     tails = {"stdout": "", "stderr": ""}
-    relay_errors: list[Exception] = []
     stdout_sink = sys.stdout
     stderr_sink = sys.stderr
     log_path, log = _open_pep517_log(cmd, child_env)
@@ -1235,14 +1199,6 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
         "stdout": _stamper_for(stdout_sink),
         "stderr": _stamper_for(stderr_sink),
     }
-    # One `# t0=` header, on the stream that carries the build's progress
-    # (stderr), mirroring the Rust front door's `eprint!` of the same line.
-    # Best-effort like the log write: if the sink is already broken, do not let
-    # the anchor turn a graceful "output relay failed" into a raw write error
-    # from the main thread -- the relay surfaces a persistent sink failure.
-    # Same rule as the Rust `epoch_anchor_wanted`: GitHub Actions already
-    # prefixes every log line with a UTC timestamp, so there the anchor is
-    # one more line per invocation that says nothing the log does not.
     if stampers["stderr"] is not None and _pep517_epoch_anchor_wanted(
         _env.get(EnvKey.GITHUB_ACTIONS)
     ):
@@ -1253,98 +1209,57 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
         except OSError:
             pass
 
-    def relay(source: BinaryIO, sink: TextIO, tail_name: str) -> None:
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        stamper = stampers[tail_name]
+    decoders = {
+        "stdout": codecs.getincrementaldecoder("utf-8")(errors="replace"),
+        "stderr": codecs.getincrementaldecoder("utf-8")(errors="replace"),
+    }
+    sinks = {"stdout": stdout_sink, "stderr": stderr_sink}
 
-        def emit(text: str, raw: bytes = b"") -> None:
-            nonlocal last_output
-            with output_lock:
-                last_output = time.monotonic()
-                # The log and failure tails must see UNSTAMPED bytes: they feed
-                # the diagnostic scanner and the archived build log, which must
-                # not gain prefixes (soldr#1802 acceptance: parsers see raw).
-                if log is not None and raw:
-                    try:
-                        log.write(raw)
-                    except OSError:
-                        pass
-                tails[tail_name] = (tails[tail_name] + text)[
-                    -_PEP517_FAILURE_TAIL_CHARS:
-                ]
-            _write_pep517_text(sink, stamper.stamp(text) if stamper else text)
-
-        try:
-            while True:
-                chunk = source.read(8192)
-                if not chunk:
-                    break
-                emit(decoder.decode(chunk), chunk)
-            emit(decoder.decode(b"", final=True))
-        except Exception as error:  # pylint: disable=broad-exception-caught
-            # Deliberately broad: this runs on a daemon thread, where an
-            # escaping exception is discarded by the interpreter and the
-            # build hangs with no stated cause. Collected here and re-raised
-            # on the main thread instead.
-            with output_lock:
-                relay_errors.append(error)
-
-    assert process.stdout is not None
-    assert process.stderr is not None
-    relays = [
-        threading.Thread(
-            target=relay,
-            args=(process.stdout, stdout_sink, "stdout"),
-            daemon=True,
-        ),
-        threading.Thread(
-            target=relay,
-            args=(process.stderr, stderr_sink, "stderr"),
-            daemon=True,
-        ),
-    ]
-    for thread in relays:
-        thread.start()
-    returncode = None
-    timed_out = False
-    relay_failed = False
-    relays_complete = False
-    try:
-        while True:
+    def emit(tail_name: str, text: str, raw: bytes = b"") -> None:
+        # The log and failure tails must see UNSTAMPED bytes: they feed
+        # the diagnostic scanner and the archived build log, which must
+        # not gain prefixes (soldr#1802 acceptance: parsers see raw).
+        if log is not None and raw:
             try:
-                returncode = process.wait(timeout=1)
-                break
-            except subprocess.TimeoutExpired:
-                with output_lock:
-                    relay_failed = bool(relay_errors)
-                if relay_failed:
-                    process.kill()
-                    process.wait(timeout=10)
-                    break
-                if idle_timeout is None:
-                    continue
-                with output_lock:
-                    idle = time.monotonic() - last_output
-                if idle > idle_timeout:
-                    process.kill()
-                    process.wait(timeout=10)
-                    timed_out = True
-                    break
-    finally:
-        bounded_drain = timed_out or relay_failed
-        for thread in relays:
-            thread.join(
-                timeout=_PEP517_TIMEOUT_RELAY_DRAIN_SECONDS if bounded_drain else None
+                log.write(raw)
+            except OSError:
+                pass
+        tails[tail_name] = (tails[tail_name] + text)[-_PEP517_FAILURE_TAIL_CHARS:]
+        stamper = stampers[tail_name]
+        _write_pep517_text(sinks[tail_name], stamper.stamp(text) if stamper else text)
+
+    def on_chunk(tail_name: str, raw: bytes) -> None:
+        emit(tail_name, decoders[tail_name].decode(raw), raw)
+
+    def on_stdout(raw: bytes) -> None:
+        on_chunk("stdout", raw)
+
+    def on_stderr(raw: bytes) -> None:
+        on_chunk("stderr", raw)
+
+    client_mod = _sibling_module("_soldr_client")
+    try:
+        relay_result = asyncio.run(
+            client_mod.stream_command_relay_async(
+                cmd,
+                env=child_env,
+                idle_timeout=idle_timeout,
+                on_stdout=on_stdout,
+                on_stderr=on_stderr,
             )
-        process.stdout.close()
-        process.stderr.close()
-        if bounded_drain:
-            for thread in relays:
-                thread.join(timeout=1)
-        relays_complete = not relay_errors and all(
-            not thread.is_alive() for thread in relays
         )
+        if not relay_result.timed_out and relay_result.relay_error is None:
+            for tail_name in ("stdout", "stderr"):
+                flushed = decoders[tail_name].decode(b"", final=True)
+                if flushed:
+                    emit(tail_name, flushed)
+    finally:
         _close_pep517_log(log)
+
+    timed_out: bool = relay_result.timed_out
+    relay_error: "Exception | None" = relay_result.relay_error
+    relays_complete: bool = relay_result.relays_complete
+    returncode: "int | None" = relay_result.returncode
     if timed_out:
         assert idle_timeout is not None
         qualifier = "full " if relays_complete else "possibly incomplete "
@@ -1353,13 +1268,13 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
         )
         _write_pep517_text(stderr_sink, detail)
         raise subprocess.TimeoutExpired(cmd, idle_timeout)
-    if relay_errors:
+    if relay_error is not None:
         detail = (
             f"; possibly incomplete PEP 517 build log: {log_path}" if log_path else ""
         )
         raise RuntimeError(
             f"soldr PEP 517 output relay failed{detail}"
-        ) from relay_errors[0]
+        ) from relay_error
     assert returncode is not None
     if returncode != 0:
         excerpt = _pep517_failure_excerpt(tails["stdout"], tails["stderr"])
@@ -1409,17 +1324,14 @@ def _maturin_pep517(
     env = _prep_env(config_settings, editable=editable)
     mode = _stats_mode(env)
     started_at = time.perf_counter()
-    start = (
-        _session_command("session-start", env)
-        if build_label and mode is not _StatsMode.OFF
-        else None
+    session_id = (
+        _session_start(env) if build_label and mode is not _StatsMode.OFF else None
     )
-    session_id = start.get("session_id") if start else None
-    if isinstance(session_id, str):
+    if session_id is not None:
         env["ZCCACHE_SESSION_ID"] = session_id
-    else:
-        session_id = None
-    cmd = ["soldr", "maturin", "pep517", subcommand, *args]
+    manifest_mod = _sibling_module("_soldr_manifest")
+    request = manifest_mod.MaturinPep517Request.from_hook_args(subcommand, args)
+    cmd = list(manifest_mod.SoldrManifest().render(request).argv)
     try:
         # soldr#2742: names a terminated *backend* (uv's bare 0xffffffff).
         with _explain_backend_termination(cmd, env, started_at):
@@ -1427,7 +1339,7 @@ def _maturin_pep517(
                 _run_pep517_streaming(cmd, env=_env.child_env(env))
     except subprocess.TimeoutExpired as exc:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end(env, session_id)
         idle = _pep517_idle_timeout(env)
         raise RuntimeError(
             f"soldr maturin pep517 produced no output for {idle:.0f}s and was "
@@ -1438,7 +1350,7 @@ def _maturin_pep517(
         ) from exc
     except subprocess.CalledProcessError as exc:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end(env, session_id)
         # soldr#3401: the build already relayed its diagnosis to stderr. Ending
         # the hook with a bare exception makes the frontend print a Python
         # traceback that buries the one line that matters. `SystemExit` with a
@@ -1448,7 +1360,7 @@ def _maturin_pep517(
         raise SystemExit(_pep517_failure_message(exc)) from None
     except Exception:
         if session_id is not None:
-            _session_command("session-end", env, "--id", session_id)
+            _session_end(env, session_id)
         raise
     if build_label:
         _emit_build_stats(
@@ -1498,31 +1410,15 @@ def _query_soldr_root(environment: "Mapping[str, str]") -> "Path | None":
         cached = _SOLDR_ROOT_CACHE.get(key)
         if cached is not None:
             return cached
-        for subcommand in ("version", "status"):
-            try:
-                result = run_captured(
-                    ["soldr", subcommand, "--json"],
-                    env=_env.child_env(environment),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=5,
-                )
-                payload: object = (
-                    json.loads(result.stdout) if result.returncode == 0 else None
-                )
-                root = (
-                    cast("dict[str, object]", payload).get("root_dir")
-                    if isinstance(payload, dict)
-                    else None
-                )
-                if isinstance(root, str) and root.strip():
-                    selected = Path(root).expanduser()
-                    if selected.is_absolute():
-                        _SOLDR_ROOT_CACHE[key] = selected
-                        return selected
-            except (OSError, subprocess.SubprocessError, TypeError, ValueError):
-                continue
+        selected = cast(
+            "Path | None",
+            asyncio.run(
+                _make_soldr_client().query_root_dir(env=_env.child_env(environment))
+            ),
+        )
+        if selected is not None:
+            _SOLDR_ROOT_CACHE[key] = selected
+            return selected
     return None
 
 

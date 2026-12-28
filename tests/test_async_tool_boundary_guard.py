@@ -35,9 +35,55 @@ def test_live_repository_passes_zero_zero_raw_git_gh_and_audits_async_github() -
     assert "ci/_tools/async_github_manifest.py" in migrated_rels
     assert "ci/_tools/async_git.py" in migrated_rels
     assert "ci/_tools/async_git_manifest.py" in migrated_rels
+    assert ".github/actions/setup-soldr/_bootstrap_manifest.py" in migrated_rels
+    assert ".github/actions/setup-soldr/_bootstrap_tools.py" in migrated_rels
+    assert "src/soldr/_soldr_manifest.py" in migrated_rels
+    assert "src/soldr/_soldr_client.py" in migrated_rels
+    assert ".github/actions/setup-soldr" in guard.RAW_TOOL_SCAN_DIRS
     assert guard.RAW_GIT_BASELINE == {}
     assert guard.RAW_GH_BASELINE == {}
     assert guard.check_tree(ROOT) == []
+
+
+def test_sealed_raw_subprocess_rule_fails_red_then_passes_green(
+    tmp_path: Path,
+) -> None:
+    setup_dir = tmp_path / ".github" / "actions" / "setup-soldr"
+    pkg_dir = tmp_path / "src" / "soldr"
+    setup_dir.mkdir(parents=True)
+    pkg_dir.mkdir(parents=True)
+
+    (setup_dir / "ensure_soldr.py").write_text(
+        'import subprocess\nsubprocess.run(["tar", "-xf", "a.tar"], check=True)\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "__init__.py").write_text(
+        'import subprocess\nsubprocess.Popen(["soldr", "gc", "hold-build-lease"])\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "_bundle_bins.py").write_text(
+        "from ._process import run_captured\n"
+        "def run_it(fn=run_captured):\n"
+        '    return fn(["soldr", "build"])\n',
+        encoding="utf-8",
+    )
+
+    red = guard.check_sealed_raw_subprocess_tree(tmp_path)
+    assert any("ensure_soldr.py" in v and "subprocess.run" in v for v in red), red
+    assert any("src/soldr/__init__.py" in v and "subprocess.Popen" in v for v in red), (
+        red
+    )
+    assert any("src/soldr/_bundle_bins.py" in v and "run_captured" in v for v in red), (
+        red
+    )
+
+    # Replacing all raw subprocesses with clean async client calls turns GREEN.
+    (setup_dir / "ensure_soldr.py").write_text(
+        "# clean async caller\n", encoding="utf-8"
+    )
+    (pkg_dir / "__init__.py").write_text("# clean async caller\n", encoding="utf-8")
+    (pkg_dir / "_bundle_bins.py").write_text("# clean async caller\n", encoding="utf-8")
+    assert guard.check_sealed_raw_subprocess_tree(tmp_path) == []
 
 
 def test_raw_git_and_gh_subprocess_fixtures_fail_red() -> None:

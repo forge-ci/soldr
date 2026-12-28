@@ -29,7 +29,7 @@ from enum import Enum
 from pathlib import Path
 
 import soldr._env as _env
-from soldr._env import EnvKey
+from soldr._env import EnvKey, EnvMap
 
 
 class _HostOs(Enum):
@@ -147,6 +147,7 @@ class AsyncCommandPolicy:
     output_limits: OutputLimits = field(default_factory=OutputLimits)
     cancellation: CancellationToken | None = None
     env_overrides: tuple[EnvOverride, ...] = ()
+    env: EnvMap | None = None
 
     def is_cancelled(self) -> bool:
         return self.cancellation is not None and self.cancellation.is_cancelled
@@ -189,9 +190,11 @@ async def _spawn_isolated(
     *,
     cwd: Path | None,
     policy: AsyncCommandPolicy,
+    stdin_pipe: bool = False,
 ) -> asyncio.subprocess.Process:
     cwd_str = str(cwd) if cwd is not None else None
     env_map = _env.child_env(
+        base=policy.env,
         values={
             override.key: override.value
             for override in policy.env_overrides
@@ -201,6 +204,7 @@ async def _spawn_isolated(
             override.key for override in policy.env_overrides if override.value is None
         ),
     )
+    stdin_mode = asyncio.subprocess.PIPE if stdin_pipe else asyncio.subprocess.DEVNULL
     if _HOST_OS is _HostOs.WINDOWS:
         create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -208,7 +212,7 @@ async def _spawn_isolated(
             *argv,
             cwd=cwd_str,
             env=env_map,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=stdin_mode,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             creationflags=create_new_group | create_no_window,
@@ -217,7 +221,7 @@ async def _spawn_isolated(
         *argv,
         cwd=cwd_str,
         env=env_map,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=stdin_mode,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
@@ -311,17 +315,20 @@ async def _terminate_tree_windows(
     return CleanupState.TREE_VERIFIED if verified else CleanupState.PROCESS_FALLBACK
 
 
+_UNSTARTED_PARTIAL = PartialOutputStatus(
+    stdout=PipeDrainState.PARTIAL,
+    stderr=PipeDrainState.PARTIAL,
+    cleanup=CleanupState.NOT_NEEDED,
+)
+
+
 def _pre_cancelled_outcome(started: float) -> AsyncCommandOutcome:
     return AsyncCommandOutcome(
         reason=TerminationReason.CANCELLED,
         returncode=None,
         stdout=b"",
         stderr=b"",
-        partial=PartialOutputStatus(
-            stdout=PipeDrainState.PARTIAL,
-            stderr=PipeDrainState.PARTIAL,
-            cleanup=CleanupState.NOT_NEEDED,
-        ),
+        partial=_UNSTARTED_PARTIAL,
         elapsed_secs=time.monotonic() - started,
     )
 
@@ -332,6 +339,24 @@ async def _cancel_tasks(tasks: Sequence[asyncio.Task[object]]) -> None:
         task.cancel()
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
+
+
+def _spawn_failed_outcome(
+    started: float,
+    spawn_error: str,
+    *,
+    missing_executable: bool = False,
+) -> AsyncCommandOutcome:
+    return AsyncCommandOutcome(
+        reason=TerminationReason.SPAWN_FAILED,
+        returncode=None,
+        stdout=b"",
+        stderr=b"",
+        partial=_UNSTARTED_PARTIAL,
+        elapsed_secs=time.monotonic() - started,
+        missing_executable=missing_executable,
+        spawn_error=spawn_error,
+    )
 
 
 async def execute_async(
@@ -348,51 +373,14 @@ async def execute_async(
     if active_policy.is_cancelled():
         return _pre_cancelled_outcome(started)
     if not argv:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            spawn_error="empty command argv",
-        )
+        return _spawn_failed_outcome(started, "empty command argv")
 
     try:
         proc = await _spawn_isolated(argv, cwd=cwd, policy=active_policy)
     except FileNotFoundError as exc:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            missing_executable=True,
-            spawn_error=str(exc),
-        )
+        return _spawn_failed_outcome(started, str(exc), missing_executable=True)
     except OSError as exc:
-        return AsyncCommandOutcome(
-            reason=TerminationReason.SPAWN_FAILED,
-            returncode=None,
-            stdout=b"",
-            stderr=b"",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.PARTIAL,
-                stderr=PipeDrainState.PARTIAL,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=time.monotonic() - started,
-            spawn_error=str(exc),
-        )
+        return _spawn_failed_outcome(started, str(exc))
 
     return await _supervise_buffered(proc, active_policy, started, deadline_at)
 
@@ -675,61 +663,20 @@ class AsyncCommandStream:
                 active_policy,
                 started,
                 deadline_at,
-                terminal=AsyncCommandOutcome(
-                    reason=TerminationReason.SPAWN_FAILED,
-                    returncode=None,
-                    stdout=b"",
-                    stderr=b"",
-                    partial=PartialOutputStatus(
-                        stdout=PipeDrainState.PARTIAL,
-                        stderr=PipeDrainState.PARTIAL,
-                        cleanup=CleanupState.NOT_NEEDED,
-                    ),
-                    elapsed_secs=time.monotonic() - started,
-                    spawn_error="empty command argv",
-                ),
+                terminal=_spawn_failed_outcome(started, "empty command argv"),
             )
         try:
             proc = await _spawn_isolated(argv, cwd=cwd, policy=active_policy)
-        except FileNotFoundError as exc:
-            return cls(
-                None,
-                active_policy,
-                started,
-                deadline_at,
-                terminal=AsyncCommandOutcome(
-                    reason=TerminationReason.SPAWN_FAILED,
-                    returncode=None,
-                    stdout=b"",
-                    stderr=b"",
-                    partial=PartialOutputStatus(
-                        stdout=PipeDrainState.PARTIAL,
-                        stderr=PipeDrainState.PARTIAL,
-                        cleanup=CleanupState.NOT_NEEDED,
-                    ),
-                    elapsed_secs=time.monotonic() - started,
-                    missing_executable=True,
-                    spawn_error=str(exc),
-                ),
-            )
         except OSError as exc:
             return cls(
                 None,
                 active_policy,
                 started,
                 deadline_at,
-                terminal=AsyncCommandOutcome(
-                    reason=TerminationReason.SPAWN_FAILED,
-                    returncode=None,
-                    stdout=b"",
-                    stderr=b"",
-                    partial=PartialOutputStatus(
-                        stdout=PipeDrainState.PARTIAL,
-                        stderr=PipeDrainState.PARTIAL,
-                        cleanup=CleanupState.NOT_NEEDED,
-                    ),
-                    elapsed_secs=time.monotonic() - started,
-                    spawn_error=str(exc),
+                terminal=_spawn_failed_outcome(
+                    started,
+                    str(exc),
+                    missing_executable=isinstance(exc, FileNotFoundError),
                 ),
             )
         return cls(proc, active_policy, started, deadline_at)
@@ -987,3 +934,64 @@ class AsyncCommandStream:
         await self._abort(reason)
         assert self._terminal is not None
         return self._terminal
+
+
+class AsyncStdinLease:
+    """Async subprocess holding an OS stdin pipe open until ``close()``."""
+
+    def __init__(
+        self,
+        proc: asyncio.subprocess.Process,
+        cleanup_budget_secs: float,
+    ) -> None:
+        self._proc = proc
+        self._cleanup_budget_secs = cleanup_budget_secs
+        self._closed = False
+
+    @classmethod
+    async def spawn(
+        cls,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        policy: AsyncCommandPolicy | None = None,
+        ready_line: bytes = b"ready\n",
+        startup_timeout_secs: float = 30.0,
+    ) -> AsyncStdinLease:
+        active_policy = policy or AsyncCommandPolicy()
+        proc = await _spawn_isolated(
+            argv, cwd=cwd, policy=active_policy, stdin_pipe=True
+        )
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        try:
+            ready = await asyncio.wait_for(
+                proc.stdout.readline(), timeout=startup_timeout_secs
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            await _terminate_tree_async(proc, active_policy.cleanup_budget_secs)
+            raise
+        if ready != ready_line:
+            err_bytes = await proc.stderr.read()
+            await proc.wait()
+            error = err_bytes.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"soldr build lease helper failed to start: {error}")
+        return cls(proc, active_policy.cleanup_budget_secs)
+
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
+
+    async def close(self, timeout_secs: float = 10.0) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._proc.stdin is not None:
+            self._proc.stdin.close()
+            with contextlib.suppress(OSError):
+                await self._proc.stdin.wait_closed()
+        try:
+            await asyncio.wait_for(self._proc.wait(), timeout=timeout_secs)
+        except asyncio.TimeoutError:
+            await _terminate_tree_async(self._proc, self._cleanup_budget_secs)
