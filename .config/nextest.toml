@@ -173,6 +173,23 @@ filter = "all()"
 platform = { target = "cfg(unix)" }
 run-wrapper = "timeout-diagnostics"
 
+# soldr#5690 (SPD-6): CI wrapper rule for `[profile.ci]`. When CI exports
+# `CARGO_TARGET_<TRIPLE>_RUNNER` pointing directly at the compiled
+# `soldr-nextest-wrapper` binary (built by `--stage compile`),
+# `target-runner = "overrides-wrapper"` lets Nextest invoke the native binary
+# directly with zero `/bin/sh` forks (`nextest_wrapper.sh` and
+# `soldr-ci-test-runner` are both bypassed); when no target runner is set,
+# Nextest falls back cleanly to `.github/scripts/nextest_wrapper.sh` so tests
+# never run unwrapped. Local dev runs stay on `[profile.default]` above.
+[scripts.wrapper.timeout-diagnostics-ci]
+command = { command-line = ".github/scripts/nextest_wrapper.sh", relative-to = "workspace-root" }
+target-runner = "overrides-wrapper"
+
+[[profile.ci.scripts]]
+filter = "all()"
+platform = { target = "cfg(unix)" }
+run-wrapper = "timeout-diagnostics-ci"
+
 # 300s: real-rustc end-to-end compiles through the session bridge, plus the
 # Windows long-path publication cases -- plus (soldr#2883)
 # `windows_stop_start_is_immediately_status_ready`, whose broker route start

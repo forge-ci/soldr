@@ -99,8 +99,10 @@ def test_ci_test_reads_and_requires_one_exact_dylint_nightly():
         REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
     ).read_text(encoding="utf-8")
 
-    assert host_workflow.count("- name: Run prescribed host validation") == 1
-    assert 'ci-test --target "${{ inputs.target }}"' in host_workflow
+    assert (
+        host_workflow.count("- name: 1. Lint & Dylint (preflight, Clippy, Dylint)") == 1
+    )
+    assert 'ci-test --stage lint --target "${{ inputs.target }}"' in host_workflow
     assert 'join("rust-toolchain.toml")' in libraries
     assert "conflicting Dylint library toolchain pins" in libraries
     assert "dylint_libraries::toolchain_state" in plan

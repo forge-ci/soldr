@@ -41,7 +41,20 @@ NEXTEST_CONFIG = REPO_ROOT / ".config" / "nextest.toml"
 GUARD_1799 = "Assert managed toolchain homes did not leak (soldr#1799)"
 GUARD_1838 = "Assert the build did not silently run uncached (soldr#1838)"
 CI_TEST_DRIVER = "Build ci-test driver"
-CI_TEST_RUN = "Run prescribed host validation"
+CI_CARGO_GUARD = "Prepare CI Cargo guard"
+CI_STAGE_LINT = "1. Lint & Dylint (preflight, Clippy, Dylint)"
+CI_STAGE_COMPILE = "2. Compile test binaries (nextest-compile)"
+CI_STAGE_UNIT = "3. Unit & Guard tests (--lib, guards)"
+CI_STAGE_INTEGRATION = "4. Integration tests (Nextest [profile.ci])"
+CI_STAGE_POLICY = "5. Dependency policy checks (deny, audit, machete)"
+CI_STAGE_SUMMARY = "6. Render test timing & failure summary"
+CI_VALIDATION_STAGES = (
+    (CI_STAGE_LINT, "lint", "ci-test-lint.log"),
+    (CI_STAGE_COMPILE, "compile", "ci-test-compile.log"),
+    (CI_STAGE_UNIT, "unit-tests", "ci-test-unit.log"),
+    (CI_STAGE_INTEGRATION, "integration-tests", "ci-test-integration.log"),
+    (CI_STAGE_POLICY, "policy", "ci-test-policy.log"),
+)
 BROKER_HANDOFF = "Hand off bootstrap broker to source revision"
 DYLINT_TESTS_COOK = "Cook the Dylint UI-test dependency layer (soldr#3042)"
 SOURCE_DRIVER_DOWNLOAD = "Reuse shared source driver if already available"
@@ -145,12 +158,19 @@ def test_setup_soldr_job_caps_are_cleared_before_source_work() -> None:
     command_by_step = {
         CI_TEST_DRIVER: "soldr cargo build",
         BROKER_HANDOFF: '"$source_soldr" daemon start',
-        CI_TEST_RUN: "ci-test --target",
+        CI_CARGO_GUARD: "install_ci_cargo_guard.py",
     }
     for step_name, source_command in command_by_step.items():
         body = _step_body(workflow, step_name)
         assert clear_caps in body
         assert body.index(clear_caps) < body.index(source_command)
+
+    guard_body = _step_body(workflow, CI_CARGO_GUARD)
+    assert "unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS" in guard_body
+    for step_name, _, _ in CI_VALIDATION_STAGES:
+        body = _step_body(workflow, step_name)
+        assert 'source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"' in body
+        assert body.index("stage-env.sh") < body.index("ci-test --stage")
 
 
 def test_the_dylint_tests_tree_is_cooked_inside_ci_test_not_as_a_serial_step() -> None:
@@ -221,18 +241,20 @@ def test_source_driver_reuse_is_exact_sha_opportunistic_and_fails_closed() -> No
     )
     assert build.index("soldr cargo build") < build.index("install -D")
     build_at = workflow.index("- name: Build ci-test driver")
-    assert build_at < workflow.index(f"- name: {CI_TEST_RUN}")
+    assert build_at < workflow.index(f"- name: {CI_CARGO_GUARD}")
+    assert build_at < workflow.index(f"- name: {CI_STAGE_LINT}")
     assert "- name: Cook stable dependency tree" not in workflow
     assert 'source_soldr="${GITHUB_WORKSPACE}/target/' not in workflow
 
 
 def test_source_compile_guards_cover_the_complete_validation_run() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    validation = workflow.index(f"- name: {CI_TEST_RUN}")
+    validation_start = workflow.index(f"- name: {CI_CARGO_GUARD}")
+    validation_end = workflow.index(f"- name: {CI_STAGE_SUMMARY}")
     fallback_guard = workflow.index(f"- name: {GUARD_1838}")
     home_guard = workflow.index(f"- name: {GUARD_1799}")
 
-    assert validation < fallback_guard < home_guard
+    assert validation_start < validation_end < fallback_guard < home_guard
     assert "if: always()" in _step_body(workflow, GUARD_1838)
     assert "if: always()" in _step_body(workflow, GUARD_1799)
 
@@ -283,43 +305,70 @@ def test_dev_and_test_profiles_optimize_hot_deps_without_single_cgu() -> None:
 
 def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    body = _step_body(workflow, CI_TEST_RUN)
-    assert workflow.count(f"- name: {CI_TEST_RUN}") == 1
+    assert "- name: Run prescribed host validation" not in workflow
+    assert workflow.count(f"- name: {CI_CARGO_GUARD}") == 1
+    assert workflow.count(f"- name: {CI_STAGE_SUMMARY}") == 1
     # soldr#4519 / soldr#5686: leave NEXTEST_TEST_THREADS unset in workflow YAML
     # so `soldr ci-test` auto-sizes concurrency from CPUs, cgroup/host memory,
     # and runner caps (4 on 4-vCPU hosted runners, up to 16 on 16-64 vCPU Dells).
     assert "NEXTEST_TEST_THREADS:" not in workflow
-    assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
-    assert "bootstrap_wrapper" not in body
     assert workflow.count("- name: Hand off bootstrap broker to source revision") == 1
     assert "soldr broker remove" in workflow
     assert '"$source_soldr" daemon start' in workflow
     assert '"$source_soldr" broker remove' in workflow
-    assert 'ci-test --target "${{ inputs.target }}"' in body
+    for step_name, stage_flag, _ in CI_VALIDATION_STAGES:
+        assert workflow.count(f"- name: {step_name}") == 1
+        body = _step_body(workflow, step_name)
+        assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
+        assert "bootstrap_wrapper" not in body
+        if stage_flag == "integration-tests":
+            assert (
+                'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"'
+                in body
+            )
+        else:
+            assert (
+                f'ci-test --stage {stage_flag} --target "${{{{ inputs.target }}}}"'
+                in body
+            )
     assert "nextest run --no-run" not in workflow
     assert "Run library + CLI smoke tests" not in workflow
 
 
 def test_ci_test_traps_bare_cargo_but_keeps_nested_cargo_on_soldr() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    body = _step_body(workflow, CI_TEST_RUN)
+    guard = _step_body(workflow, CI_CARGO_GUARD)
 
-    assert 'real_cargo=$("$source_soldr" rustup which cargo)' in body
-    assert "install_ci_cargo_guard.py" in body
-    assert 'export SOLDR_REAL_CARGO="$real_cargo"' in body
-    assert 'export CARGO="$(<"$cargo_guard/allowed-cargo-path")"' in body
+    assert 'real_cargo=$("$source_soldr" rustup which cargo)' in guard
+    assert "install_ci_cargo_guard.py" in guard
+    assert "export SOLDR_REAL_CARGO=%q" in guard
+    assert "export CARGO=%q" in guard
+    assert "export SOLDR_NEXTEST_RESTORE_CARGO=%q" in guard
+    assert "export PATH=%q:" in guard
     assert (
-        'export SOLDR_CI_TEST_CARGO_RUNNER="$(<"$cargo_guard/test-runner-path")"'
-        in body
+        "unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS SOLDR_CI_TEST_CARGO_RUNNER"
+        in guard
     )
-    assert 'export PATH="$cargo_guard/trap:$PATH"' in body
-    assert body.index("install_ci_cargo_guard.py") < body.index(
-        'SOLDR_RUSTC_WRAPPER="$source_soldr"'
-    )
-    assert "GITHUB_ENV" not in body
-    assert "GITHUB_PATH" not in body
-    assert "CARGO_BUILD_JOBS=" not in body
-    assert "SOLDR_JOBS=" not in body
+    assert "SOLDR_CI_TEST_CARGO_RUNNER=" not in workflow
+    assert "test-runner-path" not in workflow
+    assert "GITHUB_ENV" not in guard
+    assert "GITHUB_PATH" not in guard
+    assert "CARGO_BUILD_JOBS=" not in guard
+    assert "SOLDR_JOBS=" not in guard
+
+    # soldr#5690 (SPD-6): Steps 3 & 4 point CARGO_TARGET_<triple>_RUNNER
+    # directly at the compiled `soldr-nextest-wrapper` binary when present,
+    # eliminating both `/bin/sh` forks (`nextest_wrapper.sh` + `soldr-ci-test-runner`).
+    for step_name in (CI_STAGE_UNIT, CI_STAGE_INTEGRATION):
+        body = _step_body(workflow, step_name)
+        assert (
+            'native_wrapper="${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr-nextest-wrapper"'
+            in body
+        )
+        assert 'if [[ -x "$native_wrapper" ]]; then' in body
+        assert 'export "${runner_var}=${native_wrapper}"' in body
+        assert "GITHUB_ENV" not in body
+        assert "GITHUB_PATH" not in body
 
     nextest_config = NEXTEST_CONFIG.read_text(encoding="utf-8")
     wrapper_start = nextest_config.index("[scripts.wrapper.timeout-diagnostics]")
@@ -328,6 +377,16 @@ def test_ci_test_traps_bare_cargo_but_keeps_nested_cargo_on_soldr() -> None:
         wrapper_start : wrapper_end if wrapper_end != -1 else len(nextest_config)
     ]
     assert 'target-runner = "within-wrapper"' in wrapper
+
+    ci_wrapper_start = nextest_config.index("[scripts.wrapper.timeout-diagnostics-ci]")
+    ci_wrapper_end = nextest_config.find("\n[", ci_wrapper_start + 1)
+    ci_wrapper = nextest_config[
+        ci_wrapper_start : ci_wrapper_end
+        if ci_wrapper_end != -1
+        else len(nextest_config)
+    ]
+    assert 'target-runner = "overrides-wrapper"' in ci_wrapper
+    assert 'run-wrapper = "timeout-diagnostics-ci"' in nextest_config
 
 
 def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
@@ -344,7 +403,9 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1838)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1799)
-    assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_RUN)
+    assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_CARGO_GUARD)
+    for step_name, _, _ in CI_VALIDATION_STAGES:
+        assert workflow.index(CANONICAL_CACHE) < workflow.index(step_name)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(
         f"- name: {FINAL_CACHE_STOP}\n"
     )
@@ -384,27 +445,53 @@ def test_cargo_fingerprint_logging_is_enabled_in_the_canonical_domain_step() -> 
 def test_the_ci_test_run_persists_cargos_fingerprint_stderr() -> None:
     # Without persistence the fingerprint lines exist only in the GHA
     # console, because soldr does not write cargo stderr to logs/builds --
-    # the redirection has to survive alongside the CARGO trap wiring and
-    # still forward to the console, or a rebase could quietly drop it.
+    # the redirection has to survive across every split validation stage
+    # alongside the CARGO trap wiring and still forward to the console.
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    body = _step_body(workflow, CI_TEST_RUN)
-    assert 'mkdir -p "$SOLDR_CACHE_DIR/logs"' in body
-    assert f'2> >(tee -a "{FINGERPRINT_LOG}") |' in body
-    assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
-    assert 'ci-test --target "${{ inputs.target }}"' in body
+    guard = _step_body(workflow, CI_CARGO_GUARD)
+    assert 'mkdir -p "$SOLDR_CACHE_DIR/logs"' in guard
+    assert ': > "$SOLDR_CACHE_DIR/logs/ci-test.log"' in guard
+    for step_name, stage_flag, stage_log_name in CI_VALIDATION_STAGES:
+        body = _step_body(workflow, step_name)
+        assert f'2> >(tee -a "{FINGERPRINT_LOG}") |' in body
+        assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
+        assert f"ci-test --stage {stage_flag}" in body
+        assert f'stage_log="$SOLDR_CACHE_DIR/logs/{stage_log_name}"' in body
+        assert 'tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"' in body
 
 
 def test_host_validation_publishes_output_before_cache_shutdown() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    validation = _step_body(workflow, CI_TEST_RUN)
+    summary = _step_body(workflow, CI_STAGE_SUMMARY)
     upload = _step_body(workflow, "Upload prescribed host validation output")
     stop = _step_body(workflow, FINAL_CACHE_STOP)
-    assert "set -euo pipefail" in validation
-    assert 'tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |' in validation
-    assert "$GITHUB_STEP_SUMMARY" in validation
+
+    ordered_names = [
+        CI_CARGO_GUARD,
+        *(name for name, _, _ in CI_VALIDATION_STAGES),
+        CI_STAGE_SUMMARY,
+        "Upload prescribed host validation output",
+        FINAL_CACHE_STOP,
+    ]
+    positions = [workflow.index(f"- name: {name}") for name in ordered_names]
+    assert positions == sorted(positions)
+
+    for step_name, _, _ in CI_VALIDATION_STAGES:
+        body = _step_body(workflow, step_name)
+        assert "set -euo pipefail" in body
+
+    assert "if: always()" in summary
+    assert "render_nextest_summary.py" in summary
+    assert '--junit "$GITHUB_WORKSPACE/target/nextest/ci/junit-ci.xml"' in summary
+    assert '--summary-file "$GITHUB_STEP_SUMMARY"' in summary
+    assert "--append" in summary
+    for _, _, stage_log_name in CI_VALIDATION_STAGES:
+        assert f"$SOLDR_CACHE_DIR/logs/{stage_log_name}" in summary
+
     assert "if: always()" in upload
     assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload
-    assert workflow.index(validation) < workflow.index(upload) < workflow.index(stop)
+    assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test-*.log" in upload
+    assert "target/nextest/ci/junit-ci.xml" in upload
     assert "timeout-minutes: 3" in stop
     assert 'timeout -k 10s 90s "$source_soldr" cache shutdown' in stop
     assert 'timeout -k 10s 30s "$source_soldr" broker remove' in stop
@@ -690,11 +777,11 @@ def test_skip_attested_lint_input_and_main_only_zccache_trim_contract() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
 
-    # Reusable workflow input + conditional --skip-attested-lint forwarding.
+    # Reusable workflow input + conditional skipping of Step 1 (--stage lint).
     assert "skip_attested_lint:" in workflow
-    run_body = _step_body(workflow, CI_TEST_RUN)
-    assert 'if [[ "${{ inputs.skip_attested_lint }}" == "true" ]]; then' in run_body
-    assert "ci_test_extra_args+=(--skip-attested-lint)" in run_body
+    lint_body = _step_body(workflow, CI_STAGE_LINT)
+    assert "if: inputs.skip_attested_lint != true" in lint_body
+    assert "--skip-attested-lint" not in lint_body
 
     # ci.yml plumbs ci_plan.py's typed JSON plan into build-linux-x64.
     assert "plan: ${{ steps.plan.outputs.plan }}" in ci
@@ -727,9 +814,13 @@ def test_headless_ui_decoupling_contract() -> None:
     assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in driver_body
     assert "driver_extra_args+=(--no-default-features)" in driver_body
 
-    run_body = _step_body(workflow, CI_TEST_RUN)
-    assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in run_body
-    assert "ci_test_extra_args+=(--no-default-features --exclude soldr-ui)" in run_body
+    for step_name, _, _ in CI_VALIDATION_STAGES:
+        stage_body = _step_body(workflow, step_name)
+        assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in stage_body
+        assert (
+            "ci_test_extra_args+=(--no-default-features --exclude soldr-ui)"
+            in stage_body
+        )
 
     # ci.yml plumbs ci_plan.py's typed JSON plan identically into both
     # build-linux-x64 and build-linux-x64-mq (soldr#5563), and hosted lint
@@ -880,3 +971,62 @@ def test_bootstrap_driver_build_sets_soldr_canonical_off() -> None:
     # `off-profile cargo invocation` warnings on the driver build step.
     body = _step_body(WORKFLOW.read_text(encoding="utf-8"), CI_TEST_DRIVER)
     assert 'SOLDR_CANONICAL: "off"' in body
+
+
+def test_spd6_six_step_host_validation_and_double_sh_bypass() -> None:
+    """soldr#5690 (SPD-6): 6 discrete host-validation steps + zero /bin/sh wrapper forks."""
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = doc["jobs"]["build-and-test"]["steps"]
+    by_name = {
+        str(step["name"]): (idx, step)
+        for idx, step in enumerate(steps)
+        if "name" in step
+    }
+
+    expected_sequence = [
+        CI_CARGO_GUARD,
+        CI_STAGE_LINT,
+        CI_STAGE_COMPILE,
+        CI_STAGE_UNIT,
+        CI_STAGE_INTEGRATION,
+        CI_STAGE_POLICY,
+        CI_STAGE_SUMMARY,
+        "Upload prescribed host validation output",
+    ]
+    indices = [by_name[name][0] for name in expected_sequence]
+    assert indices == sorted(indices)
+    assert indices == list(range(indices[0], indices[0] + len(expected_sequence)))
+
+    # Step 1 skips cleanly when lint was already attested.
+    lint_step = by_name[CI_STAGE_LINT][1]
+    assert lint_step.get("if") == "inputs.skip_attested_lint != true"
+
+    # Step 6 renders timing & failure summary even when an earlier stage fails.
+    summary_step = by_name[CI_STAGE_SUMMARY][1]
+    assert summary_step.get("if") == "always()"
+    assert summary_step.get("continue-on-error") is True
+    summary_run = str(summary_step.get("run", ""))
+    assert ".github/scripts/render_nextest_summary.py" in summary_run
+    assert '--junit "$GITHUB_WORKSPACE/target/nextest/ci/junit-ci.xml"' in summary_run
+    assert '--summary-file "$GITHUB_STEP_SUMMARY"' in summary_run
+    assert "--append" in summary_run
+
+    # Upload preserves combined ci-test.log, per-stage logs, and JUnit XML.
+    upload_step = by_name["Upload prescribed host validation output"][1]
+    upload_with = upload_step.get("with")
+    assert isinstance(upload_with, dict)
+    upload_path = str(upload_with.get("path", ""))
+    assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload_path
+    assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test-*.log" in upload_path
+    assert "target/nextest/ci/junit-ci.xml" in upload_path
+
+    # Nextest TOML keeps local dev on `timeout-diagnostics` (within-wrapper)
+    # while `[profile.ci]` uses `timeout-diagnostics-ci` (overrides-wrapper).
+    nextest_doc = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+    wrappers = nextest_doc["scripts"]["wrapper"]
+    assert wrappers["timeout-diagnostics"]["target-runner"] == "within-wrapper"
+    assert wrappers["timeout-diagnostics-ci"]["target-runner"] == "overrides-wrapper"
+    ci_scripts = nextest_doc["profile"]["ci"]["scripts"]
+    assert any(
+        entry.get("run-wrapper") == "timeout-diagnostics-ci" for entry in ci_scripts
+    )

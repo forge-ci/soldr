@@ -38,8 +38,8 @@ def test_raw_ipc_transport_dylint_is_wired_and_documents_blessed_adapters() -> N
         assert adapter in readme
 
     assert '"dylint-test-soldr_dylints"' in plan
-    assert workflow.count("name: Run prescribed host validation") == 1
-    assert "ci-test --target" in workflow
+    assert workflow.count("name: 1. Lint & Dylint (preflight, Clippy, Dylint)") == 1
+    assert "ci-test --stage lint --target" in workflow
 
 
 def test_session_listener_uses_one_facade_and_explicit_platform_delegates() -> None:
