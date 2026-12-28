@@ -17,8 +17,15 @@ lane misreport where it died, without needing Docker or the 40-minute run.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Protocol
 
+import pytest
 from conftest import load_script_module
+
+
+class _PhaseFeedable(Protocol):
+    def feed(self, line: str) -> str | None: ...
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "ci" / "assert_nextest_archive_cacheability.py"
@@ -201,14 +208,73 @@ def test_the_harness_captures_memory_pressure_at_start_and_on_failure() -> None:
     )
 
 
-def test_the_summary_reads_the_frozen_phase_not_the_open_one() -> None:
-    """Freezing the phase is inert unless the reporting path uses it.
+def test_the_summary_reads_the_frozen_phase_not_the_open_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Freezing the phase is inert unless `main` reports it on failure."""
+    summary = tmp_path / "step-summary.md"
+    monkeypatch.setattr(cacheability, "docker_available", lambda: True)
+    monkeypatch.setattr(cacheability, "build_image", lambda _image: 0)
+    monkeypatch.setattr(cacheability, "remove_volumes", lambda _volumes: None)
 
-    Source-level for the same reason the BASH_SCRIPT assertions above are:
-    `main` owns a Docker run and a 40-minute subprocess, and the one line
-    that matters here is which attribute it blames.
-    """
-    import inspect
+    def fake_run_harness(
+        _image: str,
+        _volumes: list[str],
+        tracker: _PhaseFeedable,
+    ) -> Any:
+        tracker.feed("## cold nextest archive build\n")
+        tracker.feed("## post-failure diagnostics\n")
+        tracker.feed("## failure memory pressure\n")
+        tracker.feed("## soldr daemon diagnostics\n")
+        tracker.feed("## retained diagnostic files\n")
+        return (1, None, None, None)
 
-    source = inspect.getsource(cacheability.main)
-    assert "tracker.failed or tracker.current" in source
+    monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
+
+    with cacheability._env.patch(
+        {cacheability.EnvKey.GITHUB_STEP_SUMMARY: str(summary)}
+    ):
+        rc = cacheability.main(["--suffix", "frozen-phase-test"])
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "failed during phase: cold nextest archive build" in err
+    assert "retained diagnostic files" not in err
+    summary_text = summary.read_text(encoding="utf-8")
+    assert "**Failed during:** `cold nextest archive build`" in summary_text
+    assert "**Failed during:** `retained diagnostic files`" not in summary_text
+
+
+def test_the_summary_falls_back_to_open_phase_without_diagnostics_sentinel(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When the harness fails before printing the sentinel, `main` blames the open phase."""
+    summary = tmp_path / "step-summary-open.md"
+    monkeypatch.setattr(cacheability, "docker_available", lambda: True)
+    monkeypatch.setattr(cacheability, "build_image", lambda _image: 0)
+    monkeypatch.setattr(cacheability, "remove_volumes", lambda _volumes: None)
+
+    def fake_run_harness(
+        _image: str,
+        _volumes: list[str],
+        tracker: _PhaseFeedable,
+    ) -> Any:
+        tracker.feed("## ensure soldr daemon\n")
+        return (1, None, None, None)
+
+    monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
+
+    with cacheability._env.patch(
+        {cacheability.EnvKey.GITHUB_STEP_SUMMARY: str(summary)}
+    ):
+        rc = cacheability.main(["--suffix", "open-phase-test"])
+
+    assert rc == 1
+    assert "failed during phase: ensure soldr daemon" in capsys.readouterr().err
+    assert "**Failed during:** `ensure soldr daemon`" in summary.read_text(
+        encoding="utf-8"
+    )

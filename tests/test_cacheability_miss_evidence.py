@@ -20,12 +20,20 @@ live output rather than written from the struct definition.
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from conftest import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
+
 _SCRIPT = REPO_ROOT / "ci" / "assert_nextest_archive_cacheability.py"
 cacheability = load_script_module(_SCRIPT, "cacheability_evidence")
 
@@ -243,62 +251,109 @@ def test_a_real_shaped_report_round_trips_through_the_file_layer(
 # ---------------------------- the harness wiring ----------------------------
 
 
-def harness_source() -> str:
-    return _SCRIPT.read_text(encoding="utf-8")
+def _extract_evidence_block() -> str:
+    """Return the single `if ... fi` block in `BASH_SCRIPT` that explains reports."""
+    lines = cacheability.BASH_SCRIPT.splitlines()
+    start: int | None = None
+    for idx, line in enumerate(lines):
+        if line.strip().startswith("if "):
+            start = idx
+        elif "explain_report cold /tmp/cold-report.json" in line:
+            assert start is not None, "evidence call must be inside an `if` block"
+            for end in range(idx + 1, len(lines)):
+                if lines[end].strip() == "fi":
+                    return "\n".join(lines[start : end + 1])
+            raise AssertionError("unterminated evidence `if` block in BASH_SCRIPT")
+    raise AssertionError(
+        "missing `explain_report cold /tmp/cold-report.json` in BASH_SCRIPT"
+    )
 
 
 def test_the_dead_pointer_is_no_longer_printed() -> None:
-    """It must not be *echoed*; the comment explaining why still quotes it.
-
-    Matching the bare sentence would forbid describing the bug in a comment,
-    which is the opposite of what is wanted -- the next reader should find out
-    why the group exists without going to the issue tracker.
-    """
-    assert (
-        'echo "## the per-unit reason is in the compile journal named above"'
-        not in harness_source()
-    )
+    """Neither the container harness nor the explainer emits the dead journal pointer."""
+    dead_pointer = "the per-unit reason is in the compile journal named above"
+    assert dead_pointer not in cacheability.BASH_SCRIPT
+    assert dead_pointer not in rendered()
 
 
 def test_the_evidence_path_explains_both_reports() -> None:
     """A warm miss is usually a *cold* publication failure, so the cold report
     is as load-bearing as the warm one. Neither may be quietly dropped.
 
-    soldr#2937 collapsed what used to be two verdict-rendering exit paths into
-    one evidence path: the shell no longer decides whether a miss is a
-    regression (that moved to `evaluate_warm_result`, where it is testable
-    without paying 40 minutes to find out it was wrong), so there is one block
-    that emits evidence rather than two that each emitted a verdict. This
-    asserts the same thing the two-path version did -- both reports get
-    explained, together -- against the shape the harness now has.
+    Extracts the evidence block from `cacheability.BASH_SCRIPT` and, where
+    POSIX bash is available, executes it directly against stubbed helpers to
+    prove both reports are explained together on every miss or zero-hit case
+    and skipped on a clean warm run.
     """
-    source = harness_source()
-    for report_name in ("/tmp/cold-report.json", "/tmp/warm-report.json"):
-        assert (
-            source.count(f"explain_report cold {report_name}")
-            + source.count(f"explain_report warm {report_name}")
-            == 1
-        ), report_name
+    block = _extract_evidence_block()
+    assert "explain_report cold /tmp/cold-report.json" in block
+    assert "explain_report warm /tmp/warm-report.json" in block
+    assert "\nif " not in block[3:]
 
-    # Both explanations live in the same block, so an edit cannot keep one and
-    # silently drop the other onto a path that never runs.
-    cold_at = source.index("explain_report cold /tmp/cold-report.json")
-    warm_at = source.index("explain_report warm /tmp/warm-report.json")
-    between = source[min(cold_at, warm_at) : max(cold_at, warm_at)]
-    assert "\nif " not in between and "\nfi" not in between, (
-        "the cold and warm explanations drifted onto different branches"
+    bash = shutil.which("bash")
+    if bash is None or sys.platform == "win32":
+        return
+
+    expected_calls = [
+        "report_warm_misses",
+        "explain_report cold /tmp/cold-report.json",
+        "explain_report warm /tmp/warm-report.json",
+    ]
+    for warm_misses, warm_hits, should_run in (
+        (1, 10, True),
+        (0, 0, True),
+        (2, 0, True),
+        (0, 10, False),
+    ):
+        harness = (
+            "set -euo pipefail\n"
+            'report_warm_misses() { echo "report_warm_misses"; }\n'
+            'explain_report() { echo "explain_report $1 $2"; }\n'
+            f"warm_misses={warm_misses}\n"
+            f"warm_hits={warm_hits}\n"
+            f"{block}\n"
+        )
+        result = run_captured(
+            [bash, "-c", harness],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = [line for line in result.stdout.splitlines() if line]
+        assert lines == (expected_calls if should_run else []), (
+            warm_misses,
+            warm_hits,
+            lines,
+        )
+
+
+def test_the_explainer_runs_before_the_docker_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Container-side diagnostic flags must execute without probing Docker."""
+    report_path = tmp_path / "warm-report.json"
+    report_path.write_text(json.dumps(report()), encoding="utf-8")
+
+    def fail_if_docker_checked() -> bool:
+        raise AssertionError(
+            "docker_available() must not be called for container-side flags"
+        )
+
+    monkeypatch.setattr(cacheability, "docker_available", fail_if_docker_checked)
+
+    rc = cacheability.main(["--explain-report", "warm", str(report_path)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "## warm report evidence" in out
+    assert "publication_failure = 108" in out
+
+    monkeypatch.setattr(
+        cacheability,
+        "memory_pressure_lines",
+        lambda label: [f"## {label} memory pressure"],
     )
-
-    # And that block must still fire on both conditions the old pair covered:
-    # a warm miss, and a warm run that recorded no hits at all.
-    guard = source[:cold_at].rsplit("\nif ", 1)[-1]
-    assert "warm_misses != 0" in guard, guard
-    assert "warm_hits <= 0" in guard, guard
-
-
-def test_the_explainer_runs_before_the_docker_check() -> None:
-    """It runs inside the container, where there is no Docker daemon."""
-    source = harness_source()
-    explain_at = source.index("if args.explain_report is not None:")
-    docker_at = source.index("if not docker_available():")
-    assert explain_at < docker_at
+    rc = cacheability.main(["--memory-pressure", "startup"])
+    assert rc == 0
+    assert "## startup memory pressure" in capsys.readouterr().out

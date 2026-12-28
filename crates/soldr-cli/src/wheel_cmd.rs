@@ -17,7 +17,9 @@
 //!   `auditwheel_rs` (`src/auditwheel/linux.rs`, `VersionedSymbolTooNewError`) instead of
 //!   downgrading; `AuditWheelMode::Repair` is maturin's default.
 
-use crate::core::SoldrError;
+use soldr_cli_build::tools::release::WheelCompatibility;
+
+use crate::core::{SoldrError, TargetSpec, TargetTriple};
 use crate::fetch::gnu_linux_toolchain::GNU_LINUX_GLIBC_BASELINE;
 use crate::pyo3_detect::PlanMode;
 
@@ -54,8 +56,8 @@ pub struct WheelArgs {
 /// tested from any machine rather than only from the host it describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WheelHost {
-    /// The host triple (`pyo3_detect::host_triple`).
-    pub triple: String,
+    /// The host triple (`TargetTriple::host`).
+    pub triple: TargetTriple,
     /// Whether the catalogue GNU/Linux bundle's compilers execute here
     /// (`catalogue_linux_host::bundle_host_fitness` with `GNU_BUNDLE_HOST`).
     /// The bundle's pinned sysroot is what enforces the 2.17 floor.
@@ -67,15 +69,15 @@ pub struct WheelHost {
 
 impl WheelHost {
     /// The facts of the machine soldr is running on.
-    pub fn current() -> Self {
+    pub fn current() -> Result<Self, SoldrError> {
         use crate::platform::host::facts;
-        Self {
-            triple: crate::pyo3_detect::host_triple().to_string(),
+        Ok(Self {
+            triple: TargetTriple::host()?,
             gnu_bundle_fitness: crate::fetch::catalogue_linux_host::current_host_fitness(
                 crate::fetch::catalogue_linux_host::GNU_BUNDLE_HOST,
             ),
             glibc_version: facts::glibc_version(),
-        }
+        })
     }
 }
 
@@ -85,7 +87,7 @@ pub struct WheelPlan {
     /// `maturin build ...`, handed to the ordinary dispatcher.
     pub argv: Vec<String>,
     /// The resolved Rust target triple.
-    pub triple: String,
+    pub triple: TargetTriple,
     /// soldr#3432: run target preparation even though the target is the
     /// host, because this is a release `*-linux-gnu` wheel.
     pub prepare_host_target: bool,
@@ -104,10 +106,10 @@ pub enum GlibcNotice {
     Catalogue {
         /// `None` for a host-target build, the triple for a cross build
         /// (where `--host-glibc` has no meaning, so it is not offered).
-        cross_target: Option<String>,
+        cross_target: Option<TargetTriple>,
         /// The tag soldr asked maturin for; `None` when the caller supplied
         /// their own `--compatibility` / `--manylinux`.
-        tag: Option<&'static str>,
+        tag: Option<WheelCompatibility>,
     },
     /// `--host-glibc`: built against this host's glibc.
     HostGlibc {
@@ -164,27 +166,20 @@ impl GlibcNotice {
 /// target, which has no such floor to claim — soldr passes `pypi`, maturin's
 /// pseudo-option meaning "derive the platform tag from the bytes and validate
 /// the resulting filename for PyPI". That is a description, not a promise.
-pub fn compatibility_for_target(triple: &str, floor_backed: bool) -> &'static str {
+pub const fn compatibility_for_target(
+    triple: TargetTriple,
+    floor_backed: bool,
+) -> WheelCompatibility {
     if !floor_backed {
-        return "pypi";
+        return WheelCompatibility::Pypi;
     }
-    if crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
-        .is_ok_and(crate::core::TargetTriple::is_linux_musl)
-    {
-        "musllinux_1_2"
-    } else if is_linux_gnu(triple) {
-        "manylinux_2_17"
+    if triple.is_linux_musl() {
+        WheelCompatibility::Musllinux12
+    } else if triple.is_linux_gnu() {
+        WheelCompatibility::Manylinux217
     } else {
-        "pypi"
+        WheelCompatibility::Pypi
     }
-}
-
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
-fn is_linux_gnu(triple: &str) -> bool {
-    // Also matches non-canonical Linux GNU triples such as `armv7-unknown-linux-gnueabihf`.
-    crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
-        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
-        || triple.contains("-linux-gnu")
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -221,7 +216,7 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(&host.triple);
+        .unwrap_or(host.triple.as_str());
 
     if has_flag(rest, "--target") {
         return Err(SoldrError::Other(
@@ -233,22 +228,33 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
     }
 
     if let Some((base, floor)) = crate::target_alias::split_glibc_floor(requested) {
+        let suggested_compat = TargetTriple::from_triple(base)
+            .map(|triple| compatibility_for_target(triple, true))
+            .unwrap_or(WheelCompatibility::Manylinux217);
         return Err(SoldrError::Other(format!(
             "soldr wheel: glibc-floor targets (`{base}.{floor}`) are not supported by the \
              wheel surface. A floor is a request to zig, not a guarantee — the effective \
              floor is also bounded by every symbol the vendored C dependencies reference — \
              so folding it into a manylinux tag would publish a promise soldr cannot keep. \
              Use `soldr wheel --release --target {base}` (tagged \
-             `{}`), or `soldr build --target {base}.{floor}` for a bare binary.",
-            compatibility_for_target(base, true)
+             `{suggested_compat}`), or `soldr build --target {base}.{floor}` for a bare binary.",
         )));
     }
 
     let resolved = crate::target_alias::resolve_soldr_target(requested)
         .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Wheel))?;
-    let triple = resolved.rust_triple.triple();
+    let triple = match resolved.rust_triple {
+        TargetSpec::Known(triple) => triple,
+        TargetSpec::Custom(raw) => {
+            return Err(SoldrError::UnsupportedPlatform(format!(
+                "soldr wheel: unsupported target triple `{raw}`; `soldr wheel` only supports \
+                 soldr's canonical 64-bit targets — run `soldr maturin build --target {raw}` \
+                 instead."
+            )));
+        }
+    };
     let host_target = triple == host.triple;
-    let gnu = is_linux_gnu(&triple);
+    let gnu = triple.is_linux_gnu();
 
     if args.host_glibc && !host_target {
         return Err(SoldrError::Other(format!(
@@ -294,7 +300,7 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
         let bundle_host = crate::fetch::catalogue_linux_host::GNU_BUNDLE_HOST.host;
         let reason = match host.gnu_bundle_fitness {
             crate::fetch::catalogue_linux_host::BundleHostFitness::WrongLibc => {
-                crate::fetch::catalogue_linux_host::wrong_libc_reason(&host.triple)
+                crate::fetch::catalogue_linux_host::wrong_libc_reason(host.triple.as_str())
             }
             _ => format!(
                 "every catalogue GNU/Linux bundle is hosted on `{bundle_host}` (soldr#2874)"
@@ -320,13 +326,13 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
         argv.push("--release".to_string());
     }
     let caller_tagged = has_flag(rest, "--compatibility") || has_flag(rest, "--manylinux");
-    let compatibility = compatibility_for_target(&triple, floor_backed);
+    let compatibility = compatibility_for_target(triple, floor_backed);
     if !caller_tagged {
         argv.push("--compatibility".to_string());
-        argv.push(compatibility.to_string());
+        argv.push(compatibility.as_str().to_string());
     }
     argv.push("--target".to_string());
-    argv.push(triple.clone());
+    argv.push(triple.triple());
     argv.extend(rest.iter().cloned());
 
     let notice = if args.host_glibc {
@@ -335,7 +341,7 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
         })
     } else if floor_backed && gnu {
         Some(GlibcNotice::Catalogue {
-            cross_target: (!host_target).then(|| triple.clone()),
+            cross_target: (!host_target).then_some(triple),
             tag: (!caller_tagged).then_some(compatibility),
         })
     } else {
@@ -348,7 +354,7 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
     // prepares the same catalogue target; otherwise the extension was a
     // native host build, so the bins are too.
     let bundle = crate::wheel_bundle::BundleBuild {
-        target: (!host_target || prepare_host_target).then(|| triple.clone()),
+        target: (!host_target || prepare_host_target).then_some(triple),
         profile_args: crate::wheel_bundle::profile_args(is_release, rest),
     };
 
@@ -442,28 +448,29 @@ pub(crate) fn maturin_invocation(
     args: &WheelArgs,
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Vec<String>, SoldrError> {
-    let plan = plan_for_host(args, &WheelHost::current())?;
+    let host = WheelHost::current()?;
+    let plan = plan_for_host(args, &host)?;
 
     // The gate only has something to say about cross builds; a host build
     // resolves to `PlanMode::Native` without touching Cargo metadata anyway,
     // so skip the `cargo metadata` round trip entirely.
-    if plan.triple != crate::pyo3_detect::host_triple() {
+    if plan.triple != host.triple {
         let workspace_root =
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let pyo3_plan = crate::pyo3_detect::resolve_for_invocation(
             &workspace_root,
             &plan.argv,
-            Some(&plan.triple),
+            Some(plan.triple.as_str()),
         );
         abi3_scope_check(
             pyo3_plan.mode,
-            &plan.triple,
+            plan.triple.as_str(),
             pyo3_plan.diagnostic.as_deref(),
         )?;
     }
 
     if plan.prepare_host_target {
-        request_host_target_prep(&plan.triple);
+        request_host_target_prep(plan.triple.as_str());
     }
     // zackees/soldr#3468: validate `bundle-bins` before the (long) maturin
     // build, and register the request the maturin path runs after it.
