@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Package the staged release executable and Python sources into one wheel."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -34,7 +36,7 @@ from release_completeness import (  # noqa: E402  # pylint: disable=wrong-import
     wheel_filename,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

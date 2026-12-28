@@ -224,6 +224,7 @@
         "alias_error_surface_guard",
         "async_tool_boundary_guard",
         "canonical_targets_parity",
+        "canonical_targets_sync",
         "cli_ci_test",
         "cli_lint",
         "cli_startup_smoke",

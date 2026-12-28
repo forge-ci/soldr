@@ -162,6 +162,20 @@ from .release_probe_manifest import (
     ReleaseProbeRequest,
     VersionSpec,
 )
+from .targets import (
+    CANONICAL_TARGET_TRIPLES,
+    CANONICAL_TARGETS_PATH,
+    RUST_TOOLCHAIN_PATH,
+    TargetAbi,
+    TargetArch,
+    TargetOs,
+    TargetTriple,
+    load_canonical_target_triples,
+    load_release_included_triples,
+    parse_target_triple,
+    read_rust_toolchain_channel,
+    try_parse_target_triple,
+)
 
 
 @dataclass(frozen=True)
@@ -197,6 +211,9 @@ TOOL_REGISTRY: tuple[RegisteredTool, ...] = (
 
 __all__ = [
     "AUTHENTICODE_SCRIPT",
+    "CANONICAL_TARGETS_PATH",
+    "CANONICAL_TARGET_TRIPLES",
+    "RUST_TOOLCHAIN_PATH",
     "TOOL_REGISTRY",
     "WORKER_SCRIPT",
     "ActionRunRecord",
@@ -311,6 +328,10 @@ __all__ = [
     "StreamChunk",
     "TagName",
     "TagRefProbe",
+    "TargetAbi",
+    "TargetArch",
+    "TargetOs",
+    "TargetTriple",
     "TerminationReason",
     "ToolId",
     "TreeEntry",
@@ -328,8 +349,13 @@ __all__ = [
     "default_transport",
     "from_completed_process_runner",
     "from_timed_runner",
+    "load_canonical_target_triples",
+    "load_release_included_triples",
     "parse_run_conclusion",
     "parse_run_status",
+    "parse_target_triple",
+    "read_rust_toolchain_channel",
     "redact_sensitive",
     "run_typed_cache_gh_args",
+    "try_parse_target_triple",
 ]

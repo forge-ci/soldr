@@ -8,6 +8,8 @@ executable directly. This bootstraps the downstream even while the release
 driver is an older Soldr that predates the managed-package integration.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -20,6 +22,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import cast
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,43 +35,44 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     InvocationPlan,
     ProcessOutput,
     ReleaseProbeClient,
+    TargetTriple,
+    load_release_included_triples,
+    read_rust_toolchain_channel,
+    try_parse_target_triple,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
-RELEASE_TARGETS = frozenset(
-    {
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-musl",
-        "aarch64-unknown-linux-musl",
-        "x86_64-apple-darwin",
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "aarch64-pc-windows-msvc",
-    }
+RELEASE_TARGET_TRIPLES: frozenset[TargetTriple] = frozenset(
+    load_release_included_triples()
 )
+RELEASE_TARGETS: frozenset[str] = frozenset(t.as_str() for t in RELEASE_TARGET_TRIPLES)
 CONTRACT_PATH = (
     Path(__file__).resolve().parents[2] / "contracts" / "zccache-runtime.v1.json"
 )
-MATURIN_CONTRACT = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["maturin"]
+_CONTRACT_DOC = cast(
+    dict[str, object], json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+)
+MATURIN_CONTRACT = cast(dict[str, object], _CONTRACT_DOC["maturin"])
 SOLDR_MATURIN_PACKAGE = str(MATURIN_CONTRACT["pypi_package"])
 SOLDR_MATURIN_VERSION = str(MATURIN_CONTRACT["managed_version"])
 SOLDR_MATURIN_REQUIREMENT = f"{SOLDR_MATURIN_PACKAGE}=={SOLDR_MATURIN_VERSION}"
-SOLDR_TOOLCHAIN = "1.100.1"
+SOLDR_TOOLCHAIN = read_rust_toolchain_channel()
 SOLDR_MATURIN_VENV = Path("target/soldr-maturin-release-env")
 SOLDR_TOOLCHAIN_SHIMS = Path("target/soldr-maturin-release-shims")
 
 
-def validate_target(target: str) -> None:
+def validate_target(target: str) -> TargetTriple:
     """Reject targets outside the canonical release matrix."""
 
-    if target not in RELEASE_TARGETS:
+    parsed = try_parse_target_triple(target)
+    if parsed is None or parsed not in RELEASE_TARGET_TRIPLES:
         raise ValueError(f"unsupported release wheel target: {target}")
+    return parsed
 
 
 _RELEASE_PROFILE = "release"
@@ -79,7 +83,7 @@ def build_environment(
 ) -> MappingProxyType[str, str]:
     """Copy *base* and enforce the release PEP 517 environment."""
 
-    validate_target(target)
+    parsed = validate_target(target)
     env = _env.child_env(base)
     configured_profile = (env.get_key(EnvKey.SOLDR_PEP517_PROFILE) or "").strip()
     if configured_profile and configured_profile != _RELEASE_PROFILE:
@@ -90,7 +94,7 @@ def build_environment(
     env.set_key(EnvKey.SOLDR_RELEASE_CI, "1")
     env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, "2")
     env.setdefault(EnvKey.SOLDR_JOBS.value, "2")
-    if target.endswith("-pc-windows-msvc"):
+    if parsed.is_windows_msvc:
         env.set_key(EnvKey.MATURIN_USE_XWIN, "0")
         # The pinned setup-soldr re-exports `soldr env`'s blanket
         # `CARGO_TARGET_<T>_LINKER=clang` placeholder after `soldr prepare`
@@ -125,10 +129,10 @@ def soldr_maturin_install_command(python: Path) -> list[str]:
 def compatibility_for_target(target: str) -> str:
     """Return Maturin's release-wheel compatibility policy for *target*."""
 
-    validate_target(target)
-    if target.endswith("-unknown-linux-gnu"):
+    parsed = validate_target(target)
+    if parsed.is_linux_gnu:
         return "manylinux_2_17"
-    if target.endswith("-unknown-linux-musl"):
+    if parsed.is_linux_musl:
         return "musllinux_1_2"
     return "pypi"
 

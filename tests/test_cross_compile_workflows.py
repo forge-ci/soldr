@@ -1067,7 +1067,8 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # test_canonical_target_contract.py against release.build.
     assert "include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}" in release
     assert (
-        '"x86_64-apple-darwin": ToolchainPlatform("darwin", "x86_64")' in support_fetch
+        'TargetTriple.X86_64_APPLE_DARWIN: ToolchainPlatform("darwin", "x86_64")'
+        in support_fetch
     )
     # soldr#2469 step 2.2: the GNU-Linux `soldr prepare` hook moved into
     # `native_release_build.py matrix-binary`. The invariant is unchanged --

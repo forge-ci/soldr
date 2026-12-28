@@ -45,6 +45,8 @@ would make the job-count rows incomparable. Each case retains a ``command.log``
 beside its target and cache trees for postmortem diagnosis.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -62,7 +64,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 PROC_SELF_CGROUP = Path("/proc/self/cgroup")
 PROC_SELF_MOUNTINFO = Path("/proc/self/mountinfo")

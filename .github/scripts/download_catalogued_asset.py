@@ -7,6 +7,8 @@ catalogued archive should use this helper so a changed or substituted asset is
 rejected before it reaches PATH or an archive.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -19,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -33,6 +35,11 @@ from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-posit
 from toolchain_asset_query import (  # noqa: E402  # pylint: disable=wrong-import-position
     resolve_metadata,
 )
+
+
+class AssetMetadata(dict[str, object]):
+    """Catalogued asset wire metadata object (PY-002)."""
+
 
 DOWNLOAD_ATTEMPTS = 5
 RETRY_BASE_DELAY_SECS = 1.0
@@ -127,7 +134,9 @@ def download_one_of(
     raise SystemExit(f"all catalogue URLs failed: {error_kind}")
 
 
-def download_verified(metadata: dict, output: Path) -> dict:  # noqa: C901
+def download_verified(  # noqa: C901
+    metadata: AssetMetadata, output: Path
+) -> AssetMetadata:
     expected = str(metadata.get("sha256", "")).lower()
     if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
         raise SystemExit("catalogued asset has no valid sha256")
@@ -138,10 +147,16 @@ def download_verified(metadata: dict, output: Path) -> dict:  # noqa: C901
         or expected_size <= 0
     ):
         raise SystemExit("catalogued asset has no valid size_bytes")
-    urls = metadata.get("urls") or []
-    parts = metadata.get("parts") or []
-    if not isinstance(urls, list) or not isinstance(parts, list):
+    urls_obj: object = metadata.get("urls")
+    parts_obj: object = metadata.get("parts")
+    if urls_obj is None:
+        urls_obj = cast(list[object], [])
+    if parts_obj is None:
+        parts_obj = cast(list[object], [])
+    if not isinstance(urls_obj, list) or not isinstance(parts_obj, list):
         raise SystemExit("catalogued asset has invalid transport data")
+    urls = cast(list[object], urls_obj)
+    parts = cast(list[object], parts_obj)
     if bool(urls) == bool(parts):
         raise SystemExit("catalogued asset must contain exactly one transport shape")
 
@@ -153,13 +168,14 @@ def download_verified(metadata: dict, output: Path) -> dict:  # noqa: C901
             download_one_of(urls, expected, expected_size, temporary)
         else:
             with temporary.open("wb") as assembled:
-                for expected_number, part in enumerate(parts, start=1):
-                    if not isinstance(part, dict):
+                for expected_number, part_obj in enumerate(parts, start=1):
+                    if not isinstance(part_obj, dict):
                         raise SystemExit("catalogued asset has invalid multipart data")
+                    part = cast(dict[str, object], part_obj)
                     number = part.get("number")
                     part_size = part.get("size_bytes")
                     part_sha = str(part.get("sha256", "")).lower()
-                    part_urls = part.get("urls") or []
+                    part_urls_obj: object = part.get("urls")
                     if (
                         number != expected_number
                         or not isinstance(part_size, int)
@@ -167,10 +183,11 @@ def download_verified(metadata: dict, output: Path) -> dict:  # noqa: C901
                         or part_size <= 0
                         or len(part_sha) != 64
                         or any(char not in "0123456789abcdef" for char in part_sha)
-                        or not isinstance(part_urls, list)
-                        or not part_urls
+                        or not isinstance(part_urls_obj, list)
+                        or not part_urls_obj
                     ):
                         raise SystemExit("catalogued asset has invalid multipart data")
+                    part_urls = cast(list[object], part_urls_obj)
                     part_path = output.with_name(
                         f"{output.name}.part-{expected_number:04d}"
                     )
@@ -196,7 +213,9 @@ def download_verified(metadata: dict, output: Path) -> dict:  # noqa: C901
                 f"catalogued asset sha256 mismatch: expected {expected}, got {actual}"
             )
         temporary.replace(output)
-        return {**metadata, "path": str(output), "verified_sha256": actual}
+        return AssetMetadata(
+            {**metadata, "path": str(output), "verified_sha256": actual}
+        )
     finally:
         temporary.unlink(missing_ok=True)
         for part_path in part_paths:
@@ -220,14 +239,17 @@ def main() -> int:
     parser.add_argument("--version", default="latest")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    metadata = resolve_metadata(
-        tool=args.tool,
-        origin=args.origin,
-        tool_manifest_url_override=None,
-        platform=args.platform,
-        arch=args.arch,
-        extra=args.extra,
-        version=args.version,
+    metadata = cast(
+        AssetMetadata,
+        resolve_metadata(
+            tool=args.tool,
+            origin=args.origin,
+            tool_manifest_url_override=None,
+            platform=args.platform,
+            arch=args.arch,
+            extra=args.extra,
+            version=args.version,
+        ),
     )
     print(json.dumps(download_verified(metadata, args.output), sort_keys=True))
     return 0
