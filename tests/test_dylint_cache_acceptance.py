@@ -152,3 +152,7 @@ def test_zccache_matrix_disables_verdict_short_circuit_and_incremental() -> None
         "rm -rf /target/debug/deps /target/debug/build "
         "/target/debug/incremental /target/debug/.fingerprint" in script
     )
+    source = (
+        Path(__file__).parents[1] / ".github" / "scripts" / "dylint_cache_acceptance.py"
+    ).read_text(encoding="utf-8")
+    assert '"--no-default-features"' in source

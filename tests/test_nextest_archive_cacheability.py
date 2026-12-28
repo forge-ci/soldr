@@ -206,7 +206,10 @@ def test_harness_reclaims_disk_and_disables_incremental_artifacts() -> None:
     script = cacheability.BASH_SCRIPT
     assert "export CARGO_INCREMENTAL=0" in script
     assert "export SOLDR_TARGET_BLOCK_FREE_GB=1" in script
-    assert "CARGO_PROFILE_DEV_DEBUG=line-tables-only" in script
+    assert (
+        "CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo build -p soldr-cli --bin soldr --no-default-features"
+        in script
+    )
     assert "rm -rf /root/.soldr/bootstrap-target" in script
     assert 'rm -f "$ARCHIVE_DIR/cold-tests.tar.zst"' in script
     assert "df -h" in script

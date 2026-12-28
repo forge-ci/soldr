@@ -85,7 +85,7 @@ report_memory_pressure startup
 
 echo "## bootstrap soldr"
 export CARGO_TARGET_DIR=/root/.soldr/bootstrap-target
-CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo build -p soldr-cli --bin soldr
+CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo build -p soldr-cli --bin soldr --no-default-features
 mkdir -p /root/.soldr/bin
 cp /root/.soldr/bootstrap-target/debug/soldr /root/.soldr/bin/soldr
 rm -rf /root/.soldr/bootstrap-target

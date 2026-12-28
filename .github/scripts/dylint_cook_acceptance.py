@@ -223,6 +223,7 @@ def _acceptance() -> int:  # noqa: C901
             "--bin",
             "soldr",
             "--locked",
+            "--no-default-features",
             "--features",
             "tokio-console",
         ],

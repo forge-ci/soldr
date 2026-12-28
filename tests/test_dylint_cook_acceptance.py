@@ -86,6 +86,7 @@ def test_cook_harness_deletes_intermediate_tarballs_and_disables_incremental() -
     source = SCRIPT.read_text(encoding="utf-8")
     assert "export CARGO_INCREMENTAL=0" in source
     assert "export SOLDR_TARGET_BLOCK_FREE_GB=1" in source
+    assert '"--no-default-features"' in source
     assert (
         "rm -rf /target/debug/deps /target/debug/build "
         "/target/debug/incremental /target/debug/.fingerprint" in source
