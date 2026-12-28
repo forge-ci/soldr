@@ -16,6 +16,12 @@ pub(super) fn apply_build_cargo_home(command: &mut Command, start_dir: Option<&P
     }
 }
 
+/// True when `bin_dir` contains rustup proxy binaries (detected by `rustup`
+/// sitting beside the toolchain tool in `$CARGO_HOME/bin`; soldr#5766 META-06).
+pub(super) fn is_rustup_proxy_bin_dir(bin_dir: &Path, tool: &str) -> bool {
+    tool != "rustup" && super::executable_in_dir(bin_dir, "rustup").is_some()
+}
+
 pub(super) fn explicit_cargo_home_binary(tool: &str) -> Option<PathBuf> {
     let home = super::non_empty_env_path(crate::core::EnvKey::CargoHome)?;
     // The shared registry home can contain rustup proxies. Give the resolved
@@ -25,7 +31,15 @@ pub(super) fn explicit_cargo_home_binary(tool: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    super::executable_in_dir(&home.join("bin"), tool)
+    let bin_dir = home.join("bin");
+    // soldr#5766 (META-06): never return a rustup proxy from `$CARGO_HOME/bin`
+    // when `rustup` sits alongside `<tool>`. Falling through to `rustup which`
+    // resolves the real `<rustup_home>/toolchains/<ch>/bin/<tool>` executable
+    // so every lane shares one consistent compiler identity.
+    if is_rustup_proxy_bin_dir(&bin_dir, tool) {
+        return None;
+    }
+    super::executable_in_dir(&bin_dir, tool)
 }
 
 /// Default Cargo registry storage for a resolved toolchain build.

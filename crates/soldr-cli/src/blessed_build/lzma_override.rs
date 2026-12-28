@@ -50,17 +50,11 @@ fn add_static_links_override(
     let lib_dir = sysroot.join("lib");
     let include_dir = sysroot.join("include");
 
-    // `soldr build` carries the links override below as Cargo CLI config.
-    // `soldr prepare --github-env`, however, is also a public way to hand the
-    // blessed toolchain to direct Cargo consumers such as Maturin. Export the
-    // matching search path through the target's Rust flags so that a normal
-    // `-llzma` emitted by lzma-sys resolves the catalogue's static archive.
-    // target_lifecycle promotes this value into CARGO_ENCODED_RUSTFLAGS, which
-    // preserves paths containing spaces and gives it Cargo's highest priority.
-    let mut rustflags = crate::core::RustFlags::new();
-    rustflags.push_flag(format!("-Lnative={}", lib_dir.display()));
-    prep.merge_target_rustflags(target_triple, &rustflags);
-
+    // soldr#5766 (META-03): carry the static liblzma link override strictly via
+    // Cargo's target-scoped `--config target.<T>.lzma.*` (plus
+    // `PKG_CONFIG_PATH_<T>` above). Do NOT inject `-Lnative=<home>/.soldr/...`
+    // into workspace-wide `CARGO_TARGET_<T>_RUSTFLAGS`, which would bake a
+    // user-home absolute path into every crate's `-C metadata` hash.
     prep.cargo_args.extend([
         "--config".to_string(),
         format!("{table}.rustc-link-lib=[\"static=lzma\"]"),
@@ -115,11 +109,32 @@ mod tests {
             prep.env,
             vec![(
                 "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS".to_string(),
-                format!(
-                    "-C link-arg=--sysroot=/catalogue/sysroot -Lnative={}",
-                    sysroot.join("lib").display()
-                ),
+                "-C link-arg=--sysroot=/catalogue/sysroot".to_string(),
             )]
+        );
+    }
+
+    // soldr#5766 (META-03): Cargo's `--config target.<T>.lzma.*` already scopes
+    // the static archive search path to `lzma-sys`; injecting a user-home
+    // `-Lnative=...` into workspace-wide `CARGO_TARGET_<T>_RUSTFLAGS` poisons
+    // every crate's `-C metadata` hash.
+    #[test]
+    fn meta_03_lzma_override_does_not_inject_user_home_path_into_target_rustflags() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        let sysroot = tmp.path().join("lzma-sysroot");
+        let mut prep = BlessedPrep::default();
+
+        let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
+        add_static_links_override(&mut prep, &target, &sysroot);
+
+        assert_eq!(prep.cargo_args.len(), 8);
+        assert!(
+            !prep
+                .env
+                .iter()
+                .any(|(k, v)| k.ends_with("_RUSTFLAGS") && v.contains("-Lnative=")),
+            "META-03: lzma override must not poison CARGO_TARGET_*_RUSTFLAGS with -Lnative=: {:?}",
+            prep.env
         );
     }
 }

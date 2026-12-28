@@ -143,6 +143,48 @@ class TargetSelection(Enum):
     LIB_ONLY = "lib"
 
 
+class CanonicalHostTarget(Enum):
+    """Host `--target` policy from `[workspace.metadata.soldr.cargo]` (soldr#5766)."""
+
+    IMPLICIT = "implicit"
+    EXPLICIT_HOST = "explicit-host"
+
+
+def _toml_table(table: Mapping[str, object], key: str) -> Mapping[str, object] | None:
+    value = table.get(key)
+    if isinstance(value, Mapping):
+        return cast(Mapping[str, object], value)
+    return None
+
+
+def canonical_host_target_mode(root: Path = ROOT) -> CanonicalHostTarget:
+    manifest = root / "Cargo.toml"
+    if not manifest.is_file():
+        return CanonicalHostTarget.IMPLICIT
+    data = cast(
+        Mapping[str, object], tomllib.loads(manifest.read_text(encoding="utf-8"))
+    )
+    workspace = _toml_table(data, "workspace")
+    if workspace is None:
+        return CanonicalHostTarget.IMPLICIT
+    metadata = _toml_table(workspace, "metadata")
+    if metadata is None:
+        return CanonicalHostTarget.IMPLICIT
+    soldr_meta = _toml_table(metadata, "soldr")
+    if soldr_meta is None:
+        return CanonicalHostTarget.IMPLICIT
+    cargo_meta = _toml_table(soldr_meta, "cargo")
+    if cargo_meta is None:
+        return CanonicalHostTarget.IMPLICIT
+    raw = cargo_meta.get("target")
+    if not isinstance(raw, str):
+        return CanonicalHostTarget.IMPLICIT
+    try:
+        return CanonicalHostTarget(raw)
+    except ValueError:
+        return CanonicalHostTarget.IMPLICIT
+
+
 @dataclass(frozen=True)
 class CargoScope:
     """Structured Cargo package + target scope (soldr#5131).
@@ -322,13 +364,22 @@ def _clippy_commands(
     *,
     full: bool,
     changed: list[str] | None,
+    explicit_host_target: bool = False,
 ) -> Iterator[RustLintCheck]:
     deny_warnings = ("--", "-D", "warnings")
     clippy = ("soldr", "cargo", _tool_wire(LintTool.CLIPPY))
+    host_target_flags: tuple[str, ...] = (
+        ("--target", host) if explicit_host_target else ()
+    )
     yield RustLintCheck(
         LintTool.CLIPPY,
         host,
-        (*clippy, *ALL_TARGETS_SCOPE.to_cargo_args(), *deny_warnings),
+        (
+            *clippy,
+            *ALL_TARGETS_SCOPE.to_cargo_args(),
+            *host_target_flags,
+            *deny_warnings,
+        ),
         scope=ALL_TARGETS_SCOPE,
     )
     # Linux targets batch only with targets that share their Clippy scope.
@@ -366,16 +417,20 @@ def _dylint_commands(
     *,
     full: bool,
     changed: list[str] | None,
+    explicit_host_target: bool = False,
 ) -> Iterator[RustLintCheck]:
     dylint_prefix = ("soldr", "cargo", _tool_wire(LintTool.DYLINT), "--all", "--")
     dylint_flags = dylint_target_flags()
     dylint_workspace_scope = (
         ALL_TARGETS_SCOPE if "--all-targets" in dylint_flags else LIB_BINS_SCOPE
     )
+    host_target_flags: tuple[str, ...] = (
+        ("--target", host) if explicit_host_target else ()
+    )
     yield RustLintCheck(
         LintTool.DYLINT,
         host,
-        (*dylint_prefix, *dylint_workspace_scope.to_cargo_args()),
+        (*dylint_prefix, *dylint_workspace_scope.to_cargo_args(), *host_target_flags),
         scope=dylint_workspace_scope,
     )
     # soldr#4779, #5122: Linux cross-target Dylint batches by scope so shared
@@ -421,7 +476,12 @@ def rust_lint_commands(
     *,
     full: bool = True,
     changed: list[str] | None = None,
+    explicit_host_target: bool | None = None,
 ) -> Iterator[RustLintCheck]:
+    if explicit_host_target is None:
+        explicit_host_target = (
+            canonical_host_target_mode() is CanonicalHostTarget.EXPLICIT_HOST
+        )
     cross = tuple(dict.fromkeys(target for target in targets if target != host))
     # The other SDKs use per-architecture process globals and PATH shims.
     linux = tuple(
@@ -430,8 +490,22 @@ def rust_lint_commands(
         if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
         and target in LINUX_BATCHABLE
     )
-    yield from _clippy_commands(host, cross, linux, full=full, changed=changed)
-    yield from _dylint_commands(host, cross, linux, full=full, changed=changed)
+    yield from _clippy_commands(
+        host,
+        cross,
+        linux,
+        full=full,
+        changed=changed,
+        explicit_host_target=explicit_host_target,
+    )
+    yield from _dylint_commands(
+        host,
+        cross,
+        linux,
+        full=full,
+        changed=changed,
+        explicit_host_target=explicit_host_target,
+    )
 
 
 def check_cost_rank(check: RustLintCheck, host: str) -> int:
@@ -501,7 +575,15 @@ def select_checks(
     unless `CiPlan` / diff proves no change reaches a Rust compile.
     """
     checks = tuple(
-        rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
+        rust_lint_commands(
+            targets,
+            host,
+            full=full_sweep_requested(),
+            changed=changed,
+            explicit_host_target=(
+                canonical_host_target_mode(root) is CanonicalHostTarget.EXPLICIT_HOST
+            ),
+        )
     )
     checks = longest_first(checks, host)
     if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):

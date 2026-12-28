@@ -143,12 +143,17 @@ pub(super) fn build_rust_step_args(
 
     if let LintMatrixStrategy::OrthogonalBatched { kernal_api_changed } = strategy {
         let host = crate::pyo3_detect::host_triple();
+        let host_target_mode = profile.map_or(
+            crate::cargo_metadata_canonical::CanonicalTarget::Implicit,
+            |p| p.target,
+        );
         steps.extend(attest_plan::build_worker_rust_steps(
             host,
             input.cross_targets,
             input.dylint_targets,
             input.cross_dylint,
             kernal_api_changed,
+            host_target_mode,
         ));
         return Ok(steps);
     }

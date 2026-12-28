@@ -95,11 +95,42 @@ fn target_arg(args: &[String]) -> Option<&str> {
     found
 }
 
+/// Is `linker` one of soldr's own managed linkers that should normalize to
+/// system `cc` on host-only `build_script_*` and `proc-macro` units?
+///
+/// Recognizes managed `clang-<20 hex>` shims, host `cc-<20 hex>` shims, and
+/// soldr's catalogue Linux GNU/musl toolchain drivers under
+/// `syslib/{gnu,musl}-linux-toolchain/.../*-gcc` (soldr#5766, BS-02 / META-07).
+/// User-chosen linkers (e.g. `/usr/bin/gcc`, `dylint-link`) are left alone.
+fn is_soldr_managed_linker(linker: &str) -> bool {
+    if crate::llvm_fetch_wait::names_managed_shim(linker) {
+        return true;
+    }
+    let Some(name) = Path::new(linker).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let suffix = crate::platform::executable::name::script_suffix();
+    let stem = name.strip_suffix(suffix).unwrap_or(name);
+    if stem
+        .strip_prefix("cc-")
+        .is_some_and(|digest| digest.len() == 20 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return true;
+    }
+    let normalized = linker.replace('\\', "/");
+    let is_catalogue_linux_dir = normalized.contains("/syslib/gnu-linux-toolchain/")
+        || normalized.contains("/syslib/musl-linux-toolchain/");
+    let is_catalogue_gcc = stem.ends_with("-conda-linux-gnu-gcc")
+        || stem.ends_with("-linux-musl-gcc")
+        || stem.ends_with("-linux-gnu-gcc");
+    is_catalogue_linux_dir && is_catalogue_gcc
+}
+
 /// Rewrite one host-tool link: `-C linker=` becomes `cc` (and is added when
 /// the unit names no linker), incompatible link-args are removed, and on an
 /// x86_64 GNU/Linux `host` rustc's own lld feature is switched off. Returns
-/// `None` when `args` is not a build-script or proc-macro link through the
-/// managed shim or the default linker, or `cc` is `None`.
+/// `None` when `args` is not a build-script or proc-macro link through a
+/// soldr-managed linker or the default linker, or `cc` is `None`.
 ///
 /// Pure: reads no fetch state, so the result is the same whether the managed
 /// LLVM is pending or complete.
@@ -110,15 +141,15 @@ pub(crate) fn rewrite_host_tool_link(
 ) -> Option<Vec<String>> {
     let cc = cc?.to_str()?;
     let linker = crate::llvm_fetch_wait::linker_arg(args);
-    // soldr#4774: a host-tool link that names no linker (a Dylint run, whose
-    // Cargo is not given the managed shim) gets the same system-`cc` link as
-    // one that names the shim. Otherwise one proc-macro is linked two ways --
-    // rustc's default self-contained lld vs. `cc` -- and every crate that
-    // `--extern`s it keys apart, so Clippy and Dylint shared no entries.
-    // A linker the user chose explicitly is still left alone.
+    // soldr#4774 / soldr#5766 (BS-02, META-07): a host-tool link that names no
+    // linker (Dylint), a managed shim (`clang-<digest>` / `cc-<digest>`), or a
+    // catalogue Linux toolchain driver (`x86_64-conda-linux-gnu-gcc`) all
+    // normalize to the exact same system-`cc` link invocation so build scripts
+    // and proc-macros share one cache key across build, clippy, nextest, and
+    // dylint. A linker the user chose explicitly is still left alone.
     if !is_host_tool_unit(args)
         || !crate::llvm_fetch_wait::invocation_links(args)
-        || !linker.is_none_or(crate::llvm_fetch_wait::names_managed_shim)
+        || !linker.is_none_or(is_soldr_managed_linker)
     {
         return None;
     }
