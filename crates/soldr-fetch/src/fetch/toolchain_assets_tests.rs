@@ -453,3 +453,62 @@ async fn materialize_supports_ninja_uv_bzip2_and_libuuid() {
         .expect("materialize ninja, uv, bzip2, and libuuid");
     assert_eq!(done.len(), wanted.len());
 }
+
+/// soldr#5499 / #5753 item #6: every enumerated `AssetSpec`, `SyslibKind`,
+/// `CatalogueSlug`, `AppleSdkVersion`, `XwinPlatformSlug`, `LlvmHostSlug`,
+/// and `CatalogueAsset` must stay closed against the canonical target list
+/// and installer dispatch table.
+#[test]
+fn all_enumerated_assets_and_catalogue_registries_validate_against_canonical_targets() {
+    let all = enumerate(HOST_LINUX_X86_64, &[], true).expect("enumerate --all-targets");
+    for spec in &all {
+        assert!(
+            AssetKind::parse(&spec.asset).is_some(),
+            "enumerated asset `{}` missing from AssetKind::parse",
+            spec.asset
+        );
+        assert!(!spec.version.is_empty(), "empty version for {}", spec.asset);
+        assert!(
+            spec.url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://")),
+            "expected https URL for {}: {:?}",
+            spec.asset,
+            spec.url
+        );
+        if let Some(target) = spec.target.as_deref() {
+            assert!(
+                crate::core::canonical_targets::is_canonical(target),
+                "enumerated target `{target}` for {} is not canonical",
+                spec.asset
+            );
+        }
+    }
+
+    for slug in super::super::xwin_cache::XwinPlatformSlug::ALL {
+        assert!(crate::core::canonical_targets::is_canonical(
+            slug.target_triple().as_str()
+        ));
+        let (url, sha) = slug.pin();
+        assert!(
+            url.contains(slug.as_str()),
+            "{url} must contain {}",
+            slug.as_str()
+        );
+        assert_eq!(sha.len(), 64);
+    }
+
+    for slug in super::super::llvm::LlvmHostSlug::ALL {
+        assert!(crate::core::canonical_targets::is_canonical(
+            slug.target_triple().as_str()
+        ));
+        assert!(super::super::llvm::managed_pin_for(slug.target_triple().as_str()).is_some());
+    }
+
+    for asset in super::super::syslib_common::CatalogueAsset::ALL {
+        let coords = asset.coords();
+        assert_eq!(coords.repo, "soldr-toolchain");
+        assert_eq!(coords.tag, "assets");
+        assert!(!coords.asset.is_empty());
+    }
+}

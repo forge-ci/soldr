@@ -61,7 +61,10 @@ use zccache_core::NormalizedPath;
 
 #[cfg(feature = "native")]
 pub use detect::is_source_file;
-pub use detect::{detect_family, dylint_inner_rustc_args, is_dylint_driver, is_msvc_cl};
+pub use detect::{
+    detect_family, dylint_inner_rustc_args, is_dylint_driver, is_msvc_cl, CompilerDriver,
+    CompilerIdentity,
+};
 #[cfg(feature = "native")]
 pub use dylint::{
     dylint_env_affects_output, prepare_dylint_cache_env, prepare_dylint_cache_env_with_identities,

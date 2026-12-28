@@ -95,6 +95,64 @@ pub(crate) async fn resolve_workspace_toolchain(
     Ok(resolved)
 }
 
+/// Synchronously resolve the effective Rust channel override from
+/// `SOLDR_TOOLCHAIN_CHANNEL` or `[workspace.metadata.soldr.toolchain]`
+/// (`[package.metadata.soldr.toolchain]` / `soldr.toml` `[toolchain]`) when
+/// `RUSTUP_TOOLCHAIN` is unset (soldr#5657).
+///
+/// Returns `Ok(None)` when `RUSTUP_TOOLCHAIN` is already set (tier 2 wins) or
+/// when neither `SOLDR_TOOLCHAIN_CHANNEL` nor a workspace toolchain policy is
+/// declared (preserving 100% backwards-compatible `rust-toolchain.toml`
+/// resolution for repos without a policy table).
+pub(crate) fn resolve_effective_workspace_channel(
+    start_dir: &Path,
+) -> Result<Option<String>, SoldrError> {
+    let paths = SoldrPaths::new()?;
+    let env = ToolchainEnvOverrides::from_process();
+    resolve_effective_workspace_channel_in(start_dir, &paths, &env)
+}
+
+pub(crate) fn resolve_effective_workspace_channel_in(
+    start_dir: &Path,
+    paths: &SoldrPaths,
+    env: &ToolchainEnvOverrides,
+) -> Result<Option<String>, SoldrError> {
+    if env
+        .rustup_toolchain
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let policy = read_toolchain_policy_from_ancestors(start_dir)?;
+    if policy.is_none()
+        && env
+            .soldr_toolchain_channel
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let tc_manifest = read_rust_toolchain_manifest_from_ancestors(start_dir)?;
+    let loaded = load_cached_or_embedded_toolchain_channels(paths);
+    let host_triple = TargetTriple::host().ok();
+    let inputs = ToolchainResolutionInputs {
+        cli_channel: None,
+        rustup_toolchain: None,
+        soldr_toolchain_channel: env.soldr_toolchain_channel.clone(),
+        policy,
+        rust_toolchain_floor: tc_manifest.channel,
+        library_dylint_nightly: detect_library_dylint_nightly(start_dir),
+        requested_targets: Vec::new(),
+        host_triple,
+    };
+    let resolved = resolve_toolchain(&inputs, &loaded.manifest, &loaded.sha256, loaded.source)?;
+    if let Some(ref warning) = resolved.unblessed_warning {
+        emit_unblessed_warning(warning);
+    }
+    Ok(Some(resolved.resolved_rust_channel))
+}
+
 /// Resolve a floating Dylint nightly + bundle when `[workspace.metadata.soldr.toolchain]`
 /// (or `[package.metadata.soldr.toolchain]` / `soldr.toml` `[toolchain]`) is declared on
 /// `workspace_root`.

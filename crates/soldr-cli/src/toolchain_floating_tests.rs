@@ -209,3 +209,61 @@ fn dylint_toolchain_resolve_plan_rejects_unblessed_legacy_pin_unless_toml_opts_o
             .expect("soldr.toml allow-unblessed must permit legacy nightly")
     );
 }
+
+#[test]
+fn workspace_metadata_toolchain_channel_beats_rust_toolchain_toml_floor() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let ws = temp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
+
+    // Repo with rust-toolchain.toml floor 1.100.1 and NO metadata policy -> None (use floor).
+    std::fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    std::fs::write(
+        ws.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_effective_workspace_channel_in(&ws, &paths, &ToolchainEnvOverrides::default())
+            .unwrap(),
+        None
+    );
+
+    // soldr#5657: setting `[workspace.metadata.soldr.toolchain] channel = "nightly-2026-11-13"`
+    // must beat `rust-toolchain.toml` (`1.100.1`).
+    std::fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nchannel = \"nightly-2026-11-13\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_effective_workspace_channel_in(&ws, &paths, &ToolchainEnvOverrides::default())
+            .unwrap()
+            .as_deref(),
+        Some("nightly-2026-11-13")
+    );
+
+    // Floating canary channel (`1.101.0` in embedded manifest) also upgrades past `1.100.1`.
+    std::fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nchannel = \"canary\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_effective_workspace_channel_in(&ws, &paths, &ToolchainEnvOverrides::default())
+            .unwrap()
+            .as_deref(),
+        Some("1.101.0")
+    );
+
+    // Explicit `RUSTUP_TOOLCHAIN` still outranks `[workspace.metadata.soldr.toolchain]`.
+    let with_rustup = ToolchainEnvOverrides {
+        rustup_toolchain: Some("1.100.1".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_workspace_channel_in(&ws, &paths, &with_rustup).unwrap(),
+        None
+    );
+}

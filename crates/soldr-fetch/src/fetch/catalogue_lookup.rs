@@ -70,6 +70,34 @@ pub const MANIFEST_DISABLE_ENV_VAR: &str = "SOLDR_MANIFEST_DISABLE";
 /// wedge a build.
 pub const MANIFEST_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Download one typed non-archive catalogue asset (`CatalogueAsset`) and
+/// enforce the catalogue's SHA-256 pin (soldr#5499).
+pub async fn fetch_catalogue_asset(
+    paths: &SoldrPaths,
+    asset: super::super::syslib_common::CatalogueAsset,
+) -> Result<Vec<u8>, SoldrError> {
+    let mut last_err = None;
+    for coords in asset.candidate_coords() {
+        match fetch_verified_catalogue_asset(
+            paths,
+            coords.owner,
+            coords.repo,
+            coords.tag,
+            coords.asset,
+        )
+        .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(
+        last_err.unwrap_or_else(|| SoldrError::InvalidConfiguration {
+            message: "catalogue asset has no configured coordinates".into(),
+        }),
+    )
+}
+
 /// Download one non-archive catalogue asset and enforce the catalogue's
 /// SHA-256 pin. This is used for small metadata objects (for example the
 /// Rust nightly-version map) that are published beside the catalogue.

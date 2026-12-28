@@ -14,10 +14,12 @@ pub(crate) use build_flags::{apply_driver_build_rustflags, disable_parallel_fron
 
 use crate::core::CommandEnvExt as _;
 use serde::Deserialize;
+#[cfg(test)]
+use std::time::SystemTime;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -43,9 +45,12 @@ use compiler::{
 #[path = "dylint_toolchain_marker.rs"]
 mod marker;
 
-use marker::{prepared_marker_path, write_prepared_marker};
+use marker::{load_prepared_marker, write_prepared_marker};
 #[cfg(test)]
-use marker::{sanitize_marker_key, write_prepared_marker_at};
+use marker::{
+    load_prepared_marker_from, parse_marker_identity, prepare_ttl, prepared_marker_path,
+    sanitize_marker_key, write_prepared_marker_at,
+};
 
 #[cfg(test)]
 pub(crate) const TOOLCHAIN_ENV_VAR: &str = "SOLDR_DYLINT_TOOLCHAIN";
@@ -298,6 +303,15 @@ struct VersionBucket {
     selected: String,
 }
 
+/// Execution context distinguishing live catalogue resolution from pure
+/// offline `--explain-plan` inspection (soldr#5499).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlanResolutionMode {
+    PrepareAndInstall,
+    ResolvedCatalogue,
+    OfflinePlan,
+}
+
 pub(crate) async fn prepare(
     requested_channel: Option<&str>,
     workspace_root: &Path,
@@ -315,9 +329,6 @@ pub(crate) async fn prepare(
             let version = requested_rust_version(requested.channel.as_deref())?;
             if let Some(mut plan) = load_prepared_marker(&version) {
                 plan.channel = qualify_toolchain_name(&plan.channel)?;
-                // The marker stores a compiler identity, not how the channel
-                // was chosen; restore the tier this run actually resolved so a
-                // later driver diagnostic stays truthful (soldr#2945).
                 plan.provenance = requested.provenance;
                 eprintln!(
                     "soldr: dylint toolchain {} ready (cached identity)",
@@ -327,7 +338,12 @@ pub(crate) async fn prepare(
             }
         }
     }
-    let plan = resolve_plan_inner(requested_channel, workspace_root, true).await?;
+    let plan = resolve_plan_inner(
+        requested_channel,
+        workspace_root,
+        PlanResolutionMode::PrepareAndInstall,
+    )
+    .await?;
     prepare_resolved(plan)
 }
 
@@ -335,18 +351,36 @@ pub(crate) async fn resolve_plan(
     requested_channel: Option<&str>,
     workspace_root: &Path,
 ) -> Result<DylintToolchainPlan, SoldrError> {
-    resolve_plan_inner(requested_channel, workspace_root, false).await
+    resolve_plan_inner(
+        requested_channel,
+        workspace_root,
+        PlanResolutionMode::ResolvedCatalogue,
+    )
+    .await
+}
+
+/// Offline-safe plan resolution for `--explain-plan`: never triggers live
+/// catalogue fetches or fails on missing `rust-nightly-versions.v1.json`.
+pub(crate) async fn resolve_plan_offline(
+    requested_channel: Option<&str>,
+    workspace_root: &Path,
+) -> Result<DylintToolchainPlan, SoldrError> {
+    resolve_plan_inner(
+        requested_channel,
+        workspace_root,
+        PlanResolutionMode::OfflinePlan,
+    )
+    .await
 }
 
 async fn resolve_plan_inner(
     requested_channel: Option<&str>,
     workspace_root: &Path,
-    install_explicit_if_unmapped: bool,
+    mode: PlanResolutionMode,
 ) -> Result<DylintToolchainPlan, SoldrError> {
     use crate::toolchain_floating::enforce_blessed_dylint_channel as enforce_blessed;
     let requested = requested_toolchain_channel(requested_channel, workspace_root)?;
     let paths = crate::core::SoldrPaths::new()?;
-    // Reuse retained/configured identity only when it matches the selected channel (soldr#2945).
     if let Some(plan) = plan_from_environment_identity(requested.channel.as_deref())? {
         enforce_blessed(workspace_root, &plan.channel, &paths)?;
         return Ok(plan.with_provenance(requested.provenance));
@@ -376,14 +410,18 @@ async fn resolve_plan_inner(
             None => (None, ChannelProvenance::VersionMap),
         },
     };
-    let map = crate::fetch::fetch_verified_catalogue_asset(
+    if mode == PlanResolutionMode::OfflinePlan {
+        if let Some(channel) = declared {
+            let plan = plan_for_declared_nightly_offline(&channel, &paths)?;
+            return Ok(plan.with_provenance(provenance));
+        }
+    }
+    let map = crate::fetch::fetch_catalogue_asset(
         &paths,
-        "zackees",
-        "soldr-toolchain",
-        "assets",
-        MAP_ASSET,
+        crate::fetch::CatalogueAsset::RustNightlyVersions,
     )
     .await;
+    let install_explicit_if_unmapped = mode == PlanResolutionMode::PrepareAndInstall;
     let plan = match declared {
         Some(channel) => plan_for_declared_nightly(
             &channel,
@@ -401,6 +439,32 @@ async fn resolve_plan_inner(
         }
     };
     Ok(plan.with_provenance(provenance))
+}
+
+fn plan_for_declared_nightly_offline(
+    channel: &str,
+    paths: &SoldrPaths,
+) -> Result<DylintToolchainPlan, SoldrError> {
+    if let Some(plan) = plan_from_installed_explicit_nightly(channel)? {
+        return Ok(plan);
+    }
+    let loaded =
+        crate::fetch::toolchain_channels::load_cached_or_embedded_toolchain_channels(paths);
+    if let Some((_, bundle)) = loaded.manifest.bundle_for_nightly(channel) {
+        return Ok(DylintToolchainPlan::identity(
+            channel.to_string(),
+            bundle.rustc_release.clone(),
+            bundle
+                .rustc_commit_hash
+                .clone()
+                .unwrap_or_else(|| "unobserved".to_string()),
+        ));
+    }
+    Ok(DylintToolchainPlan::identity(
+        channel.to_string(),
+        "unobserved-nightly".to_string(),
+        "unobserved".to_string(),
+    ))
 }
 
 /// Resolve the identity of a nightly the precedence chain already named.
@@ -603,90 +667,6 @@ pub(crate) fn is_fully_qualified_nightly(channel: &str) -> bool {
         .strip_prefix("nightly-")
         .and_then(|value| value.get(10..))
         .is_some_and(|suffix| suffix.starts_with('-') && suffix.len() > 1)
-}
-
-fn prepare_ttl() -> Duration {
-    non_empty_env(crate::core::EnvKey::SoldrDylintPrepareTtlSecs)
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_PREPARE_TTL)
-}
-
-/// Production entry point for the warm-path marker lookup: resolves the
-/// real soldr root + `RUSTUP_HOME` and delegates to
-/// [`load_prepared_marker_from`] with the current TTL policy and wall
-/// clock. Returns `None` on any resolution failure so callers always
-/// fall through to the full cold path rather than erroring.
-fn load_prepared_marker(version: &str) -> Option<DylintToolchainPlan> {
-    let base_dir = SoldrPaths::new().ok()?.root;
-    let rustup_home = crate::dylint_rustup_home::dylint_rustup_home().ok()?;
-    load_prepared_marker_from(
-        &base_dir,
-        &rustup_home,
-        version,
-        prepare_ttl(),
-        SystemTime::now(),
-    )
-}
-
-/// Testable core of the warm-path marker lookup. A marker "hits" only
-/// when all of the following hold:
-///
-/// * `ttl` is non-zero (zero means "never trust the marker"),
-/// * the marker file exists and its mtime is within `ttl` of `now`,
-/// * its single line parses into a shape-valid identity
-///   (`validate_identity`'s channel / release / commit checks), and
-/// * the toolchain directory the identity names is still present under
-///   `rustup_home/toolchains/` (a cheap directory-existence check —
-///   deliberately no subprocess spawn).
-fn load_prepared_marker_from(
-    base_dir: &Path,
-    rustup_home: &Path,
-    version: &str,
-    ttl: Duration,
-    now: SystemTime,
-) -> Option<DylintToolchainPlan> {
-    if ttl.is_zero() {
-        return None;
-    }
-    let path = prepared_marker_path(base_dir, version);
-    let metadata = std::fs::metadata(&path).ok()?;
-    let modified = metadata.modified().ok()?;
-    let age = now.duration_since(modified).ok()?;
-    if age > ttl {
-        return None;
-    }
-    let contents = std::fs::read_to_string(&path).ok()?;
-    let plan = parse_marker_identity(contents.lines().next()?)?;
-    if !crate::dylint_toolchain_readiness::required_components_ready_on_disk(
-        rustup_home,
-        &plan.channel,
-        REQUIRED_COMPONENTS,
-    ) {
-        return None;
-    }
-    Some(plan)
-}
-
-/// Parse a single `<channel>|<rustc_release>|<commit_hash>` marker line
-/// (the same shape [`DylintToolchainPlan::cache_identity`] produces)
-/// back into a plan, reusing [`validate_identity`]'s shape checks so a
-/// corrupted or foreign-format marker is rejected rather than trusted.
-fn parse_marker_identity(line: &str) -> Option<DylintToolchainPlan> {
-    let mut parts = line.splitn(3, '|');
-    let channel = parts.next()?.to_string();
-    let compiler_release = parts.next()?.to_string();
-    let compiler_commit = parts.next()?.to_string();
-    if parts.next().is_some() || channel.is_empty() {
-        return None;
-    }
-    let identity =
-        NightlyIdentity::from_observed(&channel, compiler_release, compiler_commit).ok()?;
-    Some(DylintToolchainPlan::identity(
-        channel,
-        identity.rustc_release,
-        identity.rustc_commit_hash,
-    ))
 }
 
 fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, SoldrError> {

@@ -151,13 +151,18 @@ impl AssetKind {
 
 fn syslib(kind: AssetKind, version: &str, slug: &str, target: Option<&str>) -> AssetSpec {
     let lib = kind.as_str();
+    let parsed_slug = super::syslib_common::CatalogueSlug::parse(slug)
+        .unwrap_or_else(|| panic!("invalid catalogue slug `{slug}` for {lib}"));
+    let parsed_kind = super::syslib_common::SyslibKind::parse(lib)
+        .unwrap_or_else(|| panic!("invalid syslib kind `{lib}`"));
+    let bundle = super::syslib_common::CatalogueBundle::new(parsed_kind, version, parsed_slug);
     AssetSpec {
         asset: lib.to_string(),
         version: version.to_string(),
         target: target.map(str::to_string),
-        install_rel_path: format!("bin/syslib/{lib}/{version}/{slug}"),
+        install_rel_path: bundle.install_rel_path(),
         stamp: BUNDLE_STAMP.to_string(),
-        url: Some(super::syslib_common::asset_url_for(lib, version, slug)),
+        url: Some(bundle.asset_url()),
         sha256: None,
     }
 }
@@ -290,10 +295,10 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
         ));
     }
     if let Some(shape) = apple_sdk_shape_for_target(target) {
-        let version = super::apple_sdk::MANAGED_APPLE_SDK_VERSION;
+        let version = super::apple_sdk::AppleSdkVersion::DEFAULT;
         out.push(AssetSpec {
             asset: AssetKind::AppleSdk.as_str().into(),
-            version: version.into(),
+            version: version.as_str().into(),
             target: Some(target.to_string()),
             install_rel_path: format!("bin/apple-sdk/{version}/{}", shape.catalogue_slug()),
             stamp: BUNDLE_STAMP.into(),

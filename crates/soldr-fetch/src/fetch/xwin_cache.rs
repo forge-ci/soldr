@@ -60,24 +60,66 @@ pub const XWIN_CACHE_DIR_ENV_VAR: &str = "XWIN_CACHE_DIR";
 const CASE_ALIASES_STAMP: &str = ".case-aliases-v1";
 const CASE_INSENSITIVE_ALIASES_STAMP: &str = ".case-aliases-insensitive-v1";
 
+/// Typed platform slug for `xwin-cache` rows in `soldr-toolchain` (soldr#5499).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum XwinPlatformSlug {
+    WindowsX86_64Msvc,
+    WindowsAarch64Msvc,
+}
+
+impl XwinPlatformSlug {
+    pub const ALL: [Self; 2] = [Self::WindowsX86_64Msvc, Self::WindowsAarch64Msvc];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WindowsX86_64Msvc => "windows-x86_64-msvc",
+            Self::WindowsAarch64Msvc => "windows-aarch64-msvc",
+        }
+    }
+
+    #[must_use]
+    pub const fn target_triple(self) -> crate::core::TargetTriple {
+        match self {
+            Self::WindowsX86_64Msvc => crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC,
+            Self::WindowsAarch64Msvc => crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+        }
+    }
+
+    #[must_use]
+    pub const fn for_target(target: crate::core::TargetTriple) -> Option<Self> {
+        match target {
+            crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC => Some(Self::WindowsX86_64Msvc),
+            crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC => Some(Self::WindowsAarch64Msvc),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn pin(self) -> (&'static str, &'static str) {
+        match self {
+            Self::WindowsX86_64Msvc => (XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256),
+            Self::WindowsAarch64Msvc => (XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256),
+        }
+    }
+}
+
 /// Resolve the local xwin-cache directory for `target`. Materializes
 /// the bundle on first call; subsequent calls return the cached path
 /// immediately.
 pub(super) fn xwin_bundle_spec(
     target_triple: &str,
 ) -> Result<(&'static str, &'static str), SoldrError> {
-    match crate::core::TargetTriple::from_triple(target_triple) {
-        Ok(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC) => {
-            Ok((XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256))
-        }
-        Ok(crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC) => {
-            Ok((XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256))
-        }
-        _ => Err(SoldrError::UnsupportedPlatform(format!(
-            "ensure_xwin_cache: no managed xwin bundle for triple {target_triple}; \
-             supported: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
-        ))),
-    }
+    crate::core::TargetTriple::from_triple(target_triple)
+        .ok()
+        .and_then(XwinPlatformSlug::for_target)
+        .map(XwinPlatformSlug::pin)
+        .ok_or_else(|| {
+            SoldrError::UnsupportedPlatform(format!(
+                "ensure_xwin_cache: no managed xwin bundle for triple {target_triple}; \
+                 supported: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
+            ))
+        })
 }
 
 async fn resolve_xwin_catalogue_entry(

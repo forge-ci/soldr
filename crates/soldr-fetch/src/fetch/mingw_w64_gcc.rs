@@ -9,12 +9,13 @@
 use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::{Path, PathBuf};
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 pub const MANAGED_MINGW_W64_GCC_VERSION: &str = "15.3.0posix-14.0.0-msvcrt-r1";
-pub const MINGW_W64_GCC_TOOL: &str = "mingw-w64-gcc";
+pub const MINGW_W64_GCC_TOOL: &str = SyslibKind::MingwW64Gcc.as_str();
 pub const MINGW_W64_GCC_TARGET: &str = "x86_64-pc-windows-gnu";
-pub const MINGW_W64_GCC_SLUG: &str = "windows-x64-gnu";
+pub const MINGW_W64_GCC_SLUG: &str = CatalogueSlug::WindowsX64Gnu.as_str();
 
 /// Host-neutral MinGW-w64 sysroot (soldr-toolchain#114 / soldr#2336):
 /// headers, import libraries, CRT startup objects, and the gcc runtime,
@@ -23,15 +24,15 @@ pub const MINGW_W64_GCC_SLUG: &str = "windows-x64-gnu";
 /// non-Windows host can materialize the win-gnu link inputs. Pinned to
 /// the same WinLibs release + slug as the compiler bundle so CRT/gcc/
 /// mingw versions agree.
-pub const MINGW_W64_SYSROOT_TOOL: &str = "mingw-w64-sysroot";
+pub const MINGW_W64_SYSROOT_TOOL: &str = SyslibKind::MingwW64Sysroot.as_str();
 
 /// Linux-hosted MinGW-w64 **cross** gcc toolchain. A relocatable
 /// `x86_64-w64-mingw32-{gcc,g++,ar,ranlib,dlltool,windres,ld}` toolchain built
 /// from conda-forge so a Linux host can compile and link win-gnu with gcc.
 /// Published under the host platform slug, like `gnu-linux-toolchain`.
-pub const MINGW_W64_CROSS_TOOL: &str = "mingw-w64-cross";
+pub const MINGW_W64_CROSS_TOOL: &str = SyslibKind::MingwW64Cross.as_str();
 pub const MINGW_W64_CROSS_VERSION: &str = "mingw-w64-gcc-15.3.0";
-pub const MINGW_W64_CROSS_HOST_SLUG: &str = "linux-x64-gnu";
+pub const MINGW_W64_CROSS_HOST_SLUG: &str = CatalogueSlug::LinuxX64Gnu.as_str();
 /// Cross-tool basename prefix inside the bundle (`bin/<prefix>-gcc`).
 pub const MINGW_W64_CROSS_PREFIX: &str = "x86_64-w64-mingw32";
 
@@ -53,26 +54,25 @@ pub fn mingw_w64_gcc_asset_url_for(version: &str, slug: &str) -> String {
 }
 
 pub fn slug_for_target(target_triple: &str) -> Option<&'static str> {
-    match target_triple {
-        MINGW_W64_GCC_TARGET => Some(MINGW_W64_GCC_SLUG),
-        _ => None,
-    }
+    SyslibKind::MingwW64Gcc
+        .slug_for_triple(target_triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub async fn ensure_mingw_w64_gcc(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = slug_for_target(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "managed MinGW-w64 GCC is only available for {MINGW_W64_GCC_TARGET}; got {target_triple}"
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(
+    let slug = SyslibKind::MingwW64Gcc
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| {
+            SoldrError::UnsupportedPlatform(format!(
+                "managed MinGW-w64 GCC is only available for {MINGW_W64_GCC_TARGET}; got {target_triple}"
+            ))
+        })?;
+    ensure_bundle(
         paths,
-        MINGW_W64_GCC_TOOL,
-        MANAGED_MINGW_W64_GCC_VERSION,
-        slug,
+        CatalogueBundle::new(SyslibKind::MingwW64Gcc, MANAGED_MINGW_W64_GCC_VERSION, slug),
     )
     .await
 }
@@ -87,16 +87,20 @@ pub async fn ensure_mingw_w64_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = slug_for_target(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "managed MinGW-w64 sysroot is only available for {MINGW_W64_GCC_TARGET}; got {target_triple}"
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(
+    let slug = SyslibKind::MingwW64Sysroot
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| {
+            SoldrError::UnsupportedPlatform(format!(
+                "managed MinGW-w64 sysroot is only available for {MINGW_W64_GCC_TARGET}; got {target_triple}"
+            ))
+        })?;
+    ensure_bundle(
         paths,
-        MINGW_W64_SYSROOT_TOOL,
-        MANAGED_MINGW_W64_GCC_VERSION,
-        slug,
+        CatalogueBundle::new(
+            SyslibKind::MingwW64Sysroot,
+            MANAGED_MINGW_W64_GCC_VERSION,
+            slug,
+        ),
     )
     .await
 }

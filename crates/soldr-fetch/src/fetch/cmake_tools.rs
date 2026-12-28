@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 /// CMake version pinned by the soldr-toolchain `cmake-<shape>` recipes.
@@ -26,35 +27,15 @@ pub const MANAGED_CMAKE_VERSION: &str = "4.3.4";
 /// Ninja version pinned by the soldr-toolchain `ninja-<shape>` recipes.
 pub const MANAGED_NINJA_VERSION: &str = "1.13.2";
 
-/// Host triple → catalogue shape slug. cmake + ninja are HOST tools
-/// (they run on the build machine regardless of the compile target),
-/// so the table keys on the host, not the `--target`.
-///
-/// musl hosts are deliberately absent: the upstream Kitware / ninja
-/// linux binaries are glibc-linked. Alpine-style hosts fall through
-/// to system cmake.
-pub const CMAKE_TOOL_HOSTS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-    ("x86_64-apple-darwin", "darwin-x64"),
-    ("aarch64-apple-darwin", "darwin-arm64"),
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-];
-
 /// Catalogue slug for a host triple, if the host is supported.
 pub fn host_slug_for(host_triple: &str) -> Option<&'static str> {
-    CMAKE_TOOL_HOSTS
-        .iter()
-        .find(|(rust, _)| *rust == host_triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Cmake
+        .slug_for_triple(host_triple)
+        .map(CatalogueSlug::as_str)
 }
 
 /// The running binary's host triple, resolved at runtime from the
-/// host-facts facade. Mirrors the supported-host set of
-/// [`CMAKE_TOOL_HOSTS`] plus musl (which then misses the slug lookup
-/// and falls through — the miss is the mechanism, not an error path
-/// we need to special-case).
+/// host-facts facade.
 pub fn current_host_triple() -> &'static str {
     use crate::platform::host::facts::{arch, libc, os};
 
@@ -65,13 +46,13 @@ pub fn current_host_triple() -> &'static str {
 /// Assets-branch URL for the cmake bundle. Catalogue layout:
 /// `cmake/<version>/<slug>/bundle.tar.zst`.
 pub fn cmake_asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("cmake", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Cmake.as_str(), version, slug)
 }
 
 /// Assets-branch URL for the ninja bundle. Catalogue layout:
 /// `ninja/<version>/<slug>/bundle.tar.zst`.
 pub fn ninja_asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("ninja", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Ninja.as_str(), version, slug)
 }
 
 /// Materialize the managed CMake bundle for `host_triple`. Returns
@@ -80,8 +61,14 @@ pub async fn ensure_cmake_bundle(
     paths: &SoldrPaths,
     host_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = host_slug_for(host_triple).ok_or_else(|| unsupported_host("cmake", host_triple))?;
-    super::syslib_common::ensure_syslib_bundle(paths, "cmake", MANAGED_CMAKE_VERSION, slug).await
+    let slug = SyslibKind::Cmake
+        .slug_for_triple(host_triple)
+        .ok_or_else(|| SyslibKind::Cmake.unsupported_platform_error("host", host_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Cmake, MANAGED_CMAKE_VERSION, slug),
+    )
+    .await
 }
 
 /// Materialize the managed Ninja bundle for `host_triple`. Returns
@@ -90,15 +77,14 @@ pub async fn ensure_ninja_bundle(
     paths: &SoldrPaths,
     host_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = host_slug_for(host_triple).ok_or_else(|| unsupported_host("ninja", host_triple))?;
-    super::syslib_common::ensure_syslib_bundle(paths, "ninja", MANAGED_NINJA_VERSION, slug).await
-}
-
-fn unsupported_host(tool: &str, host_triple: &str) -> SoldrError {
-    SoldrError::UnsupportedPlatform(format!(
-        "no managed {tool} bundle for host {host_triple}; supported: {:?}",
-        CMAKE_TOOL_HOSTS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-    ))
+    let slug = SyslibKind::Ninja
+        .slug_for_triple(host_triple)
+        .ok_or_else(|| SyslibKind::Ninja.unsupported_platform_error("host", host_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Ninja, MANAGED_NINJA_VERSION, slug),
+    )
+    .await
 }
 
 /// Path to the cmake executable inside a materialized bundle root.
@@ -163,7 +149,7 @@ mod tests {
     #[test]
     fn current_host_triple_is_in_known_set_or_musl() {
         let host = current_host_triple();
-        let known = CMAKE_TOOL_HOSTS.iter().any(|(t, _)| *t == host);
+        let known = host_slug_for(host).is_some();
         let musl = host.ends_with("-unknown-linux-musl");
         assert!(
             known || musl,

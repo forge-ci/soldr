@@ -14,45 +14,35 @@
 
 use std::path::PathBuf;
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 pub const MANAGED_BZIP2_VERSION: &str = "1.0.8";
 
-pub const BZIP2_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-pc-windows-msvc", "windows-x64"),
-    ("x86_64-pc-windows-gnu", "windows-x64-gnu"),
-    ("aarch64-pc-windows-msvc", "windows-arm64"),
-    ("x86_64-apple-darwin", "darwin-x64"),
-    ("aarch64-apple-darwin", "darwin-arm64"),
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-    ("x86_64-unknown-linux-musl", "linux-x64-musl"),
-    ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
-];
+pub const BZIP2_TARGETS: &[(&str, &str)] = CatalogueSlug::ALL_TARGET_SLUGS;
 
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    BZIP2_TARGETS
-        .iter()
-        .find(|(rust, _)| *rust == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Bzip2
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub fn asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("bzip2", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Bzip2.as_str(), version, slug)
 }
 
 pub async fn ensure_bzip2_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no bzip2 sysroot recipe for target {target_triple}; \
-             supported: {:?}",
-            BZIP2_TARGETS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(paths, "bzip2", MANAGED_BZIP2_VERSION, slug).await
+    let slug = SyslibKind::Bzip2
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::Bzip2.unsupported_platform_error("target", target_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Bzip2, MANAGED_BZIP2_VERSION, slug),
+    )
+    .await
 }
 
 #[cfg(test)]

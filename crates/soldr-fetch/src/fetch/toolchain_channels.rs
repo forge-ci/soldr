@@ -28,9 +28,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::manifest_lookup::{
-    catalogue_disabled, fetch_from_origins, fetch_verified_catalogue_asset, OriginError, OriginPlan,
+    catalogue_disabled, fetch_catalogue_asset, fetch_from_origins, OriginError, OriginPlan,
 };
 use super::stream_download;
+use super::syslib_common::CatalogueAsset;
 use crate::core::toolchain_channels::{
     embedded_toolchain_channels_manifest, embedded_toolchain_channels_sha256, sha256_hex,
     ToolchainChannelsManifest, TOOLCHAIN_CHANNELS_ASSET_NAME,
@@ -279,22 +280,10 @@ async fn fetch_pinned_manifest(
 }
 
 async fn try_fetch_via_catalogue(paths: &SoldrPaths) -> Option<FetchedBody> {
-    for owner in ["forge-ci", "zackees"] {
-        if let Ok(bytes) = fetch_verified_catalogue_asset(
-            paths,
-            owner,
-            "soldr-toolchain",
-            "assets",
-            TOOLCHAIN_CHANNELS_ASSET_NAME,
-        )
+    let bytes = fetch_catalogue_asset(paths, CatalogueAsset::ToolchainChannels)
         .await
-        {
-            if let Ok(parsed) = parse_fetched_bytes(bytes) {
-                return Some(parsed);
-            }
-        }
-    }
-    None
+        .ok()?;
+    parse_fetched_bytes(bytes).ok()
 }
 
 async fn fetch_direct_from_origins(

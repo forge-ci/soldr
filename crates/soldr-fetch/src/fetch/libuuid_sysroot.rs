@@ -24,39 +24,33 @@
 
 use std::path::{Path, PathBuf};
 
+use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
 use crate::core::{SoldrError, SoldrPaths};
 
 pub const MANAGED_LIBUUID_VERSION: &str = "2.41.6";
 
-pub const LIBUUID_TARGETS: &[(&str, &str)] = &[
-    ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
-    ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
-];
-
 pub fn catalogue_slug_for(triple: &str) -> Option<&'static str> {
-    LIBUUID_TARGETS
-        .iter()
-        .find(|(rust, _)| *rust == triple)
-        .map(|(_, slug)| *slug)
+    SyslibKind::Libuuid
+        .slug_for_triple(triple)
+        .map(CatalogueSlug::as_str)
 }
 
 pub fn asset_url_for(version: &str, slug: &str) -> String {
-    super::syslib_common::asset_url_for("libuuid", version, slug)
+    super::syslib_common::asset_url_for(SyslibKind::Libuuid.as_str(), version, slug)
 }
 
 pub async fn ensure_libuuid_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let slug = catalogue_slug_for(target_triple).ok_or_else(|| {
-        SoldrError::UnsupportedPlatform(format!(
-            "no libuuid sysroot recipe for target {target_triple}; \
-             supported: {:?}",
-            LIBUUID_TARGETS.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-        ))
-    })?;
-    super::syslib_common::ensure_syslib_bundle(paths, "libuuid", MANAGED_LIBUUID_VERSION, slug)
-        .await
+    let slug = SyslibKind::Libuuid
+        .slug_for_triple(target_triple)
+        .ok_or_else(|| SyslibKind::Libuuid.unsupported_platform_error("target", target_triple))?;
+    ensure_bundle(
+        paths,
+        CatalogueBundle::new(SyslibKind::Libuuid, MANAGED_LIBUUID_VERSION, slug),
+    )
+    .await
 }
 
 /// Layer a materialized libuuid bundle at `root` onto the prepared GNU
