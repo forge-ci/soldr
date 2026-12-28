@@ -210,7 +210,12 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
             dir.path(),
         );
         let (stop, rx) = watch::channel(false);
-        let agent = kernal_api::rt::tokio::spawn(runtime::run(c, key, rx));
+        let agent = kernal_api::rt::tokio::spawn(runtime::run_with_heartbeat_interval(
+            c,
+            key,
+            rx,
+            Duration::from_millis(100),
+        ));
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_hdr_async(
             stream,
@@ -250,9 +255,13 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
         ws.send(Message::Text(fixture("server-ping").to_string().into()))
             .await
             .unwrap();
-        let pong = ws.next().await.unwrap().unwrap().into_text().unwrap();
-        let FromHost::Pong { id, checks } = serde_json::from_str(&pong).unwrap() else {
-            panic!("expected pong")
+        let (id, checks) = loop {
+            let reply = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            match serde_json::from_str::<FromHost>(&reply).unwrap() {
+                FromHost::Pong { id, checks } => break (id, checks),
+                FromHost::Heartbeat { .. } => continue,
+                FromHost::Hello(_) => panic!("unexpected repeated hello"),
+            }
         };
         assert_eq!(id, 42);
         assert!(checks.iter().any(|c| c.name == "disk:/"));

@@ -106,7 +106,7 @@ impl DaemonProc {
                 status_ok = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
         }
         assert!(
             status_ok,
@@ -177,7 +177,7 @@ fn wait_for_persisted_touch_and_clean_shutdown(
         if registry_row_exists(cache_root, target).is_some() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(15));
     }
 
     let _ = client::shutdown(sock);
@@ -189,7 +189,7 @@ fn wait_for_persisted_touch_and_clean_shutdown(
                 exited = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
         }
         if !exited {
             let _ = child.kill();
@@ -340,7 +340,10 @@ fn daemon_path_writes_via_ipc_when_available() {
 /// needs no state, so it must be acknowledged at once.
 #[test]
 fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
-    const SERVE_PAUSE: Duration = Duration::from_secs(6);
+    // Strictly exceeds the 2s client receipt-ack deadline (`ReceiptRetry`),
+    // so a regression that delays ack until serving starts still fails both
+    // `ReceiptAck::Acknowledged` and `acknowledged_after < SERVE_PAUSE`.
+    const SERVE_PAUSE: Duration = Duration::from_millis(2200);
     let cache_root = unique_temp_dir("target-touch-bringup-cache");
     let home_root = unique_temp_dir("target-touch-bringup-home");
     // soldr#3193: stop the broker this HOME spawns when the test ends.
@@ -364,7 +367,7 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
                      daemon stderr:\n{}",
                     daemon_stderr_tail(&cache_root)
                 );
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(15));
             }
         }
     };
@@ -388,7 +391,7 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
     // the batcher flushes to `targets.sqlite3`.
     let serve_deadline = Instant::now() + SERVE_PAUSE + Duration::from_secs(20);
     while Instant::now() < serve_deadline && client::status(&sock).is_err() {
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(20));
     }
     wait_for_persisted_touch_and_clean_shutdown(&mut daemon, &sock, &cache_root, &target);
     assert_eq!(
