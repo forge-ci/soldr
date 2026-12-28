@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,7 @@ def _record_matrix_build(monkeypatch, target: str, *, github_env: str | None):
 
     def fake_subprocess_run(command, **_kwargs):  # best-effort calls
         commands.append(list(command))
+        return subprocess.CompletedProcess(list(command), 0, stdout="", stderr="")
 
     monkeypatch.setattr(MODULE, "run", fake_run)
     monkeypatch.setattr(MODULE.subprocess, "run", fake_subprocess_run)
@@ -120,7 +122,13 @@ def test_matrix_build_injects_packed_split_debuginfo_for_darwin(monkeypatch) -> 
         captured_envs.append(env)
 
     monkeypatch.setattr(MODULE, "run", fake_run)
-    monkeypatch.setattr(MODULE.subprocess, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "run",
+        lambda command, **_k: subprocess.CompletedProcess(
+            list(command), 0, stdout="", stderr=""
+        ),
+    )
     monkeypatch.delenv("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", raising=False)
 
     MODULE.build_matrix_binary(Path("target/release/soldr"), "aarch64-apple-darwin")
@@ -201,7 +209,13 @@ def test_dev_build_is_cached_and_is_main_cis_driver_build(monkeypatch) -> None:
     monkeypatch.setattr(
         MODULE, "run", lambda command, env=None: commands.append(list(command))
     )
-    monkeypatch.setattr(MODULE.subprocess, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "run",
+        lambda command, **_k: subprocess.CompletedProcess(
+            list(command), 0, stdout="", stderr=""
+        ),
+    )
     monkeypatch.delenv("GITHUB_ENV", raising=False)
     MODULE.build_dev_binary(Path("target/release/soldr"), "x86_64-unknown-linux-gnu")
     assert commands == [

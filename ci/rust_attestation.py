@@ -21,12 +21,21 @@ from enum import Enum
 from pathlib import Path
 from typing import cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffRevision,
+    GitClient,
+    GitError,
+    RepoRelPath,
+    Revision,
+    WorktreeState,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 RUST_UNCHANGED_GATE = "rust/all/unchanged"
 GENERAL_LINT_POLICY_GATE = "general/all/lint-policy"
@@ -135,12 +144,14 @@ def load_rust_lane_rules(repo: Path, *, rev: str | None = None) -> RustLaneRules
                 return None
             text = path.read_text(encoding="utf-8")
         else:
-            out = _git_stdout(repo, "show", f"{rev}:local-gate.toml")
+            out = GitClient.for_attestation(repo).show_text(
+                Revision(rev), RepoRelPath("local-gate.toml")
+            )
             if out is None:
                 return None
             text = out
         return parse_rust_lane_rules(text)
-    except (OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
+    except (GitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
         return None
 
 
@@ -162,38 +173,6 @@ def is_rust_input(path: str, rules: RustLaneRules | None) -> bool:
     return True
 
 
-def _git_stdout(repo: Path, *args: str) -> str | None:
-    try:
-        proc = run_captured(
-            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-            cwd=repo,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-    except OSError:
-        return None
-    return proc.stdout if proc.returncode == 0 else None
-
-
-def _git_succeeds(repo: Path, *args: str) -> bool:
-    try:
-        proc = run_captured(
-            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-            cwd=repo,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-    except OSError:
-        return False
-    return proc.returncode == 0
-
-
 def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] | None:
     try:
         if rev is None:
@@ -202,7 +181,9 @@ def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] 
                 return None
             text = manifest_path.read_text(encoding="utf-8")
         else:
-            shown = _git_stdout(repo, "show", f"{rev}:Cargo.toml")
+            shown = GitClient.for_attestation(repo).show_text(
+                Revision(rev), RepoRelPath("Cargo.toml")
+            )
             if shown is None:
                 return None
             text = shown
@@ -217,31 +198,44 @@ def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] 
             item for item in cast(list[object], raw_targets) if isinstance(item, str)
         )
         return targets if targets else None
-    except (OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
+    except (GitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
         return None
 
 
 def _diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
-    out = _git_stdout(
-        repo, "diff", "--name-only", "-z", "--no-renames", f"{rev_a}...{rev_b}", "--"
-    )
-    if out is None:
+    try:
+        return list(
+            GitClient.for_attestation(repo).diff_paths(
+                Revision(rev_a),
+                DiffRevision(Revision(rev_b)),
+                triple_dot=True,
+                nul_terminated=True,
+                no_renames=True,
+            )
+        )
+    except (GitError, ValueError, OSError):
         return None
-    return [path for path in out.split("\0") if path]
 
 
 def _direct_diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
-    out = _git_stdout(
-        repo, "diff", "--name-only", "-z", "--no-renames", rev_a, rev_b, "--"
-    )
-    if out is None:
+    try:
+        return list(
+            GitClient.for_attestation(repo).diff_paths(
+                Revision(rev_a),
+                DiffRevision(Revision(rev_b)),
+                nul_terminated=True,
+                no_renames=True,
+            )
+        )
+    except (GitError, ValueError, OSError):
         return None
-    return [path for path in out.split("\0") if path]
 
 
 def _worktree_is_clean(repo: Path) -> bool:
-    status = _git_stdout(repo, "status", "--porcelain")
-    return status is not None and not status.strip()
+    try:
+        return GitClient.for_attestation(repo).worktree_state() is WorktreeState.CLEAN
+    except (GitError, OSError):
+        return False
 
 
 def rust_inputs_changed(
@@ -265,18 +259,17 @@ def rust_inputs_changed(
 
 
 def _read_commit_metadata(repo: Path, rev: str) -> CommitMetadata | None:
-    raw = _git_stdout(repo, "show", "-s", "--format=%T%n%P%n%B", rev)
-    if raw is None:
+    try:
+        meta = GitClient.for_attestation(repo).commit_metadata(Revision(rev))
+    except (GitError, ValueError, OSError):
         return None
-    lines = raw.split("\n", 2)
-    if len(lines) < 2:
+    if len(meta.tree.value) != 40:
         return None
-    tree = lines[0].strip()
-    parents = tuple(p for p in lines[1].strip().split() if p)
-    message = lines[2] if len(lines) > 2 else ""
-    if len(tree) != 40:
-        return None
-    return CommitMetadata(tree=tree, parents=parents, message=message)
+    return CommitMetadata(
+        tree=meta.tree.value,
+        parents=tuple(p.value for p in meta.parents),
+        message=meta.message,
+    )
 
 
 # stringly: edge
@@ -367,10 +360,10 @@ def _verify_base_recursive(
 ) -> bool:
     if remaining_depth <= 0 or not required_targets:
         return False
-    sha = _git_stdout(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
-    if sha is None:
+    try:
+        sha = GitClient.for_attestation(repo).resolve_commit(Revision(rev)).value
+    except (GitError, ValueError, OSError):
         return False
-    sha = sha.strip()
     if sha in visited:
         return False
     visited.add(sha)
@@ -456,10 +449,14 @@ def protected_default_branch_refs(
         if candidate is not None and candidate not in remotes:
             remotes.append(candidate)
 
+    git = GitClient.for_attestation(repo)
     refs: list[str] = []
     for remote_name in remotes:
         prefix = f"refs/remotes/{remote_name}/"
-        sym = _git_stdout(repo, "symbolic-ref", "--quiet", f"{prefix}HEAD")
+        try:
+            sym = git.symbolic_ref(Revision(f"{prefix}HEAD"))
+        except (GitError, ValueError, OSError):
+            sym = None
         if sym is not None:
             resolved = sym.strip()
             if resolved.startswith(prefix) and resolved not in refs:
@@ -474,11 +471,15 @@ def _protected_default_branch_match(
     repo: Path, sha: str, *, remote: str | None = None
 ) -> str | None:
     """Return the fetched protected default-branch ref containing `sha`, or None."""
+    git = GitClient.for_attestation(repo)
     for ref_name in protected_default_branch_refs(repo, remote=remote):
-        if _git_succeeds(
-            repo, "rev-parse", "--verify", "--quiet", f"{ref_name}^{{commit}}"
-        ) and _git_succeeds(repo, "merge-base", "--is-ancestor", sha, ref_name):
-            return ref_name
+        try:
+            if git.verify_commit_exists(Revision(ref_name)) and git.is_ancestor(
+                Revision(sha), Revision(ref_name)
+            ):
+                return ref_name
+        except (GitError, ValueError, OSError):
+            continue
     return None
 
 
@@ -501,10 +502,10 @@ def verify_base_trust(
     """
     if rules is None or not targets:
         return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
-    raw_sha = _git_stdout(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
-    if raw_sha is None or not raw_sha.strip():
+    try:
+        sha = GitClient.for_attestation(repo).resolve_commit(Revision(base)).value
+    except (GitError, ValueError, OSError):
         return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
-    sha = raw_sha.strip()
     required_targets = _required_rust_target_gates(targets)
     if _verify_base_recursive(
         repo,
@@ -605,10 +606,14 @@ def can_use_rust_unchanged(
     )
     if not resolved_targets:
         return False
-    merge_base = _git_stdout(repo, "merge-base", base, head)
-    if merge_base is None or not merge_base.strip():
+    try:
+        merge_base_sha = (
+            GitClient.for_attestation(repo)
+            .merge_base(Revision(base), Revision(head))
+            .value
+        )
+    except (GitError, ValueError, OSError):
         return False
-    merge_base_sha = merge_base.strip()
     paths = _direct_diff_paths(repo, merge_base_sha, head)
     if paths is None or any(is_rust_input(path, rules) for path in paths):
         return False

@@ -27,9 +27,14 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    Revision,
 )
 
 RECEIPT_SCHEMA_VERSION = 1
@@ -116,25 +121,12 @@ class PrAttestReceipt:
         return json.dumps(self.to_wire_dict(), sort_keys=True, indent=2) + "\n"
 
 
-def _git_stdout(repo: Path, *args: str) -> str:
-    proc = run_captured(
-        ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-        cwd=repo,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        raise ValueError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
-    return proc.stdout
-
-
 def assert_clean_worktree(repo: Path) -> None:
     """Fail closed if lint mutated or created any file inside the repository."""
-    status = _git_stdout(repo, "status", "--porcelain")
-    dirty = [line for line in status.splitlines() if line.strip()]
+    try:
+        dirty = GitClient.for_attestation(repo).status_porcelain_paths()
+    except GitError as exc:
+        raise ValueError(f"git status --porcelain failed: {exc.detail}") from exc
     if dirty:
         sample = "; ".join(dirty[:5])
         raise ValueError(
@@ -155,7 +147,12 @@ def build_receipt(
         raise ValueError(f"head_sha must be a 40-hex commit SHA, got {head_sha!r}")
     if not surfaces:
         raise ValueError("at least one lint surface must be specified")
-    checked_out = _git_stdout(repo, "rev-parse", "HEAD").strip().lower()
+    try:
+        checked_out = (
+            GitClient.for_attestation(repo).rev_parse(Revision("HEAD")).lower()
+        )
+    except GitError as exc:
+        raise ValueError(f"git rev-parse HEAD failed: {exc.detail}") from exc
     if checked_out != normalized_sha:
         raise ValueError(
             f"checked out HEAD {checked_out[:12]} does not match expected {normalized_sha[:12]}"

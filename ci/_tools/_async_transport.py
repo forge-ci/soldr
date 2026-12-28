@@ -61,6 +61,7 @@ class AsyncToolId(Enum):
     """Canonical registered tool identifiers for Python async tool clients."""
 
     GIT = "git"
+    GH = "gh"
     CARGO = "cargo"
 
 

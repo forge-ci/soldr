@@ -190,7 +190,7 @@ def test_auto_release_dev_channel_never_runs_the_production_path():
     publish = str(jobs["dev_publish"])
     assert "dev_build_gate.py publish" in publish
     source = SCRIPT.read_text()
-    assert '"--prerelease",' in source and '"--latest=false",' in source
+    assert "prerelease=True" in source and "latest=False" in source
     assert "pypi" not in publish.lower() and "npm" not in publish.lower()
     assert "SOLDR_BUILD_COMMIT" in str(jobs["dev_build"])
     assert "macos" not in str(jobs["dev_build"]["runs-on"])

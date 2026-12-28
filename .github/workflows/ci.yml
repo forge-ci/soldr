@@ -209,6 +209,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
           sparse-checkout-cone-mode: false
       # On pull_request / workflow_dispatch, the selector executes base-repository
       # code, never the PR/candidate helper. On merge_group / push / schedule the
@@ -227,10 +229,12 @@ jobs:
             .github/scripts/verify_owner_attestation.py
             ci/python_test_attestation.py
             ci/rust_attestation.py
+            ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # soldr#5522: on pull_request, check out PR Python sources strictly as
@@ -974,6 +978,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Classify Windows E2E requirement
@@ -1498,6 +1504,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Select wheel lane matrix
@@ -2079,6 +2087,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
             .github/scripts/ci_mode.py
             ci/summary-contract.json
             ci/canonical-targets.json

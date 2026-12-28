@@ -22,9 +22,17 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import release_plan  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitMutationClient,
+    GitOptions,
+    OptionalLocks,
+    RepoRelPath,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -129,15 +137,14 @@ def restore_version_manifests() -> None:
     there is nothing to restore and git exits non-zero, which is not a
     failure of this step.
     """
-    subprocess.run(
-        [
-            "git",
-            "restore",
-            "--",
-            "Cargo.toml",
-            "Cargo.lock",
-            "crates/soldr-cli/Cargo.toml",
-        ],
+    GitMutationClient(
+        Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).restore_paths(
+        (
+            RepoRelPath("Cargo.toml"),
+            RepoRelPath("Cargo.lock"),
+            RepoRelPath("crates/soldr-cli/Cargo.toml"),
+        ),
         check=False,
     )
 

@@ -16,12 +16,13 @@ from pathlib import Path
 from typing import assert_never
 
 from ._transport import InvocationPlan, ToolId
-from .git_manifest import CommitId, TagName
+from .git_manifest import CommitId, RepoRelPath, TagName
 
 _OWNER_OR_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9._-]+\.ya?ml$")
 _CONTROL_WS_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_CACHE_ID_RE = re.compile(r"^[1-9][0-9]*$")
 
 
 class WorkflowEventFilter(Enum):
@@ -152,6 +153,34 @@ class WorkflowInput:
 
 
 @dataclass(frozen=True)
+class CacheId:
+    """Validated positive GitHub Actions cache entry ID."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        raw = self.value.strip()
+        if not _CACHE_ID_RE.fullmatch(raw):
+            raise ValueError(f"invalid GitHub Actions cache ID: {self.value!r}")
+        object.__setattr__(self, "value", raw)
+
+
+@dataclass(frozen=True)
+class AssetPattern:
+    """Validated glob pattern passed to ``gh release download --pattern``."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if (
+            not self.value
+            or self.value.startswith("-")
+            or _CONTROL_WS_RE.search(self.value)
+        ):
+            raise ValueError(f"invalid release asset pattern: {self.value!r}")
+
+
+@dataclass(frozen=True)
 class GhOptions:
     """Immutable repository-bound options for GitHub CLI clients."""
 
@@ -221,7 +250,7 @@ class ListIssuesRequest:
 
 @dataclass(frozen=True)
 class ApiGetTagRefRequest:
-    """GET ``repos/<repo>/git/ref/tags/<tag>``."""
+    """GET ``repos/<repo>/git/ref/tags/<tag>`` (exact single-ref lookup)."""
 
     tag: TagName
 
@@ -232,6 +261,66 @@ class ViewReleaseRequest:
 
     tag: TagName
     json_fields: tuple[ReleaseJsonField, ...] = ()
+
+
+@dataclass(frozen=True)
+class ApiListWorkflowRunsRequest:
+    """GET ``repos/<repo>/actions/workflows/<workflow>/runs?per_page=<n>``."""
+
+    workflow: WorkflowFile
+    per_page: int = 10
+
+
+@dataclass(frozen=True)
+class ApiListIssuesRequest:
+    """GET ``repos/<repo>/issues?state=<state>&per_page=<n>``."""
+
+    state: IssueStateFilter = IssueStateFilter.OPEN
+    per_page: int = 100
+
+
+@dataclass(frozen=True)
+class DownloadReleaseAssetRequest:
+    """Download one release asset matching ``pattern`` via ``gh release download``."""
+
+    tag: TagName
+    pattern: AssetPattern
+    dest_dir: Path
+    clobber: bool = True
+
+
+@dataclass(frozen=True)
+class ApiListReleasesNdjsonRequest:
+    """GET paginated releases projected to ``{tag_name, prerelease, created_at}``."""
+
+    per_page: int = 100
+
+
+@dataclass(frozen=True)
+class ListCachesRequest:
+    """List Actions cache entries via ``gh cache list``."""
+
+    limit: int = 1000
+
+
+@dataclass(frozen=True)
+class ApiGetCacheUsageRequest:
+    """GET ``repos/<repo>/actions/cache/usage``."""
+
+
+@dataclass(frozen=True)
+class ApiGetFileContentsRequest:
+    """GET ``repos/<repo>/contents/<path>?ref=<ref>``."""
+
+    path: RepoRelPath
+    ref: GitRef
+
+
+@dataclass(frozen=True)
+class ApiGetPullStateRequest:
+    """GET ``repos/<repo>/pulls/<number> --jq .state``."""
+
+    pull_number: IssueNumber
 
 
 # --- Deliberate mutation requests ---
@@ -288,6 +377,9 @@ class CreateReleaseRequest:
     assets: tuple[Path, ...]
     draft: bool = True
     generate_notes: bool = True
+    prerelease: bool = False
+    latest: bool | None = None
+    notes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -304,6 +396,24 @@ class PublishReleaseRequest:
     """Publish a draft GitHub Release via ``gh release edit --draft=false``."""
 
     tag: TagName
+    prerelease: bool = False
+    latest: bool | None = None
+
+
+@dataclass(frozen=True)
+class DeleteReleaseRequest:
+    """Delete a GitHub Release via ``gh release delete``."""
+
+    tag: TagName
+    yes: bool = True
+    cleanup_tag: bool = True
+
+
+@dataclass(frozen=True)
+class DeleteCacheRequest:
+    """Delete one GitHub Actions cache entry via ``gh cache delete``."""
+
+    cache_id: CacheId
 
 
 GhReadRequest = (
@@ -315,6 +425,14 @@ GhReadRequest = (
     | ListIssuesRequest
     | ApiGetTagRefRequest
     | ViewReleaseRequest
+    | ApiListWorkflowRunsRequest
+    | ApiListIssuesRequest
+    | DownloadReleaseAssetRequest
+    | ApiListReleasesNdjsonRequest
+    | ListCachesRequest
+    | ApiGetCacheUsageRequest
+    | ApiGetFileContentsRequest
+    | ApiGetPullStateRequest
 )
 
 GhMutationRequest = (
@@ -326,6 +444,8 @@ GhMutationRequest = (
     | CreateReleaseRequest
     | UploadReleaseAssetsRequest
     | PublishReleaseRequest
+    | DeleteReleaseRequest
+    | DeleteCacheRequest
 )
 
 GhRequest = GhReadRequest | GhMutationRequest
@@ -413,24 +533,59 @@ def _render_create_release(repo: str, req: CreateReleaseRequest) -> tuple[str, .
         args.append("--draft")
     if req.generate_notes:
         args.append("--generate-notes")
-    args.extend(("--target", req.target_sha.value, "--title", req.title))
+    args.extend(("--target", req.target_sha.value))
+    if req.prerelease:
+        args.append("--prerelease")
+    if req.latest is not None:
+        args.append(f"--latest={'true' if req.latest else 'false'}")
+    args.extend(("--title", req.title))
+    if req.notes is not None:
+        args.extend(("--notes", req.notes))
     return tuple(args)
 
 
 @dataclass(frozen=True)
-class _RenderedGhOp:
-    """Internal rendered GitHub CLI operation."""
+class RenderedGhOp:
+    """Rendered GitHub CLI operation name and argv tuple."""
 
     operation: str
     argv: tuple[str, ...]
 
 
-def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
+_ActionsOrIssueRead = (
+    ListWorkflowRunsRequest
+    | ViewRunJobsRequest
+    | ApiGetRunRequest
+    | ApiListRepoRunsRequest
+    | ApiListRunAttemptJobsRequest
+    | ListIssuesRequest
+    | ApiListWorkflowRunsRequest
+    | ApiListIssuesRequest
+)
+
+_ReleaseRead = (
+    ApiGetTagRefRequest
+    | ViewReleaseRequest
+    | DownloadReleaseAssetRequest
+    | ApiListReleasesNdjsonRequest
+)
+
+_CacheOrRepoRead = (
+    ListCachesRequest
+    | ApiGetCacheUsageRequest
+    | ApiGetFileContentsRequest
+    | ApiGetPullStateRequest
+)
+
+
+def _render_actions_or_issue_read(
+    repo: str, request: _ActionsOrIssueRead
+) -> RenderedGhOp:
     match request:
         case ListWorkflowRunsRequest():
-            return _RenderedGhOp("list_workflow_runs", _render_list_runs(repo, request))
+            return RenderedGhOp("list_workflow_runs", _render_list_runs(repo, request))
         case ViewRunJobsRequest(run_id=run_id):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "view_run_jobs",
                 (
                     "gh",
@@ -444,7 +599,7 @@ def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
                 ),
             )
         case ApiGetRunRequest(run_id=run_id):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "api_get_run",
                 (
                     "gh",
@@ -455,13 +610,13 @@ def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
                 ),
             )
         case ApiListRepoRunsRequest():
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "api_list_repo_runs", _render_api_repo_runs(repo, request)
             )
         case ApiListRunAttemptJobsRequest(
             run_id=run_id, attempt=attempt, per_page=per_page, page=page
         ):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "api_list_run_attempt_jobs",
                 (
                     "gh",
@@ -476,9 +631,33 @@ def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
                 ),
             )
         case ListIssuesRequest():
-            return _RenderedGhOp("list_issues", _render_list_issues(repo, request))
+            return RenderedGhOp("list_issues", _render_list_issues(repo, request))
+        case ApiListWorkflowRunsRequest(workflow=workflow, per_page=per_page):
+            return RenderedGhOp(
+                "api_list_workflow_runs",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/actions/workflows/{workflow.value}/runs?per_page={per_page}",
+                ),
+            )
+        case ApiListIssuesRequest(state=state, per_page=per_page):
+            return RenderedGhOp(
+                "api_list_issues",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/issues?state={_issue_state_wire(state)}&per_page={per_page}",
+                ),
+            )
+        case _:
+            assert_never(request)
+
+
+def _render_release_read(repo: str, request: _ReleaseRead) -> RenderedGhOp:
+    match request:
         case ApiGetTagRefRequest(tag=tag):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "api_get_tag_ref",
                 ("gh", "api", f"repos/{repo}/git/ref/tags/{tag.value}"),
             )
@@ -487,9 +666,89 @@ def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
             if fields:
                 joined = ",".join(_release_field_wire(field) for field in fields)
                 args.extend(("--json", joined))
-            return _RenderedGhOp("view_release", tuple(args))
+            return RenderedGhOp("view_release", tuple(args))
+        case DownloadReleaseAssetRequest(
+            tag=tag, pattern=pattern, dest_dir=dest_dir, clobber=clobber
+        ):
+            args = [
+                "gh",
+                "release",
+                "download",
+                tag.value,
+                "--repo",
+                repo,
+                "--pattern",
+                pattern.value,
+                "--dir",
+                str(dest_dir),
+            ]
+            if clobber:
+                args.append("--clobber")
+            return RenderedGhOp("download_release_asset", tuple(args))
+        case ApiListReleasesNdjsonRequest(per_page=per_page):
+            return RenderedGhOp(
+                "api_list_releases_ndjson",
+                (
+                    "gh",
+                    "api",
+                    "--paginate",
+                    f"repos/{repo}/releases?per_page={per_page}",
+                    "--jq",
+                    ".[] | {tag_name, prerelease, created_at}",
+                ),
+            )
         case _:
             assert_never(request)
+
+
+def _render_cache_or_repo_read(repo: str, request: _CacheOrRepoRead) -> RenderedGhOp:
+    match request:
+        case ListCachesRequest(limit=limit):
+            return RenderedGhOp(
+                "list_caches",
+                (
+                    "gh",
+                    "cache",
+                    "list",
+                    "--repo",
+                    repo,
+                    "--limit",
+                    str(limit),
+                    "--json",
+                    "id,key,ref,sizeInBytes,createdAt,lastAccessedAt",
+                ),
+            )
+        case ApiGetCacheUsageRequest():
+            return RenderedGhOp(
+                "api_get_cache_usage",
+                ("gh", "api", f"repos/{repo}/actions/cache/usage"),
+            )
+        case ApiGetFileContentsRequest(path=path, ref=ref):
+            return RenderedGhOp(
+                "api_get_file_contents",
+                ("gh", "api", f"repos/{repo}/contents/{path.value}?ref={ref.value}"),
+            )
+        case ApiGetPullStateRequest(pull_number=pull_number):
+            return RenderedGhOp(
+                "api_get_pull_state",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/pulls/{pull_number.value}",
+                    "--jq",
+                    ".state",
+                ),
+            )
+        case _:
+            assert_never(request)
+
+
+def render_read_op(repo: str, request: GhReadRequest) -> RenderedGhOp:
+    if isinstance(request, _ActionsOrIssueRead):
+        return _render_actions_or_issue_read(repo, request)
+    if isinstance(request, _ReleaseRead):
+        return _render_release_read(repo, request)
+    return _render_cache_or_repo_read(repo, request)
 
 
 _WorkflowOrIssueMutation = (
@@ -504,12 +763,14 @@ _ReleaseMutation = (
     | CreateReleaseRequest
     | UploadReleaseAssetsRequest
     | PublishReleaseRequest
+    | DeleteReleaseRequest
+    | DeleteCacheRequest
 )
 
 
 def _render_workflow_or_issue_mutation(
     repo: str, request: _WorkflowOrIssueMutation
-) -> _RenderedGhOp:
+) -> RenderedGhOp:
     match request:
         case DispatchWorkflowRequest(workflow=workflow, ref=ref, inputs=inputs):
             args = [
@@ -524,9 +785,9 @@ def _render_workflow_or_issue_mutation(
             ]
             for item in inputs:
                 args.extend(("-f", f"{item.key}={item.value}"))
-            return _RenderedGhOp("dispatch_workflow", tuple(args))
+            return RenderedGhOp("dispatch_workflow", tuple(args))
         case CreateIssueRequest(title=title, body=body):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "create_issue",
                 (
                     "gh",
@@ -541,7 +802,7 @@ def _render_workflow_or_issue_mutation(
                 ),
             )
         case CommentIssueRequest(issue=issue, body=body):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "comment_issue",
                 (
                     "gh",
@@ -558,15 +819,33 @@ def _render_workflow_or_issue_mutation(
             args = ["gh", "issue", "close", str(issue.value), "--repo", repo]
             if comment is not None:
                 args.extend(("--comment", comment))
-            return _RenderedGhOp("close_issue", tuple(args))
+            return RenderedGhOp("close_issue", tuple(args))
         case _:
             assert_never(request)
 
 
-def _render_release_mutation(repo: str, request: _ReleaseMutation) -> _RenderedGhOp:
+def _render_publish_release(repo: str, req: PublishReleaseRequest) -> RenderedGhOp:
+    args = ["gh", "release", "edit", req.tag.value, "--repo", repo, "--draft=false"]
+    if req.prerelease:
+        args.append("--prerelease")
+    if req.latest is not None:
+        args.append(f"--latest={'true' if req.latest else 'false'}")
+    return RenderedGhOp("publish_release", tuple(args))
+
+
+def _render_delete_release(repo: str, req: DeleteReleaseRequest) -> RenderedGhOp:
+    args = ["gh", "release", "delete", req.tag.value, "--repo", repo]
+    if req.yes:
+        args.append("--yes")
+    if req.cleanup_tag:
+        args.append("--cleanup-tag")
+    return RenderedGhOp("delete_release", tuple(args))
+
+
+def _render_release_mutation(repo: str, request: _ReleaseMutation) -> RenderedGhOp:
     match request:
         case CreateTagRefRequest(tag=tag, sha=sha):
-            return _RenderedGhOp(
+            return RenderedGhOp(
                 "create_tag_ref",
                 (
                     "gh",
@@ -581,9 +860,7 @@ def _render_release_mutation(repo: str, request: _ReleaseMutation) -> _RenderedG
                 ),
             )
         case CreateReleaseRequest():
-            return _RenderedGhOp(
-                "create_release", _render_create_release(repo, request)
-            )
+            return RenderedGhOp("create_release", _render_create_release(repo, request))
         case UploadReleaseAssetsRequest(tag=tag, assets=assets, clobber=clobber):
             args = [
                 "gh",
@@ -596,17 +873,21 @@ def _render_release_mutation(repo: str, request: _ReleaseMutation) -> _RenderedG
             ]
             if clobber:
                 args.append("--clobber")
-            return _RenderedGhOp("upload_release_assets", tuple(args))
-        case PublishReleaseRequest(tag=tag):
-            return _RenderedGhOp(
-                "publish_release",
-                ("gh", "release", "edit", tag.value, "--repo", repo, "--draft=false"),
+            return RenderedGhOp("upload_release_assets", tuple(args))
+        case PublishReleaseRequest():
+            return _render_publish_release(repo, request)
+        case DeleteReleaseRequest():
+            return _render_delete_release(repo, request)
+        case DeleteCacheRequest(cache_id=cache_id):
+            return RenderedGhOp(
+                "delete_cache",
+                ("gh", "cache", "delete", cache_id.value, "--repo", repo),
             )
         case _:
             assert_never(request)
 
 
-def _render_mutation(repo: str, request: GhMutationRequest) -> _RenderedGhOp:
+def render_mutation_op(repo: str, request: GhMutationRequest) -> RenderedGhOp:
     if isinstance(request, _WorkflowOrIssueMutation):
         return _render_workflow_or_issue_mutation(repo, request)
     return _render_release_mutation(repo, request)
@@ -624,7 +905,7 @@ class GitHubManifest:
 
     def render_read(self, request: GhReadRequest) -> InvocationPlan:
         """Pure mapping from a typed read-only request to an ``InvocationPlan``."""
-        rendered = _render_read(self._options.repo.full_name(), request)
+        rendered = render_read_op(self._options.repo.full_name(), request)
         return InvocationPlan(
             tool=ToolId.GH,
             operation=rendered.operation,
@@ -634,7 +915,7 @@ class GitHubManifest:
 
     def render_mutation(self, request: GhMutationRequest) -> InvocationPlan:
         """Pure mapping from a typed mutation request to an ``InvocationPlan``."""
-        rendered = _render_mutation(self._options.repo.full_name(), request)
+        rendered = render_mutation_op(self._options.repo.full_name(), request)
         return InvocationPlan(
             tool=ToolId.GH,
             operation=rendered.operation,

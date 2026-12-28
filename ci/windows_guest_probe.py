@@ -21,6 +21,7 @@ Modes:
 # string annotations against.
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -36,8 +37,17 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
+from _tools import (  # noqa: E402
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+    ProbeDeadline,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -860,17 +870,17 @@ def _stage_payload(
         _fetch_mingit(shared)
     workspace = shared / "workspace"
     workspace.mkdir()
-    # Nextest requires a real workspace manifest at --workspace-remap. Use the
-    # same commit as the cross-build, with no target/, .git/, or local leftovers.
-    with subprocess.Popen(
-        ("git", "-C", str(repo), "archive", "--format=tar", "HEAD"),
-        stdout=subprocess.PIPE,
-    ) as process:
-        assert process.stdout is not None
-        with tarfile.open(fileobj=process.stdout, mode="r|") as source:
-            source.extractall(workspace, filter="data")
-        if process.wait() != 0:
-            raise OSError("git archive failed")
+    try:
+        opts = GitOptions(
+            locks=OptionalLocks.GIT_DEFAULT,
+            deadline=ProbeDeadline.BATCH,
+            pass_dash_c=True,
+        )
+        tar_bytes = GitClient(repo, opts).archive_tar_bytes(Revision("HEAD"))
+    except GitError as exc:
+        raise OSError("git archive failed") from exc
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as source:
+        source.extractall(workspace, filter="data")
     return archive
 
 

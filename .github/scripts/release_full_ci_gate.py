@@ -11,9 +11,11 @@ import sys
 import urllib.request
 from pathlib import Path
 
-# Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Dependency-free typed Git client also works when invoked by absolute path.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import (  # noqa: E402
     GitHubEvent,
@@ -23,12 +25,19 @@ from _ci_domain import (  # noqa: E402
     parse_job_conclusion,
     parse_job_status,
 )
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitOptions,
+    GitRemoteClient,
+    OptionalLocks,
+    RefSpec,
+    RemoteName,
+    Revision,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    checked_output,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -140,13 +149,27 @@ def get_json(url: str, token: str) -> dict:
 def verify_candidate(sha: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise GateError("candidate_sha must be a full lowercase commit SHA")
-    head = checked_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    repo = Path.cwd()
+    git = GitClient(repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT))
+    try:
+        head = git.rev_parse(Revision("HEAD"))
+    except GitError as exc:
+        raise subprocess.CalledProcessError(
+            exc.returncode or 1, ["rev-parse", "HEAD"], stderr=exc.detail
+        ) from exc
     if head != sha:
         raise GateError("checked-out candidate does not match candidate_sha")
-    subprocess.run(["git", "fetch", "origin", "main"], check=True)
-    if subprocess.run(
-        ["git", "merge-base", "--is-ancestor", sha, "origin/main"], check=False
-    ).returncode:
+    fetch_out = GitRemoteClient(repo).fetch_ref(
+        RemoteName("origin"), RefSpec("main"), no_tags=False, quiet=False
+    )
+    if fetch_out.returncode != 0:
+        raise subprocess.CalledProcessError(
+            fetch_out.returncode,
+            ["fetch", "origin", "main"],
+            output=fetch_out.stdout,
+            stderr=fetch_out.stderr,
+        )
+    if not git.is_ancestor(Revision(sha), Revision("origin/main")):
         raise GateError("candidate is not a merged commit reachable from main")
 
 

@@ -83,13 +83,24 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Use typed Git client without an installed Python dependency.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitManifest,
+    GitOptions,
+    OptionalLocks,
+    Revision,
+)
+from _tools.git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    LogTimestampsAuthorsRequest,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 MAX_GIT_STDERR_CHARS = 400
 
@@ -212,7 +223,10 @@ def sanitize_git_stderr(
 
 def build_repro_command(limit: int, ref: str) -> str:
     """Return a copy-pasteable `git log` reproduction command."""
-    return shlex.join(["git", "log", f"-n{limit}", "--format=%at|%ae", ref])
+    plan = GitManifest(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)).render(
+        LogTimestampsAuthorsRequest(ref=Revision(ref), limit=limit)
+    )
+    return shlex.join(plan.argv)
 
 
 def build_checkout_advice(ref: str, limit: int, checkout_depth: int | None) -> str:
@@ -236,18 +250,36 @@ def lookup_main_commits(
     limit: int, ref: str, *, checkout_depth: int | None = None
 ) -> HistoryLookupResult:
     """Run `git log` and return parsed commits or a structured failure."""
-    argv = ["git", "log", f"-n{limit}", "--format=%at|%ae", ref]
     repro = build_repro_command(limit, ref)
     advice = build_checkout_advice(ref, limit, checkout_depth)
     try:
-        proc = run_captured(
-            argv,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as exc:
+        proc = GitClient(
+            Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        ).log_timestamps_authors_raw(Revision(ref), limit=limit)
+    except (OSError, ValueError) as exc:
         stderr_excerpt = sanitize_git_stderr(str(exc))
+        message = (
+            "perf-gate: git history lookup failed (NOT a quiet day) — "
+            f"could not invoke git for ref={ref!r}, limit={limit}: "
+            f"{stderr_excerpt}. {advice} Reproduce with: {repro}"
+        )
+        return HistoryLookupResult(
+            status=HistoryLookupStatus.FAILED,
+            commits=(),
+            failure=HistoryLookupFailure(
+                ref=ref,
+                limit=limit,
+                checkout_depth=checkout_depth,
+                returncode=None,
+                stderr_excerpt=stderr_excerpt,
+                repro_command=repro,
+                checkout_advice=advice,
+                message=message,
+            ),
+        )
+
+    if proc.missing_executable or proc.timed_out:
+        stderr_excerpt = sanitize_git_stderr(proc.stderr or "git unavailable")
         message = (
             "perf-gate: git history lookup failed (NOT a quiet day) — "
             f"could not invoke git for ref={ref!r}, limit={limit}: "

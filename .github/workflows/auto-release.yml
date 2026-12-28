@@ -115,6 +115,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
             Cargo.toml
             package.json
             ci/canonical-targets.json
@@ -210,6 +212,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify completed full CI run and required jobs
@@ -1265,10 +1269,12 @@ jobs:
             .github/scripts/verify_github_release_assets.py
             .github/scripts/release_completeness.py
             ci/canonical-targets.json
+            ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -1770,6 +1776,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
             Cargo.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false

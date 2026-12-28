@@ -347,16 +347,18 @@ def test_the_budget_script_is_stdlib_only_with_a_runtime_floor() -> None:
     sources = [
         BUDGET_SCRIPT,
         REPO_ROOT / "src/soldr/_process.py",
+        REPO_ROOT / "src/soldr/_async_process.py",
         REPO_ROOT / "src/soldr/__init__.py",
         REPO_ROOT / "src/soldr/_env.py",
         REPO_ROOT / "src/soldr/_env_keys.py",
         REPO_ROOT / ".github/scripts/cache_families.py",
+        *sorted((REPO_ROOT / "ci/_tools").glob("*.py")),
     ]
     # Every local import allowed below has its source scanned as well.
     local_modules = {
         path.parent.name if path.name == "__init__.py" else path.stem
         for path in sources
-    }
+    } | {"_tools"}
     imported: set[str] = set()
     for node in ast.walk(
         ast.parse("\n".join(path.read_text(encoding="utf-8") for path in sources))
@@ -719,10 +721,12 @@ def test_owner_attestation_runs_under_isolated_staging_without_ci_rust_attestati
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
         "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
     ):
         dest = staged / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / rel, dest)
+    shutil.copytree(REPO_ROOT / "ci" / "_tools", staged / "ci" / "_tools")
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -836,10 +840,12 @@ def test_owner_attestation_isolated_staging_loads_base_blob_without_ci_lint(
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
         "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
     ):
         dest = staged / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / rel, dest)
+    shutil.copytree(REPO_ROOT / "ci" / "_tools", staged / "ci" / "_tools")
 
     repo = tmp_path / "repo"
     repo.mkdir()

@@ -19,13 +19,24 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-# Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Dependency-free typed Git client also works when invoked by absolute path.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffFilter,
+    DiffHead,
+    DiffRevision,
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 
 class PathEventKind(Enum):
@@ -281,23 +292,26 @@ def parse_diff_range(event_name: str, event_text: str) -> PullRequestRange | Non
     return None
 
 
-def _git_diff_paths(diff_args: list[str]) -> list[str] | None:
-    try:
-        result = run_captured(
-            ["git", "diff", "--name-only", "--diff-filter=ACDMRTUXB", *diff_args],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (subprocess.CalledProcessError, OSError):
-        return None
-    return [path for path in result.stdout.splitlines() if path]
+def _git_client() -> GitClient:
+    return GitClient(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT))
 
 
 def pull_request_paths(pull_request: PullRequestRange | None) -> list[str] | None:
     if pull_request is None:
         return None
-    return _git_diff_paths([f"{pull_request.base_sha}...{pull_request.head_sha}"])
+    try:
+        return list(
+            _git_client().diff_paths(
+                Revision(pull_request.base_sha),
+                DiffRevision(Revision(pull_request.head_sha)),
+                triple_dot=True,
+                nul_terminated=False,
+                no_renames=False,
+                diff_filter=DiffFilter.ALL_CHANGES,
+            )
+        )
+    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+        return None
 
 
 def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | None:
@@ -314,7 +328,19 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
     if event_kind is PathEventKind.MERGE_GROUP:
         # Fallback when merge_group.base_sha is absent or unreachable on a
         # merge commit: diff against first parent; fail closed if git fails.
-        return _git_diff_paths(["HEAD^1", "HEAD"])
+        try:
+            return list(
+                _git_client().diff_paths(
+                    Revision("HEAD^1"),
+                    DiffHead(),
+                    triple_dot=False,
+                    nul_terminated=False,
+                    no_renames=False,
+                    diff_filter=DiffFilter.ALL_CHANGES,
+                )
+            )
+        except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+            return None
     return None
 
 

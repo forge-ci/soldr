@@ -1760,7 +1760,7 @@ def test_run_gh_uses_in_process_rest_api_when_token_set(
         raise AssertionError("subprocess gh should not be spawned when GH_TOKEN is set")
 
     monkeypatch.setattr(guard.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(guard, "run_captured", forbid_subprocess)
+    monkeypatch.setattr(guard, "run_typed_cache_gh_args", forbid_subprocess)
 
     listed = json.loads(
         guard.run_gh(

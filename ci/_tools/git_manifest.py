@@ -53,6 +53,14 @@ class DiffFilter(Enum):
     ALL = "all"
     ADDED_MODIFIED = "AM"
     ADDED_MODIFIED_RENAMED = "AMR"
+    ALL_CHANGES = "ACDMRTUXB"
+
+
+class GitConfigKey(Enum):
+    """Typed Git config keys permitted for automated CI commits."""
+
+    USER_NAME = "user.name"
+    USER_EMAIL = "user.email"
 
 
 class LsFilesScope(Enum):
@@ -184,6 +192,18 @@ class RevParseGitDirRequest:
 
 
 @dataclass(frozen=True)
+class RevParseAbsoluteGitDirRequest:
+    """Resolve the repository's absolute ``.git`` directory."""
+
+
+@dataclass(frozen=True)
+class RevParseGitCommonDirRequest:
+    """Resolve the repository's common ``.git`` directory shared across worktrees."""
+
+    absolute: bool = False
+
+
+@dataclass(frozen=True)
 class RevParseCurrentBranchRequest:
     """Resolve current checked-out branch name via ``--abbrev-ref HEAD``."""
 
@@ -196,11 +216,25 @@ class RevParseRequest:
 
 
 @dataclass(frozen=True)
+class RevParseVerifyRequest:
+    """Resolve a revision expression via ``rev-parse --verify <rev>``."""
+
+    rev: Revision
+
+
+@dataclass(frozen=True)
 class RevParseVerifyCommitRequest:
     """Verify whether a revision resolves to a local commit object."""
 
     rev: Revision
     quiet: bool = True
+
+
+@dataclass(frozen=True)
+class CatFileCommitExistsRequest:
+    """Check whether ``<rev>^{commit}`` exists in the local object store."""
+
+    rev: Revision
 
 
 @dataclass(frozen=True)
@@ -309,11 +343,42 @@ class CatFileBatchRequest:
 
 
 @dataclass(frozen=True)
+class ArchiveTarRequest:
+    """Export a commit tree as an uncompressed tar stream via ``git archive``."""
+
+    rev: Revision
+
+
+@dataclass(frozen=True)
+class LogTimestampsAuthorsRequest:
+    """Read commit ``%at|%ae`` lines via ``git log -n<limit>``."""
+
+    ref: Revision
+    limit: int
+
+
+@dataclass(frozen=True)
+class DiffCachedQuietRequest:
+    """Check whether staged index changes exist via ``git diff --cached --quiet``."""
+
+
+@dataclass(frozen=True)
 class LsRemoteTagRequest:
     """Query a remote for a tag (both peeled ``^{}`` and direct refs)."""
 
     remote: RemoteName
     tag: TagName
+
+
+@dataclass(frozen=True)
+class LsRemoteRefRequest:
+    """Query a remote or repository URL for a ref/tag with optional ``--exit-code``."""
+
+    remote: RemoteName
+    ref: RefSpec
+    tags_only: bool = False
+    exit_code: bool = True
+    include_peeled: bool = False
 
 
 @dataclass(frozen=True)
@@ -324,6 +389,9 @@ class FetchRefRequest:
     ref: RefSpec
     no_tags: bool = True
     quiet: bool = True
+    depth: int | None = None
+    filter_blob_none: bool = False
+    end_of_options: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,11 +401,61 @@ class AmendCommitMessageRequest:
     message: str
 
 
+@dataclass(frozen=True)
+class RestorePathsRequest:
+    """Restore working-tree files from index via ``git restore -- <paths...>``."""
+
+    paths: tuple[RepoRelPath, ...]
+
+
+@dataclass(frozen=True)
+class CheckoutBranchRequest:
+    """Create or reset a local branch via ``git checkout -B <branch>``."""
+
+    branch: RefSpec
+    force_create: bool = True
+
+
+@dataclass(frozen=True)
+class StagePathsRequest:
+    """Stage repository paths via ``git add <paths...>``."""
+
+    paths: tuple[RepoRelPath, ...]
+
+
+@dataclass(frozen=True)
+class CreateCommitRequest:
+    """Create a commit with ``git commit -m <message>``."""
+
+    message: str
+
+
+@dataclass(frozen=True)
+class PushRefRequest:
+    """Push a refspec to a remote with optional ``--force-with-lease``."""
+
+    remote: RemoteName
+    refspec: RefSpec
+    force_with_lease: bool = True
+
+
+@dataclass(frozen=True)
+class SetConfigRequest:
+    """Set a repository-local Git config key."""
+
+    key: GitConfigKey
+    value: str
+
+
 GitRequest = (
     RevParseGitDirRequest
+    | RevParseAbsoluteGitDirRequest
+    | RevParseGitCommonDirRequest
     | RevParseCurrentBranchRequest
     | RevParseRequest
+    | RevParseVerifyRequest
     | RevParseVerifyCommitRequest
+    | CatFileCommitExistsRequest
     | SymbolicRefRequest
     | MergeBaseRequest
     | IsAncestorRequest
@@ -347,13 +465,23 @@ GitRequest = (
     | WorktreeStatusRequest
     | DiffNamesRequest
     | DiffNameStatusRequest
+    | DiffCachedQuietRequest
     | LsFilesRequest
     | LsTreeRecursiveRequest
     | GrepFilesWithMatchesRequest
     | CatFileBatchRequest
+    | ArchiveTarRequest
+    | LogTimestampsAuthorsRequest
     | LsRemoteTagRequest
+    | LsRemoteRefRequest
     | FetchRefRequest
     | AmendCommitMessageRequest
+    | RestorePathsRequest
+    | CheckoutBranchRequest
+    | StagePathsRequest
+    | CreateCommitRequest
+    | PushRefRequest
+    | SetConfigRequest
 )
 
 
@@ -382,8 +510,15 @@ def _diff_filter_arg(diff_filter: DiffFilter) -> tuple[str, ...]:
             return ("--diff-filter=AM",)
         case DiffFilter.ADDED_MODIFIED_RENAMED:
             return ("--diff-filter=AMR",)
+        case DiffFilter.ALL_CHANGES:
+            return ("--diff-filter=ACDMRTUXB",)
         case _:
             assert_never(diff_filter)
+
+
+# stringly: edge
+def _git_config_key_wire(key: GitConfigKey) -> str:
+    return key.value
 
 
 def _diff_range_args(
@@ -456,9 +591,13 @@ class _RenderedGitOp:
 
 _RevOrRefRequest = (
     RevParseGitDirRequest
+    | RevParseAbsoluteGitDirRequest
+    | RevParseGitCommonDirRequest
     | RevParseCurrentBranchRequest
     | RevParseRequest
+    | RevParseVerifyRequest
     | RevParseVerifyCommitRequest
+    | CatFileCommitExistsRequest
     | SymbolicRefRequest
     | MergeBaseRequest
     | IsAncestorRequest
@@ -471,31 +610,102 @@ _ContentRequest = (
     | LsTreeRecursiveRequest
     | GrepFilesWithMatchesRequest
     | CatFileBatchRequest
+    | ArchiveTarRequest
+    | LogTimestampsAuthorsRequest
 )
 
 _DiffOrWorktreeRequest = (
-    WorktreeStatusRequest | DiffNamesRequest | DiffNameStatusRequest | LsFilesRequest
+    WorktreeStatusRequest
+    | DiffNamesRequest
+    | DiffNameStatusRequest
+    | DiffCachedQuietRequest
+    | LsFilesRequest
 )
 
 _RemoteOrMutationRequest = (
-    LsRemoteTagRequest | FetchRefRequest | AmendCommitMessageRequest
+    LsRemoteTagRequest
+    | LsRemoteRefRequest
+    | FetchRefRequest
+    | AmendCommitMessageRequest
+    | RestorePathsRequest
+    | CheckoutBranchRequest
+    | StagePathsRequest
+    | CreateCommitRequest
+    | PushRefRequest
+    | SetConfigRequest
 )
 
 
-def _render_rev_or_ref(request: _RevOrRefRequest) -> _RenderedGitOp:
+_RevParseRequest = (
+    RevParseGitDirRequest
+    | RevParseAbsoluteGitDirRequest
+    | RevParseGitCommonDirRequest
+    | RevParseCurrentBranchRequest
+    | RevParseRequest
+    | RevParseVerifyRequest
+    | RevParseVerifyCommitRequest
+)
+
+_RefProbeRequest = (
+    CatFileCommitExistsRequest
+    | SymbolicRefRequest
+    | MergeBaseRequest
+    | IsAncestorRequest
+)
+
+_RemoteRequest = (
+    LsRemoteTagRequest | LsRemoteRefRequest | FetchRefRequest | PushRefRequest
+)
+
+_MutationRequest = (
+    AmendCommitMessageRequest
+    | RestorePathsRequest
+    | CheckoutBranchRequest
+    | StagePathsRequest
+    | CreateCommitRequest
+    | SetConfigRequest
+)
+
+
+def _render_rev_parse(request: _RevParseRequest) -> _RenderedGitOp:
     match request:
         case RevParseGitDirRequest():
             return _RenderedGitOp("rev_parse_git_dir", ("rev-parse", "--git-dir"))
+        case RevParseAbsoluteGitDirRequest():
+            return _RenderedGitOp(
+                "rev_parse_absolute_git_dir", ("rev-parse", "--absolute-git-dir")
+            )
+        case RevParseGitCommonDirRequest(absolute=absolute):
+            args = (
+                ("rev-parse", "--path-format=absolute", "--git-common-dir")
+                if absolute
+                else ("rev-parse", "--git-common-dir")
+            )
+            return _RenderedGitOp("rev_parse_git_common_dir", args)
         case RevParseCurrentBranchRequest():
             return _RenderedGitOp(
                 "current_branch", ("rev-parse", "--abbrev-ref", "HEAD")
             )
         case RevParseRequest(rev=rev):
             return _RenderedGitOp("rev_parse", ("rev-parse", rev.value))
+        case RevParseVerifyRequest(rev=rev):
+            return _RenderedGitOp(
+                "rev_parse_verify", ("rev-parse", "--verify", rev.value)
+            )
         case RevParseVerifyCommitRequest(rev=rev, quiet=quiet):
             flags = ("--verify", "--quiet") if quiet else ("--verify",)
             return _RenderedGitOp(
                 "verify_commit", ("rev-parse", *flags, f"{rev.value}^{{commit}}")
+            )
+        case _:
+            assert_never(request)
+
+
+def _render_ref_probe(request: _RefProbeRequest) -> _RenderedGitOp:
+    match request:
+        case CatFileCommitExistsRequest(rev=rev):
+            return _RenderedGitOp(
+                "cat_file_commit_exists", ("cat-file", "-e", f"{rev.value}^{{commit}}")
             )
         case SymbolicRefRequest(rev=rev):
             return _RenderedGitOp(
@@ -509,6 +719,12 @@ def _render_rev_or_ref(request: _RevOrRefRequest) -> _RenderedGitOp:
             )
         case _:
             assert_never(request)
+
+
+def _render_rev_or_ref(request: _RevOrRefRequest) -> _RenderedGitOp:
+    if isinstance(request, _RevParseRequest):
+        return _render_rev_parse(request)
+    return _render_ref_probe(request)
 
 
 def _render_content(request: _ContentRequest) -> _RenderedGitOp:
@@ -542,6 +758,17 @@ def _render_content(request: _ContentRequest) -> _RenderedGitOp:
                 binary=True,
                 stdin_data=payload,
             )
+        case ArchiveTarRequest(rev=rev):
+            return _RenderedGitOp(
+                "archive_tar",
+                ("archive", "--format=tar", rev.value),
+                binary=True,
+            )
+        case LogTimestampsAuthorsRequest(ref=ref, limit=limit):
+            return _RenderedGitOp(
+                "log_timestamps_authors",
+                ("log", f"-n{limit}", "--format=%at|%ae", ref.value),
+            )
         case _:
             assert_never(request)
 
@@ -554,13 +781,43 @@ def _render_diff_or_worktree(request: _DiffOrWorktreeRequest) -> _RenderedGitOp:
             return _RenderedGitOp("diff_names", _render_diff_names(request))
         case DiffNameStatusRequest():
             return _RenderedGitOp("diff_name_status", _render_diff_name_status(request))
+        case DiffCachedQuietRequest():
+            return _RenderedGitOp("diff_cached_quiet", ("diff", "--cached", "--quiet"))
         case LsFilesRequest():
             return _RenderedGitOp("ls_files", _render_ls_files(request))
         case _:
             assert_never(request)
 
 
-def _render_remote_or_mutation(request: _RemoteOrMutationRequest) -> _RenderedGitOp:
+def _render_ls_remote_ref(request: LsRemoteRefRequest) -> _RenderedGitOp:
+    args: list[str] = ["ls-remote"]
+    if request.exit_code:
+        args.append("--exit-code")
+    if request.tags_only:
+        args.append("--tags")
+    args.extend((request.remote.value, request.ref.value))
+    if request.include_peeled:
+        args.append(f"{request.ref.value}^{{}}")
+    return _RenderedGitOp("ls_remote_ref", tuple(args))
+
+
+def _render_fetch_ref(request: FetchRefRequest) -> _RenderedGitOp:
+    args: list[str] = ["fetch"]
+    if request.no_tags:
+        args.append("--no-tags")
+    if request.quiet:
+        args.append("--quiet")
+    if request.depth is not None:
+        args.append(f"--depth={request.depth}")
+    if request.filter_blob_none:
+        args.append("--filter=blob:none")
+    if request.end_of_options:
+        args.append("--")
+    args.extend((request.remote.value, request.ref.value))
+    return _RenderedGitOp("fetch_ref", tuple(args))
+
+
+def _render_remote(request: _RemoteRequest) -> _RenderedGitOp:
     match request:
         case LsRemoteTagRequest(remote=remote, tag=tag):
             return _RenderedGitOp(
@@ -573,22 +830,54 @@ def _render_remote_or_mutation(request: _RemoteOrMutationRequest) -> _RenderedGi
                     f"refs/tags/{tag.value}",
                 ),
             )
-        case FetchRefRequest(remote=remote, ref=ref, no_tags=no_tags, quiet=quiet):
-            args: list[str] = ["fetch"]
-            if no_tags:
-                args.append("--no-tags")
-            if quiet:
-                args.append("--quiet")
-            args.extend((remote.value, ref.value))
-            return _RenderedGitOp("fetch_ref", tuple(args))
+        case LsRemoteRefRequest():
+            return _render_ls_remote_ref(request)
+        case FetchRefRequest():
+            return _render_fetch_ref(request)
+        case PushRefRequest(
+            remote=remote, refspec=refspec, force_with_lease=force_with_lease
+        ):
+            args = ["push"]
+            if force_with_lease:
+                args.append("--force-with-lease")
+            args.extend((remote.value, refspec.value))
+            return _RenderedGitOp("push_ref", tuple(args))
+        case _:
+            assert_never(request)
+
+
+def _render_mutation(request: _MutationRequest) -> _RenderedGitOp:
+    match request:
         case AmendCommitMessageRequest(message=msg):
             return _RenderedGitOp(
                 "amend_commit_message",
                 ("commit", "--amend", "--quiet", "-F", "-"),
                 stdin_data=msg,
             )
+        case RestorePathsRequest(paths=paths):
+            return _RenderedGitOp(
+                "restore_paths",
+                ("restore", "--", *(p.value for p in paths)),
+            )
+        case CheckoutBranchRequest(branch=branch, force_create=force_create):
+            flag = "-B" if force_create else "-b"
+            return _RenderedGitOp("checkout_branch", ("checkout", flag, branch.value))
+        case StagePathsRequest(paths=paths):
+            return _RenderedGitOp("stage_paths", ("add", *(p.value for p in paths)))
+        case CreateCommitRequest(message=message):
+            return _RenderedGitOp("create_commit", ("commit", "-m", message))
+        case SetConfigRequest(key=key, value=value):
+            return _RenderedGitOp(
+                "set_config", ("config", _git_config_key_wire(key), value)
+            )
         case _:
             assert_never(request)
+
+
+def _render_remote_or_mutation(request: _RemoteOrMutationRequest) -> _RenderedGitOp:
+    if isinstance(request, _RemoteRequest):
+        return _render_remote(request)
+    return _render_mutation(request)
 
 
 def _render_operation(request: GitRequest) -> _RenderedGitOp:

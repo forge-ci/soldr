@@ -44,12 +44,25 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitOptions,
+    GitRemoteClient,
+    OptionalLocks,
+    ProbeDeadline,
+    RefSpec,
+    RemoteName,
+    RepositoryTrust,
+    Revision,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 PR_ATTEST_JOB_NAME = "pr-attest"
@@ -511,55 +524,35 @@ def verify_run_pr_attest_success(
         )
 
 
-def _git_run(repo: Path, *args: str) -> str:
-    proc = run_captured(
-        ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-        cwd=repo,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if proc.returncode != 0:
-        raise ValueError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
-    return proc.stdout
-
-
 def ensure_commit_object_without_checkout(
     repo: Path, head_sha: str, *, fetch_remote: bool = True
 ) -> None:
     """Ensure `head_sha` exists in git object DB via blobless fetch — NEVER checks out fork code."""
-    probe = run_captured(
-        [
-            "git",
-            "-c",
-            "safe.directory=*",
-            "--no-optional-locks",
-            "cat-file",
-            "-e",
-            f"{head_sha}^{{commit}}",
-        ],
-        cwd=repo,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if probe.returncode == 0:
+    git = GitClient.for_attestation(repo)
+    if git.commit_object_exists(Revision(head_sha)):
         return
     if not fetch_remote:
         raise ValueError(f"commit object {head_sha[:12]} is not present in git store")
-    _git_run(
+    remote_client = GitRemoteClient(
         repo,
-        "fetch",
-        "--no-tags",
-        "--depth=1",
-        "--filter=blob:none",
-        "origin",
-        head_sha,
+        GitOptions(
+            trust=RepositoryTrust.WORKSPACE,
+            locks=OptionalLocks.DISABLED,
+            deadline=ProbeDeadline.BATCH,
+        ),
     )
+    fetch_out = remote_client.fetch_ref(
+        RemoteName("origin"),
+        RefSpec(head_sha),
+        no_tags=True,
+        quiet=False,
+        depth=1,
+        filter_blob_none=True,
+    )
+    if fetch_out.returncode != 0:
+        raise ValueError(
+            f"git fetch origin {head_sha[:12]} failed: {fetch_out.stderr.strip()}"
+        )
 
 
 class _SurfaceDefLike(Protocol):
@@ -743,7 +736,14 @@ def sign_pr_attestation(
     ensure_commit_object_without_checkout(
         repo, normalized_sha, fetch_remote=fetch_remote
     )
-    local_tree = _git_run(repo, "rev-parse", f"{normalized_sha}^{{tree}}").strip()
+    try:
+        local_tree = GitClient.for_attestation(repo).rev_parse(
+            Revision(f"{normalized_sha}^{{tree}}")
+        )
+    except GitError as exc:
+        raise ValueError(
+            f"git rev-parse {normalized_sha}^{{tree}} failed: {exc.detail}"
+        ) from exc
     if local_tree != commit_truth.head_tree:
         raise ValueError(
             f"git tree mismatch: fetched {local_tree[:12]} != API {commit_truth.head_tree[:12]}"

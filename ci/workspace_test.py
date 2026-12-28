@@ -31,13 +31,20 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, MutableMapping
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- script-relative import precedes this
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+)
+
 # pylint: disable-next=wrong-import-position
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     changed_paths,
@@ -591,13 +598,15 @@ def host_environment(
 
 
 def absolute_git_dir(repo: Path) -> Path:
-    """``git rev-parse --absolute-git-dir``, captured through a file."""
-    with tempfile.TemporaryFile(mode="w+") as out:
-        subprocess.run(
-            ["git", "rev-parse", "--absolute-git-dir"], cwd=repo, check=True, stdout=out
-        )
-        out.seek(0)
-        return Path(out.read().strip())
+    """``git rev-parse --absolute-git-dir`` via typed ``GitClient``."""
+    try:
+        return GitClient(
+            repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        ).absolute_git_dir()
+    except GitError as exc:
+        raise subprocess.CalledProcessError(
+            exc.returncode or 1, ["rev-parse", "--absolute-git-dir"], stderr=exc.detail
+        ) from exc
 
 
 def prepare_host(repo: Path) -> HostRun:

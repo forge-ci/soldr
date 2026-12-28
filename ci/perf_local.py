@@ -45,7 +45,16 @@ from pathlib import Path
 from typing import Iterator, TypedDict
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitOptions,
+    OptionalLocks,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -495,17 +504,11 @@ def retain_debug_trace(runner: Runner) -> None:
 
 def shared_source_root(repo_root: Path) -> Path:
     """Return the checkout root whose .git directory owns all worktrees."""
-    out = run_captured(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if out.returncode == 0:
-        common = Path(out.stdout.strip()).resolve()
-        if common.name == ".git":
-            return common.parent
+    common = GitClient(
+        repo_root, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).git_common_dir(absolute=True)
+    if common is not None and common.name == ".git":
+        return common.parent
     return repo_root.resolve()
 
 

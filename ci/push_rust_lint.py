@@ -22,6 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import assert_never, cast
 
+from _tools import GitClient  # noqa: E402  # pylint: disable=wrong-import-position
 from crate_graph import changed_paths
 from cross_dylint import dylint_target_flags, reaches_rust_compile, skip_reason
 from lint_bootstrap_retention import use_bootstrap_root
@@ -1026,37 +1027,11 @@ def needs_source_soldr(
 
 def _git_common_dir(repo_root: Path) -> Path | None:
     """Resolve the canonical git common-dir shared across linked worktrees."""
-    argv = [
-        "git",
-        "-c",
-        "safe.directory=*",
-        "--no-optional-locks",
-        "rev-parse",
-        "--git-common-dir",
-    ]
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.run(
-                argv,
-                cwd=repo_root,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                check=False,
-            )
-            if proc.returncode != 0:
-                return None
-            out.seek(0)
-            raw = out.read().decode("utf-8", errors="replace").strip()
+        resolved = GitClient.for_attestation(repo_root).git_common_dir(absolute=False)
     except OSError:
         return None
-    if not raw:
-        return None
-    candidate = Path(raw)
-    if not candidate.is_absolute():
-        candidate = repo_root / candidate
-    resolved = candidate.resolve()
-    return resolved if resolved.is_dir() else None
+    return resolved if resolved is not None and resolved.is_dir() else None
 
 
 def _bootstrap_cache_base(env: Mapping[str, str]) -> Path:

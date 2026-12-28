@@ -41,7 +41,31 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AssetPattern,
+    CommitId,
+    GhOptions,
+    GitHubManifest,
+    ReleaseJsonField,
+    RepoSlug,
+    TagName,
+)
+from _tools.github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    ApiGetTagRefRequest,
+    ApiListReleasesNdjsonRequest,
+    CreateReleaseRequest,
+    CreateTagRefRequest,
+    DeleteReleaseRequest,
+    DownloadReleaseAssetRequest,
+    PublishReleaseRequest,
+    UploadReleaseAssetsRequest,
+    ViewReleaseRequest,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -260,10 +284,13 @@ def _parse_release_view(payload: str) -> ReleaseView:
 
 
 class GhClient:
-    """Typed GitHub CLI client wrapping an injectable `GhRunner`."""
+    """Typed GitHub CLI client wrapping an injectable `GhRunner` via `GitHubManifest`."""
 
     def __init__(self, run: GhRunner = default_runner) -> None:
         self._run = run
+
+    def _manifest(self, repo: str) -> GitHubManifest:
+        return GitHubManifest(GhOptions(repo=RepoSlug.parse(repo)))
 
     def _call(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         completed = self._run(args)
@@ -277,57 +304,40 @@ class GhClient:
         return completed.stdout
 
     def get_tag_ref(self, repo: str, tag: str) -> subprocess.CompletedProcess[str]:
-        return self._call(["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"])
+        plan = self._manifest(repo).render_read(ApiGetTagRefRequest(tag=TagName(tag)))
+        return self._call(plan.argv)
 
     def create_tag_ref(
         self, repo: str, tag: str, sha: str
     ) -> subprocess.CompletedProcess[str]:
-        return self._call(
-            [
-                "gh",
-                "api",
-                f"repos/{repo}/git/refs",
-                "-X",
-                "POST",
-                "-f",
-                f"ref=refs/tags/{tag}",
-                "-f",
-                f"sha={sha}",
-            ]
+        plan = self._manifest(repo).render_mutation(
+            CreateTagRefRequest(tag=TagName(tag), sha=CommitId(sha))
         )
+        return self._call(plan.argv)
 
     def view_release(self, repo: str, tag: str) -> ReleaseView | None:
-        completed = self._call(
-            [
-                "gh",
-                "release",
-                "view",
-                tag,
-                "--repo",
-                repo,
-                "--json",
-                "isDraft,assets",
-            ]
+        plan = self._manifest(repo).render_read(
+            ViewReleaseRequest(
+                tag=TagName(tag),
+                json_fields=(ReleaseJsonField.IS_DRAFT, ReleaseJsonField.ASSETS),
+            )
         )
+        completed = self._call(plan.argv)
         if completed.returncode != 0:
             return None
         return _parse_release_view(completed.stdout)
 
     def download_asset(self, repo: str, tag: str, pattern: str, workdir: Path) -> None:
+        plan = self._manifest(repo).render_read(
+            DownloadReleaseAssetRequest(
+                tag=TagName(tag),
+                pattern=AssetPattern(pattern),
+                dest_dir=workdir,
+                clobber=True,
+            )
+        )
         self._checked(
-            [
-                "gh",
-                "release",
-                "download",
-                tag,
-                "--repo",
-                repo,
-                "--pattern",
-                pattern,
-                "--dir",
-                str(workdir),
-                "--clobber",
-            ],
+            plan.argv,
             context=f"failed to download asset {pattern} from release {tag}",
         )
 
@@ -340,86 +350,69 @@ class GhClient:
         *,
         built_by: str,
     ) -> None:
+        plan = self._manifest(repo).render_mutation(
+            CreateReleaseRequest(
+                tag=TagName(tag),
+                title=f"soldr dev build {sha[:12]}",
+                target_sha=CommitId(sha),
+                assets=tuple(Path(f) for f in files),
+                draft=True,
+                generate_notes=False,
+                prerelease=True,
+                latest=False,
+                notes=(
+                    f"Dev-channel build of {sha} for commit pins. Not a release: "
+                    "not on PyPI, npm or crates.io, never latest.\n\n"
+                    f"built_by: {built_by}\n"
+                ),
+            )
+        )
         self._checked(
-            [
-                "gh",
-                "release",
-                "create",
-                tag,
-                *files,
-                "--repo",
-                repo,
-                "--draft",
-                "--target",
-                sha,
-                "--prerelease",
-                "--latest=false",
-                "--title",
-                f"soldr dev build {sha[:12]}",
-                "--notes",
-                f"Dev-channel build of {sha} for commit pins. Not a release: "
-                "not on PyPI, npm or crates.io, never latest.\n\n"
-                f"built_by: {built_by}\n",
-            ],
+            plan.argv,
             context=f"failed to create draft release {tag}",
         )
 
     def upload_release_assets(self, repo: str, tag: str, files: Sequence[str]) -> None:
+        plan = self._manifest(repo).render_mutation(
+            UploadReleaseAssetsRequest(
+                tag=TagName(tag),
+                assets=tuple(Path(f) for f in files),
+                clobber=True,
+            )
+        )
         self._checked(
-            [
-                "gh",
-                "release",
-                "upload",
-                tag,
-                *files,
-                "--repo",
-                repo,
-                "--clobber",
-            ],
+            plan.argv,
             context=f"failed to upload assets to draft release {tag}",
         )
 
     def publish_release(self, repo: str, tag: str) -> None:
+        plan = self._manifest(repo).render_mutation(
+            PublishReleaseRequest(
+                tag=TagName(tag),
+                prerelease=True,
+                latest=False,
+            )
+        )
         self._checked(
-            [
-                "gh",
-                "release",
-                "edit",
-                tag,
-                "--repo",
-                repo,
-                "--draft=false",
-                "--prerelease",
-                "--latest=false",
-            ],
+            plan.argv,
             context=f"failed to publish draft release {tag}",
         )
 
     def list_releases_ndjson(self, repo: str) -> str:
+        plan = self._manifest(repo).render_read(
+            ApiListReleasesNdjsonRequest(per_page=100)
+        )
         return self._checked(
-            [
-                "gh",
-                "api",
-                "--paginate",
-                f"repos/{repo}/releases?per_page=100",
-                "--jq",
-                ".[] | {tag_name, prerelease, created_at}",
-            ],
+            plan.argv,
             context=f"failed to list releases for {repo}",
         )
 
     def delete_release(self, repo: str, tag: str) -> None:
+        plan = self._manifest(repo).render_mutation(
+            DeleteReleaseRequest(tag=TagName(tag), yes=True, cleanup_tag=True)
+        )
         self._checked(
-            [
-                "gh",
-                "release",
-                "delete",
-                tag,
-                "--repo",
-                repo,
-                "--yes",
-                "--cleanup-tag",
-            ],
+            plan.argv,
             context=f"failed to prune release {tag}",
         )
 

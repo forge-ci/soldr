@@ -9,9 +9,7 @@ one silently, and a lane would then skip work its inputs can reach.
 
 from __future__ import annotations
 
-import subprocess
 import sys
-import tempfile
 import tomllib
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
@@ -19,7 +17,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffHead,
+    GitClient,
+    GitError,
+    HeadState,
+    Revision,
+    WorktreeState,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -185,42 +195,19 @@ def reverse_dependency_closure(root: Path, seeds: tuple[str, ...]) -> set[str]:
     return {n for n in names if dependency_closure(root, (n,)) & set(seeds)}
 
 
-def _git(root: Path, *args: str) -> str:
-    """git stdout via a temporary file (PY-003: no pipe capture).
-
-    `safe.directory` lets the bosn container (root) read the host user's
-    checkout; `--no-optional-locks` keeps `status` from rewriting the index
-    as root.
-    """
-    argv = ["git", "-c", "safe.directory=*", "--no-optional-locks", *args]
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.run(argv, cwd=root, stdout=out, stderr=err, check=False)
-        out.seek(0)
-        stdout = out.read().decode("utf-8", errors="replace")
-        if proc.returncode != 0:
-            err.seek(0)
-            stderr = err.read().decode("utf-8", errors="replace")
-            raise subprocess.CalledProcessError(
-                proc.returncode, argv, output=stdout, stderr=stderr
-            )
-        return stdout
-
-
 def _is_detached_head(root: Path) -> bool:
     try:
-        _git(root, "symbolic-ref", "--quiet", "HEAD")
-    except subprocess.CalledProcessError:
-        return True
-    except OSError:
+        return GitClient.for_attestation(root).head_state() is HeadState.DETACHED
+    except (GitError, OSError):
         return False
-    return False
 
 
 def _resolve_merge_base(root: Path, candidates: tuple[str, ...]) -> str | None:
+    git = GitClient.for_attestation(root)
     for ref in candidates:
         try:
-            base = _git(root, "merge-base", ref, "HEAD").strip()
-        except (OSError, subprocess.CalledProcessError):
+            base = git.merge_base(Revision(ref), Revision("HEAD")).value
+        except (GitError, ValueError, OSError):
             continue
         if base:
             return base
@@ -236,18 +223,21 @@ def changed_paths(
     """Paths changed between merge-base(configured base, HEAD) and HEAD, or None
     when that is undeterminable or the tree is dirty (soldr#5479)."""
     cfg = config if config is not None else BaseRefConfig.from_env(env)
+    git = GitClient.for_attestation(root)
     try:
-        dirty = _git(root, "status", "--porcelain")
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    if dirty.strip():
+        if git.worktree_state() is not WorktreeState.CLEAN:
+            return None
+    except (GitError, OSError):
         return None
     detached = _is_detached_head(root)
     base = _resolve_merge_base(root, candidate_base_refs(cfg, detached_head=detached))
     if base is None:
         return None
     try:
-        out = _git(root, "diff", "--name-only", "--no-renames", base, "HEAD")
-    except (OSError, subprocess.CalledProcessError):
+        return list(
+            git.diff_paths(
+                Revision(base), DiffHead(), nul_terminated=False, no_renames=True
+            )
+        )
+    except (GitError, ValueError, OSError):
         return None
-    return [ln for ln in out.splitlines() if ln]

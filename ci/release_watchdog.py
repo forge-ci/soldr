@@ -45,6 +45,17 @@ import fleet_patch_lease as _lease  # noqa: E402  # pylint: disable=wrong-import
 import pipeline_health as _ph  # noqa: E402  # pylint: disable=wrong-import-position
 import release_completeness as _comp  # noqa: E402  # pylint: disable=wrong-import-position
 import release_plan as _plan  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GhOptions,
+    GitHubError,
+    GitHubMutationClient,
+    GitHubReadClient,
+    IssueNumber,
+    IssueStateFilter,
+    RepoSlug,
+    WorkflowFile,
+    from_timed_runner,
+)
 
 from soldr._env import flag_value as _parse_bool_flag  # noqa: E402
 
@@ -280,6 +291,35 @@ def _write_canary_output(path: Path, run_canary: bool) -> None:
         fh.write(f"run_canary={'true' if run_canary else 'false'}\n")
 
 
+def _apply_watchdog_action(
+    gh_mut: GitHubMutationClient, action: WatchdogIssueAction
+) -> None:
+    match action.kind:
+        case WatchdogActionKind.NOOP:
+            pass
+        case WatchdogActionKind.OPEN_ISSUE:
+            try:
+                gh_mut.create_issue(action.title, action.body)
+            except GitHubError:
+                pass
+        case WatchdogActionKind.COMMENT_EXISTING:
+            if action.issue_number is not None:
+                try:
+                    gh_mut.comment_issue(IssueNumber(action.issue_number), action.body)
+                except GitHubError:
+                    pass
+        case WatchdogActionKind.CLOSE_RESOLVED:
+            if action.issue_number is not None:
+                try:
+                    gh_mut.close_issue(
+                        IssueNumber(action.issue_number), comment=action.body
+                    )
+                except GitHubError:
+                    pass
+        case _:
+            _assert_never(action.kind)
+
+
 def _run_watchdog(
     args: argparse.Namespace,
     *,
@@ -288,17 +328,17 @@ def _run_watchdog(
 ) -> int:
     now: datetime = clock()
     checked_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    release_out = runner(
-        [
-            "gh",
-            "api",
-            f"repos/{args.repo}/actions/workflows/auto-release.yml/runs?per_page=10",
-        ],
-        args.timeout,
+    gh_opts = GhOptions(repo=RepoSlug.parse(args.repo), timeout=args.timeout)
+    transport = from_timed_runner(runner, default_timeout=args.timeout)
+    gh_read = GitHubReadClient(gh_opts, transport=transport)
+    gh_mut = GitHubMutationClient(gh_opts, transport=transport)
+
+    release_raw = gh_read.api_list_workflow_runs_raw(
+        WorkflowFile("auto-release.yml"), per_page=10
     )
     runs = (
-        _ph.parse_workflow_runs(release_out.stdout, "auto-release.yml")
-        if release_out.returncode == 0
+        _ph.parse_workflow_runs(release_raw, "auto-release.yml")
+        if release_raw is not None
         else ()
     )
     lease_input = _lease.load_lease_input(args.lease_file, now=now)
@@ -309,14 +349,9 @@ def _run_watchdog(
             now=now,
         )
     )
-    issues_out = runner(
-        ["gh", "api", f"repos/{args.repo}/issues?state=open&per_page=100"],
-        args.timeout,
-    )
+    issues_raw = gh_read.api_list_issues_raw(state=IssueStateFilter.OPEN, per_page=100)
     existing = (
-        parse_existing_watchdog_issue(issues_out.stdout)
-        if issues_out.returncode == 0
-        else None
+        parse_existing_watchdog_issue(issues_raw) if issues_raw is not None else None
     )
     action = plan_watchdog_issue_action(
         WatchdogIssueInput(
@@ -342,56 +377,7 @@ def _run_watchdog(
         _write_canary_output(Path(github_output), run_canary)
 
     if not args.dry_run:
-        match action.kind:
-            case WatchdogActionKind.NOOP:
-                pass
-            case WatchdogActionKind.OPEN_ISSUE:
-                runner(
-                    [
-                        "gh",
-                        "issue",
-                        "create",
-                        "--repo",
-                        args.repo,
-                        "--title",
-                        action.title,
-                        "--body",
-                        action.body,
-                    ],
-                    args.timeout,
-                )
-            case WatchdogActionKind.COMMENT_EXISTING:
-                if action.issue_number is not None:
-                    runner(
-                        [
-                            "gh",
-                            "issue",
-                            "comment",
-                            str(action.issue_number),
-                            "--repo",
-                            args.repo,
-                            "--body",
-                            action.body,
-                        ],
-                        args.timeout,
-                    )
-            case WatchdogActionKind.CLOSE_RESOLVED:
-                if action.issue_number is not None:
-                    runner(
-                        [
-                            "gh",
-                            "issue",
-                            "close",
-                            str(action.issue_number),
-                            "--repo",
-                            args.repo,
-                            "--comment",
-                            action.body,
-                        ],
-                        args.timeout,
-                    )
-            case _:
-                _assert_never(action.kind)
+        _apply_watchdog_action(gh_mut, action)
 
     if args.fail_on_red and signal.level is _ph.SignalLevel.RED:
         return 2

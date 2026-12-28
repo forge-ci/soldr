@@ -8,6 +8,7 @@ Zero argv assembly lives here: every command is rendered exclusively by
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -20,10 +21,15 @@ from ._transport import (
 )
 from .git_manifest import (
     AmendCommitMessageRequest,
+    ArchiveTarRequest,
     CatFileBatchRequest,
+    CatFileCommitExistsRequest,
+    CheckoutBranchRequest,
     CommitId,
     CommitMessageRequest,
     CommitMetadataRequest,
+    CreateCommitRequest,
+    DiffCachedQuietRequest,
     DiffFilter,
     DiffHead,
     DiffNamesRequest,
@@ -32,29 +38,39 @@ from .git_manifest import (
     DiffTarget,
     DiffWorktree,
     FetchRefRequest,
+    GitConfigKey,
     GitManifest,
     GitOptions,
     GitRequest,
     GrepFilesWithMatchesRequest,
     IsAncestorRequest,
+    LogTimestampsAuthorsRequest,
     LsFilesRequest,
     LsFilesScope,
+    LsRemoteRefRequest,
     LsRemoteTagRequest,
     LsTreeRecursiveRequest,
     MergeBaseRequest,
     OptionalLocks,
     PathGlob,
     ProbeDeadline,
+    PushRefRequest,
     RefSpec,
     RemoteName,
     RepoRelPath,
     RepositoryTrust,
+    RestorePathsRequest,
     Revision,
+    RevParseAbsoluteGitDirRequest,
     RevParseCurrentBranchRequest,
+    RevParseGitCommonDirRequest,
     RevParseGitDirRequest,
     RevParseRequest,
     RevParseVerifyCommitRequest,
+    RevParseVerifyRequest,
+    SetConfigRequest,
     ShowBlobRequest,
+    StagePathsRequest,
     SymbolicRefRequest,
     TagName,
     WorktreeStatusRequest,
@@ -341,6 +357,32 @@ class GitClient(_GitClientBase):
         resolved = path.resolve()
         return resolved if resolved.is_dir() else None
 
+    def absolute_git_dir(self) -> Path:
+        out = _require_ok(
+            "rev_parse_absolute_git_dir",
+            self._execute(RevParseAbsoluteGitDirRequest()),
+        )
+        raw = out.stdout.strip()
+        if not raw:
+            raise GitError(
+                GitErrorKind.MALFORMED_OUTPUT,
+                "rev_parse_absolute_git_dir",
+                "empty --absolute-git-dir output",
+            )
+        return Path(raw)
+
+    def git_common_dir(self, *, absolute: bool = False) -> Path | None:
+        out = self._execute(RevParseGitCommonDirRequest(absolute=absolute))
+        if out.missing_executable or out.timed_out or out.returncode != 0:
+            return None
+        raw = out.stdout.strip()
+        if not raw:
+            return None
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self.root / path
+        return path.resolve()
+
     def current_branch(self) -> str:
         out = self._execute(RevParseCurrentBranchRequest())
         _check_transport_health("current_branch", out)
@@ -371,9 +413,28 @@ class GitClient(_GitClientBase):
         )
         return _decode_commit_id("verify_commit", out.stdout)
 
+    def rev_parse_verify(self, rev: Revision) -> str:
+        out = _require_ok(
+            "rev_parse_verify",
+            self._execute(RevParseVerifyRequest(rev=rev)),
+        )
+        value = out.stdout.strip()
+        if not value:
+            raise GitError(
+                GitErrorKind.MALFORMED_OUTPUT,
+                "rev_parse_verify",
+                f"empty rev-parse --verify output for {rev.value!r}",
+            )
+        return value
+
     def verify_commit_exists(self, rev: Revision) -> bool:
         out = self._execute(RevParseVerifyCommitRequest(rev=rev, quiet=True))
         _check_transport_health("verify_commit", out)
+        return out.returncode == 0
+
+    def commit_object_exists(self, rev: Revision) -> bool:
+        out = self._execute(CatFileCommitExistsRequest(rev=rev))
+        _check_transport_health("cat_file_commit_exists", out)
         return out.returncode == 0
 
     def symbolic_ref(self, rev: Revision) -> str | None:
@@ -581,6 +642,27 @@ class GitClient(_GitClientBase):
         )
         return out.stdout_bytes
 
+    def archive_tar_bytes(self, rev: Revision) -> bytes:
+        out = _require_ok("archive_tar", self._execute(ArchiveTarRequest(rev=rev)))
+        return out.stdout_bytes
+
+    def log_timestamps_authors_raw(self, ref: Revision, *, limit: int) -> ProcessOutput:
+        return self._execute(LogTimestampsAuthorsRequest(ref=ref, limit=limit))
+
+    def has_staged_changes(self) -> bool:
+        out = self._execute(DiffCachedQuietRequest())
+        _check_transport_health("diff_cached_quiet", out)
+        if out.returncode == 0:
+            return False
+        if out.returncode == 1:
+            return True
+        raise GitError(
+            GitErrorKind.EXIT_ERROR,
+            "diff_cached_quiet",
+            (out.stderr or out.stdout).strip() or f"exit {out.returncode}",
+            returncode=out.returncode,
+        )
+
 
 class GitRemoteClient(_GitClientBase):
     """Explicit remote-access Git client separated from local read-only probes."""
@@ -605,6 +687,42 @@ class GitRemoteClient(_GitClientBase):
         )
         return parse_ls_remote_tag(out.stdout)
 
+    def ls_remote_ref_exists(
+        self,
+        remote: RemoteName,
+        ref: RefSpec,
+        *,
+        tags_only: bool = False,
+    ) -> bool:
+        out = self._execute(
+            LsRemoteRefRequest(
+                remote=remote, ref=ref, tags_only=tags_only, exit_code=True
+            )
+        )
+        _check_transport_health("ls_remote_ref", out)
+        return out.returncode == 0
+
+    def ls_remote_ref_lines(
+        self,
+        remote: RemoteName,
+        ref: RefSpec,
+        *,
+        include_peeled: bool = True,
+    ) -> tuple[str, ...]:
+        out = _require_ok(
+            "ls_remote_ref",
+            self._execute(
+                LsRemoteRefRequest(
+                    remote=remote,
+                    ref=ref,
+                    tags_only=False,
+                    exit_code=True,
+                    include_peeled=include_peeled,
+                )
+            ),
+        )
+        return tuple(ln for ln in out.stdout.splitlines() if ln.strip())
+
     def fetch_ref(
         self,
         remote: RemoteName,
@@ -612,12 +730,41 @@ class GitRemoteClient(_GitClientBase):
         *,
         no_tags: bool = True,
         quiet: bool = True,
+        depth: int | None = None,
+        filter_blob_none: bool = False,
+        end_of_options: bool = False,
     ) -> ProcessOutput:
         out = self._execute(
-            FetchRefRequest(remote=remote, ref=ref, no_tags=no_tags, quiet=quiet)
+            FetchRefRequest(
+                remote=remote,
+                ref=ref,
+                no_tags=no_tags,
+                quiet=quiet,
+                depth=depth,
+                filter_blob_none=filter_blob_none,
+                end_of_options=end_of_options,
+            )
         )
         _check_transport_health("fetch_ref", out)
         return out
+
+    def push_ref(
+        self,
+        remote: RemoteName,
+        refspec: RefSpec,
+        *,
+        force_with_lease: bool = True,
+    ) -> None:
+        _require_ok(
+            "push_ref",
+            self._execute(
+                PushRefRequest(
+                    remote=remote,
+                    refspec=refspec,
+                    force_with_lease=force_with_lease,
+                )
+            ),
+        )
 
 
 class GitMutationClient(_GitClientBase):
@@ -627,6 +774,41 @@ class GitMutationClient(_GitClientBase):
         _require_ok(
             "amend_commit_message",
             self._execute(AmendCommitMessageRequest(message=message)),
+        )
+
+    def restore_paths(
+        self, paths: Sequence[RepoRelPath], *, check: bool = True
+    ) -> ProcessOutput:
+        out = self._execute(RestorePathsRequest(paths=tuple(paths)))
+        if check:
+            return _require_ok("restore_paths", out)
+        _check_transport_health("restore_paths", out)
+        return out
+
+    def checkout_branch(self, branch: RefSpec, *, force_create: bool = True) -> None:
+        _require_ok(
+            "checkout_branch",
+            self._execute(
+                CheckoutBranchRequest(branch=branch, force_create=force_create)
+            ),
+        )
+
+    def stage_paths(self, paths: Sequence[RepoRelPath]) -> None:
+        _require_ok(
+            "stage_paths",
+            self._execute(StagePathsRequest(paths=tuple(paths))),
+        )
+
+    def create_commit(self, message: str) -> None:
+        _require_ok(
+            "create_commit",
+            self._execute(CreateCommitRequest(message=message)),
+        )
+
+    def set_config(self, key: GitConfigKey, value: str) -> None:
+        _require_ok(
+            "set_config",
+            self._execute(SetConfigRequest(key=key, value=value)),
         )
 
 
@@ -641,6 +823,7 @@ __all__ = [
     "DiffTarget",
     "DiffWorktree",
     "GitClient",
+    "GitConfigKey",
     "GitError",
     "GitErrorKind",
     "GitManifest",

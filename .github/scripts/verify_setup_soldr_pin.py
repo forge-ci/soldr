@@ -9,13 +9,27 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Use typed Git client without an installed Python dependency.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitConfigKey,
+    GitMutationClient,
+    GitOptions,
+    GitRemoteClient,
+    OptionalLocks,
+    ProbeDeadline,
+    RefSpec,
+    RemoteName,
+    RepoRelPath,
+    from_completed_process_runner,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    checked_output,
-)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETUP_SOLDR_REPO = "https://github.com/zackees/setup-soldr.git"
@@ -44,21 +58,16 @@ SUBPROCESS_TIMEOUT_SECS = 300
 
 
 def resolve_setup_soldr_release_sha() -> str:
-    output = checked_output(
-        [
-            "git",
-            "ls-remote",
-            "--exit-code",
-            SETUP_SOLDR_REPO,
-            SETUP_SOLDR_RELEASE_REF,
-            f"{SETUP_SOLDR_RELEASE_REF}^{{}}",
-        ],
-        encoding="utf-8",
-        timeout=GIT_LS_REMOTE_TIMEOUT_SECS,
+    lines = GitRemoteClient(
+        REPO_ROOT,
+        GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+    ).ls_remote_ref_lines(
+        RemoteName(SETUP_SOLDR_REPO),
+        RefSpec(SETUP_SOLDR_RELEASE_REF),
+        include_peeled=True,
     )
-    assert isinstance(output, str), "UTF-8 capture must return text"
     refs: dict[str, str] = {}
-    for line in output.splitlines():
+    for line in lines:
         sha, ref = line.split(maxsplit=1)
         refs[ref] = sha
     return refs.get(f"{SETUP_SOLDR_RELEASE_REF}^{{}}", refs[SETUP_SOLDR_RELEASE_REF])
@@ -158,23 +167,23 @@ def create_or_update_pin_pr(
 
     update_workflow_pins(repo_root, current_release_sha)
     ensure_git_identity(repo_root)
-    run(["git", "checkout", "-B", branch], cwd=repo_root)
-    run(["git", "add", ".github/workflows"], cwd=repo_root)
-    if (
-        run(
-            ["git", "diff", "--cached", "--quiet"], cwd=repo_root, check=False
-        ).returncode
-        == 0
-    ):
+    transport = from_completed_process_runner(
+        lambda argv: run(list(argv), cwd=repo_root, check=False)
+    )
+    git_opts = GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH)
+    git_read = GitClient(repo_root, git_opts, transport=transport)
+    git_mut = GitMutationClient(repo_root, git_opts, transport=transport)
+    git_remote = GitRemoteClient(repo_root, git_opts, transport=transport)
+    git_mut.checkout_branch(RefSpec(branch), force_create=True)
+    git_mut.stage_paths((RepoRelPath(".github/workflows"),))
+    if not git_read.has_staged_changes():
         print("setup-soldr pins already match after rewrite; no update commit needed.")
     else:
-        run(
-            ["git", "commit", "-m", "ci: update setup-soldr workflow pins to v0"],
-            cwd=repo_root,
-        )
-    run(
-        ["git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}"],
-        cwd=repo_root,
+        git_mut.create_commit("ci: update setup-soldr workflow pins to v0")
+    git_remote.push_ref(
+        RemoteName("origin"),
+        RefSpec(f"HEAD:refs/heads/{branch}"),
+        force_with_lease=True,
     )
 
     pr_url = ensure_update_pr(
@@ -218,15 +227,17 @@ def update_workflow_pins(repo_root: Path, current_release_sha: str) -> None:
 
 
 def ensure_git_identity(repo_root: Path) -> None:
-    run(["git", "config", "user.name", "github-actions[bot]"], cwd=repo_root)
-    run(
-        [
-            "git",
-            "config",
-            "user.email",
-            "41898282+github-actions[bot]@users.noreply.github.com",
-        ],
-        cwd=repo_root,
+    transport = from_completed_process_runner(
+        lambda argv: run(list(argv), cwd=repo_root, check=False)
+    )
+    git_mut = GitMutationClient(
+        repo_root,
+        GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+        transport=transport,
+    )
+    git_mut.set_config(GitConfigKey.USER_NAME, "github-actions[bot]")
+    git_mut.set_config(
+        GitConfigKey.USER_EMAIL, "41898282+github-actions[bot]@users.noreply.github.com"
     )
 
 

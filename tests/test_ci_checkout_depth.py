@@ -74,6 +74,11 @@ ENV_ADAPTER_FILES = {
     "src/soldr/_process.py",
 }
 
+TOOLS_ADAPTER_FILES = {
+    "src/soldr/_async_process.py",
+    "ci/_tools",
+}
+
 
 def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     ci_mode_steps = _job("ci.yml", "ci-mode")["steps"]
@@ -92,6 +97,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
         *ENV_ADAPTER_FILES,
+        *TOOLS_ADAPTER_FILES,
     }
 
     selector_step = next(
@@ -114,6 +120,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         "ci/python_test_attestation.py",
         "ci/rust_attestation.py",
         *ENV_ADAPTER_FILES,
+        *TOOLS_ADAPTER_FILES,
     }
     assert selector.get("sparse-checkout-cone-mode") is False
 
@@ -183,7 +190,10 @@ def test_path_selection_script_runs_from_declared_sparse_checkout(
         source = REPO_ROOT / relative
         destination = tmp_path / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if source.is_dir():
+            shutil.copytree(source, destination)
+        else:
+            shutil.copyfile(source, destination)
     result = run_captured(
         [
             sys.executable,
@@ -218,6 +228,7 @@ def test_path_selection_script_runs_from_declared_sparse_checkout(
                 ".github/scripts/ci_plan.py",
                 ".github/scripts/ci_path_policy.py",
                 *ENV_ADAPTER_FILES,
+                *TOOLS_ADAPTER_FILES,
                 ".github/scripts/ci_failure_reasons.py",
                 ".github/scripts/ci_full_coverage.py",
                 ".github/scripts/ci_mode.py",
@@ -257,7 +268,10 @@ def test_ci_summary_purge_script_runs_from_declared_sparse_checkout(
         source = REPO_ROOT / relative
         destination = tmp_path / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if source.is_dir():
+            shutil.copytree(source, destination)
+        else:
+            shutil.copyfile(source, destination)
     script = tmp_path / ".github/scripts/forge_artifact_transfer.py"
     assert script.is_file(), (
         "forge_artifact_transfer.py missing from ci-summary sparse-checkout"

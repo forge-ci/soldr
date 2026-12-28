@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import cast
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitOptions,
+    OptionalLocks,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -448,16 +457,11 @@ def _acceptance() -> int:  # noqa: C901
     if mode not in {"full", "sibling-diagnostic"}:
         print(f"error: unsupported Dylint acceptance mode: {mode}", file=sys.stderr)
         return 5
-    common_dir = run_captured(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    common = Path(common_dir.stdout.strip()).resolve()
+    common = GitClient(
+        ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).git_common_dir(absolute=True)
     source_root = (
-        common.parent if common_dir.returncode == 0 and common.name == ".git" else ROOT
+        common.parent if common is not None and common.name == ".git" else ROOT
     )
     perf_local = runpy.run_path(str(ROOT / "ci" / "perf_local.py"))
     runner = perf_local["runner_for"](source_root)

@@ -156,6 +156,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
             ci/cache-ownership.json
           sparse-checkout-cone-mode: false
       - name: Compute CI Pre job plan
@@ -210,6 +212,8 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
             ci/cache-ownership.json
           sparse-checkout-cone-mode: false
       - name: Compute CI Pre job plan
