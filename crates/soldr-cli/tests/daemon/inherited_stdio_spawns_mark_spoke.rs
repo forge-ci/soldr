@@ -21,7 +21,7 @@ use crate::common;
 const MUST_MARK: &[(&str, &str, &str)] = &[
     (
         "crates/soldr-cli/src/docker_cross.rs",
-        "let status = kernal_api::rt::tokio::process::Command::new(",
+        "let output = client",
         "`docker run` for the Windows -> Linux delegation (soldr#2718)",
     ),
     (

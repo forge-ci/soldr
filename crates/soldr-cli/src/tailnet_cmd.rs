@@ -1,26 +1,29 @@
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use running_process::{DaemonChild, EnvironmentPolicy};
 use serde::{Deserialize, Serialize};
 
+use crate::core::tools::tailscale::{
+    TailscaleAuthKey, TailscaleClient, TailscaleDaemonSpec, TailscaleLoginServer,
+    TailscaleLoginSpec,
+};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::fetch::tailscale;
 use crate::platform::host::{facts, user};
 use crate::platform::ipc::connect::connect_unix;
+use crate::platform::ops::host::{HostOpsClient, SecretLookupQuery};
+use crate::platform::ops::CommandRunner;
 use crate::platform::process::{inspect, spawn, terminate};
 use crate::platform::wait;
 
 const LOCALAPI: &str = "tailscaled.sock";
 const SESSION: &str = "active.json";
 const READY_DEADLINE: Duration = Duration::from_secs(30);
-const JOIN_DEADLINE: Duration = Duration::from_secs(60);
 const CAP_NET_ADMIN: u64 = 1 << 12;
 
 #[derive(Debug, Subcommand)]
@@ -86,55 +89,25 @@ fn socks5(uid: u32, capabilities: u64, port: u16) -> Option<SocketAddrV4> {
         .then_some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
 }
 
-fn daemon_args(dir: &Path, socks5: Option<SocketAddrV4>, ephemeral: bool) -> Vec<OsString> {
-    let mut args = vec![
-        "--socket".into(),
-        dir.join(LOCALAPI).into_os_string(),
-        "--statedir".into(),
-        dir.into(),
-        "--port=0".into(),
-        "--no-logs-no-support".into(),
-    ];
-    if ephemeral {
-        args.push("--state=mem:".into());
-    }
-    if let Some(addr) = socks5 {
-        args.push("--tun=userspace-networking".into());
-        args.push(format!("--socks5-server={addr}").into());
-    }
-    args
+async fn keyring_file(dir: &Path, name: &str) -> io::Result<kernal_api::fs::TemporaryFile> {
+    let client = HostOpsClient::new();
+    keyring_file_with(dir, name, &client).await
 }
 
-fn login_args(dir: &Path, args: &UpArgs, key_file: &Path) -> Vec<OsString> {
-    let mut auth_file = OsString::from("file:");
-    auth_file.push(key_file);
-    let mut argv = vec![
-        "--socket".into(),
-        dir.join(LOCALAPI).into_os_string(),
-        "up".into(),
-        "--login-server".into(),
-        (&args.login_server).into(),
-        "--auth-key".into(),
-        auth_file,
-        "--timeout=55s".into(),
-        "--accept-dns=false".into(),
-    ];
-    if args.ephemeral_canary {
-        argv.push("--advertise-tags=tag:soldr-canary".into());
-    }
-    argv
-}
-
-fn keyring_file(dir: &Path, name: &str) -> io::Result<kernal_api::fs::TemporaryFile> {
-    let output = wait::output_for(
-        Command::new("secret-tool").args(["lookup", "soldr-tailnet", name]),
-        Duration::from_secs(10),
-    )?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(io::Error::other("tailnet auth key lookup failed"));
-    }
+async fn keyring_file_with<R: CommandRunner + 'static>(
+    dir: &Path,
+    name: &str,
+    client: &HostOpsClient<R>,
+) -> io::Result<kernal_api::fs::TemporaryFile> {
+    let query = SecretLookupQuery::new(vec![("soldr-tailnet".to_owned(), name.to_owned())])
+        .map_err(|_| io::Error::other("tailnet auth key lookup failed"))?;
+    let secret = client
+        .lookup_linux_secret(&query)
+        .await
+        .map_err(|_| io::Error::other("tailnet auth key lookup failed"))?
+        .ok_or_else(|| io::Error::other("tailnet auth key lookup failed"))?;
     let mut file = kernal_api::fs::TemporaryFile::new_in(dir)?;
-    file.write_all(&output.stdout)?;
+    file.write_all(secret.expose().as_bytes())?;
     Ok(file)
 }
 
@@ -160,15 +133,8 @@ async fn wait_ready(child: &mut DaemonChild, socket: &Path) -> io::Result<()> {
 }
 
 async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrError> {
-    let host = args
-        .login_server
-        .strip_prefix("https://")
-        .unwrap_or_default();
-    if host.is_empty() || host.contains(['/', '@', '?', '#']) {
-        return Err(SoldrError::Other(
-            "tailnet login server must be an HTTPS origin".into(),
-        ));
-    }
+    let login_server = TailscaleLoginServer::parse(&args.login_server)
+        .map_err(|_| SoldrError::Other("tailnet login server must be an HTTPS origin".into()))?;
     if active(dir)?.is_some() {
         return Err(SoldrError::Other(
             "tailnet daemon is already active; run soldr tailnet down first".into(),
@@ -181,11 +147,10 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
             socket.display()
         )));
     }
-    let keyring = args
-        .authkey_keyring
-        .as_deref()
-        .map(|name| keyring_file(dir, name))
-        .transpose()?;
+    let keyring = match args.authkey_keyring.as_deref() {
+        Some(name) => Some(keyring_file(dir, name).await?),
+        None => None,
+    };
     let key_file = args
         .authkey_file
         .as_deref()
@@ -203,8 +168,10 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
         .create(true)
         .append(true)
         .open(dir.join("tailscaled.log"))?;
-    let mut daemon = Command::new(&bins.daemon);
-    daemon.args(daemon_args(dir, socks5, args.ephemeral_canary));
+    let client = TailscaleClient::new(bins.daemon, bins.client);
+    let daemon_spec = TailscaleDaemonSpec::new(&socket, dir, args.ephemeral_canary, socks5)
+        .map_err(io::Error::other)?;
+    let mut daemon = client.daemon_start_command(&daemon_spec);
     let mut child = running_process::spawn_daemon_with_stdio_and_env_policy(
         &mut daemon,
         spawn::daemon_stdio(Some(&log)),
@@ -224,15 +191,13 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
         // still stop its daemon without assuming the PID points to our child.
         session.write(dir)?;
         wait_ready(&mut child, &socket).await?;
-        let output = wait::output_for(
-            Command::new(&bins.client).args(login_args(dir, &args, &key_file)),
-            JOIN_DEADLINE,
-        )?;
-        if !output.status.success() {
-            return Err(io::Error::other(
-                "tailscale login failed; verify the login server and auth key",
-            ));
-        }
+        let auth_key = TailscaleAuthKey::file(&key_file).map_err(io::Error::other)?;
+        let login_spec =
+            TailscaleLoginSpec::new(&socket, login_server, auth_key, args.ephemeral_canary)
+                .map_err(io::Error::other)?;
+        client.login(&login_spec).await.map_err(|_| {
+            io::Error::other("tailscale login failed; verify the login server and auth key")
+        })?;
         session.joined = true;
         session.write(dir)
     }
@@ -307,30 +272,42 @@ pub(crate) async fn run(command: TailnetCommand) -> Result<(), SoldrError> {
     }
     let bins = tailscale::ensure(&paths).await?;
     let socket = dir.join(LOCALAPI);
-    let mut client = Command::new(&bins.client);
-    client.arg("--socket").arg(&socket);
+    let client = TailscaleClient::new(bins.daemon, bins.client);
     if matches!(command, TailnetCommand::Status) {
-        let output = wait::output_for(client.args(["status", "--json"]), wait::PROBE)?;
-        if !output.status.success() {
-            return Err(SoldrError::Other("tailscale status failed".into()));
-        }
+        let output = client
+            .status(&socket)
+            .await
+            .map_err(|_| SoldrError::Other("tailscale status failed".into()))?;
         print_endpoint(&socket, session.socks5);
-        io::stdout().write_all(&output.stdout)?;
+        io::stdout().write_all(&output.raw_json)?;
     } else {
-        let output = wait::output_for(client.arg("down"), wait::PROBE)?;
+        let down_result = client.down(&socket).await;
         if session.is_live() {
             terminate::signal_pid(session.pid, false)?;
         }
-        if !output.status.success() {
-            return Err(SoldrError::Other("tailscale down failed".into()));
-        }
+        down_result.map_err(|_| SoldrError::Other("tailscale down failed".into()))?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::platform::ops::{CommandError, CommandOutput, InvocationPlan};
+
+    struct StubSecretRunner {
+        plans: Mutex<Vec<InvocationPlan>>,
+        response: Result<CommandOutput, CommandError>,
+    }
+
+    impl CommandRunner for StubSecretRunner {
+        fn execute(&self, plan: &InvocationPlan) -> Result<CommandOutput, CommandError> {
+            self.plans.lock().unwrap().push(plan.clone());
+            self.response.clone()
+        }
+    }
 
     #[test]
     fn tailnet_up_is_a_builtin_and_requires_a_key_source() {
@@ -365,11 +342,23 @@ mod tests {
     fn non_root_configures_userspace_socks5() {
         let addr = socks5(1000, 0, 1055).unwrap();
         assert_eq!(addr, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1055));
-        let args = daemon_args(Path::new("/private"), Some(addr), false);
-        assert!(args.iter().any(|arg| arg == "--tun=userspace-networking"));
+        let client = TailscaleClient::new(
+            PathBuf::from("/opt/tailscaled"),
+            PathBuf::from("/opt/tailscale"),
+        );
+        let spec = TailscaleDaemonSpec::new(
+            Path::new("/private").join(LOCALAPI),
+            Path::new("/private"),
+            false,
+            Some(addr),
+        )
+        .unwrap();
+        let cmd = client.daemon_start_command(&spec);
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "--tun=userspace-networking"));
         assert!(args
             .iter()
-            .any(|arg| arg == "--socks5-server=127.0.0.1:1055"));
+            .any(|arg| *arg == "--socks5-server=127.0.0.1:1055"));
         assert!(socks5(0, 0, 1055).is_none());
         assert!(socks5(1000, CAP_NET_ADMIN, 1055).is_none());
     }
@@ -380,19 +369,47 @@ mod tests {
         let key = scratch.path().join("authkey");
         let secret = "tskey-auth-test-fixture";
         fs::write(&key, secret).unwrap();
-        let args = UpArgs {
-            login_server: "https://hs.forge-ci.com".into(),
-            authkey_file: Some(key.clone()),
-            authkey_keyring: None,
-            ephemeral_canary: true,
-            socks5_port: 1055,
-        };
-        let argv = login_args(scratch.path(), &args, &key);
+        let client = TailscaleClient::new(
+            PathBuf::from("/opt/tailscaled"),
+            PathBuf::from("/opt/tailscale"),
+        );
+        let server = TailscaleLoginServer::parse("https://hs.forge-ci.com").unwrap();
+        let spec = TailscaleLoginSpec::new(
+            scratch.path().join(LOCALAPI),
+            server,
+            TailscaleAuthKey::file(&key).unwrap(),
+            true,
+        )
+        .unwrap();
+        let argv = client.redacted_login_argv(&spec);
         assert!(argv
             .iter()
-            .any(|arg| arg == format!("file:{}", key.display()).as_str()));
-        assert!(argv
-            .iter()
-            .all(|arg| !arg.to_string_lossy().contains(secret)));
+            .any(|arg| arg == &format!("file:{}", key.display())));
+        assert!(argv.iter().all(|arg| !arg.contains(secret)));
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn keyring_lookup_routes_through_host_ops_client() {
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let runner = Arc::new(StubSecretRunner {
+            plans: Mutex::new(Vec::new()),
+            response: Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: b"tskey-auth-from-keyring\n".to_vec(),
+                stderr: Vec::new(),
+            }),
+        });
+        let client = HostOpsClient::with_runner(Arc::clone(&runner));
+        let file = keyring_file_with(scratch.path(), "prod", &client)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(file.path()).unwrap(),
+            "tskey-auth-from-keyring"
+        );
+        let plans = runner.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].program(), "secret-tool");
+        assert_eq!(plans[0].args(), &["lookup", "soldr-tailnet", "prod"]);
     }
 }

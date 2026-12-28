@@ -220,7 +220,7 @@ async fn dispatch_toolchain_command(
             json,
             refresh_defender_probe,
             remove_shadowing_shim: fix,
-        } => exit_with(doctor::run_doctor(json, refresh_defender_probe, fix)),
+        } => exit_with(doctor::run_doctor(json, refresh_defender_probe, fix).await),
         Commands::Optimize(args) => exit_with(optimize::run_optimize(args)),
         Commands::Shims { json } => run_shims_command(json),
         Commands::DefenderExclusions { subcommand } => {
