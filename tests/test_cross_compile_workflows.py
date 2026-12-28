@@ -470,7 +470,7 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     for stage_cmd in (
         'ci-test --stage lint --target "${{ inputs.target }}"',
         'ci-test --stage compile --target "${{ inputs.target }}"',
-        'ci-test --stage unit-tests --target "${{ inputs.target }}"',
+        'ci-test --stage unit-tests --ci-profile --target "${{ inputs.target }}"',
         'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"',
         'ci-test --stage policy --target "${{ inputs.target }}"',
     ):

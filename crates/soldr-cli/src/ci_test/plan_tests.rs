@@ -262,6 +262,27 @@ fn unit_and_integration_stage_plans_form_exact_union() {
             .any(|p| p[0] == "--skip" && p[1] == *guard));
     }
 
+    // soldr#5692: `--ci-profile` enables compact libtest `--quiet` on both
+    // unit-lib-bins and unit-guards so 5,400+ passing unit tests do not spam
+    // GitHub Actions step logs while still printing full failure diagnostics.
+    let unit_ci = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::UnitTests), ci, false),
+    );
+    for stage in &unit_ci.stages {
+        let sep = stage
+            .command
+            .iter()
+            .position(|a| a == "--")
+            .expect("libtest `--` separator");
+        assert!(
+            stage.command[sep + 1..].iter().any(|a| a == "--quiet"),
+            "expected `--quiet` after `--` in {} under --ci-profile: {:?}",
+            stage.name,
+            stage.command
+        );
+    }
+
     let int = freeze_valid(
         dir.path(),
         &stage_invocation(Some(CiTestStageGroup::IntegrationTests), ci, false),

@@ -166,6 +166,11 @@ impl NextestProfileMode {
             Self::Auto => "default",
         }
     }
+
+    /// True when compact CI output is active (`--ci-profile` or `GITHUB_ACTIONS=true`).
+    pub(crate) fn is_ci(self) -> bool {
+        self.profile_name() == "ci"
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

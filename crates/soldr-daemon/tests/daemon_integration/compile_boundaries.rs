@@ -173,10 +173,15 @@ fn rustc(externs: &Externs, name: &str, source: &str) -> Output {
     let snippet = out_dir.join("boundary.rs");
     std::fs::write(&snippet, source).expect("write the snippet");
     // This is a fresh compiler probe, not a wrapper callback from the outer Cargo.
+    // Disable broker autospawn and embedded zccache so ephemeral 6-line
+    // `--emit=metadata` probes never spin up per-test daemons under Nextest
+    // isolation (soldr#5692: cuts 15 compile_boundaries tests from ~392s to ~5s).
     let mut command = Command::new("soldr");
     command
         .env_remove_key(EnvKey::InSoldrPid)
         .env_remove_key(EnvKey::InSoldrRole)
+        .env_key(EnvKey::SoldrBrokerAutospawn, "0")
+        .env_key(EnvKey::ZccacheDisable, "1")
         .arg("rustc")
         .arg(at_argfile)
         .arg(snippet);
