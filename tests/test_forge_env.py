@@ -2077,6 +2077,15 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
     )
     kv = {e.key: e.value for e in entries}
     assert kv["SOLDR_MEMORY_BUDGET_MIB"] == "16384"
+    # soldr#5686 (SPD-4): Linux x64 host budget unthrottles 16-vCPU Dells to
+    # 16 threads ((16384 - 2048) // 512 == 28 >= 16) while 4-vCPU hosted
+    # runners still naturally clamp to 4 via logical_cpus.
+    assert kv["SOLDR_CI_TEST_MEMORY_RESERVE_MIB"] == "2048"
+    assert kv["SOLDR_CI_TEST_PER_TEST_MEMORY_MIB"] == "512"
+    budget_capacity = (
+        int(kv["SOLDR_MEMORY_BUDGET_MIB"]) - int(kv["SOLDR_CI_TEST_MEMORY_RESERVE_MIB"])
+    ) // int(kv["SOLDR_CI_TEST_PER_TEST_MEMORY_MIB"])
+    assert budget_capacity >= 16
     assert kv["SOLDR_CACHE_LIFECYCLE"] == "command"
     assert kv["SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS"] == "60"
     assert kv["SAVE_ACTIONS_MAIN"] == "1"
@@ -2125,6 +2134,8 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
         )
     }
     assert pr_kv["SOLDR_MEMORY_BUDGET_MIB"] == ""
+    assert pr_kv["SOLDR_CI_TEST_MEMORY_RESERVE_MIB"] == ""
+    assert pr_kv["SOLDR_CI_TEST_PER_TEST_MEMORY_MIB"] == ""
     assert pr_kv["SOLDR_CACHE_LIFECYCLE"] == "job"
     assert pr_kv["SAVE_ACTIONS_MAIN"] == "0"
     assert pr_kv["CAPTURE_SNAPSHOT_MAIN"] == "1"

@@ -747,3 +747,58 @@ fn install_servicedef_writes_running_process_definition() {
     );
     assert_eq!(loaded.min_version, env!("CARGO_PKG_VERSION"));
 }
+
+#[test]
+fn isolated_daemon_readiness_and_drop_use_direct_ipc_without_spawning_broker() {
+    let cache_root = unique_temp_dir("isolated-daemon-direct-ipc-cache");
+    let home_root = unique_temp_dir("isolated-daemon-direct-ipc-home");
+    let broker_dir = home_root.join(".soldr").join("broker");
+    let daemon_bin = common::soldr_daemon_bin();
+    let control_endpoint =
+        common::isolated_daemon::isolated_daemon_control_endpoint(&daemon_bin, &cache_root);
+
+    let daemon =
+        common::isolated_daemon::IsolatedDaemon::spawn(&daemon_bin, &cache_root, &home_root);
+    assert!(
+        !broker_dir.exists(),
+        "soldr#5686: IsolatedDaemon::wait_until_ready must probe via direct IPC without starting a broker at {}",
+        broker_dir.display()
+    );
+    let status = soldr_cli::daemon::client::status_direct(&control_endpoint)
+        .expect("direct IPC status must succeed against ready IsolatedDaemon");
+    assert!(status.pid > 0, "expected live daemon pid, got {status:?}");
+
+    drop(daemon);
+    assert!(
+        !broker_dir.exists(),
+        "soldr#5686: IsolatedDaemon::drop must shut down via direct IPC without starting a broker at {}",
+        broker_dir.display()
+    );
+    assert!(
+        soldr_cli::daemon::client::status_direct(&control_endpoint).is_err(),
+        "direct IPC status must fail after IsolatedDaemon::drop"
+    );
+}
+
+#[test]
+fn broker_home_guard_short_circuits_when_no_state_dirs_exist() {
+    let cache_root = unique_temp_dir("broker-guard-fast-drop-cache");
+    let home_root = unique_temp_dir("broker-guard-fast-drop-home");
+    if soldr_cli::core::current_scope().is_none() {
+        assert!(!common::fixture_daemon_state_exists(&cache_root));
+        assert!(!common::fixture_broker_state_exists(&home_root));
+    }
+
+    {
+        let _guard = common::BrokerHomeGuard::new(&cache_root, &home_root);
+    }
+
+    assert!(!cache_root.join("cache").join("soldr-daemon").exists());
+    assert!(!home_root.join(".soldr").join("broker").exists());
+
+    fs::create_dir_all(cache_root.join("cache").join("soldr-daemon"))
+        .expect("create daemon state dir");
+    fs::create_dir_all(home_root.join(".soldr").join("broker")).expect("create broker state dir");
+    assert!(common::fixture_daemon_state_exists(&cache_root));
+    assert!(common::fixture_broker_state_exists(&home_root));
+}

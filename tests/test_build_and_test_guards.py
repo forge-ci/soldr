@@ -247,13 +247,47 @@ def test_dev_and_test_profiles_share_all_host_ci_compile_settings() -> None:
     assert profiles["test"] == profiles["dev"]
 
 
+def test_dev_and_test_profiles_optimize_hot_deps_without_single_cgu() -> None:
+    # soldr#5686 (SPD-4): external deps compile at opt-level=1 (preserving
+    # rustc's default share-generics=y), while soldr-nextest-wrapper and hot
+    # compression/storage/serialization deps compile at opt-level=3 in both
+    # dev and test without pinning codegen-units=1 (soldr#4014).
+    manifest = tomllib.loads(CARGO_TOML.read_text(encoding="utf-8"))
+    profiles = manifest["profile"]
+    hot_o3 = (
+        "soldr-nextest-wrapper",
+        "zstd-sys",
+        "zstd",
+        "zstd-safe",
+        "lz4_flex",
+        "libsqlite3-sys",
+        "rusqlite",
+        "fjall",
+        "lsm-tree",
+        "prost",
+        "serde_json",
+        "regex-automata",
+    )
+    for name in ("dev", "test"):
+        profile = profiles[name]
+        assert profile.get("codegen-units") != 1
+        packages = profile["package"]
+        assert packages["*"]["opt-level"] == 1
+        assert packages["*"]["debug"] is False
+        for crate in hot_o3:
+            assert packages[crate]["opt-level"] == 3, (
+                f"[profile.{name}.package.{crate}] must set opt-level = 3"
+            )
+            assert packages[crate].get("codegen-units") != 1
+
+
 def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, CI_TEST_RUN)
     assert workflow.count(f"- name: {CI_TEST_RUN}") == 1
-    # soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML so
-    # `soldr ci-test` auto-sizes concurrency from CPUs, cgroup/host memory,
-    # and runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells).
+    # soldr#4519 / soldr#5686: leave NEXTEST_TEST_THREADS unset in workflow YAML
+    # so `soldr ci-test` auto-sizes concurrency from CPUs, cgroup/host memory,
+    # and runner caps (4 on 4-vCPU hosted runners, up to 16 on 16-64 vCPU Dells).
     assert "NEXTEST_TEST_THREADS:" not in workflow
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
     assert "bootstrap_wrapper" not in body
