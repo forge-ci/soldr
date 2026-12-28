@@ -222,13 +222,18 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
         &linker.args,
         &common.args,
     );
-    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-        .map_err(|error| {
-            SoldrError::Other(format!(
-                "soldr {verb}: failed to start linker {} for target {target}: {error}",
-                linker.program.display()
-            ))
-        })?;
+    let status = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .and_then(|result| result)
+    .map_err(|error| {
+        SoldrError::Other(format!(
+            "soldr {verb}: failed to start linker {} for target {target}: {error}",
+            linker.program.display()
+        ))
+    })?;
     Ok(status.code().unwrap_or(1))
 }
 

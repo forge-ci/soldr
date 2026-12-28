@@ -142,10 +142,19 @@ pub(crate) struct LogBuildPaths {
     pub private_daemon_name: Option<String>,
 }
 
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LogEventKind {
+    SessionStart,
+    SessionEnd,
+    CompileStart,
+    CompileEnd,
+}
+
 #[derive(Serialize, Debug)]
 pub(crate) struct LogEvent {
     pub ts_ms: i64,
-    pub kind: &'static str,
+    pub kind: LogEventKind,
     pub crate_name: Option<String>,
     pub duration_us: Option<u64>,
     pub target_dir: Option<String>,
@@ -566,10 +575,10 @@ fn log_event(event: &Event) -> LogEvent {
     LogEvent {
         ts_ms: event.ts_ms,
         kind: match &event.kind {
-            EventKind::SessionStart => "session_start",
-            EventKind::SessionEnd => "session_end",
-            EventKind::CompileStart => "compile_start",
-            EventKind::CompileEnd => "compile_end",
+            EventKind::SessionStart => LogEventKind::SessionStart,
+            EventKind::SessionEnd => LogEventKind::SessionEnd,
+            EventKind::CompileStart => LogEventKind::CompileStart,
+            EventKind::CompileEnd => LogEventKind::CompileEnd,
         },
         crate_name: event.crate_name.clone(),
         duration_us: event.duration_us,

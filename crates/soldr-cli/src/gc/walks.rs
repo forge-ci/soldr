@@ -7,13 +7,7 @@
 //! Also hosts the cheap parallel directory sizer that several gc
 //! surfaces share.
 
-use super::{
-    GcListEntryOutput, GcListKindFilter, KIND_CARGO_GIT_CHECKOUTS, KIND_CARGO_GIT_DB,
-    KIND_CARGO_INSTALLED_BINARIES, KIND_CARGO_REGISTRY_CACHE, KIND_CARGO_REGISTRY_SRC,
-    KIND_CARGO_TARGET_BUILD_SCRIPT_BINARIES, KIND_CARGO_TARGET_DOC, KIND_CARGO_TARGET_INCREMENTAL,
-    KIND_CARGO_TARGET_SUBCOMMAND_CACHES, KIND_RUSTUP_TOOLCHAIN, PURGE_SAFETY_DERIVED,
-    PURGE_SAFETY_PRIMARY,
-};
+use super::{GcListEntryOutput, GcListKindFilter, PURGE_SAFETY_DERIVED, PURGE_SAFETY_PRIMARY};
 
 const SUBCOMMAND_CACHE_DIRS: &[&str] = &[
     "criterion",
@@ -169,7 +163,7 @@ pub(super) fn walk_cargo_registry_src(
                 size_bytes,
                 size_human: crate::cache_lib::target_registry::human_size(size_bytes),
                 file_count,
-                kind: KIND_CARGO_REGISTRY_SRC,
+                kind: GcListKindFilter::CargoRegistrySrc,
                 purge_safety: PURGE_SAFETY_DERIVED,
                 in_worktree: None,
                 owner_crate,
@@ -326,7 +320,7 @@ pub(super) fn walk_cargo_git_checkouts(
                 size_bytes,
                 size_human: crate::cache_lib::target_registry::human_size(size_bytes),
                 file_count,
-                kind: KIND_CARGO_GIT_CHECKOUTS,
+                kind: GcListKindFilter::CargoGitCheckouts,
                 purge_safety: PURGE_SAFETY_DERIVED,
                 in_worktree: None,
                 owner_crate: Some(format!("{repo_dir_name}@{commit_dir_name}")),
@@ -401,7 +395,7 @@ pub(super) fn walk_cargo_target_subtrees(
                 let path = profile.join("incremental");
                 if let Some(entry) = entry_output_for_path(
                     &path,
-                    KIND_CARGO_TARGET_INCREMENTAL,
+                    GcListKindFilter::CargoTargetIncremental,
                     PURGE_SAFETY_DERIVED,
                     now,
                     EntryOwners {
@@ -427,7 +421,7 @@ pub(super) fn walk_cargo_target_subtrees(
             let path = row.path.join("doc");
             if let Some(entry) = entry_output_for_path(
                 &path,
-                KIND_CARGO_TARGET_DOC,
+                GcListKindFilter::CargoTargetDoc,
                 PURGE_SAFETY_DERIVED,
                 now,
                 EntryOwners {
@@ -449,7 +443,7 @@ pub(super) fn walk_cargo_target_subtrees(
                 let path = row.path.join(name);
                 if let Some(entry) = entry_output_for_path(
                     &path,
-                    KIND_CARGO_TARGET_SUBCOMMAND_CACHES,
+                    GcListKindFilter::CargoTargetSubcommandCaches,
                     PURGE_SAFETY_DERIVED,
                     now,
                     EntryOwners {
@@ -504,7 +498,7 @@ fn collect_gc_build_script_binaries(
         }
         if let Some(entry) = entry_output_for_path(
             path,
-            KIND_CARGO_TARGET_BUILD_SCRIPT_BINARIES,
+            GcListKindFilter::CargoTargetBuildScriptBinaries,
             PURGE_SAFETY_DERIVED,
             now,
             EntryOwners {
@@ -580,7 +574,7 @@ pub(super) fn walk_cargo_report_only(
                         .and_then(parse_crate_owner);
                     if let Some(entry) = entry_output_for_path(
                         &path,
-                        KIND_CARGO_REGISTRY_CACHE,
+                        GcListKindFilter::CargoRegistryCache,
                         PURGE_SAFETY_PRIMARY,
                         now,
                         EntryOwners {
@@ -606,7 +600,7 @@ pub(super) fn walk_cargo_report_only(
                     .map(str::to_string);
                 if let Some(entry) = entry_output_for_path(
                     &path,
-                    KIND_CARGO_GIT_DB,
+                    GcListKindFilter::CargoGitDb,
                     PURGE_SAFETY_PRIMARY,
                     now,
                     EntryOwners {
@@ -633,7 +627,7 @@ pub(super) fn walk_cargo_report_only(
                     .map(str::to_string);
                 if let Some(entry) = entry_output_for_path(
                     &path,
-                    KIND_CARGO_INSTALLED_BINARIES,
+                    GcListKindFilter::CargoInstalledBinaries,
                     PURGE_SAFETY_PRIMARY,
                     now,
                     EntryOwners {
@@ -674,7 +668,7 @@ pub(super) fn walk_rustup_toolchains(
             .map(str::to_string);
         if let Some(entry) = entry_output_for_path(
             &path,
-            KIND_RUSTUP_TOOLCHAIN,
+            GcListKindFilter::RustupToolchain,
             PURGE_SAFETY_PRIMARY,
             now,
             EntryOwners {
@@ -690,7 +684,7 @@ pub(super) fn walk_rustup_toolchains(
 
 fn entry_output_for_path(
     path: &std::path::Path,
-    kind: &'static str,
+    kind: GcListKindFilter,
     purge_safety: &'static str,
     now: i64,
     owners: EntryOwners,

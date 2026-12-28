@@ -96,10 +96,19 @@ fn order_tests(
     Ok(ordered)
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum StreamRecordKind {
+    #[serde(rename = "o")]
+    Stdout,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Deserialize)]
 struct Record {
     #[serde(rename = "type", default)]
-    kind: String,
+    kind: StreamRecordKind,
     #[serde(default)]
     v: String,
 }
@@ -126,7 +135,7 @@ struct TestExecutable {
 fn read_entry(line: &str, source: &Path, target: &Path) -> io::Result<Option<TestExecutable>> {
     let record: Record = serde_json::from_str(line)?;
     let json = record.v.trim();
-    if record.kind != "o" || !json.starts_with('{') {
+    if record.kind != StreamRecordKind::Stdout || !json.starts_with('{') {
         return Ok(None);
     }
     let artifact: CargoArtifact = match serde_json::from_str(json) {

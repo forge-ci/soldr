@@ -64,10 +64,47 @@ enum Phase {
     Holding,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyncEntryKind {
+    Mutex,
+    RwLockRead,
+    RwLockWrite,
+    AsyncMutex,
+    AsyncRwLockRead,
+    AsyncRwLockWrite,
+    WaitRecvFor,
+    WaitSendFor,
+    WaitJoinFor,
+    WaitFileLockFor,
+}
+
+impl SyncEntryKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mutex => "Mutex",
+            Self::RwLockRead => "RwLock(read)",
+            Self::RwLockWrite => "RwLock(write)",
+            Self::AsyncMutex => "AsyncMutex",
+            Self::AsyncRwLockRead => "AsyncRwLock(read)",
+            Self::AsyncRwLockWrite => "AsyncRwLock(write)",
+            Self::WaitRecvFor => "wait::recv_for",
+            Self::WaitSendFor => "wait::send_for",
+            Self::WaitJoinFor => "wait::join_for",
+            Self::WaitFileLockFor => "wait::file_lock_for",
+        }
+    }
+}
+
+impl std::fmt::Display for SyncEntryKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     id: u64,
-    kind: &'static str,
+    kind: SyncEntryKind,
     phase: Phase,
     site: &'static Location<'static>,
     thread: String,
@@ -100,7 +137,7 @@ fn current_thread_name() -> String {
 }
 
 fn register_waiting(
-    kind: &'static str,
+    kind: SyncEntryKind,
     site: &'static Location<'static>,
     bound: Option<Duration>,
 ) -> u64 {
@@ -242,7 +279,7 @@ pub(crate) struct WaitTicket(u64);
 
 impl WaitTicket {
     pub(crate) fn enter(
-        kind: &'static str,
+        kind: SyncEntryKind,
         site: &'static Location<'static>,
         bound: Duration,
     ) -> Self {
@@ -257,7 +294,7 @@ impl Drop for WaitTicket {
 }
 
 #[cfg(test)]
-pub(crate) fn has_registered_wait(kind: &str) -> bool {
+pub(crate) fn has_registered_wait(kind: SyncEntryKind) -> bool {
     with_registry(|entries| {
         entries
             .iter()
@@ -331,7 +368,11 @@ impl<T: ?Sized> Mutex<T> {
     /// briefly. An overrun of [`hold_limit`] aborts with every registered site.
     #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let ticket = Ticket(register_waiting("Mutex", Location::caller(), None));
+        let ticket = Ticket(register_waiting(
+            SyncEntryKind::Mutex,
+            Location::caller(),
+            None,
+        ));
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         MutexGuard {
@@ -346,7 +387,7 @@ impl<T: ?Sized> Mutex<T> {
     pub fn lock_for(&self, timeout: Duration) -> Result<MutexGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_lock()))?;
-        let ticket = Ticket(register_waiting("Mutex", site, None));
+        let ticket = Ticket(register_waiting(SyncEntryKind::Mutex, site, None));
         mark_holding(ticket.0);
         Ok(MutexGuard {
             guard,
@@ -359,7 +400,7 @@ impl<T: ?Sized> Mutex<T> {
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let site = Location::caller();
         let guard = try_result(self.inner.try_lock())?;
-        let ticket = Ticket(register_waiting("Mutex", site, None));
+        let ticket = Ticket(register_waiting(SyncEntryKind::Mutex, site, None));
         mark_holding(ticket.0);
         Some(MutexGuard {
             guard,
@@ -514,7 +555,11 @@ impl<T: ?Sized> RwLock<T> {
     /// Critical section, shared.
     #[track_caller]
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        let ticket = Ticket(register_waiting("RwLock(read)", Location::caller(), None));
+        let ticket = Ticket(register_waiting(
+            SyncEntryKind::RwLockRead,
+            Location::caller(),
+            None,
+        ));
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         RwLockReadGuard {
@@ -526,7 +571,11 @@ impl<T: ?Sized> RwLock<T> {
     /// Critical section, exclusive.
     #[track_caller]
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        let ticket = Ticket(register_waiting("RwLock(write)", Location::caller(), None));
+        let ticket = Ticket(register_waiting(
+            SyncEntryKind::RwLockWrite,
+            Location::caller(),
+            None,
+        ));
         let guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         RwLockWriteGuard {
@@ -540,7 +589,7 @@ impl<T: ?Sized> RwLock<T> {
     pub fn read_for(&self, timeout: Duration) -> Result<RwLockReadGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_read()))?;
-        let ticket = Ticket(register_waiting("RwLock(read)", site, None));
+        let ticket = Ticket(register_waiting(SyncEntryKind::RwLockRead, site, None));
         mark_holding(ticket.0);
         Ok(RwLockReadGuard {
             guard,
@@ -553,7 +602,7 @@ impl<T: ?Sized> RwLock<T> {
     pub fn write_for(&self, timeout: Duration) -> Result<RwLockWriteGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_write()))?;
-        let ticket = Ticket(register_waiting("RwLock(write)", site, None));
+        let ticket = Ticket(register_waiting(SyncEntryKind::RwLockWrite, site, None));
         mark_holding(ticket.0);
         Ok(RwLockWriteGuard {
             guard,
@@ -627,7 +676,7 @@ impl<T: ?Sized> AsyncMutex<T> {
     pub fn lock(&self) -> impl std::future::Future<Output = AsyncMutexGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncMutex", site, None));
+            let ticket = Ticket(register_waiting(SyncEntryKind::AsyncMutex, site, None));
             let guard = self.inner.lock().await;
             mark_holding(ticket.0);
             AsyncMutexGuard {
@@ -651,7 +700,7 @@ impl<T: ?Sized> AsyncMutex<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncMutex", site, None));
+            let ticket = Ticket(register_waiting(SyncEntryKind::AsyncMutex, site, None));
             mark_holding(ticket.0);
             Ok(AsyncMutexGuard {
                 guard,
@@ -665,7 +714,7 @@ impl<T: ?Sized> AsyncMutex<T> {
     pub fn try_lock(&self) -> Option<AsyncMutexGuard<'_, T>> {
         let site = Location::caller();
         let guard = self.inner.try_lock().ok()?;
-        let ticket = Ticket(register_waiting("AsyncMutex", site, None));
+        let ticket = Ticket(register_waiting(SyncEntryKind::AsyncMutex, site, None));
         mark_holding(ticket.0);
         Some(AsyncMutexGuard {
             guard,
@@ -725,7 +774,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
     pub fn read(&self) -> impl std::future::Future<Output = AsyncRwLockReadGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site, None));
+            let ticket = Ticket(register_waiting(SyncEntryKind::AsyncRwLockRead, site, None));
             let guard = self.inner.read().await;
             mark_holding(ticket.0);
             AsyncRwLockReadGuard {
@@ -740,7 +789,11 @@ impl<T: ?Sized> AsyncRwLock<T> {
     pub fn write(&self) -> impl std::future::Future<Output = AsyncRwLockWriteGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site, None));
+            let ticket = Ticket(register_waiting(
+                SyncEntryKind::AsyncRwLockWrite,
+                site,
+                None,
+            ));
             let guard = self.inner.write().await;
             mark_holding(ticket.0);
             AsyncRwLockWriteGuard {
@@ -764,7 +817,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site, None));
+            let ticket = Ticket(register_waiting(SyncEntryKind::AsyncRwLockRead, site, None));
             mark_holding(ticket.0);
             Ok(AsyncRwLockReadGuard {
                 guard,
@@ -787,7 +840,11 @@ impl<T: ?Sized> AsyncRwLock<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site, None));
+            let ticket = Ticket(register_waiting(
+                SyncEntryKind::AsyncRwLockWrite,
+                site,
+                None,
+            ));
             mark_holding(ticket.0);
             Ok(AsyncRwLockWriteGuard {
                 guard,

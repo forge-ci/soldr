@@ -88,7 +88,7 @@ struct DoctorOutput {
 #[derive(Serialize)]
 struct DoctorDefenderProbe {
     /// `scanned`, `excluded`, or `not_applicable`.
-    verdict: &'static str,
+    verdict: DefenderVerdict,
     /// Path the probe targeted (the resolved soldr cache dir).
     probed_path: String,
     /// Median write time across the probe's repeat samples, in ms.
@@ -100,12 +100,26 @@ struct DoctorDefenderProbe {
     refreshed_this_run: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DoctorZccacheBackend {
+    Embedded,
+}
+
+impl std::fmt::Display for DoctorZccacheBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Embedded => f.write_str("embedded"),
+        }
+    }
+}
+
 #[derive(Serialize, Clone)]
 struct DoctorZccache {
     /// Always "embedded" — rustc compile caching runs through the
     /// soldr-daemon's in-process zccache service; there is no
     /// externally-downloaded managed binary (soldr#1368).
-    backend: &'static str,
+    backend: DoctorZccacheBackend,
     /// Compiled-in `zccache::core::VERSION`.
     version: &'static str,
     /// Stale per-launch `zccache-daemon*` binary copies under
@@ -449,7 +463,7 @@ fn collect_defender_probe(refresh: bool) -> Option<DefenderProbeOutcome> {
 fn defender_for_json(outcome: Option<&DefenderProbeOutcome>) -> Option<DoctorDefenderProbe> {
     let outcome = outcome?;
     Some(DoctorDefenderProbe {
-        verdict: outcome.state.verdict.as_str(),
+        verdict: outcome.state.verdict,
         probed_path: outcome.state.probed_path.display().to_string(),
         median_write_ms: outcome.state.median_write_ms,
         probed_at_unix: outcome.state.probed_at_unix,
@@ -524,7 +538,7 @@ fn format_age(probed_at_unix: u64) -> String {
 async fn collect_zccache_bundle() -> Result<DoctorZccache, SoldrError> {
     let paths = SoldrPaths::new()?;
     Ok(DoctorZccache {
-        backend: "embedded",
+        backend: DoctorZccacheBackend::Embedded,
         version: zccache::core::VERSION,
         stale_runtime_binaries: scan_stale_runtime_binaries(),
         standalone_daemon_processes: scan_standalone_daemon_processes().await,

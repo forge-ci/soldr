@@ -20,14 +20,14 @@ use super::status::GcThresholdsOutput;
 use super::walks::{absolute_path_string, fast_directory_size_and_files};
 use super::{
     daemon_registry_rows, daemon_remove_registry_rows, rustup_toolchain, walks, GcListEntryOutput,
-    GcListKindFilter, GC_JSON_SCHEMA_VERSION, KIND_CARGO_TARGET, PURGE_SAFETY_DERIVED,
+    GcListKindFilter, GcOutputMode, GC_JSON_SCHEMA_VERSION, PURGE_SAFETY_DERIVED,
 };
 
 #[derive(Serialize)]
 struct GcListOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     registry_path: String,
     thresholds: GcThresholdsOutput,
     entry_count: usize,
@@ -119,7 +119,7 @@ pub(crate) fn run_gc_list_command(
                     size_bytes,
                     size_human: crate::cache_lib::target_registry::human_size(size_bytes),
                     file_count,
-                    kind: KIND_CARGO_TARGET,
+                    kind: GcListKindFilter::CargoTarget,
                     purge_safety: PURGE_SAFETY_DERIVED,
                     in_worktree: Some(crate::cache_lib::gc::in_linked_git_worktree(&row.path)),
                     owner_crate: None,
@@ -190,7 +190,7 @@ pub(crate) fn run_gc_list_command(
         let output = GcListOutput {
             schema_version: GC_JSON_SCHEMA_VERSION,
             command: "gc",
-            mode: "list",
+            mode: GcOutputMode::List,
             registry_path: db_path.display().to_string(),
             thresholds,
             entry_count: entries.len(),
