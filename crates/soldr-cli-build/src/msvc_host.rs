@@ -664,7 +664,8 @@ pub fn vswhere_path() -> PathBuf {
     if let Some(p) = soldr_core::core::EnvKey::SoldrVswhere.get_os() {
         return PathBuf::from(p);
     }
-    let pf86 = std::env::var_os("ProgramFiles(x86)")
+    let pf86 = soldr_core::core::EnvKey::ProgramFilesX86
+        .get_os()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
     pf86.join("Microsoft Visual Studio")
@@ -717,8 +718,11 @@ fn probe_windows_sdk() -> Result<(PathBuf, String), MsvcDetectionError> {
         return Ok((root, version));
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for env_name in ["ProgramFiles(x86)", "ProgramFiles"] {
-        if let Some(pf) = std::env::var_os(env_name) {
+    for env_key in [
+        soldr_core::core::EnvKey::ProgramFilesX86,
+        soldr_core::core::EnvKey::ProgramFiles,
+    ] {
+        if let Some(pf) = env_key.get_os() {
             candidates.push(PathBuf::from(pf).join("Windows Kits").join("10"));
         }
     }

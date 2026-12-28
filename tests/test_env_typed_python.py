@@ -35,7 +35,7 @@ def test_generated_module_matches_the_registry():
 def test_python_keys_are_exactly_the_rust_registry():
     rust = set(
         re.findall(
-            r'^\s*[A-Z][A-Za-z0-9]* = "([A-Za-z_][A-Za-z0-9_-]*)":',
+            r'^\s*[A-Z][A-Za-z0-9]* = "([^"]+)":',
             (REPO / "crates/soldr-core/src/core/env_keys.rs").read_text(
                 encoding="utf-8"
             ),
@@ -49,9 +49,14 @@ def test_python_keys_are_exactly_the_rust_registry():
     members: list[Any] = list(EnvKey)
     python = {member.value for member in members}
     assert exported == rust
-    # A leading `__` cannot be a class attribute (name mangling); exactly
-    # those keys are Rust-only, and every other key is in Python.
-    rust_only = {name for name in rust if name.startswith("__")}
+    # Leading `__` (name-mangled) and non-identifier names (e.g. Windows
+    # `ProgramFiles(x86)`) cannot be class attributes; exactly those keys are
+    # Rust-only, and every other key is in Python.
+    rust_only = {
+        name
+        for name in rust
+        if name.startswith("__") or not name.replace("-", "_").isidentifier()
+    }
     assert python == rust - rust_only
     assert all(member.name == member.value.replace("-", "_") for member in members)
 

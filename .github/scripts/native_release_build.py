@@ -56,24 +56,11 @@ def run(command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None
 def release_build_environment(
     base: Mapping[str, str], *, target: str
 ) -> MappingProxyType[str, str]:
-    env = dict(base)
-    env.pop("RUSTC_WRAPPER", None)
-    env.update(
-        {
-            "SOLDR_RELEASE_CI": "1",
-            # soldr#786 linux+macOS follow-up: debug info generation is
-            # controlled by `[profile.release] debug` in the workspace
-            # Cargo.toml (`line-tables-only`). This used to force it back off
-            # with CARGO_PROFILE_RELEASE_DEBUG=0 -- a profile env var
-            # outranks the Cargo.toml setting, so that override would have
-            # silently made the Cargo.toml change a no-op for the native
-            # ARM64-musl and macOS release binaries built through this path.
-            "CARGO_PROFILE_RELEASE_LTO": "thin",
-            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
-            "CARGO_BUILD_JOBS": "2",
-            "SOLDR_JOBS": "2",
-        }
-    )
+    values: dict[EnvKey, str] = {
+        EnvKey.SOLDR_RELEASE_CI: "1",
+        EnvKey.CARGO_BUILD_JOBS: "2",
+        EnvKey.SOLDR_JOBS: "2",
+    }
     if target.endswith("-apple-darwin"):
         # soldr#3038: [profile.release] defaults `split-debuginfo` to "off"
         # -- a post-link objcopy carve-out (stage_release_binaries.py::
@@ -86,7 +73,17 @@ def release_build_environment(
         # N_OSO stabs, not from what ends up embedded in the linked binary,
         # so "packed" (which runs dsymutil) stays the native answer here.
         # See docs/DEBUG_SIDECARS.md.
-        env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
+        values[EnvKey.CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO] = "packed"
+    env = _env.child_env(base, values=values, remove=(EnvKey.RUSTC_WRAPPER,))
+    # soldr#786 linux+macOS follow-up: debug info generation is
+    # controlled by `[profile.release] debug` in the workspace
+    # Cargo.toml (`line-tables-only`). This used to force it back off
+    # with CARGO_PROFILE_RELEASE_DEBUG=0 -- a profile env var
+    # outranks the Cargo.toml setting, so that override would have
+    # silently made the Cargo.toml change a no-op for the native
+    # ARM64-musl and macOS release binaries built through this path.
+    env["CARGO_PROFILE_RELEASE_LTO"] = "thin"
+    env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "1"
     return MappingProxyType(env)
 
 

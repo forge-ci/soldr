@@ -3,7 +3,12 @@
 
 use super::*;
 use crate::core::cargo_target_dir::CargoTargetDirInputs;
+use serde_json::Value;
 use std::fs;
+
+fn details_json(probe: &ProbeResult) -> Value {
+    serde_json::to_value(&probe.details).expect("serialize probe details")
+}
 
 fn tempdir(label: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -42,14 +47,15 @@ fn honours_cargo_target_dir() {
     populate(&target);
 
     let probe = probe_shared_target_warning_for(&inputs(&cwd, Some(&target), &home));
+    let details = details_json(&probe);
     assert_eq!(
-        probe.details["would_warn"],
+        details["would_warn"],
         Value::from(true),
         "{}",
         probe.details
     );
     assert_eq!(
-        probe.details["target_dir"],
+        details["target_dir"],
         Value::from(target.display().to_string())
     );
 }
@@ -70,8 +76,9 @@ fn member_crate_cwd_finds_workspace_root_target() {
     populate(&ws.join("target"));
 
     let probe = probe_shared_target_warning_for(&inputs(&member, None, &home));
+    let details = details_json(&probe);
     assert_eq!(
-        probe.details["would_warn"],
+        details["would_warn"],
         Value::from(true),
         "{}",
         probe.details
@@ -84,9 +91,10 @@ fn no_manifest_falls_back_to_cwd_target() {
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
     let probe = probe_shared_target_warning_for(&inputs(&root, None, &home));
-    assert_eq!(probe.details["reason"], Value::from("no-target-dir"));
+    let details = details_json(&probe);
+    assert_eq!(details["reason"], Value::from("no-target-dir"));
     assert_eq!(
-        probe.details["target_dir"],
+        details["target_dir"],
         Value::from(root.join("target").display().to_string())
     );
 }

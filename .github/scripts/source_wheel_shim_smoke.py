@@ -977,7 +977,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
 
         soldr = venv_bin(venv) / "soldr.exe"
-        env = dict(isolated_cache_env(cache_dir))
+        env = _env.child_env(isolated_cache_env(cache_dir))
         rescued = False
         try:
             path_entry = shims_path(soldr, env)

@@ -33,6 +33,22 @@ pub enum BuildShape {
     Ambiguous,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pyo3CompatibilityMode {
+    Default,
+    Sysroot,
+}
+
+impl Pyo3CompatibilityMode {
+    fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("sysroot") || crate::core::flag_value(raw) {
+            Self::Sysroot
+        } else {
+            Self::Default
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlanMode {
@@ -375,12 +391,8 @@ fn resolve_for_target(
     let compatibility_sysroot = crate::core::EnvKey::SoldrPyo3Compatibility
         .var()
         .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "sysroot"
-            )
-        });
+        .map(|value| Pyo3CompatibilityMode::parse(&value))
+        == Some(Pyo3CompatibilityMode::Sysroot);
     let raw_dylib_disabled = crate::core::EnvKey::Pyo3UseRawDylib
         .var()
         .ok()

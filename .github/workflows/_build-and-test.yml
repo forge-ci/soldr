@@ -1054,7 +1054,7 @@ jobs:
       # soldr#4548: upload diagnostic build logs only when the lane fails or is
       # cancelled; green runs no longer push unread log zips over Dell WAN.
       - name: Upload build log artifacts
-        if: (failure() || cancelled()) && steps.host_ci_cache.outcome == 'success'
+        if: always() && !success() && steps.host_ci_cache.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
