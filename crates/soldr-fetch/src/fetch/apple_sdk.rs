@@ -241,7 +241,7 @@ pub async fn ensure_apple_sdk(
     if let Some(sdk) = sdk_from_env_var() {
         return Ok(sdk);
     }
-    if let Some(sdk) = sdk_from_xcrun() {
+    if let Some(sdk) = sdk_from_xcrun().await {
         return Ok(sdk);
     }
     let selection = resolve_apple_sdk_selection(target_triple);
@@ -265,9 +265,10 @@ fn sdk_from_env_var() -> Option<PathBuf> {
 /// On macOS hosts with Xcode installed, `xcrun --show-sdk-path` returns
 /// the SDK path Apple's tooling expects. Use it when present so we do
 /// not redundantly fetch our own copy on developer macs.
-fn sdk_from_xcrun() -> Option<PathBuf> {
+async fn sdk_from_xcrun() -> Option<PathBuf> {
     super::tools::xcrun::XcrunTool::new(super::tools::xcrun::XcrunOptions::default())
         .show_sdk_path(super::tools::xcrun::AppleSdkPlatform::Default)
+        .await
         .ok()
 }
 

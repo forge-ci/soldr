@@ -150,8 +150,8 @@ fn zccache_export_store_snapshot_uses_reflink_or_fallback_and_preserves_cowhash_
         .is_some());
 }
 
-#[test]
-fn erofs_overlayfs_contract_and_fallback_parity() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn erofs_overlayfs_contract_and_fallback_parity() {
     let spec = OverlayMountSpec {
         lower_erofs_dir: PathBuf::from("/mnt/erofs/snap1/deps-target"),
         upper_dir: PathBuf::from("/slots/s1/upper"),
@@ -187,15 +187,17 @@ fn erofs_overlayfs_contract_and_fallback_parity() {
         enc.finish().expect("finish zstd");
     }
 
-    match probe_erofs_support() {
+    match probe_erofs_support().await {
         ErofsCapability::Available { .. } => {
             let receipt = transcode_pax_tar_zst_to_erofs(&archive, &out_img, 3)
+                .await
                 .expect("transcode PAX tar.zst -> EROFS");
             assert!(receipt.image_bytes > 0);
             assert!(out_img.is_file());
         }
         ErofsCapability::Unavailable { .. } => {
             let err = transcode_pax_tar_zst_to_erofs(&archive, &out_img, 3)
+                .await
                 .expect_err("unavailable mkfs.erofs must return Unsupported");
             assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
         }

@@ -15,7 +15,7 @@ use crate::core::SoldrError;
 
 /// Embed dSYM sections for any compiler artifacts in `relative_paths` that
 /// have a sibling dSYM bundle.  Artifacts without a dSYM are untouched.
-pub(super) fn embed_packed_dwarf_for_artifacts(
+pub(super) async fn embed_packed_dwarf_for_artifacts(
     target_dir: Option<&Path>,
     relative_paths: &[String],
 ) -> Result<(), SoldrError> {
@@ -33,7 +33,7 @@ pub(super) fn embed_packed_dwarf_for_artifacts(
         let Some(bundle) = find_dsym_bundle(&artifact) else {
             continue;
         };
-        embed_one(&artifact, &bundle)?;
+        embed_one(&artifact, &bundle).await?;
     }
     Ok(())
 }
@@ -53,7 +53,7 @@ fn find_dsym_bundle(artifact: &Path) -> Option<PathBuf> {
     })
 }
 
-fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
+async fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
     let dwarf_dir = bundle.join("Contents").join("Resources").join("DWARF");
     let expected = dwarf_dir.join(artifact.file_name().unwrap_or_default());
     let dwarf_file = if expected.is_file() {
@@ -88,6 +88,7 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
     let probe = temp.path().join("probe");
     if objcopy
         .dump_dwarf_section(artifact, DwarfSection::DebugInfo, &probe)
+        .await
         .is_ok()
     {
         // Cache restores and repeated builds can revisit an already embedded
@@ -95,7 +96,7 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
         return Ok(());
     }
 
-    let sections = collect_dwarf_sections(&objcopy, &dwarf_file, temp.path())?;
+    let sections = collect_dwarf_sections(&objcopy, &dwarf_file, temp.path()).await?;
 
     let staged = temp.path().join("artifact");
     std::fs::copy(artifact, &staged).map_err(|error| {
@@ -107,6 +108,7 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
     for (section, payload) in &sections {
         objcopy
             .add_dwarf_section(&staged, *section, payload)
+            .await
             .map_err(|error| {
                 SoldrError::Other(format!(
                     "llvm-objcopy failed embedding {} into {}: {error}",
@@ -137,7 +139,7 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
 /// Dump every supported DWARF section of `dwarf_file` into `dir`. When none
 /// can be dumped, the error lists each section's own llvm-objcopy failure
 /// instead of a bare "no supported sections" (soldr#3384).
-fn collect_dwarf_sections(
+async fn collect_dwarf_sections(
     objcopy: &ObjcopyTool,
     dwarf_file: &Path,
     dir: &Path,
@@ -146,7 +148,10 @@ fn collect_dwarf_sections(
     let mut failures = Vec::new();
     for &section in DwarfSection::ALL {
         let output = dir.join(section.temp_filename());
-        match objcopy.dump_dwarf_section(dwarf_file, section, &output) {
+        match objcopy
+            .dump_dwarf_section(dwarf_file, section, &output)
+            .await
+        {
             Ok(()) if output.is_file() => sections.push((section, output)),
             Ok(()) => failures.push(format!(
                 "{}: llvm-objcopy wrote no output file",
@@ -171,8 +176,8 @@ mod tests {
 
     /// soldr#3384: when every section dump fails, the error names each
     /// section's own llvm-objcopy stderr.
-    #[test]
-    fn all_section_dumps_failing_lists_each_stderr() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn all_section_dumps_failing_lists_each_stderr() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let objcopy_bin = crate::core::tool_output::write_fake_tool(
             tmp.path(),
@@ -185,6 +190,7 @@ mod tests {
         let dwarf = tmp.path().join("payload");
         std::fs::write(&dwarf, b"x").expect("payload");
         let err = collect_dwarf_sections(&objcopy, &dwarf, tmp.path())
+            .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("no supported DWARF sections"), "{err}");
@@ -201,15 +207,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn artifact_without_dsym_is_unchanged() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn artifact_without_dsym_is_unchanged() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let target = tmp.path().join("target");
         std::fs::create_dir_all(&target).expect("target");
         let artifact = target.join("app");
         std::fs::write(&artifact, b"not a Mach-O").expect("artifact");
         let before = std::fs::read(&artifact).expect("read");
-        embed_packed_dwarf_for_artifacts(Some(&target), &["app".into()]).expect("no-op");
+        embed_packed_dwarf_for_artifacts(Some(&target), &["app".into()])
+            .await
+            .expect("no-op");
         assert_eq!(std::fs::read(&artifact).expect("read"), before);
     }
 

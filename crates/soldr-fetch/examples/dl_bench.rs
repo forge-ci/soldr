@@ -149,8 +149,8 @@ fn parse_args() -> Args {
     }
 }
 
-fn aria2c_available() -> bool {
-    Aria2Tool::new(Aria2Options::default()).is_available()
+async fn aria2c_available() -> bool {
+    Aria2Tool::new(Aria2Options::default()).is_available().await
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -408,7 +408,7 @@ async fn run_segmented(client: &Client, url: &str, out: &Path, n: u32) -> Result
     })
 }
 
-fn run_aria2c(url: &str, out: &Path, n: u32) -> Result<RunOutcome> {
+async fn run_aria2c(url: &str, out: &Path, n: u32) -> Result<RunOutcome> {
     let parsed_url = HttpUrl::parse(url)?;
     let tool = Aria2Tool::new(Aria2Options {
         connections: Aria2Connections::new(n)?,
@@ -420,7 +420,7 @@ fn run_aria2c(url: &str, out: &Path, n: u32) -> Result<RunOutcome> {
         deadline: Duration::from_secs(6 * 60 * 60),
     });
     let started = Instant::now();
-    let receipt = tool.download(&parsed_url, out)?;
+    let receipt = tool.download(&parsed_url, out, None).await?;
     let elapsed = started.elapsed();
 
     Ok(RunOutcome {
@@ -468,7 +468,7 @@ fn main() -> Result<()> {
 async fn async_main() -> Result<()> {
     let args = parse_args();
     let http = client();
-    let has_aria2 = !args.skip_aria2 && aria2c_available();
+    let has_aria2 = !args.skip_aria2 && aria2c_available().await;
 
     if let Some(tok) = auth_token() {
         eprintln!(
@@ -521,7 +521,7 @@ async fn async_main() -> Result<()> {
                 let attempt = match method {
                     Method::Single => run_single_stream(&http, bench_url.url, &out_path).await,
                     Method::Segmented(n) => run_segmented(&http, bench_url.url, &out_path, n).await,
-                    Method::Aria2(n) => run_aria2c(bench_url.url, &out_path, n),
+                    Method::Aria2(n) => run_aria2c(bench_url.url, &out_path, n).await,
                 };
                 let _ = std::fs::remove_file(&out_path);
 

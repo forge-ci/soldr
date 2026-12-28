@@ -41,11 +41,10 @@ fn global_is_newer(global: &Version, current: &Version) -> bool {
     global.cmp_precedence(current) == std::cmp::Ordering::Greater
 }
 
-/// Hand this invocation to a newer globally-installed soldr when the current
-/// project opted in. Returns `Some(exit_code)` only when delegation occurred
-/// (or the exec failed); callers should continue their normal dispatch on
-/// `None`.
-pub fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
+/// Check whether this invocation should probe a globally-installed `soldr`
+/// binary for delegation. Purely synchronous and side-effect-free so normal
+/// startup pays zero async runtime cost when delegation is not opted in.
+pub fn find_delegation_candidate(raw_args: &[String]) -> Option<PathBuf> {
     if is_delegation_exempt(raw_args)
         || soldr_core::core::EnvKey::SoldrGlobalDelegating
             .get_os()
@@ -62,8 +61,14 @@ pub fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
     }
 
     let current = std::env::current_exe().ok()?;
-    let global = find_global_soldr(&current)?;
-    let global_version = probe_version(&global)?;
+    find_global_soldr(&current)
+}
+
+/// Probe `global` asynchronously and hand off when it is strictly newer than
+/// this image. Returns `Some(exit_code)` only when delegation occurred (or
+/// exec failed).
+pub async fn probe_and_delegate(global: &Path, raw_args: &[String]) -> Option<i32> {
+    let global_version = probe_version(global).await?;
     let current_version = Version::parse(crate::core::version()).ok()?;
 
     if !global_is_newer(&global_version, &current_version) {
@@ -74,7 +79,16 @@ pub fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
         "soldr: delegating to newer global soldr v{global_version} at {} (current v{current_version})",
         global.display()
     );
-    Some(delegate(&global, &raw_args[1..]))
+    Some(delegate(global, &raw_args[1..]))
+}
+
+/// Hand this invocation to a newer globally-installed soldr when the current
+/// project opted in. Returns `Some(exit_code)` only when delegation occurred
+/// (or the exec failed); callers should continue their normal dispatch on
+/// `None`.
+pub async fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
+    let global = find_delegation_candidate(raw_args)?;
+    probe_and_delegate(&global, raw_args).await
 }
 
 /// Invocation shapes the delegation policy must leave alone. The probe is not
@@ -139,12 +153,13 @@ fn probe_version_command(binary: &Path) -> std::process::Command {
     .plan_command(crate::tools::soldr::SoldrRequest::VersionProbe)
 }
 
-fn probe_version(binary: &Path) -> Option<Version> {
+async fn probe_version(binary: &Path) -> Option<Version> {
     crate::tools::soldr::SoldrTool::new(
         crate::tools::soldr::SoldrOptions::new(binary)
             .with_timeout(crate::tools::TimeoutProfile::Probe),
     )
     .probe_version()
+    .await
     .ok()
 }
 

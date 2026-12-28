@@ -283,8 +283,12 @@ fn run_main(
         return 1;
     }
     if pinned_version.is_none() && !is_archive_replay {
-        if let Some(code) = crate::global_upgrade::maybe_delegate(&raw_args) {
-            return code;
+        if let Some(global) = crate::global_upgrade::find_delegation_candidate(&raw_args) {
+            if let Some(code) = block_on_optional_exit_code(
+                crate::global_upgrade::probe_and_delegate(&global, &raw_args),
+            ) {
+                return code;
+            }
         }
         startup_trace::phase(startup_trace::phase::GLOBAL_UPGRADE);
     }
@@ -323,6 +327,20 @@ where
         Err(err) => report_and_exit(SoldrError::Other(format!(
             "failed to start async runtime: {err}"
         ))),
+    }
+}
+
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn block_on_optional_exit_code<F>(future: F) -> Option<i32>
+where
+    F: std::future::Future<Output = Option<i32>>,
+{
+    match kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(future),
+        Err(_) => None,
     }
 }
 

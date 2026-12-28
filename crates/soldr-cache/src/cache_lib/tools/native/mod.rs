@@ -14,7 +14,9 @@ use manifest::{
 };
 pub use manifest::{ChmodMode, ChmodOptions, LddOptions, ObjcopyOptions, ObjcopySection};
 
-use crate::cache_lib::tools::{execute, stderr_excerpt, SafePath, SafePathError, ToolRunError};
+use crate::cache_lib::tools::{
+    execute_async, stderr_excerpt, SafePath, SafePathError, ToolRunError,
+};
 
 /// One shared-library dependency line decoded from `ldd -- <binary>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub enum NativeToolError {
         context: &'static str,
         timeout: Duration,
     },
+    #[error("{context}: cancelled")]
+    Cancelled { context: &'static str },
     #[error("{context} failed ({status}): {stderr}")]
     Exit {
         context: &'static str,
@@ -62,6 +66,7 @@ impl From<ToolRunError> for NativeToolError {
         match error {
             ToolRunError::MissingTool { context } => Self::MissingTool { context },
             ToolRunError::TimedOut { context, timeout } => Self::TimedOut { context, timeout },
+            ToolRunError::Cancelled { context } => Self::Cancelled { context },
             ToolRunError::Io { context, source } => Self::Io { context, source },
         }
     }
@@ -87,8 +92,8 @@ impl LlvmObjcopyTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, NativeToolError> {
-        let out = execute(&self.manifest, ObjcopyRequest::Version)?;
+    pub async fn version(&self) -> Result<String, NativeToolError> {
+        let out = execute_async(&self.manifest, ObjcopyRequest::Version).await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "llvm-objcopy --version",
@@ -99,7 +104,7 @@ impl LlvmObjcopyTool {
         decode_first_line(&out.stdout, "llvm-objcopy --version")
     }
 
-    pub fn add_section(
+    pub async fn add_section(
         &self,
         section: &ObjcopySection,
         payload: &Path,
@@ -110,7 +115,7 @@ impl LlvmObjcopyTool {
         let input = SafePath::parse_non_flag(input).map_err(|e| map_path_err("llvm-objcopy", e))?;
         let output =
             SafePath::parse_non_flag(output).map_err(|e| map_path_err("llvm-objcopy", e))?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ObjcopyRequest::AddSection {
                 section,
@@ -118,7 +123,8 @@ impl LlvmObjcopyTool {
                 input: &input,
                 output: &output,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "llvm-objcopy --add-section",
@@ -129,7 +135,7 @@ impl LlvmObjcopyTool {
         Ok(())
     }
 
-    pub fn dump_section(
+    pub async fn dump_section(
         &self,
         section: &ObjcopySection,
         input: &Path,
@@ -137,14 +143,15 @@ impl LlvmObjcopyTool {
     ) -> Result<(), NativeToolError> {
         let input = SafePath::parse_non_flag(input).map_err(|e| map_path_err("llvm-objcopy", e))?;
         let output = SafePath::parse(output).map_err(|e| map_path_err("llvm-objcopy", e))?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ObjcopyRequest::DumpSection {
                 section,
                 input: &input,
                 output: &output,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "llvm-objcopy --dump-section",
@@ -155,17 +162,18 @@ impl LlvmObjcopyTool {
         Ok(())
     }
 
-    pub fn strip_debug(&self, input: &Path, output: &Path) -> Result<(), NativeToolError> {
+    pub async fn strip_debug(&self, input: &Path, output: &Path) -> Result<(), NativeToolError> {
         let input = SafePath::parse_non_flag(input).map_err(|e| map_path_err("llvm-objcopy", e))?;
         let output =
             SafePath::parse_non_flag(output).map_err(|e| map_path_err("llvm-objcopy", e))?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             ObjcopyRequest::StripDebug {
                 input: &input,
                 output: &output,
             },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "llvm-objcopy --strip-debug",
@@ -190,9 +198,9 @@ impl LddTool {
         }
     }
 
-    pub fn version(&self) -> Result<String, NativeToolError> {
+    pub async fn version(&self) -> Result<String, NativeToolError> {
         ensure_linux("ldd")?;
-        let out = execute(&self.manifest, LddRequest::Version)?;
+        let out = execute_async(&self.manifest, LddRequest::Version).await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "ldd --version",
@@ -203,13 +211,17 @@ impl LddTool {
         decode_first_line(&out.stdout, "ldd --version")
     }
 
-    pub fn inspect_binary(&self, binary: &Path) -> Result<Vec<LddDependency>, NativeToolError> {
+    pub async fn inspect_binary(
+        &self,
+        binary: &Path,
+    ) -> Result<Vec<LddDependency>, NativeToolError> {
         ensure_linux("ldd")?;
         let binary = SafePath::parse(binary).map_err(|e| map_path_err("ldd", e))?;
-        let out = execute(
+        let out = execute_async(
             &self.manifest,
             LddRequest::InspectBinary { binary: &binary },
-        )?;
+        )
+        .await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "ldd",
@@ -238,12 +250,13 @@ impl ChmodTool {
         }
     }
 
-    pub fn set_mode(&self, mode: ChmodMode, path: &Path) -> Result<(), NativeToolError> {
+    pub async fn set_mode(&self, mode: ChmodMode, path: &Path) -> Result<(), NativeToolError> {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return Err(NativeToolError::UnsupportedHost { context: "chmod" });
         }
         let path = SafePath::parse(path).map_err(|e| map_path_err("chmod", e))?;
-        let out = execute(&self.manifest, ChmodRequest::SetMode { mode, path: &path })?;
+        let out =
+            execute_async(&self.manifest, ChmodRequest::SetMode { mode, path: &path }).await?;
         if !out.status.success() {
             return Err(NativeToolError::Exit {
                 context: "chmod",
@@ -356,8 +369,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn chmod_sets_mode_on_leading_dash_filename_on_unix() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn chmod_sets_mode_on_leading_dash_filename_on_unix() {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
@@ -365,7 +378,10 @@ mod tests {
         let file = dir.path().join("-dash file.sh");
         std::fs::write(&file, b"#!/bin/sh\n").unwrap();
         let chmod = ChmodTool::new(ChmodOptions::default());
-        chmod.set_mode(ChmodMode::EXECUTABLE_FILE, &file).unwrap();
+        chmod
+            .set_mode(ChmodMode::EXECUTABLE_FILE, &file)
+            .await
+            .unwrap();
         let mode = crate::platform::fs::permissions::mode(&file).unwrap();
         assert_eq!(mode & 0o777, 0o755);
     }

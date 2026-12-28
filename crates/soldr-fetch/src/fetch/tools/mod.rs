@@ -1,21 +1,27 @@
 //! Typed external tool adapters for `soldr-fetch` (soldr#5511, soldr#5519,
-//! soldr#5524, soldr#5548).
+//! soldr#5524, soldr#5548, soldr#5661).
 //!
 //! Each external tool owns a private `manifest` module implementing
 //! [`ToolManifest`]. Only that manifest spells executable names, fixed flags,
 //! option syntax, and output switches. Every subprocess routes through
 //! [`soldr_core::core::ManagedCommand`] with an explicit
 //! [`soldr_core::core::ChildEnvPolicy`] and a single wall-clock deadline via
-//! [`crate::platform::wait::output_for`] (with non-blocking [`execute_async`]
-//! offloading via `spawn_blocking` so Tokio executor threads never block).
+//! [`soldr_core::core::tools::async_transport::execute_command_async`] (or
+//! [`soldr_core::core::tools::async_transport::execute_status_async`] for
+//! inherited-stdio progress commands), so caller cancellation immediately
+//! terminates the owned child process group.
 
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
+use soldr_core::core::tools::async_transport::{
+    execute_command_async, execute_status_async as transport_execute_status_async,
+    AsyncCommandOutcome, AsyncCommandPolicy, TerminationReason,
+};
 
 pub mod aria2;
 pub mod binary_probe;
@@ -36,7 +42,7 @@ pub(crate) trait ToolManifest {
     fn context(&self) -> &'static str;
 }
 
-/// Low-level execution failure from [`execute`] or [`execute_async`].
+/// Low-level execution failure from [`execute_async`] or [`execute_status_async`].
 #[derive(Debug, thiserror::Error)]
 pub enum FetchToolRunError {
     #[error("{context}: executable not found on PATH")]
@@ -46,6 +52,8 @@ pub enum FetchToolRunError {
         context: &'static str,
         timeout: Duration,
     },
+    #[error("{context}: cancelled")]
+    Cancelled { context: &'static str },
     #[error("{context}: {source}")]
     Io {
         context: &'static str,
@@ -54,50 +62,70 @@ pub enum FetchToolRunError {
     },
 }
 
-pub(crate) fn execute<M: ToolManifest>(
-    manifest: &M,
-    request: M::Request<'_>,
-) -> Result<Output, FetchToolRunError> {
-    let mut cmd = manifest.render(request);
-    let timeout = manifest.deadline();
-    let context = manifest.context();
-    run_command_bounded(&mut cmd, timeout, context)
-}
-
-/// Execute a manifest request without blocking Tokio executor threads
-/// (soldr#5548): rendering is pure and synchronous, while bounded child
-/// execution runs on the blocking pool.
+/// Execute a manifest request asynchronously through `async_transport` with
+/// bounded capture, monotonic deadline, and drop-safe process-group cleanup.
 pub(crate) async fn execute_async<M: ToolManifest>(
     manifest: &M,
     request: M::Request<'_>,
 ) -> Result<Output, FetchToolRunError> {
-    let mut cmd = manifest.render(request);
-    let timeout = manifest.deadline();
-    let context = manifest.context();
-    kernal_api::rt::tokio::task::spawn_blocking(move || {
-        run_command_bounded(&mut cmd, timeout, context)
-    })
-    .await
-    .map_err(|err| FetchToolRunError::Io {
-        context,
-        source: io::Error::other(format!("blocking tool task failed: {err}")),
-    })?
+    let policy = AsyncCommandPolicy::new(manifest.deadline());
+    execute_async_with_policy(manifest, request, &policy).await
 }
 
-fn run_command_bounded(
-    cmd: &mut Command,
-    timeout: Duration,
-    context: &'static str,
+pub(crate) async fn execute_async_with_policy<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: &AsyncCommandPolicy,
 ) -> Result<Output, FetchToolRunError> {
-    crate::platform::wait::output_for(cmd, timeout).map_err(|source| {
-        if source.kind() == io::ErrorKind::NotFound {
-            FetchToolRunError::MissingTool { context }
-        } else if source.kind() == io::ErrorKind::TimedOut {
-            FetchToolRunError::TimedOut { context, timeout }
-        } else {
-            FetchToolRunError::Io { context, source }
+    let cmd = manifest.render(request);
+    let context = manifest.context();
+    let outcome = execute_command_async(cmd, policy).await;
+    map_async_outcome(outcome, context, policy.deadline)
+}
+
+/// Execute a manifest request asynchronously inheriting stdio so live progress
+/// remains visible, while enforcing monotonic deadline and drop-safe process
+/// group cleanup.
+pub(crate) async fn execute_status_async<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: &AsyncCommandPolicy,
+) -> Result<ExitStatus, FetchToolRunError> {
+    let cmd = manifest.render(request);
+    let context = manifest.context();
+    let outcome = transport_execute_status_async(cmd, policy).await;
+    map_async_outcome(outcome, context, policy.deadline).map(|output| output.status)
+}
+
+fn map_async_outcome(
+    outcome: AsyncCommandOutcome,
+    context: &'static str,
+    timeout: Duration,
+) -> Result<Output, FetchToolRunError> {
+    match outcome.reason {
+        TerminationReason::Completed(status) => Ok(Output {
+            status,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+        }),
+        TerminationReason::TimedOut => Err(FetchToolRunError::TimedOut { context, timeout }),
+        TerminationReason::Cancelled => Err(FetchToolRunError::Cancelled { context }),
+        TerminationReason::SpawnFailed(io::ErrorKind::NotFound) => {
+            Err(FetchToolRunError::MissingTool { context })
         }
-    })
+        TerminationReason::SpawnFailed(kind) => Err(FetchToolRunError::Io {
+            context,
+            source: io::Error::new(kind, "failed to spawn external tool"),
+        }),
+        TerminationReason::OutputLimitExceeded { stream } => Err(FetchToolRunError::Io {
+            context,
+            source: io::Error::other(format!("async command {stream} exceeded output limit")),
+        }),
+        TerminationReason::IoFailed(kind) => Err(FetchToolRunError::Io {
+            context,
+            source: io::Error::new(kind, "async command pipe I/O failed"),
+        }),
+    }
 }
 
 /// Validated OS-native path safe for external tool manifests.

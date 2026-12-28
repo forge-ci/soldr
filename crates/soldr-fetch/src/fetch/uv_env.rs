@@ -181,7 +181,7 @@ pub async fn provision_pypi_tool_via_uv(
             message: format!("uv venv: {reason}"),
         }
     })?;
-    map_uv_env_error(uv_tool.create_venv_async(&python, &env_dir).await)?;
+    map_uv_env_error(uv_tool.create_venv(&python, &env_dir).await)?;
 
     let env_python = python_exe_in_env(&env_dir);
     let requirement =
@@ -190,7 +190,7 @@ pub async fn provision_pypi_tool_via_uv(
                 message: format!("uv pip install: {reason}"),
             }
         })?;
-    map_uv_env_error(uv_tool.pip_install_async(&env_python, &requirement).await)?;
+    map_uv_env_error(uv_tool.pip_install(&env_python, &requirement).await)?;
 
     if !tool.is_file() {
         return Err(SoldrError::Other(format!(
@@ -237,6 +237,14 @@ fn map_uv_env_error(
         super::tools::uv_env::UvEnvError::Spawn { label, uv, source } => {
             SoldrError::Other(format!("{label}: failed to spawn {uv}: {source}"))
         }
+        super::tools::uv_env::UvEnvError::TimedOut { label, timeout, uv } => {
+            SoldrError::CommandFailed {
+                message: format!("{label} timed out after {timeout:?} (uv: {uv})"),
+            }
+        }
+        super::tools::uv_env::UvEnvError::Cancelled { label, uv } => SoldrError::CommandFailed {
+            message: format!("{label} was cancelled (uv: {uv})"),
+        },
         super::tools::uv_env::UvEnvError::Exit { label, status, uv } => {
             SoldrError::Other(format!("{label} exited with {status} (uv: {uv})"))
         }

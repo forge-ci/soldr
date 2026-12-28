@@ -1,18 +1,23 @@
 //! Typed external tool adapters for `soldr-cache` (soldr#5511, soldr#5519,
-//! soldr#5524).
+//! soldr#5524, soldr#5661).
 //!
 //! Each external tool owns a private `manifest` module implementing
 //! [`ToolManifest`]. Only that manifest may spell executable names, fixed
 //! flags, option syntax, and output format switches, and every subprocess
 //! routes through [`soldr_core::core::ManagedCommand`] with an explicit
 //! [`soldr_core::core::ChildEnvPolicy`] and a single wall-clock deadline via
-//! [`crate::platform::wait::output_for`].
+//! [`soldr_core::core::tools::async_transport::execute_command_async`].
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use soldr_core::core::tools::async_transport::{
+    execute_command_async, execute_command_with_stdin_async, AsyncCommandOutcome,
+    AsyncCommandPolicy, TerminationReason,
+};
 
 pub mod archive;
 pub mod btrfs;
@@ -35,9 +40,9 @@ pub(crate) trait ToolManifest {
     fn context(&self) -> &'static str;
 }
 
-/// Low-level execution failure from [`execute`]. Tool adapters map this into
-/// their domain error enum so callers can distinguish missing tools, timeouts,
-/// and unexpected I/O failures without string matching.
+/// Low-level execution failure from [`execute_async`]. Tool adapters map this
+/// into their domain error enum so callers can distinguish missing tools,
+/// timeouts, cancellation, and unexpected I/O failures without string matching.
 #[derive(Debug, thiserror::Error)]
 pub enum ToolRunError {
     #[error("{context}: executable not found on PATH")]
@@ -47,6 +52,8 @@ pub enum ToolRunError {
         context: &'static str,
         timeout: Duration,
     },
+    #[error("{context}: cancelled")]
+    Cancelled { context: &'static str },
     #[error("{context}: {source}")]
     Io {
         context: &'static str,
@@ -55,22 +62,66 @@ pub enum ToolRunError {
     },
 }
 
-pub(crate) fn execute<M: ToolManifest>(
+pub(crate) async fn execute_async<M: ToolManifest>(
     manifest: &M,
     request: M::Request<'_>,
 ) -> Result<Output, ToolRunError> {
-    let mut cmd = manifest.render(request);
-    let timeout = manifest.deadline();
+    let policy = AsyncCommandPolicy::new(manifest.deadline());
+    execute_async_with_policy(manifest, request, &policy).await
+}
+
+pub(crate) async fn execute_async_with_policy<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: &AsyncCommandPolicy,
+) -> Result<Output, ToolRunError> {
+    let cmd = manifest.render(request);
     let context = manifest.context();
-    crate::platform::wait::output_for(&mut cmd, timeout).map_err(|source| {
-        if source.kind() == io::ErrorKind::NotFound {
-            ToolRunError::MissingTool { context }
-        } else if source.kind() == io::ErrorKind::TimedOut {
-            ToolRunError::TimedOut { context, timeout }
-        } else {
-            ToolRunError::Io { context, source }
+    let outcome = execute_command_async(cmd, policy).await;
+    map_async_outcome(outcome, context, policy.deadline)
+}
+
+pub(crate) async fn execute_with_stdin_async<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    stdin: Stdio,
+    policy: &AsyncCommandPolicy,
+) -> Result<Output, ToolRunError> {
+    let cmd = manifest.render(request);
+    let context = manifest.context();
+    let outcome = execute_command_with_stdin_async(cmd, stdin, policy).await;
+    map_async_outcome(outcome, context, policy.deadline)
+}
+
+fn map_async_outcome(
+    outcome: AsyncCommandOutcome,
+    context: &'static str,
+    timeout: Duration,
+) -> Result<Output, ToolRunError> {
+    match outcome.reason {
+        TerminationReason::Completed(status) => Ok(Output {
+            status,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+        }),
+        TerminationReason::TimedOut => Err(ToolRunError::TimedOut { context, timeout }),
+        TerminationReason::Cancelled => Err(ToolRunError::Cancelled { context }),
+        TerminationReason::SpawnFailed(io::ErrorKind::NotFound) => {
+            Err(ToolRunError::MissingTool { context })
         }
-    })
+        TerminationReason::SpawnFailed(kind) => Err(ToolRunError::Io {
+            context,
+            source: io::Error::new(kind, "failed to spawn external tool"),
+        }),
+        TerminationReason::OutputLimitExceeded { stream } => Err(ToolRunError::Io {
+            context,
+            source: io::Error::other(format!("async command {stream} exceeded output limit")),
+        }),
+        TerminationReason::IoFailed(kind) => Err(ToolRunError::Io {
+            context,
+            source: io::Error::new(kind, "async command pipe I/O failed"),
+        }),
+    }
 }
 
 /// Validated non-empty OS-native path safe to pass to an external tool

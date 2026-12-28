@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use crate::tools::{execute, RenderedArgv, ToolError, ToolManifest as _};
+use crate::tools::{execute_async, RenderedArgv, ToolError, ToolManifest as _};
 
 pub use manifest::{ProoftEmitRequest, ProoftLaunch, ProoftOptions, ProoftProbeRequest};
 
@@ -69,7 +69,7 @@ impl ProoftTool {
 
     /// Run read-only `prooft verify` and decode its JSON result fail-closed.
     /// Non-zero exits preserve stdout-only diagnostics when stderr is empty.
-    pub fn verify(
+    pub async fn verify(
         &self,
         proof_path: &Path,
         expected_tree: Option<&str>,
@@ -78,14 +78,15 @@ impl ProoftTool {
         if let Some(tree) = expected_tree {
             validate_hex_tree(tree)?;
         }
-        let output = execute(
+        let output = execute_async(
             &self.manifest,
             manifest::ManifestRequest::Probe(ProoftProbeRequest::Verify {
                 proof_path,
                 expected_tree,
                 policy_path,
             }),
-        )?;
+        )
+        .await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "prooft verify",
@@ -98,11 +99,12 @@ impl ProoftTool {
     }
 
     /// Run read-only `prooft inspect` and decode its JSON result fail-closed.
-    pub fn inspect(&self, proof_path: &Path) -> Result<ProoftInspectOutcome, ToolError> {
-        let output = execute(
+    pub async fn inspect(&self, proof_path: &Path) -> Result<ProoftInspectOutcome, ToolError> {
+        let output = execute_async(
             &self.manifest,
             manifest::ManifestRequest::Probe(ProoftProbeRequest::Inspect { proof_path }),
-        )?;
+        )
+        .await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "prooft inspect",
@@ -115,10 +117,14 @@ impl ProoftTool {
     }
 
     /// Run explicit `prooft emit` (dry-run or live signing/emission).
-    pub fn emit(&self, request: ProoftEmitRequest<'_>) -> Result<ProoftEmitOutcome, ToolError> {
+    pub async fn emit(
+        &self,
+        request: ProoftEmitRequest<'_>,
+    ) -> Result<ProoftEmitOutcome, ToolError> {
         validate_lane(request.lane)?;
         validate_hex_tree(request.commit_tree)?;
-        let output = execute(&self.manifest, manifest::ManifestRequest::Emit(request))?;
+        let output =
+            execute_async(&self.manifest, manifest::ManifestRequest::Emit(request)).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "prooft emit",
@@ -518,8 +524,8 @@ mod tests {
         assert_eq!(inspect.gates, ["rust/x64/clippy"]);
     }
 
-    #[test]
-    fn emit_rejects_flag_shaped_lane_and_bad_tree_before_spawn() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn emit_rejects_flag_shaped_lane_and_bad_tree_before_spawn() {
         let tool = ProoftTool::new(ProoftOptions::direct("/nonexistent/prooft", "/tmp"));
         let bad_lane = tool
             .emit(ProoftEmitRequest {
@@ -529,6 +535,7 @@ mod tests {
                 commit_tree: &"a".repeat(40),
                 dry_run: true,
             })
+            .await
             .expect_err("bad lane rejected");
         assert!(matches!(bad_lane, ToolError::InvalidInput { .. }));
 
@@ -540,12 +547,13 @@ mod tests {
                 commit_tree: "not-a-sha",
                 dry_run: true,
             })
+            .await
             .expect_err("bad tree rejected");
         assert!(matches!(bad_tree, ToolError::InvalidInput { .. }));
     }
 
-    #[test]
-    fn verify_preserves_stdout_only_failure_message_from_real_subprocess() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn verify_preserves_stdout_only_failure_message_from_real_subprocess() {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
@@ -560,6 +568,7 @@ mod tests {
         let tool = ProoftTool::new(ProoftOptions::direct(&fake_prooft, tmp.path()));
         let err = tool
             .verify(&tmp.path().join("proof.json"), None, None)
+            .await
             .expect_err("non-zero exit must error");
         assert!(matches!(err, ToolError::UnexpectedExit { .. }));
         assert!(

@@ -152,7 +152,7 @@ fn stage_args(script: &Path, wheel: &Path, soldr: &Path, request: &BundleRequest
 
 /// Run the registered `bundle-bins` staging against `wheel`, if `soldr wheel`
 /// registered one. A no-op for every other maturin invocation.
-pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
+pub(crate) async fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
     let Some(request) = BUNDLE_REQUEST.lock().clone() else {
         return Ok(());
     };
@@ -195,7 +195,7 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         profile_args: &request.build.profile_args,
     };
     let candidates = default_interpreter_candidates();
-    match stage_bundle_bins_with_candidates(&candidates, stage_req) {
+    match stage_bundle_bins_with_candidates(&candidates, stage_req).await {
         Ok(()) => Ok(()),
         Err(ToolError::NotFound { .. }) => Err(failure(
             "bundle-bins staging runs soldr's `_bundle_bins.py` and needs a Python \
@@ -205,6 +205,7 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         )),
         Err(
             error @ (ToolError::Timeout { .. }
+            | ToolError::Cancelled { .. }
             | ToolError::UnexpectedExit { .. }
             | ToolError::MalformedOutput { .. }
             | ToolError::InvalidInput { .. }

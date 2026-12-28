@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn ready_checks_run_while_another_targets_preparation_is_pending() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn ready_checks_run_while_another_targets_preparation_is_pending() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let executable = std::env::current_exe().unwrap();
     let steps = [
@@ -30,60 +30,71 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
-    let (started, launches) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let slow = scope.spawn(move || {
-            let timeout = Duration::from_secs(10);
-            assert_eq!(launches.recv_timeout(timeout).ok(), Some(1));
-            assert_eq!(launches.recv_timeout(timeout).ok(), Some(2));
-            Err("fake SDK preparation failed".into())
-        });
-        let mut preparations = HashMap::from([
-            ("slow".into(), Preparation::Running(slow)),
-            ("fast".into(), Preparation::Done(Ok(()))),
-        ]);
-        let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
-        let outcome = run_ready_steps(
-            &wave,
-            &ctx,
-            vec![
-                (0, vec!["slow".into()]),
-                (1, Vec::new()),
-                (2, vec!["fast".into()]),
-            ],
-            &mut preparations,
-            &mut mode,
-            |index, step, _ctx, _mode| {
-                let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
-                let mut command = Command::new(&executable);
-                command
-                    .args(["--list", "ready_checks_run"])
-                    .stdout(output_file.try_clone().unwrap())
-                    .stderr(Stdio::null());
-                let child = spawn_guarded(&mut command).unwrap();
-                started.send(index).unwrap();
-                Ok(RunningStep {
-                    index,
-                    label: step.label().into(),
-                    command_line: describe_command(&command),
-                    args: Vec::new(),
-                    child,
-                    output_file,
-                    started: Instant::now(),
-                    ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
-                })
-            },
-        )
-        .unwrap();
-        assert_eq!(outcome.failed_result_index, Some(0));
-        assert_eq!(outcome.results.len(), 3);
+    let (started, mut launches) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
+    let slow = kernal_api::rt::tokio::spawn(async move {
+        let timeout = Duration::from_secs(10);
         assert_eq!(
-            outcome.results[0].output,
-            b"lint: SDK preparation failed for slow: fake SDK preparation failed\n"
+            kernal_api::rt::tokio::time::timeout(timeout, launches.recv())
+                .await
+                .ok()
+                .flatten(),
+            Some(1)
         );
-        assert_eq!(outcome.results[1].outcome.exit_code, 0);
-        assert_eq!(outcome.results[2].outcome.exit_code, 0);
+        assert_eq!(
+            kernal_api::rt::tokio::time::timeout(timeout, launches.recv())
+                .await
+                .ok()
+                .flatten(),
+            Some(2)
+        );
+        Err("fake SDK preparation failed".into())
     });
+    let mut preparations = HashMap::from([
+        ("slow".into(), Preparation::Running(slow)),
+        ("fast".into(), Preparation::Done(Ok(()))),
+    ]);
+    let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
+    let outcome = run_ready_steps(
+        &wave,
+        &ctx,
+        vec![
+            (0, vec!["slow".into()]),
+            (1, Vec::new()),
+            (2, vec!["fast".into()]),
+        ],
+        &mut preparations,
+        &mut mode,
+        |index, step, _ctx, _mode| {
+            let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
+            let mut command = Command::new(&executable);
+            command
+                .args(["--list", "ready_checks_run"])
+                .stdout(output_file.try_clone().unwrap())
+                .stderr(Stdio::null());
+            let child = spawn_guarded(&mut command).unwrap();
+            started.send(index).unwrap();
+            Ok(RunningStep {
+                index,
+                label: step.label().into(),
+                command_line: describe_command(&command),
+                args: Vec::new(),
+                child,
+                output_file,
+                started: Instant::now(),
+                ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.failed_result_index, Some(0));
+    assert_eq!(outcome.results.len(), 3);
+    assert_eq!(
+        outcome.results[0].output,
+        b"lint: SDK preparation failed for slow: fake SDK preparation failed\n"
+    );
+    assert_eq!(outcome.results[1].outcome.exit_code, 0);
+    assert_eq!(outcome.results[2].outcome.exit_code, 0);
 }
 
 #[test]
@@ -276,8 +287,8 @@ fn lint_wave_stdin_blocker() {
 /// "stable tree" label, so two cross-target Clippy steps never overlapped even
 /// though they lock disjoint target dirs. Step 0 blocks until step 1 launches;
 /// a serial scheduler only launches step 1 after the 10 s safety release.
-#[test]
-fn attestation_runs_cross_target_steps_concurrently() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn attestation_runs_cross_target_steps_concurrently() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let executable = std::env::current_exe().unwrap();
     let steps = [
@@ -346,6 +357,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
             })
         },
     )
+    .await
     .unwrap();
     assert_eq!(outcome.results.len(), 2);
     let second = second_launch.expect("second step launched");
@@ -413,8 +425,8 @@ fn max_cross_targets_lifts_the_ci_cap_only_with_ample_disk() {
     );
 }
 
-#[test]
-fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
     let executable = std::env::current_exe().unwrap();
     for (should_fail, prune_enabled) in [(false, true), (true, true), (false, false)] {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
@@ -478,6 +490,7 @@ fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
                 })
             },
         )
+        .await
         .unwrap();
         assert_eq!(outcome.results.len(), 1);
         assert_eq!(outcome.results[0].outcome.exit_code != 0, should_fail);
@@ -534,8 +547,8 @@ fn spawn_cap_test_child(
     (command, child)
 }
 
-#[test]
-fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let executable = std::env::current_exe().unwrap();
     let steps = [
@@ -605,6 +618,7 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
             })
         },
     )
+    .await
     .unwrap();
     assert_eq!(outcome.results.len(), 4);
     assert_eq!(outcome.failed_result_index, None);
@@ -782,8 +796,8 @@ fn disjoint_target_dir_assigns_batch_dir_for_multi_target_linux_batch() {
     );
 }
 
-#[test]
-fn batched_step_waits_for_all_prep_targets_before_launching() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn batched_step_waits_for_all_prep_targets_before_launching() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let executable = std::env::current_exe().unwrap();
     let steps = [
@@ -813,67 +827,69 @@ fn batched_step_waits_for_all_prep_targets_before_launching() {
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
-    let (host_launched_tx, host_launched_rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let slow_second = scope.spawn(move || {
-            let _ = host_launched_rx.recv_timeout(Duration::from_secs(10));
-            Ok(())
-        });
-        let mut preparations = HashMap::from([
-            (
-                "aarch64-unknown-linux-gnu".into(),
-                Preparation::Done(Ok(())),
-            ),
-            (
-                "x86_64-unknown-linux-musl".into(),
-                Preparation::Running(slow_second),
-            ),
-        ]);
-        let mut launched = Vec::new();
-        let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
-        let outcome = run_ready_steps(
-            &wave,
-            &ctx,
-            vec![
-                (
-                    0,
-                    vec![
-                        "aarch64-unknown-linux-gnu".into(),
-                        "x86_64-unknown-linux-musl".into(),
-                    ],
-                ),
-                (1, Vec::new()),
-            ],
-            &mut preparations,
-            &mut mode,
-            |index, step, _ctx, _mode| {
-                launched.push(index);
-                if index == 1 {
-                    let _ = host_launched_tx.send(());
-                }
-                let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
-                let mut command = Command::new(&executable);
-                command
-                    .args(["--list", "ready_checks_run"])
-                    .stdout(output_file.try_clone().unwrap())
-                    .stderr(Stdio::null());
-                let child = spawn_guarded(&mut command).unwrap();
-                Ok(RunningStep {
-                    index,
-                    label: step.label().into(),
-                    command_line: describe_command(&command),
-                    args: Vec::new(),
-                    child,
-                    output_file,
-                    started: Instant::now(),
-                    ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
-                })
-            },
-        )
-        .unwrap();
-        assert_eq!(outcome.failed_result_index, None);
-        assert_eq!(launched, vec![1, 0]);
+    let (host_launched_tx, mut host_launched_rx) =
+        kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
+    let slow_second = kernal_api::rt::tokio::spawn(async move {
+        let _ =
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(10), host_launched_rx.recv())
+                .await;
+        Ok(())
     });
+    let mut preparations = HashMap::from([
+        (
+            "aarch64-unknown-linux-gnu".into(),
+            Preparation::Done(Ok(())),
+        ),
+        (
+            "x86_64-unknown-linux-musl".into(),
+            Preparation::Running(slow_second),
+        ),
+    ]);
+    let mut launched = Vec::new();
+    let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
+    let outcome = run_ready_steps(
+        &wave,
+        &ctx,
+        vec![
+            (
+                0,
+                vec![
+                    "aarch64-unknown-linux-gnu".into(),
+                    "x86_64-unknown-linux-musl".into(),
+                ],
+            ),
+            (1, Vec::new()),
+        ],
+        &mut preparations,
+        &mut mode,
+        |index, step, _ctx, _mode| {
+            launched.push(index);
+            if index == 1 {
+                let _ = host_launched_tx.send(());
+            }
+            let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
+            let mut command = Command::new(&executable);
+            command
+                .args(["--list", "ready_checks_run"])
+                .stdout(output_file.try_clone().unwrap())
+                .stderr(Stdio::null());
+            let child = spawn_guarded(&mut command).unwrap();
+            Ok(RunningStep {
+                index,
+                label: step.label().into(),
+                command_line: describe_command(&command),
+                args: Vec::new(),
+                child,
+                output_file,
+                started: Instant::now(),
+                ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.failed_result_index, None);
+    assert_eq!(launched, vec![1, 0]);
 }
 
 #[test]
@@ -972,7 +988,7 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
             &plan,
             WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet),
         ),
-        crate::platform::wait::PROBE,
+        crate::platform::wait::WHOLE_COMMAND,
     )
     .expect("wave runtime")
     .expect("in-process verdict replay must bypass prepare and child spawns");

@@ -965,6 +965,15 @@ mod per_crate {
             write_file(self.repo.path(), rel, contents);
         }
 
+        fn snapshot(&self) -> Snapshot {
+            crate::cli_runtime::drive_sync(
+                Snapshot::discover(self.repo.path()),
+                crate::platform::wait::PROBE,
+            )
+            .expect("discover runtime")
+            .unwrap()
+        }
+
         fn unit_crates(&self) -> BTreeMap<String, String> {
             derive_crates(
                 &KeyRequest {
@@ -974,7 +983,7 @@ mod per_crate {
                     cwd: self.repo.path(),
                     env: None,
                 },
-                &Snapshot::discover(self.repo.path()).unwrap(),
+                &self.snapshot(),
                 &self.lib_members,
             )
             .unwrap()
@@ -989,7 +998,7 @@ mod per_crate {
                     cwd: self.repo.path(),
                     env: None,
                 },
-                &Snapshot::discover(self.repo.path()).unwrap(),
+                &self.snapshot(),
             )
             .unwrap()
             .key
@@ -1004,7 +1013,7 @@ mod per_crate {
                     cwd: self.repo.path(),
                     env: None,
                 },
-                &Snapshot::discover(self.repo.path()).unwrap(),
+                &self.snapshot(),
             )
             .unwrap()
             .key

@@ -1,5 +1,5 @@
 //! Sealed typed external tool manifests for build, Python, uv, Soldr, prooft,
-//! and release/packaging operations (soldr#5518, soldr#5524).
+//! and release/packaging operations (soldr#5518, soldr#5524, soldr#5661).
 //!
 //! Callers pass validated constructor options and closed enum requests; only
 //! each tool's private `manifest.rs` renders executable names, fixed flags,
@@ -11,6 +11,10 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output};
 use std::time::Duration;
 
+use soldr_core::core::tools::async_transport::{
+    execute_command_async, execute_status_async as transport_execute_status_async,
+    AsyncCommandOutcome, AsyncCommandPolicy, TerminationReason,
+};
 use thiserror::Error;
 
 pub mod prooft;
@@ -30,46 +34,64 @@ pub(crate) trait ToolManifest {
     fn context(&self) -> &'static str;
 }
 
-/// Bounded synchronous execution capturing both stdout and stderr under one
+/// Bounded asynchronous execution capturing both stdout and stderr under one
 /// unified deadline covering pipe drains and process exit.
-pub(crate) fn execute<M: ToolManifest>(
+pub(crate) async fn execute_async<M: ToolManifest>(
     manifest: &M,
     request: M::Request<'_>,
 ) -> Result<Output, ToolError> {
-    let mut cmd = manifest.render(request);
+    let cmd = manifest.render(request);
     let program = PathBuf::from(cmd.get_program());
     let deadline = manifest.deadline();
     let context = manifest.context();
-    crate::platform::wait::output_for(&mut cmd, deadline)
-        .map_err(|source| map_io_error(context, program, deadline, source))
+    let policy = AsyncCommandPolicy::new(deadline);
+    let outcome = execute_command_async(cmd, &policy).await;
+    map_async_outcome(outcome, context, program, deadline)
 }
 
-/// Bounded synchronous execution inheriting stdio and returning only exit status.
-pub(crate) fn execute_status<M: ToolManifest>(
+/// Bounded asynchronous execution inheriting stdio and returning only exit status.
+pub(crate) async fn execute_status_async<M: ToolManifest>(
     manifest: &M,
     request: M::Request<'_>,
 ) -> Result<ExitStatus, ToolError> {
-    let mut cmd = manifest.render(request);
+    let cmd = manifest.render(request);
     let program = PathBuf::from(cmd.get_program());
     let deadline = manifest.deadline();
     let context = manifest.context();
-    crate::platform::wait::status_for(&mut cmd, deadline)
-        .map_err(|source| map_io_error(context, program, deadline, source))
+    let policy = AsyncCommandPolicy::new(deadline);
+    let outcome = transport_execute_status_async(cmd, &policy).await;
+    map_async_outcome(outcome, context, program, deadline).map(|output| output.status)
 }
 
-fn map_io_error(
+fn map_async_outcome(
+    outcome: AsyncCommandOutcome,
     context: &'static str,
     program: PathBuf,
     deadline: Duration,
-    source: std::io::Error,
-) -> ToolError {
-    let kind = source.kind();
-    if kind == std::io::ErrorKind::NotFound {
-        ToolError::NotFound { context, program }
-    } else if kind == std::io::ErrorKind::TimedOut {
-        ToolError::Timeout { context, deadline }
-    } else {
-        ToolError::Io { context, source }
+) -> Result<Output, ToolError> {
+    match outcome.reason {
+        TerminationReason::Completed(status) => Ok(Output {
+            status,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+        }),
+        TerminationReason::TimedOut => Err(ToolError::Timeout { context, deadline }),
+        TerminationReason::Cancelled => Err(ToolError::Cancelled { context }),
+        TerminationReason::SpawnFailed(std::io::ErrorKind::NotFound) => {
+            Err(ToolError::NotFound { context, program })
+        }
+        TerminationReason::SpawnFailed(kind) => Err(ToolError::Io {
+            context,
+            source: std::io::Error::new(kind, format!("failed to spawn {}", program.display())),
+        }),
+        TerminationReason::OutputLimitExceeded { stream } => Err(ToolError::Io {
+            context,
+            source: std::io::Error::other(format!("async command {stream} exceeded output limit")),
+        }),
+        TerminationReason::IoFailed(kind) => Err(ToolError::Io {
+            context,
+            source: std::io::Error::new(kind, "async command pipe I/O failed"),
+        }),
     }
 }
 
@@ -90,6 +112,8 @@ pub enum ToolError {
         context: &'static str,
         deadline: Duration,
     },
+    #[error("{context}: cancelled")]
+    Cancelled { context: &'static str },
     #[error(
         "{context}: exited with {status}: {}",
         Self::format_exit_detail(stdout, stderr)
@@ -123,6 +147,7 @@ impl ToolError {
             Self::UnexpectedExit { stdout, stderr, .. } => Self::format_exit_detail(stdout, stderr),
             Self::NotFound { .. }
             | Self::Timeout { .. }
+            | Self::Cancelled { .. }
             | Self::MalformedOutput { .. }
             | Self::InvalidInput { .. }
             | Self::Io { .. } => self.to_string(),

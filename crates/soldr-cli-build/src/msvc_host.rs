@@ -410,7 +410,7 @@ pub async fn ensure_msvc_env_for_native_in(
     // soldr#2292 probe-first decision: probe the host, decide, and
     // only download when the host probe didn't produce a directly
     // usable toolset.
-    let host_probe = probe_host_toolset();
+    let host_probe = probe_host_toolset().await;
     let layout = match decide_msvc_resolution(false, &host_probe) {
         MsvcResolution::AlreadyInEnv => {
             // Unreachable in practice: `already_in_env` is hard-coded
@@ -483,14 +483,14 @@ pub async fn ensure_msvc_env_for_native_in(
 /// [`HostProbeOutcome::NotFound`] with the underlying reason, because
 /// "no host toolset" is an expected, handled outcome here, not an
 /// exceptional one.
-pub fn probe_host_toolset() -> HostProbeOutcome {
+pub async fn probe_host_toolset() -> HostProbeOutcome {
     let vswhere = vswhere_path();
     if !vswhere.is_file() {
         return HostProbeOutcome::NotFound(
             MsvcDetectionError::VswhereNotFound(vswhere).to_string(),
         );
     }
-    let install = match run_vswhere_install_path(&vswhere) {
+    let install = match run_vswhere_install_path(&vswhere).await {
         Ok(p) => p,
         Err(e) => return HostProbeOutcome::NotFound(e.to_string()),
     };
@@ -640,12 +640,12 @@ pub fn which_on_path(name: &str) -> Option<PathBuf> {
 /// End-to-end host probe: vswhere → VS install → tools version →
 /// Windows SDK root + version. Returns the resolved layout or a
 /// structured error for the missing step.
-pub fn discover_msvc_layout() -> Result<MsvcHostLayout, MsvcDetectionError> {
+pub async fn discover_msvc_layout() -> Result<MsvcHostLayout, MsvcDetectionError> {
     let vswhere = vswhere_path();
     if !vswhere.is_file() {
         return Err(MsvcDetectionError::VswhereNotFound(vswhere));
     }
-    let install = run_vswhere_install_path(&vswhere)?;
+    let install = run_vswhere_install_path(&vswhere).await?;
     let vc_tools_version = read_vc_tools_version(&install)?;
     let (sdk_root, sdk_version) = probe_windows_sdk()?;
     Ok(MsvcHostLayout {
@@ -672,11 +672,11 @@ pub fn vswhere_path() -> PathBuf {
         .join("vswhere.exe")
 }
 
-fn run_vswhere_install_path(vswhere: &Path) -> Result<PathBuf, MsvcDetectionError> {
+async fn run_vswhere_install_path(vswhere: &Path) -> Result<PathBuf, MsvcDetectionError> {
     let tool = crate::tools::release::VswhereTool::new(crate::tools::release::VswhereOptions::new(
         vswhere,
     ));
-    match tool.latest_vc_tools_install_path() {
+    match tool.latest_vc_tools_install_path().await {
         Ok(Some(path)) => Ok(path),
         Ok(None) => Err(MsvcDetectionError::NoVsInstall),
         Err(crate::tools::ToolError::UnexpectedExit { status, stderr, .. }) => Err(
@@ -688,6 +688,7 @@ fn run_vswhere_install_path(vswhere: &Path) -> Result<PathBuf, MsvcDetectionErro
         }
         Err(
             err @ (crate::tools::ToolError::Timeout { .. }
+            | crate::tools::ToolError::Cancelled { .. }
             | crate::tools::ToolError::MalformedOutput { .. }
             | crate::tools::ToolError::InvalidInput { .. }),
         ) => Err(MsvcDetectionError::VswhereFailed(err.to_string())),

@@ -123,7 +123,7 @@ pub(super) async fn try_binary(
     )
     .await?;
     if cache_name != "dylint-driver" {
-        smoke_test_or_evict(&binary_path, cache_name, target)?;
+        smoke_test_or_evict(&binary_path, cache_name, target).await?;
     }
     soldr_core::build_log_meta::fetch_timing::record(
         soldr_core::build_log_meta::fetch_timing::FetchTiming {
@@ -763,14 +763,16 @@ mod tests {
         assert_eq!(std::fs::read(payload).unwrap(), b"driver");
     }
 
-    #[test]
-    fn catalogued_dylint_binary_is_smoked_and_evicted() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn catalogued_dylint_binary_is_smoked_and_evicted() {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let bogus = dir.path().join("cargo-dylint");
         std::fs::write(&bogus, b"not an executable").unwrap();
         let target = TargetTriple::host().unwrap();
 
-        let error = smoke_test_or_evict(&bogus, "cargo-dylint", &target).unwrap_err();
+        let error = smoke_test_or_evict(&bogus, "cargo-dylint", &target)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("smoke test failed"));
         assert!(!bogus.exists(), "failed catalogue binary must be evicted");

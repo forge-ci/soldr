@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus};
 use soldr_core::core::EnvKey;
 
 use crate::tools::{
-    execute, execute_status, RenderedArgv, TimeoutProfile, ToolError, ToolManifest as _,
+    execute_async, execute_status_async, RenderedArgv, TimeoutProfile, ToolError, ToolManifest as _,
 };
 
 pub use manifest::{BundleBinsStageRequest, PythonModule, PythonOptions, PythonRequest};
@@ -42,8 +42,8 @@ impl PythonTool {
     }
 
     /// Probe `python --version` and decode `Python X.Y.Z`.
-    pub fn probe_version(&self) -> Result<PythonVersionInfo, ToolError> {
-        let output = execute(&self.manifest, PythonRequest::Version)?;
+    pub async fn probe_version(&self) -> Result<PythonVersionInfo, ToolError> {
+        let output = execute_async(&self.manifest, PythonRequest::Version).await?;
         if !output.status.success() {
             return Err(ToolError::UnexpectedExit {
                 context: "python --version",
@@ -64,8 +64,8 @@ impl PythonTool {
     }
 
     /// Execute a request inheriting stdio and returning its exit status.
-    pub fn run_status(&self, request: PythonRequest<'_>) -> Result<ExitStatus, ToolError> {
-        execute_status(&self.manifest, request)
+    pub async fn run_status(&self, request: PythonRequest<'_>) -> Result<ExitStatus, ToolError> {
+        execute_status_async(&self.manifest, request).await
     }
 }
 
@@ -87,7 +87,7 @@ pub fn default_interpreter_candidates() -> Vec<OsString> {
 /// Stage `bundle-bins` by trying each Python interpreter candidate in order.
 /// Continues only when an interpreter is missing (`NotFound`); fails fast on
 /// non-zero exit, timeout, or other I/O errors so primary errors are never lost.
-pub fn stage_bundle_bins_with_candidates(
+pub async fn stage_bundle_bins_with_candidates(
     candidates: &[OsString],
     request: BundleBinsStageRequest<'_>,
 ) -> Result<(), ToolError> {
@@ -97,7 +97,10 @@ pub fn stage_bundle_bins_with_candidates(
                 .with_self_spawn_edge(true)
                 .with_timeout(TimeoutProfile::LongChild),
         );
-        match tool.run_status(PythonRequest::StageBundleBins(request)) {
+        match tool
+            .run_status(PythonRequest::StageBundleBins(request))
+            .await
+        {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) => {
                 let argv = tool
@@ -114,6 +117,7 @@ pub fn stage_bundle_bins_with_candidates(
             Err(ToolError::NotFound { .. }) => continue,
             Err(
                 err @ (ToolError::Timeout { .. }
+                | ToolError::Cancelled { .. }
                 | ToolError::UnexpectedExit { .. }
                 | ToolError::MalformedOutput { .. }
                 | ToolError::InvalidInput { .. }
@@ -173,8 +177,8 @@ mod tests {
         assert_eq!(parse_python_version("Python not-a-version\n"), None);
     }
 
-    #[test]
-    fn missing_candidates_return_not_found() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn missing_candidates_return_not_found() {
         let missing = [OsString::from("soldr-nonexistent-python-binary-5518")];
         let req = BundleBinsStageRequest {
             script: std::path::Path::new("/tmp/s.py"),
@@ -185,7 +189,9 @@ mod tests {
             target: None,
             profile_args: &[],
         };
-        let err = stage_bundle_bins_with_candidates(&missing, req).expect_err("must fail");
+        let err = stage_bundle_bins_with_candidates(&missing, req)
+            .await
+            .expect_err("must fail");
         assert!(matches!(err, ToolError::NotFound { .. }));
     }
 }

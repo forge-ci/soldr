@@ -11,7 +11,7 @@ use soldr_core::core::TargetTriple;
 use manifest::BinaryProbeManifest;
 pub use manifest::{ProbeProtocol, ProbeRequest};
 
-use crate::fetch::tools::{execute, execute_async, FetchToolRunError};
+use crate::fetch::tools::{execute_async, FetchToolRunError};
 
 /// Default wall-clock budget for a fetched-binary smoke probe.
 pub const DEFAULT_SMOKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -34,11 +34,7 @@ impl BinaryProbe {
         }
     }
 
-    pub fn probe(&self, request: ProbeRequest) -> Result<Output, FetchToolRunError> {
-        execute(&self.manifest, request)
-    }
-
-    pub async fn probe_async(&self, request: ProbeRequest) -> Result<Output, FetchToolRunError> {
+    pub async fn probe(&self, request: ProbeRequest) -> Result<Output, FetchToolRunError> {
         execute_async(&self.manifest, request).await
     }
 

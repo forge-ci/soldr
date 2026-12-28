@@ -128,6 +128,62 @@ pub fn capture_small_tool_with_sinks(
     result
 }
 
+/// Async equivalent of [`capture_small_tool_with_sinks`] backed by
+/// [`super::tools::async_transport::execute_command_async`], preserving
+/// prefixed stderr forwarding, `small-tools.jsonl` recording, and configurable
+/// `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS` default timeouts (`soldr#3389`,
+/// `soldr#5661`).
+pub async fn capture_small_tool_with_sinks_async(
+    command: Command,
+    context: &str,
+    timeout: Option<Duration>,
+    sinks: ToolSinks<'_>,
+) -> Result<Output, SoldrError> {
+    use super::tools::async_transport::{
+        execute_command_async, AsyncCommandPolicy, TerminationReason,
+    };
+
+    let argv = command_argv(&command);
+    let effective_timeout = timeout.unwrap_or_else(super::command_output_timeout);
+    let policy = AsyncCommandPolicy::new(effective_timeout);
+    let started = Instant::now();
+    let outcome = execute_command_async(command, &policy).await;
+    let duration = started.elapsed();
+    let result = match outcome.reason {
+        TerminationReason::Completed(status) => Ok(Output {
+            status,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+        }),
+        TerminationReason::TimedOut => Err(SoldrError::CommandTimedOut {
+            message: format!("{context} timed out after {effective_timeout:?}"),
+        }),
+        TerminationReason::Cancelled => Err(SoldrError::CommandWait {
+            context: format!("{context} (cancelled)"),
+            source: std::io::Error::new(std::io::ErrorKind::Interrupted, "async command cancelled"),
+        }),
+        TerminationReason::SpawnFailed(kind) => Err(SoldrError::CommandSpawn {
+            context: context.to_owned(),
+            source: std::io::Error::new(kind, format!("failed to spawn {context}")),
+        }),
+        TerminationReason::OutputLimitExceeded { stream } => Err(SoldrError::CommandWait {
+            context: format!("{context} ({stream} exceeded output limit)"),
+            source: std::io::Error::other(format!("async command {stream} exceeded output limit")),
+        }),
+        TerminationReason::IoFailed(kind) => Err(SoldrError::CommandWait {
+            context: format!("{context} (pipe I/O failed)"),
+            source: std::io::Error::new(kind, "async command pipe I/O failed"),
+        }),
+    };
+    if let Ok(output) = &result {
+        forward_stderr(sinks.stderr, context, &output.stderr);
+    }
+    if let Some(log_path) = &sinks.log_path {
+        append_log_record(log_path, context, &argv, duration, &result);
+    }
+    result
+}
+
 /// Run a small tool; a spawn error, timeout, or non-zero exit becomes a
 /// `SoldrError` naming the tool and carrying its stderr excerpt.
 pub fn run_small_tool(command: &mut Command, context: &str) -> Result<Output, SoldrError> {
