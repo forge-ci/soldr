@@ -235,18 +235,15 @@ mod tests {
 
     #[test]
     fn requested_python_version_accepts_exact_override_serial() {
-        let prev = soldr_core::core::EnvKey::SoldrPythonVersion.get_os();
-
-        soldr_core::core::EnvKey::SoldrPythonVersion.remove_var();
+        let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard =
+            soldr_core::test_util::ScopedEnv::remove(soldr_core::core::EnvKey::SoldrPythonVersion);
         assert_eq!(requested_python_version(), None);
 
         soldr_core::core::EnvKey::SoldrPythonVersion.set_var("3.13.14");
         assert_eq!(requested_python_version().as_deref(), Some("3.13.14"));
-
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::SoldrPythonVersion.set_var(v),
-            None => soldr_core::core::EnvKey::SoldrPythonVersion.remove_var(),
-        }
     }
 
     #[test]

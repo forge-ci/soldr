@@ -115,15 +115,18 @@ pub fn read_build_session_id_env() -> Option<u64> {
 #[cfg(test)]
 mod memo_tests {
     use super::*;
-    use crate::platform::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     type EnvGuard = soldr_core::test_util::ScopedEnv;
 
     #[test]
     fn memo_returns_false_when_env_unset() {
-        let _lock = ENV_LOCK.lock();
+        let _lock = lock_env();
         let _g = EnvGuard::remove(crate::core::EnvKey::SoldrTargetRegistryRecorded);
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(!target_registry_memo_matches(temp.path()));
@@ -131,7 +134,7 @@ mod memo_tests {
 
     #[test]
     fn memo_returns_false_when_env_empty() {
-        let _lock = ENV_LOCK.lock();
+        let _lock = lock_env();
         let _g = EnvGuard::set(crate::core::EnvKey::SoldrTargetRegistryRecorded, "");
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(!target_registry_memo_matches(temp.path()));
@@ -139,7 +142,7 @@ mod memo_tests {
 
     #[test]
     fn memo_matches_exact_path() {
-        let _lock = ENV_LOCK.lock();
+        let _lock = lock_env();
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let _g = EnvGuard::set(
             crate::core::EnvKey::SoldrTargetRegistryRecorded,
@@ -150,7 +153,7 @@ mod memo_tests {
 
     #[test]
     fn memo_rejects_unrelated_path() {
-        let _lock = ENV_LOCK.lock();
+        let _lock = lock_env();
         let a = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let b = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let _g = EnvGuard::set(
@@ -164,7 +167,7 @@ mod memo_tests {
     fn memo_matches_via_canonicalization() {
         // Build a path with redundant components (e.g. trailing dot-slash)
         // that canonicalizes to the same dir as the env-var value.
-        let _lock = ENV_LOCK.lock();
+        let _lock = lock_env();
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let canonical = std::fs::canonicalize(temp.path()).unwrap();
         let _g = EnvGuard::set(

@@ -643,16 +643,14 @@ mod tests {
 
     #[test]
     fn env_var_overrides_path_and_managed_install() {
+        let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let exe = tmp.path().join(zig_binary_filename());
         std::fs::write(&exe, b"#!/bin/sh\necho fake-zig\n").expect("write");
-        let prev = soldr_core::core::EnvKey::Zig.get_os();
-        soldr_core::core::EnvKey::Zig.set_var(&exe);
+        let _guard = soldr_core::test_util::ScopedEnv::set(soldr_core::core::EnvKey::Zig, &exe);
         let resolved = zig_dir_from_env_var();
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::Zig.set_var(v),
-            None => soldr_core::core::EnvKey::Zig.remove_var(),
-        }
         assert_eq!(resolved.as_deref(), exe.parent());
     }
 

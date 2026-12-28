@@ -764,8 +764,7 @@ mod tests {
     /// collapse — the env mutations now share a process with every
     /// other test in `soldr-cli`.
     fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        ENV_LOCK
+        soldr_core::test_util::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

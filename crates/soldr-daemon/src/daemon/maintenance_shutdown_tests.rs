@@ -7,7 +7,14 @@ use super::super::*;
 /// ones, once a daemon is waiting for the root.
 #[test]
 fn local_components_give_way() {
+    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let _lease_env = soldr_core::test_util::ScopedEnv::set(
+        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
+        temp.path().join("books"),
+    );
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let trash = paths.root.join("trash-C/item");
     std::fs::create_dir_all(&trash).unwrap();

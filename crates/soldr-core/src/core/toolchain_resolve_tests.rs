@@ -4,9 +4,20 @@ use super::*;
 use kernal_api::fs::TemporaryDirectory;
 use std::fs;
 
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-type EnvVarGuard = crate::test_util::ScopedEnv;
+fn synth_env(
+    path: Option<std::ffi::OsString>,
+    cargo_home: Option<std::ffi::OsString>,
+    rustup_home: Option<std::ffi::OsString>,
+    rustup_toolchain: Option<std::ffi::OsString>,
+) -> RuntimeResolveEnv {
+    RuntimeResolveEnv {
+        path,
+        cargo_home,
+        rustup_home,
+        rustup_toolchain,
+        apply_to_children: true,
+    }
+}
 
 fn is_windows_test_host() -> bool {
     crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
@@ -23,14 +34,8 @@ fn fake_script_path(dir: &Path, name: &str) -> PathBuf {
 fn write_fake_script(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     if !is_windows_test_host() {
-        // `PermissionsExt::set_mode` is unix-only, so go through the
-        // shell instead of a cfg'd import.
-        let status = std::process::Command::new("chmod")
-            .args(["755"])
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success(), "chmod 755 failed for {}", path.display());
+        crate::platform::fs::permissions::make_executable(path)
+            .unwrap_or_else(|err| panic!("make_executable failed for {}: {err}", path.display()));
     }
 }
 
@@ -87,7 +92,7 @@ fn assert_rustup_not_invoked(log_path: &Path) {
 }
 
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-    ENV_LOCK
+    crate::test_util::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -313,7 +318,6 @@ fn explicit_rustup_toolchain_env_disables_direct_probe() {
 
 #[test]
 fn resolve_runtime_rustc_prefers_path_before_rustup() {
-    let _env_lock = lock_env();
     let dir = TemporaryDirectory::new().unwrap();
     let tool_dir = dir.path().join("tools");
     fs::create_dir_all(&tool_dir).unwrap();
@@ -323,15 +327,13 @@ fn resolve_runtime_rustc_prefers_path_before_rustup() {
     write_fake_script(&rustc, &fake_rustc_script("x86_64-unknown-linux-gnu"));
     write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-    let _path = EnvVarGuard::set(
-        crate::core::EnvKey::Path,
-        std::env::join_paths([&tool_dir]).unwrap(),
+    let env = synth_env(
+        Some(std::env::join_paths([&tool_dir]).unwrap()),
+        None,
+        None,
+        None,
     );
-    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
-    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
-    let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
-
-    assert_eq!(resolve_runtime_rustc(None), Some(rustc));
+    assert_eq!(resolve_runtime_rustc_in(None, &env), Some(rustc));
     assert_rustup_not_invoked(&log_path);
 }
 
@@ -374,7 +376,6 @@ fn suppress_windows_console_window_preserves_piped_output() {
 
 #[test]
 fn resolve_runtime_rustc_prefers_explicit_rustup_home_toolchain_before_rustup() {
-    let _env_lock = lock_env();
     let dir = TemporaryDirectory::new().unwrap();
     let explicit_rustup_home = dir.path().join("explicit-rustup-home");
     let rustc = fake_script_path(
@@ -393,18 +394,18 @@ fn resolve_runtime_rustc_prefers_explicit_rustup_home_toolchain_before_rustup() 
     let rustup = fake_script_path(&tool_dir, "rustup");
     write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, OsStr::new(""));
-    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
-    let _rustup_home = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &explicit_rustup_home);
-    let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
-
-    assert_eq!(resolve_runtime_rustc(None), Some(rustc));
+    let env = synth_env(
+        Some(std::ffi::OsString::new()),
+        None,
+        Some(explicit_rustup_home.into_os_string()),
+        None,
+    );
+    assert_eq!(resolve_runtime_rustc_in(None, &env), Some(rustc));
     assert_rustup_not_invoked(&log_path);
 }
 
 #[test]
 fn resolve_runtime_rustc_prefers_repo_local_rustup_home_toolchain_before_rustup() {
-    let _env_lock = lock_env();
     let dir = TemporaryDirectory::new().unwrap();
     let nested = dir.path().join("workspace").join("crate");
     fs::create_dir_all(&nested).unwrap();
@@ -420,17 +421,12 @@ fn resolve_runtime_rustc_prefers_repo_local_rustup_home_toolchain_before_rustup(
     fs::create_dir_all(rustc.parent().unwrap()).unwrap();
     write_fake_script(&rustc, &fake_rustc_script("x86_64-pc-windows-msvc"));
 
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, OsStr::new(""));
-    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
-    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
-    let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
-
-    assert_eq!(resolve_runtime_rustc(Some(&nested)), Some(rustc));
+    let env = synth_env(Some(std::ffi::OsString::new()), None, None, None);
+    assert_eq!(resolve_runtime_rustc_in(Some(&nested), &env), Some(rustc));
 }
 
 #[test]
 fn resolve_runtime_rustc_prefers_repo_local_rustup_home_before_explicit_cargo_home_shim() {
-    let _env_lock = lock_env();
     let dir = TemporaryDirectory::new().unwrap();
     let nested = dir.path().join("workspace").join("crate");
     fs::create_dir_all(&nested).unwrap();
@@ -460,21 +456,21 @@ fn resolve_runtime_rustc_prefers_repo_local_rustup_home_before_explicit_cargo_ho
     let rustup = fake_script_path(&tool_dir, "rustup");
     write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-    let _path = EnvVarGuard::set(
-        crate::core::EnvKey::Path,
-        std::env::join_paths([&tool_dir]).unwrap(),
+    let env = synth_env(
+        Some(std::env::join_paths([&tool_dir]).unwrap()),
+        Some(explicit_cargo_home.into_os_string()),
+        None,
+        None,
     );
-    let _cargo_home = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &explicit_cargo_home);
-    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
-    let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
-
-    assert_eq!(resolve_runtime_rustc(Some(&nested)), Some(repo_local_rustc));
+    assert_eq!(
+        resolve_runtime_rustc_in(Some(&nested), &env),
+        Some(repo_local_rustc)
+    );
     assert_rustup_not_invoked(&log_path);
 }
 
 #[test]
 fn detect_runtime_rustc_triple_probes_host_tuple_and_caches_in_process() {
-    let _env_lock = lock_env();
     let dir = TemporaryDirectory::new().unwrap();
     let tool_dir = dir.path().join("tools");
     fs::create_dir_all(&tool_dir).unwrap();
@@ -505,20 +501,18 @@ fn detect_runtime_rustc_triple_probes_host_tuple_and_caches_in_process() {
     };
     write_fake_script(&rustc, &script);
 
-    let _path = EnvVarGuard::set(
-        crate::core::EnvKey::Path,
-        std::env::join_paths([&tool_dir]).unwrap(),
+    let env = synth_env(
+        Some(std::env::join_paths([&tool_dir]).unwrap()),
+        None,
+        None,
+        None,
     );
-    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
-    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
-    let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
-
     assert_eq!(
-        detect_runtime_rustc_triple(None).as_deref(),
+        detect_runtime_rustc_triple_in(None, &env).as_deref(),
         Some("x86_64-unknown-linux-gnu")
     );
     assert_eq!(
-        detect_runtime_rustc_triple(None).as_deref(),
+        detect_runtime_rustc_triple_in(None, &env).as_deref(),
         Some("x86_64-unknown-linux-gnu")
     );
     let calls = fs::read_to_string(&count_file).unwrap().lines().count();
@@ -547,16 +541,12 @@ fn detect_runtime_rustc_triple_accepts_real_host_rustc() {
 
 #[test]
 fn resolve_runtime_rustc_returns_none_when_rustup_is_missing_and_toolchain_is_explicit() {
-    let _env_lock = lock_env();
     let empty_dir = TemporaryDirectory::new().unwrap();
-
-    let _path = EnvVarGuard::set(
-        crate::core::EnvKey::Path,
-        std::env::join_paths([empty_dir.path()]).unwrap(),
+    let env = synth_env(
+        Some(std::env::join_paths([empty_dir.path()]).unwrap()),
+        None,
+        None,
+        Some(std::ffi::OsString::from("stable")),
     );
-    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
-    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
-    let _rustup_toolchain = EnvVarGuard::set(crate::core::EnvKey::RustupToolchain, "stable");
-
-    assert_eq!(resolve_runtime_rustc(None), None);
+    assert_eq!(resolve_runtime_rustc_in(None, &env), None);
 }

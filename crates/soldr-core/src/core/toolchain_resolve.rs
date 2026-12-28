@@ -214,31 +214,84 @@ impl ImplicitToolchainHomes {
     }
 }
 
-fn cargo_home_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
-    non_empty_env_path(
-        super::toolchain_homes::ToolchainEnv::from_process()
-            .cargo_home
-            .as_deref(),
-    )
-    .map(|path| path.join("bin"))
-    .or_else(|| {
-        ImplicitToolchainHomes::detect(start_dir)
+#[derive(Debug, Clone, Default)]
+struct RuntimeResolveEnv {
+    path: Option<std::ffi::OsString>,
+    cargo_home: Option<std::ffi::OsString>,
+    rustup_home: Option<std::ffi::OsString>,
+    rustup_toolchain: Option<std::ffi::OsString>,
+    /// When true (synthetic unit-test env), propagate the overridden env keys
+    /// onto spawned child probes without mutating the process environment.
+    apply_to_children: bool,
+}
+
+impl RuntimeResolveEnv {
+    fn from_process() -> Self {
+        let homes = super::toolchain_homes::ToolchainEnv::from_process();
+        Self {
+            path: crate::core::EnvKey::Path.get_os(),
+            cargo_home: homes.cargo_home,
+            rustup_home: homes.rustup_home,
+            rustup_toolchain: homes.rustup_toolchain,
+            apply_to_children: false,
+        }
+    }
+
+    fn apply_overrides(&self, command: &mut Command) {
+        if !self.apply_to_children {
+            return;
+        }
+        for (key, value) in [
+            (crate::core::EnvKey::Path, self.path.as_deref()),
+            (crate::core::EnvKey::CargoHome, self.cargo_home.as_deref()),
+            (crate::core::EnvKey::RustupHome, self.rustup_home.as_deref()),
+            (
+                crate::core::EnvKey::RustupToolchain,
+                self.rustup_toolchain.as_deref(),
+            ),
+        ] {
+            match value {
+                Some(v) => {
+                    command.env_key(key, v);
+                }
+                None => {
+                    command.env_remove_key(key);
+                }
+            }
+        }
+    }
+}
+
+fn cargo_home_bin_dir_in(start_dir: Option<&Path>, env: &RuntimeResolveEnv) -> Option<PathBuf> {
+    non_empty_env_path(env.cargo_home.as_deref())
+        .map(|path| path.join("bin"))
+        .or_else(|| {
+            ImplicitToolchainHomes::from_env(
+                start_dir,
+                env.cargo_home.as_deref(),
+                env.rustup_home.as_deref(),
+            )
             .cargo_home
             .map(|path| path.join("bin"))
+        })
+}
+
+fn rustup_home_dir_in(start_dir: Option<&Path>, env: &RuntimeResolveEnv) -> Option<PathBuf> {
+    non_empty_env_path(env.rustup_home.as_deref()).or_else(|| {
+        ImplicitToolchainHomes::from_env(
+            start_dir,
+            env.cargo_home.as_deref(),
+            env.rustup_home.as_deref(),
+        )
+        .rustup_home
     })
 }
 
-fn rustup_home_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
-    non_empty_env_path(
-        super::toolchain_homes::ToolchainEnv::from_process()
-            .rustup_home
-            .as_deref(),
-    )
-    .or_else(|| ImplicitToolchainHomes::detect(start_dir).rustup_home)
-}
-
-fn rustup_toolchain_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
-    let toolchains_dir = rustup_home_dir(start_dir)?.join("toolchains");
+fn rustup_toolchain_bin_dir_in(
+    start_dir: Option<&Path>,
+    env: &RuntimeResolveEnv,
+) -> Option<PathBuf> {
+    let toolchains_dir = rustup_home_dir_in(start_dir, env)?.join("toolchains");
     let mut candidates = std::fs::read_dir(toolchains_dir)
         .ok()?
         .filter_map(Result::ok)
@@ -255,9 +308,9 @@ fn rustup_toolchain_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-fn path_bin_dir(tool: &str) -> Option<PathBuf> {
-    crate::core::EnvKey::Path.get_os().and_then(|value| {
-        std::env::split_paths(&value).find(|dir| find_executable_in_dir(dir, tool).is_some())
+fn path_bin_dir_in(tool: &str, env: &RuntimeResolveEnv) -> Option<PathBuf> {
+    env.path.as_deref().and_then(|value| {
+        std::env::split_paths(value).find(|dir| find_executable_in_dir(dir, tool).is_some())
     })
 }
 
@@ -343,20 +396,24 @@ pub fn suppress_windows_console_window(command: &mut Command) {
 }
 
 pub fn probe_toolchain_binary(tool: &str, start_dir: Option<&Path>) -> Option<PathBuf> {
-    if rustup_toolchain_env_is_explicit(
-        super::toolchain_homes::ToolchainEnv::from_process()
-            .rustup_toolchain
-            .as_deref(),
-    ) {
+    probe_toolchain_binary_in(tool, start_dir, &RuntimeResolveEnv::from_process())
+}
+
+fn probe_toolchain_binary_in(
+    tool: &str,
+    start_dir: Option<&Path>,
+    env: &RuntimeResolveEnv,
+) -> Option<PathBuf> {
+    if rustup_toolchain_env_is_explicit(env.rustup_toolchain.as_deref()) {
         return None;
     }
 
-    rustup_toolchain_bin_dir(start_dir)
+    rustup_toolchain_bin_dir_in(start_dir, env)
         .and_then(|dir| find_executable_in_dir(&dir, tool))
         .or_else(|| {
-            cargo_home_bin_dir(start_dir).and_then(|dir| find_executable_in_dir(&dir, tool))
+            cargo_home_bin_dir_in(start_dir, env).and_then(|dir| find_executable_in_dir(&dir, tool))
         })
-        .or_else(|| path_bin_dir(tool).and_then(|dir| find_executable_in_dir(&dir, tool)))
+        .or_else(|| path_bin_dir_in(tool, env).and_then(|dir| find_executable_in_dir(&dir, tool)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -373,7 +430,11 @@ fn runtime_host_tuple_cache() -> &'static Mutex<HashMap<RuntimeHostTupleKey, Opt
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn host_tuple_cache_key(rustc: &Path, start_dir: Option<&Path>) -> Option<RuntimeHostTupleKey> {
+fn host_tuple_cache_key(
+    rustc: &Path,
+    start_dir: Option<&Path>,
+    env: &RuntimeResolveEnv,
+) -> Option<RuntimeHostTupleKey> {
     let meta = std::fs::metadata(rustc).ok()?;
     let mtime_nanos = meta
         .modified()
@@ -381,7 +442,7 @@ fn host_tuple_cache_key(rustc: &Path, start_dir: Option<&Path>) -> Option<Runtim
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let rustup_toolchain = super::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain;
+    let rustup_toolchain = env.rustup_toolchain.clone();
     let manifest_channel = start_dir
         .and_then(|dir| read_rust_toolchain_manifest(dir).ok())
         .and_then(|manifest| manifest.channel);
@@ -395,8 +456,15 @@ fn host_tuple_cache_key(rustc: &Path, start_dir: Option<&Path>) -> Option<Runtim
 }
 
 pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<String> {
-    let rustc = resolve_runtime_rustc(start_dir)?;
-    let cache_key = host_tuple_cache_key(&rustc, start_dir);
+    detect_runtime_rustc_triple_in(start_dir, &RuntimeResolveEnv::from_process())
+}
+
+fn detect_runtime_rustc_triple_in(
+    start_dir: Option<&Path>,
+    env: &RuntimeResolveEnv,
+) -> Option<String> {
+    let rustc = resolve_runtime_rustc_in(start_dir, env)?;
+    let cache_key = host_tuple_cache_key(&rustc, start_dir, env);
     if let Some(ref key) = cache_key {
         let guard = runtime_host_tuple_cache().lock();
         if let Some(cached) = guard.get(key) {
@@ -417,6 +485,7 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
             ),
         })
         .render_request(crate::core::tools::rustc::Request::PrintHostTuple);
+    env.apply_overrides(&mut command);
     let result = crate::core::command_output_with_timeout(&mut command, "rustc --print host-tuple")
         .ok()
         .filter(|output| output.status.success())
@@ -432,21 +501,34 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
     result
 }
 
+#[cfg(test)]
 fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(toolchain) = super::toolchain_homes::ToolchainEnv::from_process()
+    resolve_runtime_rustc_in(start_dir, &RuntimeResolveEnv::from_process())
+}
+
+fn resolve_runtime_rustc_in(start_dir: Option<&Path>, env: &RuntimeResolveEnv) -> Option<PathBuf> {
+    if let Some(toolchain) = env
         .rustup_toolchain
+        .clone()
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
     {
         return find_executable_in_dir(&toolchain.join("bin"), "rustc");
     }
-    if let Some(rustc) = probe_toolchain_binary("rustc", start_dir) {
+    if let Some(rustc) = probe_toolchain_binary_in("rustc", start_dir, env) {
         return Some(rustc);
     }
 
+    let rustup_exe =
+        path_bin_dir_in("rustup", env).and_then(|dir| find_executable_in_dir(&dir, "rustup"));
+    let executable = match &rustup_exe {
+        Some(path) => crate::core::tools::rustup::RustupExecutable::Path(path),
+        None if env.apply_to_children => return None,
+        None => crate::core::tools::rustup::RustupExecutable::Ambient,
+    };
     let mut rustup = crate::core::tools::rustup::Rustup::with_options(
         crate::core::tools::rustup::RustupOptions {
-            executable: crate::core::tools::rustup::RustupExecutable::Ambient,
+            executable,
             homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir },
             working_dir: start_dir,
             deadline: crate::core::tools::rustup::RustupDeadline::Custom(
@@ -458,6 +540,7 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
         tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
         toolchain: None,
     });
+    env.apply_overrides(&mut rustup);
     let output =
         crate::core::command_output_with_timeout(&mut rustup, "rustup which rustc").ok()?;
     if output.status.success() {

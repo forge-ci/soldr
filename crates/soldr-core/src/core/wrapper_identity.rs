@@ -290,6 +290,9 @@ mod tests {
 
     #[test]
     fn pin_caller_bare_soldr_wrapper_updates_mirror_even_when_origin_missing() {
+        let _lock = crate::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let exe = Path::new("/home/u/.venv/bin/soldr");
         let _mirror = crate::test_util::ScopedEnv::set(
             EnvKey::SoldrEffectiveRustcWrapper,

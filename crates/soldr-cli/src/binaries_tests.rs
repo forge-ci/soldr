@@ -368,10 +368,10 @@ fn toolchain_bin_cache_scope_absolutizes_relative_homes_per_cwd() {
 
 #[test]
 fn toolchain_bin_cache_disabled_only_on_off_value() {
-    // Test seam: mutate the process-global env var, observe the
-    // gate, then restore whatever was there before so this test
-    // does not leak state into others in the binary.
-    let previous = crate::core::EnvKey::SoldrToolchainBinCache.get_os();
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _restore = crate::EnvVarGuard::restore_on_drop(crate::core::EnvKey::SoldrToolchainBinCache);
 
     crate::core::EnvKey::SoldrToolchainBinCache.set_var("off");
     assert!(toolchain_bin_cache_disabled());
@@ -390,11 +390,6 @@ fn toolchain_bin_cache_disabled_only_on_off_value() {
         !toolchain_bin_cache_disabled(),
         "unset must default to enabled"
     );
-
-    match previous {
-        Some(value) => crate::core::EnvKey::SoldrToolchainBinCache.set_var(value),
-        None => crate::core::EnvKey::SoldrToolchainBinCache.remove_var(),
-    }
 }
 
 // soldr#1799: `home_origin` is the discriminant telemetry records and CI

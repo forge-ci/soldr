@@ -3,10 +3,9 @@
 use super::*;
 
 // soldr#2024-adjacent hazard: env::set_var/remove_var races across
-// threads within one test binary. These tests share one lock so they
-// never interleave with each other -- matches the pattern other
-// env-var-gated tests in this crate use.
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// threads within one test binary. Share the crate-wide process-env lock
+// so these tests never interleave with sibling env-mutating modules.
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 #[test]
 fn replacement_ready_marker_is_emitted_only_after_wait_success() {
@@ -121,7 +120,9 @@ fn daemon_home_identity_env_keeps_home_family_only() {
 
 #[test]
 fn wrapper_invocation_is_never_eligible() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let raw_args = vec!["soldr".to_string(), "/usr/bin/rustc".to_string()];
     assert!(crate::wrapper::is_wrapper_invocation(&raw_args[1]));
     assert!(!front_door_broker_spawn_eligible(&raw_args));
@@ -129,7 +130,9 @@ fn wrapper_invocation_is_never_eligible() {
 
 #[test]
 fn bare_native_compiler_commands_are_broker_eligible() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for tool in ["rustc", "clippy-driver"] {
         assert!(front_door_broker_spawn_eligible(&[
             "soldr".into(),
@@ -140,7 +143,9 @@ fn bare_native_compiler_commands_are_broker_eligible() {
 
 #[test]
 fn broker_subcommand_itself_does_not_recursively_spawn() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let raw_args = vec![
         "soldr".to_string(),
         "broker".to_string(),
@@ -209,7 +214,9 @@ fn daemon_recovery_commands_skip_cold_spawn_and_recover_live_daemons() {
 
 #[test]
 fn front_door_allowlist_spawns_only_for_compiling_and_bringup_verbs() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let spawn_cases: &[&[&str]] = &[
         &["soldr", "cargo", "build"],
         &["soldr", "cargo", "check"],
@@ -300,7 +307,9 @@ fn assert_all_skip(cases: &[&[&str]]) {
 
 #[test]
 fn front_door_allowlist_skips_read_only_and_admin_verbs() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_all_skip(&[
         &["soldr", "version"],
         &["soldr", "version", "--json"],
@@ -367,7 +376,9 @@ fn front_door_allowlist_skips_read_only_and_admin_verbs() {
 
 #[test]
 fn front_door_allowlist_skips_non_compiling_cargo_and_flag_verbs() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_all_skip(&[
         &["soldr", "ci-test", "--explain-plan"],
         &["soldr", "ci-test", "--explain-plan", "--format", "json"],
@@ -455,7 +466,9 @@ fn toast_shape_allows_interactive_doctor_and_skips_broker_remedy_surface() {
 
 #[test]
 fn no_positional_arg_is_ineligible() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let raw_args = vec!["soldr".to_string()];
     assert!(!front_door_broker_spawn_eligible(&raw_args));
 }
@@ -468,7 +481,9 @@ fn no_positional_arg_is_ineligible() {
 /// broker-absent tests, which then found "a broker" running.
 #[test]
 fn flag_first_argument_is_ineligible() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for flag in ["--version", "-V", "--help", "-h", "--as"] {
         let raw_args = vec!["soldr".to_string(), flag.to_string()];
         assert!(
@@ -484,7 +499,9 @@ fn flag_first_argument_is_ineligible() {
 /// "soldr broker is unreachable".
 #[test]
 fn global_flags_before_the_verb_stay_eligible() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cases: &[&[&str]] = &[
         &["soldr", "--debug", "cargo", "check"],
         &["soldr", "--no-cache", "--debug", "cargo", "build"],

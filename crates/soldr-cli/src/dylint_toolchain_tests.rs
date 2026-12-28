@@ -116,12 +116,10 @@ fn qualifies_nightly_names_with_the_compiler_host() {
 // -----------------------------------------------------------------
 
 use std::ffi::OsStr;
-use std::sync::Mutex;
 
-/// Guards mutation of process-global env vars so these tests never
-/// race other tests in this binary that read the same keys. Mirrors
-/// the pattern in `toolchain.rs`'s test module.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// Guards mutation of process-global env vars using the shared
+/// crate-wide process-env lock so these tests never race sibling modules.
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
@@ -860,9 +858,6 @@ fn the_driver_build_opt_in_is_off_by_default_and_warns_when_set() {
 #[test]
 fn dylint_readiness_reads_the_home_the_install_writes_to() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _cwd_lock = crate::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temp soldr root");
     // Home resolution walks up from the cwd for a repo-local `.rustup`. The
     // test's own cwd is the checkout, and a checkout under `$HOME` finds the
@@ -898,9 +893,6 @@ fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
         return;
     }
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _cwd_lock = crate::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary toolchain roots");
     let lower = root.path().join("lower");
     let home = root.path().join("caller-rustup");
@@ -1425,9 +1417,6 @@ fn explicit_nightly_readiness_waits_for_rustup_lock_instead_of_failing_partial()
         return;
     }
     let _g = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _proc_env = crate::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
     let home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let channel = "nightly-2026-11-13";
     let fake_rustc = home.path().join("fake-rustc");

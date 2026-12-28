@@ -49,7 +49,7 @@ pub(super) fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
 
 /// Serialised because these tests mutate process env (segmented-
 /// download knobs).
-pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
+pub(super) use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 pub(super) fn clear_segmented_env() -> Vec<soldr_core::test_util::ScopedEnv> {
     [
@@ -508,12 +508,16 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
                     return;
                 };
 
-                seen.lock().unwrap().push((s, e));
+                seen.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((s, e));
                 let total = body.len();
                 let slice = &body[s as usize..=(e as usize).min(total - 1)];
 
                 let should_stall = {
-                    let mut stalled_guard = stalled_zero_start_once.lock().unwrap();
+                    let mut stalled_guard = stalled_zero_start_once
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let should_stall = s == 0 && !*stalled_guard;
                     if should_stall {
                         *stalled_guard = true;
@@ -573,7 +577,10 @@ fn stalling_segment_trips_watchdog_recovers_and_resumes_from_offset() {
         );
         assert_eq!(asset.bytes(), body.len() as u64);
 
-        let ranges = seen_ranges.lock().unwrap().clone();
+        let ranges = seen_ranges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         assert!(
             ranges.iter().any(|&(s, _)| s == 0),
             "the initial (stalling) request for segment 0 must have been observed: {ranges:?}"

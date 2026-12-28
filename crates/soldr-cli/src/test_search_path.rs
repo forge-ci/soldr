@@ -11,6 +11,12 @@ pub(crate) fn rerun_with_search_path(path: &str) -> bool {
     }
     let thread = std::thread::current();
     let name = thread.name().expect("libtest names the test thread");
+    // Hold the shared process-env/cwd lock across child spawn so the isolated
+    // test binary never inherits a sibling test's temporary CwdGuard or env
+    // mutation (e.g. RUSTUP_HOME / SOLDR_TEST_RUSTUP_BIN).
+    let _env_lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
     command
         .args(["--exact", name, "--nocapture", CHILD_MARKER])

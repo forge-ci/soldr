@@ -6,9 +6,8 @@ use std::sync::Mutex;
 
 /// Guards the `SOLDR_TEST_ZCCACHE_SCAN_ROOT` /
 /// `SOLDR_TEST_PROCESS_LIST_FILE` seam env vars against parallel
-/// test interference (standard in-crate pattern, e.g.
-/// `core::toolchain_resolve`).
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// test interference using the shared crate-wide process-env lock.
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 type EnvGuard = soldr_core::test_util::ScopedEnv;
 
@@ -136,7 +135,10 @@ async fn fallback_process_scan_routes_through_process_ops_client() {
 
     impl CommandRunner for StubRunner {
         fn execute(&self, plan: &InvocationPlan) -> Result<CommandOutput, CommandError> {
-            self.plans.lock().unwrap().push(plan.clone());
+            self.plans
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(plan.clone());
             Ok(CommandOutput {
                 exit_code: Some(0),
                 stdout: self.stdout.clone(),
@@ -154,7 +156,14 @@ async fn fallback_process_scan_routes_through_process_ops_client() {
         .await
         .unwrap();
     assert_eq!(win_rows, vec!["zccache-daemon.1.exe (pid 4567)"]);
-    assert_eq!(win_runner.plans.lock().unwrap()[0].program(), "tasklist");
+    assert_eq!(
+        win_runner
+            .plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+            .program(),
+        "tasklist"
+    );
 
     let unix_runner = Arc::new(StubRunner {
         plans: Mutex::new(Vec::new()),
@@ -165,7 +174,14 @@ async fn fallback_process_scan_routes_through_process_ops_client() {
         .await
         .unwrap();
     assert_eq!(unix_rows, vec!["zccache-daemon.99 (pid 4242)"]);
-    assert_eq!(unix_runner.plans.lock().unwrap()[0].program(), "ps");
+    assert_eq!(
+        unix_runner
+            .plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+            .program(),
+        "ps"
+    );
 }
 
 // soldr#1467: Windows `tasklist /FO CSV /NH` rows — image name

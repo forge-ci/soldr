@@ -39,8 +39,10 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
 
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
@@ -270,8 +272,10 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
 
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
@@ -437,8 +441,10 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
     let msvc = "x86_64-pc-windows-msvc";
     let gnu = "x86_64-unknown-linux-gnu";
     let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
@@ -583,8 +589,10 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
     let host_target = crate::pyo3_detect::host_triple();
     let target_env = crate::core::EnvFamily::CargoTargetRustflags.target(host_target);
     let target_key = target_env.name();
@@ -734,8 +742,10 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
     {
@@ -832,8 +842,10 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
-    // lower (soldr#4319) would otherwise serve its own bundles first.
+    // lower (soldr#4319) or host-shared `~/.soldr` tools dir (soldr#4744)
+    // would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let _shared_tools = EnvVarGuard::set(crate::core::EnvKey::SoldrSharedToolsDir, "off");
     let host = crate::system_toolchain_pin::toolchain_host_triple()
         .unwrap_or_else(crate::pyo3_detect::host_triple);
     let Some(slug) = crate::fetch::openssl_sysroot::catalogue_slug_for(host) else {

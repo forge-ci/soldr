@@ -57,7 +57,7 @@ fn is_windows_test_host() -> bool {
     crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
 }
 fn unix_shell(script: &str) -> Command {
-    let mut command = Command::new("sh");
+    let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
     command
 }

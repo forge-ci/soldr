@@ -412,16 +412,16 @@ mod tests {
     // count -- that is the knob the note tells users to turn.
     #[test]
     fn resolve_jobs_prefers_cargo_build_jobs() {
-        // NOTE: single-threaded env mutation within one test body.
-        let prev = soldr_core::core::EnvKey::CargoBuildJobs.var().ok();
+        let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = soldr_core::test_util::ScopedEnv::restore_on_drop(
+            soldr_core::core::EnvKey::CargoBuildJobs,
+        );
         soldr_core::core::EnvKey::CargoBuildJobs.set_var("3");
         assert_eq!(resolve_jobs(), Some(3));
         soldr_core::core::EnvKey::CargoBuildJobs.set_var("not-a-number");
         // Unparseable falls back to the detected count (some Some value).
         assert!(resolve_jobs().is_some());
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::CargoBuildJobs.set_var(v),
-            None => soldr_core::core::EnvKey::CargoBuildJobs.remove_var(),
-        }
     }
 }

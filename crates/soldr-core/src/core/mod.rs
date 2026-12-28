@@ -843,7 +843,7 @@ mod tests {
             c.arg("/C").arg(windows_sleep(30));
             c
         } else {
-            let mut c = Command::new("sh");
+            let mut c = Command::new("/bin/sh");
             c.arg("-c").arg("sleep 30");
             c
         };
@@ -857,8 +857,7 @@ mod tests {
         assert!(message.contains("killed child process"), "{message}");
     }
 
-    /// Scoped env mutation for the two tests above. They are the only users,
-    /// and both set the same variable, so one barrier covers it.
+    /// Scoped env mutation serialized by the process-wide test env lock.
     struct EnvGuard {
         _value: crate::test_util::ScopedEnv,
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -866,8 +865,7 @@ mod tests {
 
     impl EnvGuard {
         fn timeout(value: &str) -> Self {
-            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let lock = LOCK
+            let lock = crate::test_util::TEST_PROCESS_ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self {

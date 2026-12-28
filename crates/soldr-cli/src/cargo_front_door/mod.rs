@@ -94,6 +94,7 @@ mod zig_shim;
 mod zthreads_fallback;
 
 pub(crate) use cache_plan::CargoCachePlan;
+pub(crate) use config_args::extract_config_args;
 use config_args::insert_cargo_global_args;
 use nested_cargo_guard::NestedCargoGuard;
 

@@ -2,16 +2,16 @@
 //! production-source ceiling.
 
 use super::*;
-use std::sync::Mutex;
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 use std::time::Duration;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 #[test]
 fn toolchain_command_timeout_is_an_explicit_safety_ceiling() {
-    let _lock = ENV_LOCK.lock().expect("env lock");
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     {
         let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrToolchainCommandTimeoutSecs, "23");
         assert_eq!(

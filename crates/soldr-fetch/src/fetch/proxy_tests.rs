@@ -159,7 +159,7 @@ fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
         let _trees = ScopedEnv::set(crate::core::EnvKey::SoldrExtractCacheDir, "off");
         let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
         let (mirror, stats, store) = start_proxy(&upstream).await;
-        let _mirror = MirrorEnv::set(&mirror, true);
+        let _mirror = MirrorEnv::set_locked(&mirror, true, &_guard);
         let first = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let second = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let part = part();
@@ -258,7 +258,7 @@ fn read_through_tree_materialization_leaves_shared_tree_and_metadata_untouched()
         let before = std::fs::read(&stamp).unwrap();
         let counters = shared.path().join("stats.json");
         let before_counters = std::fs::read(&counters).ok();
-        let _mirror = MirrorEnv::set("", false);
+        let _mirror = MirrorEnv::set_locked("", false, &_guard);
         let _tree = ScopedEnv::set(crate::core::EnvKey::SoldrExtractCacheDir, shared.path());
         let _enabled = ScopedEnv::set(crate::core::EnvKey::SoldrStoreReadThrough, "1");
 
@@ -459,7 +459,12 @@ async fn tree_request(mirror: &str, digest: Option<&str>) -> Vec<u8> {
     response.split_off(end + 4)
 }
 
-async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds: bool) {
+async fn background_tree_case(
+    archive: &'static [u8],
+    requests: usize,
+    succeeds: bool,
+    env_lock: &std::sync::MutexGuard<'static, ()>,
+) {
     let digest = sha256_hex(archive);
     let catalogue = serde_json::json!({
         "entries": [{
@@ -502,7 +507,7 @@ async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds:
     .await
     .expect("one background extraction outcome");
     if succeeds {
-        assert_read_only_tree(&mirror, &stats, store.path()).await;
+        assert_read_only_tree(&mirror, &stats, store.path(), env_lock).await;
     } else {
         assert_eq!(tree_request(&mirror, Some(&digest)).await, archive);
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -510,7 +515,12 @@ async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds:
     }
 }
 
-async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::path::Path) {
+async fn assert_read_only_tree(
+    mirror: &str,
+    stats: &ProxyStats,
+    store: &std::path::Path,
+    env_lock: &std::sync::MutexGuard<'static, ()>,
+) {
     let trees = std::fs::read_dir(store.join("trees/v1")).unwrap();
     let trees: Vec<_> = trees.map(|entry| entry.unwrap().path()).collect();
     assert_eq!(trees.len(), 1);
@@ -530,7 +540,7 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
         Some(64),
         "published tree must carry its canonical digest"
     );
-    let _mirror = MirrorEnv::set(mirror, true);
+    let _mirror = MirrorEnv::set_locked(mirror, true, env_lock);
     let index = super::get_or_fetch().await;
     let dest = kernal_api::fs::TemporaryDirectory::new().unwrap();
     crate::fetch::extract_cache::catalogue_at(
@@ -567,14 +577,14 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
 /// Serializes tests that temporarily override process-global
 /// `SOLDR_TOOLCHAIN_CATALOGUE_URL` under plain multi-threaded `cargo test`
 /// (soldr#4550).
-static TREE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as TREE_ENV_LOCK;
 
 #[test]
 fn background_tree_from_one_verified_fetch() {
     let _guard = TREE_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    runtime().block_on(background_tree_case(tree_archive(), 1, true));
+    runtime().block_on(background_tree_case(tree_archive(), 1, true, &_guard));
 }
 
 #[test]
@@ -582,7 +592,7 @@ fn background_tree_coalesces_concurrent_fetches() {
     let _guard = TREE_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    runtime().block_on(background_tree_case(tree_archive(), 8, true));
+    runtime().block_on(background_tree_case(tree_archive(), 8, true, &_guard));
 }
 
 #[test]
@@ -590,7 +600,7 @@ fn background_tree_failure_preserves_blob() {
     let _guard = TREE_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    runtime().block_on(background_tree_case(BODY, 1, false));
+    runtime().block_on(background_tree_case(BODY, 1, false, &_guard));
 }
 
 #[test]

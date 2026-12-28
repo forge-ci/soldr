@@ -201,11 +201,13 @@ mod tests {
 
     #[test]
     fn ttl_secs_env_overrides_config() {
-        crate::core::EnvKey::SoldrInstallSrcTtlDays.remove_var();
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrInstallSrcTtlDays);
         assert_eq!(ttl_secs(2), 2 * 24 * 3600);
-        crate::core::EnvKey::SoldrInstallSrcTtlDays.set_var("5");
+        let _override = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrInstallSrcTtlDays, "5");
         assert_eq!(ttl_secs(2), 5 * 24 * 3600);
-        crate::core::EnvKey::SoldrInstallSrcTtlDays.remove_var();
     }
 
     #[test]

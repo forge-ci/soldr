@@ -336,7 +336,7 @@ fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 

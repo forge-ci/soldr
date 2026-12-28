@@ -735,6 +735,33 @@ fn insert_cargo_config_args_after_plain_build_verb() {
 }
 
 #[test]
+fn insert_cargo_config_args_hoists_leading_configs_after_subcommand() {
+    let args = vec![
+        "--offline".to_string(),
+        "--config".to_string(),
+        "net.retry=0".to_string(),
+        "test".to_string(),
+        "--target".to_string(),
+        "x86_64-unknown-linux-gnu".to_string(),
+    ];
+    let config = vec!["--config".to_string(), "target.x.lzma.bar=1".to_string()];
+    let out = insert_cargo_config_args(args, &config);
+    assert_eq!(
+        out,
+        vec![
+            "--offline",
+            "test",
+            "--config",
+            "target.x.lzma.bar=1",
+            "--config",
+            "net.retry=0",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ]
+    );
+}
+
+#[test]
 fn insert_cargo_config_args_after_zigbuild_verb() {
     let args = vec![
         "zigbuild".to_string(),

@@ -44,10 +44,13 @@ async fn spawn_mirror(body: &[u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
             let text = String::from_utf8_lossy(&request).to_string();
             let path = text.split_whitespace().nth(1).unwrap_or("").to_owned();
             let authorization = text.to_ascii_lowercase().contains("\r\nauthorization:");
-            record.lock().unwrap().push(Seen {
-                path,
-                authorization,
-            });
+            record
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Seen {
+                    path,
+                    authorization,
+                });
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -77,13 +80,14 @@ fn part(url: &str) -> Part {
 
 const ORIGIN_URL: &str = "https://github.com/forge-ci/mirror-fixture/releases/download/v1/part.bin";
 
-/// The mirror variables are process-global and `cargo test` (the wine lane)
-/// runs these tests as threads of one process: serialize them, and clear the
-/// variables again when each test ends.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// The mirror variables are process-global and `cargo test` runs these tests
+/// as threads of one process: serialize them on the shared process-env lock,
+/// and restore/clear the variables when each test ends.
+use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 pub(crate) struct MirrorEnv(
-    #[expect(dead_code, reason = "held for RAII lock duration until Drop")] MutexGuard<'static, ()>,
+    #[expect(dead_code, reason = "held for RAII lock duration until Drop")]
+    Option<MutexGuard<'static, ()>>,
 );
 
 impl MirrorEnv {
@@ -91,13 +95,24 @@ impl MirrorEnv {
         let guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::apply(mirror, strict);
+        Self(Some(guard))
+    }
+
+    /// Configure mirror env vars when the caller already holds
+    /// `TEST_PROCESS_ENV_LOCK` (avoids re-locking the non-reentrant mutex).
+    pub(crate) fn set_locked(mirror: &str, strict: bool, _lock: &MutexGuard<'static, ()>) -> Self {
+        Self::apply(mirror, strict);
+        Self(None)
+    }
+
+    fn apply(mirror: &str, strict: bool) {
         soldr_core::core::EnvKey::SoldrDownloadMirror.set_var(mirror);
         if strict {
             soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.set_var("1");
         } else {
             soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.remove_var();
         }
-        Self(guard)
     }
 
     /// Hold the same lock with no mirror set, for a test that must reach its
@@ -108,7 +123,7 @@ impl MirrorEnv {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         soldr_core::core::EnvKey::SoldrDownloadMirror.remove_var();
         soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.remove_var();
-        Self(guard)
+        Self(Some(guard))
     }
 }
 
@@ -137,7 +152,10 @@ fn catalogue_part_download_hits_the_mirror_not_the_origin() {
             .await
             .expect("a mirror serving the right bytes installs");
         assert_eq!(asset.sha256(), sha256_hex(GOOD_BODY));
-        let seen = seen.lock().unwrap().clone();
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         assert_eq!(seen.len(), 1, "exactly one mirror request: {seen:?}");
         assert_eq!(
             seen[0].path,
@@ -162,7 +180,13 @@ fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
         assert!(text.contains("integrity"), "{text}");
         assert!(text.contains(&mirror), "error names the mirror: {text}");
         assert!(!cache.path().join("parts").join(&expected.sha256).exists());
-        assert!(!seen.lock().unwrap().is_empty(), "the mirror was asked");
+        assert!(
+            !seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "the mirror was asked"
+        );
     });
 }
 
@@ -272,7 +296,12 @@ fn catalogue_zccache_reuses_tree_without_another_mirror_request() {
             .unwrap();
             assert_eq!(fs::read(binary).unwrap(), contents);
         }
-        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1
+        );
         let stats: serde_json::Value =
             serde_json::from_slice(&fs::read(root.path().join("proxy/trees/stats.json")).unwrap())
                 .unwrap();
