@@ -1740,8 +1740,11 @@ def emit_host_budget(env: Mapping[str, str], target: str) -> tuple[EnvEntry, ...
             "SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES",
             "2147483648" if is_linux_x64 else "",
         ),
-        EnvEntry("SOLDR_CI_TEST_MEMORY_RESERVE_MIB", "8192" if is_linux_x64 else ""),
-        EnvEntry("SOLDR_CI_TEST_PER_TEST_MEMORY_MIB", "2048" if is_linux_x64 else ""),
+        # soldr#5686 (SPD-4): unthrottle 16-vCPU Dell runners from 4 -> 16
+        # Nextest threads ((16384 - 2048) / 512 = 28, clamped to min(cpus, 16))
+        # while 4-vCPU hosted runners still clamp to 4 threads.
+        EnvEntry("SOLDR_CI_TEST_MEMORY_RESERVE_MIB", "2048" if is_linux_x64 else ""),
+        EnvEntry("SOLDR_CI_TEST_PER_TEST_MEMORY_MIB", "512" if is_linux_x64 else ""),
         EnvEntry("SOLDR_CACHE_LIFECYCLE", "job" if is_node else "command"),
         # soldr#5398: align workflow shutdown timeout with daemon
         # SHUTDOWN_COMPILE_DRAIN = 60s.

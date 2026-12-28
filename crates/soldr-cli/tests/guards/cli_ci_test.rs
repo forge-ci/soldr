@@ -851,9 +851,9 @@ fn runtime_pressure_marks_and_the_per_test_ceiling_are_frozen_into_the_plan() {
 
 #[test]
 fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
-    // 64-CPU / 90 GiB Dell soft-mode container is automatically capped at 12.
+    // 64-CPU / 90 GiB Dell soft-mode container is automatically capped at 16 (soldr#5686).
     let (plan, _) = admission_plan("64", "92160", None, &[]);
-    assert_eq!(nextest_test_threads_argument(&plan), "12");
+    assert_eq!(nextest_test_threads_argument(&plan), "16");
     assert_eq!(object(&plan, "test_admission")["source"], "measured");
 
     // Host/runner env can raise the automatic cap (still bounded by memory).
@@ -861,9 +861,9 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
         "64",
         "92160",
         None,
-        &[(soldr_cli::core::EnvKey::SoldrNextestMaxThreads, "16")],
+        &[(soldr_cli::core::EnvKey::SoldrNextestMaxThreads, "24")],
     );
-    assert_eq!(nextest_test_threads_argument(&plan), "16");
+    assert_eq!(nextest_test_threads_argument(&plan), "24");
 
     let (plan, _) = admission_plan(
         "64",

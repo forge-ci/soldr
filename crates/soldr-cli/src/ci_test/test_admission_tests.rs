@@ -170,24 +170,50 @@ fn the_live_probe_reports_a_source_consistent_with_its_value() {
 
 #[test]
 fn high_cpu_soft_quota_host_is_capped_by_auto_max_threads_and_scales_down_under_pressure() {
-    // 64-CPU Dell soft-mode container with ~90 GiB available: cap at 12 rather than 64.
+    // 64-CPU Dell soft-mode container with ~90 GiB available: cap at 16 rather than 64 (soldr#5686).
     let quiet_dell = resolve(&inputs(None, 64, Some(90 * GIB)));
-    assert_eq!(quiet_dell.effective_test_threads, "12");
+    assert_eq!(quiet_dell.effective_test_threads, "16");
     assert_eq!(quiet_dell.source, "measured");
     assert_eq!(quiet_dell.memory_capacity_tests, Some(88));
 
-    // Under multi-job memory pressure (8 GiB free), memory capacity (6) wins over cap (12).
+    // Under multi-job memory pressure (8 GiB free), memory capacity (6) wins over cap (16).
     let busy_dell = resolve(&inputs(None, 64, Some(8 * GIB)));
     assert_eq!(busy_dell.effective_test_threads, "6");
 
-    // Host cap can be raised (e.g. SOLDR_NEXTEST_MAX_THREADS=16) or uncapped (None).
+    // Host cap can be raised (e.g. SOLDR_NEXTEST_MAX_THREADS=24) or uncapped (None).
     let mut raised = inputs(None, 64, Some(90 * GIB));
-    raised.auto_max_threads = Some(16);
-    assert_eq!(resolve(&raised).effective_test_threads, "16");
+    raised.auto_max_threads = Some(24);
+    assert_eq!(resolve(&raised).effective_test_threads, "24");
 
     let mut uncapped = inputs(None, 64, Some(90 * GIB));
     uncapped.auto_max_threads = None;
     assert_eq!(resolve(&uncapped).effective_test_threads, "64");
+}
+
+#[test]
+fn dell_sixteen_vcpu_host_budget_unthrottles_to_sixteen_while_hosted_clamps_to_four() {
+    // soldr#5686 (SPD-4): Linux x64 host budget sets 16384 MiB total,
+    // 2048 MiB reserve, 512 MiB per test -> capacity 28.
+    let linux_x64_budget = |cpus: u64| {
+        let mut cfg = inputs(None, cpus, Some(16 * GIB));
+        cfg.reserve_bytes = 2048 * MIB;
+        cfg.per_test_budget_bytes = 512 * MIB;
+        resolve(&cfg)
+    };
+
+    let dell_16 = linux_x64_budget(16);
+    assert_eq!(dell_16.effective_test_threads, "16");
+    assert_eq!(dell_16.memory_capacity_tests, Some(28));
+    assert_eq!(
+        dell_16.per_test_ceiling_bytes,
+        Some(DEFAULT_CEILING_MIB * MIB)
+    );
+
+    let dell_64 = linux_x64_budget(64);
+    assert_eq!(dell_64.effective_test_threads, "16");
+
+    let hosted_4 = linux_x64_budget(4);
+    assert_eq!(hosted_4.effective_test_threads, "4");
 }
 
 #[test]

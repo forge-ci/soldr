@@ -35,11 +35,11 @@ const DEFAULT_CEILING_MIB: u64 = 4096;
 ///
 /// On 2–4 vCPU GitHub-hosted runners and hard-quota containers (`--cpus=4`),
 /// `logical_cpus` (or tighter available memory) is already below this bound.
-/// On shared 64-CPU soft-quota hosts (e.g. Dell runners with `--cpu-shares`
+/// On shared 16–64 CPU soft-quota hosts (e.g. Dell runners with `--cpu-shares`
 /// and `memory.max=max` inside a shared lane slice), capping auto-measured
-/// concurrency at 12 prevents a single job from spawning 64 concurrent test
-/// trees while still giving a ~3x speedup over the old fixed 4-thread pin.
-const DEFAULT_AUTO_MAX_THREADS: u64 = 12;
+/// concurrency at 16 prevents a single job from spawning 64 concurrent test
+/// trees while unthrottling 16-vCPU Dells to full core saturation (soldr#5686).
+const DEFAULT_AUTO_MAX_THREADS: u64 = 16;
 /// Used only when memory cannot be observed at all.
 const FALLBACK_TEST_THREADS: u64 = 1;
 

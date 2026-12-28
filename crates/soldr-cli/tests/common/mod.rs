@@ -257,12 +257,32 @@ pub(crate) fn is_outer_route_env(name: &str) -> bool {
         || name.starts_with("RUNNING_PROCESS_BROKER_V1_")
 }
 
+/// True when a fixture home has broker state on disk (or an ambient
+/// `SOLDR_SCOPE` redirects broker state outside `home_root`).
+pub(crate) fn fixture_broker_state_exists(home_root: &std::path::Path) -> bool {
+    soldr_cli::core::current_scope().is_some() || home_root.join(".soldr").join("broker").exists()
+}
+
+/// True when a fixture cache root has daemon state on disk (or an ambient
+/// `SOLDR_SCOPE` redirects daemon state outside `cache_root`).
+pub(crate) fn fixture_daemon_state_exists(cache_root: &std::path::Path) -> bool {
+    if soldr_cli::core::current_scope().is_some() {
+        return true;
+    }
+    let paths = soldr_cli::core::SoldrPaths::with_root(cache_root.to_path_buf());
+    soldr_cli::cache_lib::soldr_daemon_dir(&paths).exists()
+}
+
 /// Stop the stable broker a fixture's front-door calls may have started
 /// under its temp HOME. `daemon stop` deliberately leaves the broker
 /// running (soldr#2549), so a fixture that never stops it leaks one
 /// detached broker process per run — 96 were found alive on one dev box
-/// (soldr#2568). Best effort: an absent broker is a cheap no-op.
+/// (soldr#2568). Short-circuits without spawning when no broker state dir
+/// was ever created under `home_root` (soldr#5686).
 pub(crate) fn stop_fixture_broker(cache_root: &std::path::Path, home_root: &std::path::Path) {
+    if !fixture_broker_state_exists(home_root) {
+        return;
+    }
     let mut command = isolated_soldr_command();
     command
         .args(["broker", "stop"])
@@ -279,9 +299,12 @@ pub(crate) fn stop_fixture_broker(cache_root: &std::path::Path, home_root: &std:
 /// the private control endpoint still compiles through the broker's SESSION
 /// route, and the broker launches a separate daemon generation for that
 /// route. `broker stop` retains daemon routes by design (soldr#2549), so this
-/// must run before [`stop_fixture_broker`]. Best effort: with no routed
-/// daemon it is a cheap no-op.
+/// must run before [`stop_fixture_broker`]. Short-circuits without spawning
+/// when no daemon state dir was ever created under `cache_root` (soldr#5686).
 pub(crate) fn stop_fixture_daemon_route(cache_root: &std::path::Path, home_root: &std::path::Path) {
+    if !fixture_daemon_state_exists(cache_root) {
+        return;
+    }
     let mut command = isolated_soldr_command();
     command
         .args(["daemon", "stop"])
