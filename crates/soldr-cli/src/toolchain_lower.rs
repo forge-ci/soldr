@@ -1,6 +1,10 @@
 //! soldr#4308: `rustup component add` / `target add`, made aware of the
 //! read-only `SOLDR_TOOLCHAIN_LOWER`. A provided toolchain is never mutated.
 
+use crate::core::tools::rustup::{
+    MutationRequest, Rustup, RustupComponent, RustupProfile, ToolchainFlagPosition,
+    ToolchainSelector,
+};
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
@@ -255,16 +259,12 @@ fn install_writable_after_detach(
     let context = format!("rustup toolchain install {channel}");
     crate::core::forbid_toolchain_install_tripwire(&context)?;
     let rustup = rustup_binary();
-    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
-        SoldrError::InvalidConfiguration {
-            message: format!("invalid toolchain channel `{channel}`: {e}"),
-        }
-    })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_isolated_install(
+    let selector = parse_toolchain_selector(channel)?;
+    let mut command = Rustup::new(&rustup).render_isolated_install(
         home,
-        crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+        MutationRequest::ToolchainInstall {
             channel: selector,
-            profile: crate::core::tools::rustup::RustupProfile::Minimal,
+            profile: RustupProfile::Minimal,
             components: &[],
             targets: &[],
             no_self_update: true,
@@ -331,8 +331,7 @@ pub(crate) fn rustup_component_remove_for_dylint(
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup component remove {component} --toolchain {channel}"
     ))?;
-    let mut command =
-        build_rustup_component_command(Some(guard.home()), "remove", channel, component);
+    let mut command = build_rustup_component_command(guard.home(), "remove", channel, component)?;
     let status = crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut command,
@@ -341,40 +340,40 @@ pub(crate) fn rustup_component_remove_for_dylint(
     Ok(status.code().unwrap_or(1))
 }
 
+fn parse_toolchain_selector(channel: &str) -> Result<ToolchainSelector<'_>, SoldrError> {
+    ToolchainSelector::parse(channel).map_err(|e| SoldrError::InvalidConfiguration {
+        message: format!("invalid toolchain channel `{channel}`: {e}"),
+    })
+}
+
 fn build_rustup_component_command(
-    home: Option<&Path>,
+    home: &Path,
     verb: &str,
     channel: &str,
     component: &str,
-) -> std::process::Command {
+) -> Result<std::process::Command, SoldrError> {
     let rustup = rustup_binary();
-    let selector =
-        crate::core::tools::rustup::ToolchainSelector::parse(channel).expect("valid channel");
-    let comp =
-        crate::core::tools::rustup::RustupComponent::parse(component).expect("valid component");
+    let selector = parse_toolchain_selector(channel)?;
+    let comp = RustupComponent::parse(component).map_err(|e| SoldrError::InvalidConfiguration {
+        message: format!("invalid rustup component `{component}`: {e}"),
+    })?;
     let request = match verb {
-        "remove" => crate::core::tools::rustup::MutationRequest::ComponentRemove {
+        "remove" => MutationRequest::ComponentRemove {
             toolchain: selector,
             component: comp,
         },
-        _ => crate::core::tools::rustup::MutationRequest::ComponentAdd {
+        _ => MutationRequest::ComponentAdd {
             toolchain: Some(selector),
             component: comp,
         },
     };
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
-        .render_isolated_install(home.unwrap_or_else(|| Path::new("")), request);
-    if home.is_none() {
-        command.env_remove_key(crate::core::EnvKey::RustupHome);
-    }
+    let mut command = Rustup::new(&rustup).render_isolated_install(home, request);
     apply_implicit_toolchain_homes(&mut command);
     if verb == "add" {
         crate::rustup_origin::route(&mut command);
     }
-    if let Some(home) = home {
-        command.env_key(crate::core::EnvKey::RustupHome, home);
-    }
-    command
+    command.env_key(crate::core::EnvKey::RustupHome, home);
+    Ok(command)
 }
 
 fn read_only_lower_error(channel: &str, what: &str, lower_root: &Path) -> SoldrError {
@@ -496,14 +495,14 @@ fn rustup_component_add_at(
             return Ok(0);
         }
         crate::core::forbid_toolchain_install_tripwire(&desc)?;
-        let mut command = build_rustup_component_command(Some(home), "add", channel, component);
+        let mut command = build_rustup_component_command(home, "add", channel, component)?;
         let status = crate::toolchain_funnel::run_mutation_locked(guard, &mut command, &desc)?;
         return Ok(status.code().unwrap_or(1));
     }
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup component add {component} --toolchain {channel}"
     ))?;
-    let mut command = build_rustup_component_command(Some(home), "add", channel, component);
+    let mut command = build_rustup_component_command(home, "add", channel, component)?;
     let status = crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut command,
@@ -574,30 +573,24 @@ fn home_has_distinct_toolchain(home: &Path, channel: &str, lower_dir: &Path) -> 
 }
 
 fn build_rustup_targets_add_command(
-    home: Option<&Path>,
+    home: &Path,
     channel: &str,
     targets: &[String],
-) -> std::process::Command {
+) -> Result<std::process::Command, SoldrError> {
     let rustup = rustup_binary();
-    let selector =
-        crate::core::tools::rustup::ToolchainSelector::parse(channel).expect("valid channel");
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_isolated_install(
-        home.unwrap_or_else(|| Path::new("")),
-        crate::core::tools::rustup::MutationRequest::TargetsAdd {
+    let selector = parse_toolchain_selector(channel)?;
+    let mut command = Rustup::new(&rustup).render_isolated_install(
+        home,
+        MutationRequest::TargetsAdd {
             toolchain: Some(selector),
             targets,
-            toolchain_position: crate::core::tools::rustup::ToolchainFlagPosition::BeforeTargets,
+            toolchain_position: ToolchainFlagPosition::BeforeTargets,
         },
     );
-    if home.is_none() {
-        command.env_remove_key(crate::core::EnvKey::RustupHome);
-    }
     apply_implicit_toolchain_homes(&mut command);
     crate::rustup_origin::route(&mut command);
-    if let Some(home) = home {
-        command.env_key(crate::core::EnvKey::RustupHome, home);
-    }
-    command
+    command.env_key(crate::core::EnvKey::RustupHome, home);
+    Ok(command)
 }
 
 fn rustup_targets_add_at(
@@ -646,7 +639,7 @@ fn rustup_targets_add_at(
             return Ok(0);
         }
         crate::core::forbid_toolchain_install_tripwire(&desc)?;
-        let mut command = build_rustup_targets_add_command(Some(home), channel, targets);
+        let mut command = build_rustup_targets_add_command(home, channel, targets)?;
         let status = crate::toolchain_funnel::run_mutation_locked(guard, &mut command, &desc)?;
         return Ok(status.code().unwrap_or(1));
     }
@@ -654,7 +647,7 @@ fn rustup_targets_add_at(
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup target add {joined} --toolchain {channel}"
     ))?;
-    let mut command = build_rustup_targets_add_command(Some(home), channel, targets);
+    let mut command = build_rustup_targets_add_command(home, channel, targets)?;
     let status = crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut command,
@@ -683,7 +676,7 @@ mod tests {
     fn build_rustup_component_command_pins_explicit_rustup_home() {
         let home = Path::new("/tmp/soldr-test-rustup-overlay");
         let cmd =
-            build_rustup_component_command(Some(home), "add", "nightly-2026-08-15", "rustc-dev");
+            build_rustup_component_command(home, "add", "nightly-2026-08-15", "rustc-dev").unwrap();
         let rustup_home = cmd
             .get_envs()
             .find(|(k, _)| k.eq_ignore_ascii_case(crate::core::RUSTUP_HOME_ENV_VAR))
@@ -706,15 +699,41 @@ mod tests {
     fn build_rustup_targets_add_command_pins_explicit_rustup_home() {
         let home = Path::new("/tmp/soldr-test-rustup-overlay");
         let cmd = build_rustup_targets_add_command(
-            Some(home),
+            home,
             "nightly-2026-08-15",
             &["x86_64-apple-darwin".to_string()],
-        );
+        )
+        .unwrap();
         let rustup_home = cmd
             .get_envs()
             .find(|(k, _)| k.eq_ignore_ascii_case(crate::core::RUSTUP_HOME_ENV_VAR))
             .and_then(|(_, v)| v);
         assert_eq!(rustup_home, Some(home.as_os_str()));
+    }
+
+    #[test]
+    fn build_rustup_commands_reject_invalid_channel_or_component_without_panicking() {
+        let home = Path::new("/tmp/soldr-test-rustup-overlay");
+        assert!(matches!(
+            build_rustup_component_command(home, "add", "--bad-channel", "rustc-dev"),
+            Err(SoldrError::InvalidConfiguration { .. })
+        ));
+        assert!(matches!(
+            build_rustup_component_command(home, "add", "", "rustc-dev"),
+            Err(SoldrError::InvalidConfiguration { .. })
+        ));
+        assert!(matches!(
+            build_rustup_component_command(home, "add", "nightly-2026-08-15", "--bad-component"),
+            Err(SoldrError::InvalidConfiguration { .. })
+        ));
+        assert!(matches!(
+            build_rustup_targets_add_command(
+                home,
+                "--bad-channel",
+                &["x86_64-apple-darwin".to_string()],
+            ),
+            Err(SoldrError::InvalidConfiguration { .. })
+        ));
     }
 
     #[test]

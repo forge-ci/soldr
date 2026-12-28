@@ -248,6 +248,8 @@ pub struct FetchRequest<'a> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CargoGcCleanRequest {
+    pub max_src_age: Option<String>,
+    pub max_crate_age: Option<String>,
     pub max_index_age: Option<String>,
     pub max_git_co_age: Option<String>,
     pub max_git_db_age: Option<String>,

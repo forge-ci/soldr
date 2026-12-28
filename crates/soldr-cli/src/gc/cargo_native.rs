@@ -182,7 +182,6 @@ pub(crate) fn run_gc_cargo_command(args: GcCargoArgs) -> Result<(), SoldrError> 
 /// `gc sweep`. When `skip_when_missing` is true (sweep), a missing
 /// nightly toolchain returns a `skipped = true` outcome with
 /// `exit_code = 0` so the orchestrator can continue.
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(super) fn invoke_cargo_native_gc(
     args: &GcCargoArgs,
     skip_when_missing: bool,
@@ -190,24 +189,7 @@ pub(super) fn invoke_cargo_native_gc(
 ) -> Result<GcCargoOutput, SoldrError> {
     let toolchain = resolve_gc_cargo_toolchain(args.toolchain.as_deref());
 
-    let mut forwarded: Vec<String> = Vec::new();
-    push_optional_flag(&mut forwarded, "--max-src-age", args.max_src_age.as_deref());
-    push_optional_flag(
-        &mut forwarded,
-        "--max-crate-age",
-        args.max_crate_age.as_deref(),
-    );
-    let gc_request = crate::core::tools::cargo::CargoGcCleanRequest {
-        max_index_age: args.max_index_age.clone(),
-        max_git_co_age: args.max_git_co_age.clone(),
-        max_git_db_age: args.max_git_db_age.clone(),
-        max_download_age: args.max_download_age.clone(),
-        max_src_size: args.max_src_size.clone(),
-        max_crate_size: args.max_crate_size.clone(),
-        max_git_size: args.max_git_size.clone(),
-        max_download_size: args.max_download_size.clone(),
-        dry_run: args.dry_run,
-    };
+    let gc_request = build_cargo_gc_request(args);
     let cargo_argv = gc_request.rendered_args();
 
     // soldr#4209: single-flight per canonical CARGO_HOME plus non-blocking
@@ -311,9 +293,19 @@ pub(super) fn invoke_cargo_native_gc(
     })
 }
 
-fn push_optional_flag(out: &mut Vec<String>, flag: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        out.push(format!("{flag}={v}"));
+fn build_cargo_gc_request(args: &GcCargoArgs) -> crate::core::tools::cargo::CargoGcCleanRequest {
+    crate::core::tools::cargo::CargoGcCleanRequest {
+        max_src_age: args.max_src_age.clone(),
+        max_crate_age: args.max_crate_age.clone(),
+        max_index_age: args.max_index_age.clone(),
+        max_git_co_age: args.max_git_co_age.clone(),
+        max_git_db_age: args.max_git_db_age.clone(),
+        max_download_age: args.max_download_age.clone(),
+        max_src_size: args.max_src_size.clone(),
+        max_crate_size: args.max_crate_size.clone(),
+        max_git_size: args.max_git_size.clone(),
+        max_download_size: args.max_download_size.clone(),
+        dry_run: args.dry_run,
     }
 }
 
@@ -731,6 +723,53 @@ mod tests {
         assert_eq!(args.max_src_age.as_deref(), Some("604800 seconds"));
         assert_eq!(args.max_crate_age.as_deref(), Some("1209600 seconds"));
         assert_eq!(args.max_git_co_age.as_deref(), Some("604800 seconds"));
+
+        let rendered = build_cargo_gc_request(&args).rendered_args();
+        assert_eq!(
+            rendered,
+            vec![
+                "-Zgc",
+                "clean",
+                "gc",
+                "--max-src-age=604800 seconds",
+                "--max-crate-age=1209600 seconds",
+                "--max-git-co-age=604800 seconds",
+                "--dry-run",
+            ]
+        );
+    }
+
+    #[test]
+    fn invoke_cargo_native_gc_preserves_max_src_and_crate_age_in_rendered_args() {
+        let mut args = aggressive_cargo_args(false, true, 0);
+        args.toolchain = Some("soldr-nonexistent-gc-test-toolchain".to_string());
+        let outcome =
+            invoke_cargo_native_gc(&args, true, std::time::Duration::from_secs(5)).unwrap();
+        assert!(outcome.skipped);
+        assert!(
+            outcome
+                .args
+                .iter()
+                .any(|arg| arg == "--max-src-age=604800 seconds"),
+            "missing --max-src-age in {:?}",
+            outcome.args
+        );
+        assert!(
+            outcome
+                .args
+                .iter()
+                .any(|arg| arg == "--max-crate-age=1209600 seconds"),
+            "missing --max-crate-age in {:?}",
+            outcome.args
+        );
+        assert!(
+            outcome
+                .args
+                .iter()
+                .any(|arg| arg == "--max-git-co-age=604800 seconds"),
+            "missing --max-git-co-age in {:?}",
+            outcome.args
+        );
     }
 
     /// soldr#4209: a running `cargo build` holds a shared lock on
