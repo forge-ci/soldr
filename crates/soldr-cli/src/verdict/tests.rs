@@ -387,27 +387,50 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.status.success(), "git {args:?}");
 }
 
-fn fixture_repo() -> kernal_api::fs::TemporaryDirectory {
+struct FixtureRepo {
+    _env_lock: std::sync::MutexGuard<'static, ()>,
+    dir: kernal_api::fs::TemporaryDirectory,
+}
+
+impl FixtureRepo {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+fn git_commit_all(root: &Path, msg: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", msg]);
+}
+
+fn write_file(root: &Path, rel: &str, contents: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, contents).unwrap();
+}
+
+fn fixture_repo() -> FixtureRepo {
+    let _env_lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"1.89.0\"\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
-    std::fs::create_dir_all(root.join("docs")).unwrap();
-    std::fs::write(root.join("docs/notes.md"), "notes\n").unwrap();
+    for (rel, content) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.89.0\"\n"),
+        ("src/lib.rs", "pub fn f() {}\n"),
+        ("docs/notes.md", "notes\n"),
+    ] {
+        write_file(root, rel, content);
+    }
     git(root, &["init", "-q"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "init"]);
-    dir
+    git_commit_all(root, "init");
+    FixtureRepo { _env_lock, dir }
 }
 
 fn key_in(root: &Path, args: &str) -> Result<String, String> {
@@ -457,22 +480,21 @@ fn virtual_workspace_ignores_files_outside_packages() {
     let root = repo.path();
     std::fs::create_dir_all(root.join("crates/fx")).unwrap();
     std::fs::rename(root.join("src"), root.join("crates/fx/src")).unwrap();
-    std::fs::write(
-        root.join("crates/fx/Cargo.toml"),
+    write_file(
+        root,
+        "crates/fx/Cargo.toml",
         "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("Cargo.toml"),
+    );
+    write_file(
+        root,
+        "Cargo.toml",
         "[workspace]\nmembers = [\"crates/fx\"]\n",
-    )
-    .unwrap();
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "virtual"]);
+    );
+    git_commit_all(root, "virtual");
     let before = key_in(root, "fmt --all -- --check").unwrap();
-    std::fs::write(root.join("docs/notes.md"), "changed\n").unwrap();
+    write_file(root, "docs/notes.md", "changed\n");
     assert_eq!(before, key_in(root, "fmt --all -- --check").unwrap());
-    std::fs::write(root.join("crates/fx/README.md"), "doc include\n").unwrap();
+    write_file(root, "crates/fx/README.md", "doc include\n");
     assert_ne!(
         before,
         key_in(root, "fmt --all -- --check").unwrap(),
@@ -484,11 +506,11 @@ fn virtual_workspace_ignores_files_outside_packages() {
 fn unaccountable_inputs_disable_the_skip() {
     let repo = fixture_repo();
     let root = repo.path();
-    std::fs::write(
-        root.join("Cargo.toml"),
+    write_file(
+        root,
+        "Cargo.toml",
         "[package]\nname = \"fx\"\nversion = \"0.1.0\"\n[dependencies]\nother = { path = \"../other\" }\n",
-    )
-    .unwrap();
+    );
     let reason = key_in(root, "clippy").unwrap_err();
     assert!(reason.contains("outside the repo"), "{reason}");
 
@@ -511,13 +533,12 @@ fn workspace_ignored_by_git_never_skips() {
     git(root, &["add", ".gitignore"]);
     git(root, &["commit", "-q", "-m", "ignore target"]);
     let scratch = root.join("target/scratch");
-    std::fs::create_dir_all(scratch.join("src")).unwrap();
-    std::fs::write(
-        scratch.join("Cargo.toml"),
+    write_file(
+        &scratch,
+        "Cargo.toml",
         "[package]\nname = \"scratch\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-    )
-    .unwrap();
-    std::fs::write(scratch.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    );
+    write_file(&scratch, "src/lib.rs", "pub fn f() {}\n");
     let reason = key_in(&scratch, "clippy").unwrap_err();
     assert!(reason.contains("ignored"), "{reason}");
     let reason = key_in(&scratch.join("src"), "test --doc").unwrap_err();
@@ -599,7 +620,7 @@ mod per_crate {
     };
     use super::super::key::{derive, derive_crates, KeyRequest, Snapshot};
     use super::super::profiles;
-    use super::{argv, fixture_repo, git};
+    use super::{argv, fixture_repo, git_commit_all, write_file, FixtureRepo};
 
     fn member(name: &str, dir: &str, deps: &[&str]) -> Member {
         Member {
@@ -719,24 +740,22 @@ mod per_crate {
             ("lib", ""),
             ("other", ""),
         ] {
-            std::fs::create_dir_all(root.join(name).join("src")).unwrap();
-            std::fs::write(
-                root.join(name).join("Cargo.toml"),
-                format!(
+            write_file(
+                root,
+                &format!("{name}/Cargo.toml"),
+                &format!(
                     "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\n{deps}"
                 ),
-            )
-            .unwrap();
-            std::fs::write(root.join(name).join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+            );
+            write_file(root, &format!("{name}/src/lib.rs"), "pub fn f() {}\n");
         }
         std::fs::remove_dir_all(root.join("src")).unwrap();
-        std::fs::write(
-            root.join("Cargo.toml"),
+        write_file(
+            root,
+            "Cargo.toml",
             "[workspace]\nmembers = [\"app\", \"lib\", \"other\"]\n",
-        )
-        .unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-q", "-m", "ws"]);
+        );
+        git_commit_all(root, "ws");
         let members = vec![
             member("app", "app", &["lib"]),
             member("lib", "lib", &[]),
@@ -840,16 +859,8 @@ mod per_crate {
         assert_eq!(fmt_all, parsed);
     }
 
-    fn write_file(root: &std::path::Path, rel: &str, contents: &str) {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(path, contents).unwrap();
-    }
-
     struct NextestFixture {
-        repo: kernal_api::fs::TemporaryDirectory,
+        repo: FixtureRepo,
         lib_members: Vec<Member>,
         unit_profile: profiles::Profile,
         full_profile: profiles::Profile,
@@ -859,29 +870,40 @@ mod per_crate {
     }
 
     impl NextestFixture {
-        fn seed_workspace_files(root: &std::path::Path) {
+        fn seed_workspace_files(root: &std::path::Path) -> Vec<Member> {
             std::fs::remove_dir_all(root.join("src")).unwrap();
-            let crates_spec: &[(&str, &str, bool)] = &[
-                ("soldr-platform", "", true),
-                ("soldr-core", "soldr-platform = { path = \"../soldr-platform\" }\n", true),
-                ("soldr-cache", "soldr-core = { path = \"../soldr-core\" }\n", true),
-                ("soldr-daemon", "soldr-cache = { path = \"../soldr-cache\" }\nsoldr-core = { path = \"../soldr-core\" }\n", true),
-                ("soldr-cli", "soldr-daemon = { path = \"../soldr-daemon\" }\nsoldr-core = { path = \"../soldr-core\" }\n", true),
-                ("soldr-agent", "soldr-platform = { path = \"../soldr-platform\" }\n", true),
-                ("soldr-nextest-wrapper", "soldr-core = { path = \"../soldr-core\" }\n", false),
+            let specs: &[(&str, &[&str], bool)] = &[
+                ("soldr-platform", &[], true),
+                ("soldr-core", &["soldr-platform"], true),
+                ("soldr-cache", &["soldr-core"], true),
+                ("soldr-daemon", &["soldr-cache", "soldr-core"], true),
+                ("soldr-cli", &["soldr-core", "soldr-daemon"], true),
+                ("soldr-agent", &["soldr-platform"], true),
+                ("soldr-nextest-wrapper", &["soldr-core"], false),
             ];
-            for (name, deps, is_lib) in crates_spec {
+            let mut members = Vec::with_capacity(specs.len());
+            for &(name, deps, is_lib) in specs {
+                let deps_toml: String = deps
+                    .iter()
+                    .map(|d| format!("{d} = {{ path = \"../{d}\" }}\n"))
+                    .collect();
                 write_file(
                     root,
                     &format!("crates/{name}/Cargo.toml"),
-                    &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"),
+                    &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps_toml}"),
                 );
-                let (src, body) = if *is_lib {
+                let (src, body) = if is_lib {
                     ("src/lib.rs", "pub fn f() {}\n")
                 } else {
                     ("src/main.rs", "fn main() {}\n")
                 };
                 write_file(root, &format!("crates/{name}/{src}"), body);
+                let dir = format!("crates/{name}");
+                members.push(if is_lib {
+                    member(name, &dir, deps)
+                } else {
+                    bin_member(name, &dir, deps)
+                });
             }
             write_file(
                 root,
@@ -902,37 +924,15 @@ mod per_crate {
             ] {
                 write_file(root, rel, contents);
             }
-            git(root, &["add", "-A"]);
-            git(root, &["commit", "-q", "-m", "multi-crate workspace"]);
+            git_commit_all(root, "multi-crate workspace");
+            members
         }
 
         fn new() -> Self {
             let repo = fixture_repo();
-            Self::seed_workspace_files(repo.path());
-
+            let all_members = Self::seed_workspace_files(repo.path());
             let unit_args = argv("nextest run --workspace --lib");
             let full_args = argv("nextest run --workspace --lib --tests");
-            let all_members = vec![
-                member("soldr-platform", "crates/soldr-platform", &[]),
-                member("soldr-core", "crates/soldr-core", &["soldr-platform"]),
-                member("soldr-cache", "crates/soldr-cache", &["soldr-core"]),
-                member(
-                    "soldr-daemon",
-                    "crates/soldr-daemon",
-                    &["soldr-cache", "soldr-core"],
-                ),
-                member(
-                    "soldr-cli",
-                    "crates/soldr-cli",
-                    &["soldr-core", "soldr-daemon"],
-                ),
-                member("soldr-agent", "crates/soldr-agent", &["soldr-platform"]),
-                bin_member(
-                    "soldr-nextest-wrapper",
-                    "crates/soldr-nextest-wrapper",
-                    &["soldr-core"],
-                ),
-            ];
             let lib_members = filter_narrowable_members(all_members, &unit_args);
             assert!(
                 !lib_members
@@ -1143,23 +1143,20 @@ mod per_crate {
 fn nextest_adapter_accounts_for_runner_settings_and_workspace_scripts() {
     let repo = fixture_repo();
     let root = repo.path();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = ['member']\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(root.join("member/src")).unwrap();
-    std::fs::write(
-        root.join("member/Cargo.toml"),
+    write_file(root, "Cargo.toml", "[workspace]\nmembers = ['member']\n");
+    write_file(
+        root,
+        "member/Cargo.toml",
         "[package]\nname = 'member'\nversion = '0.1.0'\nedition = '2021'\n",
-    )
-    .unwrap();
-    std::fs::write(root.join("member/src/lib.rs"), "pub fn value() {}\n").unwrap();
-    std::fs::create_dir_all(root.join(".github/scripts")).unwrap();
+    );
+    write_file(root, "member/src/lib.rs", "pub fn value() {}\n");
     let wrapper = root.join(".github/scripts/nextest_wrapper.sh");
-    std::fs::write(&wrapper, "original wrapper\n").unwrap();
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "virtual workspace"]);
+    write_file(
+        root,
+        ".github/scripts/nextest_wrapper.sh",
+        "original wrapper\n",
+    );
+    git_commit_all(root, "virtual workspace");
     let derive = |env: &std::collections::BTreeMap<String, String>| {
         let mut context =
             crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)

@@ -320,7 +320,7 @@ mod tests {
 
     /// Serialised: these tests mutate process env (`SOLDR_TRUST_MODE`,
     /// `SOLDR_CHECKSUMS_FILE`).
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
         kernal_api::rt::tokio::runtime::Builder::new_current_thread()

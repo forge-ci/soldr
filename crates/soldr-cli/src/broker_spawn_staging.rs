@@ -266,7 +266,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     struct CountingOps {
         allow_hard_link: bool,

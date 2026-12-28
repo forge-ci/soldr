@@ -101,17 +101,14 @@ mod tests {
 
     #[test]
     fn resolve_node_version_env_var_serial() {
-        let prev = soldr_core::core::EnvKey::SoldrNodeVersion.get_os();
-
-        soldr_core::core::EnvKey::SoldrNodeVersion.remove_var();
+        let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard =
+            soldr_core::test_util::ScopedEnv::remove(soldr_core::core::EnvKey::SoldrNodeVersion);
         assert_eq!(resolve_node_version(), MANAGED_NODE_VERSION);
 
         soldr_core::core::EnvKey::SoldrNodeVersion.set_var("20.18.0");
         assert_eq!(resolve_node_version(), "20.18.0");
-
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::SoldrNodeVersion.set_var(v),
-            None => soldr_core::core::EnvKey::SoldrNodeVersion.remove_var(),
-        }
     }
 }

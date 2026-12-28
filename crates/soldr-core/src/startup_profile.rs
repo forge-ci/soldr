@@ -299,14 +299,7 @@ pub fn emit_line(line: &str) {
 mod tests {
     use super::*;
 
-    /// Test-wide lock that serializes the env-var mutations below.
-    /// Without it, parallel test execution can clobber
-    /// `SOLDR_PROFILE_STARTUP` between `EnvGuard::profile` and the
-    /// next-line `WrapperProfile::new()` read — caught by CI Linux
-    /// x64 where `mark_records_phase_when_enabled` flaked with
-    /// `phases.len() == 0` instead of `2`. Reproes locally too if
-    /// you re-run the suite a few times.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     // The value must be restored before releasing the lock.
     struct EnvGuard {

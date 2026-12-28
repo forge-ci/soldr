@@ -82,6 +82,63 @@ fn forge_cargo_mirror_config_follows_nextest_build_verbs_and_precedes_overrides(
 }
 
 #[test]
+fn forge_cargo_mirror_config_joins_post_subcommand_configs_to_prevent_cargo_drop() {
+    // Regression for soldr#5688: Cargo silently drops pre-subcommand `--config`
+    // whenever any post-subcommand `--config` (such as target_lifecycle's lzma
+    // override) is present. Keep `<mirror>` and all other `--config` flags
+    // together on the post-subcommand side, with `<mirror>` first so explicit
+    // caller overrides still take precedence.
+    for verb in ["build", "clippy", "test", "check"] {
+        assert_eq!(
+            child_args(
+                &[
+                    verb,
+                    "--config",
+                    "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+                    "--workspace",
+                ],
+                Some("/tmp/forge mirror.toml"),
+            ),
+            vec![
+                verb,
+                "--config",
+                "/tmp/forge mirror.toml",
+                "--config",
+                "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+                "--workspace",
+            ]
+        );
+    }
+
+    // Leading pre-subcommand `--config` flags are hoisted after `<mirror>` so
+    // they survive alongside post-subcommand `--config` flags and still
+    // override `<mirror>`.
+    assert_eq!(
+        child_args(
+            &[
+                "--config",
+                "net.retry=0",
+                "test",
+                "--config",
+                "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+                "--workspace",
+            ],
+            Some("/tmp/forge mirror.toml"),
+        ),
+        vec![
+            "test",
+            "--config",
+            "/tmp/forge mirror.toml",
+            "--config",
+            "net.retry=0",
+            "--config",
+            "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+            "--workspace",
+        ]
+    );
+}
+
+#[test]
 fn prepared_dylint_nightly_only_reuses_covered_library_manifests() {
     use crate::core::RustToolchainManifest;
 

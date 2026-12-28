@@ -239,23 +239,25 @@ fn host_and_download_failed_message_names_both_failures_and_escape_hatch() {
 
 #[test]
 fn vswhere_path_honors_override_env_var() {
-    // Mutate env: ok because we read-then-restore. Run serially
-    // would be ideal but a single set/clear pair is atomic enough
-    // for cargo test's default parallelism — and no other tests
-    // touch SOLDR_VSWHERE.
-    let prior = soldr_core::core::EnvKey::SoldrVswhere.get_os();
-    soldr_core::core::EnvKey::SoldrVswhere.set_var(r"D:\custom\vswhere.exe");
+    let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = soldr_core::test_util::ScopedEnv::set(
+        soldr_core::core::EnvKey::SoldrVswhere,
+        r"D:\custom\vswhere.exe",
+    );
     let p = vswhere_path();
-    match prior {
-        Some(v) => soldr_core::core::EnvKey::SoldrVswhere.set_var(v),
-        None => soldr_core::core::EnvKey::SoldrVswhere.remove_var(),
-    }
     assert_eq!(p, PathBuf::from(r"D:\custom\vswhere.exe"));
 }
 
 #[test]
 fn opted_out_recognizes_off_zero_false() {
-    let prior = soldr_core::core::EnvKey::SoldrMsvcDiscovery.get_os();
+    let _lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = soldr_core::test_util::ScopedEnv::restore_on_drop(
+        soldr_core::core::EnvKey::SoldrMsvcDiscovery,
+    );
     for v in ["off", "OFF", "0", "false", "FALSE", "no", "  off  "] {
         soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v);
         assert!(opted_out(), "value `{v}` should opt out");
@@ -263,10 +265,6 @@ fn opted_out_recognizes_off_zero_false() {
     for v in ["on", "1", "true", "auto", ""] {
         soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v);
         assert!(!opted_out(), "value `{v}` should NOT opt out");
-    }
-    match prior {
-        Some(v) => soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v),
-        None => soldr_core::core::EnvKey::SoldrMsvcDiscovery.remove_var(),
     }
 }
 

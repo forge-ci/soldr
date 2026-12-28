@@ -8,7 +8,7 @@ use soldr_core::test_util::ScopedEnv;
 use std::cell::Cell;
 use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 
 /// Markers that turn the ignored helper test into a lease holder, or into a
 /// deleter that stops between the rename and the removal.
@@ -28,8 +28,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        static SERIAL: Mutex<()> = Mutex::new(());
-        let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let serial = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let base = temp.path().join("books");
         let env = ScopedEnv::set(EnvKey::SoldrArtifactLeaseDir, &base);

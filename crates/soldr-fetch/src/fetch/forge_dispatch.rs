@@ -390,24 +390,28 @@ fn days_to_ymd(days_since_epoch: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soldr_core::test_util::{ScopedEnv, TEST_PROCESS_ENV_LOCK};
 
-    fn clear_env() {
-        for k in [
+    fn lock_and_clear_env() -> (std::sync::MutexGuard<'static, ()>, Vec<ScopedEnv>) {
+        let lock = TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guards = [
             crate::core::EnvKey::SoldrForgeToken,
             crate::core::EnvKey::SoldrForgeDispatchRepo,
             crate::core::EnvKey::SoldrForgeDispatchWorkflow,
             crate::core::EnvKey::SoldrForgeDispatchRef,
             crate::core::EnvKey::SoldrForgeTimeoutSecs,
-        ] {
-            k.remove_var();
-        }
+        ]
+        .into_iter()
+        .map(ScopedEnv::remove)
+        .collect();
+        (lock, guards)
     }
 
     #[test]
     fn read_token_refuses_when_unset() {
-        // Avoid env-races with other tests by setting + removing
-        // inside the test body.
-        soldr_core::core::EnvKey::SoldrForgeToken.remove_var();
+        let _guards = lock_and_clear_env();
         match read_token() {
             Err(ForgeError::MissingToken { repo }) => {
                 assert!(
@@ -421,25 +425,25 @@ mod tests {
 
     #[test]
     fn read_dispatch_repo_defaults_to_soldr_toolchain() {
-        soldr_core::core::EnvKey::SoldrForgeDispatchRepo.remove_var();
+        let _guards = lock_and_clear_env();
         assert_eq!(read_dispatch_repo(), DEFAULT_FORGE_DISPATCH_REPO);
     }
 
     #[test]
     fn read_dispatch_workflow_defaults_to_forge_build() {
-        soldr_core::core::EnvKey::SoldrForgeDispatchWorkflow.remove_var();
+        let _guards = lock_and_clear_env();
         assert_eq!(read_dispatch_workflow(), DEFAULT_FORGE_DISPATCH_WORKFLOW);
     }
 
     #[test]
     fn read_dispatch_ref_defaults_to_main() {
-        soldr_core::core::EnvKey::SoldrForgeDispatchRef.remove_var();
+        let _guards = lock_and_clear_env();
         assert_eq!(read_dispatch_ref(), "main");
     }
 
     #[test]
     fn read_timeout_secs_defaults_and_rejects_zero() {
-        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.remove_var();
+        let _guards = lock_and_clear_env();
         assert_eq!(read_timeout_secs(), DEFAULT_FORGE_TIMEOUT_SECS);
         soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.set_var("0");
         assert_eq!(
@@ -451,7 +455,6 @@ mod tests {
         assert_eq!(read_timeout_secs(), DEFAULT_FORGE_TIMEOUT_SECS);
         soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.set_var("300");
         assert_eq!(read_timeout_secs(), 300);
-        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.remove_var();
     }
 
     #[test]
@@ -472,7 +475,7 @@ mod tests {
 
     #[test]
     fn missing_token_error_message_names_env_var() {
-        clear_env();
+        let _guards = lock_and_clear_env();
         let err = read_token().expect_err("expected MissingToken");
         let msg = err.to_string();
         assert!(msg.contains(FORGE_TOKEN_ENV_VAR));

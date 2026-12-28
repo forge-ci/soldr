@@ -636,11 +636,9 @@ mod tests {
     /// That surfaced as a `Linux x64` failure on soldr#1993, a daemon PR that
     /// touches nothing here.
     ///
-    /// File-local rather than crate-wide by the rule in soldr#1896: a module
-    /// guarding a variable nobody else touches keeps its own lock, because
-    /// collapsing fine-grained locks over disjoint variables into one global
-    /// barrier costs suite latency and buys no correctness.
-    static LLVM_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Process-wide lock so `SOLDR_LLVM_DIR` mutation never races sibling
+    /// in-process unit tests (including `std::env::vars()` snapshots).
+    use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as LLVM_DIR_ENV_LOCK;
 
     #[test]
     fn env_var_overrides_when_pointing_at_real_dir() {
@@ -650,13 +648,11 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let fake_bin = tmp.path().join("hardlinked").join("bin");
         std::fs::create_dir_all(&fake_bin).expect("mk");
-        let prev = soldr_core::core::EnvKey::SoldrLlvmDir.get_os();
-        soldr_core::core::EnvKey::SoldrLlvmDir.set_var(&fake_bin);
+        let _env = soldr_core::test_util::ScopedEnv::set(
+            soldr_core::core::EnvKey::SoldrLlvmDir,
+            &fake_bin,
+        );
         let resolved = llvm_dir_from_env_var();
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::SoldrLlvmDir.set_var(v),
-            None => soldr_core::core::EnvKey::SoldrLlvmDir.remove_var(),
-        }
         assert_eq!(resolved.as_deref(), Some(fake_bin.as_path()));
     }
 
@@ -665,13 +661,11 @@ mod tests {
         let _guard = LLVM_DIR_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = soldr_core::core::EnvKey::SoldrLlvmDir.get_os();
-        soldr_core::core::EnvKey::SoldrLlvmDir.set_var("/definitely/not/a/real/path/29384720");
+        let _env = soldr_core::test_util::ScopedEnv::set(
+            soldr_core::core::EnvKey::SoldrLlvmDir,
+            "/definitely/not/a/real/path/29384720",
+        );
         let resolved = llvm_dir_from_env_var();
-        match prev {
-            Some(v) => soldr_core::core::EnvKey::SoldrLlvmDir.set_var(v),
-            None => soldr_core::core::EnvKey::SoldrLlvmDir.remove_var(),
-        }
         assert!(
             resolved.is_none(),
             "missing dir should be ignored: {resolved:?}",

@@ -6,10 +6,8 @@ use super::{
     ManagedExclusion, ManagedExclusionFile, OptimizeOutput, OptimizeScope,
 };
 use crate::optimize_detect::{detect_ci, parse_windows_build, Platform};
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 use std::path::PathBuf;
-use std::sync::Mutex;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 

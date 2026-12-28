@@ -573,7 +573,7 @@ fn validate_archive_path(path: &Path) -> Result<(), SoldrError> {
 mod tests {
     use super::*;
 
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_MUTEX;
 
     type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 

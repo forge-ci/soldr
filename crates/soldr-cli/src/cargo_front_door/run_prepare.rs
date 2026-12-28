@@ -612,9 +612,10 @@ fn append_child_cargo_args_with_mirror(
         command.args(final_args.iter());
         return;
     };
+    let sub_idx = subcommand::first_cargo_subcommand_index(final_args);
     // Nextest starts its own Cargo build. It needs the config on its
     // build command, since Cargo does not pass its globals to plugins.
-    let insertion = subcommand::first_cargo_subcommand_index(final_args)
+    if let Some(nextest_verb_idx) = sub_idx
         .filter(|&index| final_args[index] == "nextest")
         .and_then(|index| first_nextest_verb_index(final_args, index))
         .filter(|&index| {
@@ -623,13 +624,56 @@ fn append_child_cargo_args_with_mirror(
                 Some("archive" | "list" | "run")
             )
         })
-        .map_or(0, |index| index + 1);
-    let (leading, trailing) = final_args.split_at(insertion);
+    {
+        let (leading, trailing) = final_args.split_at(nextest_verb_idx + 1);
+        command
+            .args(leading)
+            .arg("--config")
+            .arg(config)
+            .args(trailing);
+        return;
+    }
+    if let Some(sub) = sub_idx {
+        // `cargo xwin build` accepts `--config` after `build`, matching
+        // `cli_dispatch::insert_cargo_config_args`.
+        if final_args[sub] == "xwin" && final_args.get(sub + 1).is_some_and(|arg| arg == "build") {
+            let (leading, trailing) = final_args.split_at(sub + 2);
+            command
+                .args(leading)
+                .arg("--config")
+                .arg(config)
+                .args(trailing);
+            return;
+        }
+        // Cargo's Clap parser defines `--config` as `global = true`: when
+        // `--config` appears BOTH before and after a subcommand (for example
+        // `cargo --config <mirror> test --config target.<triple>.lzma...`),
+        // Cargo silently drops every pre-subcommand `--config`! That made
+        // `build`/`clippy`/`test` ignore `FORGE_CARGO_MIRROR_CONFIG` while
+        // `nextest run` honored it, splitting registry sources
+        // (`index.crates.io` vs `forge-local`) and triggering a full 4m
+        // workspace recompile between `--stage compile` and `--stage
+        // unit-tests` (soldr#5688). Keep all `--config` flags together on the
+        // post-subcommand side (with `<mirror>` first so caller overrides win).
+        if !matches!(final_args[sub].as_str(), "nextest" | "dylint")
+            && config_args::has_config_arg_before_separator(&final_args[sub + 1..])
+        {
+            let (leading_non_config, leading_configs) =
+                config_args::extract_config_args(&final_args[..sub]);
+            command
+                .args(leading_non_config)
+                .arg(&final_args[sub])
+                .arg("--config")
+                .arg(config)
+                .args(leading_configs)
+                .args(&final_args[sub + 1..]);
+            return;
+        }
+    }
     command
-        .args(leading)
         .arg("--config")
         .arg(config)
-        .args(trailing);
+        .args(final_args.iter());
 }
 
 /// The child cargo's toolchain pin and the Dylint plan's environment.

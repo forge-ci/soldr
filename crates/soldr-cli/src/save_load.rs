@@ -515,23 +515,18 @@ where
 #[cfg(test)]
 mod private_session_default_tests {
     use super::*;
-    use crate::platform::sync::Mutex;
-
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     fn with_save_profile_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
-        let _guard = ENV_MUTEX.lock();
-        let prev = crate::core::EnvKey::SoldrSaveProfile.get_os();
-        match value {
-            Some(value) => crate::core::EnvKey::SoldrSaveProfile.set_var(value),
-            None => crate::core::EnvKey::SoldrSaveProfile.remove_var(),
-        }
-        let result = f();
-        match prev {
-            Some(prev) => crate::core::EnvKey::SoldrSaveProfile.set_var(prev),
-            None => crate::core::EnvKey::SoldrSaveProfile.remove_var(),
-        }
-        result
+        let _guard = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _env = match value {
+            Some(value) => {
+                soldr_core::test_util::ScopedEnv::set(crate::core::EnvKey::SoldrSaveProfile, value)
+            }
+            None => soldr_core::test_util::ScopedEnv::remove(crate::core::EnvKey::SoldrSaveProfile),
+        };
+        f()
     }
 
     fn fake_cwd() -> std::io::Result<PathBuf> {

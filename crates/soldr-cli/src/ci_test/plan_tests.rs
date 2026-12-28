@@ -305,6 +305,9 @@ fn lint_stage_plan_includes_only_lint_and_dylint_stages() {
     )
     .expect("write dylint toolchain");
 
+    let _env_lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let host = TargetTriple::host().expect("host triple").triple();
     let qualified = canonical_channel(channel, &host);
     let _g1 = crate::EnvVarGuard::set(

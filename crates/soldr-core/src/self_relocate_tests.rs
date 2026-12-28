@@ -2,10 +2,9 @@
 //! production-source ceiling.
 
 use super::*;
+use crate::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 use kernal_api::fs::TemporaryDirectory as TempDir;
-use std::{ffi::OsStr, sync::Mutex};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+use std::ffi::OsStr;
 
 #[test]
 fn executable_image_identity_accepts_copies_and_rejects_other_images() {
@@ -672,12 +671,8 @@ fn gc_never_touches_the_compile_cache_tree() {
 #[cfg(test)]
 mod reexec_hop_tests {
     use super::*;
+    use crate::test_util::{ScopedEnv, TEST_PROCESS_ENV_LOCK as HOP_ENV_LOCK};
     use kernal_api::fs::TemporaryDirectory as TempDir;
-    use std::sync::Mutex;
-
-    // Shares the module's env barrier: these read/write the marker variable
-    // that the tests above also disturb.
-    static HOP_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn fake_daemon(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         std::fs::create_dir_all(dir).expect("dir");
@@ -704,9 +699,9 @@ mod reexec_hop_tests {
             "precondition: this image should hop when unmarked"
         );
 
-        crate::core::EnvKey::SoldrInternalDaemonReexeced.set_var("1");
+        let _marker = ScopedEnv::set(crate::core::EnvKey::SoldrInternalDaemonReexeced, "1");
         let decision = daemon_should_reexec(&paths, &exe);
-        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
+        drop(_marker);
 
         assert!(
             decision.is_none(),
@@ -719,7 +714,7 @@ mod reexec_hop_tests {
     #[test]
     fn an_already_relocated_daemon_does_not_hop() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
+        let _marker = ScopedEnv::remove(crate::core::EnvKey::SoldrInternalDaemonReexeced);
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let exe = fake_daemon(&daemon_runtime_root(&paths).join("abc"), "soldr-daemon.exe");
@@ -732,7 +727,7 @@ mod reexec_hop_tests {
     #[test]
     fn a_repaired_wheel_layout_runs_in_place() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
+        let _marker = ScopedEnv::remove(crate::core::EnvKey::SoldrInternalDaemonReexeced);
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let platlib = temp.path().join("platlib");
@@ -748,7 +743,7 @@ mod reexec_hop_tests {
     #[test]
     fn a_temp_dir_daemon_hops_into_the_runtime_root() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
+        let _marker = ScopedEnv::remove(crate::core::EnvKey::SoldrInternalDaemonReexeced);
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let exe = fake_daemon(

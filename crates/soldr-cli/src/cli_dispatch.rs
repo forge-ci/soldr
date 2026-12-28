@@ -62,35 +62,65 @@ pub(crate) fn insert_cargo_config_args(
         return args;
     }
 
-    let insert_at = if args.first().is_some_and(|arg| arg == "dylint") {
-        // soldr#4016: cargo-dylint takes no `--config`; the nested cargo
-        // invocation after `--` does.
-        match args.iter().position(|arg| arg == "--") {
-            Some(index) => index + 1,
-            None => {
-                args.push("--".into());
-                args.len()
-            }
+    let sub_idx = cargo_front_door::first_cargo_subcommand_index(&args);
+    if let Some(sub_idx) = sub_idx {
+        let sub_name = args[sub_idx].as_str();
+        if sub_name == "dylint" {
+            // soldr#4016: cargo-dylint takes no `--config`; the nested cargo
+            // invocation after `--` does.
+            let insert_at = match args.iter().position(|arg| arg == "--") {
+                Some(index) => index + 1,
+                None => {
+                    args.push("--".into());
+                    args.len()
+                }
+            };
+            args.splice(insert_at..insert_at, cargo_config_args.iter().cloned());
+            return args;
         }
-    } else if args.first().is_some_and(|arg| arg == "nextest") {
-        nextest_inner_command_index(&args)
-            .map(|index| index + 1)
-            .unwrap_or(1)
-    } else if args.first().is_some_and(|arg| arg == "xwin")
-        && args.get(1).is_some_and(|arg| arg == "build")
-    {
-        2
-    } else if args.is_empty() {
-        0
-    } else {
-        1
-    };
+        if sub_name == "nextest" {
+            let insert_at = nextest_inner_command_index(&args, sub_idx)
+                .map(|index| index + 1)
+                .unwrap_or(sub_idx + 1);
+            args.splice(insert_at..insert_at, cargo_config_args.iter().cloned());
+            return args;
+        }
+        if sub_name == "xwin" && args.get(sub_idx + 1).is_some_and(|arg| arg == "build") {
+            let (leading_non_config, leading_configs) =
+                cargo_front_door::extract_config_args(&args[..sub_idx]);
+            let mut out = Vec::with_capacity(args.len() + cargo_config_args.len());
+            out.extend(leading_non_config);
+            out.push(args[sub_idx].clone());
+            out.push(args[sub_idx + 1].clone());
+            out.extend(cargo_config_args.iter().cloned());
+            out.extend(leading_configs);
+            out.extend(args[sub_idx + 2..].iter().cloned());
+            return out;
+        }
+        // Cargo's Clap parser defines `--config` as `global = true`: when
+        // `--config` appears both before and after a subcommand, the
+        // post-subcommand occurrence silently drops every pre-subcommand
+        // `--config` (soldr#5688). Hoist any pre-subcommand `--config` flags
+        // right after `cargo_config_args` so caller overrides still win and
+        // none are dropped.
+        let (leading_non_config, leading_configs) =
+            cargo_front_door::extract_config_args(&args[..sub_idx]);
+        let mut out = Vec::with_capacity(args.len() + cargo_config_args.len());
+        out.extend(leading_non_config);
+        out.push(args[sub_idx].clone());
+        out.extend(cargo_config_args.iter().cloned());
+        out.extend(leading_configs);
+        out.extend(args[sub_idx + 1..].iter().cloned());
+        return out;
+    }
+
+    let insert_at = if args.is_empty() { 0 } else { 1 };
     args.splice(insert_at..insert_at, cargo_config_args.iter().cloned());
     args
 }
 
-fn nextest_inner_command_index(args: &[String]) -> Option<usize> {
-    let mut index = 1;
+fn nextest_inner_command_index(args: &[String], nextest_idx: usize) -> Option<usize> {
+    let mut index = nextest_idx + 1;
     while index < args.len() {
         let arg = &args[index];
         if arg == "--" {

@@ -573,20 +573,20 @@ mod tests {
 
     #[test]
     fn should_install_shims_respects_recursion_sentinel() {
-        // Test seam: this test must not pollute the parent env. We set
-        // the var, observe the guard, then unset.
-        crate::core::EnvKey::SoldrChildShimsActive.set_var("1");
-        let active = should_install_shims();
-        crate::core::EnvKey::SoldrChildShimsActive.remove_var();
-        assert!(!active);
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrChildShimsActive, "1");
+        assert!(!should_install_shims());
     }
 
     #[test]
     fn should_install_shims_respects_opt_out() {
-        crate::core::EnvKey::SoldrDisableChildShims.set_var("1");
-        let active = should_install_shims();
-        crate::core::EnvKey::SoldrDisableChildShims.remove_var();
-        assert!(!active);
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDisableChildShims, "1");
+        assert!(!should_install_shims());
     }
 
     // -----------------------------------------------------------------

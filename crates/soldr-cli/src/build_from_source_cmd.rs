@@ -469,7 +469,7 @@ mod tests {
     use crate::fetch::MANAGED_CRGX_VERSION;
     use std::time::Duration;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     fn synthetic_paths(tmp: &Path) -> SoldrPaths {
         let root = tmp.join("soldr-home");
@@ -725,6 +725,9 @@ mod tests {
     #[test]
     fn source_build_cache_gate_honors_both_kill_switches() {
         use soldr_core::test_util::ScopedEnv;
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _cache = ScopedEnv::restore_on_drop(crate::core::EnvKey::SoldrSourceBuildCache);
         let _disable = ScopedEnv::restore_on_drop(crate::core::EnvKey::ZccacheDisable);
 

@@ -426,7 +426,9 @@ fn deferred_full_pass_remains_due_on_next_pressure_tick() {
             Arc::clone(&shutdown),
             Duration::from_millis(10),
             move |kind, _| {
-                let mut observed = observed_in_pass.lock().unwrap();
+                let mut observed = observed_in_pass
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 observed.push(kind);
                 let pass_started = observed.len() > 1;
                 if pass_started {
@@ -439,7 +441,9 @@ fn deferred_full_pass_remains_due_on_next_pressure_tick() {
         .await;
 
         assert_eq!(
-            *observed.lock().unwrap(),
+            *observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
             vec![MaintenanceKind::Full, MaintenanceKind::Full]
         );
         assert!(read_last_full_attempt(&paths).is_some());
@@ -466,7 +470,9 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
             Arc::clone(&shutdown),
             Duration::from_millis(10),
             move |kind, _| {
-                let mut observed = observed_in_pass.lock().unwrap();
+                let mut observed = observed_in_pass
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 observed.push(kind);
                 if observed.len() > 1 {
                     shutdown_in_pass.request();
@@ -479,7 +485,9 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
         .await;
 
         assert_eq!(
-            *observed.lock().unwrap(),
+            *observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
             vec![MaintenanceKind::Full, MaintenanceKind::Pressure]
         );
         assert!(read_last_full_attempt(&paths).is_some());
@@ -489,7 +497,14 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
 
 #[test]
 fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
+    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let _lease_env = soldr_core::test_util::ScopedEnv::set(
+        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
+        temp.path().join("books"),
+    );
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let workspace = temp.path().join("workspace");
     let target = workspace.join("target");
@@ -528,7 +543,14 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
 
 #[test]
 fn invalid_config_does_not_disable_independent_collectors() {
+    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let _lease_env = soldr_core::test_util::ScopedEnv::set(
+        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
+        temp.path().join("books"),
+    );
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     std::fs::create_dir_all(paths.root.join("trash-C/item")).unwrap();
     std::fs::write(paths.root.join("trash-C/item/stale"), b"delete").unwrap();
@@ -571,6 +593,9 @@ fn invalid_config_does_not_disable_independent_collectors() {
 
 #[test]
 fn maintenance_reaps_a_dead_deleters_renamed_tree() {
+    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let books = temp.path().join("books");
     let _env = soldr_core::test_util::ScopedEnv::set(

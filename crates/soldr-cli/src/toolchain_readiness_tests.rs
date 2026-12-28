@@ -277,8 +277,10 @@ fn concurrent_pinned_installs_are_serialized_and_install_once() {
     let fake = temp.path().join("fake-rustup");
     std::fs::write(&fake, script).unwrap();
     crate::platform::fs::permissions::make_executable(&fake).unwrap();
-    // Nextest runs each test in its own process, so this is not shared.
-    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _rustup = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake);
 
     let workers: Vec<_> = (0..6)
         .map(|_| {
@@ -458,8 +460,11 @@ fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
     std::fs::remove_file(dir.join("lib/rustlib/multirust-config.toml")).unwrap();
     let log = temp.path().join("rustup.log");
     let fake = stub_rustup(temp.path(), &dir, &install_complete(&dir, host));
-    // Nextest runs each test in its own process, so this is not shared.
-    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _rustup = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake);
+    let _home = crate::EnvVarGuard::restore_on_drop(crate::core::EnvKey::RustupHome);
 
     crate::core::EnvKey::RustupHome.set_var(&home);
     let error = ensure_toolchain_installed_at(&home, channel, host).unwrap_err();
@@ -497,9 +502,14 @@ fn a_transient_install_failure_is_retried_once_and_others_are_not() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
-    crate::core::EnvKey::RustupHome.remove_var();
+    let _home = crate::EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+    let _rustup_restore =
+        crate::EnvVarGuard::restore_on_drop(crate::core::EnvKey::SoldrTestRustupBin);
     for (stderr, expected_runs, succeeds) in [
         (
             "error: could not rename downloaded file from 'a' to 'b'",
@@ -564,11 +574,14 @@ fn an_installed_toolchain_is_found_before_anything_is_fetched() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::core::toolchain_homes::HomeOrigin;
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
     let name = format!("{channel}-{host}");
-    crate::core::EnvKey::RustupHome.remove_var();
+    let _home = crate::EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let managed = temp.path().join("managed");
     let standard = temp.path().join("standard");
@@ -579,7 +592,7 @@ fn an_installed_toolchain_is_found_before_anything_is_fetched() {
         &managed_dir,
         &install_complete(&managed_dir, host),
     );
-    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
+    let _rustup = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake);
     let search = search_of(
         &[
             (&managed, HomeOrigin::Managed),
@@ -620,6 +633,9 @@ fn an_explicit_home_is_the_only_home_searched() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::core::toolchain_homes::HomeOrigin;
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
@@ -634,8 +650,8 @@ fn an_explicit_home_is_the_only_home_searched() {
         &explicit_dir,
         &install_complete(&explicit_dir, host),
     );
-    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
-    crate::core::EnvKey::RustupHome.set_var(&explicit);
+    let _rustup = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake);
+    let _home = crate::EnvVarGuard::set(crate::core::EnvKey::RustupHome, &explicit);
 
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let search = RustupHomeSearch::resolve(

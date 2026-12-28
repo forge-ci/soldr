@@ -10,11 +10,43 @@ use super::{first_cargo_subcommand_index, first_nextest_verb_index};
 /// — which is the honest outcome, since the override could not apply anyway.
 const NEXTEST_BUILD_VERBS: &[&str] = &["run", "list", "archive"];
 
+/// True when any Cargo `--config` option appears before `--`.
+pub(super) fn has_config_arg_before_separator(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--config" || arg.starts_with("--config="))
+}
+
+/// Partition `args` into `(non_config_args, config_args)`, preserving order.
+pub(crate) fn extract_config_args(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut configs = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--config" {
+            configs.push(arg.clone());
+            if let Some(value) = args.get(index + 1) {
+                configs.push(value.clone());
+                index += 2;
+            } else {
+                index += 1;
+            }
+        } else if arg.starts_with("--config=") {
+            configs.push(arg.clone());
+            index += 1;
+        } else {
+            rest.push(arg.clone());
+            index += 1;
+        }
+    }
+    (rest, configs)
+}
+
 pub(super) fn insert_cargo_global_args(args: &[String], cargo_args: &[String]) -> Vec<String> {
     if cargo_args.is_empty() {
         return args.to_vec();
     }
-    let mut out = args.to_vec();
     let cargo_subcommand = first_cargo_subcommand_index(args);
     // cargo-nextest owns the argument parser after Cargo dispatches the
     // `nextest` subcommand. Its build commands accept Cargo `--config`
@@ -27,16 +59,44 @@ pub(super) fn insert_cargo_global_args(args: &[String], cargo_args: &[String]) -
     // suite is executed in CI, and `run` hit exactly the #2037 failure the
     // `archive` case was already fixed for:
     // `error: unexpected argument '--config' found`.
-    let insert_at = cargo_subcommand
+    if let Some(nextest_verb_index) = cargo_subcommand
         .filter(|&index| args.get(index).is_some_and(|arg| arg == "nextest"))
         .and_then(|index| first_nextest_verb_index(args, index))
         .filter(|&index| {
             args.get(index)
                 .is_some_and(|arg| NEXTEST_BUILD_VERBS.contains(&arg.as_str()))
         })
-        .map(|index| index + 1)
-        .or(cargo_subcommand)
-        .unwrap_or(0);
+    {
+        let mut out = args.to_vec();
+        let insert_at = nextest_verb_index + 1;
+        out.splice(insert_at..insert_at, cargo_args.iter().cloned());
+        return out;
+    }
+
+    // Cargo's Clap parser defines `--config` as `global = true`: when `--config`
+    // appears BOTH before and after a Cargo subcommand (e.g. `cargo --config A
+    // test --config B`), subcommand-level `--config` silently drops every
+    // pre-subcommand `--config` (soldr#5688). Keep all `--config` flags on the
+    // post-subcommand side whenever any post-subcommand `--config` is present.
+    if let Some(sub_idx) = cargo_subcommand {
+        let sub_name = args.get(sub_idx).map(String::as_str);
+        if !matches!(sub_name, Some("nextest" | "dylint"))
+            && has_config_arg_before_separator(cargo_args)
+            && has_config_arg_before_separator(&args[sub_idx + 1..])
+        {
+            let (leading_non_config, leading_configs) = extract_config_args(&args[..sub_idx]);
+            let mut out = Vec::with_capacity(args.len() + cargo_args.len());
+            out.extend(leading_non_config);
+            out.push(args[sub_idx].clone());
+            out.extend(cargo_args.iter().cloned());
+            out.extend(leading_configs);
+            out.extend(args[sub_idx + 1..].iter().cloned());
+            return out;
+        }
+    }
+
+    let mut out = args.to_vec();
+    let insert_at = cargo_subcommand.unwrap_or(0);
     out.splice(insert_at..insert_at, cargo_args.iter().cloned());
     out
 }
@@ -116,6 +176,26 @@ mod tests {
         assert_eq!(
             got,
             argvec("--manifest-path Cargo.toml --config target.x86_64-apple-darwin.mimalloc.rustc-link-lib=[\"static=mimalloc\"] build --target x86_64-apple-darwin")
+        );
+    }
+
+    #[test]
+    fn joins_post_subcommand_configs_to_avoid_cargo_clap_global_drop() {
+        let args = argvec(
+            "--config net.retry=0 test --config target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"] --workspace",
+        );
+        let cargo_args = vec![
+            "--config".to_string(),
+            "target.x86_64-unknown-linux-gnu.runner=[\"shim\"]".to_string(),
+        ];
+
+        let got = insert_cargo_global_args(&args, &cargo_args);
+
+        assert_eq!(
+            got,
+            argvec(
+                "test --config target.x86_64-unknown-linux-gnu.runner=[\"shim\"] --config net.retry=0 --config target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"] --workspace"
+            )
         );
     }
 }
