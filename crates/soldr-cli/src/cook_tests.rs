@@ -1280,3 +1280,30 @@ fn issue_5132_parse_cook_args_empty_target_equals_returns_none() {
     let parsed = parse_cook_args(&argv(&["--target="])).unwrap();
     assert_eq!(parsed.target, None);
 }
+
+/// forge-ci/soldr#5753: `parse_cook_args` must use `strip_prefix` rather than
+/// `trim_start_matches`, which repeatedly stripped the flag prefix.
+#[test]
+fn issue_5753_parse_cook_args_uses_strip_prefix_not_trim_start_matches() {
+    let pkg = parse_cook_args(&argv(&["--package=--package=alpha"])).unwrap();
+    assert_eq!(pkg.packages, vec!["--package=alpha"]);
+
+    let target = parse_cook_args(&argv(&["--target=--target=x86_64-unknown-linux-gnu"])).unwrap();
+    assert_eq!(
+        target
+            .target
+            .as_ref()
+            .map(crate::core::TargetSpec::triple)
+            .as_deref(),
+        Some("--target=x86_64-unknown-linux-gnu")
+    );
+
+    let recipe = parse_cook_args(&argv(&["--recipe-path=--recipe-path=r.json"])).unwrap();
+    assert_eq!(
+        recipe.recipe,
+        crate::cook_mode::RecipeDisposition::Explicit(PathBuf::from("--recipe-path=r.json"))
+    );
+
+    let from = parse_cook_args(&argv(&["--from=--from=/tmp/sib"])).unwrap();
+    assert_eq!(from.mode.sibling_path(), Some(Path::new("--from=/tmp/sib")));
+}

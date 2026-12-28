@@ -199,62 +199,29 @@ pub fn merkle(
 /// Whether `args` select the whole workspace and nothing narrower, so a
 /// subset can be substituted.
 pub fn selects_workspace(args: &[String]) -> bool {
-    let before_sep: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .take_while(|a| *a != "--")
-        .collect();
-    let whole = before_sep
-        .iter()
-        .any(|a| matches!(*a, "--workspace" | "--all"));
-    let narrowed = before_sep.iter().any(|a| {
-        matches!(*a, "-p" | "--package" | "--exclude")
-            || a.starts_with("--package=")
-            || a.starts_with("--exclude=")
-    });
-    whole && !narrowed
+    soldr_core::cargo_args::CargoInvocation::parse(args).selects_workspace_only()
 }
 
 /// The `cargo metadata` arguments that select the same workspace as `args`:
 /// its `--manifest-path`, when the invocation names one before `--`.
 pub fn metadata_selector(args: &[String]) -> Vec<String> {
-    let mut before_sep = args.iter().take_while(|a| a.as_str() != "--");
-    while let Some(arg) = before_sep.next() {
-        if arg == "--manifest-path" {
-            if let Some(path) = before_sep.next() {
-                return vec![arg.clone(), path.clone()];
-            }
-        } else if let Some(path) = arg.strip_prefix("--manifest-path=") {
-            return vec!["--manifest-path".into(), path.into()];
-        }
-    }
-    Vec::new()
+    soldr_core::cargo_args::CargoInvocation::parse(args)
+        .manifest_path
+        .map(|path| {
+            vec![
+                "--manifest-path".into(),
+                path.to_string_lossy().into_owned(),
+            ]
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `args` select library targets only (`--lib` without any
 /// integration/binary/example/bench/all-targets flag before `--`).
 pub fn selects_lib_only(args: &[String]) -> bool {
-    let mut has_lib = false;
-    for arg in args.iter().take_while(|a| a.as_str() != "--") {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        if flag == "--lib" {
-            has_lib = true;
-        } else if matches!(
-            flag,
-            "--tests"
-                | "--test"
-                | "--bins"
-                | "--bin"
-                | "--examples"
-                | "--example"
-                | "--benches"
-                | "--bench"
-                | "--all-targets"
-        ) {
-            return false;
-        }
-    }
-    has_lib
+    soldr_core::cargo_args::CargoInvocation::parse(args)
+        .target_kinds
+        .is_lib_only()
 }
 
 /// Filter workspace members to those eligible for per-crate narrowing under
@@ -284,24 +251,23 @@ pub fn filter_narrowable_members(members: Vec<Member>, args: &[String]) -> Vec<M
 
 /// Replace `--workspace`/`--all` with `-p <name>` for each of `run`.
 pub fn narrow(args: &[String], run: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len() + run.len() * 2);
-    let mut done = false;
-    let mut after_sep = false;
-    for arg in args {
-        if arg == "--" {
-            after_sep = true;
-        }
-        if !after_sep && matches!(arg.as_str(), "--workspace" | "--all") {
-            if !done {
-                for name in run {
-                    out.push("-p".into());
-                    out.push(name.clone());
-                }
-                done = true;
-            }
-            continue;
-        }
-        out.push(arg.clone());
+    soldr_core::cargo_args::replace_workspace_with_packages(args, run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
     }
-    out
+
+    /// forge-ci/soldr#5753: attached `-p<pkg>` and `-p=<pkg>` narrow workspace
+    /// selection just like `-p <pkg>` / `--package`.
+    #[test]
+    fn issue_5753_selects_workspace_rejects_attached_short_p() {
+        assert!(!selects_workspace(&argv("clippy --workspace -pfoo")));
+        assert!(!selects_workspace(&argv("clippy --workspace -p=foo")));
+        assert!(selects_workspace(&argv("clippy --workspace -- -pfoo")));
+    }
 }

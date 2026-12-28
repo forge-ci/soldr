@@ -13,6 +13,7 @@ mod async_tool_boundary_guard;
 mod build_session_order_lint;
 mod canonical_profile_plan;
 mod canonical_targets_parity;
+mod cargo_args_parser_guard;
 mod cfg_test_strip;
 mod cli_ci_test;
 mod cli_lint;

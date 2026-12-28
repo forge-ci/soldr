@@ -97,6 +97,15 @@ pub(crate) struct CookContext {
 /// `--cook-only`, `--no-trim`, `--no-index`. Anything after a literal `--` is collected into
 /// `passthrough`. Unknown flags before `--` are an error (so typos fail
 /// fast).
+fn parse_cook_target(raw: &str) -> Result<Option<crate::core::TargetSpec>, SoldrError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    crate::core::TargetSpec::parse(raw)
+        .map(Some)
+        .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))
+}
+
 pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
     let mut out = CookArgs::default();
     let mut keep_recipe = false;
@@ -107,86 +116,65 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
     let mut iter = args.iter();
     let non_empty = |v: &str| (!v.is_empty()).then(|| v.to_string());
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--release" => out.release = true,
-            "--workspace" | "--all" => out.workspace = true,
-            "--keep-recipe" => keep_recipe = true,
-            "--prepare-only" => prepare_only = true,
-            "--cook-only" => cook_only = true,
-            "--no-trim" => out.no_trim = true,
-            "--no-index" => out.no_index = true,
-            "--target" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| SoldrError::Other("--target requires a value".into()))?;
-                out.target = if value.is_empty() {
-                    None
-                } else {
-                    Some(
-                        crate::core::TargetSpec::parse(value)
-                            .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?,
-                    )
-                };
-            }
-            v if v.starts_with("--target=") => {
-                let raw = v.trim_start_matches("--target=");
-                out.target = if raw.is_empty() {
-                    None
-                } else {
-                    Some(
-                        crate::core::TargetSpec::parse(raw)
-                            .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?,
-                    )
-                };
-            }
-            "--profile" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| SoldrError::Other("--profile requires a value".into()))?;
-                out.profile = non_empty(value);
-            }
-            v if v.starts_with("--profile=") => {
-                out.profile = v.strip_prefix("--profile=").and_then(non_empty);
-            }
-            "--recipe-path" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| SoldrError::Other("--recipe-path requires a value".into()))?;
-                recipe_path = Some(PathBuf::from(value));
-            }
-            v if v.starts_with("--recipe-path=") => {
-                recipe_path = Some(PathBuf::from(v.trim_start_matches("--recipe-path=")));
-            }
-            "--from" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| SoldrError::Other("--from requires a sibling path".into()))?;
-                from_sibling = Some(PathBuf::from(value));
-            }
-            v if v.starts_with("--from=") => {
-                from_sibling = Some(PathBuf::from(v.trim_start_matches("--from=")));
-            }
-            "-p" | "--package" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| SoldrError::Other("--package requires a value".into()))?;
-                out.packages.push(value.clone());
-            }
-            v if v.starts_with("--package=") => {
-                out.packages
-                    .push(v.trim_start_matches("--package=").to_string());
-            }
-            "--" => {
-                out.passthrough.extend(iter.by_ref().cloned());
-                break;
-            }
-            other if other.starts_with('-') => {
-                return Err(SoldrError::Other(format!(
-                    "soldr cook: unknown flag `{other}` — pass project-specific options after `--`"
-                )));
-            }
-            other => {
-                out.passthrough.push(other.to_string());
+        if let Some(raw) = arg.strip_prefix("--target=") {
+            out.target = parse_cook_target(raw)?;
+        } else if let Some(raw) = arg.strip_prefix("--profile=") {
+            out.profile = non_empty(raw);
+        } else if let Some(raw) = arg.strip_prefix("--recipe-path=") {
+            recipe_path = Some(PathBuf::from(raw));
+        } else if let Some(raw) = arg.strip_prefix("--from=") {
+            from_sibling = Some(PathBuf::from(raw));
+        } else if let Some(raw) = arg.strip_prefix("--package=") {
+            out.packages.push(raw.to_string());
+        } else {
+            match arg.as_str() {
+                "--release" => out.release = true,
+                "--workspace" | "--all" => out.workspace = true,
+                "--keep-recipe" => keep_recipe = true,
+                "--prepare-only" => prepare_only = true,
+                "--cook-only" => cook_only = true,
+                "--no-trim" => out.no_trim = true,
+                "--no-index" => out.no_index = true,
+                "--target" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| SoldrError::Other("--target requires a value".into()))?;
+                    out.target = parse_cook_target(value)?;
+                }
+                "--profile" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| SoldrError::Other("--profile requires a value".into()))?;
+                    out.profile = non_empty(value);
+                }
+                "--recipe-path" => {
+                    let value = iter.next().ok_or_else(|| {
+                        SoldrError::Other("--recipe-path requires a value".into())
+                    })?;
+                    recipe_path = Some(PathBuf::from(value));
+                }
+                "--from" => {
+                    let value = iter.next().ok_or_else(|| {
+                        SoldrError::Other("--from requires a sibling path".into())
+                    })?;
+                    from_sibling = Some(PathBuf::from(value));
+                }
+                "-p" | "--package" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| SoldrError::Other("--package requires a value".into()))?;
+                    out.packages.push(value.clone());
+                }
+                "--" => {
+                    out.passthrough.extend(iter.by_ref().cloned());
+                    break;
+                }
+                other if other.starts_with('-') => {
+                    return Err(SoldrError::Other(format!(
+                        "soldr cook: unknown flag `{other}` — pass project-specific options after `--`"
+                    )));
+                }
+                other => out.passthrough.push(other.to_string()),
             }
         }
     }

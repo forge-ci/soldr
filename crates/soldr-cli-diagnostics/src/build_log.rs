@@ -851,35 +851,50 @@ pub fn derive_build_meta(args: &[String], cwd: &Path) -> BuildMeta {
     }
 }
 
-fn derive_profile(args: &[String]) -> String {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--release" {
-            return "release".to_string();
-        }
-        if arg == "--profile" {
-            if let Some(name) = iter.next() {
-                return name.clone();
-            }
-        }
-        if let Some(rest) = arg.strip_prefix("--profile=") {
-            return rest.to_string();
-        }
+fn strip_leading_driver_tokens(args: &[String]) -> &[String] {
+    let mut slice = args;
+    if slice
+        .first()
+        .is_some_and(|tok| is_executable_named(tok, "soldr"))
+    {
+        slice = &slice[1..];
     }
-    "debug".to_string()
+    if slice
+        .first()
+        .is_some_and(|tok| is_executable_named(tok, "cargo"))
+    {
+        slice = &slice[1..];
+    }
+    slice
+}
+
+fn is_executable_named(token: &str, expected: &str) -> bool {
+    let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    stem.eq_ignore_ascii_case(expected)
+}
+
+fn derive_profile(args: &[String]) -> String {
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(strip_leading_driver_tokens(args));
+    if let Some(explicit) = &parsed.explicit_profile {
+        return explicit.as_str().to_string();
+    }
+    match parsed.effective_profile() {
+        Some(
+            soldr_core::cargo_args::CargoProfile::Dev | soldr_core::cargo_args::CargoProfile::Test,
+        )
+        | None => "debug".to_string(),
+        Some(other) => other.as_str().to_string(),
+    }
 }
 
 fn derive_target(args: &[String], cwd: &Path) -> String {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--target" {
-            if let Some(triple) = iter.next() {
-                return triple.clone();
-            }
-        }
-        if let Some(rest) = arg.strip_prefix("--target=") {
-            return rest.to_string();
-        }
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(strip_leading_driver_tokens(args));
+    if let Some(target) = parsed.first_target() {
+        return target.triple();
     }
     TargetTriple::detect_in_dir(cwd)
         .map(|triple| triple.triple())
