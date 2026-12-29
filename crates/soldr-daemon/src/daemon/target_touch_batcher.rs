@@ -503,4 +503,43 @@ mod tests {
         let row = registry.get(&target).expect("get").expect("retained row");
         assert_eq!(row.last_used, 1_700_000_123);
     }
+
+    /// RED -> GREEN for soldr#5768 (T6-1): sustained target-touch commits
+    /// under `build_active` must keep `targets.sqlite3-wal` bounded <= 16 MiB
+    /// while concurrent readers never observe `SQLITE_BUSY`.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn sustained_target_touches_under_build_active_keep_wal_bounded() {
+        use crate::cache_lib::state_store::WAL_JOURNAL_SIZE_LIMIT_BYTES;
+
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
+        std::fs::create_dir_all(&paths.root).expect("root");
+        let db_path = crate::cache_lib::targets_db_path(&paths);
+        let wal_path = dir.path().join("soldr").join("targets.sqlite3-wal");
+        drop(TargetRegistry::open(&db_path).expect("init targets db"));
+
+        let _lease = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 88)
+            .expect("build lease");
+        let batcher = TargetTouchBatcher::start(db_path.clone());
+        let long_prefix = "w".repeat(1_024);
+        for batch_idx in 0..80_i64 {
+            for slot in 0..32_i64 {
+                let target = dir
+                    .path()
+                    .join(format!("{long_prefix}/b{batch_idx}-s{slot}/target"));
+                batcher.record(target, 1_700_000_000 + batch_idx).await;
+            }
+            batcher.flush().await.expect("flush batch");
+        }
+        let reader = TargetRegistry::open(&db_path).expect("concurrent reader");
+        assert!(reader.len().expect("read count") >= 2_560);
+        drop(reader);
+        batcher.shutdown().await.expect("shutdown");
+
+        let wal_bytes = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+        assert!(
+            wal_bytes <= WAL_JOURNAL_SIZE_LIMIT_BYTES as u64,
+            "targets.sqlite3-wal must stay bounded <= 16 MiB under build_active, got {wal_bytes}"
+        );
+    }
 }

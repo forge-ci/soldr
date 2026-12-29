@@ -10,10 +10,13 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use crate::platform::sync::Mutex;
 use kernal_api::platform::fs::OwnedFileLock;
+use kernal_api::rt::tokio::sync::Notify;
 
 /// Admission priority class (`high`/`interactive`/`gate`, `normal`, or
 /// `background`/`low`). Background callers leave reserved headroom for
@@ -81,20 +84,62 @@ impl AdmissionPriority {
     }
 }
 
+/// Maximum time a sole-daemon waiter sleeps on `slot_released` before
+/// re-checking adaptive limit growth (zero filesystem syscalls while saturated).
+const OWN_SATURATED_RECHECK: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default)]
+struct PollCache {
+    last_full_sweep: Option<(Instant, usize, u64)>,
+}
+
+/// Shared coordination state between [`HostSlotPool`] and its live
+/// [`HostSlotPermit`]s (soldr#5768, T6-10).
+#[derive(Debug, Default)]
+struct PoolCoord {
+    /// Number of OS-locked host slots currently held by THIS daemon process.
+    own_held: AtomicUsize,
+    /// Monotonic counter bumped every time one of THIS daemon's permits drops.
+    release_epoch: AtomicU64,
+    /// Wakes one waiting task immediately when one of THIS daemon's permits drops.
+    slot_released: Notify,
+    /// Serializes external filesystem sweeps so at most one waiter probes
+    /// `slot-NNN.lock` files at a time when saturated across daemons.
+    poll_gate: Mutex<PollCache>,
+    /// Total `open`+`flock` probes attempted against `slot-NNN.lock` files.
+    probe_attempts: AtomicU64,
+}
+
 /// Shared host-wide slot pool backed by OS file locks in one per-user dir.
 #[derive(Debug)]
 pub(crate) struct HostSlotPool {
     dir: PathBuf,
     explicit_cap: Option<usize>,
     probe_cursor: AtomicUsize,
+    dir_ready: AtomicBool,
+    coord: Arc<PoolCoord>,
 }
 
 /// Held host-wide compiler slot; releases the OS file lock immediately on drop.
 #[derive(Debug)]
 pub(crate) struct HostSlotPermit {
-    _lock: Option<OwnedFileLock>,
+    lock: Option<OwnedFileLock>,
+    coord: Option<Arc<PoolCoord>>,
     #[cfg(test)]
     slot_index: Option<usize>,
+}
+
+impl Drop for HostSlotPermit {
+    fn drop(&mut self) {
+        // Release the OS file lock BEFORE decrementing `own_held` and notifying
+        // waiters so a woken waiter immediately observes the unlocked slot.
+        drop(self.lock.take());
+        if let Some(coord) = self.coord.take() {
+            coord.own_held.fetch_sub(1, Ordering::AcqRel);
+            coord.release_epoch.fetch_add(1, Ordering::Release);
+            coord.slot_released.notify_one();
+        }
+    }
 }
 
 impl HostSlotPermit {
@@ -111,7 +156,23 @@ impl HostSlotPool {
             dir,
             explicit_cap: explicit_cap.filter(|cap| *cap > 0),
             probe_cursor: AtomicUsize::new(0),
+            dir_ready: AtomicBool::new(false),
+            coord: Arc::new(PoolCoord::default()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_attempts(&self) -> u64 {
+        self.coord.probe_attempts.load(Ordering::Relaxed)
+    }
+
+    fn ensure_dir_ready(&self) -> std::io::Result<()> {
+        if self.dir_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)?;
+        self.dir_ready.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Construct the default host pool from process environment, returning
@@ -151,21 +212,44 @@ impl HostSlotPool {
     /// Non-blocking single sweep over `0..slots` starting from a rotating cursor.
     pub(crate) fn try_acquire(&self, slots: usize) -> std::io::Result<Option<HostSlotPermit>> {
         let slots = slots.max(1);
-        fs::create_dir_all(&self.dir)?;
+        // Fast atomic path (soldr#5768, T6-10): when this daemon alone already
+        // holds `>= slots` host permits, skip all `open`+`flock` syscalls.
+        if self.coord.own_held.load(Ordering::Acquire) >= slots {
+            return Ok(None);
+        }
+        self.ensure_dir_ready()?;
         let start = self.probe_cursor.fetch_add(1, Ordering::Relaxed) % slots;
         for offset in 0..slots {
             let idx = (start + offset) % slots;
             let path = slot_file_path(&self.dir, idx);
-            let file = OpenOptions::new()
+            self.coord.probe_attempts.fetch_add(1, Ordering::Relaxed);
+            let file = match OpenOptions::new()
                 .create(true)
                 .read(true)
                 .write(true)
                 .truncate(false)
-                .open(&path)?;
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // Self-heal if the pool dir was deleted externally.
+                    self.dir_ready.store(false, Ordering::Release);
+                    self.ensure_dir_ready()?;
+                    OpenOptions::new()
+                        .create(true)
+                        .read(true)
+                        .write(true)
+                        .truncate(false)
+                        .open(&path)?
+                }
+                Err(error) => return Err(error),
+            };
             match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
                 Ok(lock) => {
+                    self.coord.own_held.fetch_add(1, Ordering::AcqRel);
                     return Ok(Some(HostSlotPermit {
-                        _lock: Some(lock),
+                        lock: Some(lock),
+                        coord: Some(Arc::clone(&self.coord)),
                         #[cfg(test)]
                         slot_index: Some(idx),
                     }));
@@ -177,22 +261,41 @@ impl HostSlotPool {
         Ok(None)
     }
 
-    /// Wait asynchronously for a host slot, re-evaluating `daemon_limit_fn` on
-    /// every poll so adaptive limit changes take effect immediately.
-    ///
-    /// Degrades gracefully (returns an unbacked permit after logging a warning)
-    /// if the pool directory cannot be accessed, so a read-only temp dir or
-    /// container restriction never breaks builds.
     /// One non-blocking attempt for a host slot. `None` means every slot is
     /// busy; a pool that cannot be opened yields an unbacked permit so builds
     /// proceed on daemon-local admission alone.
+    ///
+    /// Serializes external filesystem sweeps (soldr#5768, T6-10): when this
+    /// daemon already holds `>= effective_slots` permits, or another waiter in
+    /// this daemon is already sweeping (or just observed all slots busy within
+    /// `min_poll` with no local releases), returns `None` immediately with zero
+    /// `open`/`flock` syscalls.
     pub(crate) fn poll_slot(
         &self,
         daemon_limit: usize,
         priority: AdmissionPriority,
     ) -> Option<HostSlotPermit> {
-        match self.try_acquire(self.effective_slots(daemon_limit, priority)) {
-            Ok(permit) => permit,
+        let slots = self.effective_slots(daemon_limit, priority);
+        if self.coord.own_held.load(Ordering::Acquire) >= slots {
+            return None;
+        }
+        let mut cache = self.coord.poll_gate.try_lock()?;
+        let epoch = self.coord.release_epoch.load(Ordering::Acquire);
+        let min_poll = Self::poll_interval(priority).0;
+        if let Some((at, last_slots, last_epoch)) = cache.last_full_sweep {
+            if last_epoch == epoch && last_slots >= slots && at.elapsed() < min_poll {
+                return None;
+            }
+        }
+        match self.try_acquire(slots) {
+            Ok(Some(permit)) => {
+                cache.last_full_sweep = None;
+                Some(permit)
+            }
+            Ok(None) => {
+                cache.last_full_sweep = Some((Instant::now(), slots, epoch));
+                None
+            }
             Err(error) => {
                 kernal_api::log::tracing::warn!(
                     dir = %self.dir.display(),
@@ -200,11 +303,46 @@ impl HostSlotPool {
                     "host slot pool unavailable; proceeding with daemon-local admission"
                 );
                 Some(HostSlotPermit {
-                    _lock: None,
+                    lock: None,
+                    coord: None,
                     #[cfg(test)]
                     slot_index: None,
                 })
             }
+        }
+    }
+
+    /// Event-driven wait between busy host-slot probes (soldr#5768, T6-10).
+    ///
+    /// Registers on `slot_released` BEFORE re-checking `own_held`, so releasing
+    /// one of this daemon's own permits wakes a single waiter immediately
+    /// without polling. When this daemon alone saturates all `effective_slots`,
+    /// waits on `slot_released` (bounded by [`OWN_SATURATED_RECHECK`]) with
+    /// zero filesystem syscalls; when another daemon holds slots, falls back to
+    /// `backoff`.
+    pub(crate) async fn wait_for_retry(
+        &self,
+        daemon_limit: usize,
+        priority: AdmissionPriority,
+        backoff: Duration,
+    ) {
+        let slots = self.effective_slots(daemon_limit, priority);
+        let epoch_before = self.coord.release_epoch.load(Ordering::Acquire);
+        let notified = self.coord.slot_released.notified();
+        kernal_api::rt::tokio::pin!(notified);
+        notified.as_mut().enable();
+        let own_held = self.coord.own_held.load(Ordering::Acquire);
+        if self.coord.release_epoch.load(Ordering::Acquire) != epoch_before && own_held < slots {
+            return;
+        }
+        let wait_duration = if own_held >= slots {
+            OWN_SATURATED_RECHECK
+        } else {
+            backoff
+        };
+        kernal_api::rt::tokio::select! {
+            _ = notified => {}
+            _ = kernal_api::rt::tokio::time::sleep(wait_duration) => {}
         }
     }
 
@@ -220,28 +358,15 @@ impl HostSlotPool {
         daemon_limit_fn: impl Fn() -> usize,
         priority: AdmissionPriority,
     ) -> HostSlotPermit {
-        let (min_ms, max_ms) = priority.poll_bounds();
-        let mut backoff_ms = min_ms;
+        let (min_poll, max_poll) = Self::poll_interval(priority);
+        let mut backoff = min_poll;
         loop {
-            let slots = self.effective_slots(daemon_limit_fn(), priority);
-            match self.try_acquire(slots) {
-                Ok(Some(permit)) => return permit,
-                Ok(None) => {
-                    kernal_api::rt::tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = (backoff_ms * 2).min(max_ms);
-                }
-                Err(error) => {
-                    kernal_api::log::tracing::warn!(
-                        dir = %self.dir.display(),
-                        %error,
-                        "host slot pool unavailable; proceeding with daemon-local admission"
-                    );
-                    return HostSlotPermit {
-                        _lock: None,
-                        slot_index: None,
-                    };
-                }
+            let limit = daemon_limit_fn();
+            if let Some(permit) = self.poll_slot(limit, priority) {
+                return permit;
             }
+            self.wait_for_retry(limit, priority, backoff).await;
+            backoff = (backoff * 2).min(max_poll);
         }
     }
 }
@@ -378,5 +503,110 @@ mod tests {
             .expect("interactive caller takes the reserved 4th slot");
         assert!(interactive.slot_index().is_some());
         drop((interactive, bg_permits));
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-10): when this daemon alone saturates a
+    /// 4-slot pool with 64 concurrent waiters for 250 ms, the atomic own-slot
+    /// fast path + internal `Notify` performs ZERO extra `open`/`flock` probes
+    /// while full and unblocks immediately in O(1) probes when a slot drops.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn saturated_own_pool_avoids_flock_polling_storm_with_many_waiters() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let pool = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(4)));
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(pool.try_acquire(4).unwrap().expect("initial slot"));
+        }
+        let probes_before = pool.probe_attempts();
+
+        let mut waiters = Vec::new();
+        for _ in 0..64 {
+            let pool = Arc::clone(&pool);
+            waiters.push(kernal_api::rt::tokio::spawn(async move {
+                pool.acquire(|| 4, AdmissionPriority::Normal).await
+            }));
+        }
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(250)).await;
+        let probes_while_saturated = pool.probe_attempts() - probes_before;
+        assert_eq!(
+            probes_while_saturated, 0,
+            "64 waiters on a self-saturated pool must make 0 open/flock syscalls, made {probes_while_saturated}"
+        );
+
+        // Dropping 1 permit wakes a waiter immediately via Notify with O(1) probes.
+        let freed = held.pop().expect("drop 1 slot");
+        drop(freed);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut completed_idx = None;
+        while Instant::now() < deadline {
+            if let Some(pos) = waiters.iter().position(|w| w.is_finished()) {
+                completed_idx = Some(pos);
+                break;
+            }
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let pos = completed_idx.expect("one waiter must acquire the released slot promptly");
+        let acquired = waiters.swap_remove(pos).await.expect("waiter ok");
+        let probes_for_one_release = pool.probe_attempts() - probes_before;
+        assert!(
+            probes_for_one_release <= 8,
+            "single release should take O(slots) probes, got {probes_for_one_release}"
+        );
+
+        for w in waiters {
+            w.abort();
+            let _ = w.await;
+        }
+        drop((acquired, held));
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-10): when an EXTERNAL daemon saturates
+    /// all 4 slots, 64 concurrent waiters in this daemon serialize filesystem
+    /// polling so at most one poller sweeps per `min_poll` tick instead of an
+    /// O(waiters * slots) thundering herd.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn externally_saturated_pool_serializes_fs_polling_across_many_waiters() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let daemon_a = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(4)));
+        let daemon_b = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(4)));
+        let mut held_by_a = Vec::new();
+        for _ in 0..4 {
+            held_by_a.push(daemon_a.try_acquire(4).unwrap().expect("daemon_a slot"));
+        }
+
+        let mut waiters = Vec::new();
+        for _ in 0..64 {
+            let daemon_b = Arc::clone(&daemon_b);
+            waiters.push(kernal_api::rt::tokio::spawn(async move {
+                daemon_b.acquire(|| 4, AdmissionPriority::Normal).await
+            }));
+        }
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(200)).await;
+        let probes = daemon_b.probe_attempts();
+        // Without serialization: 64 waiters * 4 slots * ~13 ticks > 3,000 probes.
+        // With single-poller serialization: ~13 sweeps * 4 slots ~= 52 probes.
+        assert!(
+            probes <= 200,
+            "serialized external polling across 64 waiters must stay bounded <= 200 probes, got {probes}"
+        );
+
+        // Releasing a slot on daemon_a still unblocks daemon_b promptly.
+        held_by_a.pop();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut completed_idx = None;
+        while Instant::now() < deadline {
+            if let Some(pos) = waiters.iter().position(|w| w.is_finished()) {
+                completed_idx = Some(pos);
+                break;
+            }
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let pos = completed_idx.expect("daemon_b waiter must acquire slot freed by daemon_a");
+        let acquired = waiters.swap_remove(pos).await.expect("waiter ok");
+        for w in waiters {
+            w.abort();
+            let _ = w.await;
+        }
+        drop((acquired, held_by_a));
     }
 }

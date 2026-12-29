@@ -464,7 +464,10 @@ async fn checkpoints_only_at_explicit_boundaries() {
     let autocheckpoint: i64 = conn
         .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
         .unwrap();
-    assert_eq!((sync, autocheckpoint), (0, 0));
+    assert_eq!(
+        (sync, autocheckpoint),
+        (0, crate::cache_lib::state_store::WAL_AUTOCHECKPOINT_PAGES)
+    );
     drop(conn);
 
     let batcher = EventBatcher::start(path.clone());

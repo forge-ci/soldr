@@ -450,15 +450,13 @@ async fn run_build_deferred_pass(
         }
     }
     let store_due = escape || store_pass_due(previous, now);
-    let build_safe_due =
-        escape || force_toolchain_backfill || build_safe_gc::is_due(&context.paths, now);
-    if (store_due || build_safe_due) && !context.shutdown.is_requested() {
+    if !context.shutdown.is_requested() {
         build_safe_gc::run_deferred_build_safe_pass(
             context,
             kind,
             now,
             store_due,
-            force_toolchain_backfill,
+            escape || force_toolchain_backfill,
             status,
         )
         .await;

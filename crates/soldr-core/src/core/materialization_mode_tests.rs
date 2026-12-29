@@ -287,15 +287,18 @@ fn config_toml_zccache_mode_parses() {
 }
 
 #[test]
-fn zccache_max_size_defaults_to_bounded_cap_and_zero_defers_upstream() {
+fn zccache_max_size_defaults_to_dynamic_budget_and_honors_explicit_cap() {
     const GIB: u64 = 1024 * 1024 * 1024;
     let default: ZccacheModeConfig = toml::from_str("").unwrap();
     assert_eq!(
         default.max_size_bytes(),
-        Some(DEFAULT_ZCCACHE_MAX_SIZE_GB * GIB)
+        None,
+        "unset max_size_gb must delegate to zccache's volume-aware dynamic default (soldr#5768)"
     );
     let set: ZccacheModeConfig = toml::from_str("max_size_gb = 10").unwrap();
     assert_eq!(set.max_size_bytes(), Some(10 * GIB));
+    let large: ZccacheModeConfig = toml::from_str("max_size_gb = 96").unwrap();
+    assert_eq!(large.max_size_bytes(), Some(96 * GIB));
     let dynamic: ZccacheModeConfig = toml::from_str("max_size_gb = 0").unwrap();
     assert_eq!(dynamic.max_size_bytes(), None);
 }

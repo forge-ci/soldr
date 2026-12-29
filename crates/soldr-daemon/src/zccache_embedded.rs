@@ -909,10 +909,11 @@ fn private_zccache_cache_root(paths: &SoldrPaths, identity: &HostIdentity) -> st
 ///
 /// Callers that need to locate zccache-owned state should derive it from this
 /// shared boundary rather than duplicating the stable host identity.
-/// Artifact budget a daemon started now would apply (soldr#4028): the
-/// `ZCCACHE_CACHE_SIZE_*` env override, then `config.toml`
-/// `[zccache].max_size_gb`, then soldr's fixed default cap. A malformed config
-/// must not stop compile caching, so it resolves like an empty one.
+/// Artifact budget a daemon started now would apply (soldr#4028, soldr#5768):
+/// the `ZCCACHE_CACHE_SIZE_*` env override, then `config.toml`
+/// `[zccache].max_size_gb`, then zccache's volume-aware dynamic budget (5%
+/// clamped to 40–200 GiB). A malformed config must not stop compile caching, so
+/// it resolves like an empty one.
 fn resolve_disk_cache_limits(
     paths: &SoldrPaths,
 ) -> Result<(DiskCacheLimits, EmbeddedDiskPolicy), EmbeddedServiceError> {
