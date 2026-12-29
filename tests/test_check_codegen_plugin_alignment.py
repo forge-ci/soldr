@@ -211,3 +211,95 @@ def test_cli_end_to_end_warning_and_strict_mode(
     assert strict_code == 1
     strict_captured = capsys.readouterr()
     assert "::error::" in strict_captured.out
+
+
+def test_driver_built_locally_flags_missing_bootstrap_codegen_and_fails_strict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5748: --driver-built-locally prevents silent exit-0 skip on missing bootstrap codegen log."""
+    empty_log = tmp_path / "empty-bootstrap.log"
+    empty_log.write_text("", encoding="utf-8")
+    rustc_vv = tmp_path / "rustc-vV.txt"
+    rustc_vv.write_text(
+        f"rustc 1.100.1 ({RUSTC_COMMIT_1_100_1[:9]} 2026-10-01)\n"
+        f"commit-hash: {RUSTC_COMMIT_1_100_1}\n"
+        f"host: {HOST_LINUX}\n",
+        encoding="utf-8",
+    )
+
+    # Genuine shared_source_driver reuse (driver_built_locally=False, empty log) skips cleanly.
+    skip_code = mod.main(
+        [
+            "--bootstrap-log",
+            str(empty_log),
+            "--forge-pins",
+            str(REAL_FORGE_PINS),
+            "--rustc-version-file",
+            str(rustc_vv),
+            "--strict",
+        ]
+    )
+    assert skip_code == 0
+    capsys.readouterr()
+
+    # Step 29 built locally (--driver-built-locally) with NO codegen line:
+    # non-strict emits ::warning:: and MISSING_BOOTSTRAP_CODEGEN (never silent).
+    warn_json = tmp_path / "warn-verdict.json"
+    warn_code = mod.main(
+        [
+            "--bootstrap-log",
+            str(empty_log),
+            "--forge-pins",
+            str(REAL_FORGE_PINS),
+            "--rustc-version-file",
+            str(rustc_vv),
+            "--driver-built-locally",
+            "--json-out",
+            str(warn_json),
+        ]
+    )
+    assert warn_code == 0
+    warn_out = capsys.readouterr().out
+    assert "::warning::" in warn_out
+    warn_payload = cast(
+        dict[str, object], json.loads(warn_json.read_text(encoding="utf-8"))
+    )
+    assert warn_payload["status"] == "missing_bootstrap_codegen"
+    assert warn_payload["driver_built_locally"] is True
+
+    # Under --strict, --driver-built-locally with missing codegen line fails closed (exit 1).
+    strict_code = mod.main(
+        [
+            "--bootstrap-log",
+            str(empty_log),
+            "--forge-pins",
+            str(REAL_FORGE_PINS),
+            "--rustc-version-file",
+            str(rustc_vv),
+            "--driver-built-locally",
+            "--strict",
+        ]
+    )
+    assert strict_code == 1
+    assert "::error::" in capsys.readouterr().out
+
+    # When bootstrap log DOES prove aligned Forge plugin, --driver-built-locally --strict passes.
+    aligned_log = tmp_path / "aligned-bootstrap.log"
+    aligned_log.write_text(
+        f"soldr: info: codegen backend=forge (auto, {HOST_LINUX}, "
+        f"rustc {RUSTC_COMMIT_1_100_1}, plugin sha256={SHA_V023})\n",
+        encoding="utf-8",
+    )
+    ok_code = mod.main(
+        [
+            "--bootstrap-log",
+            str(aligned_log),
+            "--forge-pins",
+            str(REAL_FORGE_PINS),
+            "--rustc-version-file",
+            str(rustc_vv),
+            "--driver-built-locally",
+            "--strict",
+        ]
+    )
+    assert ok_code == 0

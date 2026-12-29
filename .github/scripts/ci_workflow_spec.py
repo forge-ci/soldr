@@ -175,6 +175,7 @@ def build_contract() -> CiWorkflowContract:
     run_build_mq = CI_PLAN.field(lambda p: p.run_build_linux_x64_mq)
     skip_attested_lint = CI_PLAN.field(lambda p: p.skip_attested_lint)
     headless_ci_test = CI_PLAN.field(lambda p: p.headless_ci_test)
+    cache_invalidation_expected = CI_PLAN.field(lambda p: p.cache_invalidation_expected)
     run_full_e2e = CI_PLAN.field(lambda p: p.run_full_e2e)
     run_test_tier = CI_PLAN.field(lambda p: p.run_test_tier)
     run_macos_replay = CI_PLAN.field(lambda p: p.run_macos_recovery_replay)
@@ -317,6 +318,11 @@ def build_contract() -> CiWorkflowContract:
                 headless_ci_test.as_gha(),
             ),
             WithInputExpectation(
+                ci_job_wire(CiJobId.BUILD_LINUX_X64),
+                "cache_invalidation_expected",
+                cache_invalidation_expected.as_gha(),
+            ),
+            WithInputExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
                 "dylint_test_targets",
                 run_full_e2e.as_gha(),
@@ -330,6 +336,11 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
                 "headless",
                 headless_ci_test.as_gha(),
+            ),
+            WithInputExpectation(
+                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
+                "cache_invalidation_expected",
+                cache_invalidation_expected.as_gha(),
             ),
             WithInputExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64), "run_reld_live_fetch", "true"
