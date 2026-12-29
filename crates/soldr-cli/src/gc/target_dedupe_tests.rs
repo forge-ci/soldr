@@ -74,7 +74,7 @@ fn opts(store: &Path) -> DedupeOptions {
         store: store.to_path_buf(),
         min_age_secs: 3600,
         min_size: 16,
-        dry_run: false,
+        mode: DedupeMode::Apply,
     }
 }
 
@@ -103,16 +103,21 @@ fn identical_deps_across_worktrees_share_storage() {
     write_old(&a.join("debug/deps/dep-1234.d"), &payload);
     write_old(&b.join("debug/deps/dep-1234.d"), &payload);
     let b_mtime = std::fs::metadata(b.join(rel)).unwrap().modified().unwrap();
+    let store = tmp.path().join("store");
 
-    let report = dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
+    let report = dedupe_targets(&[a.clone(), b.clone()], &opts(&store));
 
     assert!(report.supported);
     assert_eq!(report.targets_scanned, 2);
     let shared = report.files_hardlinked + report.files_reflinked;
     if shared == 0 {
-        // No reflink on this volume (ext4): deps are left alone, never
-        // hardlinked (soldr#4333).
-        assert_eq!(report.skipped_unsupported, 2, "{report:?}");
+        // No reflink on this volume (ext4): fast-exit after upfront probe
+        // with 0 BLAKE3 hashes and 0 `cow/` directories created (Adv-2-02).
+        assert_eq!(report.files_hashed, 0, "{report:?}");
+        assert!(
+            !store.join("cow").exists(),
+            "ext4 must not create cow/ dirs"
+        );
         assert_ne!(ino(&a.join(rel)), ino(&b.join(rel)));
         return;
     }
@@ -134,7 +139,7 @@ fn identical_deps_across_worktrees_share_storage() {
 
     // A second pass reuses the blob. Reflinked files have separate inodes,
     // so the pass can clone a still-eligible file against the existing blob.
-    let again = dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
+    let again = dedupe_targets(&[a.clone(), b.clone()], &opts(&store));
     assert_eq!(again.files_added_to_store, 0, "{again:?}");
     assert_eq!(std::fs::read(a.join(rel)).unwrap(), payload);
     assert_eq!(std::fs::read(b.join(rel)).unwrap(), payload);
@@ -193,7 +198,7 @@ fn young_small_and_active_targets_are_skipped() {
 }
 
 #[test]
-fn dry_run_reports_without_touching_files() {
+fn dry_run_reports_accurately_without_touching_files_or_phantom_savings() {
     if !host_supported() {
         return;
     }
@@ -205,13 +210,123 @@ fn dry_run_reports_without_touching_files() {
     write_old(&b.join(rel), &[5u8; 8192]);
     let store = tmp.path().join("store");
     let mut o = opts(&store);
-    o.dry_run = true;
+    o.mode = DedupeMode::DryRun;
 
+    // Real probe: on reflink-capable volumes reports 8192; on ext4/non-reflink
+    // reports 0 phantom savings and 0 files hashed (ST-15, Adv-2-02).
+    let real_cap = imp::probe_reflink_pair(&store, &a);
     let report = dedupe_targets(&[a.clone(), b.clone()], &o);
-
-    assert_eq!(report.bytes_saved, 8192, "{report:?}");
-    assert!(!store.exists());
+    assert!(report.dry_run);
+    assert!(!store.exists(), "dry-run must never create store");
     assert_ne!(ino(&a.join(rel)), ino(&b.join(rel)));
+    match real_cap {
+        imp::ReflinkDomainCap::Supported => {
+            assert_eq!(report.bytes_saved, 8192, "{report:?}");
+            assert_eq!(report.files_reflinked, 1, "{report:?}");
+        }
+        imp::ReflinkDomainCap::Unsupported => {
+            assert_eq!(
+                report.bytes_saved, 0,
+                "no phantom savings on ext4: {report:?}"
+            );
+            assert_eq!(report.files_reflinked, 0, "{report:?}");
+            assert_eq!(report.files_hashed, 0, "{report:?}");
+        }
+    }
+
+    // Deterministic simulated reflink-capable domain (including Btrfs
+    // cross-subvolume) in DryRun: verifies both Deps and BuildOut report
+    // exact savings without creating store.
+    let build_rel = "debug/build/sys-abcd/out/gen.rs";
+    write_old(&a.join(build_rel), &[6u8; 4096]);
+    write_old(&b.join(build_rel), &[6u8; 4096]);
+    let mut sim_supported = DedupeReport {
+        dry_run: true,
+        ..DedupeReport::default()
+    };
+    imp::run_with_probe(&[a.clone(), b.clone()], &o, &mut sim_supported, |_, _| {
+        imp::ReflinkDomainCap::Supported
+    });
+    assert_eq!(sim_supported.bytes_saved, 8192 + 4096, "{sim_supported:?}");
+    assert_eq!(sim_supported.files_reflinked, 2, "{sim_supported:?}");
+    assert!(!store.exists());
+
+    // Deterministic simulated non-reflink / cross-device domain in DryRun:
+    // BOTH Deps and BuildOut must report 0 phantom savings and 0 hashes.
+    let mut sim_unsupported = DedupeReport {
+        dry_run: true,
+        ..DedupeReport::default()
+    };
+    imp::run_with_probe(&[a, b], &o, &mut sim_unsupported, |_, _| {
+        imp::ReflinkDomainCap::Unsupported
+    });
+    assert_eq!(sim_unsupported.bytes_saved, 0, "{sim_unsupported:?}");
+    assert_eq!(sim_unsupported.files_reflinked, 0, "{sim_unsupported:?}");
+    assert_eq!(sim_unsupported.files_hashed, 0, "{sim_unsupported:?}");
+    assert!(!store.exists());
+}
+
+#[test]
+fn non_reflink_apply_fast_exits_with_zero_hashes_and_zero_cow_dirs() {
+    if !host_supported() {
+        return;
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let a = tmp.path().join("wt-a/target");
+    let b = tmp.path().join("wt-b/target");
+    write_old(&a.join("debug/deps/libfoo-1.rlib"), &[1u8; 16 * 1024]);
+    write_old(&b.join("debug/deps/libfoo-1.rlib"), &[1u8; 16 * 1024]);
+    write_old(&a.join("debug/build/foo-1/out/lib.a"), &[2u8; 16 * 1024]);
+    write_old(&b.join("debug/build/foo-1/out/lib.a"), &[2u8; 16 * 1024]);
+    let store = tmp.path().join("store");
+
+    let mut report = DedupeReport::default();
+    imp::run_with_probe(&[a, b], &opts(&store), &mut report, |_, _| {
+        imp::ReflinkDomainCap::Unsupported
+    });
+
+    assert!(report.supported);
+    assert_eq!(report.targets_scanned, 2);
+    assert_eq!(report.files_examined, 0, "{report:?}");
+    assert_eq!(report.files_hashed, 0, "{report:?}");
+    assert_eq!(report.bytes_saved, 0, "{report:?}");
+    assert!(
+        !store.join("cow").exists(),
+        "must not create cow/ dirs on ext4"
+    );
+    assert!(!store.exists(), "must not create empty store dir on ext4");
+}
+
+#[test]
+fn shared_extent_stamp_is_structured_and_reboot_stable() {
+    let stamp = imp::SharedExtentStamp {
+        ino: 4242,
+        len: 8192,
+        mtime_nanos: 1_700_000_000_123_456_789,
+    };
+    let encoded = stamp.encode();
+    assert_eq!(imp::SharedExtentStamp::parse(&encoded), Some(stamp));
+    // Legacy v1 stamp with arbitrary st_dev parses cleanly and matches same
+    // (ino, len, mtime_nanos) even if btrfs assigns a new st_dev on reboot.
+    let legacy = "9999 4242 8192 1700000000123456789";
+    assert_eq!(imp::SharedExtentStamp::parse(legacy), Some(stamp));
+    assert_eq!(imp::SharedExtentStamp::parse("corrupt"), None);
+}
+
+#[test]
+fn swap_error_preserves_real_io_failures_distinct_from_unsupported_reflink() {
+    assert!(matches!(
+        imp::SwapError::from_reflink_io(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        imp::SwapError::Unsupported
+    ));
+    assert!(matches!(
+        imp::SwapError::from_reflink_io(std::io::Error::from(std::io::ErrorKind::CrossesDevices)),
+        imp::SwapError::Unsupported
+    ));
+    assert!(matches!(
+        imp::SwapError::from_reflink_io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        imp::SwapError::Io(_)
+    ));
 }
 
 /// soldr#4333: rustc rewrites an existing `.rmeta`/`.rlib` when it rebuilds
@@ -256,6 +371,8 @@ fn legacy_readonly_hardlinked_deps_are_detached() {
     let rel = "debug/deps/libdep-7.rlib";
     let payload = vec![8u8; 8192];
     write_old(&a.join(rel), &payload);
+    // Also add an unrelated single-link dep: on ext4 it must NOT be hashed.
+    write_old(&a.join("debug/deps/libother-8.rlib"), &[9u8; 8192]);
     let mtime = std::fs::metadata(a.join(rel)).unwrap().modified().unwrap();
     let hex = {
         let mut h = kernal_api::hash::Blake3Hasher::new();
