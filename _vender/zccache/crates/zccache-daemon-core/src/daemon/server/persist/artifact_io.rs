@@ -231,6 +231,16 @@ pub(in crate::daemon::server) struct PersistArtifactFileStats {
     pub(in crate::daemon::server) staged_publication_ns: u64,
 }
 
+/// Tracks whether `tmp_path` in `persist_artifact_file` is an independent
+/// inode or shares `source_path`'s inode via `hard_link` (`Adv-2-13`).
+/// Error cleanup must never call `make_writable(tmp_path)` when `SharedHardlink`
+/// because that mutates the live `source_path`'s permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TempBlobOwnership {
+    Independent,
+    SharedHardlink,
+}
+
 pub(in crate::daemon::server) fn persist_artifact_file(
     cache_path: &Path,
     source_path: &Path,
@@ -246,32 +256,43 @@ pub(in crate::daemon::server) fn persist_artifact_file(
     let tmp_path: &Path = temporary.as_ref();
     let mut digest = DigestSidecarGuard::for_blob(cache_path)
         .map_err(|e| enrich_persist_err(e, Some(source_path), cache_path))?;
-    // Tier order: reflink (true COW, cheapest) -> hardlink (shared inode,
-    // no bytes copied) -> full copy (always works, most expensive). Commit
-    // 49dd59c replaced the pre-existing hardlink-first strategy with
-    // reflink-then-copy and dropped the hardlink attempt entirely, which
-    // regressed the STORE-direction fast path to a full byte copy on every
-    // non-reflink filesystem (most Linux ext4, most Windows NTFS without
-    // ReFS) — issue #1042.
-    //
-    // `ZCCACHE_MODE` (#1683) applies to the store as well: COPY and REFLINK
-    // promise that no build-tree output shares the cache blob's inode, so
-    // they never hardlink the compiler output in; COPY does not clone it.
-    let store_plan = plan_store_tiers(mode);
+    // soldr#4382 / Adv-2-07: never hardlink a source living inside a Cargo
+    // `target/` tree (including build-script `build/*/out/*.o`), even on the
+    // legacy store fallback path.
+    let effective_mode = for_non_rustc_output_path(mode, source_path);
+    let store_plan = plan_store_tiers(effective_mode);
+    // Adv-2-01: consult mount-cached fs_caps before trying FICLONE so ext4
+    // performs zero doomed per-file reflink syscalls. COPY skips probing.
+    let can_try_reflink = store_plan.reflink && fs_caps_raw(source_path, tmp_path).reflink;
     // Reflink and hardlink both require an absent destination. The unique
     // TempPath continues to own this name throughout all attempts.
     destination.unlink()?;
+    let mut temp_ownership = TempBlobOwnership::Independent;
     let result = (|| {
-        if store_plan.reflink
-            && kernal_api::platform::fs::reflink_file(source_path, tmp_path).is_ok()
-        {
-            crate::platform::fs::permissions::set_cache_blob_sealed(tmp_path, readonly_enabled())?;
-            digest.write_for(tmp_path, cache_path)?;
-            replace_artifact_cache_file(tmp_path, cache_path)?;
-            return Ok(PersistArtifactFileStats {
-                reflink_count: 1,
-                ..PersistArtifactFileStats::default()
-            });
+        if can_try_reflink {
+            match kernal_api::platform::fs::reflink_file(source_path, tmp_path) {
+                Ok(()) => {
+                    crate::platform::fs::permissions::set_cache_blob_sealed(
+                        tmp_path,
+                        readonly_enabled(),
+                    )?;
+                    digest.write_for(tmp_path, cache_path)?;
+                    replace_artifact_cache_file(tmp_path, cache_path)?;
+                    return Ok(PersistArtifactFileStats {
+                        reflink_count: 1,
+                        ..PersistArtifactFileStats::default()
+                    });
+                }
+                Err(error) => {
+                    if crate::core::config::classify_reflink_error(&error)
+                        == crate::core::config::ReflinkErrorClass::FileIneligibleOrTransient
+                        && (error.kind() == std::io::ErrorKind::InvalidInput
+                            || error.raw_os_error() == Some(22))
+                    {
+                        record_dir_reflink_ineligible(tmp_path.parent());
+                    }
+                }
+            }
         }
         // A failed reflink attempt may have left a partial tmp file behind
         // (platform-dependent); clear it defensively before the next tier,
@@ -279,12 +300,9 @@ pub(in crate::daemon::server) fn persist_artifact_file(
         let _ = destination.unlink();
         if store_plan.hardlink && std::fs::hard_link(source_path, tmp_path).is_ok() {
             // The hardlink shares the compiler output's inode. Changing its
-            // read-only bit through `tmp_path` would also make the still-live
-            // source path read-only (and on Windows changes its FILE_ATTRIBUTE_READONLY),
-            // causing the next compiler/link step to fail with access denied.
-            // The hardlink registry's digest verification protects this
-            // shared store entry; permission hardening is reserved for
-            // independent reflink/copy blobs.
+            // permissions through `tmp_path` (including on error cleanup!)
+            // would mutate the still-live `source_path` inode (`Adv-2-13`).
+            temp_ownership = TempBlobOwnership::SharedHardlink;
             digest.write_for(tmp_path, cache_path)?;
             replace_artifact_cache_file(tmp_path, cache_path)?;
             return Ok(PersistArtifactFileStats {
@@ -295,7 +313,15 @@ pub(in crate::daemon::server) fn persist_artifact_file(
         // The byte-copy tier creates its destination exclusively; clear any
         // leftover temporary (e.g. from a crashed store) first.
         let _ = destination.unlink();
-        let copy_bytes = mode.copy_file(source_path, tmp_path)?;
+        // Adv-2-03: pass explicit CopyExtentPolicy so COPY uses kernel
+        // copy_file_range on ext4/non-CoW mounts instead of 256 KiB byte_copy.
+        let copy_policy = if effective_mode == MaterializationMode::Copy {
+            copy_extent_policy_without_probing(source_path, tmp_path)
+        } else {
+            crate::core::config::CopyExtentPolicy::KernelCopyFileRange
+        };
+        let copy_bytes =
+            effective_mode.copy_file_with_policy(source_path, tmp_path, copy_policy)?;
         crate::platform::fs::permissions::set_cache_blob_sealed(tmp_path, readonly_enabled())?;
         digest.write_for(tmp_path, cache_path)?;
         replace_artifact_cache_file(tmp_path, cache_path)?;
@@ -308,7 +334,9 @@ pub(in crate::daemon::server) fn persist_artifact_file(
     match result {
         Ok(stats) => Ok(stats),
         Err(e) => {
-            let _ = crate::platform::fs::permissions::make_writable(tmp_path);
+            if temp_ownership == TempBlobOwnership::Independent {
+                let _ = crate::platform::fs::permissions::make_writable(tmp_path);
+            }
             let _ = destination.unlink();
             digest.defer_rollback(cache_path);
             Err(enrich_persist_err(e, Some(source_path), cache_path))
@@ -333,4 +361,70 @@ pub(in crate::daemon::server) fn replace_artifact_cache_file(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adv-2-07 / #4382: legacy store path must never hardlink a Cargo
+    /// build-script C/C++ object living inside `target/.../build/*/out/`.
+    #[test]
+    fn persist_artifact_file_never_hardlinks_cargo_build_script_target_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir
+            .path()
+            .join("target/debug/build/ring-deadbeef/out/aes.o");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"compiled c object bytes").unwrap();
+
+        for mode in [
+            for_non_rustc_outputs(MaterializationMode::Auto),
+            MaterializationMode::Link,
+            MaterializationMode::ReflinkOrLinkOrCopy,
+        ] {
+            let cache = dir.path().join(format!("cache/blob_{mode:?}"));
+            let stats = persist_artifact_file(&cache, &src, mode).unwrap();
+            assert_eq!(
+                stats.hardlink_count, 0,
+                "Adv-2-07: persist_artifact_file must not hardlink Cargo target output under {mode}"
+            );
+            assert!(
+                !crate::platform::fs::identity::same_file(&src, &cache).unwrap(),
+                "Cargo target output must never share the cache blob inode"
+            );
+        }
+    }
+
+    /// Adv-2-13: if `persist_artifact_file` hardlinks `source_path` -> `tmp_path`
+    /// and a later step (e.g. `replace_artifact_cache_file` into a directory
+    /// destination) fails, error cleanup must NOT call `make_writable(tmp_path)`
+    /// and mutate the live `source_path`'s permissions.
+    #[cfg(unix)]
+    #[test]
+    fn persist_artifact_file_error_cleanup_preserves_hardlinked_source_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("standalone.o");
+        std::fs::write(&src, b"standalone object").unwrap();
+        // Mark source read-only (0o444) so any stray `make_writable(tmp_path)`
+        // through the shared hardlink inode is immediately observable.
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        // Make `cache_path` an existing non-empty directory so `replace_artifact_cache_file`
+        // fails AFTER `std::fs::hard_link(src, tmp_path)` succeeds.
+        let cache = dir.path().join("cache_dir_collision");
+        std::fs::create_dir_all(cache.join("nested")).unwrap();
+
+        let result = persist_artifact_file(&cache, &src, MaterializationMode::Link);
+        assert!(result.is_err());
+
+        let mode_after = std::fs::metadata(&src).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after, 0o444,
+            "Adv-2-13: failed hardlink store must not mutate source_path permissions (got {mode_after:o})"
+        );
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }

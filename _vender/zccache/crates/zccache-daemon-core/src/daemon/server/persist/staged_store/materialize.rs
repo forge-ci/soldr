@@ -1,7 +1,9 @@
 //! Independent requested-path materialization and physical-work observations.
 
 use super::super::OutputDestination;
-use crate::core::config::MaterializationMode;
+use crate::core::config::{
+    classify_reflink_error, CopyExtentPolicy, MaterializationMode, ReflinkErrorClass,
+};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -28,8 +30,8 @@ fn copy_independent(
     mode: MaterializationMode,
 ) -> io::Result<(bool, u64)> {
     let destination = output.as_ref();
-    let volume_supports_reflink = if mode == MaterializationMode::Copy {
-        crate::daemon::server::persist::copy_may_reflink_without_probing(source, destination)
+    let copy_policy = if mode == MaterializationMode::Copy {
+        crate::daemon::server::persist::copy_extent_policy_without_probing(source, destination)
     } else {
         // MAT-07: consult the mount-cached fs_caps before attempting a doomed
         // FICLONE ioctl on non-reflink volumes (ext4/tmpfs).
@@ -46,23 +48,35 @@ fn copy_independent(
             }
         };
         if caps.reflink && fault_ok {
-            if clone_staged_payload(source, destination).is_ok() {
-                return Ok((true, 0));
-            }
-            // A failed reflink attempt may leave a partial destination,
-            // including platform-specific attributes. Remove it before
-            // attempting the copy tier.
-            if fs::metadata(destination).is_ok() {
-                let _ = crate::platform::fs::permissions::make_writable(destination);
+            match clone_staged_payload(source, destination) {
+                Ok(()) => return Ok((true, 0)),
+                Err(error) => {
+                    // Per-dir FS_NOCOW_FL (+C) returns EINVAL on btrfs; cache
+                    // at directory granularity without poisoning the whole mount.
+                    if classify_reflink_error(&error)
+                        == ReflinkErrorClass::FileIneligibleOrTransient
+                        && (error.kind() == io::ErrorKind::InvalidInput
+                            || error.raw_os_error() == Some(22))
+                    {
+                        crate::daemon::server::persist::record_dir_reflink_ineligible(
+                            destination.parent(),
+                        );
+                    }
+                    // A failed reflink attempt may leave a partial destination,
+                    // including platform-specific attributes. Remove it before
+                    // attempting the copy tier.
+                    if fs::symlink_metadata(destination).is_ok() {
+                        let _ = crate::platform::fs::permissions::make_writable(destination);
+                    }
+                }
             }
         }
-        caps.reflink
+        CopyExtentPolicy::KernelCopyFileRange
     };
     let _ = output.unlink();
     #[cfg(test)]
     super::fault::inject(destination, super::StagedFaultPoint::MaterializeCopy)?;
-    let bytes =
-        mode.copy_file_with_reflink_capability(source, destination, volume_supports_reflink)?;
+    let bytes = mode.copy_file_with_policy(source, destination, copy_policy)?;
     Ok((false, bytes))
 }
 
