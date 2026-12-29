@@ -1,0 +1,130 @@
+# On-demand single-target replay workflow (soldr#5823, Refs #5819).
+#
+# TRIGGER DISCIPLINE: workflow_dispatch ONLY. Zero pull_request, merge_group,
+# push, schedule, or workflow_call triggers so this workflow can never become a
+# required PR check or burn background runner minutes.
+#
+# Reuses `_ci-cross-build-linux.yml` to cross-build the selected canonical
+# target on Linux and optionally chains `_ci-target-run.yml` on the target's
+# declared native runner from `ci/canonical-targets.json`.
+
+name: Target replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Canonical target triple from ci/canonical-targets.json
+        required: false
+        default: x86_64-unknown-linux-gnu
+        type: choice
+        options:
+          - x86_64-pc-windows-msvc
+          - x86_64-pc-windows-gnu
+          - aarch64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+      source_ref:
+        description: Optional commit SHA or ref to replay (defaults to current ref)
+        required: false
+        default: ""
+        type: string
+      run_target_tests:
+        description: Upload the nextest archive and replay target-native tests
+        required: false
+        default: false
+        type: boolean
+      selector_domains:
+        description: Optional comma-separated selector domains to record in the plan
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: target-replay-${{ inputs.target }}-${{ inputs.source_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  route:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      route_only: true
+
+  plan:
+    # ci-plan: .github/scripts/target_replay_plan.py::TargetReplayPlan
+    name: Plan target replay
+    needs: [route]
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/target_replay_plan.py
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+      - name: Compute target replay plan
+        id: plan
+        shell: bash
+        env:
+          REPLAY_TARGET: ${{ inputs.target }}
+          REPLAY_SOURCE_REF: ${{ inputs.source_ref }}
+          REPLAY_RUN_TARGET_TESTS: ${{ inputs.run_target_tests }}
+          REPLAY_SELECTOR_DOMAINS: ${{ inputs.selector_domains }}
+        run: >-
+          python3 -I .github/scripts/target_replay_plan.py
+          --target "$REPLAY_TARGET"
+          --source-ref "$REPLAY_SOURCE_REF"
+          --run-target-tests "$REPLAY_RUN_TARGET_TESTS"
+          --selector-domains "$REPLAY_SELECTOR_DOMAINS"
+          --github-output "$GITHUB_OUTPUT"
+
+  cross-build:
+    name: cross-build ${{ inputs.target }} (linux host)
+    needs: [route, plan]
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      runs_on: ${{ needs.route.outputs.runs-on }}
+      target: ${{ fromJSON(needs.plan.outputs.plan).target }}
+      artifact_name: ${{ fromJSON(needs.plan.outputs.plan).artifact_name }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.plan).source_ref }}
+      upload_test_archive: ${{ fromJSON(needs.plan.outputs.plan).upload_test_archive }}
+
+  target-run:
+    name: target-run ${{ inputs.target }}
+    needs: [plan, cross-build]
+    if: ${{ fromJSON(needs.plan.outputs.plan).run_target_run }}
+    uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      target: ${{ fromJSON(needs.plan.outputs.plan).target }}
+      runs_on: ${{ fromJSON(needs.plan.outputs.plan).runs_on }}
+      artifact_name: ${{ fromJSON(needs.plan.outputs.plan).artifact_name }}
+      source_ref: ${{ fromJSON(needs.plan.outputs.plan).source_ref }}
