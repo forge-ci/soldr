@@ -1,7 +1,5 @@
-use crate::common;
-use soldr_cli::core::CommandEnvExt as _;
-
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::Command;
 use std::{
     fs,
@@ -119,25 +117,22 @@ fn assert_reld_injected(log: &str) {
 #[test]
 fn cargo_front_door_default_injects_reld_when_available() {
     let cache_root = unique_temp_dir("cargo-default-linker");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let reld_dir = install_fake_reld();
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
+    let target_dir = cache_root.join("target");
     let mut command = isolated_soldr_command();
     // soldr#3203: run outside this crate, whose workspace target is the suite's own `target/`.
     command.current_dir(&cache_root);
     prepend_to_path(&mut command, &reld_dir);
-    daemon.configure_client(&mut command);
     let output = command
-        .args(["cargo", "build"])
+        .args(["--no-cache", "cargo", "build", "--target-dir"])
+        .arg(&target_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
@@ -162,22 +157,19 @@ fn cargo_front_door_default_falls_back_to_rust_lld_without_reld() {
     // failing the link. On Linux that is `clang -fuse-ld=lld`; on Windows it is
     // `rust-lld`; on macOS the platform default (no injection, issue #509).
     let cache_root = unique_temp_dir("cargo-default-linker-fallback");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
+    let target_dir = cache_root.join("target");
     let mut command = isolated_soldr_command();
     command.current_dir(&cache_root);
-    daemon.configure_client(&mut command);
     let output = command
-        .args(["cargo", "build"])
+        .args(["--no-cache", "cargo", "build", "--target-dir"])
+        .arg(&target_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
@@ -229,23 +221,20 @@ fn cargo_front_door_default_falls_back_to_rust_lld_without_reld() {
 #[test]
 fn cargo_front_door_rust_lld_injects_target_linker_env() {
     let cache_root = unique_temp_dir("cargo-rust-lld-linker");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
+    let target_dir = cache_root.join("target");
     let mut command = isolated_soldr_command();
     // soldr#3203: run outside this crate, whose workspace target is the suite's own `target/`.
     command.current_dir(&cache_root);
-    daemon.configure_client(&mut command);
     let output = command
-        .args(["cargo", "build"])
+        .args(["--no-cache", "cargo", "build", "--target-dir"])
+        .arg(&target_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .env_key(soldr_cli::core::EnvKey::SoldrLinker, "rust-lld")
@@ -312,21 +301,18 @@ fn cargo_front_door_mold_on_non_linux_returns_clear_error() {
         return;
     }
     let cache_root = unique_temp_dir("cargo-mold-non-linux");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
+    let target_dir = cache_root.join("target");
     let mut command = isolated_soldr_command();
-    daemon.configure_client(&mut command);
     let output = command
-        .args(["cargo", "build"])
+        .args(["--no-cache", "cargo", "build", "--target-dir"])
+        .arg(&target_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .env_key(soldr_cli::core::EnvKey::SoldrLinker, "mold")
@@ -353,25 +339,22 @@ fn cargo_front_door_mold_on_non_linux_returns_clear_error() {
 #[test]
 fn cargo_front_door_fast_uses_reld() {
     let cache_root = unique_temp_dir("cargo-fast-linker");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let reld_dir = install_fake_reld();
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
+    let target_dir = cache_root.join("target");
     let mut command = isolated_soldr_command();
     // soldr#3203: run outside this crate, whose workspace target is the suite's own `target/`.
     command.current_dir(&cache_root);
     prepend_to_path(&mut command, &reld_dir);
-    daemon.configure_client(&mut command);
     let output = command
-        .args(["cargo", "build"])
+        .args(["--no-cache", "cargo", "build", "--target-dir"])
+        .arg(&target_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .env_key(soldr_cli::core::EnvKey::SoldrLinker, "fast")
@@ -395,16 +378,10 @@ fn cargo_front_door_fast_uses_reld() {
 #[test]
 fn cargo_front_door_respects_project_target_linker_config() {
     let cache_root = unique_temp_dir("cargo-project-target-linker");
-    let home_root = cache_root.join("home");
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let reld_dir = install_fake_reld();
     let fake_reld = reld_dir.join(format!("reld{}", std::env::consts::EXE_SUFFIX));
-    let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
-        &common::soldr_daemon_bin(),
-        &cache_root,
-        &home_root,
-    );
 
     // Deliberately no Cargo.toml here: `linker.rs::project_root` walks
     // ancestors looking for one and falls back to the start directory when
@@ -414,17 +391,20 @@ fn cargo_front_door_respects_project_target_linker_config() {
     let project = cache_root.join("project");
     fs::create_dir_all(project.join(".cargo")).expect("create project/.cargo");
 
+    let target_dir = cache_root.join("target");
     let run = |linker_env: Option<&str>| -> String {
         let _ = fs::remove_file(&log_path);
         let mut command = isolated_soldr_command();
         command.current_dir(&project);
         prepend_to_path(&mut command, &reld_dir);
-        daemon.configure_client(&mut command);
         command
-            .args(["cargo", "build"])
+            .args(["--no-cache", "cargo", "build", "--target-dir"])
+            .arg(&target_dir)
             .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
             .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
             .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
             .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
             .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
         if let Some(value) = linker_env {

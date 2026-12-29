@@ -27,6 +27,7 @@ fn main() {
     let mut words = cc.split_whitespace();
     let program = words.next().expect("CC names a program");
     let launcher: Vec<&str> = words.collect();
+    let mut children = Vec::with_capacity(3);
     for index in 0..3 {
         let body = if index == 2 {
             "const char *dir(void) { return DIR; }\n".to_string()
@@ -34,7 +35,7 @@ fn main() {
             format!("int unit_{index}(void) {{ return {index}; }}\n")
         };
         std::fs::write(Path::new(&out).join(format!("u{index}.c")), body).unwrap();
-        let status = std::process::Command::new(program)
+        let child = std::process::Command::new(program)
             .args(&launcher)
             .current_dir(&out)
             .arg("-O0")
@@ -42,8 +43,12 @@ fn main() {
             .arg(format!("-DDIR=\"{out}/engines\""))
             .args(["-MMD", "-MF", &format!("u{index}.d")])
             .args(["-c", &format!("u{index}.c"), "-o", &format!("u{index}.o")])
-            .status()
+            .spawn()
             .expect("spawn CC");
+        children.push((index, child));
+    }
+    for (index, mut child) in children {
+        let status = child.wait().expect("wait CC");
         assert!(status.success(), "compile u{index}.c failed");
     }
     println!("cargo:rerun-if-changed=build.rs");
@@ -54,7 +59,10 @@ fn write_crate(dir: &Path) {
     fs::create_dir_all(dir.join("src")).expect("create crate src");
     fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname = \"c_out_dir\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        "[package]\nname = \"c_out_dir\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         build = \"build.rs\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n\
+         [profile.dev.build-override]\ndebug = false\nincremental = false\n",
     )
     .expect("write manifest");
     fs::write(dir.join("build.rs"), BUILD_RS).expect("write build.rs");

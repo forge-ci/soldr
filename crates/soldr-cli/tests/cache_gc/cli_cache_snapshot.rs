@@ -148,6 +148,13 @@ fn run_soldr(worktree: &Path, soldr_root: &Path, home: &Path, args: &[&str]) -> 
     cmd.args(args)
         .current_dir(worktree)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, soldr_root)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks the host's real RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            soldr_root.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .env_key(soldr_cli::core::EnvKey::Home, home)
         .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .env_key(soldr_cli::core::EnvKey::RustupHome, caller_rustup_home())
@@ -316,6 +323,48 @@ fn assert_list_and_gc_surfaces(wt: &Path, root: &Path, home: &Path) {
     assert_eq!(gc_json["kept_count"], 0);
 }
 
+fn run_snapshot_capture(ws: &Path, root: &Path, home: &Path, archive: &Path, json: bool) -> String {
+    let mut args = vec![
+        "cache",
+        "snapshot",
+        "capture",
+        "--workspace",
+        ws.to_str().expect("utf8"),
+        "--out",
+        archive.to_str().expect("utf8"),
+        "--zstd-level",
+        "1",
+    ];
+    if json {
+        args.push("--json");
+    }
+    run_soldr(ws, root, home, &args).0
+}
+
+fn run_snapshot_restore(
+    ws: &Path,
+    root: &Path,
+    home: &Path,
+    archive: &Path,
+    replace_store: bool,
+) -> serde_json::Value {
+    let mut args = vec![
+        "cache",
+        "snapshot",
+        "restore",
+        "--workspace",
+        ws.to_str().expect("utf8"),
+        "--archive",
+        archive.to_str().expect("utf8"),
+    ];
+    if replace_store {
+        args.push("--replace-store");
+    }
+    args.push("--json");
+    let (out, _) = run_soldr(ws, root, home, &args);
+    serde_json::from_str(&out).expect("restore json")
+}
+
 #[test]
 fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     let workdir = unique_temp_dir("plane1-snapshot-e2e");
@@ -331,55 +380,41 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     );
     let (wt_a, wt_b, wt_c) = setup_three_worktrees(&workdir);
 
-    let (out_a, err_a) = run_soldr(&wt_a, &root_a, &home, &["cargo", "check", "--offline"]);
+    let (out_a, err_a) = run_soldr(
+        &wt_a,
+        &root_a,
+        &home,
+        &["cargo", "check", "--offline", "-p", "portable-dep"],
+    );
     assert_eq!(
         crate_outcome(&format!("{out_a}\n{err_a}"), "portable_dep"),
         Some("MISS")
     );
 
     let archive_path = workdir.join("snap.tar.zst");
-    let (cap_out, _) = run_soldr(
-        &wt_a,
-        &root_a,
-        &home,
-        &[
-            "cache",
-            "snapshot",
-            "capture",
-            "--workspace",
-            wt_a.to_str().expect("utf8"),
-            "--out",
-            archive_path.to_str().expect("utf8"),
-            "--json",
-        ],
-    );
+    let cap_out = run_snapshot_capture(&wt_a, &root_a, &home, &archive_path, true);
     let cap_json: serde_json::Value = serde_json::from_str(&cap_out).expect("capture json");
     assert_eq!(cap_json["schema_version"], 1);
     assert_eq!(cap_json["action"], "capture");
     assert!(cap_json["zccache_entries"].as_u64().unwrap_or(0) >= 1);
     assert_pax_archive_entry1_is_manifest(&archive_path);
 
-    let (res_out, _) = run_soldr(
-        &wt_b,
-        &root_b,
-        &home,
-        &[
-            "cache",
-            "snapshot",
-            "restore",
-            "--workspace",
-            wt_b.to_str().expect("utf8"),
-            "--archive",
-            archive_path.to_str().expect("utf8"),
-            "--json",
-        ],
-    );
-    let res_json: serde_json::Value = serde_json::from_str(&res_out).expect("restore json");
+    let res_json = std::thread::scope(|scope| {
+        let stop_a = scope.spawn(|| cleanup.stop_and_assert_exited(&root_a));
+        let res = run_snapshot_restore(&wt_b, &root_b, &home, &archive_path, false);
+        stop_a.join().expect("stop root_a daemon panicked");
+        res
+    });
     assert_eq!(res_json["zccache_seed"], "seeded");
     assert_eq!(res_json["match_kind"], "explicit_archive");
     assert!(res_json["files_materialized"].as_u64().unwrap_or(0) > 0);
 
-    let (out_b, err_b) = run_soldr(&wt_b, &root_b, &home, &["cargo", "check", "--offline"]);
+    let (out_b, err_b) = run_soldr(
+        &wt_b,
+        &root_b,
+        &home,
+        &["cargo", "check", "--offline", "-p", "portable-dep"],
+    );
     let combined_b = format!("{out_b}\n{err_b}");
     assert_eq!(
         crate_outcome(&combined_b, "portable_dep"),
@@ -393,7 +428,12 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     let embedded_b = soldr_cli::zccache_embedded::embedded_version_root(&paths_b);
     let cowhash_before = count_cowhash_files(&embedded_b);
 
-    let (out_c, err_c) = run_soldr(&wt_c, &root_b, &home, &["cargo", "check", "--offline"]);
+    let (out_c, err_c) = run_soldr(
+        &wt_c,
+        &root_b,
+        &home,
+        &["cargo", "check", "--offline", "-p", "portable-dep"],
+    );
     let combined_c = format!("{out_c}\n{err_c}");
     assert_eq!(
         crate_outcome(&combined_c, "portable_dep"),
@@ -402,9 +442,11 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     );
     assert!(count_cowhash_files(&embedded_b) >= cowhash_before);
 
-    assert_list_and_gc_surfaces(&wt_b, &root_b, &home);
-    cleanup.stop_and_assert_exited(&root_a);
-    cleanup.stop_and_assert_exited(&root_b);
+    std::thread::scope(|scope| {
+        let stop_b = scope.spawn(|| cleanup.stop_and_assert_exited(&root_b));
+        assert_list_and_gc_surfaces(&wt_b, &root_b, &home);
+        stop_b.join().expect("stop root_b daemon panicked");
+    });
 }
 
 #[test]
@@ -429,71 +471,50 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
     let repo_b = workdir.join("repo-b");
     write_portable_fixture(&repo_b, &vendor_b, "beta-dep");
 
-    // Populate SOLDR_ROOT_A with alpha-dep and capture archive.
-    run_soldr(&repo_a, &root_a, &home, &["cargo", "check", "--offline"]);
+    // Populate SOLDR_ROOT_A (alpha-dep + capture) and SOLDR_ROOT_B (beta-dep)
+    // concurrently — they target disjoint workspaces and daemon roots.
     let archive_path = workdir.join("alpha.tar.zst");
-    run_soldr(
-        &repo_a,
-        &root_a,
-        &home,
-        &[
-            "cache",
-            "snapshot",
-            "capture",
-            "--workspace",
-            repo_a.to_str().expect("utf8"),
-            "--out",
-            archive_path.to_str().expect("utf8"),
-        ],
-    );
-
-    // Populate SOLDR_ROOT_B with beta-dep so an existing store + running daemon exist.
-    run_soldr(&repo_b, &root_b, &home, &["cargo", "check", "--offline"]);
+    std::thread::scope(|scope| {
+        let a_handle = scope.spawn(|| {
+            run_soldr(
+                &repo_a,
+                &root_a,
+                &home,
+                &["cargo", "check", "--offline", "-p", "alpha-dep"],
+            );
+            run_snapshot_capture(&repo_a, &root_a, &home, &archive_path, false);
+            cleanup.stop_and_assert_exited(&root_a);
+        });
+        let b_handle = scope.spawn(|| {
+            run_soldr(
+                &repo_b,
+                &root_b,
+                &home,
+                &["cargo", "check", "--offline", "-p", "beta-dep"],
+            );
+        });
+        a_handle.join().expect("root_a build+capture panicked");
+        b_handle.join().expect("root_b build panicked");
+    });
 
     // Restore WITHOUT `--replace-store` -> loud `skipped_existing_store`.
-    let (skip_out, _) = run_soldr(
-        &repo_a,
-        &root_b,
-        &home,
-        &[
-            "cache",
-            "snapshot",
-            "restore",
-            "--workspace",
-            repo_a.to_str().expect("utf8"),
-            "--archive",
-            archive_path.to_str().expect("utf8"),
-            "--json",
-        ],
-    );
-    let skip_json: serde_json::Value = serde_json::from_str(&skip_out).expect("skip json");
+    let skip_json = run_snapshot_restore(&repo_a, &root_b, &home, &archive_path, false);
     assert_eq!(skip_json["zccache_seed"], "skipped_existing_store");
     assert_eq!(skip_json["files_materialized"], 0);
 
     // Restore WITH `--replace-store` -> quiesces daemon, swaps store, alpha-dep hits!
-    let (rep_out, _) = run_soldr(
-        &repo_a,
-        &root_b,
-        &home,
-        &[
-            "cache",
-            "snapshot",
-            "restore",
-            "--workspace",
-            repo_a.to_str().expect("utf8"),
-            "--archive",
-            archive_path.to_str().expect("utf8"),
-            "--replace-store",
-            "--json",
-        ],
-    );
-    let rep_json: serde_json::Value = serde_json::from_str(&rep_out).expect("replace json");
+    let rep_json = run_snapshot_restore(&repo_a, &root_b, &home, &archive_path, true);
     assert_eq!(rep_json["zccache_seed"], "replaced_store");
     assert!(rep_json["files_materialized"].as_u64().unwrap_or(0) > 0);
 
     // Clean target in repo_a and build under SOLDR_ROOT_B -> HIT!
     fs::remove_dir_all(repo_a.join("target")).expect("clean target");
-    let (hit_out, hit_err) = run_soldr(&repo_a, &root_b, &home, &["cargo", "check", "--offline"]);
+    let (hit_out, hit_err) = run_soldr(
+        &repo_a,
+        &root_b,
+        &home,
+        &["cargo", "check", "--offline", "-p", "alpha-dep"],
+    );
     let combined = format!("{hit_out}\n{hit_err}");
     assert_eq!(
         crate_outcome(&combined, "alpha_dep"),
@@ -501,7 +522,6 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
         "replaced store must serve alpha_dep HIT: {combined}"
     );
 
-    cleanup.stop_and_assert_exited(&root_a);
     cleanup.stop_and_assert_exited(&root_b);
 }
 

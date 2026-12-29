@@ -400,6 +400,7 @@ class CiPlanInput:
     docs_only: bool
     rust_changed: bool = True
     ui_changed: bool = True
+    cache_invalidation_expected: bool = False
     pr_label: str = ""
     is_external_pr: bool = False
     is_draft_pr: bool = False
@@ -420,6 +421,7 @@ class CiPlan:
     effective_docs_only: bool
     rust_changed: bool
     ui_changed: bool
+    cache_invalidation_expected: bool
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
@@ -910,6 +912,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     is_path_scoped = _is_path_scoped_event(inp.event)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
     effective_ui_changed = (not is_path_scoped) or inp.ui_changed
+    # soldr#5748: downgrade warm zccache hit-rate/wall/context checks to explicit
+    # WARN only when a PR, merge_group, or push diff actually touched lockfiles,
+    # Cargo.toml, rust-toolchain.toml, forge-pins.json, or .cargo/config*.
+    effective_cache_invalidation_expected = (
+        (not is_closed)
+        and (not draft_skip)
+        and inp.event
+        in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP, CiEventKind.PUSH)
+        and inp.cache_invalidation_expected
+    )
 
     # Documentation-only shortcut applies only to minimal, non-unattested
     # PR / merge_group runs (never push to main, ci-test, or ci-full).
@@ -1037,6 +1049,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,
         ui_changed=effective_ui_changed,
+        cache_invalidation_expected=effective_cache_invalidation_expected,
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
@@ -1291,8 +1304,14 @@ def _detect_path_selection(
     if parse_ci_event(event_name) not in (
         CiEventKind.PULL_REQUEST,
         CiEventKind.MERGE_GROUP,
+        CiEventKind.PUSH,
     ):
-        return PathSelection(docs_only=False, rust_changed=True, ui_changed=True)
+        return PathSelection(
+            docs_only=False,
+            rust_changed=True,
+            ui_changed=True,
+            cache_invalidation_expected=False,
+        )
     return select_paths(event_name, changed_paths)
 
 
@@ -1317,6 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--docs-only", default="")
     parser.add_argument("--rust-changed", default="")
     parser.add_argument("--ui-changed", default="")
+    parser.add_argument("--cache-invalidation-expected", default="")
     parser.add_argument("--draft", default="")
     parser.add_argument("--event-name", default="")
     parser.add_argument("--event-path", default="")
@@ -1368,6 +1388,7 @@ def main(argv: list[str] | None = None) -> int:
         not args.docs_only.strip()
         or not args.rust_changed.strip()
         or not args.ui_changed.strip()
+        or not args.cache_invalidation_expected.strip()
         or not args.rust_lint_scope.strip()
     )
     changed: list[str] | None = None
@@ -1381,6 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
         not args.docs_only.strip()
         or not args.rust_changed.strip()
         or not args.ui_changed.strip()
+        or not args.cache_invalidation_expected.strip()
     ):
         detected = _detect_path_selection(event_name, changed)
     meta = _event_action_and_label(event_text)
@@ -1403,6 +1425,11 @@ def main(argv: list[str] | None = None) -> int:
         parse_rust_lint_scope(args.rust_lint_scope)
         if args.rust_lint_scope.strip()
         else classify_rust_lint_scope(changed, mode=mode, event=event_kind)
+    )
+    cache_invalidation_expected = (
+        parse_bool(args.cache_invalidation_expected)
+        if args.cache_invalidation_expected.strip()
+        else (detected.cache_invalidation_expected if detected is not None else False)
     )
     is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK, env)
     author_perm = _resolve_env(env, EnvKey.AUTHOR_PERMISSION).lower()
@@ -1434,6 +1461,7 @@ def main(argv: list[str] | None = None) -> int:
             docs_only=docs_only,
             rust_changed=rust_changed,
             ui_changed=ui_changed,
+            cache_invalidation_expected=cache_invalidation_expected,
             is_external_pr=is_external_pr,
             is_draft_pr=is_draft_pr,
             pr_labels=meta.pr_labels,

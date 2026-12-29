@@ -41,6 +41,10 @@ name = "trampoline_demo"
 version = "0.1.0"
 edition = "2021"
 
+[profile.dev]
+debug = false
+incremental = false
+
 [features]
 default = []
 alpha = []
@@ -254,14 +258,22 @@ fn edit_source_forces_fall_through() {
     let cold = run_cold(&project, &[]);
     assert_build_ok(&cold, "seed build failed");
 
-    // Bump mtime/size of main.rs by appending a no-op comment.
+    // Bump mtime/size of main.rs by appending a no-op comment and advancing
+    // its mtime explicitly past any 1s filesystem granularity without sleeping.
     let main_rs = project.join("src").join("main.rs");
     let mut text = fs::read_to_string(&main_rs).expect("read main.rs");
     text.push_str("// edit\n");
-    // Wait long enough that the new mtime is unambiguously newer than the
-    // sidecar's recorded value (some filesystems have ~1s mtime resolution).
-    std::thread::sleep(Duration::from_millis(1100));
     fs::write(&main_rs, text).expect("write main.rs");
+    let bumped = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64
+        + 2;
+    kernal_api::fs::set_file_mtime(
+        &main_rs,
+        kernal_api::fs::FileTime::from_unix_time(bumped, 0),
+    )
+    .expect("advance main.rs mtime");
 
     // With a broken cargo and an edited source, the trampoline must
     // fall through and the broken cargo must be invoked → non-zero exit.

@@ -70,6 +70,12 @@ pub const MANIFEST_DISABLE_ENV_VAR: &str = "SOLDR_MANIFEST_DISABLE";
 /// wedge a build.
 pub const MANIFEST_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Tighter response-header deadline for attempt 1 of a catalogue part
+/// download (soldr#5858). A blackholed `raw.githubusercontent.com` Fastly
+/// edge fails over twice as fast while retries (`>= 2`) escalate back to
+/// [`MANIFEST_FETCH_TIMEOUT`] so slow valid responses still succeed.
+pub const CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Download one typed non-archive catalogue asset (`CatalogueAsset`) and
 /// enforce the catalogue's SHA-256 pin (soldr#5499).
 pub async fn fetch_catalogue_asset(

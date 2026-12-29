@@ -98,7 +98,19 @@ ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 ADMIN_MERGE_OVERRIDE_ENV = "SOLDR_ALLOW_ADMIN_MERGE"
 RED_PIPELINE_OVERRIDE_ENV = "SOLDR_PUSH_ALLOW_RED_MAIN"
+CACHE_ENABLED_ENV = "SOLDR_CACHE_ENABLED"
 GH_GLOBAL_FLAGS_WITH_VALUES = frozenset({"-R", "--repo", "-H", "--hostname"})
+ENV_FLAGS_WITH_VALUES = frozenset(
+    {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+)
+
+NO_CACHE_REASON = (
+    "`soldr --no-cache` and `SOLDR_CACHE_ENABLED=0` are forbidden as agent "
+    "workarounds and are restricted to tests only. Disabling the compiler "
+    "cache hides daemon/cache regressions and blows build budgets. Diagnose "
+    "and fix the cache or daemon root cause instead (`soldr status`, "
+    "`soldr daemon logs`, or check `~/.soldr/broker/`)."
+)
 
 
 @dataclass(frozen=True)
@@ -180,6 +192,113 @@ def _has_flag(args: list[str], flag: str) -> bool:
         if token.startswith(prefix):
             return not _env.is_off_value(token[len(prefix) :])
     return False
+
+
+def _is_soldr_executable(token: str) -> bool:
+    name = Path(token).name
+    return name in {"soldr", "soldr.exe"}
+
+
+@dataclass(frozen=True)
+class _EnvCommandParts:
+    assignments: tuple[_EnvAssignment, ...]
+    remaining: list[str]
+
+
+def _env_command_parts(tokens: list[str]) -> _EnvCommandParts:
+    """Parse `env [flags] [KEY=VAL ...] [cmd ...]` into assignments and remaining tokens."""
+    assignments: list[_EnvAssignment] = []
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "|":
+            return _EnvCommandParts(assignments=tuple(assignments), remaining=[])
+        if token == "--":
+            index += 1
+            break
+        if token in ENV_FLAGS_WITH_VALUES:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        if ENV_ASSIGN_RE.match(token):
+            key, _, value = token.partition("=")
+            assignments.append(_EnvAssignment(name=key, value=value))
+            index += 1
+            continue
+        break
+    return _EnvCommandParts(assignments=tuple(assignments), remaining=tokens[index:])
+
+
+def _soldr_args_in_segment(tokens: list[str]) -> list[str] | None:
+    """Return arguments passed to a `soldr` invocation in this segment, or None."""
+    if not tokens:
+        return None
+    if _is_soldr_executable(tokens[0]):
+        return tokens[1:]
+    if tokens[:2] == ["uv", "run"]:
+        target = uv_run_target(tokens)
+        if _is_soldr_executable(target):
+            for idx in range(2, len(tokens)):
+                if tokens[idx] == target:
+                    return tokens[idx + 1 :]
+    return None
+
+
+def _disabled_cache_env_block(
+    assignments: tuple[_EnvAssignment, ...],
+) -> _GuardBlock | None:
+    for assignment in assignments:
+        if assignment.name == CACHE_ENABLED_ENV and _env.is_off_value(assignment.value):
+            return _GuardBlock(
+                tool=f"{CACHE_ENABLED_ENV}={assignment.value}",
+                reason=NO_CACHE_REASON,
+            )
+    return None
+
+
+def _export_assignments(tokens: list[str]) -> tuple[_EnvAssignment, ...]:
+    out: list[_EnvAssignment] = []
+    for token in tokens[1:]:
+        if token == "|":
+            break
+        if ENV_ASSIGN_RE.match(token):
+            key, _, value = token.partition("=")
+            out.append(_EnvAssignment(name=key, value=value))
+    return tuple(out)
+
+
+def _check_no_cache_guard(
+    tokens: list[str],
+    inline_assignments: tuple[_EnvAssignment, ...],
+) -> _GuardBlock | None:
+    """Deny `soldr ... --no-cache` and `SOLDR_CACHE_ENABLED=0/false` workarounds."""
+    if (block := _disabled_cache_env_block(inline_assignments)) is not None:
+        return block
+
+    if tokens and tokens[0] == "export":
+        return _disabled_cache_env_block(_export_assignments(tokens))
+
+    effective_tokens = tokens
+    if tokens and tokens[0] == "env":
+        parts = _env_command_parts(tokens)
+        if (block := _disabled_cache_env_block(parts.assignments)) is not None:
+            return block
+        effective_tokens = parts.remaining
+
+    soldr_args = _soldr_args_in_segment(effective_tokens)
+    if soldr_args is None:
+        return None
+    for token in soldr_args:
+        if token in {"|", "--"}:
+            break
+        if token == "--no-cache" or (
+            token.startswith("--no-cache=")
+            and not _env.is_off_value(token[len("--no-cache=") :])
+        ):
+            return _GuardBlock(tool="soldr --no-cache", reason=NO_CACHE_REASON)
+    return None
 
 
 def _check_gh_pr_guard(
@@ -412,6 +531,11 @@ def check_command(  # noqa: C901
     for segment_tokens in tokenize_segments(command):
         inline_assignments = _extract_env_assignments(segment_tokens)
         tokens = strip_env_prefix(segment_tokens)
+
+        no_cache_guard = _check_no_cache_guard(tokens, inline_assignments)
+        if no_cache_guard is not None:
+            return (no_cache_guard.tool, no_cache_guard.reason)
+
         if not tokens:
             continue
 

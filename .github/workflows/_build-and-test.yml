@@ -54,6 +54,15 @@ on:
         required: false
         type: boolean
         default: false
+      cache_invalidation_expected:
+        description: >-
+          True only when the diff touched lockfiles, Cargo.toml,
+          rust-toolchain.toml, forge-pins.json, or .cargo/config* so warm
+          zccache hit-rate/wall/context checks downgrade to explicit WARN while
+          zccache infra errors remain hard-enforced (soldr#5748)
+        required: false
+        type: boolean
+        default: false
       # soldr#1664 — `shared_key` input removed. It was `required: true`,
       # so every caller had to supply it, but the body never read it:
       # the cache step keys off `build-and-test-${{ inputs.target }}`
@@ -577,6 +586,7 @@ jobs:
             --forge-pins crates/soldr-fetch/src/fetch/forge-pins.json \
             --target "${{ inputs.target }}" \
             --rustc-version-file "${{ runner.temp }}/bootstrap-rustc-vV.txt" \
+            --driver-built-locally \
             --json-out "$SOLDR_CACHE_DIR/logs/codegen-plugin-alignment.json"
 
       # soldr#2901: the manifests and the RESOLVED feature tree must both
@@ -1067,19 +1077,27 @@ jobs:
             --json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --verbose
 
-      # soldr#5476 / soldr#5575: warm compile-budget (<60s) and third-party
-      # zccache hit-rate (>=95%) diagnostic gate. Runs in report-only mode until
-      # soldr 0.9.70 ships, Dell bootstrap binaries align on Forge v0.2.3, and a
-      # warm main run confirms budget compliance, with `--mode enforce` ready
-      # for strict gating (soldr#5575).
+      # soldr#5476 / soldr#5575 / soldr#5748: warm compile-budget (<60s),
+      # third-party zccache hit-rate (>=99%), and infra-error (=0) CI gate.
+      # Phase A keeps `--mode report-only` until #5868 proves 2 consecutive
+      # >=99% warm main runs, after which Phase B flips to `--mode enforce`.
       - name: Check warm compile budget and zccache hit rate (soldr#5476, report-only)
         if: always()
         shell: bash
         run: |
+          cache_warmth="$(uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py \
+            --print-cache-warmth \
+            --forge-cache-mode "${FORGE_CACHE_MODE:-}" \
+            --forge-seed-zccache "${FORGE_SEED_ZCCACHE:-}" \
+            --cache-matched-key "${{ steps.zccache_unit_store.outputs.cache-matched-key }}")"
           uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py \
             --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --build-log "$SOLDR_CACHE_DIR/logs/driver-build.log" \
             --ci-test-log "$SOLDR_CACHE_DIR/logs/ci-test.log" \
+            --compile-stage-log "$SOLDR_CACHE_DIR/logs/ci-test-compile.log" \
+            --alignment-json "$SOLDR_CACHE_DIR/logs/codegen-plugin-alignment.json" \
+            --cache-warmth "$cache_warmth" \
+            --cache-invalidation-expected "${{ inputs.cache_invalidation_expected }}" \
             --json-out "$SOLDR_CACHE_DIR/logs/compile-cache-budget.json" \
             --mode report-only
 

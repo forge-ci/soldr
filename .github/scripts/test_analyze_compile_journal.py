@@ -808,5 +808,76 @@ class SessionScopingTests(unittest.TestCase):
             self.assertEqual(fallback_payload["totals"]["records"], 2)
 
 
+class ErrorBreakdownTests(unittest.TestCase):
+    """soldr#5748: split outcomes.error into infra_errors vs compiler_probe_errors."""
+
+    def test_splits_infra_errors_from_compiler_probe_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            journal = root / "compile_journal.jsonl"
+            _write_journal(
+                journal,
+                [
+                    {
+                        "outcome": "error",
+                        "exit_code": -1,
+                        "args": ["--crate-name", "zccache_internal"],
+                        "cwd": "/repo",
+                    },
+                    {
+                        "outcome": "error",
+                        "exit_code": -9,
+                        "args": ["--crate-name", "sigkill_crash"],
+                        "cwd": "/repo",
+                    },
+                    {
+                        "outcome": "error",
+                        "exit_code": 1,
+                        "args": ["--crate-name", "autocfg_probe"],
+                        "cwd": "/home/user/.cargo/registry/src/idx/autocfg-1.0.0",
+                    },
+                    {
+                        "outcome": "error",
+                        "exit_code": 101,
+                        "args": ["--crate-name", "build_probe"],
+                        "cwd": "/home/user/.cargo/registry/src/idx/serde-1.0.0",
+                    },
+                    {
+                        "outcome": "error",
+                        "exit_code": None,
+                        "args": ["--crate-name", "missing_code"],
+                        "cwd": "/repo",
+                    },
+                    {
+                        "outcome": "error",
+                        "exit_code": 0,
+                        "args": ["--crate-name", "zero_code"],
+                        "cwd": "/repo",
+                    },
+                    {
+                        "outcome": "hit",
+                        "exit_code": -1,
+                        "args": ["--crate-name", "not_an_error"],
+                        "cwd": "/repo",
+                    },
+                ],
+            )
+            summary_obj = analyze_compile_journal.analyze_summary([root])
+            payload = summary_obj.to_dict()
+            self.assertEqual(payload["outcomes"], {"error": 6, "hit": 1})
+            self.assertEqual(
+                payload["errors"],
+                {
+                    "total": 6,
+                    "infra_errors": 2,
+                    "compiler_probe_errors": 2,
+                    "other_errors": 2,
+                },
+            )
+            rendered = analyze_compile_journal.render_text(summary_obj)
+            self.assertIn("infra_errors=2", rendered)
+            self.assertIn("compiler_probe_errors=2", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()

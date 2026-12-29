@@ -24,7 +24,7 @@ use zccache::artifact::snapshot::{export_store_snapshot, import_snapshot};
 use zccache::artifact::{ArtifactIndex, ArtifactStore};
 
 use crate::agent_worktree_share::{git, FixtureGuard};
-use crate::common::{self, unique_temp_dir};
+use crate::common;
 
 const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
@@ -326,7 +326,9 @@ fn setup_remote_mirror_worktrees(workdir: &Path) -> (PathBuf, PathBuf) {
     fs::create_dir_all(repo.join(".cargo")).expect("mkdir");
     fs::write(
         repo.join("Cargo.toml"),
-        "[package]\nname = \"rem_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nremote-dep = \"0.1.0\"\n",
+        "[package]\nname = \"rem_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n\
+         [dependencies]\nremote-dep = \"0.1.0\"\n",
     )
     .expect("write");
     fs::write(
@@ -382,27 +384,34 @@ fn setup_remote_mirror_worktrees(workdir: &Path) -> (PathBuf, PathBuf) {
 
 #[test]
 fn cli_snapshot_capture_and_restore_via_file_remote_mirror_e2e() {
-    let workdir = unique_temp_dir("plane1-remote-e2e");
+    let workdir_guard = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let workdir = workdir_guard.path().to_path_buf();
     let root_a = workdir.join("root-a");
-    let home_a = workdir.join("home-a");
     let root_b = workdir.join("root-b");
-    let home_b = workdir.join("home-b");
-    fs::create_dir_all(&home_a).expect("mkdir");
-    fs::create_dir_all(&home_b).expect("mkdir");
+    let home = workdir.join("home");
+    fs::create_dir_all(&home).expect("mkdir");
 
-    let _broker_a = common::BrokerHomeGuard::new(&root_a, &home_a);
-    let _broker_b = common::BrokerHomeGuard::new(&root_b, &home_b);
-    let guard_a = FixtureGuard::new(workdir.clone(), root_a.clone()).with_home(home_a.clone());
-    let guard_b = FixtureGuard::new(workdir.clone(), root_b.clone()).with_home(home_b.clone());
+    // Share one isolated broker across both roots; declared before the daemon
+    // guards so it drops after them (and before `workdir_guard` removes disk).
+    let _broker = common::BrokerHomeGuard::new(&root_a, &home);
+    let guard_a = FixtureGuard::new(root_a.clone(), root_a.clone()).with_home(home.clone());
+    let guard_b = FixtureGuard::new(root_b.clone(), root_b.clone()).with_home(home.clone());
     let (wt_a, wt_b) = setup_remote_mirror_worktrees(&workdir);
 
-    let run = |wt: &Path, root: &Path, home: &Path, args: &[&str]| {
+    let run = |wt: &Path, root: &Path, args: &[&str]| {
         let out = common::isolated_soldr_command()
             .args(args)
             .current_dir(wt)
             .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root)
-            .env_key(soldr_cli::core::EnvKey::Home, home)
-            .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+            // Anchor toolchain_store under the fixture root so daemon
+            // maintenance never scans/hardlinks host RUSTUP_HOME (soldr#4663).
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrToolchainStore,
+                root.join("toolchain-store"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
+            .env_key(soldr_cli::core::EnvKey::Home, &home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
             .env_key(soldr_cli::core::EnvKey::RustupHome, caller_rustup_home())
             .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo"))
             .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
@@ -419,11 +428,14 @@ fn cli_snapshot_capture_and_restore_via_file_remote_mirror_e2e() {
     fs::create_dir_all(&mirror_dir).expect("mkdir mirror");
     let mirror_url = format!("file://{}", mirror_dir.display());
 
-    run(&wt_a, &root_a, &home_a, &["cargo", "check", "--offline"]);
+    run(
+        &wt_a,
+        &root_a,
+        &["cargo", "check", "--offline", "-p", "remote-dep"],
+    );
     let (cap_out, _) = run(
         &wt_a,
         &root_a,
-        &home_a,
         &[
             "cache",
             "snapshot",
@@ -432,38 +444,47 @@ fn cli_snapshot_capture_and_restore_via_file_remote_mirror_e2e() {
             wt_a.to_str().unwrap(),
             "--remote",
             &mirror_url,
+            "--zstd-level",
+            "1",
             "--json",
         ],
     );
     let cap_json: serde_json::Value = serde_json::from_str(&cap_out).expect("json");
     assert!(cap_json["remote_url"].as_str().is_some(), "{cap_json}");
 
-    let (res_out, _) = run(
-        &wt_b,
-        &root_b,
-        &home_b,
-        &[
-            "cache",
-            "snapshot",
-            "restore",
-            "--workspace",
-            wt_b.to_str().unwrap(),
-            "--remote",
-            &mirror_url,
-            "--json",
-        ],
-    );
+    let (res_out, _) = std::thread::scope(|scope| {
+        let stop_a = scope.spawn(|| guard_a.stop_and_assert_exited());
+        let res = run(
+            &wt_b,
+            &root_b,
+            &[
+                "cache",
+                "snapshot",
+                "restore",
+                "--workspace",
+                wt_b.to_str().unwrap(),
+                "--remote",
+                &mirror_url,
+                "--json",
+            ],
+        );
+        stop_a.join().expect("stop root_a daemon panicked");
+        res
+    });
     let res_json: serde_json::Value = serde_json::from_str(&res_out).expect("json");
     assert_eq!(res_json["zccache_seed"], "seeded");
     assert!(res_json["files_materialized"].as_u64().unwrap_or(0) > 0);
 
-    let (out_b, err_b) = run(&wt_b, &root_b, &home_b, &["cargo", "check", "--offline"]);
+    let (out_b, err_b) = run(
+        &wt_b,
+        &root_b,
+        &["cargo", "check", "--offline", "-p", "remote-dep"],
+    );
     let combined = format!("{out_b}\n{err_b}");
     assert!(
         combined.contains("remote_dep") && combined.contains("HIT"),
         "expected remote_dep HIT after remote restore:\n{combined}"
     );
 
-    guard_a.stop_and_assert_exited();
     guard_b.stop_and_assert_exited();
 }

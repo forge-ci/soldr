@@ -324,6 +324,10 @@ name = "windows_cache_publication"
 version = "0.1.0"
 edition = "2021"
 
+[profile.dev]
+debug = false
+incremental = false
+
 "#,
     )
     .expect("write Cargo.toml");
@@ -378,6 +382,13 @@ fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, target_dir: &Path) -> St
         .args(["cargo", "check"])
         .current_dir(worktree)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_dir)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            cache_dir.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir)
         .env_key(soldr_cli::core::EnvKey::ZccacheStagingDir, staging_dir)
         .env_key(

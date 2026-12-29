@@ -36,13 +36,17 @@ import soldr._cli_schemas as _cli_schemas  # noqa: E402  # pylint: disable=wrong
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-DEFAULT_MIN_THIRD_PARTY_HIT_RATE_PCT: float = 95.0
+DEFAULT_MIN_THIRD_PARTY_HIT_RATE_PCT: float = 99.0
 DEFAULT_MAX_COMPILE_WALL_SECONDS: float = 60.0
-DEFAULT_MAX_CONTEXT_NOT_FOUND: int = 50
+DEFAULT_MAX_CONTEXT_NOT_FOUND: int = 25
 DEFAULT_MIN_THIRD_PARTY_SAMPLES: int = 10
+DEFAULT_MAX_INFRA_ERRORS: int = 0
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_LOG_PREFIX = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z\s+|\s*\d+\.\d{2}\s+)?"
+# Only accept an optional top-level ISO-8601 CI timestamp prefix; never accept
+# indented Cargo/nextest test-output prefixes (`    10.90 `) so Stage 3 mock
+# lines cannot masquerade as Stage 2's real completion timing (#5748).
+_LOG_PREFIX = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z\s+)?"
 _PLUGIN_SHA_RE = re.compile(
     r"codegen backend=forge\s*\([^)]*plugin sha256=([0-9a-fA-F]{64})\)"
 )
@@ -74,6 +78,34 @@ class BudgetReason(Enum):
     COMPILE_WALL_EXCEEDED = "compile_wall_exceeded"
     PLUGIN_SHA_DRIFT = "plugin_sha_drift"
     CONTEXT_NOT_FOUND_SPIKE = "context_not_found_spike"
+    ZCCACHE_INFRA_ERROR = "zccache_infra_error"
+
+
+class CacheWarmthState(Enum):
+    """Typed zccache warmth state derived from FORGE_CACHE_MODE/FORGE_SEED_ZCCACHE/cache-matched-key.
+
+    Never derived from FORGE_CACHE_WARM (which tracks Dylint trees only, soldr#5748).
+    """
+
+    WARM_NODE_SLOT = "warm_node_slot"
+    WARM_ACTIONS_SEED = "warm_actions_seed"
+    COLD_SEED_SLOT = "cold_seed_slot"
+
+
+class CacheExemptionReason(Enum):
+    """Explicit non-silent exemption reason when warmth-dependent checks downgrade to WARN."""
+
+    COLD_CACHE_SLOT = "cold_cache_slot"
+    DEPS_OR_TOOLCHAIN_CHANGED = "deps_or_toolchain_changed"
+
+
+_WARMTH_EXEMPTABLE_REASONS: frozenset[BudgetReason] = frozenset(
+    {
+        BudgetReason.LOW_HIT_RATE,
+        BudgetReason.COMPILE_WALL_EXCEEDED,
+        BudgetReason.CONTEXT_NOT_FOUND_SPIKE,
+    }
+)
 
 
 class BudgetStatus(Enum):
@@ -104,6 +136,10 @@ class CompileCacheSnapshot:
     source_plugin_sha256: str | None
     duplicate_identities_count: int = 0
     mode: BudgetMode = BudgetMode.REPORT_ONLY
+    infra_errors: int = 0
+    compiler_probe_errors: int = 0
+    cache_warmth: CacheWarmthState = CacheWarmthState.WARM_NODE_SLOT
+    cache_invalidation_expected: bool = False
 
     @property
     def total_compile_wall_seconds(self) -> float | None:
@@ -139,6 +175,7 @@ class CompileBudgetPolicy:
     max_compile_wall_seconds: float = DEFAULT_MAX_COMPILE_WALL_SECONDS
     max_context_not_found: int = DEFAULT_MAX_CONTEXT_NOT_FOUND
     min_third_party_samples: int = DEFAULT_MIN_THIRD_PARTY_SAMPLES
+    max_infra_errors: int = DEFAULT_MAX_INFRA_ERRORS
 
 
 @dataclass(frozen=True)
@@ -160,6 +197,7 @@ class CompileBudgetVerdict:
     snapshot: CompileCacheSnapshot
     policy: CompileBudgetPolicy
     exit_code: int
+    exemption_reasons: tuple[CacheExemptionReason, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,6 +207,8 @@ class JournalMetrics:
     third_party_hits: int
     third_party_misses: int
     context_not_found_count: int
+    infra_errors: int = 0
+    compiler_probe_errors: int = 0
 
 
 @dataclass(frozen=True)
@@ -217,6 +257,7 @@ class BudgetCliArgs:
     summary_json: Path | None
     build_log: Path | None
     ci_test_log: Path | None
+    compile_stage_log: Path | None = None
     ci_stage_report: Path | None = None
     alignment_json: Path | None = None
     build_wall_seconds: float | None = None
@@ -224,6 +265,9 @@ class BudgetCliArgs:
     bootstrap_plugin_sha256: str | None = None
     source_plugin_sha256: str | None = None
     mode: BudgetMode = BudgetMode.REPORT_ONLY
+    cache_warmth: CacheWarmthState = CacheWarmthState.WARM_NODE_SLOT
+    cache_invalidation_expected: bool = False
+    print_cache_warmth: bool = False
     policy: CompileBudgetPolicy = CompileBudgetPolicy()
     json_out: Path | None = None
     summary_md_out: Path | None = None
@@ -245,8 +289,59 @@ def _status_wire(status: BudgetStatus) -> str:
 
 
 # stringly: edge
+def _cache_warmth_wire(warmth: CacheWarmthState) -> str:
+    return warmth.value
+
+
+# stringly: edge
+def _exemption_wire(reason: CacheExemptionReason) -> str:
+    return reason.value
+
+
+# stringly: edge
 def _alignment_backend_wire(backend: AlignmentBackend) -> str:
     return backend.value
+
+
+def parse_cache_warmth(raw: str) -> CacheWarmthState:
+    """Parse CLI cache-warmth string into a `CacheWarmthState` enum."""
+    normalized = raw.strip().lower()
+    for candidate in CacheWarmthState:
+        if _cache_warmth_wire(candidate) == normalized:
+            return candidate
+    valid = ", ".join(_cache_warmth_wire(candidate) for candidate in CacheWarmthState)
+    raise ValueError(f"unknown cache warmth state {raw!r}; expected one of: {valid}")
+
+
+# stringly: edge
+def derive_cache_warmth(
+    *,
+    forge_cache_mode: str,
+    forge_seed_zccache: str,
+    cache_matched_key: str,
+) -> CacheWarmthState:
+    """Derive zccache warmth strictly from FORGE_CACHE_MODE, FORGE_SEED_ZCCACHE, and cache-matched-key.
+
+    Never reads FORGE_CACHE_WARM (which tracks Dylint trees only, soldr#5748).
+    """
+    mode = forge_cache_mode.strip().lower()
+    seed = forge_seed_zccache.strip()
+    matched = cache_matched_key.strip()
+    if mode == "node" and seed == "0":
+        return CacheWarmthState.WARM_NODE_SLOT
+    if mode in ("node", "actions") and seed == "1" and matched:
+        return CacheWarmthState.WARM_ACTIONS_SEED
+    return CacheWarmthState.COLD_SEED_SLOT
+
+
+# stringly: edge
+def parse_bool_flag(raw: str) -> bool:
+    """Parse a boolean CLI string via `soldr._env` canonical flag spellings."""
+    if _env.flag_value(raw):
+        return True
+    if not raw.strip() or _env.is_off_value(raw):
+        return False
+    raise ValueError(f"invalid boolean value {raw!r}; expected true/false/1/0")
 
 
 def _parse_alignment_backend(raw: object) -> AlignmentBackend | None:
@@ -276,14 +371,21 @@ def _normalize_sha256(raw: str | None) -> str | None:
     return cleaned if cleaned else None
 
 
-def evaluate_compile_cache_budget(
+def _resolve_exemption_reasons(
+    snapshot: CompileCacheSnapshot,
+) -> tuple[CacheExemptionReason, ...]:
+    exemptions: list[CacheExemptionReason] = []
+    if snapshot.cache_warmth is CacheWarmthState.COLD_SEED_SLOT:
+        exemptions.append(CacheExemptionReason.COLD_CACHE_SLOT)
+    if snapshot.cache_invalidation_expected:
+        exemptions.append(CacheExemptionReason.DEPS_OR_TOOLCHAIN_CHANGED)
+    return tuple(exemptions)
+
+
+def _collect_budget_findings(
     snapshot: CompileCacheSnapshot,
     policy: CompileBudgetPolicy,
-) -> CompileBudgetVerdict:
-    """Evaluate a parsed compile-cache snapshot against budget thresholds.
-
-    Pure decision function: performs no filesystem or environment reads.
-    """
+) -> list[BudgetFinding]:
     findings: list[BudgetFinding] = []
 
     hit_rate = snapshot.third_party_hit_rate_pct
@@ -382,6 +484,37 @@ def evaluate_compile_cache_budget(
             )
         )
 
+    if snapshot.infra_errors > policy.max_infra_errors:
+        findings.append(
+            BudgetFinding(
+                reason=BudgetReason.ZCCACHE_INFRA_ERROR,
+                summary=(
+                    f"zccache internal/infra errors detected: "
+                    f"{snapshot.infra_errors:,} error(s) with exit_code < 0 "
+                    f"(budget <= {policy.max_infra_errors:,}; benign compiler "
+                    f"probes with exit_code > 0: {snapshot.compiler_probe_errors:,})"
+                ),
+                remediation=(
+                    "Inspect zccache daemon logs and compile_journal.jsonl for "
+                    "outcome=error records with exit_code < 0 (internal sentinel "
+                    "-1 or signal-killed compiler crashes, soldr#5748)."
+                ),
+            )
+        )
+    return findings
+
+
+def evaluate_compile_cache_budget(
+    snapshot: CompileCacheSnapshot,
+    policy: CompileBudgetPolicy,
+) -> CompileBudgetVerdict:
+    """Evaluate a parsed compile-cache snapshot against budget thresholds.
+
+    Pure decision function: performs no filesystem or environment reads.
+    """
+    findings = _collect_budget_findings(snapshot, policy)
+    exemption_reasons = _resolve_exemption_reasons(snapshot)
+
     if not findings:
         return CompileBudgetVerdict(
             status=BudgetStatus.PASS,
@@ -390,9 +523,13 @@ def evaluate_compile_cache_budget(
             snapshot=snapshot,
             policy=policy,
             exit_code=0,
+            exemption_reasons=exemption_reasons,
         )
 
     reasons = tuple(finding.reason for finding in findings)
+    has_non_exemptable_finding = any(
+        finding.reason not in _WARMTH_EXEMPTABLE_REASONS for finding in findings
+    )
     match snapshot.mode:
         case BudgetMode.REPORT_ONLY:
             return CompileBudgetVerdict(
@@ -402,15 +539,27 @@ def evaluate_compile_cache_budget(
                 snapshot=snapshot,
                 policy=policy,
                 exit_code=0,
+                exemption_reasons=exemption_reasons,
             )
         case BudgetMode.ENFORCE:
+            if has_non_exemptable_finding or not exemption_reasons:
+                return CompileBudgetVerdict(
+                    status=BudgetStatus.FAIL,
+                    reasons=reasons,
+                    findings=tuple(findings),
+                    snapshot=snapshot,
+                    policy=policy,
+                    exit_code=1,
+                    exemption_reasons=exemption_reasons,
+                )
             return CompileBudgetVerdict(
-                status=BudgetStatus.FAIL,
+                status=BudgetStatus.WARN,
                 reasons=reasons,
                 findings=tuple(findings),
                 snapshot=snapshot,
                 policy=policy,
-                exit_code=1,
+                exit_code=0,
+                exemption_reasons=exemption_reasons,
             )
 
 
@@ -454,6 +603,7 @@ def parse_journal_metrics(summary_path: Path) -> JournalParseResult:
     third_party = _as_json_object(data.get("third_party"))
     cost = _as_json_object(data.get("cost"))
     miss_reasons = _as_json_object(data.get("miss_reasons"))
+    errors = _as_json_object(data.get("errors"))
 
     hits = _as_non_neg_int(third_party.get("hits"), 0)
     raw_strict_misses = cost.get("third_party_miss_records")
@@ -466,11 +616,23 @@ def parse_journal_metrics(summary_path: Path) -> JournalParseResult:
     else:
         misses = _as_non_neg_int(third_party.get("misses"), 0)
     context_not_found = _as_non_neg_int(miss_reasons.get("context_not_found"), 0)
+    infra_errors = (
+        _as_non_neg_int(errors.get("infra_errors"), 0)
+        if "infra_errors" in errors
+        else _as_non_neg_int(data.get("infra_errors"), 0)
+    )
+    compiler_probe_errors = (
+        _as_non_neg_int(errors.get("compiler_probe_errors"), 0)
+        if "compiler_probe_errors" in errors
+        else _as_non_neg_int(data.get("compiler_probe_errors"), 0)
+    )
     return JournalParseResult(
         metrics=JournalMetrics(
             third_party_hits=hits,
             third_party_misses=misses,
             context_not_found_count=context_not_found,
+            infra_errors=infra_errors,
+            compiler_probe_errors=compiler_probe_errors,
         ),
         error=None,
     )
@@ -509,9 +671,19 @@ def _extract_nextest_compile_wall_seconds(clean_text: str) -> float | None:
     return int(match.group(1)) / 1000.0
 
 
+def _read_clean_log(path: Path | None) -> str:
+    if path is None or not path.is_file():
+        return ""
+    try:
+        return _strip_ansi(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+
+
 def parse_log_signals(
     build_log_path: Path | None,
     ci_test_log_path: Path | None,
+    compile_stage_log_path: Path | None = None,
 ) -> ParsedLogSignals:
     """Extract timing, plugin sha256, and duplicate-identity signals from logs."""
     build_wall: float | None = None
@@ -520,36 +692,32 @@ def parse_log_signals(
     source_sha: str | None = None
     duplicate_identities = 0
 
-    if build_log_path is not None and build_log_path.is_file():
-        try:
-            clean_build = _strip_ansi(
-                build_log_path.read_text(encoding="utf-8", errors="replace")
-            )
-        except OSError:
-            clean_build = ""
-        if clean_build:
-            build_wall = _extract_build_wall_seconds(clean_build)
-            shas = _extract_plugin_shas(clean_build)
-            if shas:
-                bootstrap_sha = shas[0]
+    clean_build = _read_clean_log(build_log_path)
+    if clean_build:
+        build_wall = _extract_build_wall_seconds(clean_build)
+        shas = _extract_plugin_shas(clean_build)
+        if shas:
+            bootstrap_sha = shas[0]
 
-    if ci_test_log_path is not None and ci_test_log_path.is_file():
-        try:
-            clean_ci = _strip_ansi(
-                ci_test_log_path.read_text(encoding="utf-8", errors="replace")
-            )
-        except OSError:
-            clean_ci = ""
-        if clean_ci:
+    clean_stage = _read_clean_log(compile_stage_log_path)
+    if clean_stage:
+        nextest_wall = _extract_nextest_compile_wall_seconds(clean_stage)
+        stage_shas = _extract_plugin_shas(clean_stage)
+        if stage_shas:
+            source_sha = stage_shas[-1]
+
+    clean_ci = _read_clean_log(ci_test_log_path)
+    if clean_ci:
+        if nextest_wall is None:
             nextest_wall = _extract_nextest_compile_wall_seconds(clean_ci)
-            duplicate_identities = len(_DUPLICATE_IDENTITY_RE.findall(clean_ci))
-            shas = _extract_plugin_shas(clean_ci)
-            if shas:
-                # ci-test.log is produced strictly by `$source_soldr`; never copy
-                # one of its SHA lines into `bootstrap_sha` when `driver-build.log`
-                # lacked a Forge line, or LLVM-vs-Forge / missing-bootstrap drift
-                # is silently masked as aligned (soldr#5671).
-                source_sha = shas[-1]
+        duplicate_identities = len(_DUPLICATE_IDENTITY_RE.findall(clean_ci))
+        shas = _extract_plugin_shas(clean_ci)
+        if shas:
+            # ci-test.log is produced strictly by `$source_soldr`; never copy
+            # one of its SHA lines into `bootstrap_sha` when `driver-build.log`
+            # lacked a Forge line, or LLVM-vs-Forge / missing-bootstrap drift
+            # is silently masked as aligned (soldr#5671).
+            source_sha = shas[-1]
 
     return ParsedLogSignals(
         build_soldr_wall_seconds=build_wall,
@@ -610,7 +778,7 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
         if parsed_receipt.error is not None:
             notes.append(parsed_receipt.error)
 
-    signals = parse_log_signals(cli.build_log, cli.ci_test_log)
+    signals = parse_log_signals(cli.build_log, cli.ci_test_log, cli.compile_stage_log)
     alignment_bootstrap_sha = (
         _parse_alignment_json_bootstrap_sha(cli.alignment_json)
         if cli.alignment_json is not None and cli.alignment_json.is_file()
@@ -681,6 +849,9 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
         else signals.duplicate_identities_count
     )
 
+    infra_errors = journal.infra_errors if journal is not None else 0
+    compiler_probe_errors = journal.compiler_probe_errors if journal is not None else 0
+
     snapshot = CompileCacheSnapshot(
         build_soldr_wall_seconds=build_wall,
         nextest_compile_wall_seconds=nextest_wall,
@@ -691,6 +862,10 @@ def parse_compile_cache_snapshot(cli: BudgetCliArgs) -> SnapshotParseResult:
         source_plugin_sha256=source_sha,
         duplicate_identities_count=duplicate_identities,
         mode=cli.mode,
+        infra_errors=infra_errors,
+        compiler_probe_errors=compiler_probe_errors,
+        cache_warmth=cli.cache_warmth,
+        cache_invalidation_expected=cli.cache_invalidation_expected,
     )
     return SnapshotParseResult(snapshot=snapshot, notes=tuple(notes))
 
@@ -715,10 +890,18 @@ def format_verdict_console(verdict: CompileBudgetVerdict) -> tuple[str, ...]:
     )
     status_label = _status_wire(verdict.status).upper()
     mode_label = _mode_wire(snap.mode)
+    warmth_label = _cache_warmth_wire(snap.cache_warmth)
     reason_csv = ",".join(_reason_wire(reason) for reason in verdict.reasons)
+    exemption_csv = ",".join(
+        _exemption_wire(exemption) for exemption in verdict.exemption_reasons
+    )
+    exemption_suffix = f", exemptions={exemption_csv}" if exemption_csv else ""
 
     lines: list[str] = [
-        f"check_compile_cache_budget: {status_label} (mode={mode_label}, reasons={reason_csv})",
+        (
+            f"check_compile_cache_budget: {status_label} "
+            f"(mode={mode_label}, warmth={warmth_label}, reasons={reason_csv}{exemption_suffix})"
+        ),
         (
             f"  third-party zccache hit rate: {hit_str} "
             f"(budget >= {pol.min_third_party_hit_rate_pct:.1f}%)"
@@ -731,6 +914,10 @@ def format_verdict_console(verdict: CompileBudgetVerdict) -> tuple[str, ...]:
             f"  zccache context_not_found:    {snap.context_not_found_count:,} "
             f"(budget <= {pol.max_context_not_found:,})"
         ),
+        (
+            f"  zccache infra errors:         {snap.infra_errors:,} "
+            f"(budget <= {pol.max_infra_errors:,}, compiler probes={snap.compiler_probe_errors:,})"
+        ),
         f"  forge codegen plugin sha256:  {plugin_str}",
     ]
     if snap.duplicate_identities_count > 0:
@@ -739,13 +926,18 @@ def format_verdict_console(verdict: CompileBudgetVerdict) -> tuple[str, ...]:
         )
 
     for finding in verdict.findings:
+        is_exempted = bool(verdict.exemption_reasons) and (
+            finding.reason in _WARMTH_EXEMPTABLE_REASONS
+        )
+        is_hard_error = (verdict.status is BudgetStatus.FAIL) and (not is_exempted)
         prefix = (
             "::error title=Compile Cache Budget::"
-            if verdict.status is BudgetStatus.FAIL
+            if is_hard_error
             else "::warning title=Compile Cache Budget::"
         )
+        exempt_tag = f" [exempted: {exemption_csv}]" if is_exempted else ""
         lines.append(
-            f"{prefix}[{_reason_wire(finding.reason)}] {finding.summary}. "
+            f"{prefix}[{_reason_wire(finding.reason)}]{exempt_tag} {finding.summary}. "
             f"{finding.remediation}"
         )
     return tuple(lines)
@@ -807,11 +999,26 @@ def format_verdict_markdown(verdict: CompileBudgetVerdict) -> str:
             f"{snap.context_not_found_count:,} | "
             f"`<= {pol.max_context_not_found:,}` |"
         ),
+        (
+            f"| `zccache` infra errors (`exit_code < 0`) | "
+            f"{snap.infra_errors:,} (probes: {snap.compiler_probe_errors:,}) | "
+            f"`<= {pol.max_infra_errors:,}` |"
+        ),
+        f"| Cache warmth state | `{_cache_warmth_wire(snap.cache_warmth)}` | warm slot/seed |",
         f"| Forge codegen `plugin sha256` | {plugin_str} | aligned |",
     ]
     if snap.duplicate_identities_count > 0:
         lines.append(
             f"| Duplicate compiler identities | {snap.duplicate_identities_count:,} | `0` |"
+        )
+    if verdict.exemption_reasons:
+        exemption_list = ", ".join(
+            f"`{_exemption_wire(reason)}`" for reason in verdict.exemption_reasons
+        )
+        lines.append("")
+        lines.append(
+            f"**Warmth Exemption Active:** {exemption_list} "
+            "(hit-rate/wall/context checks downgraded to `WARN`; `zccache_infra_error` remains hard-enforced)."
         )
     if verdict.findings:
         lines.append("")
@@ -835,6 +1042,9 @@ def format_verdict_json(verdict: CompileBudgetVerdict) -> str:
         mode=_mode_wire(snap.mode),
         exit_code=verdict.exit_code,
         reasons=[_reason_wire(reason) for reason in verdict.reasons],
+        exemption_reasons=[
+            _exemption_wire(reason) for reason in verdict.exemption_reasons
+        ],
         findings=[
             JsonObject(
                 reason=_reason_wire(finding.reason),
@@ -851,6 +1061,10 @@ def format_verdict_json(verdict: CompileBudgetVerdict) -> str:
             third_party_misses=snap.third_party_misses,
             third_party_hit_rate_pct=snap.third_party_hit_rate_pct,
             context_not_found_count=snap.context_not_found_count,
+            infra_errors=snap.infra_errors,
+            compiler_probe_errors=snap.compiler_probe_errors,
+            cache_warmth=_cache_warmth_wire(snap.cache_warmth),
+            cache_invalidation_expected=snap.cache_invalidation_expected,
             bootstrap_plugin_sha256=snap.bootstrap_plugin_sha256,
             source_plugin_sha256=snap.source_plugin_sha256,
             duplicate_identities_count=snap.duplicate_identities_count,
@@ -860,6 +1074,7 @@ def format_verdict_json(verdict: CompileBudgetVerdict) -> str:
             max_compile_wall_seconds=pol.max_compile_wall_seconds,
             max_context_not_found=pol.max_context_not_found,
             min_third_party_samples=pol.min_third_party_samples,
+            max_infra_errors=pol.max_infra_errors,
         ),
     )
     return json.dumps(payload, indent=2) + "\n"
@@ -887,6 +1102,12 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         type=Path,
         default=None,
         help="Path to ci-test.log (for nextest-compile wall time + source plugin sha256 fallback).",
+    )
+    parser.add_argument(
+        "--compile-stage-log",
+        type=Path,
+        default=None,
+        help="Path to isolated Stage 2 ci-test-compile.log (preferred over --ci-test-log for nextest-compile wall time).",
     )
     parser.add_argument(
         "--ci-stage-report",
@@ -961,6 +1182,50 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         help=f"Minimum third-party records before gating hit rate (default: {DEFAULT_MIN_THIRD_PARTY_SAMPLES}).",
     )
     parser.add_argument(
+        "--max-infra-errors",
+        type=int,
+        default=DEFAULT_MAX_INFRA_ERRORS,
+        help=f"Maximum allowed zccache internal/infra errors with exit_code < 0 (default: {DEFAULT_MAX_INFRA_ERRORS}).",
+    )
+    parser.add_argument(
+        "--cache-warmth",
+        type=str,
+        default=None,
+        choices=[_cache_warmth_wire(state) for state in CacheWarmthState],
+        help="Typed zccache warmth state (warm_node_slot, warm_actions_seed, cold_seed_slot).",
+    )
+    parser.add_argument(
+        "--forge-cache-mode",
+        type=str,
+        default=None,
+        help="Optional FORGE_CACHE_MODE value used to derive cache warmth when --cache-warmth is omitted.",
+    )
+    parser.add_argument(
+        "--forge-seed-zccache",
+        type=str,
+        default="",
+        help="Optional FORGE_SEED_ZCCACHE value used with --forge-cache-mode to derive cache warmth.",
+    )
+    parser.add_argument(
+        "--cache-matched-key",
+        type=str,
+        default="",
+        help="Optional actions/cache cache-matched-key output used with --forge-cache-mode to derive cache warmth.",
+    )
+    parser.add_argument(
+        "--print-cache-warmth",
+        action="store_true",
+        help="Print the derived CacheWarmthState wire value and exit 0.",
+    )
+    parser.add_argument(
+        "--cache-invalidation-expected",
+        nargs="?",
+        const="true",
+        default="false",
+        type=str,
+        help="Whether the diff touched lockfiles, Cargo.toml, rust-toolchain.toml, forge-pins.json, or .cargo/config* (true/false).",
+    )
+    parser.add_argument(
         "--json-out",
         type=Path,
         default=None,
@@ -974,10 +1239,21 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
     )
     ns = parser.parse_args(list(argv) if argv is not None else None)
     mode = BudgetMode.ENFORCE if ns.enforce else parse_budget_mode(ns.mode)
+    if ns.cache_warmth is not None:
+        cache_warmth = parse_cache_warmth(ns.cache_warmth)
+    elif ns.forge_cache_mode is not None or ns.print_cache_warmth:
+        cache_warmth = derive_cache_warmth(
+            forge_cache_mode=ns.forge_cache_mode or "",
+            forge_seed_zccache=ns.forge_seed_zccache,
+            cache_matched_key=ns.cache_matched_key,
+        )
+    else:
+        cache_warmth = CacheWarmthState.WARM_NODE_SLOT
     return BudgetCliArgs(
         summary_json=ns.summary_json,
         build_log=ns.build_log,
         ci_test_log=ns.ci_test_log,
+        compile_stage_log=ns.compile_stage_log,
         ci_stage_report=ns.ci_stage_report,
         alignment_json=ns.alignment_json,
         build_wall_seconds=ns.build_wall_seconds,
@@ -985,11 +1261,15 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
         bootstrap_plugin_sha256=ns.bootstrap_plugin_sha256,
         source_plugin_sha256=ns.source_plugin_sha256,
         mode=mode,
+        cache_warmth=cache_warmth,
+        cache_invalidation_expected=parse_bool_flag(ns.cache_invalidation_expected),
+        print_cache_warmth=bool(ns.print_cache_warmth),
         policy=CompileBudgetPolicy(
             min_third_party_hit_rate_pct=ns.min_hit_rate,
             max_compile_wall_seconds=ns.max_wall_seconds,
             max_context_not_found=ns.max_context_not_found,
             min_third_party_samples=ns.min_samples,
+            max_infra_errors=ns.max_infra_errors,
         ),
         json_out=ns.json_out,
         summary_md_out=ns.summary_md_out,
@@ -1011,6 +1291,9 @@ def _append_markdown_summary(target: Path, markdown: str) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint: parse inputs, evaluate budget, publish diagnostics."""
     cli = parse_cli_args(argv)
+    if cli.print_cache_warmth:
+        print(_cache_warmth_wire(cli.cache_warmth))
+        return 0
     parsed = parse_compile_cache_snapshot(cli)
     for note in parsed.notes:
         print(note)

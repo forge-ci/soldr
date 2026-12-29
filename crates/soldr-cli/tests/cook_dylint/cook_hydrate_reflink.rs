@@ -78,7 +78,10 @@ fn write_cooked_dep_fixture(repo: &Path, vendor: &Path) {
     fs::create_dir_all(repo.join(".cargo")).expect("mkdir .cargo");
     fs::write(
         repo.join("Cargo.toml"),
-        "[package]\nname = \"cook_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ncooked-dep = \"0.1.0\"\n",
+        "[package]\nname = \"cook_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n\
+         [profile.dev.build-override]\ndebug = false\nincremental = false\n\n\
+         [dependencies]\ncooked-dep = \"0.1.0\"\n",
     )
     .expect("app Cargo.toml");
     fs::write(
