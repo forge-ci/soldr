@@ -261,6 +261,57 @@ impl ExactPin {
     }
 }
 
+/// Validated HTTPS wheel URL for pinned GitHub Release tool installs (e.g. pyrighter).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WheelUrl {
+    url: String,
+}
+
+impl WheelUrl {
+    pub fn parse(raw: &str) -> Result<Self, ToolError> {
+        if !raw.starts_with("https://")
+            || !raw.ends_with(".whl")
+            || raw.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
+        {
+            return Err(ToolError::InvalidInput {
+                field: "wheel URL",
+                detail: format!("expected an https://...whl URL, got {raw:?}"),
+            });
+        }
+        Ok(Self {
+            url: raw.to_owned(),
+        })
+    }
+
+    pub fn for_pyrighter_release(version: &semver::Version) -> Self {
+        Self {
+            url: format!(
+                "https://github.com/forge-ci/pyrighter/releases/download/v{version}/pyrighter-{version}-py3-none-any.whl"
+            ),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+}
+
+/// Source specification for a pinned Python tool (`name==semver` or an HTTPS wheel URL).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolSource {
+    Exact(ExactPin),
+    Wheel(WheelUrl),
+}
+
+impl ToolSource {
+    pub(crate) fn requirement_spec(&self) -> String {
+        match self {
+            Self::Exact(pin) => pin.requirement_spec(),
+            Self::Wheel(wheel) => wheel.as_str().to_owned(),
+        }
+    }
+}
+
 /// Validated GitHub repository pin (`owner/repo@ref`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubPin {

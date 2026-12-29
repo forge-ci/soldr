@@ -499,7 +499,7 @@ def test_owner_attestation_checks_the_exact_head(
         del gates["python/all/unchanged"]
         gates.update(
             (f"python/all/{check}", "py-static")
-            for check in ("basedpyright", "ruff-check", "ruff-format")
+            for check in ("pyrighter", "ruff-check", "ruff-format")
         )
     if proof != "missing":
         trailers = [
@@ -646,7 +646,7 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
         "general/all/lint-policy": "rust",
     }
     if embedded_changed:
-        for check in ("basedpyright", "ruff-check", "ruff-format"):
+        for check in ("pyrighter", "ruff-check", "ruff-format"):
             head_gates[f"python/all/{check}"] = "py-static"
     else:
         head_gates["python/all/unchanged"] = "py-static"

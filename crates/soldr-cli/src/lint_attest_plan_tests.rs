@@ -332,7 +332,7 @@ fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
         "general/all/lint-policy",
         "python/all/ruff-format",
         "python/all/ruff-check",
-        "python/all/basedpyright",
+        "python/all/pyrighter",
         "python/all/py-policy",
         "python/all/lint-stringly",
         "python/all/tests",
@@ -950,8 +950,8 @@ fn python_lint_steps_enable_basedpyright_threads_and_unified_uvx_ci_lint() {
 
     let (_, _, bp_argv) = steps
         .iter()
-        .find(|(gate, _, _)| *gate == "python/all/basedpyright")
-        .expect("basedpyright step");
+        .find(|(gate, _, _)| *gate == "python/all/pyrighter")
+        .expect("pyrighter step");
     let threads_pos = bp_argv
         .iter()
         .position(|a| a == "--threads")
@@ -1012,10 +1012,10 @@ fn local_steps_run_python_format_and_guard_concurrently_preserving_order() {
             covered_gates: Vec::new(),
         },
         AttestPlanStep {
-            gate: "python/all/basedpyright".into(),
+            gate: "python/all/pyrighter".into(),
             kind: PlanStepKind::PythonLint,
-            label: "basedpyright".into(),
-            tool: "basedpyright".into(),
+            label: "pyrighter".into(),
+            tool: "pyrighter".into(),
             target: "all".into(),
             argv: vec!["/bin/sh".into(), "-c".into(), script("py")],
             covered_gates: Vec::new(),
@@ -1031,7 +1031,7 @@ fn local_steps_run_python_format_and_guard_concurrently_preserving_order() {
         vec![
             "rust/all/ci-static",
             "general/all/lint-policy",
-            "python/all/basedpyright"
+            "python/all/pyrighter"
         ]
     );
     assert!(evidence

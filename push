@@ -581,6 +581,7 @@ def _offload_remote(
 _PYTHON_PREFLIGHT_BASENAMES = frozenset(
     {
         "pyproject.toml",
+        "baseline.json",
         "py-lint-baseline.json",
         "python-stringly-baseline.json",
     }

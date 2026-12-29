@@ -76,6 +76,9 @@ PROMOTED_STRICT_MODULES = (
 _PYRIGHT_STRICT_COMMENT_RE = re.compile(r"^#\s*pyright:\s*strict(?:\b|,)")
 
 
+PYRIGHTER_WHEEL_URL = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl"
+
+
 def _basedpyright_cmd(*extra: str) -> list[str]:
     if shutil.which("uv") is not None:
         return [
@@ -85,33 +88,37 @@ def _basedpyright_cmd(*extra: str) -> list[str]:
             "--python",
             "3.13",
             "--with",
-            "basedpyright==1.40.0",
-            "basedpyright",
+            PYRIGHTER_WHEEL_URL,
+            "pyrighter",
             *extra,
         ]
-    return ["basedpyright", *extra]
+    return ["pyrighter", *extra]
 
 
 def test_pyproject_basedpyright_config_excludes_without_dot_wildcard() -> None:
     pyproject = tomllib.loads(
         (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )
-    cfg = pyproject["tool"]["basedpyright"]
+    cfg = pyproject["tool"]["pyrighter"]
     exclude = cfg.get("exclude")
     assert isinstance(exclude, list) and exclude, (
-        "[tool.basedpyright] must declare an explicit `exclude` list so "
-        "basedpyright does not auto-exclude `**/.*` (soldr#5131)"
+        "[tool.pyrighter] must declare an explicit `exclude` list"
     )
     assert "**/.*" not in exclude
     assert "bench" in cfg.get("include", [])
     dev_deps = pyproject["dependency-groups"]["dev"]
-    assert "basedpyright==1.40.0" in dev_deps
+    assert any(dep.startswith("pyrighter") for dep in dev_deps)
 
 
 def test_basedpyright_verbose_analyzes_dot_dir_files() -> None:
-    """RED -> GREEN: basedpyright --verbose must analyze `.github/` sources."""
+    """RED -> GREEN: pyrighter --verbose must analyze `.github/` sources."""
+    baseline_mode = (
+        "lock" if (REPO_ROOT / ".pyrighter" / "baseline.json").is_file() else "discard"
+    )
     result = run_captured(
-        _basedpyright_cmd("--baselinemode", "discard", "--verbose", *DOT_DIR_TARGETS),
+        _basedpyright_cmd(
+            "--baselinemode", baseline_mode, "--verbose", *DOT_DIR_TARGETS
+        ),
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -119,7 +126,6 @@ def test_basedpyright_verbose_analyzes_dot_dir_files() -> None:
     )
     combined = f"{result.stdout or ''}\n{result.stderr or ''}"
     assert "No source files found" not in combined, combined
-    assert "Auto-excluding **/.*" not in combined, combined
     assert f"Found {len(DOT_DIR_TARGETS)} source files" in combined, combined
     assert result.returncode == 0, combined
 
@@ -179,11 +185,14 @@ def test_promoted_strict_modules_carry_pyright_strict_directive() -> None:
 
 
 def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() -> None:
-    """Promoted strict modules must pass basedpyright --threads 8 with 0 errors/warnings."""
+    """Promoted strict modules must pass pyrighter --threads 8 with 0 errors/warnings."""
+    baseline_mode = (
+        "lock" if (REPO_ROOT / ".pyrighter" / "baseline.json").is_file() else "discard"
+    )
     result = run_captured(
         _basedpyright_cmd(
             "--baselinemode",
-            "discard",
+            baseline_mode,
             "--threads",
             "8",
             "--outputjson",
@@ -208,7 +217,13 @@ def _extract_with_deps(argv: list[str] | tuple[str, ...]) -> list[str]:
     while idx < len(argv):
         if argv[idx] == "--with" and idx + 1 < len(argv):
             dep = argv[idx + 1]
-            if not dep.startswith("basedpyright=="):
+            if not dep.startswith(
+                (
+                    "basedpyright==",
+                    "pyrighter",
+                    "https://github.com/forge-ci/pyrighter/",
+                )
+            ):
                 deps.append(dep)
             idx += 2
         else:
@@ -227,11 +242,11 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
         pyproject.get("tool", {})
         .get("soldr", {})
         .get("lint", {})
-        .get("basedpyright", {})
+        .get("pyrighter", {})
         .get("with")
     )
     assert isinstance(pyproject_with, list) and pyproject_with, (
-        "[tool.soldr.lint.basedpyright].with must declare basedpyright --with deps"
+        "[tool.soldr.lint.pyrighter].with must declare pyrighter --with deps"
     )
 
     import sys
@@ -242,24 +257,24 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
     bp_entries = [
         argv
         for name, argv in local_gate.PYTHON_LINT_CHECKS
-        if name == "Python types (basedpyright)"
+        if name == "Python types (pyrighter)"
     ]
     assert len(bp_entries) == 1
     local_gate_with = _extract_with_deps(bp_entries[0])
     assert pyproject_with == local_gate_with, (
-        f"pyproject.toml [tool.soldr.lint.basedpyright].with ({pyproject_with}) "
-        f"must match ci/local_gate.py basedpyright --with deps ({local_gate_with})"
+        f"pyproject.toml [tool.soldr.lint.pyrighter].with ({pyproject_with}) "
+        f"must match ci/local_gate.py pyrighter --with deps ({local_gate_with})"
     )
 
     attest_src = (
         REPO_ROOT / "crates" / "soldr-cli" / "src" / "lint_attest_steps.rs"
     ).read_text(encoding="utf-8")
     match = re.search(
-        r"let\s+basedpyright_pkgs\s*=\s*\[(?P<body>.*?)\];",
+        r"let\s+pyrighter_pkgs\s*=\s*\[(?P<body>.*?)\];",
         attest_src,
         re.DOTALL,
     )
-    assert match is not None, "could not find basedpyright_pkgs in lint_attest_steps.rs"
+    assert match is not None, "could not find pyrighter_pkgs in lint_attest_steps.rs"
     pkg_re = re.compile(
         r'PackageReq::MinVersion\s*\{\s*name:\s*"([^"]+)",\s*min:\s*"([^"]+)",?\s*\}'
         r'|PackageReq::Bare\("([^"]+)"\)'

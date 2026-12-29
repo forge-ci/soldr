@@ -95,6 +95,7 @@ _MANDATORY_PYTHON_INPUTS: frozenset[str] = frozenset(
         "ruff.toml",
         ".ruff.toml",
         "pyrightconfig.json",
+        ".pyrighter/baseline.json",
         "ci/py-lint-baseline.json",
         "ci/python-stringly-baseline.json",
     }

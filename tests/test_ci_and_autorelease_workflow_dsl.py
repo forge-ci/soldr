@@ -419,9 +419,9 @@ def test_basedpyright_strict_rejects_typo_and_non_bool_gate_red_to_green(
 ) -> None:
     """RED -> GREEN: prove `basedpyright --strict` catches misspelled fields and
     non-bool fields passed to `when_plan(Expr[bool])` / `when_gated(Expr[bool])`."""
-    basedpyright_bin = shutil.which("basedpyright")
+    basedpyright_bin = shutil.which("pyrighter") or shutil.which("basedpyright")
     if basedpyright_bin is None:
-        pytest.skip("basedpyright not on PATH")
+        pytest.skip("pyrighter not on PATH")
 
     extra_paths: list[Path] = [SCRIPTS_DIR, REPO_ROOT / "src"]
     if dsl_module == "ci_lint.workflow_dsl":

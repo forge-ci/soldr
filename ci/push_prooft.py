@@ -494,7 +494,11 @@ def main(argv: list[str]) -> int:
     base = _resolve_base_sha(repo.root, args.remote, args.base, fetch_base)
     fetch_secs = time.monotonic() - started_fetch
     python_changed = bool(python.python_changed(repo.root, base, before.sha))
-    python_gates = python.PYTHON_LINT if python_changed else (python.PYTHON_UNCHANGED,)
+    python_gates = (
+        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
+        if python_changed
+        else (python.PYTHON_UNCHANGED,)
+    )
     rust_unchanged = can_use_rust_unchanged(
         repo.root, base, before.sha, check_clean=True
     )

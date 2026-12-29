@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
-pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@1d278bd006628200c7f168c9f8bda5be4d671845";
+pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@9b4a79f6e37f49f4ac8e4df126127e19fcaeb848";
 
 /// Where the resolved pin came from.
 #[derive(Debug, PartialEq, Eq)]

@@ -661,9 +661,10 @@ def _discover_baseline_files(repo_root: Path) -> tuple[Path, ...]:
     ci_dir = repo_root / "ci"
     if ci_dir.is_dir():
         candidates.extend(sorted(ci_dir.glob("*baseline*.json")))
-    bp_baseline = repo_root / ".basedpyright" / "baseline.json"
-    if bp_baseline.is_file():
-        candidates.append(bp_baseline)
+    for baseline_dir in (".pyrighter", ".basedpyright"):
+        bp_baseline = repo_root / baseline_dir / "baseline.json"
+        if bp_baseline.is_file():
+            candidates.append(bp_baseline)
     return tuple(candidates)
 
 

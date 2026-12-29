@@ -80,7 +80,7 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
                 {
                     "python/all/ruff-format",
                     "python/all/ruff-check",
-                    "python/all/basedpyright",
+                    "python/all/pyrighter",
                     "python/all/py-policy",
                     "python/all/lint-stringly",
                 }
@@ -227,7 +227,7 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
     py_lint_gates = (
         SimpleNamespace(path="python/all/ruff-format"),
         SimpleNamespace(path="python/all/ruff-check"),
-        SimpleNamespace(path="python/all/basedpyright"),
+        SimpleNamespace(path="python/all/pyrighter"),
     )
     py_unchanged = SimpleNamespace(path="python/all/unchanged")
 
@@ -280,7 +280,7 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
         [
             "python/all/ruff-format",
             "python/all/ruff-check",
-            "python/all/basedpyright",
+            "python/all/pyrighter",
             "python/all/pytest",
         ]
     ]
@@ -519,7 +519,7 @@ def test_evaluate_attest_plan_probe_allows_rust_compile_cargo_subcommands(
             "rust/all/ci-static",
             "python/all/ruff-format",
             "python/all/ruff-check",
-            "python/all/basedpyright",
+            "python/all/pyrighter",
             "python/all/py-policy",
             "python/all/lint-stringly",
         ],

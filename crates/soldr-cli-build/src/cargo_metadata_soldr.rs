@@ -203,7 +203,7 @@ impl DylintTarget {
 #[serde(untagged)]
 pub enum PythonLintSetting {
     Enabled(bool),
-    Overrides(PythonLintConfig),
+    Overrides(Box<PythonLintConfig>),
 }
 
 impl Default for PythonLintSetting {
@@ -250,6 +250,39 @@ pub struct PythonLintConfig {
     pub paths: Vec<String>,
     pub ruff: RuffLintConfig,
     pub basedpyright: BasedpyrightLintConfig,
+    pub pyrighter: Option<PyrighterLintConfig>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PyrighterSource {
+    #[default]
+    GithubRelease,
+    Pypi,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PyrighterLintConfig {
+    pub version: String,
+    pub source: PyrighterSource,
+    pub url: Option<String>,
+    pub mode: BasedpyrightMode,
+    pub project: Option<PathBuf>,
+    pub with: Vec<String>,
+}
+
+impl Default for PyrighterLintConfig {
+    fn default() -> Self {
+        Self {
+            version: "0.3.0".into(),
+            source: PyrighterSource::GithubRelease,
+            url: None,
+            mode: BasedpyrightMode::All,
+            project: None,
+            with: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
