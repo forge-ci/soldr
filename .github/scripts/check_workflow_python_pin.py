@@ -245,14 +245,14 @@ def job_runs_repo_python(job: dict) -> bool:
 FORGE_QUICK_FALLBACK = re.compile(
     r"\$\{\{ vars\.(FORGE_QUICK_LABELS|FORGE_POOL_LABELS) != '' && .*fromJSON\(vars\.\1\) \|\| '([^']+)' \}\}"
 )
-# soldr#4653, soldr#5442: `needs.(route|ci-mode).outputs.<key>` resolves via
-# `forge_route.py` to either the Forge Dell Ubuntu 24.04 pool or hosted
-# `ubuntu-24.04`.
+# soldr#4653, soldr#5442, soldr#5798: `needs.(route|ci-mode|plan).outputs.<key>`
+# resolves via `forge_route.py` to either the Forge Ubuntu 24.04 pool/quick
+# runners or hosted `ubuntu-24.04`.
 FORGE_ROUTED_RUNNER = re.compile(
-    r"""\$\{\{ fromJSON\(needs\.(?:route|ci-mode)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \}\}"""
+    r"""\$\{\{ fromJSON\(needs\.(?:route|ci-mode|plan)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \}\}"""
 )
 FORGE_ROUTED_WHEN_GREEN = re.compile(
-    r"""\$\{\{ !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\) && fromJSON\(needs\.(?:route|ci-mode)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \|\| '(ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?)' \}\}"""
+    r"""\$\{\{ !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\) && fromJSON\(needs\.(?:route|ci-mode|plan)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \|\| '(ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?)' \}\}"""
 )
 
 

@@ -99,7 +99,18 @@ def test_lint_job_uses_the_standalone_lint_entrypoint() -> None:
     workflow = yaml.safe_load(workflow_text)
     steps = {step.get("name"): step for step in workflow["jobs"]["lint"]["steps"]}
     local_gate_env = steps["Local gate (lint lane)"].get("env") or {}
-    assert local_gate_env.get("BASE_SHA") == "${{ github.event.merge_group.base_sha }}"
+    assert (
+        local_gate_env.get("BASE_SHA")
+        == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}"
+    )
+    assert (
+        local_gate_env.get("SOLDR_SIGNED_MAIN_LINT")
+        == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}"
+    )
+    assert (
+        local_gate_env.get("RUST_LINT_SCOPE")
+        == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}"
+    )
 
 
 def test_hosted_attestation_lints_with_source_built_soldr() -> None:

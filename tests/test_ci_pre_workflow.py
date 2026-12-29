@@ -307,9 +307,8 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     )
     plan = budget.job(contract.PLAN)
     assert plan.timeout == 5
-    assert plan.condition == (
-        "${{ github.event_name != 'pull_request'"
-        " && github.event.workflow_run.conclusion != 'cancelled' }}"
+    assert (
+        plan.condition == "${{ github.event.workflow_run.conclusion != 'cancelled' }}"
     )
     assert plan.outputs == ("plan", "quick-runs-on")
     assert "run_closed_pr_cleanup" not in plan.outputs
@@ -327,16 +326,24 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
 
 
 def test_the_closed_pr_job_targets_only_that_prs_ref() -> None:
-    # soldr#5601: runs directly as a 1-hop root job on `pull_request` (`closed`)
-    # without waiting on a `plan` container hop.
+    # GEN-043g (soldr#5798): route closed-pr-cleanup decisions and refs through
+    # CacheBudgetPlan (`needs: plan`) with zero raw `github.event.*` bypasses.
     job = load_workflow(WorkflowFile.BUDGET).job(contract.CLEANUP)
-    assert job.needs == frozenset()
-    assert job.condition == "${{ github.event_name == 'pull_request' }}"
+    assert job.needs == {contract.PLAN}
+    assert (
+        job.condition
+        == "${{ fromJSON(needs.plan.outputs.plan).run_closed_pr_cleanup }}"
+    )
     step = next(step for step in job.steps if step.run)
-    assert step.pr_ref == "refs/pull/${{ github.event.pull_request.number }}/merge"
+    assert (
+        step.pr_ref == "${{ fromJSON(needs.plan.outputs.plan || '{}').closed_pr_ref }}"
+    )
     assert step.run.strip().endswith('--delete-ref "$PR_REF"')
     assert "--prune" not in step.run
-    assert job.checkouts[0].ref == "${{ github.event.repository.default_branch }}"
+    assert (
+        job.checkouts[0].ref
+        == "${{ fromJSON(needs.plan.outputs.plan || '{}').default_branch }}"
+    )
 
 
 def test_the_budget_script_is_stdlib_only_with_a_runtime_floor() -> None:
@@ -401,7 +408,41 @@ def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
     )
     assert (
         ci.job(contract.QUEUE_JANITOR).condition
-        == "always() && github.event_name == 'push'"
+        == "${{ always() && needs.ci-mode.result == 'success' && fromJSON(needs.ci-mode.outputs.plan).run_queue_cache_janitor }}"
+    )
+    ci_planner = load_script_module(
+        REPO_ROOT / ".github" / "scripts" / "ci_plan.py",
+        "ci_plan_queue_janitor_guard",
+    )
+    assert (
+        ci_planner.compute_ci_plan(
+            ci_planner.CiPlanInput(
+                mode=ci_planner.CiModeKind.MINIMAL,
+                event=ci_planner.CiEventKind.MERGE_GROUP,
+                pr_action=ci_planner.PrEventAction.OTHER,
+                ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
+                repo_private=False,
+                owner_verdict=ci_planner.AttestationVerdict.NONE,
+                gate_skip_lint=False,
+                docs_only=False,
+            )
+        ).run_queue_cache_janitor
+        is False
+    )
+    assert (
+        ci_planner.compute_ci_plan(
+            ci_planner.CiPlanInput(
+                mode=ci_planner.CiModeKind.MINIMAL,
+                event=ci_planner.CiEventKind.PUSH,
+                pr_action=ci_planner.PrEventAction.OTHER,
+                ref="refs/heads/main",
+                repo_private=False,
+                owner_verdict=ci_planner.AttestationVerdict.NONE,
+                gate_skip_lint=False,
+                docs_only=False,
+            )
+        ).run_queue_cache_janitor
+        is True
     )
     for workflow, owner in [(ci, contract.QUEUE_JANITOR), (pre, contract.JANITOR)]:
         holders = {

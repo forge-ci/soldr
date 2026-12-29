@@ -757,3 +757,66 @@ def test_run_rust_lint_accepts_base_ref_and_skips_cross_dylint_on_main_push(
     assert (runner.LintTool.DYLINT, cross) not in ran
     assert (runner.LintTool.DYLINT, host) in ran
     assert (runner.LintTool.CLIPPY, cross) in ran
+
+
+def test_select_checks_honors_typed_rust_lint_scope_from_ci_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GEN-043g: push_rust_lint honors SKIP_NO_RUST, HOST_ONLY, FULL_CROSS."""
+    runner = _load_runner(monkeypatch)
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    host = "x86_64-unknown-linux-gnu"
+    targets = [host, "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+    skipped = runner.select_checks(
+        targets,
+        host,
+        ROOT,
+        changed=["crates/soldr-platform/src/lib.rs"],
+        lint_scope=runner.RustLintScope.SKIP_NO_RUST,
+    )
+    assert skipped.checks == ()
+    assert skipped.skipped_count > 0
+    assert skipped.skip_note and "skip_no_rust" in skipped.skip_note
+
+    host_only = runner.select_checks(
+        targets,
+        host,
+        ROOT,
+        changed=None,
+        lint_scope=runner.RustLintScope.HOST_ONLY,
+    )
+    assert host_only.skipped_count > 0
+    assert any(
+        c.tool is runner.LintTool.DYLINT and c.target == host for c in host_only.checks
+    )
+    assert not any(
+        c.tool is runner.LintTool.DYLINT and c.target != host for c in host_only.checks
+    )
+    assert any(
+        c.tool is runner.LintTool.CLIPPY and c.target != host for c in host_only.checks
+    )
+
+    full = runner.select_checks(
+        targets,
+        host,
+        ROOT,
+        changed=[".github/workflows/ci.yml"],
+        lint_scope=runner.RustLintScope.FULL_CROSS,
+    )
+    assert full.skipped_count == 0
+    assert any(
+        c.tool is runner.LintTool.DYLINT and c.target != host for c in full.checks
+    )
+
+    # SOLDR_PUSH_RUST_LINT_NO_SKIP always overrides skip_no_rust fail-closed.
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
+    forced = runner.select_checks(
+        targets,
+        host,
+        ROOT,
+        changed=[".github/workflows/ci.yml"],
+        lint_scope=runner.RustLintScope.SKIP_NO_RUST,
+    )
+    assert forced.skipped_count == 0
+    assert len(forced.checks) == len(full.checks)

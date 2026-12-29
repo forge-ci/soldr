@@ -15,9 +15,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -28,6 +33,7 @@ from _workflow_spec_dsl import (  # noqa: E402
     Expr,
     GateExpr,
     JobGateExpectation,
+    ParsedJob,
     PlanBinding,
     PlanField,
     PlannerBindingExpectation,
@@ -39,6 +45,7 @@ from _workflow_spec_dsl import (  # noqa: E402
     check_planners,
     check_workflow_artifacts_and_calls,
     extract_jobs,
+    forge_quick_runs_on,
     plan_ref,
     when_gated,
     when_plan,
@@ -88,6 +95,14 @@ REPO_ROOT = _SCRIPT_DIR.parents[1]
 DEFAULT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 RELEASE_PLAN_SCRIPT_REL = ".github/scripts/release_plan.py"
 DEV_GATE_SCRIPT_REL = ".github/scripts/dev_build_gate.py"
+
+_RAW_SINGLE_EVENT_PAYLOAD_RE = re.compile(
+    r"\bgithub\.event\.[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.-]*"
+)
+_RAW_EVENT_OR_REF_PREDICATE_RE = re.compile(
+    r"\bgithub\.(?:event_name|ref_name|ref)\s*(?:==|!=)"
+)
+_CANONICAL_FORGE_QUICK_RUNS_ON = forge_quick_runs_on()
 
 
 # --- Typed `auto-release.yml` orchestration contract --------------------------
@@ -143,6 +158,18 @@ class AutoReleaseWorkflowContract:
     job_gates: tuple[JobGateExpectation, ...]
     macos_arm64_runner_expr: str
     windows_smoke_flags_expr: str
+    pypi_preflight_if_expr: str
+    promotion_gate_if_expr: str
+    promotion_run_id_expr: str
+    npm_checkout_ref_expr: str
+    npm_recovery_verify_if_expr: str
+    npm_recovery_validate_if_expr: str
+    npm_release_ref_expr: str
+
+
+def _guarded_plan_expr(field: PlanField[_T]) -> str:
+    path = ".".join(field.field_path)
+    return f"${{{{ fromJSON(needs.{field.job_id}.outputs.{field.output_key} || '{{}}').{path} }}}}"
 
 
 def build_contract() -> AutoReleaseWorkflowContract:
@@ -150,6 +177,15 @@ def build_contract() -> AutoReleaseWorkflowContract:
     allow_smoke = when_gated(PRE_SMOKE_GATE.field(lambda p: p.allow_smoke))
     run_advisory = when_plan(PREPARE_PLAN.field(lambda p: p.run_advisory_macos_replay))
     run_dev = when_plan(DEV_GATE_PLAN.field(lambda p: p.run_dev))
+    run_pypi_preflight = PREPARE_PLAN.field(lambda p: p.run_pypi_preflight)
+    run_promotion_gate = PREPARE_PLAN.field(lambda p: p.run_promotion_gate)
+    promote_run_id = PREPARE_PLAN.field(lambda p: p.promote_run_id)
+    npm_checkout_ref = PREPARE_PLAN.field(lambda p: p.npm_checkout_ref)
+    is_npm_recovery = PREPARE_PLAN.field(lambda p: p.is_npm_recovery)
+    use_explicit_npm_ref = PREPARE_PLAN.field(lambda p: p.use_explicit_npm_release_ref)
+    npm_release_ref = PREPARE_PLAN.field(lambda p: p.npm_release_ref)
+    windows_smoke_flags = PREPARE_PLAN.field(lambda p: p.windows_smoke_flags)
+    macos_arm64_runner = PREPARE_PLAN.field(lambda p: p.macos_arm64_runner)
 
     return AutoReleaseWorkflowContract(
         planners=(
@@ -252,12 +288,60 @@ def build_contract() -> AutoReleaseWorkflowContract:
             JobGateExpectation(release_job_wire(ReleaseJob.DEV_PUBLISH), run_dev),
         ),
         macos_arm64_runner_expr=(
-            "${{ fromJSON(needs.prepare.outputs.plan || '{}').macos_arm64_runner || 'macos-15' }}"
+            f"${{{{ fromJSON(needs.{macos_arm64_runner.job_id}.outputs.plan || '{{}}')."
+            f"{macos_arm64_runner.field_path[0]} || 'macos-15' }}}}"
         ),
-        windows_smoke_flags_expr=(
-            "${{ fromJSON(needs.prepare.outputs.plan || '{}').windows_smoke_flags }}"
+        windows_smoke_flags_expr=_guarded_plan_expr(windows_smoke_flags),
+        pypi_preflight_if_expr=(
+            f"${{{{ fromJSON(steps.plan.outputs.plan || '{{}}')."
+            f"{run_pypi_preflight.field_path[0]} }}}}"
         ),
+        promotion_gate_if_expr=_guarded_plan_expr(run_promotion_gate),
+        promotion_run_id_expr=_guarded_plan_expr(promote_run_id),
+        npm_checkout_ref_expr=_guarded_plan_expr(npm_checkout_ref),
+        npm_recovery_verify_if_expr=_guarded_plan_expr(is_npm_recovery),
+        npm_recovery_validate_if_expr=_guarded_plan_expr(use_explicit_npm_ref),
+        npm_release_ref_expr=_guarded_plan_expr(npm_release_ref),
     )
+
+
+def _check_downstream_no_raw_event_bypasses(
+    issues: list[str],
+    jobs: Mapping[str, ParsedJob],
+    planner_job_ids: frozenset[str],
+) -> None:
+    """GEN-043g: forbid raw event payload or event/ref predicates in downstream jobs."""
+    for job_id, job in jobs.items():
+        if job_id in planner_job_ids:
+            continue
+        for raw_line in job.raw_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped == f"runs-on: {_CANONICAL_FORGE_QUICK_RUNS_ON}":
+                continue
+            for match in _RAW_SINGLE_EVENT_PAYLOAD_RE.finditer(stripped):
+                issues.append(
+                    f"GEN-043g jobs.{job_id}: raw single-event payload reference "
+                    f"{match.group(0)!r} in downstream job"
+                )
+            for match in _RAW_EVENT_OR_REF_PREDICATE_RE.finditer(stripped):
+                issues.append(
+                    f"GEN-043g jobs.{job_id}: raw event/ref decision predicate "
+                    f"{match.group(0)!r} in downstream job"
+                )
+
+
+def _check_step_expr(
+    issues: list[str],
+    jobs: Mapping[str, ParsedJob],
+    job_id: str,
+    expr: str,
+    label: str,
+) -> None:
+    job = jobs.get(job_id)
+    if job is not None and expr not in job.raw_body:
+        issues.append(f"jobs.{job_id} ({label}): missing {expr!r}")
 
 
 def check_workflow_drift(
@@ -294,13 +378,58 @@ def check_workflow_drift(
             contract.macos_arm64_runner_expr,
         )
 
-    win_smoke = jobs.get(release_job_wire(ReleaseJob.SMOKE_WINDOWS))
-    if win_smoke is not None:
-        if contract.windows_smoke_flags_expr not in win_smoke.raw_body:
-            issues.append(
-                f"jobs.smoke_windows steps: missing {contract.windows_smoke_flags_expr!r}"
-            )
+    _check_step_expr(
+        issues,
+        jobs,
+        release_job_wire(ReleaseJob.SMOKE_WINDOWS),
+        contract.windows_smoke_flags_expr,
+        "windows_smoke_flags",
+    )
+    _check_step_expr(
+        issues,
+        jobs,
+        release_job_wire(ReleaseJob.PREPARE),
+        contract.pypi_preflight_if_expr,
+        "run_pypi_preflight",
+    )
+    _check_step_expr(
+        issues,
+        jobs,
+        release_job_wire(ReleaseJob.FULL_CI_GATE),
+        contract.promotion_gate_if_expr,
+        "run_promotion_gate",
+    )
+    _check_step_expr(
+        issues,
+        jobs,
+        release_job_wire(ReleaseJob.FULL_CI_GATE),
+        contract.promotion_run_id_expr,
+        "promote_run_id",
+    )
+    npm_job_id = release_job_wire(ReleaseJob.PUBLISH_NPM)
+    _check_step_expr(
+        issues, jobs, npm_job_id, contract.npm_checkout_ref_expr, "npm_checkout_ref"
+    )
+    _check_step_expr(
+        issues,
+        jobs,
+        npm_job_id,
+        contract.npm_recovery_verify_if_expr,
+        "is_npm_recovery",
+    )
+    _check_step_expr(
+        issues,
+        jobs,
+        npm_job_id,
+        contract.npm_recovery_validate_if_expr,
+        "use_explicit_npm_release_ref",
+    )
+    _check_step_expr(
+        issues, jobs, npm_job_id, contract.npm_release_ref_expr, "npm_release_ref"
+    )
 
+    planner_job_ids = frozenset(planner.job_id for planner in contract.planners)
+    _check_downstream_no_raw_event_bypasses(issues, jobs, planner_job_ids)
     check_flat_bool_gates(issues, text)
 
     resolved_wf_dir = workflows_dir or (

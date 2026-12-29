@@ -50,17 +50,16 @@ permissions:
   actions: write
 
 jobs:
-  # Two-stage typed workflow decision (soldr#5391, #5404, #5601, #5607): compute
-  # one mutually-exclusive janitor plan in stdlib Python as a single typed JSON
-  # `plan` output AND resolve 3-tier quick-runs-on (DO forge-quick -> Dell
-  # forge-pool -> GitHub hosted last resort) in one container. Skipped on
-  # pull_request (closed) so closed-pr-cleanup runs immediately in 1 single hop
-  # without a double queue wait, and skipped on cancelled workflow_run
-  # completions (which never saved a new Tier-2 cache generation, soldr#3342).
+  # Two-stage typed workflow decision (soldr#5391, #5404, #5601, #5607, #5798):
+  # compute one mutually-exclusive janitor/cleanup plan in stdlib Python as a
+  # single typed JSON `plan` output AND resolve 3-tier quick-runs-on (DO
+  # forge-quick -> Dell forge-pool -> GitHub hosted last resort) in one
+  # container. Skipped on cancelled workflow_run completions (which never saved
+  # a new Tier-2 cache generation, soldr#3342).
   # ci-plan: .github/scripts/cache_budget_plan.py::CacheBudgetPlan
   plan:
     name: Plan cache maintenance
-    if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' }}
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -149,12 +148,14 @@ jobs:
           PYTHONPATH: .ci-lint
         run: python3 -m ci_lint cache janitor --repo .
 
-  # soldr#5601: runs directly as a 1-hop root job on `pull_request` (`closed`),
-  # eliminating the redundant `plan` -> `closed-pr-cleanup` double queue wait.
+  # GEN-043g (soldr#5798): route closed PR cleanup through `CacheBudgetPlan`
+  # so downstream jobs carry zero raw `github.event.*` / `github.event_name`
+  # decision or payload expressions.
   closed-pr-cleanup:
     name: Delete closed PR caches
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.plan).run_closed_pr_cleanup }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -164,7 +165,7 @@ jobs:
         with:
           # The PR's merge ref may be gone once it is closed; run the default
           # branch's reviewed script instead of the PR's.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ fromJSON(needs.plan.outputs.plan || '{}').default_branch }}
           filter: blob:none
           persist-credentials: false
           sparse-checkout: |
@@ -184,5 +185,5 @@ jobs:
       - name: Delete this PR's cache entries
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_REF: refs/pull/${{ github.event.pull_request.number }}/merge
+          PR_REF: ${{ fromJSON(needs.plan.outputs.plan || '{}').closed_pr_ref }}
         run: python3 .github/scripts/check_cache_budget.py --delete-ref "$PR_REF"

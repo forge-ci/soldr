@@ -68,6 +68,14 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     PathSelection,
     changed_paths_for_event,
+    changed_paths_for_push,
+    is_non_rust_compile_path,
+    is_target_independent_crate_path,
+    parse_merge_group_head_sha,
+    parse_pull_request_base_sha,
+    parse_pull_request_head_sha,
+    parse_push_after_sha,
+    resolve_diff_base_sha,
 )
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     select as select_paths,
@@ -121,6 +129,93 @@ class ExpectedJobResult(Enum):
 
 class GateTarget(Enum):
     BUILD_LINUX_X64 = "build-linux-x64"
+
+
+class RustLintScope(Enum):
+    """Authoritative Rust lint scope computed once in `ci-mode` (GEN-043g)."""
+
+    SKIP_NO_RUST = "skip_no_rust"
+    HOST_ONLY = "host_only"
+    FULL_CROSS = "full_cross"
+
+
+# stringly: edge
+def parse_rust_lint_scope(raw: str) -> RustLintScope:
+    cleaned = raw.strip().lower()
+    for member in RustLintScope:
+        if member.value == cleaned:
+            return member
+    return RustLintScope.FULL_CROSS
+
+
+# stringly: edge
+def rust_lint_scope_wire(value: RustLintScope) -> str:
+    return value.value
+
+
+def classify_rust_lint_scope(
+    changed_paths: Sequence[str] | None,
+    *,
+    mode: CiModeKind,
+    event: CiEventKind,
+) -> RustLintScope:
+    """Classify Rust lint scope from changed paths; fail closed to `FULL_CROSS`."""
+    if mode is CiModeKind.FULL or event not in (
+        CiEventKind.PULL_REQUEST,
+        CiEventKind.MERGE_GROUP,
+        CiEventKind.PUSH,
+    ):
+        return RustLintScope.FULL_CROSS
+    if not changed_paths:
+        return RustLintScope.FULL_CROSS
+    any_rust_compile = False
+    requires_full_cross = False
+    for raw_path in changed_paths:
+        if not raw_path.strip():
+            return RustLintScope.FULL_CROSS
+        if is_non_rust_compile_path(raw_path):
+            continue
+        any_rust_compile = True
+        if not is_target_independent_crate_path(raw_path):
+            requires_full_cross = True
+    if not any_rust_compile:
+        return RustLintScope.SKIP_NO_RUST
+    return RustLintScope.FULL_CROSS if requires_full_cross else RustLintScope.HOST_ONLY
+
+
+def resolve_expected_head_sha(
+    *,
+    event: CiEventKind,
+    event_text: str,
+    candidate_sha: str,
+    github_sha: str,
+) -> str:
+    """Resolve the expected candidate head SHA once across all CI events."""
+    if cleaned := candidate_sha.strip():
+        return cleaned
+    if event is CiEventKind.PULL_REQUEST:
+        if pr_head := parse_pull_request_head_sha(event_text):
+            return pr_head
+    elif event is CiEventKind.MERGE_GROUP:
+        if mg_head := parse_merge_group_head_sha(event_text):
+            return mg_head
+    elif event is CiEventKind.PUSH:
+        if push_after := parse_push_after_sha(event_text):
+            return push_after
+    return github_sha.strip()
+
+
+def resolve_trusted_script_ref(
+    *,
+    event: CiEventKind,
+    event_text: str,
+    github_sha: str,
+) -> str:
+    """Resolve the reviewed base/trusted ref for policy script checkouts."""
+    if event is CiEventKind.PULL_REQUEST:
+        if pr_base := parse_pull_request_base_sha(event_text):
+            return pr_base
+    return github_sha.strip()
 
 
 # stringly: edge
@@ -309,6 +404,10 @@ class CiPlanInput:
     is_external_pr: bool = False
     is_draft_pr: bool = False
     pr_labels: tuple[str, ...] = ()
+    diff_base_sha: str = ""
+    expected_head_sha: str = ""
+    trusted_script_ref: str = ""
+    rust_lint_scope: RustLintScope | None = None
 
 
 @dataclass(frozen=True)
@@ -335,6 +434,13 @@ class CiPlan:
     run_full_e2e: bool
     run_test_tier: bool
     run_macos_recovery_replay: bool
+    run_queue_cache_janitor: bool
+    diff_base_sha: str
+    signed_main_lint: bool
+    rust_lint_scope: RustLintScope
+    is_pull_request: bool
+    expected_head_sha: str
+    trusted_script_ref: str
 
     def to_plan_json(self) -> str:
         return serialize_typed_plan(self)
@@ -908,6 +1014,19 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and inp.pr_action is PrEventAction.LABELED
         and PrLabel.from_raw(inp.pr_label) is PrLabel.MACOS_REPLAY
     )
+    is_pull_request = inp.event is CiEventKind.PULL_REQUEST
+    signed_main_lint = (
+        (not is_closed) and (not draft_skip) and (inp.event is CiEventKind.PUSH)
+    )
+    run_queue_cache_janitor = inp.event is CiEventKind.PUSH
+    if inp.mode is CiModeKind.FULL:
+        rust_lint_scope = RustLintScope.FULL_CROSS
+    elif inp.rust_lint_scope is not None:
+        rust_lint_scope = inp.rust_lint_scope
+    elif is_path_scoped and (not effective_rust_changed):
+        rust_lint_scope = RustLintScope.SKIP_NO_RUST
+    else:
+        rust_lint_scope = RustLintScope.FULL_CROSS
 
     return CiPlan(
         draft_skip=draft_skip,
@@ -932,6 +1051,13 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,
         run_macos_recovery_replay=run_macos_recovery_replay,
+        run_queue_cache_janitor=run_queue_cache_janitor,
+        diff_base_sha=inp.diff_base_sha,
+        signed_main_lint=signed_main_lint,
+        rust_lint_scope=rust_lint_scope,
+        is_pull_request=is_pull_request,
+        expected_head_sha=inp.expected_head_sha,
+        trusted_script_ref=inp.trusted_script_ref,
     )
 
 
@@ -1159,13 +1285,15 @@ def _event_action_and_label(event_text: str) -> EventMeta:
     )
 
 
-def _detect_path_selection(event_name: str, event_text: str) -> PathSelection:
+def _detect_path_selection(
+    event_name: str, changed_paths: list[str] | None
+) -> PathSelection:
     if parse_ci_event(event_name) not in (
         CiEventKind.PULL_REQUEST,
         CiEventKind.MERGE_GROUP,
     ):
         return PathSelection(docs_only=False, rust_changed=True, ui_changed=True)
-    return select_paths(event_name, changed_paths_for_event(event_name, event_text))
+    return select_paths(event_name, changed_paths)
 
 
 def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
@@ -1194,6 +1322,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--event-path", default="")
     parser.add_argument("--ref", default="")
     parser.add_argument("--github-output", default="")
+    parser.add_argument("--diff-base-sha", default="")
+    parser.add_argument("--candidate-sha", default="")
+    parser.add_argument("--github-sha", default="")
+    parser.add_argument("--rust-lint-scope", default="")
     args = parser.parse_args(argv)
 
     env = _env.snapshot()
@@ -1219,19 +1351,38 @@ def main(argv: list[str] | None = None) -> int:
     event_name = args.event_name.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_NAME)
     event_path = args.event_path.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_PATH)
     ref = args.ref.strip() or _resolve_env(env, EnvKey.GITHUB_REF)
+    github_sha = args.github_sha.strip() or _resolve_env(env, EnvKey.GITHUB_SHA)
+    candidate_sha = args.candidate_sha.strip() or env.get("CANDIDATE_SHA", "").strip()
     event_text = (
         Path(event_path).read_text(encoding="utf-8")
         if event_path and Path(event_path).is_file()
         else ""
     )
 
+    mode = parse_ci_mode(args.mode)
+    event_kind = parse_ci_event(event_name)
+    diff_base_sha = args.diff_base_sha.strip() or resolve_diff_base_sha(
+        event_name, event_text
+    )
+    need_paths = (
+        not args.docs_only.strip()
+        or not args.rust_changed.strip()
+        or not args.ui_changed.strip()
+        or not args.rust_lint_scope.strip()
+    )
+    changed: list[str] | None = None
+    if need_paths:
+        if event_kind in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
+            changed = changed_paths_for_event(event_name, event_text)
+        elif event_kind is CiEventKind.PUSH:
+            changed = changed_paths_for_push(event_text, diff_base_sha=diff_base_sha)
     detected: PathSelection | None = None
     if (
         not args.docs_only.strip()
         or not args.rust_changed.strip()
         or not args.ui_changed.strip()
     ):
-        detected = _detect_path_selection(event_name, event_text)
+        detected = _detect_path_selection(event_name, changed)
     meta = _event_action_and_label(event_text)
     docs_only = (
         parse_bool(args.docs_only)
@@ -1248,16 +1399,32 @@ def main(argv: list[str] | None = None) -> int:
         if args.ui_changed.strip()
         else (detected.ui_changed if detected is not None else True)
     )
+    lint_scope = (
+        parse_rust_lint_scope(args.rust_lint_scope)
+        if args.rust_lint_scope.strip()
+        else classify_rust_lint_scope(changed, mode=mode, event=event_kind)
+    )
     is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK, env)
     author_perm = _resolve_env(env, EnvKey.AUTHOR_PERMISSION).lower()
     is_external_pr = is_fork or (
         bool(author_perm) and author_perm not in {"admin", "maintain", "write"}
     )
     is_draft_pr = parse_bool(args.draft) if args.draft.strip() else meta.is_draft_pr
+    expected_head_sha = resolve_expected_head_sha(
+        event=event_kind,
+        event_text=event_text,
+        candidate_sha=candidate_sha,
+        github_sha=github_sha,
+    )
+    trusted_script_ref = resolve_trusted_script_ref(
+        event=event_kind,
+        event_text=event_text,
+        github_sha=github_sha,
+    )
     plan = compute_ci_plan(
         CiPlanInput(
-            mode=parse_ci_mode(args.mode),
-            event=parse_ci_event(event_name),
+            mode=mode,
+            event=event_kind,
             pr_action=meta.pr_action,
             pr_label=meta.pr_label,
             ref=ref,
@@ -1270,6 +1437,10 @@ def main(argv: list[str] | None = None) -> int:
             is_external_pr=is_external_pr,
             is_draft_pr=is_draft_pr,
             pr_labels=meta.pr_labels,
+            diff_base_sha=diff_base_sha,
+            expected_head_sha=expected_head_sha,
+            trusted_script_ref=trusted_script_ref,
+            rust_lint_scope=lint_scope,
         )
     )
     encoded = write_typed_plan(plan, Path(out) if out else None)

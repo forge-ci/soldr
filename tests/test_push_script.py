@@ -65,7 +65,7 @@ def test_hosted_lint_fallback_and_python_tests_are_separate_jobs() -> None:
     )
     jobs = workflow["jobs"]
     assert any(
-        step.get("run", "").endswith("ci/local_gate.py --lane lint")
+        "ci/local_gate.py --lane lint" in step.get("run", "")
         for step in jobs["lint"]["steps"]
     )
     assert "skip_lint" not in str(jobs["python-tests"])

@@ -272,6 +272,7 @@ def test_workflow_spec_checks_are_wired_into_local_gate_guards_lane() -> None:
         ".github/scripts/auto_release_workflow_spec.py --check",
         ".github/scripts/cache_budget_workflow_spec.py --check",
         ".github/scripts/_workflow_spec_dsl.py --check-all",
+        ".github/scripts/gha_workflow_ast.py --check-all",
     ):
         assert any(expected in cmd for cmd in joined), (
             f"missing {expected!r} in local_gate Lane.GUARDS"

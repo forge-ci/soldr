@@ -44,6 +44,8 @@ def _plan(
     npm_release_ref: str = "",
     ref: str = "refs/heads/main",
     macos_arm64_runner: str = "macos-15",
+    commit_sha: str = "",
+    event: str = "workflow_dispatch",
 ):
     return PLAN.compute_plan(
         PLAN.ReleasePlanInput(
@@ -57,6 +59,8 @@ def _plan(
             npm_release_ref=npm_release_ref,
             ref=ref,
             macos_arm64_runner=macos_arm64_runner,
+            commit_sha=commit_sha,
+            event=PLAN.parse_dispatch_event(event),
         )
     )
 
@@ -1201,3 +1205,107 @@ class TestPublishStageAndSmokeDiagnostics:
             "https://github.com/forge-ci/soldr/actions/runs/52077777777/attempts/1"
             in out
         )
+
+
+class TestGen043gTypedReleaseFields:
+    """GEN-043g (soldr#5798): typed ReleasePlan fields replace raw downstream
+    `github.event_name` / `inputs.*` decision expressions in `auto-release.yml`."""
+
+    def test_npm_recovery_sets_typed_refs_and_guards_dispatch_event(self) -> None:
+        dispatch_plan = _plan(
+            npm_release_ref=" v0.9.70 ",
+            commit_sha="a" * 40,
+            event="workflow_dispatch",
+        )
+        assert dispatch_plan.is_npm_recovery is True
+        assert dispatch_plan.npm_release_ref == "v0.9.70"
+        assert dispatch_plan.npm_checkout_ref == "refs/tags/v0.9.70"
+        assert dispatch_plan.use_explicit_npm_release_ref is True
+        assert dispatch_plan.run_promotion_gate is False
+        assert dispatch_plan.run_pypi_preflight is False
+
+        other_event_plan = _plan(
+            npm_release_ref="v0.9.70",
+            commit_sha="a" * 40,
+            event="push",
+        )
+        assert other_event_plan.is_npm_recovery is True
+        assert other_event_plan.npm_release_ref == "v0.9.70"
+        assert other_event_plan.npm_checkout_ref == "refs/tags/v0.9.70"
+        assert other_event_plan.use_explicit_npm_release_ref is False
+
+    def test_normal_and_promote_plans_emit_typed_checkout_and_gate_flags(self) -> None:
+        normal = _plan(
+            dry_run=False,
+            should_publish_pypi=True,
+            promote_run_id="",
+            commit_sha="b" * 40,
+        )
+        assert normal.npm_release_ref == ""
+        assert normal.npm_checkout_ref == "b" * 40
+        assert normal.use_explicit_npm_release_ref is False
+        assert normal.run_promotion_gate is False
+        assert normal.run_pypi_preflight is True
+
+        dry = _plan(
+            dry_run=True,
+            should_publish_pypi=True,
+            promote_run_id="987654",
+            commit_sha="c" * 40,
+        )
+        assert dry.promote_run_id == "987654"
+        assert dry.run_promotion_gate is True
+        assert dry.run_pypi_preflight is False
+        assert dry.npm_checkout_ref == "c" * 40
+
+    def test_cli_plan_emits_npm_recovery_and_commit_sha_fields(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out_recovery = tmp_path / "recovery.out"
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+        assert (
+            PLAN.main(
+                [
+                    "plan",
+                    "--npm-release-ref",
+                    "v0.9.70",
+                    "--commit-sha",
+                    "d" * 40,
+                    "--github-output",
+                    str(out_recovery),
+                ]
+            )
+            == 0
+        )
+        kv = dict(
+            line.split("=", 1)
+            for line in out_recovery.read_text(encoding="utf-8").splitlines()
+        )
+        payload = json.loads(kv["plan"])
+        assert payload["is_npm_recovery"] is True
+        assert payload["npm_release_ref"] == "v0.9.70"
+        assert payload["npm_checkout_ref"] == "refs/tags/v0.9.70"
+        assert payload["use_explicit_npm_release_ref"] is True
+        assert payload["run_promotion_gate"] is False
+
+        out_non_dispatch = tmp_path / "non_dispatch.out"
+        assert (
+            PLAN.main(
+                [
+                    "plan",
+                    "--npm-release-ref",
+                    "v0.9.70",
+                    "--event-name",
+                    "push",
+                    "--github-output",
+                    str(out_non_dispatch),
+                ]
+            )
+            == 0
+        )
+        kv2 = dict(
+            line.split("=", 1)
+            for line in out_non_dispatch.read_text(encoding="utf-8").splitlines()
+        )
+        payload2 = json.loads(kv2["plan"])
+        assert payload2["use_explicit_npm_release_ref"] is False

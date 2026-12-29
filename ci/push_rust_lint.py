@@ -111,6 +111,25 @@ class LintTool(Enum):
     DYLINT = "dylint"
 
 
+class RustLintScope(Enum):
+    """Typed Rust lint scope forwarded from `CiPlan` (GEN-043g)."""
+
+    SKIP_NO_RUST = "skip_no_rust"
+    HOST_ONLY = "host_only"
+    FULL_CROSS = "full_cross"
+
+
+# stringly: edge
+def parse_rust_lint_scope(raw: str) -> RustLintScope | None:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return None
+    for member in RustLintScope:
+        if member.value == cleaned:
+            return member
+    raise ValueError(f"unknown rust lint scope: {raw!r}")
+
+
 # stringly: edge
 def _tool_wire(tool: LintTool) -> str:
     return tool.value
@@ -455,15 +474,31 @@ def longest_first(
     return tuple(sorted(checks, key=lambda check: check_cost_rank(check, host)))
 
 
+def _without_cross_dylint(
+    checks: tuple[RustLintCheck, ...], host: str, note: str
+) -> SelectedChecks:
+    selected = tuple(
+        c for c in checks if not (c.tool is LintTool.DYLINT and c.target != host)
+    )
+    return SelectedChecks(
+        checks=selected,
+        skip_note=note,
+        skipped_count=len(checks) - len(selected),
+    )
+
+
 def select_checks(
     targets: list[str],
     host: str,
     root: Path,
     changed: list[str] | None,
+    *,
+    lint_scope: RustLintScope | None = None,
 ) -> SelectedChecks:
     """Filter redundant cross-target Dylint passes on proof (soldr#3787, #4519).
 
-    Host Clippy, all cross-target Clippy passes, and host Dylint always run.
+    Host Clippy, all cross-target Clippy passes, and host Dylint always run
+    unless `CiPlan` / diff proves no change reaches a Rust compile.
     """
     checks = tuple(
         rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
@@ -471,6 +506,24 @@ def select_checks(
     checks = longest_first(checks, host)
     if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):
         return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
+    if lint_scope is RustLintScope.SKIP_NO_RUST:
+        return SelectedChecks(
+            checks=(),
+            skip_note=(
+                "rust lint: SKIPPED (CiPlan rust_lint_scope=skip_no_rust) -- "
+                "no change reaches a Rust compile"
+            ),
+            skipped_count=len(checks),
+        )
+    if lint_scope is RustLintScope.FULL_CROSS:
+        return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
+    if lint_scope is RustLintScope.HOST_ONLY:
+        return _without_cross_dylint(
+            checks,
+            host,
+            "cross dylint: SKIPPED (CiPlan rust_lint_scope=host_only) -- "
+            "platform-cfg boundary keeps touched crates target-independent",
+        )
     if not reaches_rust_compile(changed):
         return SelectedChecks(
             checks=(),
@@ -483,18 +536,7 @@ def select_checks(
     reason = skip_reason(root, changed)
     if reason is None:
         return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
-    selected: list[RustLintCheck] = []
-    skipped = 0
-    for check in checks:
-        if check.tool is LintTool.DYLINT and check.target != host:
-            skipped += 1
-            continue
-        selected.append(check)
-    return SelectedChecks(
-        checks=tuple(selected),
-        skip_note=reason,
-        skipped_count=skipped,
-    )
+    return _without_cross_dylint(checks, host, reason)
 
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -1295,6 +1337,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="git base ref or commit SHA used to compute changed paths (soldr#5798)",
     )
+    parser.add_argument(
+        "--rust-lint-scope",
+        default="",
+        choices=("", "skip_no_rust", "host_only", "full_cross"),
+        help="typed Rust lint scope forwarded from CiPlan (GEN-043g)",
+    )
     return parser
 
 
@@ -1325,6 +1373,7 @@ def _resolve_changed_paths(root: Path, base_ref: str | None) -> list[str] | None
 def run_rust_lint(argv: list[str] | None = None) -> int:
     parsed = _build_parser().parse_args(argv if argv is not None else [])
     base_ref = _resolve_effective_base_ref(cast(str | None, parsed.base_ref))
+    lint_scope = parse_rust_lint_scope(cast(str, parsed.rust_lint_scope))
     targets = _declared_targets(Path("Cargo.toml"))
     host_info = run_captured(["soldr", "rustc", "-vV"])
     if host_info.returncode:
@@ -1346,7 +1395,11 @@ def run_rust_lint(argv: list[str] | None = None) -> int:
             f"push_rust_lint: base_ref={base_ref[:12]} changed={changed_count}",
             flush=True,
         )
-    plan = select_checks(targets, host, ROOT, changed)
+    plan = (
+        select_checks(targets, host, ROOT, changed)
+        if lint_scope is None
+        else select_checks(targets, host, ROOT, changed, lint_scope=lint_scope)
+    )
     if plan.skip_note is not None and plan.skipped_count:
         print(
             f"{plan.skip_note} [skipped {plan.skipped_count} check(s)]",

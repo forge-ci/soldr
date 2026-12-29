@@ -152,7 +152,7 @@ def test_soldr_wires_both_candidate_inputs_and_uploads_each_attempt():
         "  cancel-on-bootstrap-failure:", 1
     )[0]
     assert (
-        "EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}"
+        "EXPECTED_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').expected_head_sha }}"
         in job
     )
     assert "SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
