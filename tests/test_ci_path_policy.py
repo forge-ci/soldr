@@ -389,3 +389,421 @@ def test_cache_invalidation_fails_closed_false_on_schedule_dispatch_or_missing_d
     for event in ("pull_request", "merge_group", "push"):
         assert MODULE.select(event, None).cache_invalidation_expected is False
         assert MODULE.select(event, []).cache_invalidation_expected is False
+
+
+ALLOWED_SELECTOR_DOMAINS = frozenset(
+    {
+        "core",
+        "toolchain",
+        "sysroot",
+        "platform",
+        "broker",
+        "daemon",
+        "cargo",
+        "wheel",
+        "cache",
+    }
+)
+
+
+def _load_wheel_lane_policy_files() -> frozenset[str]:
+    script = (
+        Path(__file__).resolve().parents[1] / ".github/scripts/wheel_lane_policy.py"
+    )
+    spec = importlib.util.spec_from_file_location("wheel_lane_policy_for_test", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return frozenset(mod.WHEEL_FILES)
+
+
+def test_target_scope_defaults_frozen_and_helpers() -> None:
+    default = MODULE.TargetScope()
+    assert default.linux_gnu is False
+    assert default.linux_musl is False
+    assert default.windows_msvc is False
+    assert default.windows_gnu is False
+    assert default.macos is False
+    assert default.packaging_wheels is False
+    assert default.pep517 is False
+    assert default.smoke_gates is False
+    assert default.cross_shared is False
+    assert default.selector_domains == ()
+    assert default.any_target_family() is False
+    assert default.to_dict() == {
+        "linux_gnu": False,
+        "linux_musl": False,
+        "windows_msvc": False,
+        "windows_gnu": False,
+        "macos": False,
+        "packaging_wheels": False,
+        "pep517": False,
+        "smoke_gates": False,
+        "cross_shared": False,
+        "selector_domains": [],
+    }
+    attr = "macos"
+    with pytest.raises(AttributeError):
+        setattr(default, attr, True)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-fetch/src/fetch/alsa_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/xcb_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/libuuid_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/gnu_linux_toolchain.rs",
+        "crates/soldr-fetch/src/fetch/catalogue_linux_host.rs",
+        "crates/soldr-cli/src/target_lifecycle/gnu_bundle.rs",
+        ".github/scripts/assert_native_gnu_prepare.py",
+        ".github/scripts/glibc_container_smoke.py",
+        ".github/scripts/gnu_linux_toolchain_e2e.py",
+        ".github/scripts/verify_glibc_baseline.py",
+    ],
+)
+def test_classify_target_scope_linux_gnu(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.linux_gnu is True
+    assert scope.linux_musl is False
+    assert scope.windows_msvc is False
+    assert scope.windows_gnu is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert scope.any_target_family() is True
+    assert {"sysroot", "toolchain"}.issubset(scope.selector_domains)
+    assert set(scope.selector_domains).issubset(ALLOWED_SELECTOR_DOMAINS)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-fetch/src/fetch/musl_linux_toolchain.rs",
+        "crates/soldr-cli/src/musl_host.rs",
+        "crates/soldr-cli/src/target_lifecycle/musl_bundle.rs",
+        "ci/alpine_musl_host_e2e.py",
+        ".github/scripts/smoke_musl_binary.py",
+        ".github/scripts/smoke_musllinux_wheel.py",
+    ],
+)
+def test_classify_target_scope_linux_musl(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.linux_musl is True
+    assert scope.linux_gnu is False
+    assert scope.windows_msvc is False
+    assert scope.windows_gnu is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert {"sysroot", "toolchain"}.issubset(scope.selector_domains)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-platform/src/platform_linux.rs",
+        "crates/soldr-platform/src/platform_linux/fs/replace.rs",
+        "crates/soldr-platform/src/platform_linux/ipc/peer.rs",
+    ],
+)
+def test_classify_target_scope_linux_platform(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.linux_gnu is True
+    assert scope.linux_musl is True
+    assert scope.windows_msvc is False
+    assert scope.windows_gnu is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert "platform" in scope.selector_domains
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-fetch/src/fetch/xwin_cache.rs",
+        "crates/soldr-fetch/src/fetch/xwin_case_overlay.rs",
+        "crates/soldr-fetch/src/fetch/xwin_header_names.rs",
+        "crates/soldr-fetch/src/fetch/msvc_resources.rs",
+        "crates/soldr-fetch/src/fetch/msvc_toolset.rs",
+        "crates/soldr-cli/src/blessed_build_xwin.rs",
+        "crates/soldr-cli/src/cc_msvc_driver.rs",
+        "crates/soldr-cli/src/optimize_windows.rs",
+        "crates/soldr-cli-build/src/msvc_host.rs",
+        "crates/soldr-cli-build/src/msvc_host_tests.rs",
+        "crates/soldr-cli/tests/toolchain_env/msvc_host_discovery_windows.rs",
+        ".github/scripts/windows_msvc_cache_roundtrip.py",
+    ],
+)
+def test_classify_target_scope_windows_msvc(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.windows_msvc is True
+    assert scope.windows_gnu is False
+    assert scope.linux_gnu is False
+    assert scope.linux_musl is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert {"sysroot", "toolchain"}.issubset(scope.selector_domains)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-fetch/src/fetch/mingw_w64_gcc.rs",
+        ".github/scripts/win_gnu_link_smoke.py",
+    ],
+)
+def test_classify_target_scope_windows_gnu(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.windows_gnu is True
+    assert scope.windows_msvc is False
+    assert scope.linux_gnu is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert "toolchain" in scope.selector_domains
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-platform/src/platform_win.rs",
+        "crates/soldr-platform/src/platform_win/ipc/peer.rs",
+        "crates/soldr-cli/tests/cache_gc/windows_delete_semantics.rs",
+        "crates/soldr-cli/tests/guards/replay_nextest_windows.rs",
+        "crates/soldr-daemon/tests/daemon_integration/daemon_windows_pipe_peer.rs",
+    ],
+)
+def test_classify_target_scope_windows_platform(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.windows_msvc is True
+    assert scope.windows_gnu is True
+    assert scope.linux_gnu is False
+    assert scope.linux_musl is False
+    assert scope.macos is False
+    assert scope.cross_shared is False
+    assert "platform" in scope.selector_domains
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-platform/src/platform_macos.rs",
+        "crates/soldr-platform/src/platform_macos/fs/replace.rs",
+        "crates/soldr-fetch/src/fetch/apple_sdk.rs",
+        "crates/soldr-fetch/src/fetch/apple_sdk_tests.rs",
+        "crates/soldr-fetch/src/fetch/darwin_toolchain.rs",
+        "crates/soldr-fetch/src/fetch/darwin_toolchain_tests.rs",
+        "crates/soldr-cli/src/darwin_lld_config.rs",
+        "crates/soldr-cli/src/blessed_build/darwin_arch.rs",
+        "crates/soldr-cli/src/cargo_front_door/darwin_embed.rs",
+        ".github/scripts/provision_macos_objcopy.py",
+        ".github/scripts/verify_macos_min_version.py",
+    ],
+)
+def test_classify_target_scope_macos(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.macos is True
+    assert scope.linux_gnu is False
+    assert scope.linux_musl is False
+    assert scope.windows_msvc is False
+    assert scope.windows_gnu is False
+    assert scope.cross_shared is False
+    assert {"platform", "toolchain"}.issubset(scope.selector_domains)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pyproject.toml",
+        "src/soldr/__init__.py",
+        "src/soldr/_bundle_bins.py",
+        "crates/soldr-cli/src/wheel_cmd.rs",
+        "crates/soldr-cli/src/wheel_bundle.rs",
+        "crates/soldr-cli/src/wheel_stamp.rs",
+        "crates/soldr-cli/tests/fetch_tools/cli_wheel.rs",
+        ".github/scripts/build_release_wheel.py",
+        ".github/scripts/smoke_release_wheel.py",
+        ".github/scripts/install_soldr_maturin.py",
+    ],
+)
+def test_classify_target_scope_packaging_wheels(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.packaging_wheels is True
+    assert "wheel" in scope.selector_domains
+
+
+def test_classify_target_scope_covers_all_wheel_lane_policy_files() -> None:
+    wheel_files = _load_wheel_lane_policy_files()
+    assert wheel_files
+    for path in sorted(wheel_files):
+        scope = MODULE.classify_target_scope([path])
+        assert scope.packaging_wheels is True, path
+        assert "wheel" in scope.selector_domains, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/scripts/pep517_daemon_smoke.py",
+        ".github/scripts/source_wheel_shim_smoke.py",
+        "src/soldr/_pep517.py",
+        "src/soldr/_pep517_backend.py",
+        "pyproject.toml",
+    ],
+)
+def test_classify_target_scope_pep517(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.pep517 is True
+    assert "wheel" in scope.selector_domains
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "install.sh",
+        ".github/workflows/setup-soldr-action.yml",
+        ".github/workflows/cook-size-gate.yml",
+        "crates/soldr-cli/src/cook.rs",
+        "crates/soldr-cli/src/cook_watchdog.rs",
+    ],
+)
+def test_classify_target_scope_smoke_gates(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.smoke_gates is True
+    assert "cache" in scope.selector_domains
+
+
+def test_vendored_install_sh_does_not_trigger_smoke_gates() -> None:
+    scope = MODULE.classify_target_scope(["_vender/zccache/install.sh"])
+    assert scope.smoke_gates is False
+    assert "cache" in scope.selector_domains
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/soldr-fetch/src/fetch/syslib_common.rs",
+        "crates/soldr-fetch/src/fetch/toolchain_assets.rs",
+        "crates/soldr-cli/src/blessed_build.rs",
+        "crates/soldr-cli/src/target_lifecycle.rs",
+        "crates/soldr-fetch/src/fetch/openssl_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/sqlite_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/zlib_ng_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/zstd_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/bzip2_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/lzma_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/mimalloc_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/python_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/future_new_sysroot.rs",
+        ".github/workflows/_ci-cross-build-linux.yml",
+        ".github/workflows/_ci-target-run.yml",
+        "ci/canonical-targets.json",
+        "ci/target-run-ownership.json",
+    ],
+)
+def test_classify_target_scope_cross_shared(path: str) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.cross_shared is True
+    assert scope.any_target_family() is True
+    assert {"sysroot", "toolchain"}.issubset(scope.selector_domains)
+
+
+def test_classify_target_scope_shared_platform_and_workspace_manifests_fail_closed() -> (
+    None
+):
+    platform_shared = MODULE.classify_target_scope(["crates/soldr-platform/src/lib.rs"])
+    assert platform_shared.cross_shared is True
+    assert "platform" in platform_shared.selector_domains
+
+    for root_manifest in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+        scope = MODULE.classify_target_scope([root_manifest])
+        assert scope.cross_shared is True, root_manifest
+        assert {"core", "toolchain"}.issubset(scope.selector_domains), root_manifest
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_domains"),
+    [
+        ("README.md", ()),
+        ("docs/API.md", ()),
+        ("crates/soldr-core/src/core/env_keys.rs", ("core",)),
+        ("crates/soldr-cli/src/broker_server.rs", ("broker",)),
+        ("crates/soldr-daemon/src/lib.rs", ("daemon",)),
+        ("crates/soldr-cache/src/cache_lib/save.rs", ("cache",)),
+        ("crates/soldr-cli/src/cargo_front_door/mod.rs", ("cargo",)),
+    ],
+)
+def test_classify_target_scope_portable_and_docs_paths_stay_scoped(
+    path: str, expected_domains: tuple[str, ...]
+) -> None:
+    scope = MODULE.classify_target_scope([path])
+    assert scope.any_target_family() is False
+    assert scope.selector_domains == expected_domains
+
+
+def test_classify_target_scope_fail_closed_on_empty_or_malformed_inputs() -> None:
+    expected = MODULE.TargetScope.fail_closed()
+    assert expected.linux_gnu is True
+    assert expected.linux_musl is True
+    assert expected.windows_msvc is True
+    assert expected.windows_gnu is True
+    assert expected.macos is True
+    assert expected.packaging_wheels is True
+    assert expected.pep517 is True
+    assert expected.smoke_gates is True
+    assert expected.cross_shared is True
+    assert expected.selector_domains == tuple(sorted(ALLOWED_SELECTOR_DOMAINS))
+    assert expected.any_target_family() is True
+
+    assert MODULE.classify_target_scope([]) == expected
+    assert MODULE.classify_target_scope(()) == expected
+    assert MODULE.classify_target_scope(p for p in []) == expected
+    assert MODULE.classify_target_scope([""]) == expected
+    assert MODULE.classify_target_scope(["./"]) == expected
+    assert MODULE.classify_target_scope(["   "]) == expected
+    assert MODULE.classify_target_scope(["README.md", ""]) == expected
+
+
+def test_classify_target_scope_is_deterministic_normalized_and_order_independent() -> (
+    None
+):
+    paths_a = [
+        r".\crates\soldr-fetch\src\fetch\mingw_w64_gcc.rs",
+        "crates/soldr-cli/src/musl_host.rs",
+        "install.sh",
+        "crates/soldr-cli/src/musl_host.rs",
+    ]
+    paths_b = [
+        "INSTALL.SH",
+        "crates/soldr-cli/src/musl_host.rs",
+        "crates/soldr-fetch/src/fetch/mingw_w64_gcc.rs",
+    ]
+    scope_a = MODULE.classify_target_scope(paths_a)
+    scope_b = MODULE.classify_target_scope(iter(paths_b))
+    assert scope_a == scope_b
+    assert scope_a.windows_gnu is True
+    assert scope_a.linux_musl is True
+    assert scope_a.smoke_gates is True
+    assert scope_a.linux_gnu is False
+    assert scope_a.macos is False
+    assert scope_a.selector_domains == ("cache", "sysroot", "toolchain")
+    assert list(scope_a.selector_domains) == sorted(set(scope_a.selector_domains))
+
+
+def test_select_preserves_output_lines_and_populates_target_scope() -> None:
+    scoped = MODULE.select(
+        "pull_request", ["crates/soldr-fetch/src/fetch/mingw_w64_gcc.rs"]
+    )
+    assert scoped.output_lines() == (
+        "docs_only=false",
+        "rust_changed=true",
+        "ui_changed=false",
+        "cache_invalidation_expected=false",
+    )
+    assert scoped.target_scope.windows_gnu is True
+    assert scoped.target_scope.windows_msvc is False
+
+    fail_closed = MODULE.select("push", ["README.md"])
+    assert fail_closed.target_scope == MODULE.TargetScope.fail_closed()
+
+    empty_diff = MODULE.select("pull_request", None)
+    assert empty_diff.target_scope == MODULE.TargetScope.fail_closed()
