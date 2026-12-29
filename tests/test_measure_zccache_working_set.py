@@ -455,3 +455,76 @@ def test_main_prunes_only_when_asked(tmp_path: Path, capsys) -> None:
     assert "Pruned dead version trees before the save: `v1.13.21`" in (
         capsys.readouterr().out
     )
+
+
+def test_prune_removes_untouched_legacy_daemon_state_dirs_when_schema_store_is_live(
+    tmp_path: Path,
+) -> None:
+    """soldr#5798: prune untouched pre-#5474 `embedded-v1-soldr-daemon-*` dirs
+    once `embedded-v1-schema-*` is live, even when both share `v1.15.29`."""
+    store = tmp_path / "daemon-state"
+    schema_hit = store / "embedded-v1-schema-p26-c1" / "v1.15.29" / "artifacts" / "hit"
+    schema_cold = (
+        store / "embedded-v1-schema-p26-c1" / "v1.15.29" / "artifacts" / "cold"
+    )
+    legacy_a = (
+        store
+        / "embedded-v1-soldr-daemon-4d23b3b6"
+        / "v1.15.29"
+        / "logs"
+        / "compile_journal.jsonl"
+    )
+    legacy_b = (
+        store / "embedded-v1-soldr-daemon-db6a0c2d" / "v1.15.29" / "artifacts" / "stale"
+    )
+    _file(schema_hit, 100)
+    _file(schema_cold, 50)
+    _file(legacy_a, 300)
+    _file(legacy_b, 400)
+
+    since = _after_marker()
+    os.link(schema_hit, tmp_path / "materialized")
+    walk = measure.walk_store(store, since)
+
+    pruned = measure.prune_dead_legacy_daemon_state_dirs(store, since, walk)
+
+    assert pruned == [
+        measure.PrunedTree("embedded-v1-soldr-daemon-4d23b3b6", 300),
+        measure.PrunedTree("embedded-v1-soldr-daemon-db6a0c2d", 400),
+    ]
+    assert not (store / "embedded-v1-soldr-daemon-4d23b3b6").exists()
+    assert not (store / "embedded-v1-soldr-daemon-db6a0c2d").exists()
+    assert schema_hit.exists() and schema_cold.exists()
+
+
+def test_prune_legacy_daemon_state_keeps_touched_legacy_dir_and_untouched_schema(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "daemon-state"
+    schema_cold = (
+        store / "embedded-v1-schema-p26-c1" / "v1.15.29" / "artifacts" / "cold"
+    )
+    legacy_live = (
+        store / "embedded-v1-soldr-daemon-live" / "v1.15.29" / "artifacts" / "used"
+    )
+    legacy_dead = (
+        store / "embedded-v1-soldr-daemon-dead" / "v1.15.29" / "artifacts" / "old"
+    )
+    _file(schema_cold, 50)
+    _file(legacy_live, 100)
+    _file(legacy_dead, 200)
+
+    # Case 1: legacy dir was touched, schema dir was NOT touched -> prune nothing.
+    since = _after_marker()
+    os.link(legacy_live, tmp_path / "materialized-legacy")
+    walk = measure.walk_store(store, since)
+    assert not measure.prune_dead_legacy_daemon_state_dirs(store, since, walk)
+    assert (store / "embedded-v1-soldr-daemon-dead").exists()
+
+    # Case 2: both schema dir AND legacy_live touched -> prune ONLY legacy_dead.
+    os.link(schema_cold, tmp_path / "materialized-schema")
+    walk_both = measure.walk_store(store, since)
+    pruned = measure.prune_dead_legacy_daemon_state_dirs(store, since, walk_both)
+    assert pruned == [measure.PrunedTree("embedded-v1-soldr-daemon-dead", 200)]
+    assert (store / "embedded-v1-soldr-daemon-live").exists()
+    assert not (store / "embedded-v1-soldr-daemon-dead").exists()

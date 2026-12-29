@@ -57,9 +57,12 @@ async fn stage_exit_code(
     stage: &Stage,
     status: std::process::ExitStatus,
 ) -> i32 {
-    super::super::audit_policy::effective_exit_code_async(&stage.name, exit_code(status), || {
-        spawner.audit_finding_blocks(stage)
-    })
+    super::super::audit_policy::effective_exit_code_async(
+        &stage.name,
+        exit_code(status),
+        || spawner.audit_finding_blocks(stage),
+        || spawner.emit_non_blocking_audit_warning(),
+    )
     .await
 }
 

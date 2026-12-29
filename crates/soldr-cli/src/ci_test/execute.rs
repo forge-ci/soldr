@@ -245,6 +245,11 @@ trait StageSpawner {
     async fn audit_finding_blocks(&self, stage: &Stage) -> bool {
         super::audit_policy::finding_blocks_in(std::path::Path::new(&stage.working_directory)).await
     }
+
+    /// soldr#5798: report a non-blocking `cargo-audit` finding. Default is a
+    /// no-op so unit-test spawners never emit `::warning::` workflow commands
+    /// into captured test stderr under GitHub Actions.
+    fn emit_non_blocking_audit_warning(&self) {}
 }
 
 impl StageSpawner for StageCommandFactory {
@@ -256,6 +261,14 @@ impl StageSpawner for StageCommandFactory {
         self.receipt_collector
             .lock()
             .record(stage_name, duration_ms, exit_code);
+    }
+
+    fn emit_non_blocking_audit_warning(&self) {
+        super::audit_policy::emit_non_blocking_warning_once(
+            &self.audit_warning_emitted,
+            crate::core::foreign_flag("GITHUB_ACTIONS"),
+            |line| eprintln!("{line}"),
+        );
     }
 }
 
@@ -429,6 +442,7 @@ struct StageCommandFactory {
     ci_test_report_path: PathBuf,
     receipt_collector: crate::platform::sync::Mutex<super::render::ReceiptCollector>,
     nextest_admission: super::test_pressure::NextestAdmission,
+    audit_warning_emitted: std::sync::atomic::AtomicBool,
 }
 
 /// What `prepare_dylint` resolves for every Dylint stage.
@@ -545,6 +559,7 @@ impl StageCommandFactory {
                 &report_dir,
                 plan.test_admission.clone(),
             ),
+            audit_warning_emitted: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

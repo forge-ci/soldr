@@ -18,11 +18,44 @@
 //! checkout, a missing base ref), a finding blocks.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The ci-test stage this policy scopes.
 pub(super) const AUDIT_STAGE: &str = "cargo-audit";
 
 const DEFAULT_BASE_REF: &str = "origin/main";
+
+/// Human-readable body for a non-blocking `cargo-audit` warning (soldr#3785,
+/// soldr#4134).
+pub(super) const NON_BLOCKING_WARNING_BODY: &str = "cargo audit reported advisories, \
+    but this change touches no Cargo.lock/Cargo.toml, so it does not block \
+    (soldr#3785, soldr#4134). It blocks on main, on release candidates, and \
+    on any PR that changes dependencies.";
+
+/// Render the non-blocking `cargo-audit` warning. Only emit a GitHub Actions
+/// `::warning::` workflow command when running under GitHub Actions so local
+/// runs and unit tests never produce spurious PR annotations (soldr#5798).
+pub(super) fn render_non_blocking_warning(github_actions: bool) -> String {
+    if github_actions {
+        format!("::warning::{NON_BLOCKING_WARNING_BODY}")
+    } else {
+        format!("soldr ci-test: warning: {NON_BLOCKING_WARNING_BODY}")
+    }
+}
+
+/// Emit the non-blocking `cargo-audit` warning at most once per `ci-test` run
+/// (soldr#5798). Returns `true` when this call emitted the warning.
+pub(super) fn emit_non_blocking_warning_once(
+    emitted: &AtomicBool,
+    github_actions: bool,
+    emit: impl FnOnce(&str),
+) -> bool {
+    if emitted.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    emit(&render_non_blocking_warning(github_actions));
+    true
+}
 
 pub(super) fn is_dependency_manifest(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
@@ -42,18 +75,19 @@ pub(super) fn finding_blocks(event: Option<&str>, changed: Option<&[String]>) ->
 }
 
 /// The stage's effective exit code: a failing `cargo-audit` whose finding does
-/// not block under soldr#3785 is reported and mapped to success. `blocks` is
-/// consulted only for a failing audit stage.
+/// not block under soldr#3785 is reported via `on_non_blocking_warning` and
+/// mapped to success. `blocks` is consulted only for a failing audit stage.
 #[cfg(test)]
-pub(super) fn effective_exit_code(stage: &str, code: i32, blocks: impl FnOnce() -> bool) -> i32 {
+pub(super) fn effective_exit_code(
+    stage: &str,
+    code: i32,
+    blocks: impl FnOnce() -> bool,
+    on_non_blocking_warning: impl FnOnce(),
+) -> i32 {
     if stage != AUDIT_STAGE || code == 0 || blocks() {
         return code;
     }
-    eprintln!(
-        "::warning::cargo audit reported advisories, but this change touches no \
-         Cargo.lock/Cargo.toml, so it does not block (soldr#3785, soldr#4134). It \
-         blocks on main, on release candidates, and on any PR that changes dependencies."
-    );
+    on_non_blocking_warning();
     0
 }
 
@@ -63,6 +97,7 @@ pub(super) async fn effective_exit_code_async<Fut>(
     stage: &str,
     code: i32,
     blocks: impl FnOnce() -> Fut,
+    on_non_blocking_warning: impl FnOnce(),
 ) -> i32
 where
     Fut: std::future::Future<Output = bool>,
@@ -70,11 +105,7 @@ where
     if stage != AUDIT_STAGE || code == 0 || blocks().await {
         return code;
     }
-    eprintln!(
-        "::warning::cargo audit reported advisories, but this change touches no \
-         Cargo.lock/Cargo.toml, so it does not block (soldr#3785, soldr#4134). It \
-         blocks on main, on release candidates, and on any PR that changes dependencies."
-    );
+    on_non_blocking_warning();
     0
 }
 

@@ -232,6 +232,104 @@ def prune_dead_version_dirs(walk: Walk) -> list[PrunedTree]:
     return pruned
 
 
+LEGACY_DAEMON_STATE_PREFIX = "embedded-v1-soldr-daemon-"
+SCHEMA_DAEMON_STATE_PREFIX = "embedded-v1-schema-"
+
+
+@dataclasses.dataclass(frozen=True)
+class DirUsage:
+    """Regular-file footprint and touched-file count under one directory."""
+
+    total_bytes: int
+    touched_files: int
+
+
+@dataclasses.dataclass(frozen=True)
+class DaemonStateScan:
+    """Direct child directory classification under ``daemon-state/``."""
+
+    schema_live: bool
+    legacy_candidates: tuple[pathlib.Path, ...]
+
+
+def _dir_usage_since(directory: pathlib.Path, since: float) -> DirUsage:
+    """Return regular-file footprint and touched count under ``directory``."""
+    total_bytes = 0
+    touched_files = 0
+    seen: set[InodeKey] = set()
+    for dirpath, _dirnames, filenames in os.walk(directory):
+        for name in filenames:
+            path = pathlib.Path(dirpath) / name
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            inode = InodeKey(info.st_dev, info.st_ino)
+            if inode in seen:
+                continue
+            seen.add(inode)
+            total_bytes += info.st_size
+            if max(info.st_atime, info.st_ctime, info.st_mtime) >= since:
+                touched_files += 1
+    return DirUsage(total_bytes=total_bytes, touched_files=touched_files)
+
+
+def _collect_daemon_state_dirs(store: pathlib.Path, since: float) -> DaemonStateScan:
+    """Classify direct child directories under ``store``."""
+    try:
+        entries = sorted(store.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return DaemonStateScan(schema_live=False, legacy_candidates=())
+    schema_live = False
+    legacy_candidates: list[pathlib.Path] = []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if entry.name.startswith(SCHEMA_DAEMON_STATE_PREFIX):
+            usage = _dir_usage_since(entry, since)
+            schema_live = schema_live or usage.touched_files > 0
+        elif entry.name.startswith(LEGACY_DAEMON_STATE_PREFIX):
+            legacy_candidates.append(entry)
+    return DaemonStateScan(
+        schema_live=schema_live, legacy_candidates=tuple(legacy_candidates)
+    )
+
+
+def prune_dead_legacy_daemon_state_dirs(
+    store: pathlib.Path, since: float, walk: Walk
+) -> list[PrunedTree]:
+    """Remove untouched pre-#5474 ``embedded-v1-soldr-daemon-*`` dirs once a
+    schema-keyed ``embedded-v1-schema-*`` store is live (soldr#5798).
+
+    ``prune_dead_version_dirs`` groups by zccache version (e.g. ``v1.15.29``),
+    so dead legacy generation dirs that share the live zccache version were
+    never pruned and remained beside ``embedded-v1-schema-*``. Only prunes when
+    the overall measurement is valid, at least one ``embedded-v1-schema-*`` dir
+    was touched since ``since``, and the legacy candidate itself had zero files
+    touched since ``since``.
+    """
+    if not measurement_is_valid(walk) or not store.is_dir():
+        return []
+    scan = _collect_daemon_state_dirs(store, since)
+    if not scan.schema_live or not scan.legacy_candidates:
+        return []
+
+    pruned: list[PrunedTree] = []
+    for candidate in scan.legacy_candidates:
+        usage = _dir_usage_since(candidate, since)
+        if usage.touched_files > 0:
+            continue
+        try:
+            shutil.rmtree(candidate)
+        except OSError as error:
+            print(f"could not prune legacy {candidate}: {error}", file=sys.stderr)
+            continue
+        pruned.append(PrunedTree(candidate.name, usage.total_bytes))
+    return pruned
+
+
 def working_set_verdict(walk: Walk, cap_bytes: int) -> str:
     if walk.total_files == 0:
         return "store is empty: nothing to measure"
@@ -563,8 +661,10 @@ def main(argv: list[str] | None = None) -> int:
         walk = walk_store(args.store, since)
         verdict = working_set_verdict(walk, cap_bytes)
     pruned = None
-    if walk is not None and args.prune_dead_version_dirs:
-        pruned = prune_dead_version_dirs(walk)
+    if walk is not None and since is not None and args.prune_dead_version_dirs:
+        pruned = prune_dead_version_dirs(walk) + prune_dead_legacy_daemon_state_dirs(
+            args.store, since, walk
+        )
     trial = None
     if (
         args.trial == "true"

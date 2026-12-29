@@ -9,6 +9,7 @@ one silently, and a lane would then skip work its inputs can reach.
 
 from __future__ import annotations
 
+import json
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -96,6 +97,8 @@ class BaseRefConfig:
     base: str = "main"
     base_sha: str | None = None
     is_remote_gate: bool = False
+    explicit_base: str | None = None
+    base_explicit: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> BaseRefConfig:
@@ -104,11 +107,11 @@ class BaseRefConfig:
             if env is not None
             else _env.get(EnvKey.SOLDR_PUSH_REMOTE, "")
         ).strip() or "origin"
-        base = (
+        raw_base = (
             env.get(EnvKey.SOLDR_PUSH_BASE.value, "")
             if env is not None
             else _env.get(EnvKey.SOLDR_PUSH_BASE, "")
-        ).strip() or "main"
+        ).strip()
         raw_base_sha = (
             env.get(EnvKey.BASE_SHA.value, "")
             if env is not None
@@ -116,9 +119,10 @@ class BaseRefConfig:
         ).strip()
         return cls(
             remote=remote,
-            base=base,
+            base=raw_base or "main",
             base_sha=raw_base_sha or None,
             is_remote_gate=_env.flag(EnvKey.SOLDR_REMOTE_GATE, env),
+            base_explicit=bool(raw_base),
         )
 
 
@@ -126,31 +130,124 @@ def _is_full_commit_sha(value: str) -> bool:
     return len(value) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in value)
 
 
+@dataclass(frozen=True)
+class GitHubEventBase:
+    """Base commit SHAs parsed from a GitHub Actions event JSON file."""
+
+    merge_group_base_sha: str | None = None
+    push_before_sha: str | None = None
+
+
+def parse_github_event_base(path: Path) -> GitHubEventBase:
+    """Parse base SHAs from a GitHub Actions event JSON file at the boundary."""
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return GitHubEventBase()
+    if not isinstance(payload, dict):
+        return GitHubEventBase()
+    mapping = cast(dict[str, object], payload)
+    mg = mapping.get("merge_group")
+    raw_mg = (
+        cast(dict[str, object], mg).get("base_sha") if isinstance(mg, dict) else None
+    )
+    raw_before = mapping.get("before")
+    return GitHubEventBase(
+        merge_group_base_sha=raw_mg.strip()
+        if isinstance(raw_mg, str) and raw_mg.strip()
+        else None,
+        push_before_sha=raw_before.strip()
+        if isinstance(raw_before, str) and raw_before.strip()
+        else None,
+    )
+
+
+def resolve_merge_group_base_sha(env: Mapping[str, str] | None = None) -> str | None:
+    """Resolve merge-queue base SHA from BASE_SHA or GITHUB_EVENT_PATH (soldr#5554)."""
+    env_base = (
+        env.get(EnvKey.BASE_SHA.value, "")
+        if env is not None
+        else _env.get(EnvKey.BASE_SHA, "")
+    ).strip()
+    if env_base:
+        return env_base
+    event_path = (
+        env.get(EnvKey.GITHUB_EVENT_PATH.value, "")
+        if env is not None
+        else _env.get(EnvKey.GITHUB_EVENT_PATH, "")
+    ).strip()
+    return (
+        parse_github_event_base(Path(event_path)).merge_group_base_sha
+        if event_path
+        else None
+    )
+
+
+def resolve_push_before_sha(
+    root: Path, env: Mapping[str, str] | None = None
+) -> str | None:
+    """Resolve `before` SHA from GitHub push event payload if a valid ancestor."""
+    event_path = (
+        env.get(EnvKey.GITHUB_EVENT_PATH.value, "")
+        if env is not None
+        else _env.get(EnvKey.GITHUB_EVENT_PATH, "")
+    ).strip()
+    before = (
+        parse_github_event_base(Path(event_path)).push_before_sha
+        if event_path
+        else None
+    )
+    if before is None or not _is_full_commit_sha(before) or set(before) == {"0"}:
+        return None
+    try:
+        git = GitClient(root)
+        resolved = git.rev_parse(Revision(before))
+        return (
+            resolved
+            if git.merge_base(Revision(resolved), Revision("HEAD")).value == resolved
+            else None
+        )
+    except (GitError, ValueError, OSError):
+        return None
+
+
+def _append_ref_variants(candidates: list[str], ref: str, remote: str) -> None:
+    cleaned = ref.strip()
+    if not cleaned:
+        return
+    if _is_full_commit_sha(cleaned) or cleaned.startswith("refs/"):
+        candidates.append(cleaned)
+    elif "/" in cleaned:
+        candidates.append(cleaned)
+        if remote and not cleaned.startswith(f"{remote}/"):
+            candidates.append(f"{remote}/{cleaned}")
+    else:
+        if remote:
+            candidates.append(f"{remote}/{cleaned}")
+        candidates.append(cleaned)
+
+
 def candidate_base_refs(
     config: BaseRefConfig, *, detached_head: bool = False
 ) -> tuple[str, ...]:
     """Pure ordered fallback list of git refs to resolve merge-base against.
 
-    Honors configured `SOLDR_PUSH_REMOTE`/`SOLDR_PUSH_BASE` and `BASE_SHA`
-    first, falls back to `origin/main`, and — ONLY when detached inside a
-    remote gate unit (`SOLDR_REMOTE_GATE=1`) — falls back to `HEAD~1`.
+    Honors explicit `--base-ref`, explicit `SOLDR_PUSH_REMOTE`/`SOLDR_PUSH_BASE`,
+    and `BASE_SHA` BEFORE falling back to default `origin/main` (soldr#5798),
+    and — ONLY when detached inside a remote gate unit (`SOLDR_REMOTE_GATE=1`)
+    — falls back to `HEAD~1`.
     """
     candidates: list[str] = []
     base = config.base.strip()
     remote = config.remote.strip()
-    if base:
-        if _is_full_commit_sha(base) or base.startswith("refs/"):
-            candidates.append(base)
-        elif "/" in base:
-            candidates.append(base)
-            if remote and not base.startswith(f"{remote}/"):
-                candidates.append(f"{remote}/{base}")
-        else:
-            if remote:
-                candidates.append(f"{remote}/{base}")
-            candidates.append(base)
+    if config.explicit_base:
+        _append_ref_variants(candidates, config.explicit_base, remote)
+    if config.base_explicit and base:
+        _append_ref_variants(candidates, base, remote)
     if config.base_sha:
         candidates.append(config.base_sha)
+    if not config.base_explicit and base:
+        _append_ref_variants(candidates, base, remote)
     candidates.append("origin/main")
     if config.is_remote_gate and detached_head:
         candidates.append("HEAD~1")

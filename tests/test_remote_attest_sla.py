@@ -491,3 +491,57 @@ def test_push_emits_sla_warning_when_remote_offload_exceeds_120s(
     assert "attest-sla [remote-dell]: total=145.00s" in err
     assert "WARNING [SLA BREACH forge-ci/soldr#5479]" in err
     assert "remote_gate_run (143.00s)" in err
+
+
+def test_candidate_base_refs_prefers_explicit_base_and_base_sha_over_default_origin_main(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """forge-ci/soldr#5798 Item #13: on main push (HEAD == origin/main) and
+    merge_group, explicit --base-ref and BASE_SHA must take precedence over
+    the default origin/main fallback so changed_paths never returns []."""
+    graph = _load_ci(monkeypatch, "ci/crate_graph.py", "soldr_crate_graph_5798")
+
+    # BASE_SHA without explicit SOLDR_PUSH_BASE must come before origin/main.
+    base_sha = "b" * 40
+    from_base_sha = graph.BaseRefConfig.from_env({"BASE_SHA": base_sha})
+    candidates = graph.candidate_base_refs(from_base_sha, detached_head=False)
+    assert candidates.index(base_sha) < candidates.index("origin/main")
+
+    # Explicit --base-ref takes highest precedence even over SOLDR_PUSH_BASE.
+    explicit_sha = "c" * 40
+    with_explicit = graph.BaseRefConfig(
+        remote="origin",
+        base="main",
+        base_sha=base_sha,
+        explicit_base=explicit_sha,
+    )
+    assert graph.candidate_base_refs(with_explicit, detached_head=False)[0] == (
+        explicit_sha
+    )
+
+    # Real git repo simulating a push to main where origin/main == HEAD.
+    git(repo, "checkout", "-q", "-b", "main")
+    (repo / "README.md").write_text("v1\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-qm", "parent")
+    parent_sha = git(repo, "rev-parse", "HEAD").strip()
+
+    bare = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(bare))
+    git(repo, "remote", "add", "origin", str(bare))
+
+    target_file = repo / "crates" / "soldr-cli" / "src" / "lib.rs"
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    target_file.write_text("pub fn main_push() {}\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "merge non-platform change")
+    git(repo, "push", "-q", "origin", "main")
+
+    # origin/main == HEAD, so BASE_SHA and explicit_base must recover the diff.
+    assert graph.changed_paths(
+        repo, config=graph.BaseRefConfig.from_env({"BASE_SHA": parent_sha})
+    ) == ["crates/soldr-cli/src/lib.rs"]
+    assert graph.changed_paths(
+        repo,
+        config=graph.BaseRefConfig(explicit_base=parent_sha),
+    ) == ["crates/soldr-cli/src/lib.rs"]
