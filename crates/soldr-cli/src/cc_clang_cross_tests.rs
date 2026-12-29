@@ -198,10 +198,9 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
     )
     .unwrap();
     let (cc, _) = write_drivers(&paths, TargetTriple::X86_64_PC_WINDOWS_MSVC, &bin, &spec).unwrap();
-    let output = std::process::Command::new(&cc)
-        .args(["--driver-mode=cl", "/c", "probe.c", "/Foprobe.obj"])
-        .output()
-        .unwrap();
+    let mut command = std::process::Command::new(&cc);
+    command.args(["--driver-mode=cl", "/c", "probe.c", "/Foprobe.obj"]);
+    let output = soldr_core::test_util::output_staged(&mut command).unwrap();
     assert!(output.status.success());
     let args = String::from_utf8(output.stdout).unwrap();
     assert!(args.contains("/imsvc"), "{args}");
@@ -212,10 +211,9 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
         .unwrap()
         .join("x86_64-pc-windows-msvc-clang-cl")
         .is_file());
-    let linker = std::process::Command::new(cc.parent().unwrap().join("lld-link"))
-        .args(["/dll", "probe.obj"])
-        .output()
-        .unwrap();
+    let mut linker_cmd = std::process::Command::new(cc.parent().unwrap().join("lld-link"));
+    linker_cmd.args(["/dll", "probe.obj"]);
+    let linker = soldr_core::test_util::output_staged(&mut linker_cmd).unwrap();
     assert!(linker.status.success());
     let linker_args = String::from_utf8(linker.stdout).unwrap();
     assert!(linker_args.contains("/LIBPATH:"));
@@ -327,21 +325,19 @@ fn real_clang_cl_config_keeps_libpaths_out_of_compile_only_inputs() {
     .unwrap();
     let input = temp.path().join("probe.c");
     std::fs::write(&input, "int probe(void) { return 42; }\n").unwrap();
-    let compile = std::process::Command::new(&driver)
-        .args(["-###", "/c", "/Foprobe.obj"])
-        .arg(&input)
-        .output()
-        .unwrap();
+    let mut compile_cmd = std::process::Command::new(&driver);
+    compile_cmd.args(["-###", "/c", "/Foprobe.obj"]).arg(&input);
+    let compile = soldr_core::test_util::output_staged(&mut compile_cmd).unwrap();
     assert!(
         compile.status.success(),
         "{}",
         String::from_utf8_lossy(&compile.stderr)
     );
-    let link = std::process::Command::new(&driver)
+    let mut link_cmd = std::process::Command::new(&driver);
+    link_cmd
         .args(["-###", "/LD", "/clang:-nostdlib"])
-        .arg(input)
-        .output()
-        .unwrap();
+        .arg(input);
+    let link = soldr_core::test_util::output_staged(&mut link_cmd).unwrap();
     assert!(
         link.status.success(),
         "{}",
@@ -507,10 +503,9 @@ fn cross_mount_exdev_cc_driver_binutils_use_symlinks_under_5_mib_and_execute() {
         crate::platform::fs::links::is_link_or_reparse(&std::fs::symlink_metadata(&ar).unwrap()),
         "llvm-ar should be a symlink into the lower LLVM dir"
     );
-    let out = std::process::Command::new(&ar)
-        .args(["rcs", "libdemo.a"])
-        .output()
-        .expect("execute symlinked llvm-ar");
+    let mut ar_cmd = std::process::Command::new(&ar);
+    ar_cmd.args(["rcs", "libdemo.a"]);
+    let out = soldr_core::test_util::output_staged(&mut ar_cmd).expect("execute symlinked llvm-ar");
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ARGS=rcs libdemo.a"), "{stdout}");

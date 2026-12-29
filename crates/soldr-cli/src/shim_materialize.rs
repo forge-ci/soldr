@@ -210,7 +210,10 @@ fn symlink_or_copy(
     if let Ok(linked) = materialize_symlink(ops, source, target) {
         return Ok(Some(linked));
     }
-    ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    {
+        let _write = crate::core::spawn_exclusion::write_exclusive();
+        ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    }
     Ok(None)
 }
 
@@ -289,7 +292,10 @@ pub(crate) fn place_file(
         return Ok(mode);
     }
     let _ = std::fs::remove_file(tmp);
-    ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    {
+        let _write = crate::core::spawn_exclusion::write_exclusive();
+        ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    }
     Ok(LINK_MODE_COPY)
 }
 
@@ -433,6 +439,7 @@ fn materialize_executable_inner(
 
     if link_mode != LINK_MODE_HARDLINK {
         if let Ok(mtime) = source_meta.modified() {
+            let _write = crate::core::spawn_exclusion::write_exclusive();
             std::fs::File::options()
                 .write(true)
                 .open(&tmp)

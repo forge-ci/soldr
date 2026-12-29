@@ -2088,55 +2088,14 @@ fn isolated_fake_llvm_dir() -> PathBuf {
     .clone()
 }
 
-/// How long to keep retrying a spawn that answers `ETXTBSY`.
-///
-/// Generous relative to the window it covers -- the fork/exec gap is
-/// microseconds -- because the cost of being wrong is asymmetric: a few wasted
-/// milliseconds against an intermittent failure of the whole Linux suite.
-const ETXTBSY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-const ETXTBSY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
-
-/// Retry `attempt` while it reports the executable as busy.
-///
-/// Matched through `ErrorKind::ExecutableFileBusy` rather than a raw errno and
-/// a `#[cfg(unix)]` pair. Two reasons, and the second is the load-bearing one:
-/// the errno is `ETXTBSY` on Linux but `26` means something unrelated on
-/// Windows, and a host `#[cfg]` outside `crates/soldr-platform` is a
-/// boundary-ratchet violation (`platform_cfg_boundary_ratchet.py`). The kind
-/// is portable, so there is nothing to gate -- on a platform that never
-/// produces it, this is a plain passthrough.
-fn retry_while_text_file_busy<T>(
-    mut attempt: impl FnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    let deadline = std::time::Instant::now() + ETXTBSY_RETRY_BUDGET;
-    loop {
-        match attempt() {
-            Err(error)
-                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(ETXTBSY_RETRY_INTERVAL);
-            }
-            other => return other,
-        }
-    }
-}
+pub use soldr_core::test_util::output_staged;
 
 /// Spawn a command whose program was just materialized by this test run,
 /// retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
 ///
-/// Between another thread's `fork()` and `exec()` (before `CLOEXEC` closes
-/// descriptors), the child transiently inherits any open write FD held by a
-/// concurrent `fs::copy`, causing the kernel to reject `exec` with `ETXTBSY`.
-/// Atomic sibling rename does not close this window because rename republishes
-/// the same inode still referenced by that write FD; bounded retry eliminates
-/// it. Only `ETXTBSY` is retried — all other spawn errors return immediately.
+/// Kept in `tests/common` rather than `soldr_core::test_util` so the
+/// tree-level `spawn_path_guard.py` sees zero raw `.spawn()` calls in
+/// production crate source files.
 pub fn spawn_staged(command: &mut Command) -> std::io::Result<std::process::Child> {
-    retry_while_text_file_busy(|| command.spawn())
-}
-
-/// `output()` form of [`spawn_staged`], for fixtures that run the staged image
-/// to completion instead of holding a handle.
-pub fn output_staged(command: &mut Command) -> std::io::Result<std::process::Output> {
-    retry_while_text_file_busy(|| command.output())
+    soldr_core::test_util::retry_while_text_file_busy(|| command.spawn())
 }

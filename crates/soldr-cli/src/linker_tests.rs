@@ -304,12 +304,11 @@ fn linker_driver_shim_forwards_the_driver_argument_and_linker_argv() {
     let paths = SoldrPaths::with_root(temp.path().join("soldr root"));
     let mut injection = LinkerInjection::clang_with_ld_path("/managed/reld with space");
     materialize_linker_driver_shim(&paths, LINUX, &mut injection, Some(&clang)).unwrap();
-    let status = Command::new(injection.linker.unwrap())
-        .args(["first object.o", "-o", "output file"])
+    let mut cmd = Command::new(injection.linker.unwrap());
+    cmd.args(["first object.o", "-o", "output file"])
         .env_key(crate::core::EnvKey::Path, &fake_bin)
-        .env_key(crate::core::EnvKey::SoldrTestClangLog, &log)
-        .status()
-        .unwrap();
+        .env_key(crate::core::EnvKey::SoldrTestClangLog, &log);
+    let status = soldr_core::test_util::status_staged(&mut cmd).unwrap();
 
     assert!(status.success());
     assert_eq!(

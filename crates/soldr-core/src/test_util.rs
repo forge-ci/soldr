@@ -383,6 +383,79 @@ pub fn synthetic_pe_cdylib(export_dylint_version: bool, extra_payload: &[u8]) ->
     out
 }
 
+// ---------------------------------------------------------------------------
+// Bounded ETXTBSY retry helpers for tests that execute freshly written files.
+// ---------------------------------------------------------------------------
+
+/// How long to keep retrying a spawn that answers `ETXTBSY`.
+///
+/// Generous relative to the window it covers -- the fork/exec gap is
+/// microseconds -- because the cost of being wrong is asymmetric: a few wasted
+/// milliseconds against an intermittent failure of the whole Linux suite.
+const ETXTBSY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+const ETXTBSY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+fn retry_while_text_file_busy_with<T>(
+    budget: std::time::Duration,
+    interval: std::time::Duration,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match attempt() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(interval);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Retry `attempt` while it reports the executable as busy (`ETXTBSY`).
+///
+/// Matched through `ErrorKind::ExecutableFileBusy` rather than a raw errno and
+/// a `#[cfg(unix)]` pair: the errno is `ETXTBSY` on Linux but `26` means
+/// something unrelated on Windows, and a host `#[cfg]` outside
+/// `crates/soldr-platform` is a boundary-ratchet violation. On platforms that
+/// never produce `ExecutableFileBusy`, this is a plain passthrough.
+pub fn retry_while_text_file_busy<T>(
+    attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    retry_while_text_file_busy_with(ETXTBSY_RETRY_BUDGET, ETXTBSY_RETRY_INTERVAL, attempt)
+}
+
+/// Run `command` with captured output for a program that was just materialized
+/// by a test run, retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
+///
+/// Between another test thread's `fork()` and `exec()` (before `CLOEXEC`
+/// closes descriptors), the child transiently inherits any open write FD held
+/// by a concurrent `fs::write` / `fs::copy`, causing the kernel to reject
+/// `exec` with `ETXTBSY`. Atomic sibling rename does not close this window
+/// because rename republishes the same inode still referenced by that write
+/// FD; bounded retry eliminates it. Only `ETXTBSY` is retried — all other
+/// spawn errors return immediately.
+///
+/// Routes through [`crate::platform::wait::output_for`] with a bounded timeout
+/// so no blocking wait is unbounded (soldr#3836).
+pub fn output_staged(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    retry_while_text_file_busy(|| {
+        crate::platform::wait::output_for(command, crate::platform::wait::NETWORK_PROBE)
+    })
+}
+
+/// `status()` form of [`output_staged`], for tests that only check the exit
+/// status of a freshly written or copied executable.
+pub fn status_staged(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::ExitStatus> {
+    retry_while_text_file_busy(|| {
+        crate::platform::wait::status_for(command, crate::platform::wait::NETWORK_PROBE)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +565,61 @@ mod tests {
         assert!(formatted.contains("#692"), "{formatted}");
         assert!(formatted.contains("zccache-daemon.exe"), "{formatted}");
         assert!(formatted.contains("pid=4321"), "{formatted}");
+    }
+
+    // -----------------------------------------------------------------
+    // ETXTBSY retry helper (soldr#2854).
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn retry_while_text_file_busy_retries_until_success() {
+        let mut attempts = 0usize;
+        let value = retry_while_text_file_busy_with(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(1),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+                } else {
+                    Ok(42usize)
+                }
+            },
+        )
+        .expect("transient ETXTBSY must retry until success");
+        assert_eq!(value, 42);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn retry_while_text_file_busy_returns_other_errors_immediately() {
+        let mut attempts = 0usize;
+        let err = retry_while_text_file_busy_with(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(1),
+            || -> std::io::Result<()> {
+                attempts += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            },
+        )
+        .expect_err("non-ETXTBSY error must propagate");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1, "non-ETXTBSY error must not be retried");
+    }
+
+    #[test]
+    fn retry_while_text_file_busy_stops_when_budget_expires() {
+        let mut attempts = 0usize;
+        let err = retry_while_text_file_busy_with(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(2),
+            || -> std::io::Result<()> {
+                attempts += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+            },
+        )
+        .expect_err("persistent ETXTBSY must fail after budget expires");
+        assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        assert!(attempts >= 2, "must retry before expiring, got {attempts}");
     }
 }
