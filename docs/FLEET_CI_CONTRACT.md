@@ -25,12 +25,13 @@ The script writes the normalized outputs for the consumer graph.
 | --- | --- | --- |
 | Trusted PR without literal mode labels | minimal | PR head SHA |
 | Trusted PR with `ci-test` | test | PR head SHA |
-| PR with `ci-full` | full | PR head SHA |
+| PR with `ci-full` | REJECTED (fail closed) | PR head SHA |
 | PR without effective base-repo write access, or unknown permission | full | PR head SHA |
 | Default-branch push | minimal | event `after` SHA |
 | Explicit validation dispatch | full | required full candidate SHA |
 
-Full wins over test, fast, and skip labels. Re-evaluate on label addition,
+External-author full validation wins over test, fast, and skip labels; applying
+`ci-full` to a PR is rejected (fail closed). Re-evaluate on label addition,
 removal, synchronization, reopening, and rerun. Query permission again each
 time; association, fork status, prior contributions, and bot identity confer
 no trust. Unknown permission remains visible and selects full. Main/master
@@ -38,11 +39,12 @@ changes never imply publication.
 
 Repositories migrating legacy controls may pass `--adapter <selector.json>`
 with integer `schema_version: 1` and `label_aliases`, mapping legacy names only
-to `ci-test` or `ci-full`. Literal fleet labels cannot be redefined or downgraded.
-For example, clud retains `ci:full` as an alias of `ci-full` and maps `ci-windows`
-to its Linux/Windows extended tier. The Python API accepts the validated mapping
-as the `label_aliases` keyword on `select_mode`. Merge queues select full using
-the exact `merge_group.head_sha`; their compute is reported as a separate
+to `ci-test` (aliases to `ci-full` are forbidden on PRs, which reject `ci-full`
+fail-closed). Literal fleet labels cannot be redefined or downgraded.
+For example, clud maps `ci-windows` to its Linux/Windows extended tier. The
+Python API accepts the validated mapping as the `label_aliases` keyword on
+`select_mode`. Merge queues select `minimal` using the exact
+`merge_group.head_sha`; their compute is reported as a separate
 `merge_group` event by the shared cost collector, never hidden in PR/main ratios.
 
 Each adapter must still declare nonempty test-tier cells and its complete
@@ -77,8 +79,9 @@ the whole-event cost interface, issue-driven release directives and
 retry/frozen-artifact behavior,
 Bosn-owned Act execution, consumer pins and adapters, and cross-repository live
 conformance. The selector tests alone do not satisfy those requirements. Each
-repository must record same-SHA label add/remove runs, complete `ci-full` PR and
-exact-SHA dispatch proof, external-author proof, and separate PR/default-branch
+repository must record same-SHA `ci-test` label add/remove runs, `ci-full` PR
+rejection proof, exact-SHA dispatch proof, external-author proof, and separate
+PR/default-branch
 whole-event cost measurements before its rollout can be declared complete.
 
 [The rollout record](../ci/fleet-rollout.json) records repository-isolated

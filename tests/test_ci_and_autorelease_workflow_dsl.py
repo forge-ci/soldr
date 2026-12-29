@@ -99,6 +99,17 @@ def test_ci_and_auto_release_workflow_specs_are_in_sync_with_yaml() -> None:
     ci_report = ci_spec_mod.check_workflow_drift(CI_WORKFLOW)
     assert ci_report.in_sync, ci_report.issues
     assert ci_spec_mod.main(["--check", "--workflow", str(CI_WORKFLOW)]) == 0
+    ci_gates = {
+        g.job_id: g.gate.expression for g in ci_spec_mod.build_contract().job_gates
+    }
+    assert "run_linux_gnu_e2e" in ci_gates["e2e-linux-arm64-build"]
+    assert "run_linux_musl_e2e" in ci_gates["e2e-linux-x64-musl-build"]
+    assert "run_windows_msvc_e2e" in ci_gates["e2e-windows-x64-build"]
+    assert "run_windows_gnu_e2e" in ci_gates["e2e-windows-x64-gnu-build"]
+    assert "run_macos_e2e" in ci_gates["e2e-macos-x64-build"]
+    assert "run_wheel_cross" in ci_gates["wheel-cross-verify"]
+    assert "run_pep517_smoke" in ci_gates["pep517-daemon-smoke"]
+    assert "run_smoke_gates" in ci_gates["setup-soldr-action"]
 
     rel_report = release_spec_mod.check_workflow_drift(AUTO_RELEASE_WORKFLOW)
     assert rel_report.in_sync, rel_report.issues

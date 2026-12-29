@@ -211,10 +211,12 @@ checked in the build lane instead (`verify_static_link.py`,
 `verify_glibc_baseline.py`).
 
 The former no-hosted-macOS mandate (soldr#3071) has a narrow exception:
-opt-in `ci-full` and exact-SHA release validation execute Intel and Apple
-Silicon target tests on hosted `macos-15-intel` and `macos-15` runners.
-Ordinary PR/main validation remains Mac-free; the opt-in `ci-test` label also
-runs the Apple Silicon archive replay. A separate advisory Intel replay uses a
+nightly `schedule`, `push` to `main`, untrusted external-author PRs, exact-SHA
+release `workflow_dispatch`, and manual `target-replay.yml` dispatches execute
+Intel and Apple Silicon target tests on hosted `macos-15-intel` and `macos-15`
+runners. Trusted PRs (including `ci-test`, which is Linux-only; `ci-full` is
+banned on PRs) and `merge_group` validation remain Mac-free. A separate
+advisory Intel replay uses a
 [zackees/docker-mac-x64](https://github.com/zackees/docker-mac-x64) macOS
 **Recovery** guest (KVM) hosted on an `ubuntu-24.04` runner — see
 `ci/macos_recovery_run.py` and the
@@ -245,8 +247,8 @@ commit. That release-time replay is advisory: soldr#3088 removed it from
 ever having been green.
 `aarch64-apple-darwin` is still cross-built on Linux, but it is no longer
 build-only in full validation: its archived tests execute on hosted Apple
-Silicon. The complete opt-in matrix and ordinary minimal lane are documented
-in [CI_MODES.md](CI_MODES.md).
+Silicon. The complete full matrix, banned PR `ci-full` policy, and ordinary
+minimal lane are documented in [CI_MODES.md](CI_MODES.md).
 
 Linux-runnable contract tests in `tests/test_cross_compile_workflows.py` protect
 that route from silently dropping native tests. Add a new runner only when the

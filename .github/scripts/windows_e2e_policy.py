@@ -114,7 +114,7 @@ def decide_windows_e2e(
     full: bool = False,
 ) -> Decision:
     if full:
-        return Decision(True, "ci-full requires every platform")
+        return Decision(True, "full mode requires every platform")
     if not _is_pull_request_event(event_name):
         return Decision(True, f"{event_name or 'non-PR'} events always run Windows E2E")
     if not changed_paths:

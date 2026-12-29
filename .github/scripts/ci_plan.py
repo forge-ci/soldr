@@ -49,7 +49,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TypeAlias, cast
+from typing import Protocol, TypeAlias, cast
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -65,6 +65,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parents[1] / "src"))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import ci_path_policy  # noqa: E402  # pylint: disable=wrong-import-position
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     PathSelection,
     changed_paths_for_event,
@@ -388,6 +389,77 @@ def write_typed_plan(
     return encoded
 
 
+class TargetScopeLike(Protocol):
+    """Structural contract matching `ci_path_policy.TargetScope` (soldr#5821/#5822)."""
+
+    @property
+    def linux_gnu(self) -> bool: ...
+    @property
+    def linux_musl(self) -> bool: ...
+    @property
+    def windows_msvc(self) -> bool: ...
+    @property
+    def windows_gnu(self) -> bool: ...
+    @property
+    def macos(self) -> bool: ...
+    @property
+    def packaging_wheels(self) -> bool: ...
+    @property
+    def pep517(self) -> bool: ...
+    @property
+    def smoke_gates(self) -> bool: ...
+    @property
+    def cross_shared(self) -> bool: ...
+    @property
+    def selector_domains(self) -> tuple[str, ...]: ...
+
+
+@dataclass(frozen=True)
+class TargetScopePlan:
+    """Normalized target-family scope consumed from `ci_path_policy` (soldr#5821)."""
+
+    linux_gnu: bool = False
+    linux_musl: bool = False
+    windows_msvc: bool = False
+    windows_gnu: bool = False
+    macos: bool = False
+    packaging_wheels: bool = False
+    pep517: bool = False
+    smoke_gates: bool = False
+    cross_shared: bool = False
+    selector_domains: tuple[str, ...] = ()
+
+
+def normalize_target_scope(raw: object) -> TargetScopePlan:
+    """Normalize `None`, `TargetScopePlan`, or `ci_path_policy.TargetScope` safely."""
+    if raw is None:
+        return TargetScopePlan()
+    if isinstance(raw, TargetScopePlan):
+        return raw
+    raw_domains: object = getattr(raw, "selector_domains", ())
+    domains: tuple[str, ...]
+    if isinstance(raw_domains, (tuple, list)):
+        domains = tuple(
+            item.strip()
+            for item in cast(Sequence[object], raw_domains)
+            if isinstance(item, str) and item.strip()
+        )
+    else:
+        domains = ()
+    return TargetScopePlan(
+        linux_gnu=bool(getattr(raw, "linux_gnu", False)),
+        linux_musl=bool(getattr(raw, "linux_musl", False)),
+        windows_msvc=bool(getattr(raw, "windows_msvc", False)),
+        windows_gnu=bool(getattr(raw, "windows_gnu", False)),
+        macos=bool(getattr(raw, "macos", False)),
+        packaging_wheels=bool(getattr(raw, "packaging_wheels", False)),
+        pep517=bool(getattr(raw, "pep517", False)),
+        smoke_gates=bool(getattr(raw, "smoke_gates", False)),
+        cross_shared=bool(getattr(raw, "cross_shared", False)),
+        selector_domains=domains,
+    )
+
+
 @dataclass(frozen=True)
 class CiPlanInput:
     mode: CiModeKind
@@ -409,6 +481,7 @@ class CiPlanInput:
     expected_head_sha: str = ""
     trusted_script_ref: str = ""
     rust_lint_scope: RustLintScope | None = None
+    target_scope: TargetScopeLike | None = None
 
 
 @dataclass(frozen=True)
@@ -435,6 +508,16 @@ class CiPlan:
     run_signed_lint: bool
     run_full_e2e: bool
     run_test_tier: bool
+    run_e2e_bootstrap: bool
+    run_linux_gnu_e2e: bool
+    run_linux_musl_e2e: bool
+    run_windows_msvc_e2e: bool
+    run_windows_gnu_e2e: bool
+    run_macos_e2e: bool
+    run_wheel_cross: bool
+    run_pep517_smoke: bool
+    run_smoke_gates: bool
+    selector_domains: str
     run_macos_recovery_replay: bool
     run_queue_cache_janitor: bool
     diff_base_sha: str
@@ -456,6 +539,44 @@ HOST_JOB_MQ = "build-linux-x64-mq"
 LINT_JOB = "lint"
 POLICY_PREREQUISITE_JOBS: frozenset[str] = frozenset(
     {"ci-mode", "path-selection", "full-coverage"}
+)
+LINUX_GNU_E2E_JOBS: frozenset[str] = frozenset(
+    {"e2e-linux-x64-gnu-build", "e2e-linux-arm64-build", "e2e-linux-arm64"}
+)
+LINUX_MUSL_E2E_JOBS: frozenset[str] = frozenset(
+    {
+        "e2e-linux-x64-musl-build",
+        "e2e-linux-x64-musl",
+        "e2e-linux-arm64-musl-build",
+        "e2e-linux-arm64-musl",
+    }
+)
+WINDOWS_MSVC_E2E_JOBS: frozenset[str] = frozenset(
+    {
+        "e2e-windows-x64-build",
+        "e2e-windows-x64",
+        "e2e-windows-arm64-build",
+        "e2e-windows-arm64",
+    }
+)
+WINDOWS_GNU_E2E_JOBS: frozenset[str] = frozenset(
+    {"e2e-windows-x64-gnu-build", "e2e-windows-x64-gnu"}
+)
+MACOS_E2E_JOBS: frozenset[str] = frozenset(
+    {
+        "e2e-macos-x64-build",
+        "e2e-macos-x64",
+        "e2e-macos-arm64-build",
+        "e2e-macos-arm64",
+    }
+)
+WHEEL_CROSS_JOBS: frozenset[str] = frozenset(
+    {"wheel-cross-policy", "wheel-cross-verify"}
+)
+PEP517_SMOKE_JOBS: frozenset[str] = frozenset({"pep517-daemon-smoke"})
+SMOKE_GATE_JOBS: frozenset[str] = frozenset({"setup-soldr-action", "cook-size-gate"})
+E2E_PLATFORM_POLICY_JOBS: frozenset[str] = frozenset(
+    {"e2e-cross-bootstrap-soldr", "windows-e2e-policy"}
 )
 _VALID_JOB_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
@@ -571,6 +692,41 @@ def parse_adapter_contract(raw: object) -> AdapterContract:
     )
 
 
+def planned_target_jobs(
+    *,
+    run_e2e_bootstrap: bool = False,
+    run_linux_gnu_e2e: bool = False,
+    run_linux_musl_e2e: bool = False,
+    run_windows_msvc_e2e: bool = False,
+    run_windows_gnu_e2e: bool = False,
+    run_macos_e2e: bool = False,
+    run_wheel_cross: bool = False,
+    run_pep517_smoke: bool = False,
+    run_smoke_gates: bool = False,
+) -> frozenset[str]:
+    """Return all Stage-3 job IDs required by active target-family / wheel / smoke flags."""
+    jobs: set[str] = set()
+    if run_linux_gnu_e2e:
+        jobs |= LINUX_GNU_E2E_JOBS | E2E_PLATFORM_POLICY_JOBS
+    if run_linux_musl_e2e:
+        jobs |= LINUX_MUSL_E2E_JOBS | E2E_PLATFORM_POLICY_JOBS
+    if run_windows_msvc_e2e:
+        jobs |= WINDOWS_MSVC_E2E_JOBS | E2E_PLATFORM_POLICY_JOBS
+    if run_windows_gnu_e2e:
+        jobs |= WINDOWS_GNU_E2E_JOBS | E2E_PLATFORM_POLICY_JOBS
+    if run_macos_e2e:
+        jobs |= MACOS_E2E_JOBS | E2E_PLATFORM_POLICY_JOBS
+    if run_wheel_cross:
+        jobs |= WHEEL_CROSS_JOBS | {"e2e-cross-bootstrap-soldr"}
+    if run_pep517_smoke:
+        jobs |= PEP517_SMOKE_JOBS
+    if run_smoke_gates:
+        jobs |= SMOKE_GATE_JOBS
+    if run_e2e_bootstrap:
+        jobs.add("e2e-cross-bootstrap-soldr")
+    return frozenset(jobs)
+
+
 def _is_path_scoped_event(event: CiEventKind) -> bool:
     return event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
 
@@ -581,17 +737,23 @@ def _compute_effective_docs_only(
     event: CiEventKind,
     docs_only: bool,
     owner_unattested: bool,
+    has_stage3_e2e: bool = False,
 ) -> bool:
     return (
         _is_path_scoped_event(event)
         and docs_only
         and (not owner_unattested)
+        and (not has_stage3_e2e)
         and (mode is CiModeKind.MINIMAL)
     )
 
 
 def _uses_direct_host_job(
-    mode: CiModeKind, event: CiEventKind, *, skip_lint: bool
+    mode: CiModeKind,
+    event: CiEventKind,
+    *,
+    skip_lint: bool,
+    has_stage3_e2e: bool = False,
 ) -> bool:
     """Return True when Linux x64 runs directly via `build-linux-x64-mq` (`needs: [ci-mode]`).
 
@@ -599,8 +761,13 @@ def _uses_direct_host_job(
     and attested minimal PR runs skip Lint altogether (soldr#5560). Routing both to
     the direct `needs: [ci-mode]` host job lets `build-linux-x64` (`needs:
     [ci-mode, lint]`) drop its `!cancelled()` bridge and eliminates all GEN-043e
-    transitive-skip-consumer hazards in `ci.yml`.
+    transitive-skip-consumer hazards in `ci.yml`. Whenever any Stage-3 E2E / wheel
+    / smoke lane is active (`has_stage3_e2e`), host validation MUST stay on serial
+    `build-linux-x64` so downstream `needs: [ci-mode, build-linux-x64]` jobs never
+    inherit a skipped host ancestor (soldr#5821).
     """
+    if has_stage3_e2e:
+        return False
     return mode is CiModeKind.MINIMAL and (
         event is CiEventKind.MERGE_GROUP or skip_lint
     )
@@ -613,10 +780,13 @@ def expected_build_linux_x64_result(
     effective_docs_only: bool,
     run_build_linux_x64: bool,
     draft_skip: bool = False,
+    has_stage3_e2e: bool = False,
 ) -> ExpectedJobResult:
     """Return whether Linux x64 host validation is expected to succeed or be skipped."""
     if draft_skip and event is CiEventKind.PULL_REQUEST:
         return ExpectedJobResult.SKIPPED
+    if has_stage3_e2e:
+        return ExpectedJobResult.SUCCESS
     if (
         mode is CiModeKind.MINIMAL
         and _is_path_scoped_event(event)
@@ -749,6 +919,15 @@ def compute_required_job_plan(
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
     draft_skip: bool = False,
+    run_e2e_bootstrap: bool = False,
+    run_linux_gnu_e2e: bool = False,
+    run_linux_musl_e2e: bool = False,
+    run_windows_msvc_e2e: bool = False,
+    run_windows_gnu_e2e: bool = False,
+    run_macos_e2e: bool = False,
+    run_wheel_cross: bool = False,
+    run_pep517_smoke: bool = False,
+    run_smoke_gates: bool = False,
 ) -> RequiredJobPlan:
     """Compute the canonical required-job obligation set and check planner agreement.
 
@@ -756,14 +935,36 @@ def compute_required_job_plan(
     `RequiredJobPlan` so outcomes and requirements can never diverge (#5447).
     """
     effective_draft_skip = draft_skip and (event is CiEventKind.PULL_REQUEST)
+    extra_target_jobs: frozenset[str] = (
+        frozenset()
+        if effective_draft_skip
+        else planned_target_jobs(
+            run_e2e_bootstrap=run_e2e_bootstrap,
+            run_linux_gnu_e2e=run_linux_gnu_e2e,
+            run_linux_musl_e2e=run_linux_musl_e2e,
+            run_windows_msvc_e2e=run_windows_msvc_e2e,
+            run_windows_gnu_e2e=run_windows_gnu_e2e,
+            run_macos_e2e=run_macos_e2e,
+            run_wheel_cross=run_wheel_cross,
+            run_pep517_smoke=run_pep517_smoke,
+            run_smoke_gates=run_smoke_gates,
+        )
+    )
+    has_stage3_e2e = (not effective_draft_skip) and (
+        bool(extra_target_jobs) or (mode is not CiModeKind.MINIMAL)
+    )
     effective_docs_only = (not effective_draft_skip) and _compute_effective_docs_only(
         mode=mode,
         event=event,
         docs_only=docs_only,
         owner_unattested=owner_unattested,
+        has_stage3_e2e=has_stage3_e2e,
     )
     effective_skip_lint = (
-        (not effective_draft_skip) and skip_lint and (mode is not CiModeKind.FULL)
+        (not effective_draft_skip)
+        and skip_lint
+        and (mode is CiModeKind.MINIMAL)
+        and (not has_stage3_e2e)
     )
     expected_build = expected_build_linux_x64_result(
         mode=mode,
@@ -771,8 +972,11 @@ def compute_required_job_plan(
         effective_docs_only=effective_docs_only,
         run_build_linux_x64=run_build_linux_x64,
         draft_skip=effective_draft_skip,
+        has_stage3_e2e=has_stage3_e2e,
     )
-    uses_mq_host = _uses_direct_host_job(mode, event, skip_lint=effective_skip_lint)
+    uses_mq_host = _uses_direct_host_job(
+        mode, event, skip_lint=effective_skip_lint, has_stage3_e2e=has_stage3_e2e
+    )
     host_build_job = HOST_JOB_MQ if uses_mq_host else HOST_JOB_SERIAL
 
     lint_and_build: set[str] = set(
@@ -793,13 +997,14 @@ def compute_required_job_plan(
             else:
                 if expected_build is ExpectedJobResult.SKIPPED:
                     lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
-                required |= lint_and_build
+                required |= lint_and_build | extra_target_jobs
         elif mode is CiModeKind.TEST:
-            required |= lint_and_build | adapter.test_jobs
+            required |= lint_and_build | adapter.test_jobs | extra_target_jobs
         elif mode is CiModeKind.FULL:
             required |= (
                 lint_and_build
                 | adapter.test_jobs
+                | extra_target_jobs
                 | full_required_jobs
                 | {"full-coverage"}
             )
@@ -874,9 +1079,10 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         if inp.pr_action is PrEventAction.LABELED and inp.pr_label
         else inp.pr_labels
     )
-    # soldr#5798 Item #11: Draft PRs skip heavy build/test/lint lanes unless
-    # they carry an explicit opt-in label (`ci-full`, `ci-test`, `ci-run-draft`).
-    # Flipping a Draft PR to Ready (`ready_for_review`) always runs full CI.
+    # soldr#5798 Item #11, #5819: Draft PRs skip heavy build/test/lint lanes
+    # unless they carry an explicit opt-in label (`ci-test`, `ci-run-draft`;
+    # `ci-full` is retired/banned on PRs). Flipping a Draft PR to Ready
+    # (`ready_for_review`) always runs CI.
     draft_skip = (
         (not is_closed)
         and (inp.event is CiEventKind.PULL_REQUEST)
@@ -884,29 +1090,114 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and is_draft_skip_eligible(is_draft_pr=inp.is_draft_pr, pr_labels=active_labels)
     )
     owner_unattested = inp.owner_verdict is AttestationVerdict.UNATTESTED
+    run_full_e2e = (
+        (not is_closed) and (not draft_skip) and (inp.mode is CiModeKind.FULL)
+    )
+    run_test_tier = (
+        (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
+    )
+
+    # Deterministic per-target-family scope (soldr#5821/#5822): applies on open
+    # non-draft-skipped pull_request events; merge_group stays fast host-only
+    # and full mode forces every target family on with clean-room full replay
+    # (`selector_domains=""`).
+    scope = (
+        normalize_target_scope(inp.target_scope)
+        if (not is_closed and not draft_skip and inp.event is CiEventKind.PULL_REQUEST)
+        else TargetScopePlan()
+    )
+    run_linux_gnu_e2e = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.linux_gnu or scope.cross_shared)
+    )
+    run_linux_musl_e2e = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.linux_musl or scope.cross_shared)
+    )
+    run_windows_msvc_e2e = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.windows_msvc or scope.cross_shared)
+    )
+    run_windows_gnu_e2e = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.windows_gnu or scope.cross_shared)
+    )
+    run_macos_e2e = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.macos or scope.cross_shared)
+    )
+    run_wheel_cross = (
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.packaging_wheels)
+    )
+    run_pep517_smoke = (
+        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.pep517)
+    )
+    run_smoke_gates = (
+        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.smoke_gates)
+    )
+    run_e2e_bootstrap = (
+        (not is_closed)
+        and (not draft_skip)
+        and (
+            run_test_tier
+            or run_full_e2e
+            or run_linux_gnu_e2e
+            or run_linux_musl_e2e
+            or run_windows_msvc_e2e
+            or run_windows_gnu_e2e
+            or run_macos_e2e
+            or run_wheel_cross
+        )
+    )
+    has_stage3_e2e = run_e2e_bootstrap or run_pep517_smoke or run_smoke_gates
+    selector_domains = (
+        ""
+        if (is_closed or draft_skip or run_full_e2e)
+        else ",".join(scope.selector_domains)
+    )
+
     pr_attested_skip = (
         inp.event is CiEventKind.PULL_REQUEST
         and inp.owner_verdict is AttestationVerdict.VERIFIED
     )
+    trusted_writer_pr_attested = (
+        (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
+    )
     queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
-    # Attested lint skip is limited to minimal PR / merge_group runs; test and
-    # full tiers always run hosted Lint so downstream test-tier lanes never
-    # inherit a skipped lint ancestor (soldr#5446, soldr#5447, soldr#5522).
+    # Attested lint skip is strictly limited to runs with no Stage-3 jobs behind
+    # serial `build-linux-x64` (`needs: [ci-mode, lint]`) so downstream target /
+    # test / full lanes never inherit a skipped lint ancestor (soldr#5446, #5447,
+    # #5522, #5821 Choice A). When an attested writer PR runs target-scoped or
+    # `ci-test` lanes, `lint` runs only lightweight ~20s hosted checks
+    # (`run_lint_full_steps=False`) while `skip_python_tests` and
+    # `skip_attested_lint` remain True.
     skip_lint = (
-        (not draft_skip)
+        (not is_closed)
+        and (not draft_skip)
         and (inp.mode is CiModeKind.MINIMAL)
+        and (not has_stage3_e2e)
+        and (not inp.is_external_pr)
         and (pr_attested_skip or queue_attested_skip)
     )
-    # soldr#5634: allow `python-tests` to be satisfied by signed local owner
-    # attestation ONLY on open minimal non-external PRs / trusted merge_group.
-    # Pushes to main, ci-test, ci-full, schedules, dispatches, external/fork
-    # PRs, and unattested PRs ALWAYS run the full hosted Python test suite.
+    # soldr#5634, #5821: decouple Python test attestation reuse from target
+    # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) and
+    # trusted minimal merge_group. Pushes to main, full mode, schedules,
+    # dispatches, external/fork PRs, and unattested PRs ALWAYS run full pytest.
     # Draft PRs without opt-in labels skip the `python-tests` job altogether.
     skip_python_tests = draft_skip or (
         (not is_closed)
-        and (inp.mode is CiModeKind.MINIMAL)
+        and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
-        and (pr_attested_skip or queue_attested_skip)
+        and (
+            pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
+        )
     )
 
     is_path_scoped = _is_path_scoped_event(inp.event)
@@ -924,20 +1215,23 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
 
     # Documentation-only shortcut applies only to minimal, non-unattested
-    # PR / merge_group runs (never push to main, ci-test, or ci-full).
+    # PR / merge_group runs with zero active Stage-3 E2E / wheel / smoke lanes.
     effective_docs_only = (not draft_skip) and _compute_effective_docs_only(
         mode=inp.mode,
         event=inp.event,
         docs_only=inp.docs_only,
         owner_unattested=owner_unattested,
+        has_stage3_e2e=has_stage3_e2e,
     )
 
-    # soldr#5440: skip Linux x64 Rust build/test on minimal PR / merge_group
-    # when zero Rust/build inputs changed. Always run on push, schedule,
-    # workflow_dispatch, ci-test, or ci-full.
+    # soldr#5440, #5821: skip Linux x64 Rust build/test on minimal PR /
+    # merge_group when zero Rust/build inputs changed AND no Stage-3 target/smoke
+    # lane depends on `build-linux-x64`. Always run on push, schedule, dispatch,
+    # ci-test, full mode, or any active target-family / wheel / smoke lane.
     skip_rust_build = (
         is_path_scoped
         and (not effective_rust_changed)
+        and (not has_stage3_e2e)
         and (inp.mode is CiModeKind.MINIMAL)
     )
 
@@ -950,12 +1244,15 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint = not run_lint_docs
         run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
 
-    # soldr#5442, soldr#5560: minimal merge_group runs (parallel with Lint)
-    # and attested minimal PRs (`skip_lint == true`, where Lint is skipped)
-    # execute Linux x64 directly after `ci-mode` via `build-linux-x64-mq` so
+    # soldr#5442, #5560, #5821: minimal merge_group runs (parallel with Lint)
+    # and attested minimal PRs (`skip_lint == true`, zero Stage-3 lanes) execute
+    # Linux x64 directly after `ci-mode` via `build-linux-x64-mq` so
     # `build-linux-x64` (`needs: [ci-mode, lint]`) never bridges skipped Lint.
     run_build_linux_x64_mq = run_build_linux_x64 and _uses_direct_host_job(
-        inp.mode, inp.event, skip_lint=skip_lint
+        inp.mode,
+        inp.event,
+        skip_lint=skip_lint,
+        has_stage3_e2e=has_stage3_e2e,
     )
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 
@@ -976,15 +1273,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         if not run_build_linux_x64_serial
         else (ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS)
     )
-    # soldr#5441, soldr#5692: omit duplicate Rust lint stages inside Linux x64
+    # soldr#5441, #5692, #5821: omit duplicate Rust lint stages inside Linux x64
     # ci-test on non-full runs where full Rust lint was already proven:
-    # - PR / merge_group: owner-attestation/local-gate (`skip_lint`) or hosted
-    #   full `Lint` (`owner_unattested`).
+    # - Trusted writer PR (minimal, target-scoped, or ci-test) with verified
+    #   owner attestation (`trusted_writer_pr_attested`), attested merge_group
+    #   (`skip_lint`), or hosted full `Lint` (`owner_unattested`).
     # - Push to main (non-full): hosted `Lint` runs `run_lint_full_steps=True`
     #   and `build-linux-x64` (`needs: [ci-mode, lint]`) starts only after it
     #   succeeds, so re-running Step 1 (`5m 31s`) inside Linux x64 is redundant.
-    # External PRs (py-static + guards only), unattested merge_group, `ci-full`,
-    # schedules, and dispatches keep the full ci-test DAG.
+    # External PRs, unattested merge_group, full mode, schedules, and dispatches
+    # keep the full ci-test DAG.
     skip_attested_lint = (
         (not is_closed)
         and (not draft_skip)
@@ -992,14 +1290,14 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (
             (
                 inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
-                and (skip_lint or owner_unattested)
+                and (skip_lint or trusted_writer_pr_attested or owner_unattested)
             )
             or (inp.event is CiEventKind.PUSH and run_lint and run_lint_full_steps)
         )
     )
     # soldr#5475: exclude `soldr-ui` and disable `soldr-cli`'s default `ui`
     # feature on non-full PR / merge_group Linux CI runs when no UI crate or
-    # UI wiring path changed. Full mode (`ci-full`, schedule, dispatch), main
+    # UI wiring path changed. Full mode (schedule, dispatch, external PRs), main
     # pushes, and UI-touching PRs always compile and test the UI stack.
     headless_ci_test = (
         (not is_closed)
@@ -1014,12 +1312,6 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (inp.event is CiEventKind.PUSH)
         and _is_main_ref(inp.ref)
         and (not inp.repo_private)
-    )
-    run_full_e2e = (
-        (not is_closed) and (not draft_skip) and (inp.mode is CiModeKind.FULL)
-    )
-    run_test_tier = (
-        (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
     )
     run_macos_recovery_replay = (
         inp.event is CiEventKind.PULL_REQUEST
@@ -1063,6 +1355,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_signed_lint=run_signed_lint,
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,
+        run_e2e_bootstrap=run_e2e_bootstrap,
+        run_linux_gnu_e2e=run_linux_gnu_e2e,
+        run_linux_musl_e2e=run_linux_musl_e2e,
+        run_windows_msvc_e2e=run_windows_msvc_e2e,
+        run_windows_gnu_e2e=run_windows_gnu_e2e,
+        run_macos_e2e=run_macos_e2e,
+        run_wheel_cross=run_wheel_cross,
+        run_pep517_smoke=run_pep517_smoke,
+        run_smoke_gates=run_smoke_gates,
+        selector_domains=selector_domains,
         run_macos_recovery_replay=run_macos_recovery_replay,
         run_queue_cache_janitor=run_queue_cache_janitor,
         diff_base_sha=inp.diff_base_sha,
@@ -1090,7 +1392,7 @@ class PrLabel(Enum):
 
 
 DRAFT_CI_OPT_IN_LABELS: frozenset[PrLabel] = frozenset(
-    {PrLabel.CI_FULL, PrLabel.CI_TEST, PrLabel.CI_RUN_DRAFT}
+    {PrLabel.CI_TEST, PrLabel.CI_RUN_DRAFT}
 )
 
 
@@ -1142,7 +1444,7 @@ def is_draft_skip_eligible(
     pr_labels: Sequence[str],
     resolve_label: Callable[[str], str] | None = None,
 ) -> bool:
-    """Return True when a Draft PR carries no opt-in label (`ci-full`, `ci-test`, `ci-run-draft`)."""
+    """Return True when a Draft PR carries no opt-in label (`ci-test`, `ci-run-draft`)."""
     if not is_draft_pr:
         return False
     resolved = (
@@ -1315,6 +1617,17 @@ def _detect_path_selection(
     return select_paths(event_name, changed_paths)
 
 
+def _detect_target_scope(
+    event_name: str, changed_paths: list[str] | None
+) -> TargetScopePlan:
+    if parse_ci_event(event_name) is not CiEventKind.PULL_REQUEST or not changed_paths:
+        return TargetScopePlan()
+    classifier: object = getattr(ci_path_policy, "classify_target_scope", None)
+    if not callable(classifier):
+        return TargetScopePlan()
+    return normalize_target_scope(classifier(changed_paths))
+
+
 def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
@@ -1390,6 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
         or not args.ui_changed.strip()
         or not args.cache_invalidation_expected.strip()
         or not args.rust_lint_scope.strip()
+        or event_kind is CiEventKind.PULL_REQUEST
     )
     changed: list[str] | None = None
     if need_paths:
@@ -1405,6 +1719,7 @@ def main(argv: list[str] | None = None) -> int:
         or not args.cache_invalidation_expected.strip()
     ):
         detected = _detect_path_selection(event_name, changed)
+    target_scope = _detect_target_scope(event_name, changed)
     meta = _event_action_and_label(event_text)
     docs_only = (
         parse_bool(args.docs_only)
@@ -1469,6 +1784,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_head_sha=expected_head_sha,
             trusted_script_ref=trusted_script_ref,
             rust_lint_scope=lint_scope,
+            target_scope=target_scope,
         )
     )
     encoded = write_typed_plan(plan, Path(out) if out else None)

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 
 _CI_DIR = Path(__file__).resolve().parent
 _ROOT = _CI_DIR.parent
@@ -151,6 +152,28 @@ class AnnotationLevel(Enum):
     UNKNOWN = "unknown"
 
 
+class CancellationKind(Enum):
+    """Typed classification for a cancelled workflow job or run (soldr#5824)."""
+
+    RUNNER_CAPACITY_STARVED = "runner_capacity_starved"
+    SUPERSEDED_OR_SENTINEL = "superseded_or_sentinel"
+    UNKNOWN = "unknown"
+
+
+_SENTINEL_OR_JANITOR_SUBSTRINGS: tuple[str, ...] = (
+    "cache janitor",
+    "cache-janitor",
+    "janitor",
+    "cancel run (",
+    "cancel-superseded",
+    "cancel superseded",
+    "cancel-on-",
+    "sentinel",
+)
+
+_ACTIONS_RUN_JOB_URL_RE = re.compile(r"/actions/runs/(\d+)/job/(\d+)\b")
+
+
 ACTIVE_RUN_STATUSES: frozenset[RunStatus] = frozenset(
     {
         RunStatus.IN_PROGRESS,
@@ -264,6 +287,7 @@ class CancelledPrCheck:
     check_name: str
     check_run_id: int
     html_url: str
+    cancellation_kind: CancellationKind = CancellationKind.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -275,6 +299,7 @@ class ScheduledSuiteReport:
     failure_streak: int
     latest_url: str
     degraded: bool
+    cancellation_kind: CancellationKind | None = None
 
 
 @dataclass(frozen=True)
@@ -289,6 +314,7 @@ class CheckAnnotation:
     message: str
     path: str
     start_line: int
+    cancellation_kind: CancellationKind | None = None
 
 
 @dataclass(frozen=True)
@@ -358,6 +384,7 @@ class SignalReport:
     summary: str
     urls: tuple[str, ...] = ()
     evidence_state: WorkflowProbeState | None = None
+    cancellation_kind: CancellationKind | None = None
 
 
 @dataclass(frozen=True)
@@ -396,6 +423,8 @@ class ScheduledSuiteHistory:
 
     spec: ScheduledWorkflowSpec
     runs: tuple[WorkflowRun, ...]
+    latest_run_jobs: tuple[RunJob, ...] = ()
+    cancellation_kind: CancellationKind | None = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +468,9 @@ class RunJob:
     status: RunStatus
     conclusion: RunConclusion
     html_url: str
+    runner_id: int | None = None
+    runner_name: str | None = None
+    steps_count: int = 0
 
 
 def default_clock() -> datetime:
@@ -524,6 +556,85 @@ def _json_int(obj: object, key: str) -> int:
     if isinstance(value, bool):
         return 0
     return value if isinstance(value, int) else 0
+
+
+# stringly: edge
+def _json_optional_int(obj: object, key: str) -> int | None:
+    mapping = _as_json_map(obj)
+    if mapping is None:
+        return None
+    value = mapping.get(key)
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+# stringly: edge
+def _json_optional_str(obj: object, key: str) -> str | None:
+    mapping = _as_json_map(obj)
+    if mapping is None:
+        return None
+    value = mapping.get(key)
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped if stripped else None
+
+
+# stringly: edge
+def _is_sentinel_or_janitor_job_name(name: str) -> bool:
+    lowered = name.strip().lower()
+    return any(marker in lowered for marker in _SENTINEL_OR_JANITOR_SUBSTRINGS)
+
+
+# stringly: edge
+def _cancellation_kind_wire(kind: CancellationKind) -> str:
+    return kind.value
+
+
+def classify_job_cancellation(job: RunJob) -> CancellationKind:
+    """Classify why a workflow job concluded CANCELLED (soldr#5824).
+
+    Identifies zero-step unassigned cancelled jobs as hosted runner capacity
+    starvation and sentinel/janitor cancels as superseded/sentinel.
+    """
+    if job.conclusion is not RunConclusion.CANCELLED:
+        return CancellationKind.UNKNOWN
+    if _is_sentinel_or_janitor_job_name(job.name):
+        return CancellationKind.SUPERSEDED_OR_SENTINEL
+    if not job.runner_name and job.runner_id in (None, 0) and job.steps_count == 0:
+        return CancellationKind.RUNNER_CAPACITY_STARVED
+    return CancellationKind.UNKNOWN
+
+
+def classify_run_cancellations(jobs: Sequence[RunJob]) -> CancellationKind:
+    """Aggregate cancellation classification across all cancelled jobs in a run."""
+    cancelled_jobs = tuple(
+        job for job in jobs if job.conclusion is RunConclusion.CANCELLED
+    )
+    if not cancelled_jobs:
+        return CancellationKind.UNKNOWN
+    kinds = {classify_job_cancellation(job) for job in cancelled_jobs}
+    if CancellationKind.RUNNER_CAPACITY_STARVED in kinds:
+        return CancellationKind.RUNNER_CAPACITY_STARVED
+    if kinds == {CancellationKind.SUPERSEDED_OR_SENTINEL}:
+        return CancellationKind.SUPERSEDED_OR_SENTINEL
+    return CancellationKind.UNKNOWN
+
+
+@dataclass(frozen=True)
+class _RunJobRef:
+    """Parsed workflow run_id + job_id pair from a GitHub Actions job URL."""
+
+    run_id: int
+    job_id: int
+
+
+def _extract_run_and_job_id(url: str) -> _RunJobRef | None:
+    match = _ACTIONS_RUN_JOB_URL_RE.search(url)
+    if match is None:
+        return None
+    return _RunJobRef(run_id=int(match.group(1)), job_id=int(match.group(2)))
 
 
 # stringly: edge
@@ -827,13 +938,20 @@ def _cancelled_from_pr_nodes(
                 conclusion = parse_run_conclusion(ctx_map.get("conclusion"))
                 if conclusion is not RunConclusion.CANCELLED:
                     continue
+                check_name = _json_str(ctx_map, "name")
+                cancel_kind = (
+                    CancellationKind.SUPERSEDED_OR_SENTINEL
+                    if _is_sentinel_or_janitor_job_name(check_name)
+                    else CancellationKind.UNKNOWN
+                )
                 cancelled.append(
                     CancelledPrCheck(
                         pr_number=pr_number,
                         pr_title=pr_title,
-                        check_name=_json_str(ctx_map, "name"),
+                        check_name=check_name,
                         check_run_id=_json_int(ctx_map, "databaseId"),
                         html_url=_json_str(ctx_map, "detailsUrl"),
+                        cancellation_kind=cancel_kind,
                     )
                 )
     return tuple(cancelled)
@@ -883,6 +1001,9 @@ def parse_run_jobs_strict(payload: str) -> RunJobsParseResult:
                 status=parse_run_status(mapping.get("status")),
                 conclusion=parse_run_conclusion(mapping.get("conclusion")),
                 html_url=_json_str(mapping, "html_url"),
+                runner_id=_json_optional_int(mapping, "runner_id"),
+                runner_name=_json_optional_str(mapping, "runner_name"),
+                steps_count=len(_json_items(mapping, "steps")),
             )
         )
     return RunJobsParseResult(status=PayloadParseStatus.OK, jobs=tuple(jobs))
@@ -914,6 +1035,11 @@ def parse_check_annotations_strict(
             status=PayloadParseStatus.MALFORMED,
             error=f"expected annotations JSON list, got {type(parsed).__name__}",
         )
+    cancel_kind = (
+        classify_job_cancellation(job)
+        if job.conclusion is RunConclusion.CANCELLED
+        else None
+    )
     annotations: list[CheckAnnotation] = []
     for item in cast(list[object], parsed):
         mapping = _as_json_map(item)
@@ -932,6 +1058,7 @@ def parse_check_annotations_strict(
                 message=_json_str(mapping, "message"),
                 path=_json_str(mapping, "path"),
                 start_line=_json_int(mapping, "start_line"),
+                cancellation_kind=cancel_kind,
             )
         )
     return CheckAnnotationsParseResult(
@@ -1397,6 +1524,18 @@ def evaluate_cb3_auto_release(
     )
 
 
+def _aggregate_cancellation_kind(
+    kinds: Sequence[CancellationKind],
+) -> CancellationKind | None:
+    if not kinds:
+        return None
+    if CancellationKind.RUNNER_CAPACITY_STARVED in kinds:
+        return CancellationKind.RUNNER_CAPACITY_STARVED
+    if all(kind is CancellationKind.SUPERSEDED_OR_SENTINEL for kind in kinds):
+        return CancellationKind.SUPERSEDED_OR_SENTINEL
+    return CancellationKind.UNKNOWN
+
+
 def evaluate_cb4_cancelled_checks(
     cancelled: Sequence[CancelledPrCheck],
 ) -> SignalReport:
@@ -1408,19 +1547,34 @@ def evaluate_cb4_cancelled_checks(
             level=SignalLevel.OK,
             summary="no open PRs with CANCELLED check runs",
         )
+    signal_kind = _aggregate_cancellation_kind(
+        tuple(item.cancellation_kind for item in cancelled)
+    )
     sample = ", ".join(
-        f"PR #{item.pr_number} ({item.check_name})" for item in cancelled[:4]
+        f"PR #{item.pr_number} ({item.check_name} "
+        f"[{_cancellation_kind_wire(item.cancellation_kind)}])"
+        for item in cancelled[:4]
     )
     urls = tuple(item.html_url for item in cancelled[:4] if item.html_url)
+    if signal_kind is CancellationKind.RUNNER_CAPACITY_STARVED:
+        note = (
+            "(hosted runner capacity starvation: unproven, not a main code "
+            "regression; inspect with --annotations <run-id>)"
+        )
+    elif signal_kind is CancellationKind.SUPERSEDED_OR_SENTINEL:
+        note = (
+            "(superseded/sentinel cancellation; inspect with "
+            "--annotations <run-id> before calling a flake)"
+        )
+    else:
+        note = "(inspect with --annotations <run-id> before calling a flake)"
     return SignalReport(
         code=SignalCode.CB4_CANCELLED_CHECKS,
         title="Cancelled PR Checks",
         level=SignalLevel.DEGRADED,
-        summary=(
-            f"{len(cancelled)} CANCELLED check run(s) on open PRs: {sample} "
-            "(inspect with --annotations <run-id> before calling a flake)"
-        ),
+        summary=f"{len(cancelled)} CANCELLED check run(s) on open PRs: {sample} {note}",
         urls=urls,
+        cancellation_kind=signal_kind,
     )
 
 
@@ -1474,6 +1628,17 @@ def evaluate_scheduled_suites(
         latest = latest_completed(history.runs)
         streak = consecutive_failure_streak(history.runs)
         threshold = _cadence_threshold(history.spec.cadence)
+        cancel_kind: CancellationKind | None
+        if history.cancellation_kind is not None:
+            cancel_kind = history.cancellation_kind
+        elif latest is not None and latest.conclusion is RunConclusion.CANCELLED:
+            cancel_kind = (
+                classify_run_cancellations(history.latest_run_jobs)
+                if history.latest_run_jobs
+                else CancellationKind.UNKNOWN
+            )
+        else:
+            cancel_kind = None
         reports.append(
             ScheduledSuiteReport(
                 spec=history.spec,
@@ -1483,6 +1648,7 @@ def evaluate_scheduled_suites(
                 failure_streak=streak,
                 latest_url=latest.html_url if latest is not None else "",
                 degraded=streak >= threshold,
+                cancellation_kind=cancel_kind,
             )
         )
     return tuple(reports)
@@ -1500,16 +1666,38 @@ def evaluate_cb5_scheduled_suites(
             level=SignalLevel.OK,
             summary=f"all {len(suite_reports)} scheduled workflows below streak threshold",
         )
+    signal_kind = _aggregate_cancellation_kind(
+        tuple(
+            item.cancellation_kind
+            for item in degraded
+            if item.cancellation_kind is not None
+        )
+    )
     names = ", ".join(
-        f"{item.spec.display_name} ({item.failure_streak}x)" for item in degraded
+        (
+            f"{item.spec.display_name} ({item.failure_streak}x, "
+            f"{_cancellation_kind_wire(item.cancellation_kind)})"
+            if item.cancellation_kind is not None
+            else f"{item.spec.display_name} ({item.failure_streak}x)"
+        )
+        for item in degraded
     )
     urls = tuple(item.latest_url for item in degraded if item.latest_url)
+    suffix = ""
+    if signal_kind is CancellationKind.RUNNER_CAPACITY_STARVED:
+        suffix = (
+            "; hosted runner capacity starvation detected "
+            "(unproven, not a main code regression)"
+        )
+    elif signal_kind is CancellationKind.SUPERSEDED_OR_SENTINEL:
+        suffix = "; superseded/sentinel cancellation detected"
     return SignalReport(
         code=SignalCode.CB5_SCHEDULED_SUITES,
         title="Scheduled Suites",
         level=SignalLevel.DEGRADED,
-        summary=f"{len(degraded)} degraded scheduled suite(s): {names}",
+        summary=f"{len(degraded)} degraded scheduled suite(s): {names}{suffix}",
         urls=urls,
+        cancellation_kind=signal_kind,
     )
 
 
@@ -1926,6 +2114,63 @@ def _parse_graphql_with_errors(
     return parsed.nodes
 
 
+def _fetch_run_jobs_best_effort(
+    gh: GitHubReadClient, run_id: int
+) -> tuple[RunJob, ...]:
+    """Fetch and parse jobs for a cancelled run without failing the parent probe."""
+    try:
+        raw = gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
+    except GitHubError:
+        return ()
+    parsed = parse_run_jobs_strict(raw)
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        return ()
+    return parsed.jobs
+
+
+def _enrich_cancelled_pr_checks(
+    gh: GitHubReadClient,
+    cancelled: Sequence[CancelledPrCheck],
+) -> tuple[CancelledPrCheck, ...]:
+    """Classify cancelled PR check runs using Actions job metadata when available."""
+    jobs_by_run: dict[int, tuple[RunJob, ...]] = {}
+    enriched: list[CancelledPrCheck] = []
+    for item in cancelled:
+        if item.cancellation_kind is not CancellationKind.UNKNOWN:
+            enriched.append(item)
+            continue
+        run_and_job = _extract_run_and_job_id(item.html_url)
+        if run_and_job is None:
+            enriched.append(item)
+            continue
+        run_id = run_and_job.run_id
+        url_job_id = run_and_job.job_id
+        if run_id not in jobs_by_run:
+            jobs_by_run[run_id] = _fetch_run_jobs_best_effort(gh, run_id)
+        matched = next(
+            (
+                job
+                for job in jobs_by_run[run_id]
+                if job.job_id in (url_job_id, item.check_run_id)
+            ),
+            None,
+        )
+        if matched is None:
+            enriched.append(item)
+            continue
+        enriched.append(
+            CancelledPrCheck(
+                pr_number=item.pr_number,
+                pr_title=item.pr_title,
+                check_name=item.check_name,
+                check_run_id=item.check_run_id,
+                html_url=item.html_url,
+                cancellation_kind=classify_job_cancellation(matched),
+            )
+        )
+    return tuple(enriched)
+
+
 def collect_snapshot(
     *,
     repo: str = DEFAULT_REPO,
@@ -1982,7 +2227,8 @@ def collect_snapshot(
     cancelled_nodes = _parse_graphql_with_errors(
         cancelled_raw, "open-pr-cancelled-checks", errors
     )
-    cancelled = _cancelled_from_pr_nodes(cancelled_nodes) if cancelled_nodes else ()
+    raw_cancelled = _cancelled_from_pr_nodes(cancelled_nodes) if cancelled_nodes else ()
+    cancelled = _enrich_cancelled_pr_checks(gh, raw_cancelled) if raw_cancelled else ()
 
     scheduled_histories: list[ScheduledSuiteHistory] = []
     for spec in scheduled_workflows:
@@ -2007,7 +2253,20 @@ def collect_snapshot(
             )
             if dispatch_fetch.runs:
                 runs = merge_scheduled_and_dispatch_runs(runs, dispatch_fetch.runs)
-        scheduled_histories.append(ScheduledSuiteHistory(spec=spec, runs=runs))
+        latest_sched = latest_completed(runs)
+        latest_jobs: tuple[RunJob, ...] = ()
+        if (
+            latest_sched is not None
+            and latest_sched.conclusion is RunConclusion.CANCELLED
+        ):
+            latest_jobs = _fetch_run_jobs_best_effort(gh, latest_sched.run_id)
+        scheduled_histories.append(
+            ScheduledSuiteHistory(
+                spec=spec,
+                runs=runs,
+                latest_run_jobs=latest_jobs,
+            )
+        )
 
     return PipelineSnapshot(
         repo=repo,
@@ -2273,6 +2532,11 @@ def fetch_run_annotations(
     for job in jobs_parsed.jobs:
         if job.conclusion not in ALARM_CONCLUSIONS:
             continue
+        cancel_kind = (
+            classify_job_cancellation(job)
+            if job.conclusion is RunConclusion.CANCELLED
+            else None
+        )
         try:
             ann_raw = gh.api_list_check_run_annotations_text(CheckRunId(job.job_id))
         except GitHubError as exc:
@@ -2286,6 +2550,7 @@ def fetch_run_annotations(
                     message=exc.detail,
                     path="",
                     start_line=0,
+                    cancellation_kind=cancel_kind,
                 )
             )
             continue
@@ -2301,11 +2566,18 @@ def fetch_run_annotations(
                     message=parsed.error or "malformed annotations JSON",
                     path="",
                     start_line=0,
+                    cancellation_kind=cancel_kind,
                 )
             )
         elif parsed.annotations:
             results.extend(parsed.annotations)
         else:
+            no_ann_msg = (
+                "job had no check-run annotations (runner_capacity_starved: "
+                "zero-step unassigned cancellation, not a main code regression)"
+                if cancel_kind is CancellationKind.RUNNER_CAPACITY_STARVED
+                else "job had no check-run annotations"
+            )
             results.append(
                 CheckAnnotation(
                     job_id=job.job_id,
@@ -2313,9 +2585,10 @@ def fetch_run_annotations(
                     job_conclusion=job.conclusion,
                     level=AnnotationLevel.NOTICE,
                     title="no-annotations",
-                    message="job had no check-run annotations",
+                    message=no_ann_msg,
                     path="",
                     start_line=0,
+                    cancellation_kind=cancel_kind,
                 )
             )
     return tuple(results)
@@ -2341,10 +2614,15 @@ def format_health_table(report: PipelineHealthReport) -> str:
         lines.append("")
         lines.append("Degraded Scheduled Workflows:")
         for suite in degraded_suites:
+            cancel_note = (
+                f" cancellation_kind={suite.cancellation_kind.value}"
+                if suite.cancellation_kind is not None
+                else ""
+            )
             lines.append(
                 f"  - {suite.spec.display_name} ({suite.spec.cadence.value}): "
-                f"streak={suite.failure_streak} latest={suite.latest_conclusion.value} "
-                f"{suite.latest_url}".rstrip()
+                f"streak={suite.failure_streak} latest={suite.latest_conclusion.value}"
+                f"{cancel_note} {suite.latest_url}".rstrip()
             )
     if report.probe_errors:
         lines.append("")
@@ -2357,25 +2635,79 @@ def format_health_table(report: PipelineHealthReport) -> str:
     return "\n".join(lines)
 
 
+class _SignalJsonEntry(TypedDict):
+    code: SignalCode
+    title: str
+    level: SignalLevel
+    summary: str
+    urls: list[str]
+    evidence_state: WorkflowProbeState | None
+    cancellation_kind: CancellationKind | None
+
+
+class _ScheduledJsonEntry(TypedDict):
+    workflow_file: str
+    display_name: str
+    cadence: Cadence
+    latest_conclusion: RunConclusion
+    failure_streak: int
+    latest_url: str
+    degraded: bool
+    cancellation_kind: CancellationKind | None
+
+
+class _HealthJsonPayload(TypedDict):
+    repo: str
+    verdict: PipelineVerdict
+    exit_code: int
+    checked_at: str
+    signals: list[_SignalJsonEntry]
+    scheduled: list[_ScheduledJsonEntry]
+    probe_errors: list[str]
+    next_action: NextAction
+    remediation: str
+
+
+class _AnnotationJsonEntry(TypedDict):
+    job_id: int
+    job_name: str
+    job_conclusion: RunConclusion
+    level: AnnotationLevel
+    title: str
+    message: str
+    path: str
+    start_line: int
+    cancellation_kind: CancellationKind | None
+
+
+class _AnnotationsJsonPayload(TypedDict):
+    run_id: int
+    annotations: list[_AnnotationJsonEntry]
+
+
+# stringly: edge
+def _json_enum_default(obj: object) -> str:
+    if isinstance(obj, Enum):
+        return str(obj.value)
+    raise TypeError(f"object of type {type(obj).__name__} is not JSON serializable")
+
+
 # stringly: edge
 def format_health_json(report: PipelineHealthReport) -> str:
-    payload = {
+    payload: _HealthJsonPayload = {
         "repo": report.repo,
-        "verdict": report.verdict.value,
+        "verdict": report.verdict,
         "exit_code": verdict_exit_code(report.verdict),
         "checked_at": report.checked_at,
         "signals": [
             {
-                "code": signal.code.value,
+                "code": signal.code,
                 "title": signal.title,
-                "level": signal.level.value,
+                "level": signal.level,
                 "summary": signal.summary,
                 "urls": list(signal.urls),
-                "evidence_state": (
-                    signal.evidence_state.value
-                    if signal.evidence_state is not None
-                    else None
-                ),
+                "evidence_state": signal.evidence_state,
+                "cancellation_kind": signal.cancellation_kind,
             }
             for signal in report.signals
         ],
@@ -2383,19 +2715,20 @@ def format_health_json(report: PipelineHealthReport) -> str:
             {
                 "workflow_file": suite.spec.workflow_file,
                 "display_name": suite.spec.display_name,
-                "cadence": suite.spec.cadence.value,
-                "latest_conclusion": suite.latest_conclusion.value,
+                "cadence": suite.spec.cadence,
+                "latest_conclusion": suite.latest_conclusion,
                 "failure_streak": suite.failure_streak,
                 "latest_url": suite.latest_url,
                 "degraded": suite.degraded,
+                "cancellation_kind": suite.cancellation_kind,
             }
             for suite in report.scheduled
         ],
         "probe_errors": list(report.probe_errors),
-        "next_action": report.next_action.value,
+        "next_action": report.next_action,
         "remediation": report.remediation,
     }
-    return json.dumps(payload, indent=2)
+    return json.dumps(payload, default=_json_enum_default, indent=2)
 
 
 # stringly: edge
@@ -2411,33 +2744,39 @@ def format_annotations_table(
     ]
     for ann in annotations:
         loc = f" ({ann.path}:{ann.start_line})" if ann.path else ""
+        cancel = (
+            f"[{ann.cancellation_kind.value}] "
+            if ann.cancellation_kind is not None
+            else ""
+        )
         title = f"[{ann.title}] " if ann.title else ""
         lines.append(
             f"{ann.job_id:<11}  {ann.job_conclusion.value:<10}  "
-            f"{ann.level.value:<7}  {ann.job_name}{loc}: {title}{ann.message}"
+            f"{ann.level.value:<7}  {ann.job_name}{loc}: {cancel}{title}{ann.message}"
         )
     return "\n".join(lines)
 
 
 # stringly: edge
 def format_annotations_json(run_id: int, annotations: Sequence[CheckAnnotation]) -> str:
-    payload = {
+    payload: _AnnotationsJsonPayload = {
         "run_id": run_id,
         "annotations": [
             {
                 "job_id": ann.job_id,
                 "job_name": ann.job_name,
-                "job_conclusion": ann.job_conclusion.value,
-                "level": ann.level.value,
+                "job_conclusion": ann.job_conclusion,
+                "level": ann.level,
                 "title": ann.title,
                 "message": ann.message,
                 "path": ann.path,
                 "start_line": ann.start_line,
+                "cancellation_kind": ann.cancellation_kind,
             }
             for ann in annotations
         ],
     }
-    return json.dumps(payload, indent=2)
+    return json.dumps(payload, default=_json_enum_default, indent=2)
 
 
 def main(

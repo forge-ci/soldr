@@ -338,3 +338,56 @@ def test_merge_group_ref_eviction_is_classified_as_infrastructure() -> None:
         "Linux x64 (merge queue)"
     ]
     assert SUMMARY.merge_group_ref_eviction_jobs("pull_request", pairs) == []
+
+
+def test_runner_capacity_cancellation_diagnostic_skips_log_fetch_and_guides_rerun() -> (
+    None
+):
+    """soldr#5827: zero-step unassigned cancelled job is classified as RUNNER_CAPACITY_CANCELLED."""
+    diag_mod = SUMMARY.ci_summary_diagnostics
+    run_ctx = diag_mod.RunContext(
+        repository="forge-ci/soldr",
+        run_id="987654",
+        run_attempt="1",
+    )
+    candidate = diag_mod.CandidateIdentity(
+        kind=diag_mod.CandidateKind.PR_HEAD,
+        expected_sha="a" * 40,
+        selected_sha="a" * 40,
+        pr_number=5827,
+    )
+    starved_job = {
+        "name": "target-run aarch64-pc-windows-msvc",
+        "id": 4444,
+        "html_url": "https://github.com/forge-ci/soldr/actions/runs/987654/job/4444",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_id": None,
+        "runner_name": "",
+        "labels": ["windows-11-arm"],
+        "steps": [],
+    }
+    diag = diag_mod.diagnose_required_job(
+        job_id="e2e-windows-arm64",
+        needs={
+            "ci-mode": {"result": "success", "outputs": {}},
+            "e2e-windows-arm64-build": {"result": "success"},
+            "e2e-windows-arm64": {"result": "cancelled"},
+        },
+        attempt_jobs=[starved_job],
+        run_ctx=run_ctx,
+        candidate=candidate,
+        mode_label="minimal",
+        skip_lint=False,
+    )
+    assert diag is not None
+    assert diag.cause is diag_mod.SkipCause.RUNNER_CAPACITY_CANCELLED
+    assert diag.runner_assigned is False
+    assert "windows-11-arm" in diag.summary or "windows-11-arm" in diag.next_step
+    assert "gh run rerun 987654 --failed" in diag.next_step
+
+    # Audit explainer must never fetch logs for a cancelled zero-step job.
+    audit = SUMMARY.run_attempt_failures([starved_job])
+    assert audit == ["job 'target-run aarch64-pc-windows-msvc' concluded cancelled"]
+    explained = SUMMARY.explain_audit_failures(audit, [starved_job])
+    assert explained == audit

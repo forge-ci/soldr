@@ -16,10 +16,22 @@ from pathlib import Path
 import yaml
 
 REPO_ROOT = Path(__file__).parents[1]
+AGENTS_MD = REPO_ROOT / "AGENTS.md"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 VERIFICATION = REPO_ROOT / "docs" / "RELEASE_VERIFICATION.md"
 GOVERNANCE = REPO_ROOT / "docs" / "RELEASE_GOVERNANCE_CHECKLIST.md"
 CI_MODES = REPO_ROOT / "docs" / "CI_MODES.md"
+QUALITY_POLICIES = REPO_ROOT / "docs" / "QUALITY_POLICIES.md"
+FLEET_CI_CONTRACT = REPO_ROOT / "docs" / "FLEET_CI_CONTRACT.md"
+CONTRIBUTING_TESTS = REPO_ROOT / "docs" / "CONTRIBUTING_TESTS.md"
+CROSS_COMPILE = REPO_ROOT / "docs" / "CROSS_COMPILE.md"
+FORGE_QUICK_NOTE = (
+    REPO_ROOT
+    / "docs"
+    / "knowledge"
+    / "forge-quick-routing-and-merge-queue-throughput.md"
+)
+CANONICAL_TARGETS = REPO_ROOT / "ci" / "canonical-targets.json"
 WORKFLOWS_README = REPO_ROOT / ".github" / "workflows" / "README.md"
 RELEASE_MD = REPO_ROOT / "RELEASE.md"
 SECURITY_MD = REPO_ROOT / "SECURITY.md"
@@ -155,3 +167,75 @@ def test_stale_root_loop_md_is_removed() -> None:
     assert not (REPO_ROOT / "LOOP.md").exists(), (
         "Stale root LOOP.md must stay removed (soldr#5417)"
     )
+
+
+def test_docs_ban_ci_full_pr_label() -> None:
+    """soldr#5825: docs and contract metadata must ban the PR `ci-full` label,
+    document proofing + deterministic path/target-scoped routing + target-replay.yml,
+    and preserve exact-SHA release workflow_dispatch (`CI full <sha>` + `Full coverage`)."""
+    forbidden_phrases = (
+        "Add the `ci-full`",
+        "add `ci-full`",
+        "opt-in `ci-full`",
+        "Opt-in `ci-full`",
+        "PR labelled `ci-full`",
+        "| PR with `ci-full` | full |",
+        "unless required by platform/release scope",
+        "Both `ci-test` and `ci-full`",
+        "complete `ci-full` PR",
+        "for opt-in ci-test, ci-full, and exact-SHA",
+        "for ci-full and exact-SHA",
+    )
+    checked_paths = (
+        AGENTS_MD,
+        CI_MODES,
+        QUALITY_POLICIES,
+        FLEET_CI_CONTRACT,
+        CONTRIBUTING_TESTS,
+        CROSS_COMPILE,
+        FORGE_QUICK_NOTE,
+        CANONICAL_TARGETS,
+    )
+    for path in checked_paths:
+        text = flowed(path)
+        for phrase in forbidden_phrases:
+            assert phrase not in text, (
+                f"{path.relative_to(REPO_ROOT)} still prescribes PR `ci-full` "
+                f"via {phrase!r} (soldr#5825)"
+            )
+
+    agents_text = flowed(AGENTS_MD)
+    for needle in (
+        "`ci-full`",
+        "banned",
+        "Ci-Proof:",
+        "target-scoped",
+        "target-replay.yml",
+        "CI full <sha>",
+        "workflow_dispatch",
+    ):
+        assert needle in agents_text, (
+            f"AGENTS.md missing ci-full ban/routing marker {needle!r} (soldr#5825)"
+        )
+
+    ci_modes_text = flowed(CI_MODES)
+    for needle in (
+        "`ci-full` PR Ban Policy",
+        "banned",
+        "Ci-Proof:",
+        "target-scoped",
+        "target-replay.yml",
+        "workflow_dispatch",
+        "candidate_sha",
+        "Full coverage",
+    ):
+        assert needle in ci_modes_text, (
+            f"docs/CI_MODES.md missing ci-full ban/routing marker {needle!r} "
+            "(soldr#5825)"
+        )
+
+    workflows_readme_text = flowed(WORKFLOWS_README)
+    for needle in ("target-replay.yml", "release-watchdog.yml"):
+        assert needle in workflows_readme_text, (
+            f".github/workflows/README.md missing workflow {needle!r} (soldr#5825)"
+        )

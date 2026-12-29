@@ -20,6 +20,17 @@ STALE_ZACKEES_REPO_RE = re.compile(
 )
 ADMIN_MERGE_RE = re.compile(r"gh\s+pr\s+merge\b[^\n]*--admin\b")
 RAW_GIT_PUSH_RE = re.compile(r"\bgit\s+push\b")
+POSITIVE_CI_FULL_PATTERNS = (
+    re.compile(r"gh\s+pr\s+edit\b[^\n]*--add-label\b[^\n]*ci-full", re.IGNORECASE),
+    re.compile(
+        r"(?<!never\s)(?<!don't\s)(?<!do not\s)\b(?:add|apply|attach|set)\s+(?:the\s+)?`?ci-full`?\s+label\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:opt-in\s+`?ci-full`?|add\s+`?ci-full`?\s+(?:for|to|when|on)\b)",
+        re.IGNORECASE,
+    ),
+)
 
 
 def _extract_bash_commands(markdown: str) -> list[str]:
@@ -142,3 +153,36 @@ def test_workflows_contain_no_admin_merge_or_raw_git_push() -> None:
         if RAW_GIT_PUSH_RE.search(text):
             offenders.append(f"{rel}: contains raw `git push`")
     assert offenders == [], "unsafe workflow instructions:\n" + "\n".join(offenders)
+
+
+def test_skills_and_workflows_do_not_prescribe_ci_full_label() -> None:
+    """soldr#5825: no repo skill or workflow may instruct adding the banned PR
+    `ci-full` label, and `pr-stack-land` must carry the explicit ban guardrail."""
+    assert WORKFLOWS_DIR.is_dir()
+    scanned_paths: list[Path] = sorted(SKILLS_DIR.glob("*/SKILL.md"))
+    scanned_paths.extend(p for p in sorted(WORKFLOWS_DIR.rglob("*")) if p.is_file())
+    assert scanned_paths, "expected skills and workflows to scan"
+
+    offenders: list[str] = []
+    for path in scanned_paths:
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT)
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for pat in POSITIVE_CI_FULL_PATTERNS:
+                if pat.search(line):
+                    offenders.append(f"{rel}:{lineno}: {line.strip()}")
+                    break
+
+    assert offenders == [], (
+        "skills/workflows prescribe banned PR `ci-full` label:\n" + "\n".join(offenders)
+    )
+
+    pr_stack_land = (SKILLS_DIR / "pr-stack-land" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Never apply the `ci-full` label" in pr_stack_land, (
+        "pr-stack-land/SKILL.md must explicitly forbid applying the `ci-full` label"
+    )
+    assert "banned on PRs" in pr_stack_land, (
+        "pr-stack-land/SKILL.md must note that `ci-full` is banned on PRs"
+    )

@@ -9,11 +9,11 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -280,6 +280,511 @@ def is_cache_invalidation_path(path: str) -> bool:
     )
 
 
+class SelectorDomain(Enum):
+    """Closed set of selector domains emitted by :func:`classify_target_scope`."""
+
+    CORE = "core"
+    TOOLCHAIN = "toolchain"
+    SYSROOT = "sysroot"
+    PLATFORM = "platform"
+    BROKER = "broker"
+    DAEMON = "daemon"
+    CARGO = "cargo"
+    WHEEL = "wheel"
+    CACHE = "cache"
+
+
+# stringly: edge
+def _serialize_domains(domains: Iterable[SelectorDomain]) -> tuple[str, ...]:
+    return tuple(sorted({domain.value for domain in domains}))
+
+
+SELECTOR_DOMAINS: frozenset[str] = frozenset(_serialize_domains(SelectorDomain))
+_ALL_SELECTOR_DOMAINS: tuple[str, ...] = _serialize_domains(SelectorDomain)
+
+# Linux GNU sysroot/toolchain/smoke paths (all stored lowercase).
+LINUX_GNU_SYSROOT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-fetch/src/fetch/alsa_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/xcb_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/libuuid_sysroot.rs",
+    }
+)
+LINUX_GNU_EXACT_PATHS: frozenset[str] = LINUX_GNU_SYSROOT_PATHS | frozenset(
+    {
+        "crates/soldr-fetch/src/fetch/gnu_linux_toolchain.rs",
+        "crates/soldr-fetch/src/fetch/catalogue_linux_host.rs",
+        "crates/soldr-cli/src/target_lifecycle/gnu_bundle.rs",
+        ".github/scripts/assert_native_gnu_prepare.py",
+        ".github/scripts/glibc_container_smoke.py",
+        ".github/scripts/gnu_linux_toolchain_e2e.py",
+        ".github/scripts/verify_glibc_baseline.py",
+    }
+)
+
+# Linux musl toolchain/host/smoke paths.
+LINUX_MUSL_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-fetch/src/fetch/musl_linux_toolchain.rs",
+        "crates/soldr-cli/src/musl_host.rs",
+        "crates/soldr-cli/src/target_lifecycle/musl_bundle.rs",
+        "ci/alpine_musl_host_e2e.py",
+        ".github/scripts/smoke_musl_binary.py",
+        ".github/scripts/smoke_musllinux_wheel.py",
+    }
+)
+LINUX_MUSL_PREFIXES: tuple[str, ...] = ("ci/docker-aarch64-musl-cross/",)
+
+# Windows MSVC toolchain/sysroot/smoke paths.
+WINDOWS_MSVC_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-cli/src/blessed_build_xwin.rs",
+        "crates/soldr-cli/src/cc_msvc_driver.rs",
+        "crates/soldr-cli/src/optimize_windows.rs",
+        "crates/soldr-cli/tests/toolchain_env/msvc_host_discovery_windows.rs",
+        ".github/scripts/windows_msvc_cache_roundtrip.py",
+        ".github/scripts/windows-msys-default-msvc.sh",
+    }
+)
+WINDOWS_MSVC_PREFIXES: tuple[str, ...] = (
+    "ci/docker-aarch64-windows-msvc-cross/",
+    "crates/soldr-cli/tests/fixtures/windows-msvc-default/",
+)
+
+# Windows GNU toolchain/smoke paths.
+WINDOWS_GNU_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-fetch/src/fetch/mingw_w64_gcc.rs",
+        ".github/scripts/win_gnu_link_smoke.py",
+        ".github/workflows/win-gnu-smoke.yml",
+    }
+)
+
+# Windows platform test/runtime paths affecting both MSVC and GNU targets.
+WINDOWS_PLATFORM_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-platform/src/platform_win.rs",
+        "crates/soldr-cli/tests/cache_gc/windows_delete_semantics.rs",
+        "crates/soldr-cli/tests/guards/replay_nextest_windows.rs",
+        "crates/soldr-daemon/tests/daemon_integration/daemon_windows_pipe_peer.rs",
+    }
+)
+WINDOWS_PLATFORM_SUFFIXES: tuple[str, ...] = (
+    "/windows_delete_semantics.rs",
+    "/replay_nextest_windows.rs",
+    "/daemon_windows_pipe_peer.rs",
+)
+
+# macOS platform/toolchain/SDK paths.
+MACOS_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-platform/src/platform_macos.rs",
+        "crates/soldr-cli/src/darwin_lld_config.rs",
+        "crates/soldr-cli/src/blessed_build/darwin_arch.rs",
+        "crates/soldr-cli/src/cargo_front_door/darwin_embed.rs",
+        ".github/scripts/provision_macos_objcopy.py",
+        ".github/scripts/verify_macos_min_version.py",
+        "ci/make_universal2.py",
+        ".github/workflows/macos-recovery-replay.yml",
+        ".github/workflows/macos-universal2-probe.yml",
+    }
+)
+MACOS_PREFIXES: tuple[str, ...] = (
+    "crates/soldr-platform/src/platform_macos/",
+    "ci/docker-darwin-cross/",
+)
+
+# Aligned with WHEEL_FILES in `.github/scripts/wheel_lane_policy.py`.
+WHEEL_LANE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-cli/src/wheel_cmd.rs",
+        "pyproject.toml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/auto-release.yml",
+        ".github/scripts/prepare_release_wheel.py",
+        ".github/scripts/build_release_wheel.py",
+        ".github/scripts/wheel_lane_policy.py",
+        ".github/scripts/verify_wheel_glibc.py",
+        ".github/scripts/verify_glibc_baseline.py",
+    }
+)
+PACKAGING_WHEEL_EXACT_PATHS: frozenset[str] = WHEEL_LANE_EXACT_PATHS | frozenset(
+    {
+        "crates/soldr-cli/tests/fetch_tools/cli_wheel.rs",
+        ".github/scripts/smoke_release_wheel.py",
+        ".github/scripts/install_soldr_maturin.py",
+        ".github/scripts/wheel_bin_script_verify.py",
+        ".github/scripts/wheel_filename_lints.py",
+        ".github/scripts/verify_pypi_wheels.py",
+    }
+)
+
+PEP517_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        ".github/scripts/pep517_daemon_smoke.py",
+        ".github/scripts/source_wheel_shim_smoke.py",
+    }
+)
+
+SMOKE_GATE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "install.sh",
+        "action.yml",
+        ".github/workflows/setup-soldr-action.yml",
+        ".github/workflows/cook-size-gate.yml",
+    }
+)
+
+# Shared cross-build / syslib / workflow / ownership primitives (fail-closed).
+CROSS_SHARED_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-fetch/src/fetch/syslib_common.rs",
+        "crates/soldr-fetch/src/fetch/syslib_common_tests.rs",
+        "crates/soldr-fetch/src/fetch/toolchain_assets.rs",
+        "crates/soldr-fetch/src/fetch/toolchain_assets_tests.rs",
+        "crates/soldr-fetch/src/fetch/cross_tools.rs",
+        "crates/soldr-fetch/src/fetch/zig.rs",
+        "crates/soldr-cli/src/toolchain_assets_cmd.rs",
+        "crates/soldr-cli/src/blessed_build.rs",
+        "crates/soldr-cli/src/blessed_build_tests.rs",
+        "crates/soldr-cli/src/target_lifecycle.rs",
+        ".github/workflows/_ci-cross-build-linux.yml",
+        ".github/workflows/_ci-target-run.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/auto-release.yml",
+        "ci/canonical-targets.json",
+        "ci/target-run-ownership.json",
+    }
+)
+WORKSPACE_MANIFEST_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "cargo.toml",
+        "cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        ".cargo/config",
+    }
+)
+TARGET_LIFECYCLE_SINGLE_FAMILY_PATHS: frozenset[str] = frozenset(
+    {
+        "crates/soldr-cli/src/target_lifecycle/gnu_bundle.rs",
+        "crates/soldr-cli/src/target_lifecycle/musl_bundle.rs",
+    }
+)
+
+
+class TargetScopeDict(TypedDict):
+    """Typed JSON-serializable view of :class:`TargetScope` (PY-002)."""
+
+    linux_gnu: bool
+    linux_musl: bool
+    windows_msvc: bool
+    windows_gnu: bool
+    macos: bool
+    packaging_wheels: bool
+    pep517: bool
+    smoke_gates: bool
+    cross_shared: bool
+    selector_domains: list[str]
+
+
+@dataclass(frozen=True)
+class TargetScope:
+    """Deterministic target-family and selector-domain classification (soldr#5822)."""
+
+    linux_gnu: bool = False
+    linux_musl: bool = False
+    windows_msvc: bool = False
+    windows_gnu: bool = False
+    macos: bool = False
+    packaging_wheels: bool = False
+    pep517: bool = False
+    smoke_gates: bool = False
+    cross_shared: bool = False
+    selector_domains: tuple[str, ...] = ()
+
+    @classmethod
+    def fail_closed(cls) -> TargetScope:
+        """Return the fail-closed scope enabling every target family and domain."""
+        return cls(
+            linux_gnu=True,
+            linux_musl=True,
+            windows_msvc=True,
+            windows_gnu=True,
+            macos=True,
+            packaging_wheels=True,
+            pep517=True,
+            smoke_gates=True,
+            cross_shared=True,
+            selector_domains=_ALL_SELECTOR_DOMAINS,
+        )
+
+    def any_target_family(self) -> bool:
+        """Return True if any target-family, packaging, smoke, or cross-shared flag is set."""
+        return (
+            self.linux_gnu
+            or self.linux_musl
+            or self.windows_msvc
+            or self.windows_gnu
+            or self.macos
+            or self.packaging_wheels
+            or self.pep517
+            or self.smoke_gates
+            or self.cross_shared
+        )
+
+    def to_dict(self) -> TargetScopeDict:
+        """Return a JSON-serializable typed mapping of all scope fields."""
+        return {
+            "linux_gnu": self.linux_gnu,
+            "linux_musl": self.linux_musl,
+            "windows_msvc": self.windows_msvc,
+            "windows_gnu": self.windows_gnu,
+            "macos": self.macos,
+            "packaging_wheels": self.packaging_wheels,
+            "pep517": self.pep517,
+            "smoke_gates": self.smoke_gates,
+            "cross_shared": self.cross_shared,
+            "selector_domains": list(self.selector_domains),
+        }
+
+
+@dataclass
+class _ScopeAccumulator:
+    linux_gnu: bool = False
+    linux_musl: bool = False
+    windows_msvc: bool = False
+    windows_gnu: bool = False
+    macos: bool = False
+    packaging_wheels: bool = False
+    pep517: bool = False
+    smoke_gates: bool = False
+    cross_shared: bool = False
+    domains: set[SelectorDomain] = field(default_factory=set)
+
+    def build(self) -> TargetScope:
+        return TargetScope(
+            linux_gnu=self.linux_gnu,
+            linux_musl=self.linux_musl,
+            windows_msvc=self.windows_msvc,
+            windows_gnu=self.windows_gnu,
+            macos=self.macos,
+            packaging_wheels=self.packaging_wheels,
+            pep517=self.pep517,
+            smoke_gates=self.smoke_gates,
+            cross_shared=self.cross_shared,
+            selector_domains=_serialize_domains(self.domains),
+        )
+
+
+def _normalize_scope_path(raw: str) -> str | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    norm = normalized(cleaned).lower()
+    if not norm or norm in {".", ".."} or norm.startswith("../"):
+        return None
+    return norm
+
+
+def _is_linux_gnu_path(norm: str) -> bool:
+    return norm in LINUX_GNU_EXACT_PATHS
+
+
+def _is_linux_musl_path(norm: str) -> bool:
+    return norm in LINUX_MUSL_EXACT_PATHS or norm.startswith(LINUX_MUSL_PREFIXES)
+
+
+def _is_linux_platform_path(norm: str) -> bool:
+    return norm == "crates/soldr-platform/src/platform_linux.rs" or norm.startswith(
+        "crates/soldr-platform/src/platform_linux/"
+    )
+
+
+def _is_windows_msvc_path(norm: str) -> bool:
+    if norm in WINDOWS_MSVC_EXACT_PATHS or norm.startswith(WINDOWS_MSVC_PREFIXES):
+        return True
+    if not norm.endswith(".rs"):
+        return False
+    return (
+        norm.startswith("crates/soldr-fetch/src/fetch/xwin_")
+        or norm.startswith("crates/soldr-fetch/src/fetch/msvc_")
+        or norm.startswith("crates/soldr-cli-build/src/msvc_host")
+    )
+
+
+def _is_windows_gnu_path(norm: str) -> bool:
+    return norm in WINDOWS_GNU_EXACT_PATHS
+
+
+def _is_windows_platform_path(norm: str) -> bool:
+    return (
+        norm in WINDOWS_PLATFORM_EXACT_PATHS
+        or norm.startswith("crates/soldr-platform/src/platform_win/")
+        or norm.endswith(WINDOWS_PLATFORM_SUFFIXES)
+    )
+
+
+def _is_macos_path(norm: str) -> bool:
+    if norm in MACOS_EXACT_PATHS or norm.startswith(MACOS_PREFIXES):
+        return True
+    if not norm.endswith(".rs"):
+        return False
+    return norm.startswith("crates/soldr-fetch/src/fetch/apple_sdk") or norm.startswith(
+        "crates/soldr-fetch/src/fetch/darwin_toolchain"
+    )
+
+
+def _is_packaging_wheel_path(norm: str) -> bool:
+    return (
+        norm in PACKAGING_WHEEL_EXACT_PATHS
+        or norm.startswith("src/soldr/")
+        or (norm.startswith("crates/soldr-cli/src/wheel_") and norm.endswith(".rs"))
+    )
+
+
+def _is_pep517_path(norm: str) -> bool:
+    return norm in PEP517_EXACT_PATHS or norm.startswith("src/soldr/_pep517")
+
+
+def _is_smoke_gate_path(norm: str) -> bool:
+    if norm in SMOKE_GATE_EXACT_PATHS or norm.startswith(
+        ".github/actions/setup-soldr/"
+    ):
+        return True
+    if not norm.endswith(".rs"):
+        return False
+    return norm.startswith("crates/soldr-cli/src/cook") or norm.startswith(
+        "crates/soldr-cli/src/cargo_front_door/cook_"
+    )
+
+
+def _is_cross_shared_path(norm: str) -> bool:
+    if norm in CROSS_SHARED_EXACT_PATHS:
+        return True
+    if (
+        norm.startswith("crates/soldr-fetch/src/fetch/")
+        and norm.endswith("_sysroot.rs")
+        and norm not in LINUX_GNU_SYSROOT_PATHS
+    ):
+        return True
+    if norm.startswith("crates/soldr-cli/src/blessed_build/"):
+        return norm != "crates/soldr-cli/src/blessed_build/darwin_arch.rs"
+    if norm.startswith("crates/soldr-cli/src/target_lifecycle/"):
+        return norm not in TARGET_LIFECYCLE_SINGLE_FAMILY_PATHS
+    if not norm.endswith(".rs"):
+        return False
+    return (
+        norm.startswith("crates/soldr-fetch/src/fetch/toolchain_")
+        or norm.startswith("crates/soldr-fetch/src/fetch/llvm")
+        or norm.startswith("crates/soldr-cli/src/blessed_build_crt")
+    )
+
+
+def _is_shared_platform_path(norm: str) -> bool:
+    return norm.startswith("crates/soldr-platform/") and not (
+        _is_linux_platform_path(norm)
+        or _is_windows_platform_path(norm)
+        or _is_macos_path(norm)
+    )
+
+
+def _apply_os_target_rules(norm: str, acc: _ScopeAccumulator) -> None:
+    if _is_linux_gnu_path(norm):
+        acc.linux_gnu = True
+        acc.domains.update((SelectorDomain.SYSROOT, SelectorDomain.TOOLCHAIN))
+    if _is_linux_musl_path(norm):
+        acc.linux_musl = True
+        acc.domains.update((SelectorDomain.TOOLCHAIN, SelectorDomain.SYSROOT))
+    if _is_linux_platform_path(norm):
+        acc.linux_gnu = True
+        acc.linux_musl = True
+        acc.domains.add(SelectorDomain.PLATFORM)
+    if _is_windows_msvc_path(norm):
+        acc.windows_msvc = True
+        acc.domains.update((SelectorDomain.TOOLCHAIN, SelectorDomain.SYSROOT))
+    if _is_windows_gnu_path(norm):
+        acc.windows_gnu = True
+        acc.domains.add(SelectorDomain.TOOLCHAIN)
+    if _is_windows_platform_path(norm):
+        acc.windows_msvc = True
+        acc.windows_gnu = True
+        acc.domains.add(SelectorDomain.PLATFORM)
+    if _is_macos_path(norm):
+        acc.macos = True
+        acc.domains.update((SelectorDomain.PLATFORM, SelectorDomain.TOOLCHAIN))
+
+
+def _apply_packaging_and_shared_rules(norm: str, acc: _ScopeAccumulator) -> None:
+    if _is_packaging_wheel_path(norm):
+        acc.packaging_wheels = True
+        acc.domains.add(SelectorDomain.WHEEL)
+    if _is_pep517_path(norm):
+        acc.pep517 = True
+        acc.domains.add(SelectorDomain.WHEEL)
+    if _is_smoke_gate_path(norm):
+        acc.smoke_gates = True
+        acc.domains.add(SelectorDomain.CACHE)
+    if _is_cross_shared_path(norm):
+        acc.cross_shared = True
+        acc.domains.update((SelectorDomain.TOOLCHAIN, SelectorDomain.SYSROOT))
+    if norm in WORKSPACE_MANIFEST_EXACT_PATHS:
+        acc.cross_shared = True
+        acc.domains.update(
+            (SelectorDomain.CORE, SelectorDomain.TOOLCHAIN, SelectorDomain.SYSROOT)
+        )
+    if _is_shared_platform_path(norm):
+        acc.cross_shared = True
+        acc.domains.add(SelectorDomain.PLATFORM)
+
+
+def _apply_crate_domain_rules(norm: str, domains: set[SelectorDomain]) -> None:
+    if norm.startswith(("crates/soldr-core/", "contracts/")):
+        domains.add(SelectorDomain.CORE)
+    if norm.startswith(
+        (
+            "crates/soldr-broker/",
+            "crates/soldr-cli/src/broker_",
+            "crates/soldr-cli/tests/broker/",
+        )
+    ):
+        domains.add(SelectorDomain.BROKER)
+    if norm.startswith(("crates/soldr-daemon/", "crates/soldr-agent/")):
+        domains.add(SelectorDomain.DAEMON)
+    if norm.startswith(("crates/soldr-cache/", "_vender/zccache/")):
+        domains.add(SelectorDomain.CACHE)
+    if norm.startswith(
+        (
+            "crates/soldr-cli/src/cargo_front_door/",
+            "crates/soldr-cli/src/cargo_",
+            "crates/soldr-cli/tests/cargo_front_door/",
+        )
+    ):
+        domains.add(SelectorDomain.CARGO)
+
+
+def classify_target_scope(paths: Sequence[str] | Iterable[str]) -> TargetScope:
+    """Classify changed paths into deterministic target-family and domain flags.
+
+    Fail-closed: an empty iterable or any empty/malformed path returns
+    :meth:`TargetScope.fail_closed`.
+    """
+    acc = _ScopeAccumulator()
+    seen_any = False
+    for raw in paths:
+        seen_any = True
+        norm = _normalize_scope_path(raw)
+        if norm is None:
+            return TargetScope.fail_closed()
+        _apply_os_target_rules(norm, acc)
+        _apply_packaging_and_shared_rules(norm, acc)
+        _apply_crate_domain_rules(norm, acc.domains)
+    if not seen_any:
+        return TargetScope.fail_closed()
+    return acc.build()
+
+
 @dataclass(frozen=True)
 class PathSelection:
     """Job-level selections, emitted as ``name=value`` output lines."""
@@ -288,6 +793,7 @@ class PathSelection:
     rust_changed: bool = True
     ui_changed: bool = True
     cache_invalidation_expected: bool = False
+    target_scope: TargetScope = TargetScope()
 
     def output_lines(self) -> tuple[str, ...]:
         return (
@@ -314,6 +820,7 @@ def select(event_name: str, changed_paths: list[str] | None) -> PathSelection:
             rust_changed=True,
             ui_changed=True,
             cache_invalidation_expected=False,
+            target_scope=TargetScope.fail_closed(),
         )
     cache_invalidation_expected = any(
         is_cache_invalidation_path(path) for path in changed_paths
@@ -324,15 +831,18 @@ def select(event_name: str, changed_paths: list[str] | None) -> PathSelection:
             rust_changed=True,
             ui_changed=True,
             cache_invalidation_expected=cache_invalidation_expected,
+            target_scope=TargetScope.fail_closed(),
         )
     docs_only = all(is_docs_only_path(path) for path in changed_paths)
     rust_changed = not all(is_non_rust_only_path(path) for path in changed_paths)
     ui_changed = any(is_ui_coupled_path(path) for path in changed_paths)
+    target_scope = classify_target_scope(changed_paths)
     return PathSelection(
         docs_only=docs_only,
         rust_changed=rust_changed,
         ui_changed=ui_changed,
         cache_invalidation_expected=cache_invalidation_expected,
+        target_scope=target_scope,
     )
 
 

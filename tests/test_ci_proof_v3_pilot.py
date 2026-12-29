@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 from conftest import load_script_module
 
 from soldr._process import run_captured
@@ -134,6 +135,9 @@ def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
     assert policy is not None
     assert {dom.name for dom in policy.domains} == {
         "rust_workspace",
+        "rust_platform",
+        "rust_ui",
+        "wheel_packaging",
         "python_static",
         "python_tests",
         "workflows",
@@ -719,3 +723,220 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
     git_calls.clear()
     assert pilot._embedded_rust_paths(repo, no_inc_head, no_inc_entries) == frozenset()
     assert len(git_calls) == 1 and "grep" in git_calls[0]
+
+
+def test_fine_grained_v3_domains_declared_and_digests_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5826: additive rust_platform, rust_ui, and wheel_packaging domains
+    preserve existing domains and isolate input digests accurately."""
+    pilot = _load_pilot(monkeypatch)
+    doc = yaml.safe_load(
+        (REPO_ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
+    )
+    domains = doc["domains"]
+    for existing in (
+        "rust_workspace",
+        "python_static",
+        "python_tests",
+        "workflows",
+        "docs",
+        "repo_all",
+    ):
+        assert existing in domains
+    assert domains["rust_platform"]["inputs"] == [
+        "crates/soldr-platform/**",
+        "crates/soldr-fetch/src/fetch/*_sysroot.rs",
+        "crates/soldr-fetch/src/fetch/*_toolchain*.rs",
+        "crates/soldr-cli/src/target_lifecycle/**",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+    ]
+    assert domains["rust_ui"]["inputs"] == ["crates/soldr-ui/**"]
+    assert domains["wheel_packaging"]["inputs"] == [
+        "pyproject.toml",
+        "src/soldr/**",
+        "crates/soldr-cli/src/wheel_*.rs",
+    ]
+
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo = pilot_repo.root
+    base = _commit_files(
+        repo,
+        "seed fine-grained domain inputs",
+        {
+            "crates/soldr-platform/src/lib.rs": "pub fn p() -> u32 { 1 }\n",
+            "crates/soldr-fetch/src/fetch/linux_sysroot.rs": "pub fn s() -> u32 { 1 }\n",
+            "crates/soldr-fetch/src/fetch/rust_toolchain_fetch.rs": "pub fn t() -> u32 { 1 }\n",
+            "crates/soldr-cli/src/target_lifecycle/mod.rs": "pub fn l() -> u32 { 1 }\n",
+            "Cargo.lock": "# lock v1\n",
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
+            "crates/soldr-ui/src/lib.rs": "pub fn ui() -> u32 { 1 }\n",
+            "pyproject.toml": '[project]\nname = "soldr"\n',
+            "crates/soldr-cli/src/wheel_build.rs": "pub fn w() -> u32 { 1 }\n",
+        },
+    )
+
+    base_digests = pilot.compute_domain_digests(repo, base, policy_rev=base)
+    base_map = {rec.domain: rec.digest for rec in base_digests}
+    assert {
+        "rust_platform",
+        "rust_ui",
+        "wheel_packaging",
+        "rust_workspace",
+        "python_static",
+        "python_tests",
+        "workflows",
+        "docs",
+        "repo_all",
+    } <= set(base_map)
+
+    # 1. Editing only crates/soldr-ui/** mutates rust_ui, not rust_platform or wheel_packaging.
+    ui_head = _commit_files(
+        repo,
+        "edit rust_ui only",
+        {"crates/soldr-ui/src/lib.rs": "pub fn ui() -> u32 { 2 }\n"},
+    )
+    ui_changed = pilot.diff_domains(
+        base_digests, pilot.compute_domain_digests(repo, ui_head, policy_rev=base)
+    )
+    assert "rust_ui" in ui_changed
+    assert "rust_workspace" in ui_changed
+    assert "rust_platform" not in ui_changed
+    assert "wheel_packaging" not in ui_changed
+
+    # 2. Editing each rust_platform input mutates rust_platform, not rust_ui or wheel_packaging.
+    for idx, (rel, content) in enumerate(
+        (
+            ("crates/soldr-platform/src/lib.rs", "pub fn p() -> u32 { 2 }\n"),
+            (
+                "crates/soldr-fetch/src/fetch/linux_sysroot.rs",
+                "pub fn s() -> u32 { 2 }\n",
+            ),
+            (
+                "crates/soldr-fetch/src/fetch/rust_toolchain_fetch.rs",
+                "pub fn t() -> u32 { 2 }\n",
+            ),
+            (
+                "crates/soldr-cli/src/target_lifecycle/mod.rs",
+                "pub fn l() -> u32 { 2 }\n",
+            ),
+            ("Cargo.lock", "# lock v2\n"),
+            ("rust-toolchain.toml", '[toolchain]\nchannel = "1.101.0"\n'),
+        )
+    ):
+        _git(repo, "checkout", "-q", "-b", f"plat-{idx}", base)
+        plat_head = _commit_files(repo, f"edit {rel}", {rel: content})
+        plat_changed = pilot.diff_domains(
+            base_digests, pilot.compute_domain_digests(repo, plat_head, policy_rev=base)
+        )
+        assert "rust_platform" in plat_changed, rel
+        assert "rust_ui" not in plat_changed, rel
+        assert "wheel_packaging" not in plat_changed, rel
+
+    # 3. Editing each wheel_packaging input mutates wheel_packaging, not rust_platform or rust_ui.
+    for idx, (rel, content) in enumerate(
+        (
+            ("pyproject.toml", '[project]\nname = "soldr"\nversion = "0.9.99"\n'),
+            ("src/soldr/cli.py", "def run() -> int:\n    return 9\n"),
+            ("crates/soldr-cli/src/wheel_build.rs", "pub fn w() -> u32 { 2 }\n"),
+        )
+    ):
+        _git(repo, "checkout", "-q", "-b", f"wheel-{idx}", base)
+        wheel_head = _commit_files(repo, f"edit {rel}", {rel: content})
+        wheel_changed = pilot.diff_domains(
+            base_digests,
+            pilot.compute_domain_digests(repo, wheel_head, policy_rev=base),
+        )
+        assert "wheel_packaging" in wheel_changed, rel
+        assert "rust_platform" not in wheel_changed, rel
+        assert "rust_ui" not in wheel_changed, rel
+
+    # 4. Editing docs leaves all three fine-grained domains unchanged.
+    _git(repo, "checkout", "-q", "-b", "docs-only", base)
+    docs_head = _commit_files(repo, "edit docs", {"docs/guide.md": "# Guide v9\n"})
+    docs_changed = pilot.diff_domains(
+        base_digests, pilot.compute_domain_digests(repo, docs_head, policy_rev=base)
+    )
+    assert "docs" in docs_changed
+    assert "rust_platform" not in docs_changed
+    assert "rust_ui" not in docs_changed
+    assert "wheel_packaging" not in docs_changed
+
+
+def test_fine_grained_v3_domains_match_ci_lint_byte_for_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline digest computation for the new domains matches ci_lint.proof_v3."""
+    proof_v3 = pytest.importorskip("ci_lint.proof_v3")
+    attest = pytest.importorskip("ci_lint.attestations")
+    pilot = _load_pilot(monkeypatch)
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo = pilot_repo.root
+    head = _commit_files(
+        repo,
+        "populate fine-grained domains",
+        {
+            "crates/soldr-platform/src/lib.rs": "pub fn p() -> u32 { 1 }\n",
+            "crates/soldr-fetch/src/fetch/win_sysroot.rs": "pub fn s() -> u32 { 1 }\n",
+            "crates/soldr-fetch/src/fetch/zig_toolchain_v2.rs": "pub fn t() -> u32 { 1 }\n",
+            "crates/soldr-cli/src/target_lifecycle/install.rs": "pub fn i() -> u32 { 1 }\n",
+            "Cargo.lock": "# lock\n",
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
+            "crates/soldr-ui/src/app.rs": "pub fn ui() -> u32 { 1 }\n",
+            "pyproject.toml": '[project]\nname = "soldr"\n',
+            "crates/soldr-cli/src/wheel_pack.rs": "pub fn w() -> u32 { 1 }\n",
+        },
+    )
+    loaded = attest.load_definition(repo, rev=head)
+    assert loaded is not None and loaded.definition is not None
+    policy = loaded.definition.proof_policy
+    assert policy is not None
+
+    for dom_id in (
+        pilot.DomainId.RUST_PLATFORM,
+        pilot.DomainId.RUST_UI,
+        pilot.DomainId.WHEEL_PACKAGING,
+    ):
+        dom_def = policy.domain(pilot.domain_id_wire(dom_id))
+        assert dom_def is not None
+        expected = proof_v3.compute_domain_digest(repo, head, dom_def)
+        offline = pilot._compute_domain_digest_offline(repo, head, dom_id)
+        assert offline == expected, dom_id
+
+
+def test_diff_domains_helper_is_pure_sorted_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5826: diff_domains detects modified, added, and removed domains."""
+    pilot = _load_pilot(monkeypatch)
+    rec = pilot.DomainDigestRecord
+
+    base_map = {
+        "rust_platform": "a" * 32,
+        "rust_ui": "b" * 32,
+        "wheel_packaging": "c" * 32,
+    }
+    assert pilot.diff_domains(base_map, dict(base_map)) == ()
+
+    base_recs = tuple(rec(domain=k, digest=v) for k, v in base_map.items())
+    assert pilot.diff_domains(base_recs, base_recs) == ()
+    assert pilot.diff_domains(base_map, base_recs) == ()
+
+    head_map = {
+        "rust_platform": "a" * 32,
+        "rust_ui": "9" * 32,  # modified
+        "docs": "d" * 32,  # added in head
+        # wheel_packaging removed in head -> fail closed
+    }
+    assert pilot.diff_domains(base_map, head_map) == (
+        "docs",
+        "rust_ui",
+        "wheel_packaging",
+    )
+    head_recs = tuple(rec(domain=k, digest=v) for k, v in head_map.items())
+    assert pilot.diff_domains(base_recs, head_recs) == (
+        "docs",
+        "rust_ui",
+        "wheel_packaging",
+    )

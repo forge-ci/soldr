@@ -63,7 +63,7 @@
     "final reviewed merged consumer pins",
     "consumer local GREEN and Bosn-owned full execution",
     "all native/version/platform full proofs",
-    "same-SHA ci-test/ci-full add/remove live evidence",
+    "same-SHA ci-test add/remove and ci-full PR rejection live evidence",
     "unlabeled external-author live coverage and security audit",
     "default-branch stable summary and preserved required protection",
     "separate whole-event PR/main cost ratios with queue costs disclosed",

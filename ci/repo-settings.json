@@ -19,5 +19,8 @@
     "default_workflow_permissions": "read",
     "can_approve_pull_request_reviews": false
   },
-  "branch_protected": false
+  "branch_protected": false,
+  "forbidden_labels": [
+    "ci-full"
+  ]
 }

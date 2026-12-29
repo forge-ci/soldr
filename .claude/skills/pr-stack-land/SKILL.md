@@ -39,17 +39,18 @@ uv run --no-project python ci/pipeline_health.py
 1. Run Step 0 (`uv run --no-project python ci/pipeline_health.py`) and confirm `main` CI and `Auto Release` are green.
 2. Confirm all sub-PRs (max 5) are individually RED -> GREEN verified, attested (`prooft`), and listed in the rollup body with `Closes #<sub-pr>` and `Closes #<issue>`.
 3. Re-verify the combined rollup tip (`loc_ceiling.py`, `guards`, targeted tests, `prooft verify`).
-4. Flip rollup from draft to ready:
+4. **Never apply the `ci-full` label — it is banned on PRs** (PRs fail closed if `ci-full` is attached; rely on proofing + deterministic path/target-scoped routing, or dispatch `target-replay.yml` for ad-hoc single-target checks).
+5. Flip rollup from draft to ready:
    ```bash
    gh pr ready <rollup> --repo forge-ci/soldr
    ```
-5. Wait for required checks to go green via `pr-wait-fast`:
+6. Wait for required checks to go green via `pr-wait-fast`:
    ```bash
    uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <rollup>
    ```
-6. Verify head SHA matches and enqueue into the merge queue (never `--admin`):
+7. Verify head SHA matches and enqueue into the merge queue (never `--admin`):
    ```bash
    gh pr view <rollup> --repo forge-ci/soldr --json headRefOid
    gh pr merge <rollup> --repo forge-ci/soldr --auto --squash
    ```
-7. Once merged, verify every draft sub-PR and issue closed cleanly and retire local branches with `clud gc branches --retire`.
+8. Once merged, verify every draft sub-PR and issue closed cleanly and retire local branches with `clud gc branches --retire`.

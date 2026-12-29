@@ -82,3 +82,15 @@ def test_empty_or_unclassifiable_diff_fails_safe() -> None:
     )
     assert decision.run is True
     assert "empty" in decision.explanation
+
+
+def test_full_mode_explanation_never_references_retired_ci_full_label() -> None:
+    decision = policy.decide_windows_e2e(
+        event_name="pull_request",
+        labels=[],
+        changed_paths=["README.md"],
+        full=True,
+    )
+    assert decision.run is True
+    assert "full mode" in decision.explanation
+    assert "ci-full" not in decision.explanation

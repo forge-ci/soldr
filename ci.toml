@@ -83,8 +83,9 @@ janitor   = true
 publish   = "none"
 
 # ── Tags ─────────────────────────────────────────────────────────────────────
+# `ci-full` is retired (forge-ci/soldr#5826): PRs use scoped target/domain
+# selection instead of a whole-matrix override.
 [tags]
-ci-full        = { add = { platforms = "all", suites = ["integration"] } }
 ci-cache-save  = { cache = "pr-base" }
 no-test        = { remove = { suites = "tests" } }
 release        = { flow = "release", publish = "rehearsal" }

@@ -122,7 +122,7 @@ def decide_wheel_lane(
     *, event_name: str, changed_paths: Sequence[str], full: bool = False
 ) -> Decision:
     if full:
-        return Decision(True, "ci-full requires cross-wheel verification")
+        return Decision(True, "full mode requires cross-wheel verification")
     if not _is_pull_request_event(event_name):
         return Decision(True, f"{event_name or 'non-PR'} event: always verify")
     if not changed_paths:

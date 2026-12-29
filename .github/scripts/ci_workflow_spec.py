@@ -162,6 +162,18 @@ class CiWorkflowContract:
     trusted_script_ref_expr: str
 
 
+def _or_expr(*exprs: Expr[bool]) -> Expr[bool]:
+    """Logical disjunction of typed boolean expressions (base.sha rollout fallback)."""
+    if not exprs:
+        raise ValueError("_or_expr requires at least one Expr[bool]")
+    seen: list[str] = []
+    for expr in exprs:
+        for job in expr.needs_jobs:
+            if job not in seen:
+                seen.append(job)
+    return Expr(" || ".join(e.raw for e in exprs), tuple(seen))
+
+
 def build_contract() -> CiWorkflowContract:
     """Construct the `# pyright: strict` typed contract for `ci.yml`."""
     draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
@@ -178,6 +190,15 @@ def build_contract() -> CiWorkflowContract:
     cache_invalidation_expected = CI_PLAN.field(lambda p: p.cache_invalidation_expected)
     run_full_e2e = CI_PLAN.field(lambda p: p.run_full_e2e)
     run_test_tier = CI_PLAN.field(lambda p: p.run_test_tier)
+    run_e2e_bootstrap = CI_PLAN.field(lambda p: p.run_e2e_bootstrap)
+    run_linux_gnu_e2e = CI_PLAN.field(lambda p: p.run_linux_gnu_e2e)
+    run_linux_musl_e2e = CI_PLAN.field(lambda p: p.run_linux_musl_e2e)
+    run_windows_msvc_e2e = CI_PLAN.field(lambda p: p.run_windows_msvc_e2e)
+    run_windows_gnu_e2e = CI_PLAN.field(lambda p: p.run_windows_gnu_e2e)
+    run_macos_e2e = CI_PLAN.field(lambda p: p.run_macos_e2e)
+    run_wheel_cross = CI_PLAN.field(lambda p: p.run_wheel_cross)
+    run_pep517_smoke = CI_PLAN.field(lambda p: p.run_pep517_smoke)
+    run_smoke_gates = CI_PLAN.field(lambda p: p.run_smoke_gates)
     run_macos_replay = CI_PLAN.field(lambda p: p.run_macos_recovery_replay)
     run_queue_janitor = CI_PLAN.field(lambda p: p.run_queue_cache_janitor)
     signed_main_lint = CI_PLAN.field(lambda p: p.signed_main_lint)
@@ -189,10 +210,21 @@ def build_contract() -> CiWorkflowContract:
     run_platform_e2e = WIN_E2E_PLAN.field(lambda p: p.run_platform_e2e)
     run_windows_e2e = WIN_E2E_PLAN.field(lambda p: p.run_windows_e2e)
 
-    full_gate = when_plan(run_full_e2e)
-    platform_gate = when_plan(and_expr(run_full_e2e, run_platform_e2e))
-    windows_gate = when_plan(and_expr(run_full_e2e, run_windows_e2e))
     test_tier_gate = when_plan(run_test_tier)
+    bootstrap_gate = when_plan(_or_expr(run_e2e_bootstrap, run_test_tier))
+    windows_policy_gate = when_plan(_or_expr(run_e2e_bootstrap, run_full_e2e))
+    linux_gnu_floor_gate = when_plan(_or_expr(run_linux_gnu_e2e, run_full_e2e))
+    linux_gnu_platform_gate = when_plan(and_expr(run_linux_gnu_e2e, run_platform_e2e))
+    linux_musl_platform_gate = when_plan(and_expr(run_linux_musl_e2e, run_platform_e2e))
+    macos_x64_build_gate = when_plan(and_expr(run_macos_e2e, run_platform_e2e))
+    macos_arm64_build_gate = when_plan(_or_expr(run_macos_e2e, run_test_tier))
+    windows_msvc_build_gate = when_plan(and_expr(run_windows_msvc_e2e, run_windows_e2e))
+    windows_msvc_run_gate = when_plan(_or_expr(run_windows_msvc_e2e, run_full_e2e))
+    windows_gnu_build_gate = when_plan(and_expr(run_windows_gnu_e2e, run_windows_e2e))
+    windows_gnu_run_gate = when_plan(_or_expr(run_windows_gnu_e2e, run_full_e2e))
+    wheel_policy_gate = when_plan(_or_expr(run_wheel_cross, run_full_e2e))
+    pep517_gate = when_plan(_or_expr(run_pep517_smoke, run_full_e2e))
+    smoke_gates_gate = when_plan(_or_expr(run_smoke_gates, run_full_e2e))
 
     return CiWorkflowContract(
         planners=(
@@ -231,65 +263,86 @@ def build_contract() -> CiWorkflowContract:
             JobGateExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ), when_plan(run_build_mq)
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.PEP517_DAEMON_SMOKE), full_gate),
+            JobGateExpectation(ci_job_wire(CiJobId.PEP517_DAEMON_SMOKE), pep517_gate),
             JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_X64), test_tier_gate),
-            JobGateExpectation(ci_job_wire(CiJobId.WINDOWS_E2E_POLICY), full_gate),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR), test_tier_gate
-            ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), full_gate),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), platform_gate
-            ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_ARM64), platform_gate),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL_BUILD), platform_gate
-            ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL), platform_gate),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL_BUILD), platform_gate
+                ci_job_wire(CiJobId.WINDOWS_E2E_POLICY), windows_policy_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL), platform_gate
+                ci_job_wire(CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR), bootstrap_gate
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), platform_gate),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), linux_gnu_floor_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), linux_gnu_platform_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64), linux_gnu_platform_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL_BUILD), linux_musl_platform_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL), linux_musl_platform_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL_BUILD),
+                linux_musl_platform_gate,
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL), linux_musl_platform_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), macos_x64_build_gate
+            ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_X64),
-                when_plan(and_expr(run_full_e2e, MACOS_X64_BUILD_OK)),
+                when_plan(and_expr(run_macos_e2e, MACOS_X64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), test_tier_gate
+                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), macos_arm64_build_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64),
-                when_plan(and_expr(run_full_e2e, MACOS_ARM64_BUILD_OK)),
+                when_plan(and_expr(run_macos_e2e, MACOS_ARM64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_msvc_build_gate
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_WINDOWS_X64), full_gate),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64), windows_msvc_run_gate
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), full_gate),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gnu_build_gate
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), full_gate),
-            JobGateExpectation(ci_job_wire(CiJobId.WHEEL_CROSS_POLICY), full_gate),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), windows_gnu_run_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_msvc_build_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), windows_msvc_run_gate
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.WHEEL_CROSS_POLICY), wheel_policy_gate
+            ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.WHEEL_CROSS_VERIFY),
-                when_plan(and_expr(run_full_e2e, WHEEL_MATRIX_NONEMPTY)),
+                when_plan(and_expr(run_wheel_cross, WHEEL_MATRIX_NONEMPTY)),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.RELD_DOGFOOD_PROOF_LINUX), test_tier_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.RELD_LIVE_FETCH_WINDOWS_X64),
-                when_plan(and_expr(run_full_e2e, WINDOWS_X64_BUILD_OK)),
+                when_plan(and_expr(run_windows_msvc_e2e, WINDOWS_X64_BUILD_OK)),
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.SETUP_SOLDR_ACTION), full_gate),
-            JobGateExpectation(ci_job_wire(CiJobId.COOK_SIZE_GATE), full_gate),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.SETUP_SOLDR_ACTION), smoke_gates_gate
+            ),
+            JobGateExpectation(ci_job_wire(CiJobId.COOK_SIZE_GATE), smoke_gates_gate),
             JobGateExpectation(
                 ci_job_wire(CiJobId.MACOS_RECOVERY_REPLAY), when_plan(run_macos_replay)
             ),

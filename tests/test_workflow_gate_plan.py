@@ -51,6 +51,7 @@ def test_benchmark_pages_decision(
         ("schedule", "", "true"),
         ("workflow_dispatch", "", "true"),
         ("pull_request", "macos-replay", "true"),
+        ("pull_request", "ci-test", "false"),
         ("pull_request", "ci-full", "false"),
         ("pull_request", "", "false"),
     ],

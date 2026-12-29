@@ -106,12 +106,13 @@ keep = [
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the
 # remote Lint job -- it would rerun exactly what the gate just ran. CI's ci-mode job decides with
 # `soldr lint gate verify --trust`, from THIS file as committed on the
-# PR's base. It fails closed: a fork or non-writer author, a `ci-full`
-# label, a head not attested for its exact tree, a trailer missing a lane,
-# a change to any surface below (or to this file, ci/local_gate.py, ci.yml,
-# _build-and-test.yml and the local actions they use), or the 1-in-10
-# audit sample all run the jobs as before. Pushes to main always run them
-# (the post-merge catch); the release candidate's full run is the last.
+# PR's base. `ci-full` is banned/rejected on PRs (forge-ci/soldr#5826), while
+# trust verification still fails closed on forks, non-writer authors, a head
+# not attested for its exact tree, a trailer missing a lane, a change to any
+# `[gate.trust].surfaces` path below (or to this file, ci/local_gate.py,
+# ci.yml, _build-and-test.yml and the local actions they use), or the 1-in-10
+# audit sample -- all of which run the jobs as before. Pushes to main always
+# run them (the post-merge catch); the release candidate's full run is the last.
 [gate.trust]
 mode = "enforce"
 # Only Lint is a whole-job skip (GATE-019). The exact-tree rust/all/ci-static
