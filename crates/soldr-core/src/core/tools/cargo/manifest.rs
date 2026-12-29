@@ -8,8 +8,9 @@ use std::time::Duration;
 use super::{
     BuildProfile, BuildRequest, CargoDeadline, CargoEnvKind, CargoExecutable, CargoGcCleanRequest,
     CargoOptions, CargoRequest, CheckRequest, ClippyRequest, FeatureSelection, FetchRequest,
-    InstallCrateSpec, InstallRequest, LocateProjectRequest, MessageFormat, MetadataFormat,
-    MetadataRequest, OfflinePolicy, PackageScope, TargetFilter, TestRequest, ToolchainInvocation,
+    InstallCrateSpec, InstallProfile, InstallRequest, LocateProjectRequest, MessageFormat,
+    MetadataFormat, MetadataRequest, OfflinePolicy, PackageScope, TargetFilter, TestRequest,
+    ToolchainInvocation,
 };
 use crate::core::tools::ToolManifest;
 use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand};
@@ -206,7 +207,7 @@ fn push_manifest_path(cmd: &mut Command, manifest_path: Option<&Path>) {
     }
 }
 
-fn render_metadata(cmd: &mut Command, req: &MetadataRequest<'_>) {
+fn render_metadata(cmd: &mut Command, req: &MetadataRequest) {
     cmd.arg("metadata");
     if req.no_deps {
         cmd.arg("--no-deps");
@@ -217,9 +218,11 @@ fn render_metadata(cmd: &mut Command, req: &MetadataRequest<'_>) {
         }
     }
     push_offline(cmd, req.offline);
-    push_manifest_path(cmd, req.manifest_path);
-    if let Some(platform) = req.filter_platform.filter(|s| !s.is_empty()) {
-        cmd.args(["--filter-platform", platform]);
+    push_manifest_path(cmd, req.manifest_path.as_deref());
+    for platform in &req.filter_platforms {
+        if !platform.is_empty() {
+            cmd.args(["--filter-platform", platform.as_str()]);
+        }
     }
     push_features(cmd, &req.features);
     for kv in &req.config_overrides {
@@ -303,6 +306,9 @@ fn render_install(cmd: &mut Command, req: &InstallRequest<'_>) {
         InstallCrateSpec::NameAtVersion { name, version } => {
             cmd.arg(format!("{name}@{version}"));
         }
+        InstallCrateSpec::Path(path) => {
+            cmd.arg("--path").arg(path);
+        }
     }
     if let Some(version) = req.version {
         let trimmed = version.trim();
@@ -315,6 +321,14 @@ fn render_install(cmd: &mut Command, req: &InstallRequest<'_>) {
     }
     if req.locked {
         cmd.arg("--locked");
+    }
+    if req.profile == InstallProfile::Debug {
+        cmd.arg("--debug");
+    }
+    for bin in req.bins {
+        if !bin.is_empty() {
+            cmd.args(["--bin", bin.as_str()]);
+        }
     }
     if req.no_default_features {
         cmd.arg("--no-default-features");
@@ -374,6 +388,7 @@ pub(super) fn rendered_args(cmd: &Command) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::tools::cargo::CargoConfigOverride;
     use crate::core::tools::rustup::ToolchainSelector;
 
     fn args_of(cmd: &Command) -> Vec<String> {
@@ -397,14 +412,14 @@ mod tests {
             format: MetadataFormat::V1,
             no_deps: true,
             offline: OfflinePolicy::OfflineLocked,
-            manifest_path: Some(Path::new("/repo/Cargo.toml")),
-            filter_platform: Some("aarch64-unknown-linux-gnu"),
+            manifest_path: Some(std::path::PathBuf::from("/repo/Cargo.toml")),
+            filter_platforms: vec!["aarch64-unknown-linux-gnu".into()],
             features: FeatureSelection {
                 all_features: false,
                 no_default_features: true,
                 features: vec!["feat-a".into(), "feat-b".into()],
             },
-            config_overrides: vec!["net.offline=true".into()],
+            config_overrides: vec![CargoConfigOverride::parse("net.offline=true").unwrap()],
         }));
         assert_eq!(cmd.get_program(), "/opt/cargo");
         assert_eq!(cmd.get_current_dir(), Some(Path::new("/repo")));
@@ -532,6 +547,8 @@ mod tests {
             version: None,
             target: Some("x86_64-unknown-linux-gnu"),
             locked: true,
+            profile: InstallProfile::Release,
+            bins: &[],
             no_default_features: false,
             features: None,
             root: Some(Path::new("/tmp/stage")),
@@ -597,5 +614,155 @@ mod tests {
         let manifest = Manifest::new(CargoOptions::default());
         let cmd = manifest.render(CargoRequest::GcClean(&req));
         assert_eq!(args_of(&cmd), expected);
+    }
+
+    #[test]
+    fn install_from_path_renders_debug_bins_features_target_root_and_spaces() {
+        let bins = vec!["my-bin".into(), "helper-bin".into(), String::new()];
+        let manifest = Manifest::new(CargoOptions {
+            executable: CargoExecutable::Path(Path::new("/opt/cargo")),
+            working_dir: Some(Path::new("/tmp/src dir")),
+            ..CargoOptions::default()
+        });
+        let cmd = manifest.render(CargoRequest::Install(InstallRequest {
+            crate_spec: InstallCrateSpec::Path(Path::new("/tmp/src dir")),
+            version: None,
+            target: Some("aarch64-unknown-linux-gnu"),
+            locked: true,
+            profile: InstallProfile::Debug,
+            bins: &bins,
+            no_default_features: false,
+            features: Some("feat-a,feat-b".into()),
+            root: Some(Path::new("/tmp/stage root")),
+            force: true,
+        }));
+        assert_eq!(cmd.get_program(), "/opt/cargo");
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("/tmp/src dir")));
+        assert_eq!(
+            args_of(&cmd),
+            vec![
+                "install",
+                "--path",
+                "/tmp/src dir",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+                "--locked",
+                "--debug",
+                "--bin",
+                "my-bin",
+                "--bin",
+                "helper-bin",
+                "--features",
+                "feat-a,feat-b",
+                "--root",
+                "/tmp/stage root",
+                "--force",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_cache_metadata_probe_extracts_cargo_args_and_stops_at_separator() {
+        let outer: Vec<String> = [
+            "build",
+            "--offline",
+            "--locked",
+            "--manifest-path",
+            "/repo/sub dir/Cargo.toml",
+            "--filter-platform=x86_64-unknown-linux-gnu",
+            "--no-default-features",
+            "--features",
+            "alpha",
+            "--features=beta",
+            "--config",
+            "build.target-dir=\"custom\"",
+            "--config=net.retry=0",
+            "--",
+            "--frozen",
+            "--config",
+            "ignored=true",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let req = MetadataRequest::no_deps_from_cargo_args(&outer);
+        let manifest = Manifest::new(CargoOptions::default());
+        let cmd = manifest.render(CargoRequest::Metadata(req));
+        assert_eq!(
+            args_of(&cmd),
+            vec![
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--locked",
+                "--manifest-path",
+                "/repo/sub dir/Cargo.toml",
+                "--filter-platform",
+                "x86_64-unknown-linux-gnu",
+                "--no-default-features",
+                "--features",
+                "alpha",
+                "--features",
+                "beta",
+                "--config",
+                "build.target-dir=\"custom\"",
+                "--config",
+                "net.retry=0",
+            ]
+        );
+    }
+
+    #[test]
+    fn cargo_config_override_rejects_flag_injection_and_spaced_manifest_paths_stay_intact() {
+        assert!(CargoConfigOverride::parse("net.offline=true").is_ok());
+        assert!(CargoConfigOverride::parse("/tmp/my cfg/config.toml").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "--offline",
+            "-Zunstable-options",
+            "net.offline=true\n--evil",
+            "net.offline=\0",
+            "bare-token-without-equals",
+            "=missing-key",
+            "missing-val=",
+        ] {
+            assert!(
+                CargoConfigOverride::parse(bad).is_err(),
+                "expected invalid CargoConfigOverride: {bad:?}"
+            );
+        }
+
+        let manifest = Manifest::new(CargoOptions {
+            executable: CargoExecutable::Path(Path::new("/opt/dir with spaces/-cargo")),
+            working_dir: Some(Path::new("/tmp/ws with spaces/-member")),
+            ..CargoOptions::default()
+        });
+        let cmd = manifest.render(CargoRequest::Metadata(MetadataRequest {
+            manifest_path: Some(std::path::PathBuf::from(
+                "/tmp/ws with spaces/-member/Cargo.toml",
+            )),
+            config_overrides: vec![CargoConfigOverride::parse("/tmp/cfg dir/extra.toml").unwrap()],
+            ..MetadataRequest::default()
+        }));
+        assert_eq!(cmd.get_program(), "/opt/dir with spaces/-cargo");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-member"))
+        );
+        assert_eq!(
+            args_of(&cmd),
+            vec![
+                "metadata",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                "/tmp/ws with spaces/-member/Cargo.toml",
+                "--config",
+                "/tmp/cfg dir/extra.toml",
+            ]
+        );
     }
 }

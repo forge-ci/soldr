@@ -252,12 +252,18 @@ fn build_canonical_metadata_command(
             "--frozen" => frozen = true,
             "--config" => {
                 if let Some(value) = iter.next() {
-                    config_overrides.push(value.clone());
+                    if let Ok(parsed) = crate::core::tools::cargo::CargoConfigOverride::parse(value)
+                    {
+                        config_overrides.push(parsed);
+                    }
                 }
             }
             _ => {
                 if let Some(value) = arg.strip_prefix("--config=") {
-                    config_overrides.push(value.to_owned());
+                    if let Ok(parsed) = crate::core::tools::cargo::CargoConfigOverride::parse(value)
+                    {
+                        config_overrides.push(parsed);
+                    }
                 }
             }
         }
@@ -285,7 +291,7 @@ fn build_canonical_metadata_command(
             crate::core::tools::cargo::MetadataRequest {
                 no_deps: true,
                 offline: offline_policy,
-                manifest_path: Some(manifest),
+                manifest_path: Some(manifest.to_path_buf()),
                 config_overrides,
                 ..crate::core::tools::cargo::MetadataRequest::default()
             },

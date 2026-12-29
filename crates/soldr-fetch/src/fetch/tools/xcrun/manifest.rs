@@ -111,5 +111,11 @@ mod tests {
             ios_cmd.get_args().collect::<Vec<_>>(),
             vec!["--sdk", "iphoneos", "--show-sdk-path"]
         );
+
+        let sim_cmd = manifest.render(XcrunRequest::ShowSdkPath(AppleSdkPlatform::IPhoneSimulator));
+        assert_eq!(
+            sim_cmd.get_args().collect::<Vec<_>>(),
+            vec!["--sdk", "iphonesimulator", "--show-sdk-path"]
+        );
     }
 }

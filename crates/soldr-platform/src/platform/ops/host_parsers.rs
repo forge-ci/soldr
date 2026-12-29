@@ -209,3 +209,33 @@ pub fn parse_defender_exclusions(stdout: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+/// Parse macOS `/usr/bin/vm_stat` output into reclaimable available bytes
+/// (free + inactive + speculative + purgeable pages multiplied by page size).
+#[must_use]
+pub fn parse_vm_stat_available_bytes(stdout: &str) -> Option<u64> {
+    let mut lines = stdout.lines();
+    let page_size: u64 = lines
+        .next()?
+        .split("page size of ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let mut pages = 0u64;
+    for line in lines {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if matches!(
+            key.trim(),
+            "Pages free" | "Pages inactive" | "Pages speculative" | "Pages purgeable"
+        ) {
+            if let Ok(count) = value.trim().trim_end_matches('.').parse::<u64>() {
+                pages = pages.saturating_add(count);
+            }
+        }
+    }
+    pages.checked_mul(page_size)
+}

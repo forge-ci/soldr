@@ -38,8 +38,7 @@ pub(crate) use soldr_core::test_util::TEST_PROCESS_ENV_LOCK;
 pub(crate) type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 #[cfg(test)]
-#[path = "../../soldr-core/src/core/tools/git/fixture.rs"]
-pub mod git_fixture;
+pub use soldr_core::core::tools::git::fixture as git_fixture;
 #[cfg(test)]
 pub(crate) mod test_search_path;
 

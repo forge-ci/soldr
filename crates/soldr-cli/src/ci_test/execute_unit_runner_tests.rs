@@ -310,7 +310,8 @@ fn build_unit_binary_command_removes_inherit_process_group_env() {
         capacity_root: "/tmp/cap".into(),
         per_binary_threads: 4,
     };
-    let command = build_unit_binary_command(&binary, &ctx, &["--quiet".into()]);
+    let command =
+        build_unit_binary_command(&binary, &ctx, &["--quiet".into()]).expect("build command");
     let inherit_entry = command
         .get_envs()
         .find(|(k, _)| EnvKey::SoldrInternalInheritProcessGroup.matches(k));
@@ -337,7 +338,8 @@ fn build_unit_binary_command_scrubs_reentrancy_provenance_and_keeps_guard_mode()
         capacity_root: "/tmp/cap".into(),
         per_binary_threads: 4,
     };
-    let command = build_unit_binary_command(&binary, &ctx, &["--quiet".into()]);
+    let command =
+        build_unit_binary_command(&binary, &ctx, &["--quiet".into()]).expect("build command");
     for key in [EnvKey::InSoldrPid, EnvKey::InSoldrRole] {
         let entry = command.get_envs().find(|(k, _)| key.matches(k));
         assert_eq!(

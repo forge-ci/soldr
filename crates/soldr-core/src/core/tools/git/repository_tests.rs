@@ -34,12 +34,12 @@ fn ancestry_worktree_diff_and_untracked_queries_decode_live_repo() {
     block_on_single_thread(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let fixture = super::super::fixture::Fixture(dir.path());
-        fixture.init();
+        fixture.init().await;
         std::fs::write(dir.path().join("base.txt"), "base\n").unwrap();
-        fixture.commit("base");
+        fixture.commit("base").await;
         std::fs::create_dir_all(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/tracked.txt"), "one\n").unwrap();
-        fixture.commit("second");
+        fixture.commit("second").await;
 
         let git = Git::for_attestation(dir.path());
         assert_eq!(git.worktree_state().await.unwrap(), WorktreeState::Clean);
@@ -88,12 +88,12 @@ fn clean_head_tree_toplevel_worktree_files_and_snapshot_queries_decode_live_repo
     block_on_single_thread(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let fixture = super::super::fixture::Fixture(dir.path());
-        fixture.init();
+        fixture.init().await;
         std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
-        fixture.commit("initial");
+        fixture.commit("initial").await;
 
         let git = Git::for_snapshot(dir.path());
-        let expected_tree = fixture.tree();
+        let expected_tree = fixture.tree().await;
         assert_eq!(
             git.clean_head_tree()
                 .await
@@ -158,10 +158,10 @@ fn ls_remote_rejects_flag_injection_and_resolves_local_file_remote() {
 
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let fixture = super::super::fixture::Fixture(dir.path());
-        fixture.init();
+        fixture.init().await;
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
-        fixture.commit("first");
-        let head = fixture.head();
+        fixture.commit("first").await;
+        let head = fixture.head().await;
 
         let url = format!("file://{}", dir.path().display());
         let refs = ls_remote(&url, "HEAD").await.unwrap();
@@ -217,7 +217,7 @@ fn git_trust_root_resolves_enclosing_worktree_from_nested_subdirectory() {
     block_on_single_thread(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let fixture = super::super::fixture::Fixture(dir.path());
-        fixture.init();
+        fixture.init().await;
         let nested = dir.path().join("crates").join("subpkg");
         std::fs::create_dir_all(&nested).unwrap();
 
@@ -336,10 +336,10 @@ fn ls_files_index_and_status_porcelain_v1_decode_live_repo() {
     block_on_single_thread(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let fixture = super::super::fixture::Fixture(dir.path());
-        fixture.init();
+        fixture.init().await;
         std::fs::write(dir.path().join("kept.txt"), "kept\n").unwrap();
         std::fs::write(dir.path().join("removed.txt"), "gone\n").unwrap();
-        fixture.commit("initial");
+        fixture.commit("initial").await;
 
         std::fs::write(dir.path().join("kept.txt"), "modified\n").unwrap();
         std::fs::remove_file(dir.path().join("removed.txt")).unwrap();
@@ -362,5 +362,163 @@ fn ls_files_index_and_status_porcelain_v1_decode_live_repo() {
         assert!(status
             .iter()
             .any(|e| e.path == "sub/untracked.txt" && e.kind == PorcelainV1Kind::Untracked));
+    });
+}
+
+#[test]
+fn read_blobs_batch_reads_multiple_and_duplicate_oids_and_enforces_size_limit() {
+    block_on_single_thread(async {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let fixture = super::super::fixture::Fixture(dir.path());
+        fixture.init().await;
+        std::fs::write(dir.path().join("small.txt"), b"hello\n").unwrap();
+        std::fs::write(dir.path().join("binary.bin"), b"\x00\x01\xff\nworld").unwrap();
+        std::fs::write(dir.path().join("copy.txt"), b"hello\n").unwrap();
+        fixture.commit("seed").await;
+
+        let git = Git::for_snapshot(dir.path());
+        let head = git
+            .resolve_commit(Revision::parse("HEAD").unwrap())
+            .await
+            .unwrap();
+        let entries = git.tree_entries(&head).await.unwrap();
+        let by_path: std::collections::BTreeMap<&str, &str> = entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.object.as_str()))
+            .collect();
+        let small_oid = by_path["small.txt"];
+        let copy_oid = by_path["copy.txt"];
+        let bin_oid = by_path["binary.bin"];
+        assert_eq!(small_oid, copy_oid);
+
+        // Empty input returns empty map without error.
+        assert!(git.read_blobs_batch(&[], 1024).await.unwrap().is_empty());
+
+        // Normal multi-blob read with duplicate OIDs.
+        let blobs = git
+            .read_blobs_batch(&[small_oid, bin_oid, copy_oid, small_oid], 1024)
+            .await
+            .unwrap();
+        assert_eq!(blobs.len(), 2);
+        assert_eq!(blobs[small_oid], b"hello\n");
+        assert_eq!(blobs[bin_oid], b"\x00\x01\xff\nworld");
+
+        // Rejects blobs exceeding max_blob_bytes before allocation.
+        let too_large = git
+            .read_blobs_batch(&[small_oid, bin_oid], 6)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                too_large,
+                GitError::BlobTooLarge {
+                    ref object,
+                    size: 9,
+                    limit: 6,
+                } if object == bin_oid
+            ),
+            "expected BlobTooLarge for binary.bin (9 > 6), got {too_large:?}"
+        );
+
+        // Rejects invalid OIDs before spawning.
+        assert!(matches!(
+            git.read_blobs_batch(&["--help"], 1024).await,
+            Err(GitError::InvalidRevision)
+        ));
+
+        // Missing object in a valid repo maps to InvalidOutput.
+        let missing_oid = "f".repeat(40);
+        assert!(matches!(
+            git.read_blobs_batch(&[&missing_oid], 1024).await,
+            Err(GitError::InvalidOutput)
+        ));
+    });
+}
+
+#[test]
+fn read_blobs_batch_classifies_nonzero_exit_and_precancellation() {
+    block_on_single_thread(async {
+        let non_repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let oid = "a".repeat(40);
+
+        // Pre-cancelled token returns Run error without spawning.
+        let token = CancellationToken::new();
+        token.cancel();
+        let cancelled = Git::for_snapshot(non_repo.path())
+            .with_cancellation(token)
+            .read_blobs_batch(&[&oid], 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(cancelled, GitError::Run(_)),
+            "expected GitError::Run on pre-cancelled batch, got {cancelled:?}"
+        );
+        assert!(cancelled.to_string().contains("cancelled"));
+
+        // Non-repo exits non-zero -> GitError::Exit with stderr detail.
+        let exit_err = Git::for_snapshot(non_repo.path())
+            .read_blobs_batch(&[&oid], 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                exit_err,
+                GitError::Exit {
+                    detail: Some(_),
+                    ..
+                }
+            ),
+            "expected GitError::Exit on non-repo batch, got {exit_err:?}"
+        );
+        assert!(
+            exit_err
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("not a git repository"),
+            "expected Git stderr in batch Exit error, got: {exit_err}"
+        );
+    });
+}
+
+#[test]
+fn cat_file_batch_drop_terminates_live_process_without_orphan() {
+    block_on_single_thread(async {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let fixture = super::super::fixture::Fixture(dir.path());
+        fixture.init().await;
+        std::fs::write(dir.path().join("a.txt"), b"alpha\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"beta\n").unwrap();
+        fixture.commit("seed").await;
+
+        let git = Git::for_snapshot(dir.path());
+        let head = git
+            .resolve_commit(Revision::parse("HEAD").unwrap())
+            .await
+            .unwrap();
+        let entries = git.tree_entries(&head).await.unwrap();
+        let first_oid = entries[0].object.clone();
+
+        let pid = {
+            let mut batch = git.open_cat_file_batch().await.expect("open batch");
+            let pid = batch.pid().expect("live git cat-file pid");
+            let content = batch.read_blob(&first_oid, 1024).await.expect("read blob");
+            assert!(!content.is_empty());
+            // `git cat-file --batch` is still alive waiting for the next OID.
+            assert!(
+                crate::platform::process::inspect::is_alive(pid),
+                "expected git cat-file pid={pid} to be alive before drop"
+            );
+            pid
+            // Drop `batch` without calling `finish()` — OwnedChildGuard kills it.
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::platform::process::inspect::is_alive(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "git cat-file pid={pid} leaked after CatFileBatch drop"
+            );
+            kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     });
 }

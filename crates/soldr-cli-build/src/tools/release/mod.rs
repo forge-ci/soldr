@@ -94,6 +94,8 @@ impl ObjcopyTool {
         output: &Path,
         sinks: ToolSinks<'_>,
     ) -> Result<(), ToolError> {
+        validate_objcopy_path("llvm-objcopy input", input, true)?;
+        validate_objcopy_path("llvm-objcopy output", output, false)?;
         self.run_small_tool_request(
             ObjcopyRequest::DumpDwarfSection {
                 input,
@@ -125,6 +127,8 @@ impl ObjcopyTool {
         payload: &Path,
         sinks: ToolSinks<'_>,
     ) -> Result<(), ToolError> {
+        validate_objcopy_path("llvm-objcopy target", target, true)?;
+        validate_objcopy_path("llvm-objcopy payload", payload, false)?;
         self.run_small_tool_request(
             ObjcopyRequest::AddDwarfSection {
                 target,
@@ -294,17 +298,57 @@ impl ReleasePackageTool {
         )
         .await?;
         if !output.status.success() {
+            let stdout = scrub_publish_secret(&String::from_utf8_lossy(&output.stdout), mode);
+            let stderr = scrub_publish_secret(&String::from_utf8_lossy(&output.stderr), mode);
             return Err(ToolError::UnexpectedExit {
                 context: "uv publish",
                 status: output.status,
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                stdout,
+                stderr,
             });
         }
         Ok(PublishOutcome {
             dry_run: matches!(mode, ReleaseMode::DryRun),
             artifact_count: artifacts.len(),
         })
+    }
+}
+
+fn validate_objcopy_path(
+    field: &'static str,
+    path: &Path,
+    reject_leading_dash: bool,
+) -> Result<(), ToolError> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return Err(ToolError::InvalidInput {
+            field,
+            detail: "path must not be empty".to_owned(),
+        });
+    }
+    if bytes.contains(&0) {
+        return Err(ToolError::InvalidInput {
+            field,
+            detail: "path must not contain NUL bytes".to_owned(),
+        });
+    }
+    if reject_leading_dash && bytes.starts_with(b"-") {
+        return Err(ToolError::InvalidInput {
+            field,
+            detail: "path must not start with `-` (llvm-objcopy lacks `--`)".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn scrub_publish_secret(raw: &str, mode: &ReleaseMode) -> String {
+    match mode {
+        ReleaseMode::Publish(PublishAuth::Token(token)) => {
+            raw.replace(token.expose_for_transport(), "[REDACTED]")
+        }
+        ReleaseMode::DryRun | ReleaseMode::Publish(PublishAuth::TrustedPublishingOidc) => {
+            raw.to_owned()
+        }
     }
 }
 
@@ -706,5 +750,95 @@ mod tests {
             "{log_text}"
         );
         assert!(log_text.contains("timed out"), "{log_text}");
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn publish_artifacts_scrubs_secret_token_from_unexpected_exit_stdout_and_stderr() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
+        let secret = "pypi-top-secret-publish-token-5726";
+        let fake_uv = soldr_core::core::tool_output::write_fake_tool(
+            tmp.path(),
+            "uv-leaky",
+            &format!("uploading with token={secret}\n"),
+            &format!("error: auth rejected for {secret}\n"),
+            1,
+        );
+        let artifact = tmp.path().join("soldr-0.9.70.whl");
+        std::fs::write(&artifact, b"dummy").expect("write");
+
+        let token = crate::tools::SecretToken::new(secret).expect("token");
+        let mode = ReleaseMode::Publish(PublishAuth::Token(token));
+        let tool =
+            ReleasePackageTool::new(ReleaseToolOptions::new(tmp.path()).with_uv_binary(&fake_uv));
+        let err = tool
+            .publish_artifacts(&[artifact], &mode, None, None)
+            .await
+            .expect_err("failing uv publish must return UnexpectedExit");
+
+        let ToolError::UnexpectedExit { stdout, stderr, .. } = &err else {
+            panic!("expected UnexpectedExit, got: {err:?}");
+        };
+        assert!(
+            !stdout.contains(secret),
+            "secret leaked into UnexpectedExit stdout: {stdout:?}"
+        );
+        assert!(
+            !stderr.contains(secret),
+            "secret leaked into UnexpectedExit stderr: {stderr:?}"
+        );
+        assert!(stdout.contains("[REDACTED]"), "stdout: {stdout:?}");
+        assert!(stderr.contains("[REDACTED]"), "stderr: {stderr:?}");
+        assert!(
+            !err.to_string().contains(secret),
+            "secret leaked into Display: {err}"
+        );
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn objcopy_rejects_leading_dash_and_empty_paths_before_spawning() {
+        let tool = ObjcopyTool::new(ObjcopyOptions::new("nonexistent-llvm-objcopy-5726"));
+        let mut stderr = Vec::new();
+        for bad in [
+            Path::new(""),
+            Path::new("-bad-input"),
+            Path::new("--version"),
+        ] {
+            let dump_err = tool
+                .dump_dwarf_section_with_sinks(
+                    bad,
+                    DwarfSection::DebugInfo,
+                    Path::new("/tmp/out"),
+                    ToolSinks {
+                        stderr: &mut stderr,
+                        log_path: None,
+                    },
+                )
+                .await
+                .expect_err("invalid input must fail validation");
+            assert!(
+                matches!(dump_err, ToolError::InvalidInput { .. }),
+                "expected InvalidInput for {bad:?}, got {dump_err:?}"
+            );
+
+            let add_err = tool
+                .add_dwarf_section_with_sinks(
+                    bad,
+                    DwarfSection::DebugInfo,
+                    Path::new("/tmp/payload"),
+                    ToolSinks {
+                        stderr: &mut stderr,
+                        log_path: None,
+                    },
+                )
+                .await
+                .expect_err("invalid target must fail validation");
+            assert!(
+                matches!(add_err, ToolError::InvalidInput { .. }),
+                "expected InvalidInput for {bad:?}, got {add_err:?}"
+            );
+        }
     }
 }

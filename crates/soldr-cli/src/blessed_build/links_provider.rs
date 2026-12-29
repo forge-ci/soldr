@@ -234,7 +234,7 @@ fn build_metadata_command(
                 } else {
                     crate::core::tools::cargo::OfflinePolicy::Online
                 },
-                filter_platform: target.map(TargetSpec::as_str),
+                filter_platforms: target.map(|t| t.as_str().to_owned()).into_iter().collect(),
                 features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(
                     feature_args,
                 ),

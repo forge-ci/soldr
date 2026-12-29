@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -367,26 +366,6 @@ fn store_round_trips_and_gc_keeps_newest() {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let mut command = std::process::Command::new("git");
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_key(crate::core::EnvKey::GitConfigNosystem, "1")
-        .env_key(crate::core::EnvKey::GitAuthorName, "t")
-        .env_key(crate::core::EnvKey::GitAuthorEmail, "t@t")
-        .env_key(crate::core::EnvKey::GitCommitterName, "t")
-        .env_key(crate::core::EnvKey::GitCommitterEmail, "t@t");
-    let status = crate::core::command_output_with_timeout_duration(
-        &mut command,
-        "test git",
-        std::time::Duration::from_secs(60),
-    )
-    .expect("git");
-    assert!(status.status.success(), "git {args:?}");
-}
-
 struct FixtureRepo {
     _env_lock: std::sync::MutexGuard<'static, ()>,
     dir: kernal_api::fs::TemporaryDirectory,
@@ -399,8 +378,11 @@ impl FixtureRepo {
 }
 
 fn git_commit_all(root: &Path, msg: &str) {
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", msg]);
+    crate::cli_runtime::drive_sync(
+        crate::git_fixture::Fixture(root).commit(msg),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
 }
 
 fn write_file(root: &Path, rel: &str, contents: &str) {
@@ -428,8 +410,15 @@ fn fixture_repo() -> FixtureRepo {
     ] {
         write_file(root, rel, content);
     }
-    git(root, &["init", "-q"]);
-    git_commit_all(root, "init");
+    crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(root);
+            git.init().await;
+            git.commit("init").await;
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
     FixtureRepo { _env_lock, dir }
 }
 
@@ -530,8 +519,11 @@ fn workspace_ignored_by_git_never_skips() {
     let repo = fixture_repo();
     let root = repo.path();
     std::fs::write(root.join(".gitignore"), "/target/\n").unwrap();
-    git(root, &["add", ".gitignore"]);
-    git(root, &["commit", "-q", "-m", "ignore target"]);
+    crate::cli_runtime::drive_sync(
+        crate::git_fixture::Fixture(root).commit_paths(&[".gitignore"], "ignore target"),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
     let scratch = root.join("target/scratch");
     write_file(
         &scratch,

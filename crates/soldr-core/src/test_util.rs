@@ -86,26 +86,37 @@ pub fn parse_tasklist_csv(stdout: &str) -> Vec<LeakedDaemonInfo> {
     out
 }
 
-/// Windows-only: enumerate leftover soldr-managed daemons by shelling
-/// out to `tasklist`. Returns an empty Vec on non-Windows so callers
-/// can write platform-independent diagnostic code that only fires
+/// Windows-only: enumerate leftover soldr-managed daemons via the typed
+/// `ProcessOpsClient` `tasklist` manifest. Returns an empty Vec on non-Windows
+/// so callers can write platform-independent diagnostic code that only fires
 /// when actually relevant.
 pub fn tasklist_snapshot_soldr_daemons() -> Vec<LeakedDaemonInfo> {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         return Vec::new();
     }
-    let mut all = Vec::new();
-    for name in SOLDR_DAEMON_IMAGE_NAMES {
-        let mut cmd =
-            crate::core::ManagedCommand::new("tasklist", crate::core::ChildEnvPolicy::Probe)
-                .into_command();
-        cmd.args(["/FI", &format!("IMAGENAME eq {name}"), "/FO", "CSV", "/NH"]);
-        let output = crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE);
-        let Ok(output) = output else { continue };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        all.extend(parse_tasklist_csv(&stdout));
+    use crate::platform::ops::process::{parse_windows_tasklist_csv, ProcessOpsClient};
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let plan = ProcessOpsClient::new().plan_windows_tasklist();
+    let Ok(output) = SystemRunner::new().execute(&plan) else {
+        return Vec::new();
+    };
+    if !output.success() {
+        return Vec::new();
     }
-    all
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_windows_tasklist_csv(&stdout)
+        .into_iter()
+        .filter(|entry| {
+            SOLDR_DAEMON_IMAGE_NAMES
+                .iter()
+                .any(|known| entry.name.eq_ignore_ascii_case(known))
+        })
+        .map(|entry| LeakedDaemonInfo {
+            image_name: entry.name,
+            pid: entry.pid.get(),
+        })
+        .collect()
 }
 
 /// Render a list of leaked daemons in a CI-friendly multi-line block

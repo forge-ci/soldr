@@ -8,6 +8,9 @@
 //! command's exit code. Callers branch on `None` / `false` and either
 //! emit a sharing-disabled warning or quietly skip the indexing step.
 
+mod batch;
+pub use batch::CatFileBatch;
+
 mod checkout;
 mod checkout_manifest;
 pub use checkout::{RemoteUrl, ShallowCheckout};
@@ -338,7 +341,13 @@ pub async fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<
         .collect()
 }
 
-#[cfg(test)]
+/// Test-only async Git repository fixture helper (`soldr#5728`).
+///
+/// Exposed without `#[cfg(test)]` so downstream workspace crates and
+/// integration tests (`crates/*/tests/**`) share one typed async fixture
+/// without splitting Cargo's unified workspace feature graph (`soldr#5471`).
+/// Production imports outside `#[cfg(test)]` / `tests/` are forbidden by
+/// `indirect_launch_guard.rs`.
 pub mod fixture;
 
 #[cfg(test)]
@@ -357,18 +366,22 @@ mod tests {
         rt.block_on(future)
     }
 
-    fn init_test_repo() -> kernal_api::fs::TemporaryDirectory {
+    async fn init_test_repo() -> kernal_api::fs::TemporaryDirectory {
         let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        Fixture(repo.path()).init();
+        Fixture(repo.path()).init().await;
         repo
     }
 
     #[test]
     fn crlf_checkout_setting_detects_autocrlf_true() {
         block_on_single_thread(async {
-            let repo = init_test_repo();
-            Fixture(repo.path()).configure(Config::AutoCrlf, "TRUE");
-            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+            let repo = init_test_repo().await;
+            Fixture(repo.path())
+                .configure(Config::AutoCrlf, "TRUE")
+                .await;
+            Fixture(repo.path())
+                .configure(Config::EndOfLine, "lf")
+                .await;
 
             assert_eq!(
                 crlf_checkout_setting(repo.path()).await,
@@ -380,9 +393,11 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_uses_git_boolean_grammar() {
         block_on_single_thread(async {
-            let repo = init_test_repo();
-            Fixture(repo.path()).configure(Config::AutoCrlf, "1");
-            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+            let repo = init_test_repo().await;
+            Fixture(repo.path()).configure(Config::AutoCrlf, "1").await;
+            Fixture(repo.path())
+                .configure(Config::EndOfLine, "lf")
+                .await;
 
             assert_eq!(
                 crlf_checkout_setting(repo.path()).await,
@@ -394,9 +409,13 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_treats_autocrlf_input_as_lf_checkout() {
         block_on_single_thread(async {
-            let repo = init_test_repo();
-            Fixture(repo.path()).configure(Config::AutoCrlf, "input");
-            Fixture(repo.path()).configure(Config::EndOfLine, "CRLF");
+            let repo = init_test_repo().await;
+            Fixture(repo.path())
+                .configure(Config::AutoCrlf, "input")
+                .await;
+            Fixture(repo.path())
+                .configure(Config::EndOfLine, "CRLF")
+                .await;
 
             assert_eq!(crlf_checkout_setting(repo.path()).await, None);
         });
@@ -405,9 +424,13 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_detects_explicit_core_eol_crlf() {
         block_on_single_thread(async {
-            let repo = init_test_repo();
-            Fixture(repo.path()).configure(Config::AutoCrlf, "false");
-            Fixture(repo.path()).configure(Config::EndOfLine, "crlf");
+            let repo = init_test_repo().await;
+            Fixture(repo.path())
+                .configure(Config::AutoCrlf, "false")
+                .await;
+            Fixture(repo.path())
+                .configure(Config::EndOfLine, "crlf")
+                .await;
 
             assert_eq!(
                 crlf_checkout_setting(repo.path()).await,
@@ -419,9 +442,13 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_ignores_lf_configuration() {
         block_on_single_thread(async {
-            let repo = init_test_repo();
-            Fixture(repo.path()).configure(Config::AutoCrlf, "false");
-            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+            let repo = init_test_repo().await;
+            Fixture(repo.path())
+                .configure(Config::AutoCrlf, "false")
+                .await;
+            Fixture(repo.path())
+                .configure(Config::EndOfLine, "lf")
+                .await;
 
             assert_eq!(crlf_checkout_setting(repo.path()).await, None);
         });
@@ -489,7 +516,7 @@ mod tests {
     fn branch_lineage_dedups_current_main() {
         block_on_single_thread(async {
             let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            Fixture(dir.path()).init();
+            Fixture(dir.path()).init().await;
 
             let lineage = branch_lineage(dir.path()).await;
             assert_eq!(lineage.first().map(String::as_str), Some("main"));
@@ -501,18 +528,14 @@ mod tests {
     #[test]
     fn head_commit_and_tree_and_first_parent_ancestors_walk_history() {
         block_on_single_thread(async {
-            let dir = init_test_repo();
+            let dir = init_test_repo().await;
 
             // Unborn repo returns None / empty.
             assert!(head_commit_and_tree(dir.path()).await.is_none());
             assert!(first_parent_ancestors(dir.path(), 8).await.is_empty());
 
-            let commit = |file: &str, body: &str, msg: &str| {
-                std::fs::write(dir.path().join(file), body).expect("write");
-                Fixture(dir.path()).commit(msg);
-            };
-
-            commit("a.txt", "one\n", "first");
+            std::fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+            Fixture(dir.path()).commit("first").await;
             let first = head_commit_and_tree(dir.path())
                 .await
                 .expect("first commit");
@@ -520,7 +543,8 @@ mod tests {
             assert_eq!(first.tree_hash.len(), 40);
             assert!(first.parent_shas.is_empty());
 
-            commit("a.txt", "two\n", "second");
+            std::fs::write(dir.path().join("a.txt"), "two\n").expect("write");
+            Fixture(dir.path()).commit("second").await;
             let second = head_commit_and_tree(dir.path())
                 .await
                 .expect("second commit");

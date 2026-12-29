@@ -42,6 +42,7 @@ pub struct SoldrOptions {
     pub cache: CacheMode,
     pub env_trust: EnvTrust,
     pub timeout: TimeoutProfile,
+    pub worker_cache_dir: Option<PathBuf>,
 }
 
 impl SoldrOptions {
@@ -52,6 +53,7 @@ impl SoldrOptions {
             cache: CacheMode::Enabled,
             env_trust: EnvTrust::Isolated,
             timeout: TimeoutProfile::WholeCommand,
+            worker_cache_dir: None,
         }
     }
 
@@ -72,6 +74,11 @@ impl SoldrOptions {
 
     pub fn with_timeout(mut self, timeout: TimeoutProfile) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_worker_cache_dir(mut self, cache_dir: impl Into<PathBuf>) -> Self {
+        self.worker_cache_dir = Some(cache_dir.into());
         self
     }
 }
@@ -100,6 +107,24 @@ pub enum SoldrRequest<'a> {
     GcAutoSweep,
     /// `soldr ci-test` stage invocation (`soldr [--no-cache] [--trust-inherited-soldr-env] <stage_args...>`).
     CiTestStage { stage_args: &'a [String] },
+    /// Remote worker dependency pre-warm (`soldr cook [--workspace] [--no-index]`).
+    Cook { workspace: bool, no_index: bool },
+    /// Remote worker cache archive save (`soldr save --zstd-level <n> --cache-dir <dir> --out <out>`).
+    SaveCache {
+        zstd_level: i32,
+        cache_dir: &'a Path,
+        out_path: &'a Path,
+    },
+    /// Remote worker action dispatch (`soldr <action> <arguments...>`).
+    RemoteAction {
+        action: &'a str,
+        arguments: &'a [String],
+    },
+    /// Remote worker human-readable test listing (`soldr <action> <arguments without --message-format=json>`).
+    TestList {
+        action: &'a str,
+        arguments: &'a [String],
+    },
 }
 
 pub(super) struct Manifest {
@@ -138,6 +163,55 @@ impl Manifest {
         if self.options.env_trust == EnvTrust::TrustInherited {
             managed.arg("--trust-inherited-soldr-env");
         }
+    }
+
+    fn worker_managed(&self) -> ManagedCommand {
+        let mut managed = ManagedCommand::new(&self.options.binary, ChildEnvPolicy::Passthrough);
+        managed
+            .env_key(EnvKey::SoldrInternalSelfSpawnEdge, "1")
+            .env_key(EnvKey::SoldrForgeWorkerBuild, "1");
+        if let Some(cache_dir) = &self.options.worker_cache_dir {
+            managed.env_key(EnvKey::SoldrCacheDir, cache_dir);
+        }
+        managed
+    }
+
+    fn render_cook(&self, workspace: bool, no_index: bool) -> Command {
+        let mut managed = self.worker_managed();
+        managed.arg("cook");
+        if workspace {
+            managed.arg("--workspace");
+        }
+        if no_index {
+            managed.arg("--no-index");
+        }
+        managed.into_command()
+    }
+
+    fn render_save_cache(&self, zstd_level: i32, cache_dir: &Path, out_path: &Path) -> Command {
+        let mut managed = self.worker_managed();
+        managed
+            .args(["save", "--zstd-level"])
+            .arg(zstd_level.to_string())
+            .arg("--cache-dir")
+            .arg(cache_dir)
+            .arg("--out")
+            .arg(out_path);
+        managed.into_command()
+    }
+
+    fn render_test_list(&self, action: &str, arguments: &[String]) -> Command {
+        let mut managed = self.worker_managed();
+        managed
+            .arg(action)
+            .args(
+                arguments
+                    .iter()
+                    .filter(|arg| *arg != "--message-format=json"),
+            )
+            .env_key(EnvKey::CargoTermColor, "never")
+            .env_key(EnvKey::SoldrTimestampLines, "0");
+        managed.into_command()
     }
 }
 
@@ -220,6 +294,23 @@ impl ToolManifest for Manifest {
                 self.append_front_door_flags(&mut managed);
                 managed.args(stage_args);
                 managed.into_command()
+            }
+            SoldrRequest::Cook {
+                workspace,
+                no_index,
+            } => self.render_cook(workspace, no_index),
+            SoldrRequest::SaveCache {
+                zstd_level,
+                cache_dir,
+                out_path,
+            } => self.render_save_cache(zstd_level, cache_dir, out_path),
+            SoldrRequest::RemoteAction { action, arguments } => {
+                let mut managed = self.worker_managed();
+                managed.arg(action).args(arguments);
+                managed.into_command()
+            }
+            SoldrRequest::TestList { action, arguments } => {
+                self.render_test_list(action, arguments)
             }
         };
         if let Some(cwd) = &self.options.cwd {
@@ -313,5 +404,106 @@ mod tests {
         assert!(prep
             .get_args()
             .eq(["prepare", "--target", "aarch64-unknown-linux-gnu"]));
+    }
+
+    #[test]
+    fn remote_worker_variants_render_exact_argv_and_worker_env() {
+        let manifest = Manifest::new(
+            SoldrOptions::new("/opt/soldr/bin/soldr")
+                .with_cwd("/work/source")
+                .with_worker_cache_dir("/var/cache/soldr compiler"),
+        );
+
+        let cook = manifest.render(SoldrRequest::Cook {
+            workspace: true,
+            no_index: true,
+        });
+        assert_eq!(cook.get_program(), "/opt/soldr/bin/soldr");
+        assert_eq!(cook.get_current_dir(), Some(Path::new("/work/source")));
+        assert!(cook.get_args().eq(["cook", "--workspace", "--no-index"]));
+        let cook_envs: std::collections::HashMap<_, _> = cook.get_envs().collect();
+        assert_eq!(
+            cook_envs.get(std::ffi::OsStr::new("SOLDR_INTERNAL_SELF_SPAWN_EDGE")),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
+        assert_eq!(
+            cook_envs.get(std::ffi::OsStr::new("SOLDR_FORGE_WORKER_BUILD")),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
+        assert_eq!(
+            cook_envs.get(std::ffi::OsStr::new("SOLDR_CACHE_DIR")),
+            Some(&Some(std::ffi::OsStr::new("/var/cache/soldr compiler")))
+        );
+
+        let save = manifest.render(SoldrRequest::SaveCache {
+            zstd_level: 3,
+            cache_dir: Path::new("/var/cache/soldr compiler"),
+            out_path: Path::new("/tmp/out dir/cache.tar.zst"),
+        });
+        assert!(save.get_args().eq([
+            "save",
+            "--zstd-level",
+            "3",
+            "--cache-dir",
+            "/var/cache/soldr compiler",
+            "--out",
+            "/tmp/out dir/cache.tar.zst",
+        ]));
+
+        let action_args = vec![
+            "test".to_owned(),
+            "--no-run".to_owned(),
+            "--message-format=json".to_owned(),
+            "--workspace".to_owned(),
+        ];
+        let action = manifest.render(SoldrRequest::RemoteAction {
+            action: "cargo",
+            arguments: &action_args,
+        });
+        assert!(action.get_args().eq([
+            "cargo",
+            "test",
+            "--no-run",
+            "--message-format=json",
+            "--workspace",
+        ]));
+
+        let list = manifest.render(SoldrRequest::TestList {
+            action: "cargo",
+            arguments: &action_args,
+        });
+        assert!(list
+            .get_args()
+            .eq(["cargo", "test", "--no-run", "--workspace"]));
+        let list_envs: std::collections::HashMap<_, _> = list.get_envs().collect();
+        assert_eq!(
+            list_envs.get(std::ffi::OsStr::new("CARGO_TERM_COLOR")),
+            Some(&Some(std::ffi::OsStr::new("never")))
+        );
+        assert_eq!(
+            list_envs.get(std::ffi::OsStr::new("SOLDR_TIMESTAMP_LINES")),
+            Some(&Some(std::ffi::OsStr::new("0")))
+        );
+    }
+
+    #[test]
+    fn soldr_manifest_preserves_spaced_and_leading_dash_binary_and_cwd() {
+        let manifest = Manifest::new(
+            SoldrOptions::new("/opt/dir with spaces/-soldr").with_cwd("/tmp/ws with spaces/-repo"),
+        );
+        let cmd = manifest.render(SoldrRequest::CargoMetadataNoDeps);
+        assert_eq!(cmd.get_program(), "/opt/dir with spaces/-soldr");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-repo"))
+        );
+        assert!(cmd.get_args().eq([
+            "--no-cache",
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+        ]));
     }
 }

@@ -1,6 +1,7 @@
 //! One actor owns refreshes and actions. Older generations cannot overwrite intent.
 use crate::{model::*, process::command};
 use kernal_api::rt::tokio;
+use soldr_core::core::tools::soldr_ui::SoldrUiRequest;
 use soldr_platform::sync::Mutex;
 use std::{
     sync::Arc,
@@ -93,10 +94,10 @@ impl Coordinator {
             self.tasks.spawn(async move {
                 let mut capability = None;
                 let reply = if probe {
-                    let help = command(&["help", "dist"]).await;
+                    let help = command(SoldrUiRequest::DistHelp).await;
                     if help.success {
                         capability = Some(true);
-                        command(source.args()).await
+                        command(source.request()).await
                     } else {
                         if dist_unsupported(&help) {
                             capability = Some(false);
@@ -104,7 +105,7 @@ impl Coordinator {
                         help
                     }
                 } else {
-                    command(source.args()).await
+                    command(source.request()).await
                 };
                 Completion::Source {
                     source,
@@ -302,15 +303,15 @@ async fn perform(
 ) -> Outcome {
     match action {
         Action::Restart => {
-            let stopped = command(&["daemon", "stop"]).await;
+            let stopped = command(SoldrUiRequest::DaemonStop).await;
             if !stopped.success {
                 return restart_outcome(stopped, None);
             }
-            let started = command(&["daemon", "start"]).await;
+            let started = command(SoldrUiRequest::DaemonStart).await;
             restart_outcome(stopped, Some(started))
         }
         Action::Diagnostics => {
-            let reply = command(Source::Doctor.args()).await;
+            let reply = command(Source::Doctor.request()).await;
             {
                 let mut s = state.lock();
                 s.tick(now());
@@ -342,16 +343,19 @@ async fn perform(
         }
         Action::Logs => open_logs().await,
         Action::Start | Action::Stop | Action::Clean | Action::Share(_) | Action::Pair => {
-            let (args, message): (&[&str], &str) = match action {
-                Action::Start => (&["daemon", "start"], "Soldr started."),
-                Action::Stop => (&["daemon", "stop"], "Soldr stopped."),
-                Action::Clean => (&["clean"], "Cache cleaned."),
-                Action::Share(true) => (&["dist", "enable"], "Sharing requested."),
-                Action::Share(false) => (&["dist", "disable"], "Stop sharing requested."),
-                Action::Pair => (&["dist", "pair"], "Share this code with your other device."),
+            let (request, message): (SoldrUiRequest, &str) = match action {
+                Action::Start => (SoldrUiRequest::DaemonStart, "Soldr started."),
+                Action::Stop => (SoldrUiRequest::DaemonStop, "Soldr stopped."),
+                Action::Clean => (SoldrUiRequest::Clean, "Cache cleaned."),
+                Action::Share(true) => (SoldrUiRequest::DistEnable, "Sharing requested."),
+                Action::Share(false) => (SoldrUiRequest::DistDisable, "Stop sharing requested."),
+                Action::Pair => (
+                    SoldrUiRequest::DistPair,
+                    "Share this code with your other device.",
+                ),
                 Action::Restart | Action::Logs | Action::Diagnostics => unreachable!(),
             };
-            let reply = command(args).await;
+            let reply = command(request).await;
             let message = if reply.success {
                 message
             } else {
@@ -373,7 +377,7 @@ async fn perform(
     }
 }
 async fn open_logs() -> Outcome {
-    let reply = command(Source::Logs.args()).await;
+    let reply = command(Source::Logs.request()).await;
     let value = match parse(Source::Logs, &reply) {
         Ok(v) => v,
         Err(e) => return Outcome::error("Couldn't locate the logs.", e.to_string()),

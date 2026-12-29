@@ -2,8 +2,9 @@
 
 use crate::memory::is_linux;
 use crate::write_stderr;
+use soldr_core::core::tools::gdb::{GdbBatchBacktraceSpec, GdbTool};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 const DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(12);
@@ -54,6 +55,8 @@ fn proc_thread_dump(pid: u32) {
 
 #[derive(Debug)]
 enum GdbDumpError {
+    Setup(soldr_core::core::SoldrError),
+    Pid(soldr_core::core::SoldrError),
     Spawn(std::io::Error),
     Exited(Option<i32>),
     TimedOut(Duration),
@@ -63,6 +66,14 @@ enum GdbDumpError {
 impl std::fmt::Display for GdbDumpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Setup(error) => writeln!(
+                f,
+                "nextest timeout: gdb setup failed ({error}); using /proc fallback"
+            ),
+            Self::Pid(error) => writeln!(
+                f,
+                "nextest timeout: gdb pid validation failed ({error}); using /proc fallback"
+            ),
             Self::Spawn(error) | Self::Wait(error) => {
                 writeln!(
                     f,
@@ -84,28 +95,19 @@ impl std::fmt::Display for GdbDumpError {
 }
 
 fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), GdbDumpError> {
-    let mut child = Command::new(debugger)
-        .args([
-            "--quiet",
-            "--batch",
-            "--nx",
-            "-ex",
-            "set pagination off",
-            "-ex",
-            "thread apply all backtrace full",
-            "-p",
-            &pid.to_string(),
-        ])
+    let tool = GdbTool::new(debugger).map_err(GdbDumpError::Setup)?;
+    let spec = GdbBatchBacktraceSpec::new(pid).map_err(GdbDumpError::Pid)?;
+    let mut command = tool.plan_batch_backtrace_all(spec);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::from(std::io::stderr()))
-        .spawn()
-        .map_err(GdbDumpError::Spawn)?;
+        .stderr(Stdio::from(std::io::stderr()));
+    let mut child = soldr_platform::wait::spawn_owned(&mut command).map_err(GdbDumpError::Spawn)?;
     match soldr_platform::wait::try_wait_for(&mut child, DIAGNOSTIC_TIMEOUT) {
         Ok(Some(status)) if status.success() => Ok(()),
         Ok(Some(status)) => Err(GdbDumpError::Exited(status.code())),
         Ok(None) => {
-            let _ = child.kill();
+            let _ = soldr_platform::process::terminate::terminate_tree(&mut child);
             if let Err(err) =
                 soldr_platform::wait::wait_for(&mut child, soldr_platform::wait::PROBE)
             {

@@ -17,6 +17,7 @@
 //!   to `unavailable_reason`.
 
 use serde::{Deserialize, Serialize};
+use soldr_core::core::tools::perf::{PerfRecordSpec, PerfScriptSpec, PerfTool};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -88,21 +89,19 @@ pub(crate) fn capture_on_cpu_profile_with(
 
     let paranoid = read_perf_event_paranoid();
     let data_path = dir.join("on-cpu.perf.data");
-    let mut record =
-        soldr_core::core::ManagedCommand::new(&perf_bin, soldr_core::core::ChildEnvPolicy::Probe)
-            .into_command();
-    record
-        .arg("record")
-        .arg("-F")
-        .arg("99")
-        .arg("-g")
-        .arg("-p")
-        .arg(std::process::id().to_string())
-        .arg("-o")
-        .arg(&data_path)
-        .arg("--")
-        .arg("sleep")
-        .arg("1");
+    let perf = match PerfTool::new(&perf_bin) {
+        Ok(tool) => tool.with_deadline(PERF_TIMEOUT),
+        Err(error) => {
+            return ArtifactOutcome::unavailable(format!("invalid perf binary: {error}"));
+        }
+    };
+    let record_spec = match PerfRecordSpec::new(std::process::id(), 99, &data_path, 1) {
+        Ok(spec) => spec,
+        Err(error) => {
+            return ArtifactOutcome::unavailable(format!("invalid perf record spec: {error}"));
+        }
+    };
+    let record = perf.plan_record_pid(&record_spec);
 
     let output = match run_bounded(record) {
         Ok(output) => output,
@@ -132,7 +131,7 @@ pub(crate) fn capture_on_cpu_profile_with(
     // here does not invalidate the capture -- the raw perf.data is still a
     // valid, if less legible, artifact.
     let script_path = dir.join("on-cpu.perf-script.txt");
-    if run_perf_script(&perf_bin, &data_path, &script_path) {
+    if run_perf_script(&perf, &data_path, &script_path) {
         ArtifactOutcome::written(script_path)
     } else {
         ArtifactOutcome::written(data_path)
@@ -141,11 +140,11 @@ pub(crate) fn capture_on_cpu_profile_with(
 
 /// Run `perf script -i <data_path>`, writing stdout to `dest`. Returns
 /// whether it succeeded within [`PERF_TIMEOUT`].
-fn run_perf_script(perf_bin: &Path, data_path: &Path, dest: &Path) -> bool {
-    let mut script =
-        soldr_core::core::ManagedCommand::new(perf_bin, soldr_core::core::ChildEnvPolicy::Probe)
-            .into_command();
-    script.arg("script").arg("-i").arg(data_path);
+fn run_perf_script(perf: &PerfTool, data_path: &Path, dest: &Path) -> bool {
+    let Ok(spec) = PerfScriptSpec::new(data_path) else {
+        return false;
+    };
+    let script = perf.plan_script_input(&spec);
     match run_bounded(script) {
         Ok(output) if output.exit_code == 0 => std::fs::write(dest, output.stdout).is_ok(),
         _ => false,

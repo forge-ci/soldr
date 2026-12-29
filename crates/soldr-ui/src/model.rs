@@ -1,7 +1,9 @@
 //! Typed UI state; CLI JSON remains an additive boundary, never a display protocol.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use soldr_core::core::tools::soldr_ui::SoldrUiRequest;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -26,16 +28,18 @@ impl Source {
         Self::Cache,
         Self::Dist,
     ];
-    pub fn args(self) -> &'static [&'static str] {
+    pub fn request(self) -> SoldrUiRequest {
         match self {
-            Self::Status => &["status", "--json"],
-            Self::Daemon => &["daemon", "status", "--json"],
-            Self::Doctor => &["doctor", "--json"],
-            Self::Logs => &["logs", "paths", "--json"],
-            Self::Builds => &["logs", "list", "--limit", "5", "--json"],
-            Self::Session => &["cache", "report", "--json"],
-            Self::Cache => &["cache", "stats", "--json"],
-            Self::Dist => &["dist", "status", "--json"],
+            Self::Status => SoldrUiRequest::StatusJson,
+            Self::Daemon => SoldrUiRequest::DaemonStatusJson,
+            Self::Doctor => SoldrUiRequest::DoctorJson,
+            Self::Logs => SoldrUiRequest::LogsPathsJson,
+            Self::Builds => SoldrUiRequest::LogsListJson {
+                limit: NonZeroU32::new(5).expect("5 is non-zero"),
+            },
+            Self::Session => SoldrUiRequest::CacheReportJson,
+            Self::Cache => SoldrUiRequest::CacheStatsJson,
+            Self::Dist => SoldrUiRequest::DistStatusJson,
         }
     }
     pub fn label(self) -> &'static str {

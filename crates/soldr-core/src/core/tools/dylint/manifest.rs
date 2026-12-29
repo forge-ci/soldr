@@ -129,8 +129,7 @@ fn render_run(cmd: &mut Command, req: &DylintRunRequest<'_>) {
             req.offline,
             crate::core::tools::cargo::OfflinePolicy::Online
         )
-        || req.manifest_path.is_some()
-        || !req.extra_cargo_args.is_empty();
+        || req.manifest_path.is_some();
     if has_cargo_args {
         cmd.arg("--");
         push_package_scope(cmd, &req.package_scope);
@@ -143,7 +142,6 @@ fn render_run(cmd: &mut Command, req: &DylintRunRequest<'_>) {
         }
         push_features(cmd, &req.features);
         push_offline(cmd, req.offline);
-        cmd.args(req.extra_cargo_args);
     }
 }
 
@@ -175,12 +173,11 @@ mod tests {
         assert_eq!(args_of(&driver_cmd), vec!["-V"]);
 
         let libs = vec!["soldr_dylints".into()];
-        let lib_paths = vec![PathBuf::from("/opt/libs")];
+        let lib_paths = vec![PathBuf::from("/opt/lib dir/-libs")];
         let excludes = vec!["soldr-ui".into()];
-        let extra = vec!["--locked".into()];
         let manifest = CargoDylintManifest::new(CargoDylintOptions {
-            executable: CargoDylintExecutable::Path(Path::new("/opt/bin/cargo-dylint")),
-            working_dir: Some(Path::new("/repo")),
+            executable: CargoDylintExecutable::Path(Path::new("/opt/bin with spaces/cargo-dylint")),
+            working_dir: Some(Path::new("/tmp/repo with spaces/-ws")),
             ..CargoDylintOptions::default()
         });
         let cmd = manifest.render(CargoDylintRequest::Run(DylintRunRequest {
@@ -196,11 +193,10 @@ mod tests {
                 no_default_features: true,
                 ..FeatureSelection::default()
             },
-            offline: OfflinePolicy::Offline,
-            manifest_path: None,
-            extra_cargo_args: &extra,
+            offline: OfflinePolicy::OfflineLocked,
+            manifest_path: Some(Path::new("/tmp/repo with spaces/-ws/Cargo.toml")),
         }));
-        assert_eq!(cmd.get_program(), "/opt/bin/cargo-dylint");
+        assert_eq!(cmd.get_program(), "/opt/bin with spaces/cargo-dylint");
         assert_eq!(
             args_of(&cmd),
             vec![
@@ -208,7 +204,7 @@ mod tests {
                 "--lib",
                 "soldr_dylints",
                 "--lib-path",
-                "/opt/libs",
+                "/opt/lib dir/-libs",
                 "--no-build",
                 "--no-metadata",
                 "--",
@@ -218,6 +214,8 @@ mod tests {
                 "--all-targets",
                 "--target",
                 "x86_64-unknown-linux-gnu",
+                "--manifest-path",
+                "/tmp/repo with spaces/-ws/Cargo.toml",
                 "--no-default-features",
                 "--offline",
                 "--locked",

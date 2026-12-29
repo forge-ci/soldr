@@ -30,9 +30,23 @@ fn linux() -> bool {
     os() == HostOs::Linux
 }
 
+fn write_test_binary(dir: &Path, name: &str, script: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("write fake test binary");
+    soldr_platform::fs::permissions::make_executable(&path)
+        .expect("make fake test binary executable");
+    path
+}
+
 fn wrapped(script: &str, configure: impl FnOnce(&mut Command)) -> Output {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("script dir");
+    let bin = write_test_binary(dir.path(), "fake-test-bin", script);
+    wrapped_program(&bin, &[], configure)
+}
+
+fn wrapped_program(program: &Path, args: &[&str], configure: impl FnOnce(&mut Command)) -> Output {
     let mut command = Command::new(wrapper());
-    command.args(["/bin/sh", "-c", script]);
+    command.arg(program).args(args);
     for name in [
         EnvKey::SoldrTestForbidToolchainInstall,
         EnvKey::RustupAutoInstall,
@@ -64,15 +78,21 @@ fn the_test_gets_guards_and_a_private_tmpdir_that_is_removed() {
         return;
     }
     let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp base");
-    let output = wrapped(
+    let script_dir = kernal_api::fs::TemporaryDirectory::new().expect("script dir");
+    let bin = write_test_binary(
+        script_dir.path(),
+        "fake-test-bin",
         "echo \"$TMPDIR|$SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL|$RUSTUP_AUTO_INSTALL|$SOLDR_TEST_FORBID_TARGET_CONTAINING|${SOLDR_NEXTEST_NATIVE_WRAPPER:-unset}|${SOLDR_NEXTEST_ADMISSION_DIR:-unset}\"; touch \"$TMPDIR/leak\"",
-        |command| {
-            command
-                .env_key(EnvKey::Tmpdir, base.path())
-                .env_key(EnvKey::SoldrNextestNativeWrapper, wrapper())
-                .env_key(EnvKey::SoldrNextestAdmissionDir, base.path().join("admission"));
-        },
     );
+    let output = wrapped_program(&bin, &[], |command| {
+        command
+            .env_key(EnvKey::Tmpdir, base.path())
+            .env_key(EnvKey::SoldrNextestNativeWrapper, wrapper())
+            .env_key(
+                EnvKey::SoldrNextestAdmissionDir,
+                base.path().join("admission"),
+            );
+    });
     assert!(output.status.success(), "{output:?}");
     let line = String::from_utf8(output.stdout).expect("utf8");
     let fields: Vec<&str> = line.trim().split('|').collect();
@@ -82,7 +102,11 @@ fn the_test_gets_guards_and_a_private_tmpdir_that_is_removed() {
         !private.exists(),
         "the private TMPDIR is removed afterwards"
     );
-    assert_eq!(&fields[1..], ["1", "0", "/bin/sh", "unset", "unset"]);
+    let expected_bin = bin.to_string_lossy().into_owned();
+    assert_eq!(
+        &fields[1..],
+        ["1", "0", expected_bin.as_str(), "unset", "unset"]
+    );
 }
 
 /// soldr#3516: whatever HOME and SOLDR_CACHE_DIR the caller has, the test
@@ -151,12 +175,14 @@ fn sigterm_dumps_threads_and_drains_the_test_output() {
     if !linux() {
         return;
     }
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("script dir");
+    let bin = write_test_binary(
+        dir.path(),
+        "fake-sigterm-test",
+        "trap 'echo drained-after-term; exit 3' TERM; echo ready; while :; do sleep 0.05; done",
+    );
     let mut child = Command::new(wrapper())
-        .args([
-            "/bin/sh",
-            "-c",
-            "trap 'echo drained-after-term; exit 3' TERM; echo ready; while :; do sleep 0.05; done",
-        ])
+        .arg(&bin)
         .env_key(EnvKey::SoldrNextestDisableDebugger, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -213,12 +239,14 @@ fn broken_stdout_pipe_reports_diagnostic_loss_and_preserves_exit_status() {
     if !linux() {
         return;
     }
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("script dir");
+    let bin = write_test_binary(
+        dir.path(),
+        "fake-broken-pipe-test",
+        "trap 'echo after-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done",
+    );
     let mut child = Command::new(wrapper())
-        .args([
-            "/bin/sh",
-            "-c",
-            "trap 'echo after-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done",
-        ])
+        .arg(&bin)
         .env_key(EnvKey::SoldrNextestDisableDebugger, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -258,5 +286,22 @@ fn broken_stdout_pipe_reports_diagnostic_loss_and_preserves_exit_status() {
     assert!(
         stderr.contains("thread dump above"),
         "expected pointer to thread dump: {stderr}"
+    );
+}
+
+#[test]
+fn passthrough_boundary_rejects_fixed_tools() {
+    if !linux() {
+        return;
+    }
+    let output = Command::new(wrapper())
+        .args(["/bin/sh", "-c", "echo should-not-run"])
+        .output()
+        .expect("run wrapper");
+    assert_eq!(output.status.code(), Some(75));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuses fixed tool `sh`"),
+        "expected fixed-tool passthrough rejection: {stderr}"
     );
 }

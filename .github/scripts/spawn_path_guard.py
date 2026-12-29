@@ -132,12 +132,6 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
         "the child's pipes, session and death signal",
     ),
     AllowedSpawns(
-        "crates/soldr-nextest-wrapper/src/dump.rs",
-        1,
-        "gdb thread dump of a timed-out test (soldr#3453), bounded by "
-        "wait-timeout to 12 seconds",
-    ),
-    AllowedSpawns(
         "crates/soldr-cli/src/dylint_driver.rs",
         1,
         "dylint driver bootstrap through the managed nightly toolchain "
@@ -158,11 +152,6 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
         "crates/soldr-core/src/core/mod.rs",
         1,
         "detached self-relocation helper",
-    ),
-    AllowedSpawns(
-        "crates/soldr-ui/src/process.rs",
-        1,
-        "soldr-ui bounded live CLI child command (35s timeout + kill_on_drop + pipe drain)",
     ),
     AllowedSpawns(
         "crates/soldr-platform/src/platform/wait.rs",

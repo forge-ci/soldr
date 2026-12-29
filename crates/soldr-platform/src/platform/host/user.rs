@@ -17,6 +17,9 @@ pub enum ElevationError {
     /// The caller-supplied helper output environment variable name is invalid.
     #[error("invalid helper output env name: {0}")]
     InvalidEnvName(#[source] crate::platform::ops::CommandError),
+    /// Validating the Windows UAC relaunch specification failed.
+    #[error("invalid Windows UAC relaunch spec: {0}")]
+    InvalidRelaunchSpec(#[source] crate::platform::ops::CommandError),
     /// Executing the UAC relaunch command failed.
     #[error("failed to relaunch elevated: {0}")]
     RelaunchFailed(#[source] crate::platform::ops::CommandError),

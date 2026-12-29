@@ -119,20 +119,17 @@ fn build_no_cache_metadata_probe(
     args: &[String],
     child_command: &std::process::Command,
 ) -> std::process::Command {
-    let mut probe = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-        tool,
-    )
-    .map(|cmd| {
-        cmd.render_str_slices(
-            crate::core::ChildEnvPolicy::Probe,
-            &["metadata", "--format-version", "1", "--no-deps"],
-        )
-    })
-    .unwrap_or_else(|_| {
-        crate::core::ManagedCommand::new(tool, crate::core::ChildEnvPolicy::Probe).into_command()
-    });
-    probe.args(cargo_metadata_passthrough_args(args));
+    let mut probe =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(tool),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: false,
+            },
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest::no_deps_from_cargo_args(args),
+        ));
     crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
 
     // Match the already-prepared child environment. This carries the selected
@@ -690,45 +687,6 @@ fn remove_shared_alias(
     crate::platform::fs::replace::retire_open_file(source, || parent.remove_file(name))
 }
 
-// soldr#2996: relocated from the deleted `rust_plan` module, whose target
-// cache was removed. This detach probe is the only remaining consumer.
-fn cargo_metadata_passthrough_args(args: &[String]) -> Vec<std::ffi::OsString> {
-    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
-    let mut values: Vec<std::ffi::OsString> = Vec::new();
-    if parsed.offline.locked {
-        values.push("--locked".into());
-    }
-    if parsed.offline.offline {
-        values.push("--offline".into());
-    }
-    if parsed.offline.frozen {
-        values.push("--frozen".into());
-    }
-    if parsed.features.all_features {
-        values.push("--all-features".into());
-    }
-    if parsed.features.no_default_features {
-        values.push("--no-default-features".into());
-    }
-    if let Some(manifest_path) = parsed.manifest_path {
-        values.push("--manifest-path".into());
-        values.push(manifest_path.into_os_string());
-    }
-    for config in parsed.config_overrides {
-        values.push("--config".into());
-        values.push(config.into());
-    }
-    for feature in parsed.features.features {
-        values.push("--features".into());
-        values.push(feature.into());
-    }
-    for platform in parsed.filter_platforms {
-        values.push("--filter-platform".into());
-        values.push(platform.into());
-    }
-    values
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -748,8 +706,38 @@ mod probe_scrub_tests {
             .env_key(crate::core::EnvKey::RustcWrapper, "/broken/wrapper")
             .env_key(crate::core::EnvKey::RustcWorkspaceWrapper, "/broken/ws")
             .env_key(crate::core::EnvKey::SoldrPorcelain, "1");
-        let probe =
-            build_no_cache_metadata_probe(Path::new("/usr/bin/cargo"), &["build".into()], &child);
+        let outer: Vec<String> = [
+            "build",
+            "--offline",
+            "--manifest-path",
+            "sub/Cargo.toml",
+            "--config",
+            "net.retry=0",
+            "--",
+            "--frozen",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let probe = build_no_cache_metadata_probe(Path::new("/usr/bin/cargo"), &outer, &child);
+        let argv: Vec<String> = probe
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            argv,
+            vec![
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--manifest-path",
+                "sub/Cargo.toml",
+                "--config",
+                "net.retry=0",
+            ]
+        );
         let envs: std::collections::HashMap<_, _> = probe.get_envs().collect();
         for key in [
             crate::core::EnvKey::RustcWrapper,

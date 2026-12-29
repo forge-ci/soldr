@@ -443,52 +443,30 @@ fn repeat_pressure_triggers_respect_no_progress_cooldown_and_in_flight_lock() {
     );
 }
 
-#[test]
-fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
 
-    let run_git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-
-    run_git(&["init", "-b", "main"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test User"]);
+    let git = crate::git_fixture::Fixture(&repo);
+    git.init().await;
     std::fs::write(repo.join("a.txt"), "base\n").unwrap();
-    run_git(&["add", "a.txt"]);
-    run_git(&["commit", "-m", "initial"]);
+    git.commit_paths(&["a.txt"], "initial").await;
 
     // Commit on main is an ancestor of main -> verified!
-    let (verified_main, sha_main) = crate::cli_runtime::drive_sync(
-        super::super::inventory_sync::verify_local_git_merge_evidence(&repo),
-        crate::platform::wait::PROBE,
-    )
-    .expect("drive");
+    let (verified_main, sha_main) =
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo).await;
     assert!(verified_main, "commit on main must verify as ancestor");
     assert!(sha_main.is_some());
 
     // Branch named "merged-feature" with an unmerged commit MUST NOT verify!
-    run_git(&["checkout", "-b", "merged-feature"]);
+    git.branch("merged-feature").await;
     std::fs::write(repo.join("b.txt"), "unmerged\n").unwrap();
-    run_git(&["add", "b.txt"]);
-    run_git(&["commit", "-m", "unmerged work"]);
+    git.commit_paths(&["b.txt"], "unmerged work").await;
 
-    let (verified_unmerged, sha_unmerged) = crate::cli_runtime::drive_sync(
-        super::super::inventory_sync::verify_local_git_merge_evidence(&repo),
-        crate::platform::wait::PROBE,
-    )
-    .expect("drive");
+    let (verified_unmerged, sha_unmerged) =
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo).await;
     assert!(
         !verified_unmerged,
         "unmerged commit must stay merge_verified=false regardless of branch name"

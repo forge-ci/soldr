@@ -114,13 +114,18 @@ pub(crate) fn spawn_guarded(command: &mut Command) -> std::io::Result<Child> {
     child
 }
 
-pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
-    let mut command =
-        crate::core::ManagedCommand::new(&extra.program, crate::core::ChildEnvPolicy::Probe)
-            .into_command();
-    command.args(&extra.args).current_dir(&extra.cwd);
+pub(crate) fn extra_command(extra: &ExtraCommand) -> Result<Command, SoldrError> {
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::LintExtra,
+        &extra.program,
+    )?
+    .render_request(crate::core::tools::passthrough::PassthroughRequest {
+        env_policy: crate::core::ChildEnvPolicy::Probe,
+        forwarded: crate::core::tools::passthrough::ForwardedArgv::Strings(&extra.args),
+        working_dir: Some(&extra.cwd),
+    });
     command.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
-    command
+    Ok(command)
 }
 
 /// Admit an external lint tool, leaving a slot for any wrapped compiler it
@@ -262,8 +267,8 @@ fn run_porcelain_single_step(
             prepare_cargo_step(args)?;
             cargo_step_command(soldr, args, policy)
         }
-        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra),
-        PlannedStep::Check(check) => extra_command(&check.command),
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra)?,
+        PlannedStep::Check(check) => extra_command(&check.command)?,
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
     let mark = sink.mark;
@@ -466,19 +471,19 @@ pub(crate) async fn run_planned_steps(
             PlannedStep::Cargo { args, .. } => run_cargo_step(args, policy).await?,
             PlannedStep::Extra(extra) => crate::lint_extra::run(
                 extra,
-                extra_command(extra),
+                extra_command(extra)?,
                 None,
                 crate::lint_extra::ExternalAdmission::DaemonCapacity,
             )?,
             PlannedStep::Python(extra) => crate::lint_extra::run(
                 extra,
-                extra_command(extra),
+                extra_command(extra)?,
                 None,
                 crate::lint_extra::ExternalAdmission::None,
             )?,
             PlannedStep::Check(check) => crate::lint_extra::run(
                 &check.command,
-                extra_command(&check.command),
+                extra_command(&check.command)?,
                 None,
                 crate::lint_extra::ExternalAdmission::DaemonCapacity,
             )?,

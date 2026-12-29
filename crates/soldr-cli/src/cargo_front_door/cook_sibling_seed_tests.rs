@@ -293,26 +293,11 @@ async fn discover_sibling_worktrees_finds_added_git_worktree() {
     let main_wt = tmp.path().join("repo-main");
     let sibling_wt = tmp.path().join("repo-wt2");
     fs::create_dir_all(&main_wt).unwrap();
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd).args(args);
-        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run_git(&main_wt, &["init", "-b", "main"]);
-    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
-    run_git(&main_wt, &["config", "user.name", "Test"]);
+    let git = crate::git_fixture::Fixture(&main_wt);
+    git.init().await;
     fs::write(main_wt.join("README.md"), "hi\n").unwrap();
-    run_git(&main_wt, &["add", "README.md"]);
-    run_git(&main_wt, &["commit", "-m", "init"]);
-    run_git(
-        &main_wt,
-        &["worktree", "add", "-b", "wt2", sibling_wt.to_str().unwrap()],
-    );
+    git.commit_paths(&["README.md"], "init").await;
+    git.worktree_add_branch("wt2", &sibling_wt).await;
 
     let siblings = discover_sibling_worktrees(&sibling_wt)
         .await
@@ -606,26 +591,15 @@ async fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
     let main_wt = tmp.path().join("repo-main");
     let fresh_wt = tmp.path().join("repo-fresh");
     fs::create_dir_all(&main_wt).unwrap();
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd).args(args);
-        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    run_git(&main_wt, &["init", "-b", "main"]);
-    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
-    run_git(&main_wt, &["config", "user.name", "Test"]);
+    let git = crate::git_fixture::Fixture(&main_wt);
+    git.init().await;
     fs::write(
         main_wt.join("Cargo.toml"),
         "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
     )
     .unwrap();
-    run_git(&main_wt, &["add", "Cargo.toml"]);
-    run_git(&main_wt, &["commit", "-m", "init"]);
-    run_git(
-        &main_wt,
-        &["worktree", "add", "-b", "fresh", fresh_wt.to_str().unwrap()],
-    );
+    git.commit_paths(&["Cargo.toml"], "init").await;
+    git.worktree_add_branch("fresh", &fresh_wt).await;
 
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-test5027/fake-0.1.0/src/lib.rs");
@@ -676,22 +650,14 @@ async fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_work
     let main_wt = tmp.path().join("repo-main");
     let nested = main_wt.join("dylints/soldr_dylints");
     fs::create_dir_all(&nested).unwrap();
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd).args(args);
-        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    run_git(&main_wt, &["init", "-b", "main"]);
-    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
-    run_git(&main_wt, &["config", "user.name", "Test"]);
+    let git = crate::git_fixture::Fixture(&main_wt);
+    git.init().await;
     fs::write(
         nested.join("Cargo.toml"),
         "[package]\nname=\"lint\"\nversion=\"0.1.0\"\n[workspace]\n",
     )
     .unwrap();
-    run_git(&main_wt, &["add", "."]);
-    run_git(&main_wt, &["commit", "-m", "init"]);
+    git.commit("init").await;
 
     // Single checkout: the parent repo root is the containing worktree, NOT a sibling.
     let single = discover_sibling_worktrees(&nested)
@@ -704,10 +670,7 @@ async fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_work
 
     // With a true sibling git worktree: map to the matching nested subdirectory, not the sibling root.
     let sib_wt = tmp.path().join("repo-wt2");
-    run_git(
-        &main_wt,
-        &["worktree", "add", "-b", "wt2", sib_wt.to_str().unwrap()],
-    );
+    git.worktree_add_branch("wt2", &sib_wt).await;
     let multi = discover_sibling_worktrees(&nested)
         .await
         .expect("discover multi");

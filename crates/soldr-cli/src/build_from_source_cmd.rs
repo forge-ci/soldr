@@ -368,6 +368,8 @@ fn render_source_install_command(
                 version: None,
                 target: Some(&plan.target),
                 locked: true,
+                profile: crate::core::tools::cargo::InstallProfile::Release,
+                bins: &[],
                 no_default_features: false,
                 features: None,
                 root: Some(staging_root),

@@ -331,7 +331,7 @@ fn dylint_dependency_cook_skips_library_build_hooks() {
         "deadbeef".to_string(),
     );
     let build_args = vec!["build".to_string(), "--target-dir".to_string(), target_str];
-    let (child_cook, _) = build_child_cargo_command(&ChildCargoSpec {
+    let child_cook = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: Default::default(),
         args: &build_args,
         cargo: Path::new("cargo"),
@@ -344,7 +344,8 @@ fn dylint_dependency_cook_skips_library_build_hooks() {
         dylint_dependency_cook: true,
         transitive_env_overrides: &[],
     })
-    .unwrap();
+    .unwrap()
+    .command;
     assert_eq!(
         get(&child_cook, crate::dylint_library_cache::BUILDING_LIBRARIES),
         None,

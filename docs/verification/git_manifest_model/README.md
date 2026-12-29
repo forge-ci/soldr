@@ -19,25 +19,25 @@ Prove that typed `ToolManifest::render` implementations satisfy strict protocol-
 | `OptionalLocks` | 2 | `Disabled`, `GitDefault` |
 | `ReplaceObjects` | 2 | `GitDefault`, `Disabled` |
 | `ProbeDeadline` | 3 | `Standard`, `Attestation`, `Network` |
-| `RootPathEdgeCase` | 6 | `.`, spaces, `-leading-dash-repo`, Unicode (`répô-ünîcödé/日本語`), quotes/shell metacharacters (`repo's "quoted" $HOME;touch pwn`), nested `a/b/c` |
+| `RootPathEdgeCase` | 7 (Unix) / 6 (non-Unix) | `.`, spaces, `-leading-dash-repo`, Unicode (`répô-ünîcödé/日本語`), quotes/shell metacharacters (`repo's "quoted" $HOME;touch pwn`), nested `a/b/c`, plus `#[cfg(unix)]` non-UTF-8 `OsString::from_vec` path (`/tmp/non-utf8-\xff-repo`) |
 | `ResolvedTrust` | 2 | `None`, `Some(root)` |
-| `GitRequestCase` | 40 | All 33 `manifest::Request` variants + adversarial pathspecs (`-leading-dash.rs`, `--all`, spaces, Unicode), submodule toggles, diff targets, parent limits |
+| `GitRequestCase` | 43 | All **35** `manifest::Request` variants (coupled via compile-time exhaustiveness witness `request_to_case_witness`, including `LsFilesIndex` and `StatusPorcelainV1 { Normal \| All }`) + adversarial pathspecs (`-leading-dash.rs`, `--all`, spaces, Unicode), submodule toggles, diff targets, parent limits |
 
-- **Total `Manifest` states exhaustively checked:** `2 × 2 × 2 × 3 × 6 × 2 × 40 = 11,520` (identical across Linux, macOS, and Windows).
-- **Total `CheckoutManifest` states exhaustively checked:** `6 × 3 = 18`.
+- **Total `Manifest` states exhaustively checked:** `2 × 2 × 2 × 3 × 7 × 2 × 43 = 14,448` on Unix (`12,384` on non-Unix).
+- **Total `CheckoutManifest` states exhaustively checked:** `7 × 3 = 21` on Unix (`18` on non-Unix), including `--` option termination on `CheckoutRequest::Init`.
 
 ### 2. Cargo Stream (`cargo_stream::manifest::Manifest`)
 
 | Dimension | Cardinality | Values |
 |---|---:|---|
-| `CargoProgram` | 4 | `PathCargo`, `/opt/rust/bin/cargo`, spaced + leading-dash path, Unicode + quoted path |
+| `CargoProgram` | 5 (Unix) / 4 (non-Unix) | `PathCargo`, `/opt/rust/bin/cargo`, spaced + leading-dash path, Unicode + quoted path, plus `#[cfg(unix)]` non-UTF-8 `OsString::from_vec` executable path |
 | `CargoColor` | 2 | `Never`, `Always` |
 | `CargoResolutionMode` | 2 | `Default`, `LockedOffline` |
 | `Deadline` | 2 | `wait::PROBE`, `42s` |
-| `RootPathEdgeCase` | 6 | `.`, spaces, `-leading-dash-ws`, Unicode, quotes/shell metacharacters, nested `a/b/c` |
-| `CargoRequestCase` | 37 | `Version`, `Tree` (`manifest_path × depth`), `Metadata` (`manifest_path × no_deps`) |
+| `RootPathEdgeCase` | 7 (Unix) / 6 (non-Unix) | `.`, spaces, `-leading-dash-ws`, Unicode, quotes/shell metacharacters, nested `a/b/c`, plus `#[cfg(unix)]` non-UTF-8 `OsString::from_vec` workspace path |
+| `CargoRequestCase` | 43 (Unix) / 37 (non-Unix) | `Version`, `Tree` (`manifest_path × depth`), `Metadata` (`manifest_path × no_deps`), including `#[cfg(unix)]` non-UTF-8 `--manifest-path` |
 
-- **Total `cargo_stream` states exhaustively checked:** `4 × 2 × 2 × 2 × 6 × 37 = 7,104` (identical across Linux, macOS, and Windows).
+- **Total `cargo_stream` states exhaustively checked:** `5 × 2 × 2 × 2 × 7 × 43 = 12,040` on Unix (`7,104` on non-Unix).
 
 ## Formally Verified Invariants
 
@@ -64,12 +64,14 @@ Both families include deliberately broken renderer and decoder negative tests ve
   - `counterexample_catches_missing_double_dash_on_leading_dash_pathspec` (missing `--` before `-leading-dash.rs`)
   - `counterexample_catches_reordered_global_flags_after_subcommand` (`--no-optional-locks` after `status`)
   - `counterexample_catches_silent_probe_failure_coerced_to_success` (exit 128 coerced to `Ok(WorktreeState::Clean)`)
+  - `counterexample_catches_lossy_utf8_safe_directory` (`#[cfg(unix)]`: lossy `to_string_lossy()` corruption of non-UTF-8 `safe.directory=<path>`)
 - **CargoStream counterexamples:**
   - `counterexample_catches_missing_format_version_in_metadata` (omitted `--format-version 1`)
   - `counterexample_catches_partial_locked_without_offline` (`--locked` without `--offline`)
   - `counterexample_catches_flag_leak_into_version_probe` (`--color never` leaked into `--version`)
   - `counterexample_catches_manifest_path_split_on_spaces` (spaced `--manifest-path` split into multiple args)
   - `counterexample_catches_silent_malformed_json_coercion` (corrupt JSON coerced to empty `Ok(CargoMetadataSummary)`)
+  - `counterexample_catches_lossy_utf8_program_and_manifest_path` (`#[cfg(unix)]`: lossy `to_string_lossy()` corruption of non-UTF-8 `program` and `--manifest-path`)
 
 ## Running Locally
 

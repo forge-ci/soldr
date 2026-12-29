@@ -4,11 +4,12 @@
 //! fallback, which can overshoot by whatever the tree allocates between
 //! samples); other hosts report memory as unavailable.
 
-use soldr_core::core::tool_output::{capture_small_tool_with_sinks, ToolSinks};
+use soldr_platform::ops::host::{parse_vm_stat_available_bytes, HostOpsClient};
+use soldr_platform::ops::process::{parse_ps_tree_rss_table, ProcessOpsClient};
+use soldr_platform::ops::{CommandRunner as _, SystemRunner};
 use soldr_platform::process::test_child::{self, TestSignal};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 pub const MIB: u64 = 1024 * 1024;
@@ -38,24 +39,6 @@ pub fn sample_interval() -> Duration {
     } else {
         Duration::from_secs(1)
     }
-}
-
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Stdout of a host probe (`vm_stat`, `ps`). Its stderr is forwarded with the
-/// probe's name; the probe is sampled every second, so it is not journaled.
-fn probe_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(args);
-    let mut stderr = std::io::stderr();
-    let sinks = ToolSinks {
-        stderr: &mut stderr,
-        log_path: None,
-    };
-    let output = capture_small_tool_with_sinks(&mut command, program, Some(PROBE_TIMEOUT), sinks)
-        .ok()
-        .filter(|output| output.status.success())?;
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -118,40 +101,23 @@ fn mem_available(meminfo: &str) -> Option<u64> {
 
 /// Free + inactive + speculative + purgeable pages from `vm_stat` output.
 pub fn vm_stat_available(text: &str) -> Option<u64> {
-    let mut lines = text.lines();
-    let page_size: u64 = lines
-        .next()?
-        .split("page size of ")
-        .nth(1)?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    let mut pages = 0u64;
-    for line in lines {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        if matches!(
-            key.trim(),
-            "Pages free" | "Pages inactive" | "Pages speculative" | "Pages purgeable"
-        ) {
-            if let Ok(count) = value.trim().trim_end_matches('.').parse::<u64>() {
-                pages += count;
-            }
-        }
-    }
-    Some(pages * page_size)
+    parse_vm_stat_available_bytes(text)
 }
 
 /// The tighter of host `MemAvailable` and finite cgroup headroom on Linux;
 /// `vm_stat`'s reclaimable pages on macOS.
 pub fn observe_memory() -> MemoryObservation {
     if !is_linux() {
-        let available = is_macos()
-            .then(|| probe_stdout("/usr/bin/vm_stat", &[]))
-            .flatten()
-            .and_then(|text| vm_stat_available(&text));
+        let available = if is_macos() {
+            let plan = HostOpsClient::new().plan_macos_vm_stat();
+            SystemRunner::new()
+                .execute(&plan)
+                .ok()
+                .filter(|output| output.success())
+                .and_then(|output| vm_stat_available(&String::from_utf8_lossy(&output.stdout)))
+        } else {
+            None
+        };
         return MemoryObservation {
             available_bytes: available,
             source: if available.is_some() {
@@ -224,14 +190,9 @@ fn linux_rss(pid: u32) -> Option<u64> {
 
 /// `ps -A -o pid=,ppid=,rss=` -> `{pid: (ppid, rss KiB)}`.
 pub fn parse_ps_table(text: &str) -> HashMap<u32, (u32, u64)> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let [pid, ppid, rss] = fields.as_slice() else {
-                return None;
-            };
-            Some((pid.parse().ok()?, (ppid.parse().ok()?, rss.parse().ok()?)))
-        })
+    parse_ps_tree_rss_table(text)
+        .into_iter()
+        .map(|entry| (entry.pid, (entry.ppid, entry.rss_kib)))
         .collect()
 }
 
@@ -261,8 +222,13 @@ pub fn tree_from_table(root: u32, table: &HashMap<u32, (u32, u64)>) -> Option<Tr
 /// `ps` snapshot elsewhere.
 pub fn sample_tree(root: u32) -> Option<TreeSample> {
     if !is_linux() {
-        let table = probe_stdout("/bin/ps", &["-A", "-o", "pid=,ppid=,rss="])?;
-        return tree_from_table(root, &parse_ps_table(&table));
+        let plan = ProcessOpsClient::new().plan_ps_tree_rss_table();
+        let output = SystemRunner::new()
+            .execute(&plan)
+            .ok()
+            .filter(|output| output.success())?;
+        let table = parse_ps_table(&String::from_utf8_lossy(&output.stdout));
+        return tree_from_table(root, &table);
     }
     let root_rss = linux_rss(root)?;
     let mut sample = TreeSample::default();

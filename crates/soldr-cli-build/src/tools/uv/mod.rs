@@ -8,7 +8,9 @@ use crate::tools::{
     execute_async, execute_status_async, RenderedArgv, ToolError, ToolManifest as _,
 };
 
-pub use manifest::{BaselineMode, PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest};
+pub use manifest::{
+    BaselineMode, NonFlagPath, PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest,
+};
 
 /// Typed client for `uv` and `uvx` tool operations.
 pub struct UvTool {

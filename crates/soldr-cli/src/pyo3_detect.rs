@@ -584,8 +584,11 @@ fn detect_workspace_pyo3(
         })
         .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
             crate::core::tools::cargo::MetadataRequest {
-                manifest_path: manifest_path.as_deref(),
-                filter_platform: (!target.is_empty()).then_some(target),
+                manifest_path,
+                filter_platforms: (!target.is_empty())
+                    .then(|| target.to_owned())
+                    .into_iter()
+                    .collect(),
                 features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(args),
                 ..crate::core::tools::cargo::MetadataRequest::default()
             },
