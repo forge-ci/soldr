@@ -8,7 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Linux `BTRFS_SUPER_MAGIC` (`<linux/magic.h>`).
-const BTRFS_SUPER_MAGIC: u64 = 0x9123_683E;
+const BTRFS_SUPER_MAGIC: i128 = 0x9123_683E;
 
 /// Linux `FS_NOCOW_FL` (`<linux/fs.h>`, `chattr +C`).
 const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
@@ -56,7 +56,8 @@ fn fd_is_btrfs(fd: std::os::fd::RawFd) -> bool {
     }
     // SAFETY: `fstatfs` returned 0 so `stat` is initialized.
     let stat = unsafe { stat.assume_init() };
-    u64::try_from(stat.f_type).is_ok_and(|magic| magic == BTRFS_SUPER_MAGIC)
+    // libc exposes f_type as signed or unsigned depending on the Linux ABI.
+    i128::from(stat.f_type) == BTRFS_SUPER_MAGIC
 }
 
 pub(crate) fn is_btrfs_path(path: &Path) -> bool {
