@@ -775,7 +775,9 @@ fn dylint_library_sidecar_output_path(
     client_env: Option<&[(String, String)]>,
     host: HostFamily,
 ) -> Option<NormalizedPath> {
-    if rustc_args.crate_types != ["cdylib"] {
+    let emits_link =
+        rustc_args.emit_types.is_empty() || rustc_args.emit_types.iter().any(|kind| kind == "link");
+    if !emits_link || rustc_args.crate_types != ["cdylib"] {
         return None;
     }
     let linker_stem = rustc_args.linker.as_ref()?.file_stem()?.to_str()?;
@@ -997,8 +999,24 @@ pub(super) fn dylint_cdylib_has_complete_output_identity(
     cwd: &Path,
     client_env: Option<&[(String, String)]>,
 ) -> bool {
-    rustc_args.crate_types != ["cdylib"]
-        || dylint_link_skips_toolchain_copy(rustc_args, client_env)
+    if rustc_args.crate_types != ["cdylib"] {
+        return true;
+    }
+    let emits_link =
+        rustc_args.emit_types.is_empty() || rustc_args.emit_types.iter().any(|kind| kind == "link");
+    if !emits_link && rustc_args.emit_types.iter().any(|kind| kind == "metadata") {
+        return true;
+    }
+    let is_dylint_linker = rustc_args
+        .linker
+        .as_ref()
+        .and_then(|linker| linker.file_stem())
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("dylint-link"));
+    if !is_dylint_linker {
+        return true;
+    }
+    dylint_link_skips_toolchain_copy(rustc_args, client_env)
         || dylint_library_sidecar_output_path(
             rustc_args,
             primary_output_path,
@@ -1119,7 +1137,7 @@ pub(super) fn collect_rustc_output_files(
     outputs
 }
 pub(super) fn rust_remap_value_matches_old(value: &str, old: &Path) -> bool {
-    let Some((existing_old, _)) = value.split_once('=') else {
+    let Some((existing_old, _)) = value.rsplit_once('=') else {
         return false;
     };
     let existing_old = Path::new(existing_old);
@@ -1127,7 +1145,7 @@ pub(super) fn rust_remap_value_matches_old(value: &str, old: &Path) -> bool {
 }
 
 pub(super) fn rust_remap_value_covers_root(value: &str, root: &Path) -> bool {
-    let Some((existing_old, _)) = value.split_once('=') else {
+    let Some((existing_old, _)) = value.rsplit_once('=') else {
         return false;
     };
     let existing_old = Path::new(existing_old);
@@ -1315,7 +1333,7 @@ pub(super) fn rust_remap_gate(
     let mut saw_external = false;
 
     for value in remap_path_prefixes {
-        let Some((old, _new)) = value.split_once('=') else {
+        let Some((old, _new)) = value.rsplit_once('=') else {
             saw_malformed = true;
             continue;
         };

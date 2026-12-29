@@ -1085,5 +1085,93 @@ fn explicit_o_collection_does_not_capture_stale_conventional_metadata() {
     );
 }
 
+/// soldr#5763 (T2-2): metadata-only `cdylib` must report complete output
+/// identity and declare no linked sidecar (even if `-C linker=dylint-link`).
+#[test]
+fn metadata_only_cdylib_has_complete_output_identity_and_no_sidecar() {
+    let cwd = Path::new("/repo");
+    let out_dir = "/repo/target/debug/deps";
+    let env = vec![
+        ("CARGO_PKG_NAME".to_string(), "native_mod".to_string()),
+        (
+            "RUSTUP_TOOLCHAIN".to_string(),
+            "nightly-2026-11-13-x86_64-unknown-linux-gnu".to_string(),
+        ),
+    ];
+
+    for extra_linker in [None, Some("-Clinker=/tools/dylint-link")] {
+        let mut args = vec![
+            "--crate-name=native_mod".to_string(),
+            "--crate-type=cdylib".to_string(),
+            "--emit=dep-info,metadata".to_string(),
+            format!("--out-dir={out_dir}"),
+            "src/lib.rs".to_string(),
+        ];
+        if let Some(linker) = extra_linker {
+            args.insert(4, linker.to_string());
+        }
+        let parsed = crate::depgraph::parse_rustc_args(&args, cwd);
+        let primary = Path::new(out_dir).join("libnative_mod.rmeta");
+
+        assert!(
+            dylint_cdylib_has_complete_output_identity(&parsed, &primary, cwd, None),
+            "metadata-only cdylib must have complete output identity without client_env (linker={extra_linker:?})"
+        );
+        for host in [HostFamily::Other, HostFamily::MacOs, HostFamily::Windows] {
+            assert!(
+                dylint_library_sidecar_output_path(&parsed, &primary, cwd, Some(&env), host)
+                    .is_none(),
+                "metadata-only cdylib must not declare a dylint sidecar on {host:?}"
+            );
+        }
+        let expected = rustc_expected_output_paths(&parsed, &primary, cwd, Some(&env));
+        assert!(
+            expected
+                .iter()
+                .all(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("rmeta" | "d"))),
+            "metadata-only cdylib must only declare .rmeta/.d outputs: {expected:?}"
+        );
+    }
+}
+
+/// soldr#5763 (T2-3): sole `cdylib` link without `-C linker=dylint-link`
+/// produces only its primary `.so`/`.dylib` and has complete output identity.
+#[test]
+fn non_dylint_sole_cdylib_link_has_complete_output_identity_and_no_sidecar() {
+    let cwd = Path::new("/repo");
+    let out_dir = "/repo/target/dylint/out";
+    let args = vec![
+        "--crate-name=lint".to_string(),
+        "--crate-type=cdylib".to_string(),
+        "--emit=dep-info,link".to_string(),
+        format!("--out-dir={out_dir}"),
+        "src/lib.rs".to_string(),
+    ];
+    let parsed = crate::depgraph::parse_rustc_args(&args, cwd);
+    let primary = Path::new(out_dir).join("liblint.so");
+
+    assert!(dylint_cdylib_has_complete_output_identity(
+        &parsed, &primary, cwd, None
+    ));
+    assert!(
+        dylint_library_sidecar_output_path(&parsed, &primary, cwd, None, HostFamily::Other)
+            .is_none()
+    );
+}
+
+/// soldr#5763 (T1-7): rustc `--remap-path-prefix` splits on the last `=`
+/// (`rsplit_once`), so checkout paths containing `=` must still match/cover.
+#[test]
+fn rust_remap_helpers_use_rsplit_once_for_paths_containing_equals() {
+    let root = NormalizedPath::new("/tmp/wt=1");
+    let remap = "/tmp/wt=1=.";
+    assert!(rust_remap_value_matches_old(remap, root.as_path()));
+    assert!(rust_remap_value_covers_root(remap, root.as_path()));
+    assert_eq!(
+        rust_remap_gate(&[remap.to_string()], Some(&root)),
+        RustRemapGate::Ok
+    );
+}
+
 #[path = "repeated_emit.rs"]
 mod repeated_emit;

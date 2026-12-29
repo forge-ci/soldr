@@ -8,12 +8,15 @@ use crate::depgraph::{ExternCrate, RustcParsedArgs, NATIVE_INPUT_PREFIX};
 mod tests;
 
 /// Keep search-path kinds: dependency/crate/framework directories cannot
-/// resolve a native archive. Preserve the parser's kind and search order.
+/// resolve a native archive. Preserve the parser's kind and search order while
+/// deduplicating repeated `-L native=` entries (soldr#5763 T2-7).
 fn native_search_dirs(parsed: &RustcParsedArgs) -> Vec<NormalizedPath> {
+    let mut seen = std::collections::HashSet::new();
     parsed
         .search_paths
         .iter()
         .filter(|path| path.kind == "native" || path.kind == "all")
+        .filter(|path| seen.insert(&path.path))
         .map(|path| path.path.clone())
         .collect()
 }
@@ -41,6 +44,30 @@ fn archive_name(spec: &str) -> Result<Option<(&str, bool)>, &'static str> {
     Ok(Some((name, true)))
 }
 
+/// Whether two coexisting archive spellings (`{name}.lib` and `lib{name}.a`)
+/// refer to the same file or byte-identical content (soldr#5763 T2-5).
+fn same_archive_bytes(left: &NormalizedPath, right: &NormalizedPath) -> Result<bool, &'static str> {
+    if let (Ok(left_meta), Ok(right_meta)) = (
+        crate::fscache::MetadataCache::stat_file(left.as_path()),
+        crate::fscache::MetadataCache::stat_file(right.as_path()),
+    ) {
+        if left_meta.identity.file_id != 0
+            && left_meta.identity.change_ns != 0
+            && left_meta.same_stamp(&right_meta)
+        {
+            return Ok(true);
+        }
+        if left_meta.size != right_meta.size {
+            return Ok(false);
+        }
+    }
+    let left_hash =
+        crate::hash::hash_file(left.as_path()).map_err(|_| "unreadable native archive")?;
+    let right_hash =
+        crate::hash::hash_file(right.as_path()).map_err(|_| "unreadable native archive")?;
+    Ok(left_hash == right_hash)
+}
+
 fn resolve_archive(
     name: &str,
     static_only: bool,
@@ -52,8 +79,9 @@ fn resolve_archive(
         return Err("unsupported native archive name");
     }
     // Reuse the link resolver's ordered directory walk and exact-file mode.
-    // On MSVC rustc also accepts name.lib. Refuse coexisting spellings rather
-    // than guessing which toolchain-specific candidate rustc would choose.
+    // On MSVC rustc also accepts name.lib. Allow hardlinked or byte-identical
+    // `{name}.lib` + `lib{name}.a` pairs (cc-rs cross-compiles), keeping
+    // `{name}.lib`, while refusing genuinely distinct bytes.
     let names = if msvc {
         vec![format!(":{name}.lib"), format!(":lib{name}.a")]
     } else {
@@ -68,11 +96,15 @@ fn resolve_archive(
                 .iter()
                 .find_map(|n| resolve_link_library(n, search, cwd))
         };
-        let mut found = None;
+        let mut found: Option<NormalizedPath> = None;
         for candidate in &names {
             if let Some(path) = resolve_link_library(candidate, search, cwd) {
-                if found.replace(path).is_some() {
-                    return Err("ambiguous native archive spelling");
+                if let Some(existing) = &found {
+                    if !same_archive_bytes(existing, &path)? {
+                        return Err("ambiguous native archive spelling");
+                    }
+                } else {
+                    found = Some(path);
                 }
             }
         }
@@ -126,6 +158,15 @@ fn is_metadata_only(parsed: &RustcParsedArgs) -> bool {
             .all(|kind| matches!(kind.as_str(), "metadata" | "dep-info"))
 }
 
+fn is_non_linking_library_crate(parsed: &RustcParsedArgs) -> bool {
+    !parsed.crate_types.is_empty()
+        && parsed
+            .crate_types
+            .iter()
+            .all(|crate_type| matches!(crate_type.as_str(), "lib" | "rlib"))
+        && !parsed.unknown_flags.iter().any(|flag| flag == "--test")
+}
+
 /// Synthetic extern names are internal key material, never compiler argv.
 /// Reusing externs covers fast hits, request hits, depgraph hits and stores.
 fn inputs(
@@ -133,6 +174,12 @@ fn inputs(
     _raw: &[String],
     cwd: &Path,
 ) -> Result<Vec<ExternCrate>, &'static str> {
+    // Metadata-only compiles (`cargo check` / `clippy` / `dylint`) never open
+    // native archives or invoke the linker; `-l` names are already hashed via
+    // `parsed.unknown_flags` (soldr#5763 T2-4 / BS-06).
+    if is_metadata_only(parsed) {
+        return Ok(Vec::new());
+    }
     let libraries: Vec<_> = parsed
         .unknown_flags
         .iter()
@@ -147,33 +194,38 @@ fn inputs(
     {
         return Err("custom target archive naming is not modeled");
     }
+    const UNRESOLVED_ARCHIVE: &str = "native archive not resolved in explicit native search paths";
+    let non_linking_lib = is_non_linking_library_crate(parsed);
     let mut inputs = Vec::new();
     for (index, spec) in libraries.into_iter().enumerate() {
         let Some((name, static_only)) = archive_name(spec)? else {
             continue;
         };
+        let path = match resolve_target_archive(
+            name,
+            static_only,
+            &dirs,
+            cwd,
+            parsed.target.as_deref(),
+            crate::platform::host::is_windows(),
+        ) {
+            Ok(path) => path,
+            // Bare `-l <name>` defaults to dylib in rustc; when unresolved on
+            // a non-linking `lib`/`rlib` crate or with no explicit `-L native=`
+            // search dirs (system library like `-l dl`), skip like `-l dylib=`
+            // (soldr#5763 T2-6). Explicit `-l static=<name>` still fails closed.
+            Err(UNRESOLVED_ARCHIVE) if !static_only && (non_linking_lib || dirs.is_empty()) => {
+                continue;
+            }
+            Err(reason) => return Err(reason),
+        };
         inputs.push(ExternCrate {
             name: format!("{NATIVE_INPUT_PREFIX}{index}:{spec}"),
-            path: resolve_target_archive(
-                name,
-                static_only,
-                &dirs,
-                cwd,
-                parsed.target.as_deref(),
-                crate::platform::host::is_windows(),
-            )?,
+            path,
         });
     }
-    // Codegen can bundle a source-declared static library without an argv -l,
-    // and linking reads `-C link-arg=` / `-C link-args=` file operands.
-    // A metadata-only invocation (`cargo check` / `clippy` / `dylint`) neither
-    // opens transitive archives nor invokes the linker, so skip both to avoid
-    // turning cross-target metadata checks into `non_cacheable` fallbacks
-    // (forge-ci/soldr#4519).
-    if !is_metadata_only(parsed) {
-        add_transitive_archives(&dirs, cwd, &mut inputs)?;
-        add_link_arg_files(&parsed.linker_args, cwd, &mut inputs)?;
-    }
+    add_transitive_archives(&dirs, cwd, &mut inputs)?;
+    add_link_arg_files(&parsed.linker_args, cwd, &mut inputs)?;
     Ok(inputs)
 }
 
@@ -312,7 +364,7 @@ const LINKER_SCRIPT_DIRECTIVES: &[&str] = &[
 
 const NON_LINKABLE_EXTENSIONS: &[&str] = &[
     "rs", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm", "d", "dep", "txt", "json",
-    "toml", "yaml", "yml", "md", "log", "lock", "stamp", "pc", "cmake", "py", "sh",
+    "toml", "yaml", "yml", "md", "log", "lock", "stamp", "pc", "cmake", "py", "sh", "o", "obj",
 ];
 
 /// Source, generated, and metadata files commonly left in `OUT_DIR` alongside
@@ -367,14 +419,13 @@ fn looks_like_linker_script(path: &Path) -> Result<bool, &'static str> {
 
 /// What a linker `-l name` could pick from a native search directory:
 /// `libname.a` / `name.lib` (static) or `libname.so*` / `.dylib` / `.dll`
-/// (shared). Every other file is invisible to library selection.
+/// (shared). Bare `.o`/`.obj` files are never selected by `-l` (explicit
+/// `-C link-arg=<path>.o` operands are keyed in `add_link_arg_files`;
+/// soldr#5763 T2-7).
 fn link_selectable_kind(path: &Path) -> LinkSelectable {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return LinkSelectable::Static;
     };
-    if name.ends_with(".o") || name.ends_with(".obj") {
-        return LinkSelectable::Static;
-    }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".lib") || (lower.starts_with("lib") && lower.ends_with(".a")) {
         return LinkSelectable::Static;
@@ -496,12 +547,15 @@ pub(super) async fn add_inputs_async(
     raw: &[String],
     cwd: &Path,
 ) -> Result<(), &'static str> {
+    if is_metadata_only(parsed) {
+        return Ok(());
+    }
     if !parsed
         .unknown_flags
         .iter()
         .any(|flag| flag.starts_with("-l "))
         && native_search_dirs(parsed).is_empty()
-        && (is_metadata_only(parsed) || parsed.linker_args.is_empty())
+        && parsed.linker_args.is_empty()
     {
         return Ok(());
     }
