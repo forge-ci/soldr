@@ -444,7 +444,6 @@ fn lint_extra_edge_allows_dylint_from_front_door_only() {
                         .env_key(soldr_cli::core::EnvKey::Home, &home_dir)
                         .env_key(soldr_cli::core::EnvKey::Userprofile, &home_dir)
                         .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
-                        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
                         .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
                         .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
                         .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")

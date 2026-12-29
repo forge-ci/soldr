@@ -212,7 +212,6 @@ impl InstallCtx<'_> {
                 .env_key(soldr_cli::core::EnvKey::RustupDistServer, server)
                 .env_key(soldr_cli::core::EnvKey::SoldrDownloadMirror, server)
                 .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
-                .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
                 .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
                 .env_remove_key(soldr_cli::core::EnvKey::SoldrToolchainLower)
                 .env_remove_key(soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall)
@@ -401,7 +400,6 @@ fn assert_cached_lower(entry: &Path, cache: &Path, base: &Path, workspace: &Path
             )
             .env_key(soldr_cli::core::EnvKey::RustupHome, &private_home)
             .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
-            .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
             .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin)
             .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain),

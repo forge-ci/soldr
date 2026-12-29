@@ -222,7 +222,8 @@ fn unreachable_broker_during_build_fails_fast_and_no_cache_allows_build() {
         stderr.contains("could not connect to the soldr broker"),
         "{stderr}"
     );
-    assert!(stderr.contains("soldr --no-cache"), "{stderr}");
+    assert!(stderr.contains("soldr logs paths"), "{stderr}");
+    assert!(!stderr.contains("soldr --no-cache"), "{stderr}");
     assert!(
         stderr.contains("nested compile lost its broker"),
         "{stderr}"
