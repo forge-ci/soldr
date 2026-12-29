@@ -50,6 +50,15 @@ class _JobOutcome(Enum):
     OTHER = "other"
 
 
+class _EventKind(Enum):
+    PULL_REQUEST = "pull_request"
+    OTHER = "other"
+
+
+class _BannedLabel(Enum):
+    CI_FULL = "ci-full"
+
+
 def parse_job_outcome(raw: object) -> _JobOutcome:
     if raw == "success":
         return _JobOutcome.SUCCESS
@@ -58,6 +67,66 @@ def parse_job_outcome(raw: object) -> _JobOutcome:
     if raw == "abandoned":
         return _JobOutcome.ABANDONED
     return _JobOutcome.OTHER
+
+
+# stringly: edge
+def _parse_event_kind(raw: object) -> _EventKind:
+    if isinstance(raw, str) and raw.strip().lower() == _EventKind.PULL_REQUEST.value:
+        return _EventKind.PULL_REQUEST
+    return _EventKind.OTHER
+
+
+# stringly: edge
+def _is_banned_pr_label_name(name: str) -> bool:
+    return name.strip().casefold() == _BannedLabel.CI_FULL.value
+
+
+def parse_pr_labels_json(raw: str) -> tuple[str, ...]:
+    """Parse a JSON array of PR label strings or GitHub label objects at the CLI edge."""
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise ValueError("expected JSON array of labels")
+    names: list[str] = []
+    for item in parsed:
+        raw_name: object
+        if isinstance(item, str):
+            raw_name = item
+        elif isinstance(item, dict):
+            raw_name = item.get("name")
+        else:
+            continue
+        if isinstance(raw_name, str) and raw_name.strip():
+            names.append(raw_name.strip())
+    return tuple(names)
+
+
+def banned_pr_label_failures(event_name: str, pr_labels_json: str) -> list[str]:
+    """Fail closed if a pull_request full-coverage invocation carries banned `ci-full`."""
+    if _parse_event_kind(event_name) is not _EventKind.PULL_REQUEST:
+        return []
+    cleaned = pr_labels_json.strip()
+    if not cleaned:
+        return []
+    try:
+        labels = parse_pr_labels_json(cleaned)
+    except ValueError as error:
+        return [f"invalid --pr-labels-json payload for pull_request: {error}"]
+    failures: list[str] = []
+    seen: set[str] = set()
+    for label_name in labels:
+        if not _is_banned_pr_label_name(label_name):
+            continue
+        key = label_name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        failures.append(
+            f"banned PR label {label_name!r}: `ci-full` is retired/banned on pull "
+            "requests; remove the label and use local proofing (`./push`), "
+            "deterministic path-scoped lanes, or `target-replay.yml` / release "
+            "`workflow_dispatch`"
+        )
+    return failures
 
 
 _LINT_JOB = "lint"
@@ -171,6 +240,8 @@ def main() -> int:
     parser.add_argument("--expected-sha")
     parser.add_argument("--selected-sha")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--event-name", default="")
+    parser.add_argument("--pr-labels-json", default="")
     args = parser.parse_args()
     contract_path = args.contract or ROOT / "ci" / "canonical-targets.json"
     raw = contract_path.read_bytes()
@@ -183,7 +254,12 @@ def main() -> int:
     ):
         raise ValueError("portable coverage and reports require both candidate SHAs")
     skip_lint = _env.flag(EnvKey.CI_SKIP_LINT)
-    failures = coverage_failures(
+    effective_event = args.event_name or (
+        _env.get(EnvKey.GITHUB_EVENT_NAME, "") if args.pr_labels_json else ""
+    )
+    failures = banned_pr_label_failures(
+        effective_event, args.pr_labels_json
+    ) + coverage_failures(
         contract,
         needs,
         expected_sha=args.expected_sha,

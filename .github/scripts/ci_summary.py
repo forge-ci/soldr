@@ -13,10 +13,10 @@ import sys
 import time
 import urllib.request
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NewType, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -325,6 +325,336 @@ def expected_build_linux_x64(
     return _expected_from_plan(plan_expected)
 
 
+class _BannedPrLabel(Enum):
+    CI_FULL = "ci-full"
+
+
+@dataclass(frozen=True)
+class _AliasPair:
+    """One legacy-label alias mapping pair."""
+
+    legacy: str
+    target: str
+
+
+@dataclass(frozen=True)
+class _ResolvedAliases:
+    """Typed container of label alias mappings."""
+
+    pairs: tuple[_AliasPair, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PrLabelsMeta:
+    """PR label names and optional PR number extracted from an event payload."""
+
+    labels: tuple[str, ...]
+    pr_number: int | None
+
+
+@dataclass(frozen=True)
+class _SanitizedPrSelection:
+    """PR event copy and label aliases with banned `ci-full` labels removed."""
+
+    event: _JsonMap
+    aliases: ci_mode.LabelAliases
+
+
+# stringly: edge
+def _is_banned_label_name(name: str) -> bool:
+    return name.strip().casefold() == _BannedPrLabel.CI_FULL.value
+
+
+def parse_label_name(item: object) -> str:
+    """Parse one PR label name from either a string or a GitHub label dict."""
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, Mapping):
+        raw = cast(Mapping[str, object], item).get("name")
+        if isinstance(raw, str):
+            return raw.strip()
+    return ""
+
+
+def _alias_pairs_from_input(
+    label_aliases: ci_mode.LabelAliases | Mapping[str, str] | _ResolvedAliases | None,
+) -> tuple[_AliasPair, ...]:
+    if label_aliases is None:
+        return ()
+    if isinstance(label_aliases, _ResolvedAliases):
+        return label_aliases.pairs
+    if isinstance(label_aliases, Mapping):
+        return tuple(_AliasPair(legacy=k, target=v) for k, v in label_aliases.items())
+    return tuple(
+        _AliasPair(legacy=entry.legacy, target=entry.target)
+        for entry in label_aliases.entries
+    )
+
+
+def _resolve_banned_alias(name: str, entries: tuple[_AliasPair, ...]) -> bool:
+    folded = name.casefold()
+    for pair in entries:
+        if pair.legacy.casefold() == folded and _is_banned_label_name(pair.target):
+            return True
+    return False
+
+
+def banned_pr_label_failures(
+    labels: Sequence[object] | None,
+    *,
+    pr_number: int | None = None,
+    label_aliases: ci_mode.LabelAliases
+    | Mapping[str, str]
+    | _ResolvedAliases
+    | None = None,
+) -> list[str]:
+    """Fail closed on PRs carrying `ci-full` (case-insensitive) or any alias to it (#5827)."""
+    if not labels:
+        return []
+    alias_pairs = _alias_pairs_from_input(label_aliases)
+    pr_suffix = f" on PR #{pr_number}" if pr_number is not None else ""
+    failures: list[str] = []
+    seen: set[str] = set()
+    for item in labels:
+        name = parse_label_name(item)
+        if not name:
+            continue
+        direct_ban = _is_banned_label_name(name)
+        alias_ban = (not direct_ban) and _resolve_banned_alias(name, alias_pairs)
+        if not (direct_ban or alias_ban):
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        label_desc = f"{name!r} (alias for 'ci-full')" if alias_ban else f"{name!r}"
+        failures.append(
+            f"banned PR label {label_desc}{pr_suffix}: `ci-full` is retired/banned "
+            "on pull requests; remove the label and use local proofing (`./push`), "
+            "deterministic path-scoped lanes, or `target-replay.yml` / release "
+            "`workflow_dispatch`"
+        )
+    return failures
+
+
+def parse_pr_labels_meta(event: object) -> _PrLabelsMeta:
+    """Parse PR labels and PR number from a GitHub webhook/API payload at the edge."""
+    if not isinstance(event, Mapping):
+        return _PrLabelsMeta(labels=(), pr_number=None)
+    event_map = cast(Mapping[str, object], event)
+    raw_num = event_map.get("number")
+    pr_number = (
+        raw_num if isinstance(raw_num, int) and not isinstance(raw_num, bool) else None
+    )
+    pr = event_map.get("pull_request")
+    if not isinstance(pr, Mapping):
+        return _PrLabelsMeta(labels=(), pr_number=pr_number)
+    pr_map = cast(Mapping[str, object], pr)
+    if pr_number is None:
+        nested_num = pr_map.get("number")
+        if isinstance(nested_num, int) and not isinstance(nested_num, bool):
+            pr_number = nested_num
+    raw_labels = pr_map.get("labels")
+    parsed_labels: list[str] = []
+    if isinstance(raw_labels, list):
+        for item in cast(list[object], raw_labels):
+            name = parse_label_name(item)
+            if name:
+                parsed_labels.append(name)
+    return _PrLabelsMeta(labels=tuple(parsed_labels), pr_number=pr_number)
+
+
+def parse_sanitized_pr_selection(
+    event: object,
+    aliases: ci_mode.LabelAliases | Mapping[str, str] | _ResolvedAliases,
+) -> _SanitizedPrSelection:
+    """Strip banned `ci-full` labels/aliases before calling `ci_mode.select_mode`."""
+    alias_pairs = _alias_pairs_from_input(aliases)
+    safe_alias_entries = tuple(
+        ci_mode.LabelAlias(pair.legacy, pair.target)
+        for pair in alias_pairs
+        if not _is_banned_label_name(pair.target)
+    )
+    safe_aliases = ci_mode.LabelAliases(safe_alias_entries)
+    event_copy = (
+        _JsonMap(cast(Mapping[str, object], event))
+        if isinstance(event, Mapping)
+        else _JsonMap()
+    )
+    pr = event_copy.get("pull_request")
+    if isinstance(pr, Mapping):
+        pr_copy = _JsonMap(cast(Mapping[str, object], pr))
+        raw_labels = pr_copy.get("labels")
+        if isinstance(raw_labels, list):
+            kept: list[object] = []
+            for item in cast(list[object], raw_labels):
+                name = parse_label_name(item)
+                if name and (
+                    _is_banned_label_name(name)
+                    or _resolve_banned_alias(name, alias_pairs)
+                ):
+                    continue
+                kept.append(item)
+            pr_copy["labels"] = kept
+        event_copy["pull_request"] = pr_copy
+    return _SanitizedPrSelection(event=event_copy, aliases=safe_aliases)
+
+
+class PlannedLaneFlagsJson(TypedDict):
+    """Typed JSON serialization of `PlannedLaneFlags`."""
+
+    run_e2e_bootstrap: bool
+    run_linux_gnu_e2e: bool
+    run_linux_musl_e2e: bool
+    run_windows_msvc_e2e: bool
+    run_windows_gnu_e2e: bool
+    run_macos_e2e: bool
+    run_wheel_cross: bool
+    run_pep517_smoke: bool
+    run_smoke_gates: bool
+
+
+@dataclass(frozen=True)
+class PlannedLaneFlags:
+    """Optional per-family planned-lane booleans from `ci-mode.outputs.plan` (#5827)."""
+
+    run_e2e_bootstrap: bool = False
+    run_linux_gnu_e2e: bool = False
+    run_linux_musl_e2e: bool = False
+    run_windows_msvc_e2e: bool = False
+    run_windows_gnu_e2e: bool = False
+    run_macos_e2e: bool = False
+    run_wheel_cross: bool = False
+    run_pep517_smoke: bool = False
+    run_smoke_gates: bool = False
+
+    def any_active(self) -> bool:
+        return (
+            self.run_e2e_bootstrap
+            or self.run_linux_gnu_e2e
+            or self.run_linux_musl_e2e
+            or self.run_windows_msvc_e2e
+            or self.run_windows_gnu_e2e
+            or self.run_macos_e2e
+            or self.run_wheel_cross
+            or self.run_pep517_smoke
+            or self.run_smoke_gates
+        )
+
+    def to_json_obj(self) -> PlannedLaneFlagsJson:
+        payload: PlannedLaneFlagsJson = {
+            "run_e2e_bootstrap": self.run_e2e_bootstrap,
+            "run_linux_gnu_e2e": self.run_linux_gnu_e2e,
+            "run_linux_musl_e2e": self.run_linux_musl_e2e,
+            "run_windows_msvc_e2e": self.run_windows_msvc_e2e,
+            "run_windows_gnu_e2e": self.run_windows_gnu_e2e,
+            "run_macos_e2e": self.run_macos_e2e,
+            "run_wheel_cross": self.run_wheel_cross,
+            "run_pep517_smoke": self.run_pep517_smoke,
+            "run_smoke_gates": self.run_smoke_gates,
+        }
+        return payload
+
+
+def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
+    """Read optional per-family lane booleans from `outputs.plan` (default False for base.sha compat)."""
+    return PlannedLaneFlags(
+        run_e2e_bootstrap=parse_ci_mode_output_bool(
+            needs, "run_e2e_bootstrap", default=False
+        ),
+        run_linux_gnu_e2e=parse_ci_mode_output_bool(
+            needs, "run_linux_gnu_e2e", default=False
+        ),
+        run_linux_musl_e2e=parse_ci_mode_output_bool(
+            needs, "run_linux_musl_e2e", default=False
+        ),
+        run_windows_msvc_e2e=parse_ci_mode_output_bool(
+            needs, "run_windows_msvc_e2e", default=False
+        ),
+        run_windows_gnu_e2e=parse_ci_mode_output_bool(
+            needs, "run_windows_gnu_e2e", default=False
+        ),
+        run_macos_e2e=parse_ci_mode_output_bool(needs, "run_macos_e2e", default=False),
+        run_wheel_cross=parse_ci_mode_output_bool(
+            needs, "run_wheel_cross", default=False
+        ),
+        run_pep517_smoke=parse_ci_mode_output_bool(
+            needs, "run_pep517_smoke", default=False
+        ),
+        run_smoke_gates=parse_ci_mode_output_bool(
+            needs, "run_smoke_gates", default=False
+        ),
+    )
+
+
+def planned_lane_jobs(lanes: PlannedLaneFlags) -> frozenset[str]:
+    """Map active per-family `CiPlan` booleans to exact `ci.yml` required job IDs."""
+    job_id = ci_summary_diagnostics.CiJobId
+    wire = ci_summary_diagnostics.ci_job_wire
+    jobs: set[str] = set()
+    if lanes.run_e2e_bootstrap:
+        jobs.add(wire(job_id.E2E_CROSS_BOOTSTRAP_SOLDR))
+    if lanes.run_linux_gnu_e2e:
+        jobs.update(
+            {
+                wire(job_id.E2E_LINUX_X64_GNU_BUILD),
+                wire(job_id.E2E_LINUX_ARM64_BUILD),
+                wire(job_id.E2E_LINUX_ARM64),
+            }
+        )
+    if lanes.run_linux_musl_e2e:
+        jobs.update(
+            {
+                wire(job_id.E2E_LINUX_X64_MUSL_BUILD),
+                wire(job_id.E2E_LINUX_X64_MUSL),
+                wire(job_id.E2E_LINUX_ARM64_MUSL_BUILD),
+                wire(job_id.E2E_LINUX_ARM64_MUSL),
+            }
+        )
+    if lanes.run_windows_msvc_e2e:
+        jobs.update(
+            {
+                wire(job_id.E2E_WINDOWS_X64_BUILD),
+                wire(job_id.E2E_WINDOWS_X64),
+                wire(job_id.E2E_WINDOWS_ARM64_BUILD),
+                wire(job_id.E2E_WINDOWS_ARM64),
+            }
+        )
+    if lanes.run_windows_gnu_e2e:
+        jobs.update(
+            {
+                wire(job_id.E2E_WINDOWS_X64_GNU_BUILD),
+                wire(job_id.E2E_WINDOWS_X64_GNU),
+            }
+        )
+    if lanes.run_macos_e2e:
+        jobs.update(
+            {
+                wire(job_id.E2E_MACOS_X64_BUILD),
+                wire(job_id.E2E_MACOS_X64),
+                wire(job_id.E2E_MACOS_ARM64_BUILD),
+                wire(job_id.E2E_MACOS_ARM64),
+            }
+        )
+    if lanes.run_wheel_cross:
+        jobs.update(
+            {
+                wire(job_id.WHEEL_CROSS_POLICY),
+                wire(job_id.WHEEL_CROSS_VERIFY),
+            }
+        )
+    if lanes.run_pep517_smoke:
+        jobs.add(wire(job_id.PEP517_DAEMON_SMOKE))
+    if lanes.run_smoke_gates:
+        jobs.update(
+            {
+                wire(job_id.SETUP_SOLDR_ACTION),
+                wire(job_id.COOK_SIZE_GATE),
+            }
+        )
+    return frozenset(jobs)
+
+
 @dataclass(frozen=True)
 class SelectionInputs:
     """The resolved mode and identity supplied by the workflow."""
@@ -341,6 +671,7 @@ class SelectionInputs:
     owner_unattested: bool = False
     raw_docs_only: bool | None = None
     draft_skip: bool = False
+    planned_lanes: PlannedLaneFlags = PlannedLaneFlags()
 
 
 def _parse_mode(mode: ci_mode.CiMode | str) -> ci_mode.CiMode:
@@ -359,6 +690,7 @@ def build_required_job_plan(
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
     draft_skip: bool = False,
+    planned_lanes: PlannedLaneFlags | None = None,
 ) -> ci_plan.RequiredJobPlan:
     """Build the ONE unified `RequiredJobPlan` shared by validation and reporting (#5447)."""
     contract = ci_plan.parse_adapter_contract(adapter.fields)
@@ -367,12 +699,24 @@ def build_required_job_plan(
     parsed_event = ci_plan.parse_ci_event(event_name)
     full_required: frozenset[str] = frozenset()
     if parsed_mode is ci_plan.CiModeKind.FULL:
+        prelim = ci_plan.compute_required_job_plan(
+            adapter=contract,
+            full_required_jobs=frozenset(),
+            mode=parsed_mode,
+            event=parsed_event,
+            docs_only=docs_only,
+            skip_lint=skip_lint,
+            run_build_linux_x64=run_build_linux_x64,
+            owner_unattested=owner_unattested,
+            raw_docs_only=raw_docs_only,
+        )
         full_required = frozenset(
             ci_full_coverage.required_jobs(
-                ci_full_coverage.JsonDocument(full.as_map()), skip_lint=False
+                ci_full_coverage.JsonDocument(full.as_map()),
+                skip_lint=prelim.skip_lint,
             )
         )
-    return ci_plan.compute_required_job_plan(
+    base_plan = ci_plan.compute_required_job_plan(
         adapter=contract,
         full_required_jobs=full_required,
         mode=parsed_mode,
@@ -383,6 +727,26 @@ def build_required_job_plan(
         owner_unattested=owner_unattested,
         raw_docs_only=raw_docs_only,
         draft_skip=draft_skip,
+    )
+    lanes = planned_lanes or PlannedLaneFlags()
+    extra_planned = frozenset() if base_plan.draft_skip else planned_lane_jobs(lanes)
+    if not extra_planned:
+        return base_plan
+    required = set(base_plan.required_jobs) | set(extra_planned)
+    host_build_job = base_plan.host_build_job
+    intentionally_skipped = set(base_plan.intentionally_skipped_jobs)
+    if host_build_job == _HOST_JOB_MQ and _HOST_JOB_MQ in required:
+        required.remove(_HOST_JOB_MQ)
+        required.add(_HOST_JOB_SERIAL)
+        host_build_job = _HOST_JOB_SERIAL
+        intentionally_skipped.discard(_HOST_JOB_SERIAL)
+        intentionally_skipped.add(_HOST_JOB_MQ)
+    intentionally_skipped -= required
+    return replace(
+        base_plan,
+        host_build_job=host_build_job,
+        required_jobs=frozenset(required),
+        intentionally_skipped_jobs=frozenset(intentionally_skipped),
     )
 
 
@@ -415,6 +779,7 @@ def _event_mode_policy_failures(
     parsed_mode: ci_mode.CiMode | None,
     *,
     trusted: bool,
+    skip_lint: bool = False,
 ) -> list[str]:
     ci_mode_enum = ci_mode.CiMode
     failures: list[str] = []
@@ -446,11 +811,13 @@ def _event_mode_policy_failures(
     )
     trusted_pr = (
         parsed_event is _GitHubEvent.PULL_REQUEST
-        and parsed_mode is ci_mode_enum.MINIMAL
+        and parsed_mode in (ci_mode_enum.MINIMAL, ci_mode_enum.TEST)
         and parsed_permission in _WRITER_PERMISSIONS
     )
-    if trusted and not (trusted_pr or trusted_queue):
-        failures.append("attested skip is limited to a writer's minimal PR")
+    if (trusted or skip_lint) and not (trusted_pr or trusted_queue):
+        failures.append(
+            "attested skip is limited to a writer's PR (minimal or test) or merge queue"
+        )
     return failures
 
 
@@ -465,6 +832,7 @@ def evaluate_summary_plan(
     expected_sha: str,
     selected_sha: str,
     trusted: bool = False,
+    skip_lint: bool | None = None,
 ) -> list[str]:
     """Evaluate one pre-computed `RequiredJobPlan` against `needs` and policy."""
     ci_mode_enum = ci_mode.CiMode
@@ -472,11 +840,13 @@ def evaluate_summary_plan(
         parsed_mode = _parse_mode(mode)
     except ValueError:
         parsed_mode = None
+    requested_skip_lint = plan.skip_lint if skip_lint is None else skip_lint
     failures = _event_mode_policy_failures(
         parse_github_event(event_name),
         parse_author_permission(author_permission),
         parsed_mode,
         trusted=trusted,
+        skip_lint=requested_skip_lint,
     )
     skip_build = plan.expected_build_linux_x64 is ci_plan.ExpectedJobResult.SKIPPED
     failures += ci_full_coverage.coverage_failures(
@@ -503,7 +873,7 @@ def evaluate_summary_plan(
             ci_full_coverage.JsonDocument(needs.as_map()),
             expected_sha=expected_sha,
             selected_sha=selected_sha,
-            skip_lint=False,
+            skip_lint=plan.skip_lint,
         )
     return sorted(set(failures))
 
@@ -524,6 +894,7 @@ def summary_failures(
     run_build_linux_x64: bool = True,
     owner_unattested: bool = False,
     draft_skip: bool = False,
+    planned_lanes: PlannedLaneFlags | None = None,
 ) -> list[str]:
     plan = build_required_job_plan(
         adapter,
@@ -535,6 +906,7 @@ def summary_failures(
         event_name=event_name,
         owner_unattested=owner_unattested,
         draft_skip=draft_skip,
+        planned_lanes=planned_lanes,
     )
     return evaluate_summary_plan(
         full,
@@ -546,6 +918,7 @@ def summary_failures(
         expected_sha=expected_sha,
         selected_sha=selected_sha,
         trusted=trusted,
+        skip_lint=skip_lint,
     )
 
 
@@ -558,25 +931,26 @@ _AUDIT_SUPERSEDABLE_CONCLUSIONS = {
 _AUDIT_SUPERSEDABLE_NAMES = frozenset(_AUDIT_SUPERSEDABLE_CONCLUSIONS)
 
 
-# stringly: edge
-def _has_runner_name_field(job: object) -> bool:
-    return isinstance(job, Mapping) and "runner_name" in cast(Mapping[str, object], job)
+_NIGHTLY_PROBE_PREFIX = "reld live fetch ("
+
+
+def parse_job_name(raw_job: object) -> str:
+    """Parse a job display name from a raw GitHub Actions job object at the edge."""
+    if not isinstance(raw_job, Mapping):
+        return ""
+    name = cast(Mapping[str, object], raw_job).get("name")
+    return name if isinstance(name, str) else ""
 
 
 def starved_nightly_probe(job: object, event_name: str) -> bool:
-    """Only an explicitly unassigned, unexecuted nightly probe is infrastructure."""
-    if not isinstance(job, Mapping):
-        return False
-    job_map = cast(Mapping[str, object], job)
+    """Only an explicitly unassigned, unexecuted nightly live-fetch probe is infrastructure."""
+    name = parse_job_name(job)
     return (
         parse_github_event(event_name) is _GitHubEvent.SCHEDULE
-        and job_map.get("name") == "reld live fetch (macos arm64)"
-        and parse_job_status(job_map.get("status")) is _JobStatus.COMPLETED
-        and parse_job_conclusion(job_map.get("conclusion")) is _JobConclusion.CANCELLED
-        and _has_runner_name_field(job_map)
-        and job_map["runner_name"] in (None, "")
-        and job_map.get("runner_id") == 0
-        and job_map.get("steps") == []
+        and name.startswith(_NIGHTLY_PROBE_PREFIX)
+        and ci_summary_diagnostics.is_runner_capacity_cancelled(
+            job, require_all_fields=True
+        )
     )
 
 
@@ -671,6 +1045,10 @@ class EvaluationResult:
     first_cause: ci_summary_diagnostics.FailedJobRecord | None
     cancelled_siblings: tuple[str, ...]
     cancellation_note: str
+    runner_capacity_cancellations: tuple[
+        ci_summary_diagnostics.RunnerCapacityCancellation, ...
+    ] = ()
+    policy_failures: tuple[str, ...] = ()
 
 
 def _explain_audit_detailed(
@@ -907,29 +1285,35 @@ def current_selection_failures(
     mode: ci_mode.CiMode | str,
     selected_sha: str,
     permission: str,
-    aliases: ci_mode.LabelAliases,
+    aliases: ci_mode.LabelAliases | Mapping[str, str] | _ResolvedAliases,
     draft_skip: bool = False,
 ) -> list[str]:
     """A rerun may exceed today's requested tier, but cannot undercut it."""
     if event is None or not isinstance(event, Mapping):
         return ["current PR metadata is unavailable"]
+    raw_event = cast(object, event)
+    pr_meta = parse_pr_labels_meta(raw_event)
+    ban_failures = banned_pr_label_failures(
+        pr_meta.labels, pr_number=pr_meta.pr_number, label_aliases=aliases
+    )
+    sanitized = parse_sanitized_pr_selection(raw_event, aliases)
     try:
         selection = ci_mode.select_mode(
             "pull_request",
-            dict(cast(Mapping[str, object], event)),
+            sanitized.event,
             "",
             author_permission=permission,
-            label_aliases=aliases,
+            label_aliases=sanitized.aliases,
         )
     except (ValueError, TypeError, KeyError):
-        return ["current PR selection is invalid"]
+        return [*ban_failures, "current PR selection is invalid"]
     current_mode, current_sha = selection.mode, selection.checkout_sha
     ci_mode_enum = ci_mode.CiMode
     try:
         parsed_mode = _parse_mode(mode)
     except ValueError:
         parsed_mode = None
-    failures: list[str] = []
+    failures: list[str] = list(ban_failures)
     if selected_sha.lower() != current_sha:
         failures.append("selected candidate is not the current PR head")
     if draft_skip:
@@ -939,7 +1323,7 @@ def current_selection_failures(
         if not ci_plan.is_draft_skip_eligible(
             is_draft_pr=live_draft_state.is_draft,
             pr_labels=live_draft_state.labels,
-            resolve_label=aliases.resolve,
+            resolve_label=sanitized.aliases.resolve,
         ):
             failures.append(
                 "current PR is ready for review or opted into draft CI; "
@@ -1056,6 +1440,46 @@ class SummarySession:
     report_path: Path | None = None
 
 
+_ModeWire = NewType("_ModeWire", str)
+
+
+class _SummaryReportJson(TypedDict):
+    """Typed JSON payload emitted to `ci-summary.json`."""
+
+    schema: str
+    mode: _ModeWire
+    draft_skip: bool
+    docs_only: bool
+    event_name: str
+    author_permission: str
+    expected_sha: str
+    selected_sha: str
+    trusted: bool
+    skip_lint: bool
+    run_build_linux_x64: bool
+    planned_lanes: PlannedLaneFlagsJson
+    candidate_kind: ci_summary_diagnostics.CandidateKindWire
+    candidate_label: str
+    run_url: str
+    expected_build_linux_x64: str
+    selector_author_permission: str
+    current_pr_head: str | None
+    current_pr_labels: list[str] | None
+    adapter_sha256: str
+    manifest_sha256: str
+    required_jobs: list[str]
+    outcomes: _JsonMap
+    failures: list[str]
+    diagnostics: list[object]
+    runner_capacity_cancellations: list[
+        ci_summary_diagnostics.RunnerCapacityCancellationJson
+    ]
+    first_cause: ci_summary_diagnostics.FirstCauseJson | None
+    cancelled_siblings: list[str]
+    infrastructure_jobs: list[str]
+    success: bool
+
+
 def _write_summary_report(
     session: SummarySession,
     *,
@@ -1084,39 +1508,44 @@ def _write_summary_report(
             if isinstance(entry, Mapping)
             else "missing"
         )
-    report = _JsonMap()
-    report["schema"] = SCHEMA
-    report["mode"] = inputs.mode_raw
-    report["draft_skip"] = inputs.draft_skip
-    report["docs_only"] = inputs.docs_only
-    report["event_name"] = inputs.event_name
-    report["author_permission"] = inputs.author_permission
-    report["expected_sha"] = inputs.expected_sha
-    report["selected_sha"] = inputs.selected_sha
-    report["trusted"] = inputs.trusted
-    report["skip_lint"] = inputs.skip_lint
-    report["run_build_linux_x64"] = inputs.run_build_linux_x64
-    report["candidate_kind"] = ci_summary_diagnostics.candidate_kind_wire(
-        session.candidate.kind
-    )
-    report["candidate_label"] = session.candidate.label()
-    report["run_url"] = session.run_ctx.attempt_url()
-    report["expected_build_linux_x64"] = _expected_build_wire(build_expected)
-    report["selector_author_permission"] = selector_permission
-    report["current_pr_head"] = pr_snap.head_sha
-    report["current_pr_labels"] = pr_snap.labels
-    report["adapter_sha256"] = hashlib.sha256(session.adapter_raw).hexdigest()
-    report["manifest_sha256"] = hashlib.sha256(session.full_raw).hexdigest()
-    report["required_jobs"] = jobs
-    report["outcomes"] = outcomes
-    report["failures"] = result.failures
-    report["diagnostics"] = [d.to_json_obj() for d in result.diagnostics]
-    report["first_cause"] = ci_summary_diagnostics.format_first_cause_json(
-        result.first_cause
-    )
-    report["cancelled_siblings"] = list(result.cancelled_siblings)
-    report["infrastructure_jobs"] = result.infrastructure_jobs
-    report["success"] = not result.failures and not result.infrastructure_jobs
+    report: _SummaryReportJson = {
+        "schema": SCHEMA,
+        "mode": _ModeWire(inputs.mode_raw),
+        "draft_skip": inputs.draft_skip,
+        "docs_only": inputs.docs_only,
+        "event_name": inputs.event_name,
+        "author_permission": inputs.author_permission,
+        "expected_sha": inputs.expected_sha,
+        "selected_sha": inputs.selected_sha,
+        "trusted": inputs.trusted,
+        "skip_lint": inputs.skip_lint,
+        "run_build_linux_x64": inputs.run_build_linux_x64,
+        "planned_lanes": inputs.planned_lanes.to_json_obj(),
+        "candidate_kind": ci_summary_diagnostics.CandidateKindWire(
+            ci_summary_diagnostics.candidate_kind_wire(session.candidate.kind)
+        ),
+        "candidate_label": session.candidate.label(),
+        "run_url": session.run_ctx.attempt_url(),
+        "expected_build_linux_x64": _expected_build_wire(build_expected),
+        "selector_author_permission": selector_permission,
+        "current_pr_head": pr_snap.head_sha,
+        "current_pr_labels": pr_snap.labels,
+        "adapter_sha256": hashlib.sha256(session.adapter_raw).hexdigest(),
+        "manifest_sha256": hashlib.sha256(session.full_raw).hexdigest(),
+        "required_jobs": jobs,
+        "outcomes": outcomes,
+        "failures": result.failures,
+        "diagnostics": [d.to_json_obj() for d in result.diagnostics],
+        "runner_capacity_cancellations": [
+            cap.to_json_obj() for cap in result.runner_capacity_cancellations
+        ],
+        "first_cause": ci_summary_diagnostics.format_first_cause_json(
+            result.first_cause
+        ),
+        "cancelled_siblings": list(result.cancelled_siblings),
+        "infrastructure_jobs": result.infrastructure_jobs,
+        "success": not result.failures and not result.infrastructure_jobs,
+    }
     session.report_path.write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
@@ -1138,6 +1567,7 @@ def _try_build_plan_for_cancelled(
             event_name=session.summary_env.event_name,
             owner_unattested=_parse_owner_unattested(session.needs),
             draft_skip=_parse_draft_skip(session.needs),
+            planned_lanes=parse_planned_lanes(session.needs),
         )
     except (ValueError, TypeError, KeyError):
         return None
@@ -1364,21 +1794,74 @@ def _lookup_live_pr_state(
         return LivePrLookup(event=None, permission=None)
 
 
+def _adapter_label_aliases(adapter: JsonDocument) -> _ResolvedAliases:
+    raw_aliases = adapter.get("label_aliases", {})
+    try:
+        parsed = ci_mode.label_aliases_from_adapter(
+            {
+                "schema_version": adapter.get("schema_version"),
+                "label_aliases": raw_aliases,
+            }
+        )
+        return _ResolvedAliases(
+            pairs=tuple(
+                _AliasPair(legacy=entry.legacy, target=entry.target)
+                for entry in parsed.entries
+            )
+        )
+    except ValueError:
+        if isinstance(raw_aliases, Mapping):
+            raw_map = cast(Mapping[str, object], raw_aliases)
+            return _ResolvedAliases(
+                pairs=tuple(
+                    _AliasPair(legacy=k, target=v)
+                    for k, v in raw_map.items()
+                    if isinstance(v, str)
+                )
+            )
+        raise
+
+
+def _collect_pr_banned_failures(
+    *,
+    adapter: JsonDocument,
+    event_name: str,
+    trigger_event: JsonDocument | None,
+    current_event: JsonDocument | None,
+) -> list[str]:
+    if parse_github_event(event_name) is not _GitHubEvent.PULL_REQUEST:
+        return []
+    aliases = _adapter_label_aliases(adapter)
+    failures: list[str] = []
+    for event_doc in (trigger_event, current_event):
+        if event_doc is None:
+            continue
+        meta = parse_pr_labels_meta(event_doc.fields)
+        for msg in banned_pr_label_failures(
+            meta.labels, pr_number=meta.pr_number, label_aliases=aliases
+        ):
+            if msg not in failures:
+                failures.append(msg)
+    return failures
+
+
 def _evaluate_live_summary(
     session: SummarySession,
     *,
     inputs: SelectionInputs,
+    trigger_event: JsonDocument | None,
     current_event: JsonDocument | None,
     deadline: float,
 ) -> EvaluationResult:
     current_failures: list[str] = []
+    trigger_ban_failures: list[str] = []
     if parse_github_event(inputs.event_name) is _GitHubEvent.PULL_REQUEST:
-        aliases = ci_mode.label_aliases_from_adapter(
-            {
-                "schema_version": session.adapter.get("schema_version"),
-                "label_aliases": session.adapter.get("label_aliases", {}),
-            }
-        )
+        aliases = _adapter_label_aliases(session.adapter)
+        if trigger_event is not None:
+            trig_meta = parse_pr_labels_meta(trigger_event.fields)
+            trigger_ban_failures = banned_pr_label_failures(
+                trig_meta.labels, pr_number=trig_meta.pr_number, label_aliases=aliases
+            )
         current_failures = current_selection_failures(
             current_event.fields if current_event is not None else None,
             mode=inputs.mode_raw,
@@ -1398,6 +1881,7 @@ def _evaluate_live_summary(
         owner_unattested=inputs.owner_unattested,
         raw_docs_only=inputs.raw_docs_only,
         draft_skip=inputs.draft_skip,
+        planned_lanes=inputs.planned_lanes,
     )
     failures = evaluate_summary_plan(
         session.full,
@@ -1409,10 +1893,21 @@ def _evaluate_live_summary(
         expected_sha=inputs.expected_sha,
         selected_sha=inputs.selected_sha,
         trusted=inputs.trusted,
+        skip_lint=inputs.skip_lint,
     )
-    failures += current_failures
+    policy_failures: list[str] = []
+    for msg in (*trigger_ban_failures, *current_failures):
+        if msg not in failures:
+            failures.append(msg)
+        if msg.startswith("banned PR label ") and msg not in policy_failures:
+            policy_failures.append(msg)
     return _audit_and_enrich(
-        session, plan=plan, inputs=inputs, failures=failures, deadline=deadline
+        session,
+        plan=plan,
+        inputs=inputs,
+        failures=failures,
+        policy_failures=tuple(policy_failures),
+        deadline=deadline,
     )
 
 
@@ -1422,6 +1917,7 @@ def _audit_and_enrich(
     plan: ci_plan.RequiredJobPlan,
     inputs: SelectionInputs,
     failures: list[str],
+    policy_failures: tuple[str, ...],
     deadline: float,
 ) -> EvaluationResult:
     senv = session.summary_env
@@ -1450,6 +1946,7 @@ def _audit_and_enrich(
             first_cause=None,
             cancelled_siblings=(),
             cancellation_note="",
+            policy_failures=policy_failures,
         )
 
     infrastructure_jobs = [
@@ -1478,6 +1975,9 @@ def _audit_and_enrich(
     first_cause = analysis.first_cause if analysis.has_primary_failure else None
     cancelled_siblings: tuple[str, ...] = ()
     cancellation_note = ""
+    runner_capacity_cancellations: tuple[
+        ci_summary_diagnostics.RunnerCapacityCancellation, ...
+    ] = ()
     if analysis.has_primary_failure and analysis.cancelled_siblings:
         cancelled_siblings = analysis.cancelled_siblings
         cancellation_note = ci_summary_diagnostics.cancellation_context_note(analysis)
@@ -1485,6 +1985,16 @@ def _audit_and_enrich(
         failures = [f for f in failures if ": cancelled (" not in f]
     else:
         audit = run_attempt_failures(adjusted_jobs)
+        if not analysis.has_primary_failure:
+            runner_capacity_cancellations = (
+                ci_summary_diagnostics.collect_runner_capacity_cancellations(
+                    adjusted_jobs,
+                    run_ctx=session.run_ctx,
+                    exempt_prefixes=_AUDIT_EXEMPT_PREFIXES,
+                    supersedable_jobs=_AUDIT_SUPERSEDABLE_NAMES,
+                    secrets=secrets,
+                )
+            )
 
     explained = _explain_audit_detailed(
         audit,
@@ -1519,6 +2029,8 @@ def _audit_and_enrich(
         first_cause=first_cause,
         cancelled_siblings=cancelled_siblings,
         cancellation_note=cancellation_note,
+        runner_capacity_cancellations=runner_capacity_cancellations,
+        policy_failures=policy_failures,
     )
 
 
@@ -1579,24 +2091,43 @@ def main() -> int:
             owner_unattested=_parse_owner_unattested(needs),
             raw_docs_only=_parse_raw_docs_only(needs, fallback=env.docs_only),
             draft_skip=_parse_draft_skip(needs),
+            planned_lanes=parse_planned_lanes(needs),
         )
         try:
             result = _evaluate_live_summary(
-                session, inputs=inputs, current_event=current_event, deadline=deadline
+                session,
+                inputs=inputs,
+                trigger_event=event_doc,
+                current_event=current_event,
+                deadline=deadline,
             )
         except (ValueError, TypeError, KeyError) as error:
             safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
                 str(error), secrets=env.secrets()
             )
+            fallback_bans: list[str] = []
+            try:
+                fallback_bans = _collect_pr_banned_failures(
+                    adapter=session.adapter,
+                    event_name=env.event_name,
+                    trigger_event=event_doc,
+                    current_event=current_event,
+                )
+            except (ValueError, TypeError, KeyError):
+                fallback_bans = []
             result = EvaluationResult(
                 plan=None,
-                failures=[f"invalid CI contract or selection: {safe_err}"],
+                failures=[
+                    *fallback_bans,
+                    f"invalid CI contract or selection: {safe_err}",
+                ],
                 infrastructure_jobs=[],
                 diagnostics=[],
                 reason_pairs=(),
                 first_cause=None,
                 cancelled_siblings=(),
                 cancellation_note="",
+                policy_failures=tuple(fallback_bans),
             )
 
         _write_summary_report(
@@ -1618,6 +2149,8 @@ def main() -> int:
             failure_reasons=result.reason_pairs,
             divergences=divergences,
             cancellation_note=result.cancellation_note,
+            runner_capacity_cancellations=result.runner_capacity_cancellations,
+            policy_failures=result.policy_failures,
             secrets=env.secrets(),
         )
         append_step_summary_markdown(env.step_summary_path, md)
@@ -1647,9 +2180,10 @@ def main() -> int:
                 "rebuilt; this is queue churn, not a code regression (soldr#5669)."
             )
         if result.infrastructure_jobs and not result.failures:
+            jobs_csv = ", ".join(result.infrastructure_jobs)
             print(
-                "::warning::Nightly infrastructure incomplete: macos-15 probe had "
-                "no runner and executed no steps; coverage is unvalidated. "
+                f"::warning::Nightly infrastructure incomplete: probe job(s) ({jobs_csv}) "
+                "had no runner and executed no steps; coverage is unvalidated. "
                 "Rerun failed jobs when runner capacity recovers."
             )
             return conclude_cancelled_attempt()

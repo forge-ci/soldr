@@ -450,16 +450,41 @@ def test_rerun_summary_rechecks_permission_instead_of_cached_write(
     assert report["author_permission"] == (permission or "unknown")
 
 
-@pytest.mark.parametrize("label", ["ci-test", "ci-full"])
-def test_rerun_cannot_reuse_minimal_after_current_labels_require_more(label):
-    event = {"pull_request": {"head": {"sha": SHA}, "labels": [{"name": label}]}}
-    assert SUMMARY.current_selection_failures(
-        event,
+def test_rerun_cannot_reuse_minimal_after_current_labels_require_more():
+    test_event = {
+        "pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-test"}]}
+    }
+    test_failures = SUMMARY.current_selection_failures(
+        test_event,
         mode="minimal",
         selected_sha=SHA,
         permission="admin",
         aliases=SUMMARY.ci_mode.LabelAliases(),
     )
+    assert test_failures == ["current PR requires test CI; cached mode is minimal"]
+
+    for raw_label in ("ci-full", "CI-FULL"):
+        full_event = {
+            "number": 5827,
+            "pull_request": {
+                "head": {"sha": SHA},
+                "labels": [{"name": raw_label}],
+            },
+        }
+        ban_failures = SUMMARY.current_selection_failures(
+            full_event,
+            mode="minimal",
+            selected_sha=SHA,
+            permission="admin",
+            aliases=SUMMARY.ci_mode.LabelAliases(),
+        )
+        assert ban_failures
+        assert any(
+            "ci-full" in f.lower() and "banned" in f.lower() for f in ban_failures
+        ), ban_failures
+        assert not any("current PR requires full CI" in f for f in ban_failures), (
+            ban_failures
+        )
 
 
 def test_current_head_and_legacy_labels_are_authoritative():
@@ -472,16 +497,28 @@ def test_current_head_and_legacy_labels_are_authoritative():
         aliases=SUMMARY.ci_mode.LabelAliases(),
     )
     event["pull_request"]["head"]["sha"] = SHA
-    event["pull_request"]["labels"] = [{"name": "ci:full"}]
+    event["pull_request"]["labels"] = [{"name": "ci:test"}]
     assert SUMMARY.current_selection_failures(
+        event,
+        mode="minimal",
+        selected_sha=SHA,
+        permission="admin",
+        aliases=SUMMARY.ci_mode.LabelAliases(
+            (SUMMARY.ci_mode.LabelAlias("ci:test", "ci-test"),)
+        ),
+    ) == ["current PR requires test CI; cached mode is minimal"]
+
+    event["pull_request"]["labels"] = [{"name": "ci:full"}]
+    ban_failures = SUMMARY.current_selection_failures(
         event,
         mode="test",
         selected_sha=SHA,
         permission="admin",
-        aliases=SUMMARY.ci_mode.LabelAliases(
-            (SUMMARY.ci_mode.LabelAlias("ci:full", "ci-full"),)
-        ),
+        aliases={"ci:full": "ci-full"},
     )
+    assert ban_failures
+    assert any("ci:full" in f and "banned" in f.lower() for f in ban_failures)
+    assert not any("current PR requires full CI" in f for f in ban_failures)
 
 
 def test_missing_current_metadata_fails_even_when_cached_full_is_green():
@@ -496,15 +533,18 @@ def test_missing_current_metadata_fails_even_when_cached_full_is_green():
 
 def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypatch):
     report_path = cli_environment(tmp_path, monkeypatch)
-    original = {"pull_request": {"head": {"sha": SHA}, "labels": []}}
-    current = {"pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-full"}]}}
+    original = {"number": 5827, "pull_request": {"head": {"sha": SHA}, "labels": []}}
+    current_test = {
+        "number": 5827,
+        "pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-test"}]},
+    }
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(original))
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
     monkeypatch.setenv("CI_MODE", "minimal")
     monkeypatch.setenv("SELECTED_SHA", SHA)
     monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current_test
     )
     permission_inputs = []
 
@@ -514,10 +554,29 @@ def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypa
 
     monkeypatch.setattr(SUMMARY.ci_mode, "lookup_author_permission", permission)
     assert SUMMARY.main() == 1
-    assert permission_inputs == [current]
+    assert permission_inputs == [current_test]
     assert (
-        "current PR requires full CI; cached mode is minimal"
+        "current PR requires test CI; cached mode is minimal"
         in json.loads(report_path.read_text())["failures"]
+    )
+
+    # Live `ci-full` added after run start must emit the explicit ban error
+    # and NEVER claim "current PR requires full CI".
+    current_full = {
+        "number": 5827,
+        "pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-full"}]},
+    }
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current_full
+    )
+    assert SUMMARY.main() == 1
+    full_failures = json.loads(report_path.read_text())["failures"]
+    assert any(
+        "ci-full" in f.lower() and "banned" in f.lower() and "./push" in f
+        for f in full_failures
+    ), full_failures
+    assert not any("current PR requires full CI" in f for f in full_failures), (
+        full_failures
     )
 
 
@@ -854,10 +913,11 @@ def test_trusted_merge_queue_entry_is_accepted_without_an_author_permission():
         )
         == []
     )
-    # Trust never downgrades a run that must be full.
+    # Trust never downgrades a run that must be full or push to main.
     for event in ("push", "workflow_dispatch", "schedule"):
-        assert "attested skip is limited to a writer's minimal PR" in check(
-            needs, mode="minimal", event_name=event, trusted=True
+        assert any(
+            "attested skip is limited to" in f
+            for f in check(needs, mode="minimal", event_name=event, trusted=True)
         ), event
 
 
@@ -2095,6 +2155,7 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
 
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # soldr#5798 Item #11: Draft PR heavy-CI skip + ready_for_review trigger
 # ---------------------------------------------------------------------------
 
@@ -2190,7 +2251,6 @@ def test_draft_pr_skip_produces_clean_ci_summary_when_live_pr_is_draft(
     ("live_draft", "live_labels"),
     [
         (False, []),
-        (True, [{"name": "ci-full"}]),
         (True, [{"name": "ci-test"}]),
         (True, [{"name": "ci-run-draft"}]),
     ],
@@ -2258,8 +2318,8 @@ def test_rerun_of_draft_skip_fails_closed_after_ready_or_opt_in_label(
     assert any("draft-skip" in f for f in report["failures"]), report["failures"]
 
 
-def test_draft_pr_with_ci_full_or_ready_pr_requires_full_lanes() -> None:
-    """Draft PR with ci-full (draft_skip=False) or Ready PR still requires heavy lanes."""
+def test_draft_pr_with_opt_in_or_ready_pr_requires_full_lanes() -> None:
+    """Draft PR opted in (draft_skip=False) or Ready PR still requires heavy lanes."""
     contract = _real_contract_adapter()
     needs = {
         "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
@@ -2314,3 +2374,442 @@ def test_non_pr_event_rejects_forged_draft_skip_in_summary(event_name: str) -> N
     )
     assert any("draft_skip=true" in f for f in failures), failures
     assert "python-tests: skipped" in failures
+
+
+# ---------------------------------------------------------------------------
+# soldr#5827 regression suite: ci-full ban, planned-lane completeness,
+# attested-skip decoupling, and runner-capacity cancellation classification
+# ---------------------------------------------------------------------------
+
+
+def test_banned_pr_label_failures_rejects_ci_full_and_aliases() -> None:
+    """soldr#5827: banned_pr_label_failures rejects ci-full (case-insensitive) and aliases."""
+    assert SUMMARY.banned_pr_label_failures(["ci-test", "bug"]) == []
+    assert SUMMARY.banned_pr_label_failures([{"name": "ci-test"}]) == []
+    assert SUMMARY.banned_pr_label_failures(None) == []
+
+    for labels in (["ci-full"], ["CI-FULL"], [{"name": "Ci-Full"}]):
+        failures = SUMMARY.banned_pr_label_failures(labels, pr_number=5827)
+        assert len(failures) == 1
+        msg = failures[0]
+        assert "#5827" in msg
+        assert "ci-full" in msg.lower()
+        assert "./push" in msg
+        assert "target-replay.yml" in msg
+        assert "workflow_dispatch" in msg
+
+    alias_failures = SUMMARY.banned_pr_label_failures(
+        ["CI:FULL"],
+        pr_number=5827,
+        label_aliases={"ci:full": "ci-full"},
+    )
+    assert len(alias_failures) == 1
+    assert "CI:FULL" in alias_failures[0]
+    assert "ci-full" in alias_failures[0].lower()
+
+
+def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5827: ci-full on triggering PR event fails closed even if removed live."""
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+    }
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=[
+            _job("CI mode", "success"),
+            _job("Lint", "success"),
+            _job("Python tests", "success"),
+            _job("Linux x64", "success"),
+        ],
+        mode="minimal",
+        pr_number=5827,
+    )
+    trigger_event = {
+        "number": 5827,
+        "pull_request": {
+            "user": {"login": "zackees"},
+            "head": {"sha": SHA},
+            "labels": [{"name": "ci-full"}],
+        },
+    }
+    live_event = {
+        "number": 5827,
+        "pull_request": {
+            "user": {"login": "zackees"},
+            "head": {"sha": SHA},
+            "labels": [],
+        },
+    }
+    (tmp_path / "event.json").write_text(json.dumps(trigger_event), encoding="utf-8")
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: live_event
+    )
+
+    assert SUMMARY.main() == 1
+    out = capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    step_md = step_path.read_text(encoding="utf-8")
+    assert report["success"] is False
+    assert any(
+        "ci-full" in f.lower() and "banned" in f.lower() for f in report["failures"]
+    )
+    assert not any("current PR requires full CI" in f for f in report["failures"])
+    assert "ci-full" in out.lower()
+    assert "target-replay.yml" in step_md
+
+    # Even when ci-mode itself failed closed leaving CI_MODE empty, CI summary
+    # still surfaces the explicit ci-full ban error.
+    step_path.unlink()
+    monkeypatch.setenv("CI_MODE", "")
+    monkeypatch.setenv(
+        "CI_NEEDS_JSON", json.dumps({"ci-mode": {"result": "failure", "outputs": {}}})
+    )
+    assert SUMMARY.main() == 1
+    empty_mode_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert any(
+        "ci-full" in f.lower() and "banned" in f.lower()
+        for f in empty_mode_report["failures"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("plan_flag", "expected_jobs"),
+    [
+        ("run_e2e_bootstrap", {"e2e-cross-bootstrap-soldr"}),
+        (
+            "run_linux_gnu_e2e",
+            {
+                "e2e-linux-x64-gnu-build",
+                "e2e-linux-arm64-build",
+                "e2e-linux-arm64",
+            },
+        ),
+        (
+            "run_linux_musl_e2e",
+            {
+                "e2e-linux-x64-musl-build",
+                "e2e-linux-x64-musl",
+                "e2e-linux-arm64-musl-build",
+                "e2e-linux-arm64-musl",
+            },
+        ),
+        (
+            "run_windows_msvc_e2e",
+            {
+                "e2e-windows-x64-build",
+                "e2e-windows-x64",
+                "e2e-windows-arm64-build",
+                "e2e-windows-arm64",
+            },
+        ),
+        (
+            "run_windows_gnu_e2e",
+            {"e2e-windows-x64-gnu-build", "e2e-windows-x64-gnu"},
+        ),
+        (
+            "run_macos_e2e",
+            {
+                "e2e-macos-x64-build",
+                "e2e-macos-x64",
+                "e2e-macos-arm64-build",
+                "e2e-macos-arm64",
+            },
+        ),
+        ("run_wheel_cross", {"wheel-cross-policy", "wheel-cross-verify"}),
+        ("run_pep517_smoke", {"pep517-daemon-smoke"}),
+        ("run_smoke_gates", {"setup-soldr-action", "cook-size-gate"}),
+    ],
+)
+def test_planned_lane_flags_enforce_exact_required_job_completeness(
+    plan_flag: str, expected_jobs: set[str]
+) -> None:
+    """soldr#5827: every planned per-family lane boolean adds its exact job IDs."""
+    contract = _real_contract_adapter()
+    full_doc = json.loads(
+        (ROOT / "ci/canonical-targets.json").read_text(encoding="utf-8")
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "plan": json.dumps({"run_build_linux_x64": True, plan_flag: True})
+            },
+        }
+    }
+    lanes = SUMMARY.parse_planned_lanes(doc(needs))
+    assert getattr(lanes, plan_flag) is True
+    plan = SUMMARY.build_required_job_plan(
+        doc(contract),
+        doc(full_doc),
+        mode="minimal",
+        docs_only=False,
+        skip_lint=True,
+        run_build_linux_x64=True,
+        event_name="pull_request",
+        planned_lanes=lanes,
+    )
+    assert expected_jobs <= set(plan.required_jobs)
+    assert "build-linux-x64" in plan.required_jobs
+    assert "build-linux-x64-mq" not in plan.required_jobs
+    assert "lint-docs" in plan.required_jobs
+    assert "lint" not in plan.required_jobs
+
+
+def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_compat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5827: target-scoped PR with attested skip_lint passes iff every planned lane succeeds."""
+    plan_json = json.dumps(
+        {
+            "run_build_linux_x64": True,
+            "skip_lint": True,
+            "run_e2e_bootstrap": True,
+            "run_linux_gnu_e2e": True,
+        }
+    )
+    green_needs = {
+        "ci-mode": {"result": "success", "outputs": {"plan": plan_json}},
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+        "build-linux-x64-mq": {"result": "skipped"},
+        "e2e-cross-bootstrap-soldr": {"result": "success"},
+        "e2e-linux-x64-gnu-build": {"result": "success"},
+        "e2e-linux-arm64-build": {"result": "success"},
+        "e2e-linux-arm64": {"result": "success"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "skipped"),
+        _job("Lint (docs no-op)", "success"),
+        _job("Python tests", "success"),
+        _job("Linux x64", "success"),
+        _job("Linux x64 (merge queue)", "skipped"),
+        _job("bootstrap soldr for darwin/msvc cross-builds", "success"),
+        _job("native-build x86_64-unknown-linux-gnu (glibc floor)", "success"),
+        _job("cross-build aarch64-unknown-linux-gnu (linux host)", "success"),
+        _job("target-run aarch64-unknown-linux-gnu", "success"),
+    ]
+    report_path, _ = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=green_needs,
+        attempt_jobs=attempt_jobs,
+        mode="minimal",
+        skip_lint=True,
+        trusted=True,
+        author_permission="admin",
+    )
+    assert SUMMARY.main() == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["success"] is True
+    assert {
+        "e2e-cross-bootstrap-soldr",
+        "e2e-linux-x64-gnu-build",
+        "e2e-linux-arm64-build",
+        "e2e-linux-arm64",
+    } <= set(report["required_jobs"])
+
+    # Unexpectedly skipping one planned lane MUST fail closed.
+    skipped_needs = {**green_needs, "e2e-linux-arm64": {"result": "skipped"}}
+    monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(skipped_needs))
+    assert SUMMARY.main() == 1
+    bad_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert bad_report["success"] is False
+    assert any("e2e-linux-arm64" in f for f in bad_report["failures"])
+
+    # Base-SHA compat: when plan JSON omits all per-family keys, they default to False.
+    old_needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"plan": json.dumps({"run_build_linux_x64": True})},
+        }
+    }
+    assert SUMMARY.parse_planned_lanes(doc(old_needs)) == SUMMARY.PlannedLaneFlags()
+
+
+def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_room() -> (
+    None
+):
+    """soldr#5821/#5827: attested writer ci-test PRs keep lightweight lint
+    (`skip_lint=False`, `trusted=True`) while clean-room / external events reject
+    attested skip."""
+    contract = _real_contract_adapter()
+    full_doc = json.loads(
+        (ROOT / "ci/canonical-targets.json").read_text(encoding="utf-8")
+    )
+    ci_test_needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"run_build_linux_x64": "true", "skip_python_tests": "true"},
+        },
+        "lint": {"result": "success"},
+        "lint-docs": {"result": "skipped"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+        "e2e-linux-x64": {"result": "success"},
+        "e2e-cross-bootstrap-soldr": {"result": "success"},
+        "e2e-macos-arm64-build": {"result": "success"},
+    }
+    assert (
+        SUMMARY.summary_failures(
+            doc(contract),
+            doc(full_doc),
+            doc(ci_test_needs),
+            mode="test",
+            docs_only=False,
+            event_name="pull_request",
+            author_permission="write",
+            expected_sha=SHA,
+            selected_sha=SHA,
+            trusted=True,
+            skip_lint=False,
+        )
+        == []
+    )
+    # Clean-room events and external PRs must reject skip_lint=True.
+    for event_name, mode, perm in (
+        ("workflow_dispatch", "full", "unknown"),
+        ("schedule", "full", "unknown"),
+        ("push", "test", "unknown"),
+        ("pull_request", "full", "read"),
+        ("pull_request", "test", "read"),
+    ):
+        failures = SUMMARY.summary_failures(
+            doc(contract),
+            doc(full_doc),
+            doc(ci_test_needs),
+            mode=mode,
+            docs_only=False,
+            event_name=event_name,
+            author_permission=perm,
+            expected_sha=SHA,
+            selected_sha=SHA,
+            trusted=False,
+            skip_lint=True,
+        )
+        assert any("attested skip is limited to" in f for f in failures), (
+            event_name,
+            mode,
+            perm,
+            failures,
+        )
+
+
+def test_runner_capacity_cancelled_is_classified_distinctly_and_stays_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5827: zero-step unassigned cancelled jobs get RUNNER_CAPACITY_CANCELLED and fail closed."""
+    diag_mod = SUMMARY.ci_summary_diagnostics
+    job_url = "https://github.com/forge-ci/soldr/actions/runs/58270001/job/9901"
+    starved_target_job = {
+        "name": "run x86_64-apple-darwin archive (macOS Intel)",
+        "id": 9901,
+        "html_url": job_url,
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_id": 0,
+        "runner_name": "",
+        "labels": ["macos-15-intel"],
+        "steps": [],
+    }
+    started_cancelled_job = {
+        "name": "run aarch64-apple-darwin archive (macOS ARM)",
+        "id": 9902,
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_id": 77,
+        "runner_name": "GitHub Actions 7",
+        "labels": ["macos-15"],
+        "steps": [{"name": "Set up job", "conclusion": "success"}],
+    }
+    assert diag_mod.is_runner_capacity_cancelled(starved_target_job) is True
+    assert (
+        diag_mod.is_runner_capacity_cancelled(
+            {**starved_target_job, "runner_id": None, "runner_name": None}
+        )
+        is True
+    )
+    assert diag_mod.is_runner_capacity_cancelled(started_cancelled_job) is False
+    # Never classify a required target job as a nightly probe exception.
+    assert SUMMARY.starved_nightly_probe(starved_target_job, "schedule") is False
+    # Generalized nightly probe works for live windows probe too.
+    assert (
+        SUMMARY.starved_nightly_probe(
+            {
+                **_job("reld live fetch (windows x64)", "cancelled"),
+                "runner_id": 0,
+                "runner_name": "",
+                "steps": [],
+            },
+            "schedule",
+        )
+        is True
+    )
+
+    plan_json = json.dumps(
+        {
+            "run_build_linux_x64": True,
+            "run_e2e_bootstrap": True,
+            "run_macos_e2e": True,
+        }
+    )
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"plan": plan_json}},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+        "e2e-cross-bootstrap-soldr": {"result": "success"},
+        "e2e-macos-x64-build": {"result": "success"},
+        "e2e-macos-x64": {"result": "cancelled"},
+        "e2e-macos-arm64-build": {"result": "success"},
+        "e2e-macos-arm64": {"result": "success"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "success"),
+        _job("Python tests", "success"),
+        _job("Linux x64", "success"),
+        _job("bootstrap soldr for darwin/msvc cross-builds", "success"),
+        _job("cross-build x86_64-apple-darwin (linux host)", "success"),
+        starved_target_job,
+        _job("cross-build aarch64-apple-darwin (linux host)", "success"),
+        _job("run aarch64-apple-darwin archive (macOS ARM)", "success"),
+    ]
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        mode="minimal",
+        run_id="58270001",
+    )
+    assert SUMMARY.main() == 1
+    _ = capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    step_md = step_path.read_text(encoding="utf-8")
+
+    assert report["success"] is False
+    assert any(
+        d["job"] == "e2e-macos-x64"
+        and d["cause"] == "runner_capacity_cancelled"
+        and d["runner_assigned"] is False
+        for d in report["diagnostics"]
+    ), report["diagnostics"]
+    assert len(report["runner_capacity_cancellations"]) == 1
+    cap_entry = report["runner_capacity_cancellations"][0]
+    assert cap_entry["job"] == "run x86_64-apple-darwin archive (macOS Intel)"
+    assert cap_entry["cause"] == "runner_capacity_cancelled"
+    assert cap_entry["runner_labels"] == ["macos-15-intel"]
+    assert "gh run rerun 58270001 --failed" in cap_entry["guidance"]
+    assert "Runner-capacity cancellations" in step_md
+    assert "macos-15-intel" in step_md
+    assert "gh run rerun 58270001 --failed" in step_md

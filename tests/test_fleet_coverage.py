@@ -219,3 +219,105 @@ def test_capacity_cancellation_never_authorizes_release(status, runner):
     assert f"board-run: {status}" in failures[0]
     assert "execution unproven" in failures[0]
     assert "rerun the lane" in failures[0]
+
+
+@pytest.mark.parametrize(
+    "pr_labels_json",
+    [
+        json.dumps(["ci-full"]),
+        json.dumps(["CI-FULL"]),
+        json.dumps([{"name": "ci-full"}]),
+        json.dumps([{"name": "bug"}, {"name": "Ci-Full"}]),
+    ],
+)
+def test_cli_pull_request_carrying_ci_full_fails_closed(
+    tmp_path, monkeypatch, capsys, pr_labels_json
+):
+    """soldr#5827: full-coverage fails closed on pull_request carrying banned ci-full."""
+    manifest = tmp_path / "adapter.json"
+    manifest.write_text(json.dumps(contract()))
+    report = tmp_path / "reports" / "coverage.json"
+    monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(states()))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "coverage",
+            "--contract",
+            str(manifest),
+            "--expected-sha",
+            SHA,
+            "--selected-sha",
+            SHA,
+            "--report",
+            str(report),
+            "--event-name",
+            "pull_request",
+            "--pr-labels-json",
+            pr_labels_json,
+        ],
+    )
+    assert COVERAGE.main() == 1
+    out = capsys.readouterr().out
+    result = json.loads(report.read_text())
+    assert result["success"] is False
+    assert any(
+        "ci-full" in f.lower() and "banned" in f.lower() for f in result["failures"]
+    ), result["failures"]
+    assert "ci-full" in out.lower()
+
+
+def test_cli_event_name_allows_non_banned_pr_and_dispatch_and_rejects_bad_json(
+    tmp_path, monkeypatch
+):
+    manifest = tmp_path / "adapter.json"
+    manifest.write_text(json.dumps(contract()))
+    report = tmp_path / "reports" / "coverage.json"
+    monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(states()))
+
+    for event_name, labels_json in (
+        ("pull_request", json.dumps(["ci-test"])),
+        ("workflow_dispatch", json.dumps(["ci-full"])),
+        ("schedule", ""),
+    ):
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "coverage",
+                "--contract",
+                str(manifest),
+                "--expected-sha",
+                SHA,
+                "--selected-sha",
+                SHA,
+                "--report",
+                str(report),
+                "--event-name",
+                event_name,
+                "--pr-labels-json",
+                labels_json,
+            ],
+        )
+        assert COVERAGE.main() == 0
+        assert json.loads(report.read_text())["success"] is True
+
+    # Malformed JSON on pull_request must fail closed rather than silently pass.
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "coverage",
+            "--contract",
+            str(manifest),
+            "--expected-sha",
+            SHA,
+            "--selected-sha",
+            SHA,
+            "--report",
+            str(report),
+            "--event-name",
+            "pull_request",
+            "--pr-labels-json",
+            "{not-json",
+        ],
+    )
+    assert COVERAGE.main() == 1
+    assert json.loads(report.read_text())["success"] is False

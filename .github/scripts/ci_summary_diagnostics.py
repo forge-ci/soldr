@@ -20,7 +20,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeAlias, cast
+from typing import NewType, TypeAlias, TypedDict, cast
 
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -83,6 +83,7 @@ class SkipCause(Enum):
     SKIPPED_UNKNOWN = "skipped_unknown"
     CONCLUDED_FAILURE = "concluded_failure"
     CONCLUDED_CANCELLED = "concluded_cancelled"
+    RUNNER_CAPACITY_CANCELLED = "runner_capacity_cancelled"
     CONCLUDED_OTHER = "concluded_other"
 
 
@@ -243,6 +244,9 @@ class _AttemptJob:
     started_at: str
     failed_step: str
     runner_assigned: bool | None
+    labels: tuple[str, ...] = ()
+    runner_capacity_cancelled: bool = False
+    runner_capacity_strict: bool = False
 
 
 # stringly: edge
@@ -295,6 +299,16 @@ def _parse_attempt_job(raw_job: object) -> _AttemptJob | None:
                 failed_step = str(step_map.get("name", ""))
     runner_name = job_map.get("runner_name")
     runner_id = job_map.get("runner_id")
+    raw_labels = job_map.get("labels")
+    labels: tuple[str, ...] = (
+        tuple(
+            item.strip()
+            for item in cast(list[object], raw_labels)
+            if isinstance(item, str) and item.strip()
+        )
+        if isinstance(raw_labels, list)
+        else ()
+    )
     runner_assigned: bool | None
     if (
         (isinstance(runner_name, str) and runner_name.strip())
@@ -310,17 +324,59 @@ def _parse_attempt_job(raw_job: object) -> _AttemptJob | None:
         runner_assigned = False
     else:
         runner_assigned = None
+    conclusion = parse_outcome_kind(job_map.get("conclusion"))
+    has_empty_steps = "steps" in job_map and job_map.get("steps") == []
+    has_runner_id_key = "runner_id" in job_map
+    has_runner_name_key = "runner_name" in job_map
+    runner_id_unassigned = runner_id is None or (
+        isinstance(runner_id, int)
+        and not isinstance(runner_id, bool)
+        and runner_id == 0
+    )
+    runner_name_unassigned = runner_name is None or (
+        isinstance(runner_name, str) and not runner_name.strip()
+    )
+    zero_step_unassigned_cancelled = (
+        is_completed
+        and conclusion is JobOutcomeKind.CANCELLED
+        and has_empty_steps
+        and runner_id_unassigned
+        and runner_name_unassigned
+    )
+    runner_capacity_cancelled = zero_step_unassigned_cancelled and (
+        has_runner_id_key or has_runner_name_key
+    )
+    runner_capacity_strict = (
+        zero_step_unassigned_cancelled and has_runner_id_key and has_runner_name_key
+    )
     return _AttemptJob(
         name=str(job_map.get("name", "")),
         job_id=job_id,
         html_url=html_url,
         status=parse_outcome_kind(raw_status),
         is_completed=is_completed,
-        conclusion=parse_outcome_kind(job_map.get("conclusion")),
+        conclusion=conclusion,
         completed_at=str(job_map.get("completed_at") or ""),
         started_at=str(job_map.get("started_at") or ""),
         failed_step=failed_step,
         runner_assigned=runner_assigned,
+        labels=labels,
+        runner_capacity_cancelled=runner_capacity_cancelled,
+        runner_capacity_strict=runner_capacity_strict,
+    )
+
+
+def is_runner_capacity_cancelled(
+    raw_job: object, *, require_all_fields: bool = False
+) -> bool:
+    """Return True iff `raw_job` concluded cancelled with zero steps and no runner assigned."""
+    parsed = _parse_attempt_job(raw_job)
+    if parsed is None:
+        return False
+    return (
+        parsed.runner_capacity_strict
+        if require_all_fields
+        else parsed.runner_capacity_cancelled
     )
 
 
@@ -545,6 +601,92 @@ class RequiredJobDiagnostic:
             ],
             "links": [{"label": link.label, "url": link.url} for link in self.links],
         }
+
+
+class RunnerCapacityCancellationJson(TypedDict):
+    """Typed JSON serialization of `RunnerCapacityCancellation`."""
+
+    job: str
+    job_id: int | None
+    cause: str
+    runner_assigned: bool
+    runner_labels: list[str]
+    url: str
+    guidance: str
+
+
+@dataclass(frozen=True)
+class RunnerCapacityCancellation:
+    """Structured metadata for a zero-step unassigned cancelled job (#5827)."""
+
+    job: str
+    job_id: int | None
+    runner_labels: tuple[str, ...]
+    url: str
+    guidance: str
+
+    def to_json_obj(self) -> RunnerCapacityCancellationJson:
+        payload: RunnerCapacityCancellationJson = {
+            "job": self.job,
+            "job_id": self.job_id,
+            "cause": skip_cause_wire(SkipCause.RUNNER_CAPACITY_CANCELLED),
+            "runner_assigned": False,
+            "runner_labels": list(self.runner_labels),
+            "url": self.url,
+            "guidance": self.guidance,
+        }
+        return payload
+
+
+def _runner_capacity_guidance(
+    runner_labels: tuple[str, ...], run_ctx: RunContext
+) -> str:
+    label_clause = (
+        f" for runner label(s) [{', '.join(runner_labels)}]" if runner_labels else ""
+    )
+    if run_ctx.run_id:
+        rerun_cmd = f"`gh run rerun {run_ctx.run_id} --failed`"
+    else:
+        rerun_cmd = "the failed jobs"
+    return (
+        f"Check runner pool capacity{label_clause} and rerun {rerun_cmd} "
+        "once runner capacity recovers (coverage remains fail-closed until executed)."
+    )
+
+
+def collect_runner_capacity_cancellations(
+    attempt_jobs: Sequence[object],
+    *,
+    run_ctx: RunContext,
+    exempt_prefixes: tuple[str, ...],
+    supersedable_jobs: frozenset[str],
+    secrets: tuple[str, ...] = (),
+) -> tuple[RunnerCapacityCancellation, ...]:
+    """Collect structured metadata for zero-step unassigned cancelled jobs (#5827)."""
+    found: list[RunnerCapacityCancellation] = []
+    for raw_job in attempt_jobs:
+        parsed = _parse_attempt_job(raw_job)
+        if parsed is None or not parsed.runner_capacity_cancelled:
+            continue
+        if (
+            _is_cancel_sentinel_name(parsed.name)
+            or parsed.name.startswith(exempt_prefixes)
+            or parsed.name in supersedable_jobs
+        ):
+            continue
+        guidance = sanitize_diagnostic_text(
+            _runner_capacity_guidance(parsed.labels, run_ctx), secrets=secrets
+        )
+        found.append(
+            RunnerCapacityCancellation(
+                job=parsed.name,
+                job_id=parsed.job_id,
+                runner_labels=parsed.labels,
+                url=_url_from_job(parsed, run_ctx),
+                guidance=guidance,
+            )
+        )
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -1307,24 +1449,49 @@ def diagnose_required_job(
             skip_lint=skip_lint,
         )
     elif outcome in (JobOutcomeKind.CANCELLED, JobOutcomeKind.ABANDONED):
-        diag = RequiredJobDiagnostic(
-            job_id=job_id,
-            display_name=display,
-            outcome=outcome,
-            cause=SkipCause.CONCLUDED_CANCELLED,
-            summary=(
-                f"Required {display} ({job_id}) concluded {outcome_kind_wire(outcome)} "
-                "(execution unproven; runner capacity does not waive required coverage)."
-            ),
-            next_step="Check whether an earlier job failure triggered cancellation; otherwise rerun the lane.",
-            prerequisites=prereqs,
-            links=links,
-            runner_assigned=(
-                matched.runner_assigned
-                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
-                else None
-            ),
-        )
+        matched = _find_attempt_job(job_id, attempt_jobs)
+        if (
+            outcome is JobOutcomeKind.CANCELLED
+            and matched is not None
+            and matched.runner_capacity_cancelled
+        ):
+            labels_clause = (
+                f" on runner label(s) [{', '.join(matched.labels)}]"
+                if matched.labels
+                else ""
+            )
+            diag = RequiredJobDiagnostic(
+                job_id=job_id,
+                display_name=display,
+                outcome=outcome,
+                cause=SkipCause.RUNNER_CAPACITY_CANCELLED,
+                summary=(
+                    f"Required {display} ({job_id}) was cancelled before a runner was "
+                    f"assigned{labels_clause} (zero steps executed; execution unproven; "
+                    "runner capacity does not waive required coverage)."
+                ),
+                next_step=_runner_capacity_guidance(matched.labels, run_ctx),
+                prerequisites=prereqs,
+                links=links,
+                runner_assigned=False,
+            )
+        else:
+            diag = RequiredJobDiagnostic(
+                job_id=job_id,
+                display_name=display,
+                outcome=outcome,
+                cause=SkipCause.CONCLUDED_CANCELLED,
+                summary=(
+                    f"Required {display} ({job_id}) concluded {outcome_kind_wire(outcome)} "
+                    "(execution unproven; runner capacity does not waive required coverage)."
+                ),
+                next_step="Check whether an earlier job failure triggered cancellation; otherwise rerun the lane.",
+                prerequisites=prereqs,
+                links=links,
+                runner_assigned=(
+                    matched.runner_assigned if matched is not None else None
+                ),
+            )
     elif outcome in _PRIMARY_FAILURE_OUTCOMES:
         diag = RequiredJobDiagnostic(
             job_id=job_id,
@@ -1533,6 +1700,67 @@ def analyze_cancellation(
     )
 
 
+def _append_policy_and_capacity_sections(
+    lines: list[str],
+    *,
+    policy_failures: Sequence[str],
+    runner_capacity_cancellations: Sequence[RunnerCapacityCancellation],
+) -> None:
+    if policy_failures:
+        lines.append("### Policy failures")
+        lines.append("")
+        for item in policy_failures:
+            lines.append(f"- {item}")
+        lines.append("")
+    if runner_capacity_cancellations:
+        lines.append("### Runner-capacity cancellations (fail-closed)")
+        lines.append("")
+        for cap in runner_capacity_cancellations:
+            labels_text = (
+                f" (`{', '.join(cap.runner_labels)}`)" if cap.runner_labels else ""
+            )
+            link_text = f" ([Job]({cap.url}))" if cap.url else ""
+            lines.append(
+                f"- **`{cap.job}`**{labels_text}: cancelled before runner assignment "
+                f"(zero steps executed; `{skip_cause_wire(SkipCause.RUNNER_CAPACITY_CANCELLED)}`). "
+                f"{cap.guidance}{link_text}"
+            )
+        lines.append("")
+
+
+def _append_diagnostics_and_reasons_sections(
+    lines: list[str],
+    *,
+    divergences: Sequence[str],
+    required_diagnostics: Sequence[RequiredJobDiagnostic],
+    failure_reasons: Sequence[ReasonPair],
+) -> None:
+    if divergences:
+        lines.append("### Planner / contract divergences")
+        lines.append("")
+        for item in divergences:
+            lines.append(f"- {item}")
+        lines.append("")
+    if required_diagnostics:
+        lines.append("### Required job diagnostics")
+        lines.append("")
+        for diag in required_diagnostics:
+            links_md = " · ".join(f"[{link.label}]({link.url})" for link in diag.links)
+            link_suffix = f" ({links_md})" if links_md else ""
+            lines.append(
+                f"- **`{diag.job_id}` (`{outcome_kind_wire(diag.outcome)}`)**: "
+                f"{diag.summary} **Next:** {diag.next_step}{link_suffix}"
+            )
+        lines.append("")
+    if failure_reasons:
+        lines.append("| Job | Cause |")
+        lines.append("| --- | --- |")
+        for pair in failure_reasons:
+            safe_reason = pair.detail.replace("|", "/")
+            lines.append(f"| {pair.job} | {safe_reason} |")
+        lines.append("")
+
+
 def render_step_summary_markdown(
     *,
     candidate: CandidateIdentity,
@@ -1541,15 +1769,22 @@ def render_step_summary_markdown(
     failure_reasons: Sequence[ReasonPair],
     divergences: Sequence[str],
     cancellation_note: str = "",
+    runner_capacity_cancellations: Sequence[RunnerCapacityCancellation] = (),
+    policy_failures: Sequence[str] = (),
     secrets: tuple[str, ...] = (),
 ) -> str:
     """Build a concise, first-screen Markdown diagnosis for GITHUB_STEP_SUMMARY."""
-    if (
-        not required_diagnostics
-        and not failure_reasons
-        and not divergences
-        and not cancellation_note
-    ):
+    has_content = any(
+        (
+            required_diagnostics,
+            failure_reasons,
+            divergences,
+            cancellation_note,
+            runner_capacity_cancellations,
+            policy_failures,
+        )
+    )
+    if not has_content:
         return ""
     lines: list[str] = ["## Why CI failed", ""]
     attempt_url = run_ctx.attempt_url()
@@ -1564,32 +1799,17 @@ def render_step_summary_markdown(
         lines.append(f"- **Cancellation:** {cancellation_note}")
     lines.append("")
 
-    if divergences:
-        lines.append("### Planner / contract divergences")
-        lines.append("")
-        for item in divergences:
-            lines.append(f"- {item}")
-        lines.append("")
-
-    if required_diagnostics:
-        lines.append("### Required job diagnostics")
-        lines.append("")
-        for diag in required_diagnostics:
-            links_md = " · ".join(f"[{link.label}]({link.url})" for link in diag.links)
-            link_suffix = f" ({links_md})" if links_md else ""
-            lines.append(
-                f"- **`{diag.job_id}` (`{outcome_kind_wire(diag.outcome)}`)**: "
-                f"{diag.summary} **Next:** {diag.next_step}{link_suffix}"
-            )
-        lines.append("")
-
-    if failure_reasons:
-        lines.append("| Job | Cause |")
-        lines.append("| --- | --- |")
-        for pair in failure_reasons:
-            safe_reason = pair.detail.replace("|", "/")
-            lines.append(f"| {pair.job} | {safe_reason} |")
-        lines.append("")
+    _append_policy_and_capacity_sections(
+        lines,
+        policy_failures=policy_failures,
+        runner_capacity_cancellations=runner_capacity_cancellations,
+    )
+    _append_diagnostics_and_reasons_sections(
+        lines,
+        divergences=divergences,
+        required_diagnostics=required_diagnostics,
+        failure_reasons=failure_reasons,
+    )
 
     text = "\n".join(lines) + "\n"
     return sanitize_diagnostic_text(text, secrets=secrets)
@@ -1649,6 +1869,7 @@ def pick_replacement_url(
 
 
 _REQ_JOB_FAILURE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*): (missing|skipped)$")
+_REQ_JOB_CANCELLED_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*): cancelled\b")
 
 
 @dataclass(frozen=True)
@@ -1691,8 +1912,16 @@ def enrich_required_job_failures(
     enriched: list[str] = []
     for line in failures:
         match = _REQ_JOB_FAILURE_RE.match(line)
+        cancel_match = _REQ_JOB_CANCELLED_RE.match(line)
         if match and match.group(1) in diag_by_job:
             enriched.append(diag_by_job[match.group(1)].format_error_line())
+        elif (
+            cancel_match
+            and cancel_match.group(1) in diag_by_job
+            and diag_by_job[cancel_match.group(1)].cause
+            is SkipCause.RUNNER_CAPACITY_CANCELLED
+        ):
+            enriched.append(diag_by_job[cancel_match.group(1)].format_error_line())
         else:
             enriched.append(sanitize_diagnostic_text(line, secrets=secrets))
     return EnrichedRequiredFailures(lines=enriched, diagnostics=diagnostics)
@@ -1721,23 +1950,39 @@ def build_candidate_identity(
     )
 
 
-def format_first_cause_json(first_cause: FailedJobRecord | None) -> object:
+JobOutcomeWire = NewType("JobOutcomeWire", str)
+CandidateKindWire = NewType("CandidateKindWire", str)
+
+
+class FirstCauseJson(TypedDict):
+    """Typed JSON serialization of one primary failed job record."""
+
+    job: str
+    outcome: JobOutcomeWire
+    step: str
+    url: str
+
+
+def format_first_cause_json(
+    first_cause: FailedJobRecord | None,
+) -> FirstCauseJson | None:
     if first_cause is None:
         return None
-    return {
+    payload: FirstCauseJson = {
         "job": first_cause.name,
-        "outcome": outcome_kind_wire(first_cause.outcome),
+        "outcome": JobOutcomeWire(outcome_kind_wire(first_cause.outcome)),
         "step": first_cause.step_name,
         "url": first_cause.url,
     }
+    return payload
 
 
 @dataclass(frozen=True)
 class PrSnapshot:
     """Live PR head SHA and label names extracted from a PR payload."""
 
-    head_sha: object = None
-    labels: object = None
+    head_sha: str | None = None
+    labels: list[str] | None = None
 
 
 # stringly: edge
@@ -1750,19 +1995,20 @@ def extract_pr_head_and_labels(current_event_fields: object) -> PrSnapshot:
         return PrSnapshot()
     pr_map = cast(Mapping[str, object], pr_obj)
     head = pr_map.get("head")
-    head_sha = (
+    raw_sha = (
         cast(Mapping[str, object], head).get("sha")
         if isinstance(head, Mapping)
         else None
     )
+    head_sha = raw_sha if isinstance(raw_sha, str) else None
     raw_labels = pr_map.get("labels")
-    labels = (
-        [
-            cast(Mapping[str, object], item)["name"]
-            for item in cast(list[object], raw_labels)
-            if isinstance(item, Mapping) and "name" in item
-        ]
-        if isinstance(raw_labels, list)
-        else None
-    )
+    labels: list[str] | None = None
+    if isinstance(raw_labels, list):
+        extracted: list[str] = []
+        for item in cast(list[object], raw_labels):
+            if isinstance(item, Mapping):
+                name = cast(Mapping[str, object], item).get("name")
+                if isinstance(name, str):
+                    extracted.append(name)
+        labels = extracted
     return PrSnapshot(head_sha=head_sha, labels=labels)
