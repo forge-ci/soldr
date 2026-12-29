@@ -106,6 +106,14 @@ on:
           soldr#5669 (F2-02): run `ci/reld_live_fetch_probe.py` against the
           packaged target-native soldr binary on this same runner allocation
           instead of acquiring a second hosted macOS runner.
+      selector_domains:
+        type: string
+        required: false
+        default: ""
+        description: >-
+          soldr#5820: optional comma-separated selector domains passed to
+          target_run_ownership.py --domains to narrow native replay (the core
+          domain is always included; empty replays all owned selectors).
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN:
         required: false
@@ -182,6 +190,7 @@ jobs:
       SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION: ${{ inputs.require_wasm32_wasip1_threads_materialization && '1' || '0' }}
       REPLAY_PARTITION: ${{ matrix.replay.value }}
       REPLAY_PARTITION_LABEL: ${{ matrix.replay.label }}
+      SELECTOR_DOMAINS: ${{ inputs.selector_domains }}
     steps:
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
@@ -589,16 +598,23 @@ jobs:
             --path "$NEXTEST_EXTRACT_DIR" \
             --min-free-gib 10
 
-          # soldr#2999: native tests opt in through a reviewed declaration.
-          # The helper also checks every owner against the complete inventory
-          # and scans source for unowned host-sensitive integration modules.
-          python .github/scripts/target_run_ownership.py \
-            --manifest ci/target-run-ownership.json \
-            --repo-root "$GITHUB_WORKSPACE" \
-            --list-json "$NEXTEST_ALL_LIST_JSON" \
-            --target '${{ inputs.target }}' \
-            --filter-output "$TARGET_RUN_FILTER_FILE" \
+          # soldr#2999 / soldr#5820: native tests opt in through a reviewed
+          # declaration. The helper also checks every owner against the
+          # complete inventory and scans source for unowned host-sensitive
+          # integration modules before applying optional --domains narrowing.
+          ownership_cmd=(
+            python .github/scripts/target_run_ownership.py
+            --manifest ci/target-run-ownership.json
+            --repo-root "$GITHUB_WORKSPACE"
+            --list-json "$NEXTEST_ALL_LIST_JSON"
+            --target '${{ inputs.target }}'
+            --filter-output "$TARGET_RUN_FILTER_FILE"
             --github-summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ -n "${SELECTOR_DOMAINS:-}" ]; then
+            ownership_cmd+=(--domains "$SELECTOR_DOMAINS")
+          fi
+          "${ownership_cmd[@]}"
           IFS= read -r TARGET_RUN_FILTER < "$TARGET_RUN_FILTER_FILE"
           test -n "$TARGET_RUN_FILTER" || {
             echo "target-run ownership emitted an empty filter" >&2
@@ -760,17 +776,23 @@ jobs:
             --artifact '${{ inputs.artifact_name }}' \
             --metadata "$metadata" \
             --print-version > share/nextest-version.txt
-          # soldr#3078: the guest has no inventory to validate this filter
-          # against before it boots -- that validation runs after
+          # soldr#3078 / soldr#5820: the guest has no inventory to validate
+          # this filter against before it boots -- that validation runs after
           # collection, against the inventory the guest's own
           # nextest_list_all stage produces (see the verify-collected step
           # below).
-          python .github/scripts/target_run_ownership.py \
-            --manifest ci/target-run-ownership.json \
-            --repo-root "$GITHUB_WORKSPACE" \
-            --filter-only \
-            --target '${{ inputs.target }}' \
+          recovery_ownership_cmd=(
+            python .github/scripts/target_run_ownership.py
+            --manifest ci/target-run-ownership.json
+            --repo-root "$GITHUB_WORKSPACE"
+            --filter-only
+            --target '${{ inputs.target }}'
             --filter-output share/filter.txt
+          )
+          if [ -n "${SELECTOR_DOMAINS:-}" ]; then
+            recovery_ownership_cmd+=(--domains "$SELECTOR_DOMAINS")
+          fi
+          "${recovery_ownership_cmd[@]}"
 
       # --github-output hands the generated script straight to this step's
       # own `script` output -- no separate heredoc step needed.

@@ -425,12 +425,20 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "core",
+        "platform"
+      ],
       "reason": "Replay Windows child failures through the native spawn-and-wait path."
     },
     {
       "id": "platform-native-modules",
       "source_id": "platform-target-replay",
       "test_prefix": "platform",
+      "domains": [
+        "core",
+        "platform"
+      ],
       "reason": "Replay the target-selected platform modules plus shared platform primitives."
     },
     {
@@ -441,6 +449,10 @@
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
+      ],
+      "domains": [
+        "broker",
+        "platform"
       ],
       "reason": "Windows endpoint spelling, sanitization, and overflow are Windows target contracts."
     },
@@ -456,6 +468,10 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "broker",
+        "platform"
+      ],
       "reason": "Unix socket placement, symlink canonicalization, and path overflow use the native filesystem."
     },
     {
@@ -466,6 +482,9 @@
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
+      ],
+      "domains": [
+        "broker"
       ],
       "reason": "Windows cold storage must not lose an uncontended lease while staging the broker image."
     },
@@ -478,12 +497,18 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "broker"
+      ],
       "reason": "A Windows image-staging owner must not publish after a successor takes its lease."
     },
     {
       "id": "broker-resurrection-known-bad",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_resurrection::issue_2920_known_bad_older_broker_is_retired_once_with_a_structured_outcome",
+      "domains": [
+        "broker"
+      ],
       "reason": "Exercise one complete native retirement and replacement transaction."
     },
     {
@@ -498,48 +523,78 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "broker",
+        "platform"
+      ],
       "reason": "SIGSTOP fencing is a Unix process-lifecycle contract."
     },
     {
       "id": "broker-singleton",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_single_instance::already_bound_endpoint_reports_cli_diagnostic_and_exit_75",
+      "domains": [
+        "broker"
+      ],
       "reason": "Prove native already-bound refusal and the Soldr-owned CLI diagnostic on each target."
     },
     {
       "id": "broker-stop",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_stop::broker_stop_terminates_running_broker",
+      "domains": [
+        "core",
+        "broker"
+      ],
       "reason": "Prove native broker termination and endpoint cleanup."
     },
     {
       "id": "broker-purge",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_purge::purge_stops_a_broker_for_another_home_and_reports_it",
+      "domains": [
+        "broker"
+      ],
       "reason": "Prove native terminate-then-force-kill of a broker for another HOME on each target (soldr#3193)."
     },
     {
       "id": "broker-kill-recovery",
       "source_id": "broker-target-replay",
       "test_name": "cli_kill_matrix::broker_kill_is_recovered_by_the_next_front_door_with_one_replacement",
+      "domains": [
+        "broker"
+      ],
       "reason": "One full broker kill/replacement case covers native process-tree recovery."
     },
     {
       "id": "daemon-kill-recovery",
       "source_id": "broker-target-replay",
       "test_name": "cli_kill_matrix::daemon_kill_invalidates_only_its_route_and_one_replacement_launches",
+      "domains": [
+        "broker",
+        "daemon"
+      ],
       "reason": "One full daemon kill case covers native route invalidation and replacement."
     },
     {
       "id": "isolated-daemon-copy",
       "source_id": "broker-target-replay",
       "test_prefix": "isolated_daemon_shared_copy::",
+      "domains": [
+        "broker",
+        "daemon",
+        "platform"
+      ],
       "reason": "Executable publication and replacement differ on locked-file and Unix filesystems."
     },
     {
       "id": "worktree-process-share",
       "source_id": "cache-gc-target-replay",
       "test_name": "agent_worktree_share::windows_long_path_publication_survives_fresh_worktree_reuse",
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Replay cross-worktree cache sharing through target-native child processes."
     },
     {
@@ -556,6 +611,10 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Proves compiler staging stays out of a deep durable cache root, whose subject is the Windows MAX_PATH linker limit. soldr#3136: not replayed on x86_64-apple-darwin, where the Recovery guest has rustup only under its default managed home; this test's isolated SOLDR_CACHE_DIR forces a fresh rustup bootstrap that cannot resolve cargo (`rustup which cargo` produced no output for 60 seconds) before the property under test is reached."
     },
     {
@@ -566,6 +625,10 @@
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
+      ],
+      "domains": [
+        "cache",
+        "platform"
       ],
       "reason": "Replay only on targets with Windows locked-file deletion semantics."
     },
@@ -578,6 +641,10 @@
         "aarch64-unknown-linux-gnu",
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
+      ],
+      "domains": [
+        "cargo",
+        "platform"
       ],
       "reason": "Linux PR_SET_PDEATHSIG must kill Cargo even when its Soldr parent is SIGKILLed across a process-group boundary."
     },
@@ -593,12 +660,20 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "POSIX SIGTERM/SIGINT delivery and forced process-group cleanup require native signal and child-lifetime semantics."
     },
     {
       "id": "cargo-timeout-process-tree",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_basic::cargo_explicit_timeout_kills_and_reaps_descendants",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Timeout descendant cleanup uses target-native process-tree termination."
     },
     {
@@ -610,78 +685,133 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Windows executable relocation must prove the original directory is removable."
     },
     {
       "id": "bare-doc-route-deadline",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_doc_routes::bare_doc_route_deadline_kills_rustdoc_hold_tree",
+      "domains": [
+        "cargo"
+      ],
       "reason": "Exercise native rustdoc descendant termination through the bare shorthand."
     },
     {
       "id": "cargo-doc-route-deadline",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_doc_routes::cargo_doc_route_deadline_kills_wrapper_hold_tree",
+      "domains": [
+        "cargo"
+      ],
       "reason": "Exercise native wrapper descendant termination through soldr cargo doc."
     },
     {
       "id": "cargo-linker-native",
       "source_id": "cargo-front-target-replay",
       "test_prefix": "cli_cargo_linker::",
+      "domains": [
+        "cargo",
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "All four tests distinguish default, mold, and rust-lld target linker behavior."
     },
     {
       "id": "contributor-mode",
       "source_id": "cargo-front-target-replay",
       "test_prefix": "contributor_mode::",
+      "domains": [
+        "cargo",
+        "broker"
+      ],
       "reason": "Credential-free cached builds and broker-loss recovery use native Cargo subprocesses and local IPC endpoints."
     },
     {
       "id": "cold-first-compile-cargo-build-cold-on-the-default-root",
       "source_id": "cargo-front-target-replay",
       "test_name": "cold_first_compile::cargo_build_cold_on_the_default_root",
+      "domains": [
+        "core",
+        "cargo",
+        "daemon"
+      ],
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {
       "id": "cold-first-compile-cargo-build-cold-on-an-explicit-root",
       "source_id": "cargo-front-target-replay",
       "test_name": "cold_first_compile::cargo_build_cold_on_an_explicit_root",
+      "domains": [
+        "cargo",
+        "daemon"
+      ],
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {
       "id": "cold-first-compile-bare-build-verb-cold-on-the-default-root",
       "source_id": "cargo-front-target-replay",
       "test_name": "cold_first_compile::bare_build_verb_cold_on_the_default_root",
+      "domains": [
+        "cargo",
+        "daemon"
+      ],
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {
       "id": "cold-first-compile-bare-check-verb-cold-on-an-explicit-root",
       "source_id": "cargo-front-target-replay",
       "test_name": "cold_first_compile::bare_check_verb_cold_on_an_explicit_root",
+      "domains": [
+        "cargo",
+        "daemon"
+      ],
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {
       "id": "cargo-native-cc-injects-zccache-wrapped-cc-and-cxx-by-default",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_native_cc::injects_zccache_wrapped_cc_and_cxx_by_default",
+      "domains": [
+        "cargo",
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "The compact module covers target-native CC/CXX injection and opt-outs."
     },
     {
       "id": "cargo-native-cc-soldr-native-cache-off-disables-injection",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_native_cc::soldr_native_cache_off_disables_injection",
+      "domains": [
+        "cargo",
+        "cache",
+        "sysroot"
+      ],
       "reason": "The compact module covers target-native CC/CXX injection and opt-outs."
     },
     {
       "id": "cargo-native-cc-explicit-user-cc-is-wrapped-on-every-platform",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_native_cc::explicit_user_cc_is_wrapped_on_every_platform",
+      "domains": [
+        "cargo",
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "The compact module covers target-native CC/CXX injection and opt-outs."
     },
     {
       "id": "cargo-native-cc-pre-wrapped-user-cc-is-not-double-wrapped",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_native_cc::pre_wrapped_user_cc_is_not_double_wrapped",
+      "domains": [
+        "cargo",
+        "sysroot"
+      ],
       "reason": "The compact module covers target-native CC/CXX injection and opt-outs."
     },
     {
@@ -698,12 +828,21 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "cargo",
+        "cache",
+        "sysroot"
+      ],
       "reason": "The compact module covers target-native CC/CXX injection and opt-outs. soldr#3136: not replayed on x86_64-apple-darwin, whose only execution lane is the macOS Recovery guest. That guest has no system C toolchain (no `cc`, no `xcrun`/SDK), so this test's real crate link fails with `linker `cc` not found` on every run."
     },
     {
       "id": "cargo-nested-cargo-self-lock",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_nested_cargo_guard::build_script_nested_cargo_on_the_outer_target_fails_fast",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "soldr#2924: nested-Cargo detection and Cargo tree teardown depend on each host's descendant enumeration (Linux all-thread procfs walk, macOS running-process snapshots). Windows is not armed (no parent pids from the post-hoc observer). Not replayed on x86_64-apple-darwin, whose Recovery guest has no system C toolchain to link the fixture's build script (soldr#3136).",
       "targets": [
         "aarch64-apple-darwin",
@@ -717,6 +856,10 @@
       "id": "cargo-run-trampoline-cold",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_run_trampoline::cold_invocation_writes_sidecar_and_runs_binary",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Prove a target-native executable and sidecar are materialized and run. soldr#3136: not replayed on x86_64-apple-darwin, whose only execution lane is the macOS Recovery guest. That guest has no system C toolchain (no `cc`, no `xcrun`/SDK), so this test's real crate link fails with `linker `cc` not found` on every run.",
       "targets": [
         "aarch64-apple-darwin",
@@ -733,6 +876,10 @@
       "id": "cargo-run-trampoline-binary-swap",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_run_trampoline::binary_swap_with_matching_mtime_size_is_detected",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Binary identity and mtime behavior differ across native filesystems. soldr#3136: not replayed on x86_64-apple-darwin, whose only execution lane is the macOS Recovery guest. That guest has no system C toolchain (no `cc`, no `xcrun`/SDK), so this test's real crate link fails with `linker `cc` not found` on every run.",
       "targets": [
         "aarch64-apple-darwin",
@@ -749,54 +896,91 @@
       "id": "cargo-clippy-wrapper",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_clippy_fixture::cargo_clippy_routes_workspace_clippy_driver_through_zccache",
+      "domains": [
+        "cargo",
+        "toolchain"
+      ],
       "reason": "Prove target-native clippy-driver resolution and wrapper routing."
     },
     {
       "id": "cargo-fmt-wrapper",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::cargo_fmt_routes_rustfmt_through_zccache_formatter",
+      "domains": [
+        "cargo",
+        "toolchain"
+      ],
       "reason": "Prove target-native rustfmt resolution and formatter routing."
     },
     {
       "id": "rustc-wrapper-passthrough",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::rustc_wrapper_mode_passes_through_to_rustc",
+      "domains": [
+        "core",
+        "cargo"
+      ],
       "reason": "Compact smoke for direct target-native rustc wrapper mode."
     },
     {
       "id": "rustfmt-file-wrapper",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::rustfmt_file_invocation_routes_through_zccache_formatter",
+      "domains": [
+        "cargo",
+        "toolchain"
+      ],
       "reason": "Compact smoke for direct target-native rustfmt routing."
     },
     {
       "id": "rustfmt-child-environment",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::embedded_rustfmt_preserves_child_environment_and_exact_exit_code",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Child environment and exit propagation are OS process contracts."
     },
     {
       "id": "toolchain-home-boundary",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::explicit_toolchain_home_env_vars_win_over_repo_local_homes",
+      "domains": [
+        "cargo",
+        "toolchain"
+      ],
       "reason": "Environment and native path precedence must hold on every target."
     },
     {
       "id": "no-cache-wrapper-bypass",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_cargo_wrappers::no_cache_bypasses_wrapper_and_zccache",
+      "domains": [
+        "cargo",
+        "cache"
+      ],
       "reason": "Prove target-native child dispatch bypasses both wrapper layers."
     },
     {
       "id": "exec-child-shims",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_exec::exec_cargo_build_routes_through_child_shims",
+      "domains": [
+        "cargo",
+        "toolchain"
+      ],
       "reason": "The exec surface crosses native process replacement and shim paths."
     },
     {
       "id": "front-door-cold-start",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_front_door_cold_start::front_door_cold_start_spawns_exactly_one_broker",
+      "domains": [
+        "core",
+        "broker",
+        "cargo"
+      ],
       "reason": "Prove native cold-start singleton creation."
     },
     {
@@ -807,156 +991,260 @@
         "x86_64-pc-windows-msvc",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "cargo",
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "MSVC target selection is specific to native Windows MSVC targets."
     },
     {
       "id": "wrapper-stdin-exit",
       "source_id": "cargo-front-target-replay",
       "test_name": "cli_wrapper::wrapper_mode_stdin_source_propagates_nonzero_exit_code",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Stdin and exact process exit propagation are native wrapper behavior."
     },
     {
       "id": "wrapper-identity",
       "source_id": "cargo-front-target-replay",
       "test_prefix": "cli_wrapper_identity::",
+      "domains": [
+        "cargo",
+        "platform"
+      ],
       "reason": "Owned wrapper identity depends on executable and environment paths."
     },
     {
       "id": "zccache-stop-trampoline",
       "source_id": "cargo-front-target-replay",
       "test_name": "zccache_trampoline_gate::stop_targets_soldr_daemon_and_leaves_no_upstream_runtime_copy",
+      "domains": [
+        "cache",
+        "daemon",
+        "cargo"
+      ],
       "reason": "Prove native daemon termination through the embedded zccache compatibility surface."
     },
     {
       "id": "daemon-lifecycle-native",
       "source_id": "daemon-target-replay",
       "test_prefix": "cli_daemon_lifecycle::",
+      "domains": [
+        "daemon"
+      ],
       "reason": "The compact lifecycle module contains host-specific start, stop, status, and service-definition cases."
     },
     {
       "id": "daemon-offline-holder",
       "source_id": "daemon-target-replay",
       "test_prefix": "cli_daemon_offline_holder::",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "A starting daemon waits for the file lock a command holds; advisory locking is native."
     },
     {
       "id": "daemon-flush-exit",
       "source_id": "daemon-target-replay",
       "test_name": "cli_daemon_flush_caches::daemon_stop_does_not_return_before_process_exit",
+      "domains": [
+        "core",
+        "daemon"
+      ],
       "reason": "Stop must observe real process exit before returning."
     },
     {
       "id": "daemon-cache-shutdown",
       "source_id": "daemon-target-replay",
       "test_name": "cli_daemon_flush_caches::cache_shutdown_stops_soldr_daemon_and_waits_for_exit",
+      "domains": [
+        "daemon",
+        "cache"
+      ],
       "reason": "Cache shutdown combines checkpointing with native daemon termination."
     },
     {
       "id": "daemon-singleton",
       "source_id": "daemon-target-replay",
       "test_name": "cli_daemon_single_instance::two_daemons_against_one_root_never_coexist",
+      "domains": [
+        "daemon"
+      ],
       "reason": "Prove native daemon singleton exclusion."
     },
     {
       "id": "daemon-target-touch-ipc",
       "source_id": "daemon-target-replay",
       "test_name": "cli_daemon_target_touch::daemon_path_writes_via_ipc_when_available",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Exercise the target-native IPC and file-write route."
     },
     {
       "id": "daemon-debug-descendants",
       "source_id": "daemon-target-replay",
       "test_name": "cli_debug_trace_observer::debug_build_records_the_direct_child_and_a_descendant",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Process descendant observation is target-native behavior."
     },
     {
       "id": "daemon-maintenance-pipe-lease",
       "source_id": "daemon-target-replay",
       "test_name": "daemon_cache_maintenance::delegated_pep517_pipe_lease_defers_maintenance_and_releases_on_eof",
+      "domains": [
+        "daemon",
+        "cache",
+        "wheel"
+      ],
       "reason": "Pipe EOF and lease release are native IPC semantics."
     },
     {
       "id": "daemon-restart-warmth",
       "source_id": "daemon-target-replay",
       "test_prefix": "daemon_restart_warmth::",
+      "domains": [
+        "daemon",
+        "cache"
+      ],
       "reason": "Replay graceful and hard-kill restart continuity on every target."
     },
     {
       "id": "daemon-deleted-cwd-session-compile",
       "source_id": "daemon-target-replay",
       "test_prefix": "daemon_deleted_cwd_session_compile::",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Broker and daemon cwd detachment must prevent both Windows directory-removal locks and Unix deleted-cwd ENOENT panics in Fjall/lsm-tree during SESSION compiles (soldr#4763)."
     },
     {
       "id": "daemon-fast-sigterm",
       "source_id": "daemon-target-replay",
       "test_prefix": "daemon_fast_sigterm::",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "The fast SIGTERM exit path is delivered through per-OS signal primitives, so the bounded exit and its lifecycle marker must be proven on every target."
     },
     {
       "id": "daemon-rss-ceiling",
       "source_id": "daemon-target-replay",
       "test_prefix": "daemon_rss_ceiling::",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Resident-set sampling reads /proc, ps, or Win32 process-memory APIs, so the reader must be proven correct per target OS, not just on Linux. soldr#3128 added the module's fixture-guard tests here too: process-tree termination and pipe-EOF semantics differ per host, and the Windows lanes are exactly where the unbounded collection hung."
     },
     {
       "id": "daemon-inherited-stdio",
       "source_id": "daemon-target-replay",
       "test_prefix": "inherited_stdio_spawns_mark_spoke::",
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Inherited stdio and child spoke tracking depend on process launch semantics."
     },
     {
       "id": "daemon-wasm32-wasip1-threads-materialization",
       "source_id": "daemon-target-replay",
       "test_prefix": "wasm32_wasip1_threads_materialization::",
+      "domains": [
+        "daemon",
+        "toolchain",
+        "sysroot"
+      ],
       "reason": "A cold wasm32-wasip1-threads build, daemon stop and PID reap, then a fresh-target warm build must keep the .wasm command artifact shape on every OS the packaged Soldr ships for (soldr#2919)."
     },
     {
       "id": "standalone-native-cc",
       "source_id": "fetch-tools-target-replay",
       "test_prefix": "cli_cc::",
+      "domains": [
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "Compile both direct and CMake projects through the target-native compiler surface."
     },
     {
       "id": "standalone-cross-cc",
       "source_id": "fetch-tools-target-replay",
       "test_prefix": "cli_cc_cross::",
+      "domains": [
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "Compile, link and provision the Apple and MSVC cross compiler surface; host-gated to x86_64 Linux like cli_cc (soldr#3806)."
     },
     {
       "id": "wheel-native-host",
       "source_id": "fetch-tools-target-replay",
       "test_prefix": "cli_wheel::",
+      "domains": [
+        "wheel"
+      ],
       "reason": "The four compact wheel tests cover native host defaults, aliases, tags, and argument forwarding."
     },
     {
       "id": "doctor-native-host",
       "source_id": "toolchain-target-replay",
       "test_prefix": "cli_doctor::",
+      "domains": [
+        "toolchain",
+        "sysroot"
+      ],
       "reason": "Doctor reads target-native components, targets, broker state, and host probes."
     },
     {
       "id": "optimize-native-host",
       "source_id": "toolchain-target-replay",
       "test_prefix": "cli_optimize::",
+      "domains": [
+        "toolchain",
+        "platform"
+      ],
       "reason": "Optimization selects platform-specific host integrations and Defender behavior."
     },
     {
       "id": "rustup-target-add",
       "source_id": "toolchain-target-replay",
       "test_name": "cli_toolchain::rustup_passthrough_injects_toolchain_for_target_add",
+      "domains": [
+        "toolchain"
+      ],
       "reason": "Prove target-native rustup invocation and pinned-toolchain injection."
     },
     {
       "id": "toolchain-link-shims",
       "source_id": "toolchain-target-replay",
       "test_name": "cli_toolchain::toolchain_link_writes_every_routed_tool_into_shim_dir",
+      "domains": [
+        "core",
+        "toolchain"
+      ],
       "reason": "Shim contents and executable paths vary by target OS."
     },
     {
       "id": "toolchain-doctor-native",
       "source_id": "toolchain-target-replay",
       "test_prefix": "cli_toolchain_doctor::",
+      "domains": [
+        "toolchain",
+        "sysroot"
+      ],
       "reason": "Toolchain doctor reports target-native host and filesystem probes."
     },
     {
@@ -967,12 +1255,20 @@
         "x86_64-pc-windows-msvc",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "sysroot",
+        "toolchain"
+      ],
       "reason": "MSVC discovery is meaningful only on native Windows MSVC targets."
     },
     {
       "id": "rustup-child-exit",
       "source_id": "toolchain-target-replay",
       "test_prefix": "rustup_child_exit_guard::",
+      "domains": [
+        "toolchain",
+        "platform"
+      ],
       "reason": "Exact child exit behavior must survive native process launch."
     },
     {
@@ -983,6 +1279,10 @@
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
+      ],
+      "domains": [
+        "cache",
+        "platform"
       ],
       "reason": "Defender exclusion behavior is Windows-specific."
     },
@@ -998,6 +1298,10 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Executable mode preservation is a Unix filesystem contract."
     },
     {
@@ -1012,18 +1316,30 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Symlink recreation and target identity differ across Unix filesystems."
     },
     {
       "id": "save-long-native-path",
       "source_id": "toolchain-target-replay",
       "test_name": "save_roundtrip::save_and_delta_support_long_cache_paths",
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Long path handling must be exercised on each native filesystem."
     },
     {
       "id": "save-mtime-precision",
       "source_id": "toolchain-target-replay",
       "test_name": "save_roundtrip::cache_mtimes_restore_nanosecond_precision",
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Timestamp precision and restoration depend on the native filesystem."
     },
     {
@@ -1038,6 +1354,10 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "cache",
+        "platform"
+      ],
       "reason": "Cook archive extraction must retain executable mode on Unix targets."
     },
     {
@@ -1049,6 +1369,10 @@
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
       ],
+      "domains": [
+        "daemon",
+        "platform"
+      ],
       "reason": "Validate Windows named-pipe peer identity on each Windows target."
     },
     {
@@ -1059,6 +1383,11 @@
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
         "aarch64-pc-windows-msvc"
+      ],
+      "domains": [
+        "daemon",
+        "cache",
+        "cargo"
       ],
       "reason": "Round-trip a long rustc argv through zccache's Windows spill response file and rustc's one-argument-per-line reader (soldr#4163)."
     },
@@ -1074,6 +1403,11 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "daemon",
+        "cache",
+        "platform"
+      ],
       "reason": "Exercise target-native executable probing through the embedded compiler service."
     },
     {
@@ -1088,6 +1422,11 @@
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
       ],
+      "domains": [
+        "daemon",
+        "cache",
+        "platform"
+      ],
       "reason": "A dangling symlink inside a retired cache store is purged (the link, not its target) without pinning the store; exercises Unix link semantics (soldr#3365)."
     },
     {
@@ -1101,6 +1440,11 @@
         "aarch64-unknown-linux-gnu",
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl"
+      ],
+      "domains": [
+        "cargo",
+        "cache",
+        "platform"
       ],
       "reason": "Unix hardlink inode ownership and permissions must survive a direct real compiler overwrite without changing the protected cache blob."
     }

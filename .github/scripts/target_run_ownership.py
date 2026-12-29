@@ -101,6 +101,12 @@ class SelectorCount:
 
 
 @dataclass(frozen=True)
+class SelectorMatches:
+    selector: ReplaySelector
+    matches: frozenset[InventoryTest]
+
+
+@dataclass(frozen=True)
 class DeclaredTest:
     name: str
     attributes: str
@@ -128,6 +134,61 @@ class SourceClassification:
         )
 
 
+class SelectorDomain(Enum):
+    CORE = "core"
+    TOOLCHAIN = "toolchain"
+    SYSROOT = "sysroot"
+    PLATFORM = "platform"
+    BROKER = "broker"
+    DAEMON = "daemon"
+    CARGO = "cargo"
+    WHEEL = "wheel"
+    CACHE = "cache"
+
+
+# stringly: edge
+def _valid_selector_domains() -> frozenset[str]:
+    return frozenset(member.value for member in SelectorDomain)
+
+
+VALID_SELECTOR_DOMAINS: frozenset[str] = _valid_selector_domains()
+
+
+def parse_selector_domain(raw: str) -> SelectorDomain:
+    for member in SelectorDomain:
+        if member.value == raw:
+            return member
+    raise ValueError(
+        f"unknown selector domain: {raw!r}; "
+        f"expected one of {sorted(VALID_SELECTOR_DOMAINS)}"
+    )
+
+
+def parse_domains_csv(raw: str | None) -> frozenset[SelectorDomain]:
+    if raw is None or not raw.strip():
+        return frozenset()
+    domains: set[SelectorDomain] = set()
+    for token in raw.split(","):
+        cleaned = token.strip()
+        if not cleaned:
+            raise ValueError(f"empty domain token in --domains: {raw!r}")
+        domains.add(parse_selector_domain(cleaned))
+    return frozenset(domains)
+
+
+def parse_selector_domains(value: object, label: str) -> tuple[SelectorDomain, ...]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{label} must be a non-empty array")
+    raw_items = cast(list[object], value)
+    domains = tuple(
+        parse_selector_domain(_require_nonempty_string(item, f"{label}[{index}]"))
+        for index, item in enumerate(raw_items)
+    )
+    if len(set(domains)) != len(domains):
+        raise ValueError(f"{label} contains duplicates")
+    return domains
+
+
 @dataclass(frozen=True)
 class ReplaySelector:
     id: str
@@ -136,6 +197,7 @@ class ReplaySelector:
     test_name: str | None = None
     test_prefix: str | None = None
     targets: tuple[str, ...] | None = None
+    domains: tuple[SelectorDomain, ...] = (SelectorDomain.CORE,)
 
     def applies_to(self, target: str) -> bool:
         return self.targets is None or target in self.targets
@@ -391,6 +453,7 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
             "test_name",
             "test_prefix",
             "targets",
+            "domains",
             "reason",
         }
         extra = set(raw) - allowed
@@ -440,6 +503,11 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
             raise ValueError(
                 f"{label} selector {pattern!r} is outside classified source {source_id}"
             )
+        domains = (
+            parse_selector_domains(raw["domains"], f"{label}.domains")
+            if "domains" in raw
+            else (SelectorDomain.CORE,)
+        )
         selector = ReplaySelector(
             selector_id,
             source,
@@ -447,6 +515,7 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
             test_name,
             test_prefix,
             _parse_targets(raw.get("targets"), f"{label}.targets"),
+            domains,
         )
         for earlier in selectors:
             if _selector_patterns_overlap(earlier, selector):
@@ -527,7 +596,12 @@ def _inventory_tests(payload: object) -> tuple[InventoryTest, ...]:
     return tuple(sorted(tests))
 
 
-def build_filter_expression(manifest: OwnershipManifest, target: str) -> str:
+def build_filter_expression(
+    manifest: OwnershipManifest,
+    target: str,
+    *,
+    domains: frozenset[SelectorDomain] = frozenset(),
+) -> str:
     """The ownership filter expression, without a nextest inventory.
 
     ``build_selection`` needs a real ``nextest list`` inventory only to
@@ -543,50 +617,88 @@ def build_filter_expression(manifest: OwnershipManifest, target: str) -> str:
     not dropped: it still runs after the guest reports back, against the
     ``nextest list`` JSON the guest itself produced, via ``build_selection``.
     """
-    selectors = tuple(
+    applicable = tuple(
         selector for selector in manifest.selectors if selector.applies_to(target)
     )
-    if not selectors:
+    if not applicable:
         raise ValueError(
             f"target-run ownership selects no selectors for target {target}; "
             "the filter would replay nothing"
         )
+    if domains:
+        effective_domains = domains | frozenset({SelectorDomain.CORE})
+        selectors = tuple(
+            selector
+            for selector in applicable
+            if not effective_domains.isdisjoint(selector.domains)
+        )
+        if not selectors:
+            raise ValueError(
+                f"target-run ownership selects no selectors for target {target} "
+                "for the requested domains; the filter would replay nothing"
+            )
+    else:
+        selectors = applicable
     return " | ".join(selector.filter_expression() for selector in selectors)
 
 
 def build_selection(
-    manifest: OwnershipManifest, inventory: object, target: str
+    manifest: OwnershipManifest,
+    inventory: object,
+    target: str,
+    *,
+    domains: frozenset[SelectorDomain] = frozenset(),
 ) -> Selection:
-    selectors = tuple(
+    all_target_selectors = tuple(
         selector for selector in manifest.selectors if selector.applies_to(target)
     )
     tests = _inventory_tests(inventory)
-    selected: set[InventoryTest] = set()
-    selector_counts: list[SelectorCount] = []
-    for selector in selectors:
-        matches = {
+    validated: set[InventoryTest] = set()
+    matches_by_selector: list[SelectorMatches] = []
+    for selector in all_target_selectors:
+        matches = frozenset(
             test
             for test in tests
             if selector.matches(test.package, test.binary, test.name)
-        }
+        )
         if not matches:
             raise ValueError(
                 f"target-run selector {selector.id!r} matched no tests for target {target}; "
                 "the selector is stale or the archive lost required native coverage"
             )
-        overlap = selected.intersection(matches)
+        overlap = validated.intersection(matches)
         if overlap:
             example = sorted(overlap)[0].test_id()
             raise ValueError(
                 f"target-run selector {selector.id!r} overlaps an earlier selector at {example}"
             )
-        selected.update(matches)
-        selector_counts.append(SelectorCount(selector.id, len(matches)))
+        validated.update(matches)
+        matches_by_selector.append(SelectorMatches(selector, matches))
+
+    if domains:
+        effective_domains = domains | frozenset({SelectorDomain.CORE})
+        active_matches = tuple(
+            entry
+            for entry in matches_by_selector
+            if not effective_domains.isdisjoint(entry.selector.domains)
+        )
+    else:
+        active_matches = tuple(matches_by_selector)
+
+    selected: set[InventoryTest] = set()
+    selector_counts: list[SelectorCount] = []
+    active_selectors: list[ReplaySelector] = []
+    for entry in active_matches:
+        selected.update(entry.matches)
+        selector_counts.append(SelectorCount(entry.selector.id, len(entry.matches)))
+        active_selectors.append(entry.selector)
     if not selected:
         raise ValueError(f"target-run ownership selects zero tests for target {target}")
 
     test_ids = tuple(test.test_id() for test in sorted(selected))
-    expression = " | ".join(selector.filter_expression() for selector in selectors)
+    expression = " | ".join(
+        selector.filter_expression() for selector in active_selectors
+    )
     return Selection(
         target=target,
         discovered_count=len(tests),
@@ -1014,6 +1126,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target")
     parser.add_argument("--filter-output", type=Path)
     parser.add_argument("--github-summary", type=Path)
+    parser.add_argument(
+        "--domains",
+        default="",
+        help=(
+            "optional comma-separated selector domains to narrow native "
+            "replay (core is always included; empty selects all owned "
+            "selectors for the target)"
+        ),
+    )
     parser.add_argument("--check-source-only", action="store_true")
     parser.add_argument(
         "--filter-only",
@@ -1027,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    requested_domains = parse_domains_csv(args.domains)
 
     manifest = load_manifest(args.manifest)
     validate_source_ownership(manifest, args.repo_root)
@@ -1035,9 +1157,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.filter_only:
         if args.target is None or args.filter_output is None:
             parser.error("--filter-only requires --target and --filter-output")
-        expression = build_filter_expression(manifest, args.target)
+        expression = build_filter_expression(
+            manifest, args.target, domains=requested_domains
+        )
         write_filter(args.filter_output, expression)
-        print(f"target-run ownership (filter-only): target={args.target}")
+        domain_note = (
+            f" domains={','.join(sorted(d.value for d in requested_domains))}"
+            if requested_domains
+            else ""
+        )
+        print(f"target-run ownership (filter-only): target={args.target}{domain_note}")
         return 0
     if args.list_json is None or args.target is None or args.filter_output is None:
         parser.error("selection requires --list-json, --target, and --filter-output")
@@ -1045,15 +1174,23 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(inventory, dict):
         raise ValueError("nextest list JSON must be an object")
     selection = build_selection(
-        manifest, cast(dict[str, object], inventory), args.target
+        manifest,
+        cast(dict[str, object], inventory),
+        args.target,
+        domains=requested_domains,
     )
     write_filter(args.filter_output, selection.filter_expression)
     if args.github_summary is not None:
         append_summary(args.github_summary, selection)
+    domain_note = (
+        f" domains={','.join(sorted(d.value for d in requested_domains))}"
+        if requested_domains
+        else ""
+    )
     print(
         "target-run ownership: "
         f"target={selection.target} discovered={selection.discovered_count} "
-        f"selected={selection.selected_count}"
+        f"selected={selection.selected_count}{domain_note}"
     )
     return 0
 

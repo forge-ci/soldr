@@ -55,6 +55,7 @@ class Selector:
     test_name: str | None = None
     test_prefix: str | None = None
     targets: tuple[str, ...] | None = None
+    domains: tuple[str, ...] | None = None
 
     def payload(self) -> object:
         result = {
@@ -67,7 +68,9 @@ class Selector:
         if self.test_prefix is not None:
             result["test_prefix"] = self.test_prefix
         if self.targets is not None:
-            return {**result, "targets": list(self.targets)}
+            result = {**result, "targets": list(self.targets)}
+        if self.domains is not None:
+            result = {**result, "domains": list(self.domains)}
         return result
 
 
@@ -108,6 +111,7 @@ def selector(
     test_name: str | None = None,
     test_prefix: str | None = None,
     targets: list[str] | None = None,
+    domains: list[str] | None = None,
 ) -> Selector:
     return Selector(
         selector_id,
@@ -115,6 +119,7 @@ def selector(
         test_name,
         test_prefix,
         None if targets is None else tuple(targets),
+        None if domains is None else tuple(domains),
     )
 
 
@@ -902,6 +907,397 @@ class TargetRunOwnershipTests(unittest.TestCase):
             content = filter_output.read_text(encoding="utf-8")
             self.assertTrue(content.strip())
             self.assertIn("package(", content)
+
+    def test_valid_selector_domains_vocabulary_matches_closed_enum(self) -> None:
+        expected = frozenset(
+            {
+                "core",
+                "toolchain",
+                "sysroot",
+                "platform",
+                "broker",
+                "daemon",
+                "cargo",
+                "wheel",
+                "cache",
+            }
+        )
+        self.assertEqual(ownership.VALID_SELECTOR_DOMAINS, expected)
+        self.assertFalse(issubclass(ownership.SelectorDomain, str))
+        self.assertEqual(
+            frozenset(member.value for member in ownership.SelectorDomain),
+            expected,
+        )
+
+    def test_parse_manifest_validates_selector_domains_and_rejects_invalid(
+        self,
+    ) -> None:
+        valid = manifest(
+            classification(
+                "sysroot-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc"],
+            ),
+            selectors=[
+                selector(
+                    "standalone-cc",
+                    "sysroot-native",
+                    test_prefix="cli_cc::",
+                    domains=["sysroot", "toolchain"],
+                )
+            ],
+        )
+        parsed = ownership.parse_manifest(valid)
+        self.assertEqual(
+            parsed.selectors[0].domains,
+            (ownership.SelectorDomain.SYSROOT, ownership.SelectorDomain.TOOLCHAIN),
+        )
+
+        # Unknown domain rejected fail-closed.
+        unknown = manifest(
+            classification(
+                "sysroot-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc"],
+            ),
+            selectors=[
+                selector(
+                    "bad-domain",
+                    "sysroot-native",
+                    test_prefix="cli_cc::",
+                    domains=["sysroot", "bogus"],
+                )
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "unknown selector domain"):
+            ownership.parse_manifest(unknown)
+
+        # Empty domains list rejected.
+        empty = manifest(
+            classification(
+                "sysroot-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc"],
+            ),
+            selectors=[
+                selector(
+                    "empty-domains",
+                    "sysroot-native",
+                    test_prefix="cli_cc::",
+                    domains=[],
+                )
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "non-empty array"):
+            ownership.parse_manifest(empty)
+
+        # Duplicate domains rejected.
+        duplicate = manifest(
+            classification(
+                "sysroot-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc"],
+            ),
+            selectors=[
+                selector(
+                    "dup-domains",
+                    "sysroot-native",
+                    test_prefix="cli_cc::",
+                    domains=["sysroot", "sysroot"],
+                )
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            ownership.parse_manifest(duplicate)
+
+        # Explicit null / non-list domains rejected.
+        raw_null = {
+            "schema_version": 2,
+            "policy_issue": "soldr#2999",
+            "source_classifications": [
+                classification(
+                    "sysroot-native",
+                    "soldr-cli",
+                    "integration",
+                    "target-replay",
+                    modules=["cli_cc"],
+                ).payload()
+            ],
+            "replay_selectors": [
+                {
+                    "id": "null-domains",
+                    "source_id": "sysroot-native",
+                    "test_prefix": "cli_cc::",
+                    "domains": None,
+                    "reason": "test",
+                }
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "non-empty array"):
+            ownership.parse_manifest(raw_null)
+
+    def test_parse_domains_csv_rejects_unknown_and_empty_tokens(self) -> None:
+        self.assertEqual(ownership.parse_domains_csv(None), frozenset())
+        self.assertEqual(ownership.parse_domains_csv(""), frozenset())
+        self.assertEqual(ownership.parse_domains_csv("   "), frozenset())
+        self.assertEqual(
+            ownership.parse_domains_csv("sysroot, toolchain"),
+            frozenset(
+                {ownership.SelectorDomain.SYSROOT, ownership.SelectorDomain.TOOLCHAIN}
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "unknown selector domain"):
+            ownership.parse_domains_csv("sysroot,nope")
+        with self.assertRaisesRegex(ValueError, "empty domain"):
+            ownership.parse_domains_csv("sysroot,,core")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        with self.assertRaisesRegex(ValueError, "unknown selector domain"):
+            ownership.main(
+                [
+                    "--manifest",
+                    str(repo_root / "ci" / "target-run-ownership.json"),
+                    "--repo-root",
+                    str(repo_root),
+                    "--check-source-only",
+                    "--domains",
+                    "unknown_domain",
+                ]
+            )
+
+    def test_omitted_or_empty_domains_behaves_identically_to_full_selection(
+        self,
+    ) -> None:
+        declared = manifest(
+            classification(
+                "platform-native", "soldr-platform", "soldr_platform", "target-replay"
+            ),
+            classification(
+                "tools-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc", "cli_wheel"],
+            ),
+            selectors=[
+                selector(
+                    "platform-core",
+                    "platform-native",
+                    test_prefix="platform::",
+                    domains=["core", "platform"],
+                ),
+                selector(
+                    "sysroot-cc",
+                    "tools-native",
+                    test_prefix="cli_cc::",
+                    domains=["sysroot", "toolchain"],
+                ),
+                selector(
+                    "wheel-host",
+                    "tools-native",
+                    test_prefix="cli_wheel::",
+                    domains=["wheel"],
+                ),
+            ],
+        )
+        discovered = inventory(
+            suite("soldr-platform", "soldr_platform", "platform::host_ok"),
+            suite("soldr-cli", "integration", "cli_cc::compiles", "cli_wheel::builds"),
+        )
+        parsed = ownership.parse_manifest(declared)
+
+        default_sel = ownership.build_selection(
+            parsed, discovered, "x86_64-unknown-linux-gnu"
+        )
+        empty_sel = ownership.build_selection(
+            parsed,
+            discovered,
+            "x86_64-unknown-linux-gnu",
+            domains=frozenset(),
+        )
+        self.assertEqual(default_sel, empty_sel)
+        self.assertEqual(default_sel.selected_count, 3)
+
+    def test_domains_narrowing_includes_core_floor_and_preserves_stale_detection(
+        self,
+    ) -> None:
+        declared = manifest(
+            classification(
+                "platform-native", "soldr-platform", "soldr_platform", "target-replay"
+            ),
+            classification(
+                "tools-native",
+                "soldr-cli",
+                "integration",
+                "target-replay",
+                modules=["cli_cc", "cli_wheel"],
+            ),
+            selectors=[
+                selector(
+                    "platform-core",
+                    "platform-native",
+                    test_prefix="platform::",
+                    domains=["core", "platform"],
+                ),
+                selector(
+                    "sysroot-cc",
+                    "tools-native",
+                    test_prefix="cli_cc::",
+                    domains=["sysroot", "toolchain"],
+                ),
+                selector(
+                    "wheel-host",
+                    "tools-native",
+                    test_prefix="cli_wheel::",
+                    domains=["wheel"],
+                ),
+            ],
+        )
+        parsed = ownership.parse_manifest(declared)
+        discovered = inventory(
+            suite("soldr-platform", "soldr_platform", "platform::host_ok"),
+            suite("soldr-cli", "integration", "cli_cc::compiles", "cli_wheel::builds"),
+        )
+
+        narrowed = ownership.build_selection(
+            parsed,
+            discovered,
+            "x86_64-unknown-linux-gnu",
+            domains=frozenset({ownership.SelectorDomain.SYSROOT}),
+        )
+        self.assertEqual(
+            narrowed.test_ids,
+            (
+                "soldr-cli::integration::cli_cc::compiles",
+                "soldr-platform::soldr_platform::platform::host_ok",
+            ),
+        )
+        self.assertNotIn("cli_wheel", narrowed.filter_expression)
+        self.assertEqual(
+            narrowed.filter_expression,
+            ownership.build_filter_expression(
+                parsed,
+                "x86_64-unknown-linux-gnu",
+                domains=frozenset({ownership.SelectorDomain.SYSROOT}),
+            ),
+        )
+
+        # Stale selector in an UNREQUESTED domain must still fail closed!
+        stale_inventory = inventory(
+            suite("soldr-platform", "soldr_platform", "platform::host_ok"),
+            suite("soldr-cli", "integration", "cli_cc::compiles"),
+        )
+        with self.assertRaisesRegex(ValueError, "wheel-host.*matched no tests"):
+            ownership.build_selection(
+                parsed,
+                stale_inventory,
+                "x86_64-unknown-linux-gnu",
+                domains=frozenset({ownership.SelectorDomain.SYSROOT}),
+            )
+
+    def test_main_cli_domains_narrows_filter_output(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as temporary:
+            full_filter = Path(temporary) / "full.txt"
+            sysroot_filter = Path(temporary) / "sysroot.txt"
+
+            rc_full = ownership.main(
+                [
+                    "--manifest",
+                    str(repo_root / "ci" / "target-run-ownership.json"),
+                    "--repo-root",
+                    str(repo_root),
+                    "--filter-only",
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--filter-output",
+                    str(full_filter),
+                ]
+            )
+            rc_sysroot = ownership.main(
+                [
+                    "--manifest",
+                    str(repo_root / "ci" / "target-run-ownership.json"),
+                    "--repo-root",
+                    str(repo_root),
+                    "--filter-only",
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--domains",
+                    "sysroot",
+                    "--filter-output",
+                    str(sysroot_filter),
+                ]
+            )
+
+            self.assertEqual(rc_full, 0)
+            self.assertEqual(rc_sysroot, 0)
+            full_text = full_filter.read_text(encoding="utf-8").strip()
+            sysroot_text = sysroot_filter.read_text(encoding="utf-8").strip()
+            self.assertTrue(sysroot_text)
+            self.assertLess(len(sysroot_text), len(full_text))
+            self.assertIn("soldr-platform", sysroot_text)
+            self.assertIn("cli_cc::", sysroot_text)
+            self.assertNotIn("cli_wheel::", sysroot_text)
+
+    def test_repository_manifest_declares_valid_domains_and_core_floor_per_target(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        raw_manifest = json.loads(
+            (repo_root / "ci" / "target-run-ownership.json").read_text(encoding="utf-8")
+        )
+        missing_domains = [
+            entry["id"]
+            for entry in raw_manifest["replay_selectors"]
+            if "domains" not in entry
+            or not isinstance(entry["domains"], list)
+            or not entry["domains"]
+        ]
+        self.assertEqual(
+            missing_domains,
+            [],
+            "every replay_selectors entry in ci/target-run-ownership.json must declare non-empty domains",
+        )
+
+        declared = ownership.parse_manifest(raw_manifest)
+        contract = ownership._load_canonical_targets(repo_root)
+        self.assertTrue(contract.replayed)
+        for target in sorted(contract.replayed):
+            core_selectors = [
+                sel
+                for sel in declared.selectors
+                if sel.applies_to(target)
+                and ownership.SelectorDomain.CORE in sel.domains
+            ]
+            self.assertTrue(
+                core_selectors,
+                f"canonical replayed target {target} has no core selector",
+            )
+
+    def test_target_run_workflow_wires_optional_selector_domains_input(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        workflow = (
+            repo_root / ".github" / "workflows" / "_ci-target-run.yml"
+        ).read_text(encoding="utf-8")
+        self.assertRegex(
+            workflow,
+            r"(?ms)^      selector_domains:\n"
+            r"        type: string\n"
+            r"        required: false\n"
+            r'        default: ""',
+        )
+        self.assertIn("SELECTOR_DOMAINS: ${{ inputs.selector_domains }}", workflow)
+        self.assertIn("--domains", workflow)
+        self.assertIn('"$SELECTOR_DOMAINS"', workflow)
 
 
 if __name__ == "__main__":
