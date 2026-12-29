@@ -1,6 +1,17 @@
 use super::*;
 use std::fs::{File, FileTimes};
 
+fn seed_for_test(
+    root: &Path,
+    store: &Path,
+    channel: &str,
+    triple: &str,
+    libraries: &[PathBuf],
+) -> std::io::Result<()> {
+    let lock = gc::lock_key(store)?;
+    seed_store(root, store, channel, triple, libraries, &lock)
+}
+
 fn candidate(root: &Path, key: &str, names: &[&str], bytes: &str) -> PathBuf {
     let store = root.join(format!("nightly-host-{key}"));
     let release = store.join("nightly-host/release");
@@ -8,7 +19,8 @@ fn candidate(root: &Path, key: &str, names: &[&str], bytes: &str) -> PathBuf {
     std::fs::write(release.join(".cargo-lock"), []).unwrap();
     std::fs::write(release.join(".fingerprint/dep/lib-dep"), bytes).unwrap();
     let paths: Vec<_> = names.iter().map(PathBuf::from).collect();
-    record_libraries(&store, &paths).unwrap();
+    let lock = gc::lock_key(&store).unwrap();
+    record_libraries(&store, &paths, &lock).unwrap();
     std::fs::write(store.join(".last-used"), []).unwrap();
     std::fs::create_dir_all(store.join(".soldr-links")).unwrap();
     store
@@ -24,7 +36,7 @@ fn seed_prefers_shared_libraries_then_recency_and_preserves_timestamps() {
     let best = candidate(tmp.path(), "best", &["one", "two"], "best");
     candidate(tmp.path(), "newer", &["one"], "newer");
     let new = tmp.path().join("nightly-host-new");
-    seed_store(
+    seed_for_test(
         tmp.path(),
         &new,
         "nightly",
@@ -69,7 +81,7 @@ fn seed_skips_busy_stores_and_other_toolchains_and_keeps_existing_destination() 
     let other = tmp.path().join("nightly-other-host-other");
     std::fs::create_dir_all(&other).unwrap();
     let new = tmp.path().join("nightly-host-new");
-    seed_store(
+    seed_for_test(
         tmp.path(),
         &new,
         "nightly",
@@ -78,10 +90,10 @@ fn seed_skips_busy_stores_and_other_toolchains_and_keeps_existing_destination() 
     )
     .unwrap();
     assert_eq!(seeded_bytes(&new), "ready");
-    seed_store(tmp.path(), &new, "nightly", "host", &["two".into()]).unwrap();
+    seed_for_test(tmp.path(), &new, "nightly", "host", &["two".into()]).unwrap();
     assert_eq!(seeded_bytes(&new), "ready");
     let absent = tmp.path().join("another-host-new");
-    seed_store(tmp.path(), &absent, "another", "host", &[]).unwrap();
+    seed_for_test(tmp.path(), &absent, "another", "host", &[]).unwrap();
     assert!(!absent.exists());
 }
 
@@ -97,7 +109,7 @@ fn seed_uses_newest_store_when_overlap_ties_and_recognizes_legacy_libraries() {
         .unwrap();
     candidate(tmp.path(), "newest", &["one"], "newest");
     let new = tmp.path().join("nightly-host-new");
-    seed_store(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
+    seed_for_test(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
     assert_eq!(seeded_bytes(&new), "newest");
     let legacy = tmp.path().join("legacy/nightly-host/release");
     std::fs::create_dir_all(&legacy).unwrap();
@@ -114,10 +126,12 @@ fn seeded_store_has_its_own_gc_lifetime() {
     std::fs::create_dir_all(&root).unwrap();
     let source = candidate(&root, "source", &["one"], "source");
     let new = root.join("nightly-host-new");
-    seed_store(&root, &new, "nightly", "host", &["one".into()]).unwrap();
+    seed_for_test(&root, &new, "nightly", "host", &["one".into()]).unwrap();
     let target = tmp.path().join("target");
     super::super::link_libraries_dir(&target, &new).unwrap();
-    gc::register_link(&target, &new).unwrap();
+    let new_lock = gc::lock_key(&new).unwrap();
+    gc::register_link(&target, &new, &new_lock).unwrap();
+    drop(new_lock);
     assert!(source.join(".last-used").is_file());
     assert!(new.join(".last-used").is_file());
     assert_eq!(
@@ -186,7 +200,7 @@ fn legacy_store_can_seed_a_new_target_aware_key() {
     std::fs::rename(wrong.join("nightly-host"), wrong.join("nightly-other")).unwrap();
     std::fs::rename(wrong, tmp.path().join("nightly-fedcba9876543210")).unwrap();
     let new = tmp.path().join("nightly-host-new");
-    seed_store(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
+    seed_for_test(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
     assert_eq!(seeded_bytes(&new), "legacy");
 }
 
@@ -211,7 +225,7 @@ fn seeded_scripts_rerun_to_refresh_absolute_output_paths() {
     )
     .unwrap();
     let new = tmp.path().join("nightly-host-new");
-    seed_store(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
+    seed_for_test(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
     let fingerprints = new.join("nightly-host/release/.fingerprint/dep");
     assert!(!fingerprints
         .join("run-build-script-build-script-build")
@@ -235,7 +249,7 @@ fn seed_preserves_internal_output_links_and_rejects_external_links() {
         return; // Unprivileged hosts may not create links.
     }
     let new = tmp.path().join("nightly-host-new");
-    seed_store(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
+    seed_for_test(tmp.path(), &new, "nightly", "host", &["one".into()]).unwrap();
     assert_eq!(
         std::fs::read_to_string(new.join("alias")).unwrap(),
         "source"
@@ -251,7 +265,25 @@ fn seed_preserves_internal_output_links_and_rejects_external_links() {
         .unwrap();
     let staging = tmp.path().join("staging");
     std::fs::create_dir_all(&staging).unwrap();
-    assert!(copy_tree(&source, &staging, &source, &tmp.path().join("final")).is_err());
+    let final_dir = tmp.path().join("final");
+    let allowed = BTreeSet::new();
+    let ctx = SeedTreeContext {
+        donor_root: DonorStoreRoot::new(&source),
+        staging_root: StagingStoreRoot::new(&staging),
+        final_root: FinalStoreRoot::new(&final_dir),
+        allowed_libraries: &allowed,
+        reflink: VolumeReflinkState::new(),
+    };
+    let lease = DonorSnapshotLease::try_acquire(&source).unwrap();
+    assert!(copy_tree_with_context(&ctx, &lease).is_err());
+}
+
+fn stamp_donor_libraries(donor: &Path, libs: &[&str]) {
+    let paths: Vec<PathBuf> = libs.iter().map(PathBuf::from).collect();
+    let donor_lock = gc::lock_key(donor).unwrap();
+    record_libraries(donor, &paths, &donor_lock).unwrap();
+    drop(donor_lock);
+    std::fs::write(donor.join(".last-used"), []).unwrap();
 }
 
 /// LINT-05 (soldr#5767): `seed_store` must seed modern `cargo-dylint 6.6`
@@ -284,14 +316,12 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     )
     .unwrap();
     std::fs::write(legacy_fp.join("lib-dep"), "warm-legacy").unwrap();
-    record_libraries(&donor, &[PathBuf::from("dylints/soldr_dylints")]).unwrap();
-    std::fs::write(donor.join(".last-used"), []).unwrap();
+    stamp_donor_libraries(&donor, &["dylints/soldr_dylints"]);
 
     let new = tmp
         .path()
         .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-2222222222222222");
-    // Pass a host-qualified channel to also verify LINT-03 canonicalization in seed_store.
-    seed_store(
+    seed_for_test(
         tmp.path(),
         &new,
         "nightly-2026-11-13-x86_64-unknown-linux-gnu",
@@ -329,15 +359,10 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     let shared_release = busy_donor.join("shared/release");
     std::fs::create_dir_all(&shared_release).unwrap();
     std::fs::write(shared_release.join(".cargo-lock"), []).unwrap();
-    record_libraries(
+    stamp_donor_libraries(
         &busy_donor,
-        &[
-            PathBuf::from("dylints/soldr_dylints"),
-            PathBuf::from("dylints/extra_lint"),
-        ],
-    )
-    .unwrap();
-    std::fs::write(busy_donor.join(".last-used"), []).unwrap();
+        &["dylints/soldr_dylints", "dylints/extra_lint"],
+    );
     let busy_lock = File::options()
         .read(true)
         .write(true)
@@ -348,7 +373,7 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     let new_2 = tmp
         .path()
         .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-4444444444444444");
-    seed_store(
+    seed_for_test(
         tmp.path(),
         &new_2,
         "nightly-2026-11-13",
@@ -361,4 +386,181 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     .unwrap();
     assert!(new_2.join("soldr_dylints/release").is_dir());
     assert!(!new_2.join("shared").exists());
+}
+
+/// ADV5-03 + ST-03 RED -> GREEN: on ext4 (`EOPNOTSUPP` / `ErrorKind::Unsupported`),
+/// `VolumeReflinkState` latches copy-only after the FIRST attempt (1 attempt
+/// across 20 files, zero thrash), unlinks any partial destination left by a
+/// failed reflink before falling back to copy, and makes read-only donor files
+/// writable in the seeded store. Meanwhile `InvalidInput` (`EINVAL` / btrfs
+/// `FS_NOCOW_FL`) and transient errors do NOT latch the volume off.
+#[test]
+fn adv5_03_ext4_reflink_latch_stops_after_first_unsupported_and_makes_files_writable() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let donor = tmp.path().join("donor");
+    let staging = tmp.path().join("staging");
+    let final_dir = tmp.path().join("final");
+    let deps_dir = donor.join("shared/release/deps");
+    std::fs::create_dir_all(&deps_dir).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    for i in 0..20 {
+        let f = deps_dir.join(format!("dep_{i:02}.rlib"));
+        std::fs::write(&f, format!("payload-{i}")).unwrap();
+        let mut perms = std::fs::metadata(&f).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&f, perms).unwrap();
+    }
+
+    let allowed = BTreeSet::new();
+    let ctx = SeedTreeContext {
+        donor_root: DonorStoreRoot::new(&donor),
+        staging_root: StagingStoreRoot::new(&staging),
+        final_root: FinalStoreRoot::new(&final_dir),
+        allowed_libraries: &allowed,
+        reflink: VolumeReflinkState::new(),
+    };
+    copy_tree_inner(&donor, &staging, &ctx, &|_src, dst| {
+        // Leave a partial empty file behind before returning Unsupported (ext4 EOPNOTSUPP).
+        std::fs::write(dst, b"partial-junk")?;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "simulated ext4 EOPNOTSUPP",
+        ))
+    })
+    .unwrap();
+
+    assert_eq!(
+        ctx.reflink.reflink_attempts(),
+        1,
+        "ADV5-03: ext4 UnsupportedOnVolume must latch after 1 attempt across 20 files"
+    );
+    assert!(ctx.reflink.is_volume_unsupported());
+    for i in 0..20 {
+        let seeded = staging.join(format!("shared/release/deps/dep_{i:02}.rlib"));
+        assert_eq!(
+            std::fs::read_to_string(&seeded).unwrap(),
+            format!("payload-{i}")
+        );
+        assert!(
+            !std::fs::metadata(&seeded).unwrap().permissions().readonly(),
+            "ADV5-03: seeded file must be writable even when donor was read-only"
+        );
+    }
+
+    // Verify IneligibleFile (EINVAL / FS_NOCOW_FL) and Transient do NOT latch volume off.
+    let state = VolumeReflinkState::new();
+    state.record_error(classify_reflink_error(&std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "btrfs nocow",
+    )));
+    assert!(
+        state.should_try_reflink(),
+        "ST-02/ST-03: single IneligibleFile must NOT disable reflink for volume"
+    );
+    state.record_error(classify_reflink_error(&std::io::Error::new(
+        std::io::ErrorKind::Interrupted,
+        "transient EINTR",
+    )));
+    assert!(
+        state.should_try_reflink(),
+        "ST-02/ST-03: transient error must NOT disable reflink for volume"
+    );
+    state.record_error(classify_reflink_error(&std::io::Error::new(
+        std::io::ErrorKind::CrossesDevices,
+        "EXDEV",
+    )));
+    assert!(
+        !state.should_try_reflink(),
+        "ST-03: CrossesDevices must latch volume reflink off"
+    );
+}
+
+/// ADV5-02 RED -> GREEN: `seed_store` skips donor `.soldr-source-digest-*`
+/// markers, skips foreign compiled `.so`s not in the destination library set,
+/// skips dangling symlinks instead of aborting, and skips donors locked by
+/// `gc::lock_key` or holding `debug/.cargo-build-lock`.
+#[test]
+fn adv5_02_seed_strips_freshness_stamps_foreign_so_dangling_links_and_respects_locks() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let donor = candidate(tmp.path(), "donor", &["keep_lint", "foreign_lint"], "warm");
+    let release = donor.join("nightly-host/release");
+    std::fs::write(
+        donor.join("nightly-host/.soldr-source-digest-keep_lint"),
+        "stale-donor-digest",
+    )
+    .unwrap();
+    std::fs::write(release.join("libforeign_lint@nightly-host.so"), b"foreign").unwrap();
+    std::fs::write(release.join("libkeep_lint@nightly-host.so"), b"keep").unwrap();
+    let _ = crate::platform::fs::links::create(
+        "missing_target_dir",
+        &donor.join("dangling_variant"),
+        true,
+    );
+
+    // Hold exclusive key lock on donor (simulating concurrent gc::prune or
+    // reconcile_store_libraries) -> seed must skip donor instead of racing!
+    let held_key = gc::lock_key(&donor).unwrap();
+    let skipped_dest = tmp.path().join("nightly-host-skipped");
+    seed_for_test(
+        tmp.path(),
+        &skipped_dest,
+        "nightly",
+        "host",
+        &["keep_lint".into()],
+    )
+    .unwrap();
+    assert!(
+        !skipped_dest.exists(),
+        "ADV5-02: seed_store must skip donor held under ExclusiveKeyLock"
+    );
+    drop(held_key);
+
+    // Hold `debug/.cargo-build-lock` on donor -> seed must skip donor!
+    let debug_dir = donor.join("nightly-host/debug");
+    std::fs::create_dir_all(&debug_dir).unwrap();
+    let build_lock_path = debug_dir.join(".cargo-build-lock");
+    std::fs::write(&build_lock_path, []).unwrap();
+    let build_lock_file = File::options()
+        .read(true)
+        .write(true)
+        .open(&build_lock_path)
+        .unwrap();
+    let held_build_lock = kernal_api::platform::fs::try_lock_exclusive(&build_lock_file).unwrap();
+    let skipped_debug = tmp.path().join("nightly-host-skipped-debug");
+    seed_for_test(
+        tmp.path(),
+        &skipped_debug,
+        "nightly",
+        "host",
+        &["keep_lint".into()],
+    )
+    .unwrap();
+    assert!(
+        !skipped_debug.exists(),
+        "ADV5-02: seed_store must skip donor holding debug/.cargo-build-lock"
+    );
+    drop(held_build_lock);
+    drop(build_lock_file);
+
+    // Once donor is idle, seed succeeds, strips freshness stamps & foreign .so,
+    // and tolerates the dangling symlink without aborting.
+    let dest = tmp.path().join("nightly-host-seeded");
+    seed_for_test(tmp.path(), &dest, "nightly", "host", &["keep_lint".into()]).unwrap();
+    assert!(dest.is_dir());
+    assert!(
+        !dest
+            .join("nightly-host/.soldr-source-digest-keep_lint")
+            .exists(),
+        "ADV5-02: donor .soldr-source-digest-* must never leak into seeded store"
+    );
+    assert!(
+        !dest
+            .join("nightly-host/release/libforeign_lint@nightly-host.so")
+            .exists(),
+        "ADV5-02: foreign donor .so must not leak into seeded store"
+    );
+    assert!(dest
+        .join("nightly-host/release/libkeep_lint@nightly-host.so")
+        .is_file());
+    assert!(!dest.join("nightly-host/debug/.cargo-build-lock").exists());
 }

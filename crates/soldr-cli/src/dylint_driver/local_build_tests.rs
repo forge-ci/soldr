@@ -248,3 +248,49 @@ fn shared_driver_cache_hits_on_matching_sha256_and_rejects_corruption() {
             if expected == sha && actual != sha
     ));
 }
+
+/// ADV5-08 RED -> GREEN: concurrent `publish_shared_driver_cache` +
+/// `probe_shared_driver_cache` threads must serialize via `.publish.lock` and
+/// unique nonced temp files, never observing `SharedDriverCacheOutcome::Corrupt`.
+#[test]
+fn adv5_08_concurrent_shared_driver_cache_publish_and_probe_never_tear() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let cache_dir = temp.path().join("shared-cache");
+    let plan = DylintToolchainPlan::identity(
+        "nightly-2026-11-13".into(),
+        "1.97.0-nightly".into(),
+        "feedface1234".into(),
+    );
+    let marker = local_driver_build_marker(&plan, "6.6.0", "x86_64-unknown-linux-gnu");
+    let bin_a = temp.path().join("bin-a");
+    let bin_b = temp.path().join("bin-b");
+    std::fs::write(&bin_a, vec![0xAAu8; 64 * 1024]).unwrap();
+    std::fs::write(&bin_b, vec![0xBBu8; 64 * 1024]).unwrap();
+
+    let mut handles = Vec::new();
+    for worker in 0..4 {
+        let dir = cache_dir.clone();
+        let m = marker.clone();
+        let src = if worker % 2 == 0 {
+            bin_a.clone()
+        } else {
+            bin_b.clone()
+        };
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..15 {
+                publish_shared_driver_cache(&dir, &m, &src).expect("locked publish must succeed");
+                match probe_shared_driver_cache(&dir, &m) {
+                    SharedDriverCacheOutcome::Hit { .. } => {}
+                    other @ SharedDriverCacheOutcome::Miss
+                    | other @ SharedDriverCacheOutcome::Corrupt { .. } => {
+                        panic!("ADV5-08: concurrent probe observed torn state: {other:?}")
+                    }
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert!(cache_dir.join(SHARED_DRIVER_CACHE_LOCK_NAME).is_file());
+}

@@ -1,11 +1,11 @@
 //! Cargo `build-dir-new-layout` (`target/<profile>/build/<pkg>/<hash>/{out,run,fingerprint}`)
-//! sibling seeding and automatic front-door engagement (forge-ci/soldr#5027, #5765).
+//! sibling seeding and automatic front-door engagement (forge-ci/soldr#5027, #5765, #5830).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kernal_api::log::tracing;
 use rayon::prelude::*;
@@ -13,13 +13,25 @@ use rayon::prelude::*;
 use crate::core::SoldrError;
 
 #[cfg(test)]
-pub(super) use super::cook_sibling_seed_auto::resolve_dest_target_root_with_inputs;
+pub(super) use super::cook_sibling_seed_auto::{
+    classify_auto_seed_lane, resolve_dest_target_root_with_inputs, SiblingLanePolicy,
+};
+pub(crate) use super::cook_sibling_seed_auto::{
+    cli_manifest_path, resolve_workspace_root_from_manifest,
+};
 
+use super::cook_sibling_seed::io_ops::{
+    all_dep_info_targets_exist, is_completed_fingerprint_dir, parse_dep_info_full,
+    scan_and_stage_file, stage_relative_symlink, walk_tree_entries_tolerant, FileTransferPolicy,
+    StageFileOutcome, WalkedEntry,
+};
+use super::cook_sibling_seed::types::{
+    normalize_path, CargoHomeDir, LeakScanPolicy, PathLeakMatcher, RewriteSyntax,
+    SeedProfileLockGuard, TargetRewrite, UnitCommitResult, VolumeReflinkLatch,
+};
 use super::cook_sibling_seed::{
-    all_sources_are_registry_or_git_cached, contains_non_target_workspace_bytes_with_finder,
-    infer_cargo_home_raw, is_not_found_err, normalize_path, parse_dep_info_sources,
-    stage_single_file_from_bytes, verify_cargo_home_identity, walk_regular_files_tolerant,
-    AtomicSeedCounters, SiblingSeedOptions, SiblingSeedReport, SubsliceFinder, TargetRewrite,
+    all_sources_are_registry_or_git_cached, infer_cargo_home_raw, is_not_found_err, is_real_dir,
+    verify_cargo_home_identity, AtomicSeedCounters, SiblingSeedOptions, SiblingSeedReport,
 };
 
 #[derive(Debug, Clone)]
@@ -28,8 +40,8 @@ struct BuildDirUnit {
     unit_id: String,
     pkg_name: String,
     dep_info_paths: Vec<PathBuf>,
-    out_files: Vec<PathBuf>,
-    run_files: Vec<PathBuf>,
+    out_entries: Vec<WalkedEntry>,
+    run_entries: Vec<WalkedEntry>,
     fingerprint_dir: PathBuf,
     is_build_script_run: bool,
 }
@@ -43,15 +55,19 @@ struct ParallelUnitCounters {
 }
 
 /// Detect whether `src_profile/build` contains Cargo `build-dir-new-layout`
-/// units (`build/<pkg>/<hash>/{out,run,fingerprint}`).
+/// units (`build/<pkg>/<hash>/{out,run,fingerprint}`) without following symlinks
+/// (`ADV3-10`).
 pub(super) fn has_build_dir_new_layout(src_profile: &Path) -> bool {
     let build_root = src_profile.join("build");
+    if !is_real_dir(&build_root) {
+        return false;
+    }
     let Ok(pkgs) = fs::read_dir(&build_root) else {
         return false;
     };
     for pkg_entry in pkgs.flatten() {
         let pkg_path = pkg_entry.path();
-        if !pkg_path.is_dir() {
+        if !is_real_dir(&pkg_path) {
             continue;
         }
         let Ok(hashes) = fs::read_dir(&pkg_path) else {
@@ -59,7 +75,7 @@ pub(super) fn has_build_dir_new_layout(src_profile: &Path) -> bool {
         };
         for hash_entry in hashes.flatten() {
             let hash_path = hash_entry.path();
-            if hash_path.is_dir() && hash_path.join("fingerprint").is_dir() {
+            if is_real_dir(&hash_path) && is_real_dir(&hash_path.join("fingerprint")) {
                 return true;
             }
         }
@@ -68,20 +84,22 @@ pub(super) fn has_build_dir_new_layout(src_profile: &Path) -> bool {
 }
 
 /// Seed eligible registry and git units from Cargo's `build-dir-new-layout`
-/// (`src_profile/build/<pkg>/<hash>/{out,run,fingerprint}`).
+/// (`src_profile/build/<pkg>/<hash>/{out,run,fingerprint}`) while holding
+/// [`SeedProfileLockGuard`] (`ST-12`).
 #[expect(
     clippy::too_many_arguments,
-    reason = "build-dir sibling seeding threads options, directories, rewrite rules, and commit callback"
+    reason = "build-dir sibling seeding threads lock guard, options, directories, matchers, latch, and commit callback"
 )]
 pub(super) fn seed_build_dir_new_layout<F>(
+    lock: &SeedProfileLockGuard,
     opts: &SiblingSeedOptions,
     src_profile: &Path,
-    dst_profile: &Path,
     sibling_ws_norm: &Path,
     sibling_target_norm: &Path,
     dest_cargo_home_norm: &Path,
-    target_rewrite: &TargetRewrite<'_>,
-    reflink_supported: &AtomicBool,
+    leak_matcher: &PathLeakMatcher,
+    target_rewrite: &TargetRewrite,
+    reflink_latch: &VolumeReflinkLatch,
     report: &mut SiblingSeedReport,
     before_unit_commit: &F,
 ) -> Result<(), SoldrError>
@@ -89,7 +107,7 @@ where
     F: Fn(&str) -> Result<(), SoldrError> + Sync,
 {
     let build_root = src_profile.join("build");
-    if !build_root.is_dir() {
+    if !is_real_dir(&build_root) {
         return Ok(());
     }
 
@@ -101,7 +119,7 @@ where
     let (eligible_run_units, eligible_compile_units, skipped_first_party) =
         classify_build_dir_units(
             units,
-            opts.sibling_cargo_home.as_deref(),
+            opts.sibling_cargo_home.as_ref(),
             sibling_ws_norm,
             sibling_target_norm,
             dest_cargo_home_norm,
@@ -112,33 +130,30 @@ where
         return Ok(());
     }
 
-    let ws_str = sibling_ws_norm.to_string_lossy().into_owned();
-    let target_str = sibling_target_norm.to_string_lossy().into_owned();
-    let ws_bytes = ws_str.as_bytes();
-    let target_bytes = target_str.as_bytes();
-    let ws_finder = SubsliceFinder::new(ws_bytes);
-    let ws_json_owned = ws_str.contains('\\').then(|| ws_str.replace('\\', "\\\\"));
-    let target_json_owned = ws_json_owned
-        .is_some()
-        .then(|| target_str.replace('\\', "\\\\"));
-    let ws_json_finder = ws_json_owned
-        .as_deref()
-        .map(|s| SubsliceFinder::new(s.as_bytes()));
+    // One shared staging root per seed run under &SeedProfileLockGuard (ST-12, MAT-05).
+    let shared_stage = lock.create_staging_root()?;
 
-    // One shared staging root per seed run instead of one TempDir per unit (MAT-05).
-    let shared_stage =
-        kernal_api::fs::TemporaryDirectory::in_directory(dst_profile, ".soldr-seed-stage-")?;
+    // ADV3-15: probe reflink support ONCE before entering Rayon par_iter() so
+    // ext4/tmpfs never races N concurrent FICLONE(EOPNOTSUPP) calls.
+    let probe_sample = eligible_compile_units
+        .iter()
+        .chain(eligible_run_units.iter())
+        .find_map(|u| {
+            u.out_entries.iter().find_map(|e| match e {
+                WalkedEntry::RegularFile(p) => Some(p.as_path()),
+                WalkedEntry::SafeRelSymlink { .. } | WalkedEntry::UnsafeSymlink(_) => None,
+            })
+        });
+    reflink_latch.probe_once(probe_sample, shared_stage.path());
+
     let counters = ParallelUnitCounters::default();
     let scan_ctx = UnitScanContext {
+        lock,
         src_profile,
-        dst_profile,
         shared_stage_root: shared_stage.path(),
-        ws_finder: &ws_finder,
-        target_bytes,
-        ws_json_finder: ws_json_finder.as_ref(),
-        target_json_bytes: target_json_owned.as_deref().map(str::as_bytes),
+        leak_matcher,
         target_rewrite,
-        reflink_supported,
+        reflink_latch,
         counters: &counters,
     };
 
@@ -163,13 +178,11 @@ where
 
 fn classify_build_dir_units(
     units: Vec<BuildDirUnit>,
-    explicit_sibling_cargo_home: Option<&Path>,
+    explicit_sibling_cargo_home: Option<&CargoHomeDir>,
     sibling_ws_norm: &Path,
     sibling_target_norm: &Path,
     dest_cargo_home_norm: &Path,
 ) -> Result<(Vec<BuildDirUnit>, Vec<BuildDirUnit>, u64), SoldrError> {
-    // Parse all compile-unit `.d` dep-info files ONCE in parallel, tolerating
-    // vanished files from a concurrently building live sibling (MAT-04, MAT-05).
     let mut raw_compile_units = Vec::new();
     let mut run_units = Vec::new();
     for unit in units {
@@ -185,9 +198,13 @@ fn classify_build_dir_units(
         .map(
             |unit| -> Result<Option<(BuildDirUnit, Vec<PathBuf>)>, SoldrError> {
                 let mut all_sources = Vec::new();
+                let mut all_targets = Vec::new();
                 for dep in &unit.dep_info_paths {
-                    match parse_dep_info_sources(dep) {
-                        Ok(sources) => all_sources.extend(sources),
+                    match parse_dep_info_full(dep) {
+                        Ok(parsed) => {
+                            all_targets.extend(parsed.targets);
+                            all_sources.extend(parsed.sources);
+                        }
                         Err(err) if is_not_found_err(&err) => {
                             tracing::debug!(
                                 unit = %unit.unit_id,
@@ -199,6 +216,14 @@ fn classify_build_dir_units(
                         Err(err) => return Err(err),
                     }
                 }
+                // ADV3-01: skip pipelined/in-progress units whose LHS output does not exist yet.
+                if !all_dep_info_targets_exist(&all_targets) {
+                    tracing::debug!(
+                        unit = %unit.unit_id,
+                        "skipping in-progress sibling compile unit with missing dep-info target"
+                    );
+                    return Ok(None);
+                }
                 Ok(Some((unit, all_sources)))
             },
         )
@@ -207,7 +232,6 @@ fn classify_build_dir_units(
     let parsed_compile_units: Vec<(BuildDirUnit, Vec<PathBuf>)> =
         parsed_compile_units.into_iter().flatten().collect();
 
-    // Deduplicate raw CARGO_HOME prefixes before canonicalizing (MAT-05).
     let mut raw_cargo_homes = BTreeSet::new();
     for (_, sources) in &parsed_compile_units {
         for src in sources {
@@ -269,15 +293,12 @@ fn classify_build_dir_units(
 }
 
 struct UnitScanContext<'a> {
+    lock: &'a SeedProfileLockGuard,
     src_profile: &'a Path,
-    dst_profile: &'a Path,
     shared_stage_root: &'a Path,
-    ws_finder: &'a SubsliceFinder<'a>,
-    target_bytes: &'a [u8],
-    ws_json_finder: Option<&'a SubsliceFinder<'a>>,
-    target_json_bytes: Option<&'a [u8]>,
-    target_rewrite: &'a TargetRewrite<'a>,
-    reflink_supported: &'a AtomicBool,
+    leak_matcher: &'a PathLeakMatcher,
+    target_rewrite: &'a TargetRewrite,
+    reflink_latch: &'a VolumeReflinkLatch,
     counters: &'a ParallelUnitCounters,
 }
 
@@ -302,7 +323,7 @@ where
                 .fingerprint_dir
                 .strip_prefix(ctx.src_profile)
                 .map_err(|err| SoldrError::Io(io::Error::other(err.to_string())))?;
-            if ctx.dst_profile.join(rel_fp).is_dir() {
+            if is_real_dir(&ctx.lock.dst_profile().join(rel_fp)) {
                 ctx.counters
                     .units_skipped_existing
                     .fetch_add(1, Ordering::Relaxed);
@@ -313,6 +334,13 @@ where
             match scan_stage_and_commit_unit(unit, rel_fp, &unit_stage, ctx, before_unit_commit) {
                 Ok(UnitCommitOutcome::Seeded) => {
                     ctx.counters.units_seeded.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+                Ok(UnitCommitOutcome::AlreadyExists) => {
+                    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&unit_stage);
+                    ctx.counters
+                        .units_skipped_existing
+                        .fetch_add(1, Ordering::Relaxed);
                     Ok(())
                 }
                 Ok(UnitCommitOutcome::PathLeak) => {
@@ -340,6 +368,7 @@ where
 
 enum UnitCommitOutcome {
     Seeded,
+    AlreadyExists,
     PathLeak,
     Vanished,
 }
@@ -368,89 +397,41 @@ fn is_rewritable_run_file(path: &Path) -> bool {
     )
 }
 
-fn file_leaks_workspace_path(
-    bytes: &[u8],
-    allow_target_prefix: bool,
-    json_escaped: bool,
-    ctx: &UnitScanContext<'_>,
-) -> bool {
-    if ctx.ws_finder.is_empty() {
-        return false;
-    }
-    let raw_leaks = if allow_target_prefix {
-        contains_non_target_workspace_bytes_with_finder(bytes, ctx.ws_finder, ctx.target_bytes)
-    } else {
-        ctx.ws_finder.contains_in(bytes)
-    };
-    if raw_leaks {
-        return true;
-    }
-    if json_escaped {
-        if let Some(json_finder) = ctx.ws_json_finder {
-            return if allow_target_prefix {
-                contains_non_target_workspace_bytes_with_finder(
-                    bytes,
-                    json_finder,
-                    ctx.target_json_bytes.unwrap_or(&[]),
-                )
-            } else {
-                json_finder.contains_in(bytes)
-            };
-        }
-    }
-    false
-}
-
-struct FileStagePolicy {
-    allow_target_prefix: bool,
-    rewrite_target_prefix: bool,
-    json_escaped: bool,
-}
-
-fn scan_and_stage_one_file(
+fn stage_one_unit_file(
     src_file: &Path,
     unit_stage: &Path,
-    policy: FileStagePolicy,
+    policy: FileTransferPolicy,
     record_move: Option<&mut BTreeMap<PathBuf, PathBuf>>,
     ctx: &UnitScanContext<'_>,
     local_counters: &AtomicSeedCounters,
 ) -> Result<Option<UnitCommitOutcome>, SoldrError> {
-    let bytes = match fs::read(src_file) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(Some(UnitCommitOutcome::Vanished));
-        }
-        Err(err) => return Err(err.into()),
-    };
-    if file_leaks_workspace_path(&bytes, policy.allow_target_prefix, policy.json_escaped, ctx) {
-        return Ok(Some(UnitCommitOutcome::PathLeak));
-    }
     let rel = src_file
         .strip_prefix(ctx.src_profile)
         .map_err(|err| SoldrError::Io(io::Error::other(err.to_string())))?;
     let staged_path = unit_stage.join(rel);
-    if !stage_single_file_from_bytes(
+    match scan_and_stage_file(
         src_file,
         &staged_path,
-        Some(&bytes),
-        policy.rewrite_target_prefix,
-        policy.json_escaped,
+        policy,
+        ctx.leak_matcher,
         ctx.target_rewrite,
-        ctx.reflink_supported,
+        ctx.reflink_latch,
         local_counters,
     )? {
-        return Ok(Some(UnitCommitOutcome::Vanished));
+        StageFileOutcome::Staged => {
+            if let Some(moves) = record_move {
+                moves.insert(staged_path, ctx.lock.dst_profile().join(rel));
+            }
+            Ok(None)
+        }
+        StageFileOutcome::PathLeak => Ok(Some(UnitCommitOutcome::PathLeak)),
+        StageFileOutcome::Vanished => Ok(Some(UnitCommitOutcome::Vanished)),
     }
-    if let Some(moves) = record_move {
-        moves.insert(staged_path, ctx.dst_profile.join(rel));
-    }
-    Ok(None)
 }
 
-/// Single-pass scan + stage + atomic fingerprint-last commit for one unit.
-/// Scans small metadata files (`fingerprint/`, `run/`, `.d`) first to fail fast
-/// on path leaks, and passes already-read bytes directly to staging to avoid
-/// double-reading multi-GiB artifacts on non-reflink filesystems (MAT-03, MAT-05).
+/// Stage + scan `out/` and `run/` FIRST, then `fingerprint/` LAST so `out_mtime`
+/// cannot race ahead of `fingerprint/invoked.timestamp` on a live sibling
+/// (`ADV3-01`), then commit under `&SeedProfileLockGuard` (`ST-12`, `ADV3-03`).
 fn scan_stage_and_commit_unit<F>(
     unit: &BuildDirUnit,
     rel_fp_dir: &Path,
@@ -461,115 +442,192 @@ fn scan_stage_and_commit_unit<F>(
 where
     F: Fn(&str) -> Result<(), SoldrError>,
 {
-    let fp_files = match walk_regular_files_tolerant(&unit.fingerprint_dir) {
-        Ok(files) => files,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(UnitCommitOutcome::Vanished)
-        }
-        Err(err) => return Err(err.into()),
-    };
-
     fs::create_dir_all(unit_stage)?;
     let staged_fp_dir = unit_stage.join(rel_fp_dir);
     fs::create_dir_all(&staged_fp_dir)?;
     let mut staged_moves: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let local_counters = AtomicSeedCounters::default();
 
-    // 1. Scan + stage fingerprint/ files first (small) — committed LAST.
-    for src_file in fp_files {
-        let is_json = is_fingerprint_json(&src_file);
-        let policy = FileStagePolicy {
-            allow_target_prefix: is_json,
-            rewrite_target_prefix: is_json,
-            json_escaped: is_json,
-        };
-        if let Some(early) =
-            scan_and_stage_one_file(&src_file, unit_stage, policy, None, ctx, &local_counters)?
-        {
-            return Ok(early);
-        }
+    // 1. Scan + stage run/ and out/ FIRST (ADV3-01).
+    if let Some(early) =
+        stage_unit_run_entries(unit, unit_stage, &mut staged_moves, ctx, &local_counters)?
+    {
+        return Ok(early);
     }
-
-    // 2. Scan + stage run/ files (small).
-    for src_file in &unit.run_files {
-        let rewrite = is_rewritable_run_file(src_file);
-        let policy = FileStagePolicy {
-            allow_target_prefix: rewrite,
-            rewrite_target_prefix: rewrite,
-            json_escaped: false,
-        };
-        if let Some(early) = scan_and_stage_one_file(
-            src_file,
-            unit_stage,
-            policy,
-            Some(&mut staged_moves),
-            ctx,
-            &local_counters,
-        )? {
-            return Ok(early);
-        }
+    if let Some(early) =
+        stage_unit_out_entries(unit, unit_stage, &mut staged_moves, ctx, &local_counters)?
+    {
+        return Ok(early);
     }
-
-    // 3. Scan + stage out/ files (.d files first, then larger binaries/archives).
-    let dep_first = unit
-        .out_files
-        .iter()
-        .filter(|f| unit.dep_info_paths.contains(*f))
-        .chain(
-            unit.out_files
-                .iter()
-                .filter(|f| !unit.dep_info_paths.contains(*f)),
-        );
-    for src_file in dep_first {
-        let is_dep_info = unit.dep_info_paths.contains(src_file);
-        let policy = FileStagePolicy {
-            allow_target_prefix: is_dep_info
-                || (unit.is_build_script_run && is_build_script_archive_or_obj(src_file)),
-            rewrite_target_prefix: is_dep_info,
-            json_escaped: false,
-        };
-        if let Some(early) = scan_and_stage_one_file(
-            src_file,
-            unit_stage,
-            policy,
-            Some(&mut staged_moves),
-            ctx,
-            &local_counters,
-        )? {
-            return Ok(early);
-        }
+    // 2. Scan + stage fingerprint/ LAST (ADV3-01).
+    if let Some(early) = stage_unit_fingerprint_entries(unit, unit_stage, ctx, &local_counters)? {
+        return Ok(early);
     }
 
     // Hook fires AFTER staging and BEFORE moving any file into dst_profile.
     before_unit_commit(&unit.unit_id)?;
 
-    // Commit out/ and run/ files first.
-    for (src, dst) in staged_moves {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
+    let final_fp_dir = ctx.lock.dst_profile().join(rel_fp_dir);
+    match ctx
+        .lock
+        .commit_unit_moves(&staged_moves, Some((&staged_fp_dir, &final_fp_dir)))?
+    {
+        UnitCommitResult::Committed => {
+            ctx.counters.files.files_materialized.fetch_add(
+                local_counters.files_materialized.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            ctx.counters.files.files_reflinked.fetch_add(
+                local_counters.files_reflinked.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            ctx.counters.files.files_copied.fetch_add(
+                local_counters.files_copied.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            Ok(UnitCommitOutcome::Seeded)
         }
-        fs::rename(&src, &dst)?;
+        UnitCommitResult::AlreadyExists => Ok(UnitCommitOutcome::AlreadyExists),
     }
-    // Commit fingerprint/ LAST so an interrupted seed never leaves a forged fingerprint.
-    let final_fp_dir = ctx.dst_profile.join(rel_fp_dir);
-    if let Some(parent) = final_fp_dir.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::rename(&staged_fp_dir, &final_fp_dir)?;
+}
 
-    ctx.counters.files.files_materialized.fetch_add(
-        local_counters.files_materialized.load(Ordering::Relaxed),
-        Ordering::Relaxed,
-    );
-    ctx.counters.files.files_reflinked.fetch_add(
-        local_counters.files_reflinked.load(Ordering::Relaxed),
-        Ordering::Relaxed,
-    );
-    ctx.counters.files.files_copied.fetch_add(
-        local_counters.files_copied.load(Ordering::Relaxed),
-        Ordering::Relaxed,
-    );
-    Ok(UnitCommitOutcome::Seeded)
+fn stage_unit_run_entries(
+    unit: &BuildDirUnit,
+    unit_stage: &Path,
+    staged_moves: &mut BTreeMap<PathBuf, PathBuf>,
+    ctx: &UnitScanContext<'_>,
+    local_counters: &AtomicSeedCounters,
+) -> Result<Option<UnitCommitOutcome>, SoldrError> {
+    for entry in &unit.run_entries {
+        let src_file = match entry {
+            WalkedEntry::RegularFile(p) => p,
+            WalkedEntry::SafeRelSymlink { .. } | WalkedEntry::UnsafeSymlink(_) => {
+                return Ok(Some(UnitCommitOutcome::PathLeak));
+            }
+        };
+        let policy = if is_rewritable_run_file(src_file) {
+            FileTransferPolicy::RewriteText {
+                leak_policy: LeakScanPolicy::AllowTargetPrefixPlain,
+                syntax: RewriteSyntax::PlainText,
+            }
+        } else {
+            FileTransferPolicy::DirectKernelTransfer {
+                leak_policy: LeakScanPolicy::ForbidAll,
+            }
+        };
+        if let Some(early) = stage_one_unit_file(
+            src_file,
+            unit_stage,
+            policy,
+            Some(staged_moves),
+            ctx,
+            local_counters,
+        )? {
+            return Ok(Some(early));
+        }
+    }
+    Ok(None)
+}
+
+fn stage_unit_out_entries(
+    unit: &BuildDirUnit,
+    unit_stage: &Path,
+    staged_moves: &mut BTreeMap<PathBuf, PathBuf>,
+    ctx: &UnitScanContext<'_>,
+    local_counters: &AtomicSeedCounters,
+) -> Result<Option<UnitCommitOutcome>, SoldrError> {
+    let dep_entries = unit
+        .out_entries
+        .iter()
+        .filter(|e| matches!(e, WalkedEntry::RegularFile(p) if unit.dep_info_paths.contains(p)));
+    let other_entries = unit
+        .out_entries
+        .iter()
+        .filter(|e| !matches!(e, WalkedEntry::RegularFile(p) if unit.dep_info_paths.contains(p)));
+    for entry in dep_entries.chain(other_entries) {
+        match entry {
+            WalkedEntry::UnsafeSymlink(_) => return Ok(Some(UnitCommitOutcome::PathLeak)),
+            WalkedEntry::SafeRelSymlink { path, target } => {
+                let rel = path
+                    .strip_prefix(ctx.src_profile)
+                    .map_err(|err| SoldrError::Io(io::Error::other(err.to_string())))?;
+                let staged_path = unit_stage.join(rel);
+                if stage_relative_symlink(target, &staged_path, local_counters)? {
+                    staged_moves.insert(staged_path, ctx.lock.dst_profile().join(rel));
+                }
+            }
+            WalkedEntry::RegularFile(src_file) => {
+                let is_dep_info = unit.dep_info_paths.contains(src_file);
+                let policy = if is_dep_info {
+                    FileTransferPolicy::RewriteText {
+                        leak_policy: LeakScanPolicy::AllowTargetPrefixPlain,
+                        syntax: RewriteSyntax::DepInfo,
+                    }
+                } else if unit.is_build_script_run && is_build_script_archive_or_obj(src_file) {
+                    FileTransferPolicy::DirectKernelTransfer {
+                        leak_policy: LeakScanPolicy::AllowTargetPrefixPlain,
+                    }
+                } else {
+                    FileTransferPolicy::DirectKernelTransfer {
+                        leak_policy: LeakScanPolicy::ForbidAll,
+                    }
+                };
+                if let Some(early) = stage_one_unit_file(
+                    src_file,
+                    unit_stage,
+                    policy,
+                    Some(staged_moves),
+                    ctx,
+                    local_counters,
+                )? {
+                    return Ok(Some(early));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn stage_unit_fingerprint_entries(
+    unit: &BuildDirUnit,
+    unit_stage: &Path,
+    ctx: &UnitScanContext<'_>,
+    local_counters: &AtomicSeedCounters,
+) -> Result<Option<UnitCommitOutcome>, SoldrError> {
+    if !is_completed_fingerprint_dir(&unit.fingerprint_dir) {
+        return Ok(Some(UnitCommitOutcome::Vanished));
+    }
+    let fp_entries = match walk_tree_entries_tolerant(&unit.fingerprint_dir, None) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(Some(UnitCommitOutcome::Vanished));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    for entry in fp_entries {
+        let src_file = match entry {
+            WalkedEntry::RegularFile(p) => p,
+            WalkedEntry::SafeRelSymlink { .. } | WalkedEntry::UnsafeSymlink(_) => {
+                return Ok(Some(UnitCommitOutcome::PathLeak));
+            }
+        };
+        let policy = if is_fingerprint_json(&src_file) {
+            FileTransferPolicy::RewriteText {
+                leak_policy: LeakScanPolicy::AllowTargetPrefixJson,
+                syntax: RewriteSyntax::JsonString,
+            }
+        } else {
+            FileTransferPolicy::DirectKernelTransfer {
+                leak_policy: LeakScanPolicy::ForbidAll,
+            }
+        };
+        if let Some(early) =
+            stage_one_unit_file(&src_file, unit_stage, policy, None, ctx, local_counters)?
+        {
+            return Ok(Some(early));
+        }
+    }
+    Ok(None)
 }
 
 fn collect_build_dir_units(build_root: &Path) -> Result<Vec<BuildDirUnit>, SoldrError> {
@@ -602,7 +660,7 @@ fn list_sorted_subdirs_tolerant(dir: &Path) -> Result<Vec<PathBuf>, SoldrError> 
             Err(err) => return Err(err.into()),
         };
         let path = entry.path();
-        if path.is_dir() {
+        if is_real_dir(&path) {
             dirs.push(path);
         }
     }
@@ -617,16 +675,17 @@ fn collect_pkg_build_dir_units(
 ) -> Result<(), SoldrError> {
     for unit_dir in list_sorted_subdirs_tolerant(pkg_dir)? {
         let fp_dir = unit_dir.join("fingerprint");
-        if !fp_dir.is_dir() {
+        // ADV3-01: require a completed fingerprint directory.
+        if !is_completed_fingerprint_dir(&fp_dir) {
             continue;
         }
         let Some(hash_name) = unit_dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         let out_dir = unit_dir.join("out");
-        let out_files = if out_dir.is_dir() {
-            match walk_regular_files_tolerant(&out_dir) {
-                Ok(files) => files,
+        let out_entries = if is_real_dir(&out_dir) {
+            match walk_tree_entries_tolerant(&out_dir, Some(&out_dir)) {
+                Ok(entries) => entries,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err.into()),
             }
@@ -634,22 +693,31 @@ fn collect_pkg_build_dir_units(
             Vec::new()
         };
         let run_dir = unit_dir.join("run");
-        let run_files = if run_dir.is_dir() {
-            match walk_regular_files_tolerant(&run_dir) {
-                Ok(files) => files,
+        let run_entries = if is_real_dir(&run_dir) {
+            match walk_tree_entries_tolerant(&run_dir, None) {
+                Ok(entries) => entries,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err.into()),
             }
         } else {
             Vec::new()
         };
-        let dep_info_paths: Vec<PathBuf> = out_files
+        let dep_info_paths: Vec<PathBuf> = out_entries
             .iter()
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("d"))
-            .cloned()
+            .filter_map(|entry| match entry {
+                WalkedEntry::RegularFile(p)
+                    if p.extension().and_then(|e| e.to_str()) == Some("d") =>
+                {
+                    Some(p.clone())
+                }
+                WalkedEntry::RegularFile(_)
+                | WalkedEntry::SafeRelSymlink { .. }
+                | WalkedEntry::UnsafeSymlink(_) => None,
+            })
             .collect();
-        let is_build_script_run =
-            dep_info_paths.is_empty() && run_dir.join("root-output").is_file();
+        let is_build_script_run = dep_info_paths.is_empty()
+            && fs::symlink_metadata(run_dir.join("root-output"))
+                .is_ok_and(|m| m.file_type().is_file());
         if dep_info_paths.is_empty() && !is_build_script_run {
             continue;
         }
@@ -657,8 +725,8 @@ fn collect_pkg_build_dir_units(
             unit_id: format!("{pkg_name}/{hash_name}"),
             pkg_name: pkg_name.to_owned(),
             dep_info_paths,
-            out_files,
-            run_files,
+            out_entries,
+            run_entries,
             fingerprint_dir: fp_dir,
             is_build_script_run,
         });

@@ -1,6 +1,6 @@
 //! Cargo-front-door pre-flight: probe the daemon's `cook_index_v2`
 //! for a match and hydrate the workspace `target/` tree on hit
-//! (issue #578, meta #579).
+//! (issue #578, meta #579, #5830).
 //!
 //! Auto-hydrate is **ON by default**. Three opt-out mechanisms, in
 //! precedence order (highest wins):
@@ -14,22 +14,43 @@
 //! blocks the cargo invocation — every branch falls through cleanly.
 
 use super::cook_hydrate_profile::hydrate_profile_name;
+use super::cook_sibling_seed_build_dir::{cli_manifest_path, resolve_workspace_root_from_manifest};
 use crate::cache_lib::cook_archive::{
     self, compute_recipe_hash_proxy, cook_cache_dir, detect_packed_cargo_home,
-    hydrate_via_unpacked_reflink, quarantine_artifact, sha_abbrev, unpacked_dir_for_sha,
-    verify_sha256,
+    hydrate_from_verified_base, quarantine_artifact, sha_abbrev, CookArchivePath, CookCacheDir,
+    VerifiedUnpackedBase, VerifiedUnpackedOutcome, WritableTargetDir,
 };
 use crate::core::git::{branch_lineage, origin_url};
 use crate::core::tool_output;
 use crate::core::{
     read_rust_toolchain_manifest, CookConfig, RustcVersionLine, SoldrConfig, SoldrPaths,
-    TargetSpec, TargetTriple, ToolchainChannel,
+    TargetTriple, ToolchainChannel,
 };
 use crate::daemon::client::{self, CookLookupOutcome};
 use kernal_api::log::tracing;
 use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Strong digest newtype for the workspace cook recipe hash (`ST-17`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecipeHash([u8; 32]);
+
+impl RecipeHash {
+    fn as_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+}
+
+/// Strong digest newtype for a cook archive's SHA-256 (`ST-17`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArchiveSha256([u8; 32]);
+
+impl ArchiveSha256 {
+    fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
 
 /// Conservative decision for a cooked-artifact restore. Unknown historical
 /// values always skip instead of gambling CI wall time on a nominal hit.
@@ -54,6 +75,7 @@ enum TimedRestoreOutcome<T> {
 /// Verify and extract under one wall timer. Verification reads the complete
 /// archive, so excluding it would under-report the restore cost precisely for
 /// the large artifacts this gate exists to police.
+#[cfg(test)]
 fn timed_verified_extract<T, E>(
     verify: impl FnOnce() -> Result<bool, E>,
     extract: impl FnOnce() -> Option<T>,
@@ -71,15 +93,6 @@ fn timed_verified_extract<T, E>(
 
 /// Floor on archive restore bandwidth, in compressed bytes per millisecond
 /// (16 MiB/s), used to estimate a restore before it runs (soldr#3117).
-///
-/// Restore is `sha256` verify + zstd decode + tar write. zstd decoding speed
-/// is independent of the compression level, so the level-19 pack that took
-/// minutes says nothing about it: a 742 MB cook archive (4.4 GB tree) verified
-/// and extracted in 5.3 s on a developer host, about 140 MB/s of compressed
-/// input, and the CI stable-tree archive is 187 MiB. The floor sits roughly
-/// nine times under that measurement so that a slow runner disk still cannot
-/// make the estimate optimistic. The measured `performance miss` line after a
-/// restore remains the honest check.
 const COOK_RESTORE_FLOOR_BYTES_PER_MS: u64 = 16 * 1024 * 1024 / 1000;
 
 fn decide_cook_restore(archive_bytes: u64, compile_duration_ms: u64) -> CookRestoreDecision {
@@ -96,11 +109,6 @@ fn decide_cook_restore(archive_bytes: u64, compile_duration_ms: u64) -> CookRest
         };
     }
 
-    // Only the restore is on the table: the pack that produced the archive
-    // is sunk cost. The previous estimate charged that pack again and then
-    // assumed a restore as slow as a level-19 compression, which declined
-    // every hit whose compile the compile cache already served -- exactly
-    // the CI shape this gate is meant to speed up (soldr#3117).
     let estimated_transport_ms = archive_bytes.div_ceil(COOK_RESTORE_FLOOR_BYTES_PER_MS);
     if estimated_transport_ms >= compile_duration_ms {
         CookRestoreDecision::Skip {
@@ -118,34 +126,11 @@ fn is_cook_performance_miss(restore_elapsed_ms: u64, compile_duration_ms: u64) -
     compile_duration_ms > 0 && restore_elapsed_ms >= compile_duration_ms
 }
 
-/// Run the pre-flight. Best-effort across the board — any error
-/// (missing manifest, missing Cargo.lock, daemon down, parse failure,
-/// SHA mismatch, extract failure) silently returns to the caller so
-/// cargo runs normally.
+/// Run the pre-flight. Best-effort across the board.
 pub async fn maybe_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) {
     let _ = try_hydrate(args, paths, rustc).await;
 }
 
-/// Whether computing a cook lookup key can still pay off.
-///
-/// Deliberately conservative in both directions:
-///
-/// * An **explicitly empty** index (`entries == 0`) is the one case we
-///   skip on. Nothing can match, so the key work is pure waste.
-/// * A status reply **without** cook stats means "unknown" — an older
-///   daemon predating the field would otherwise lose hydration it used
-///   to perform, so we fall through and behave exactly as before.
-/// * A daemon that is **not running** skips too: [`client::cook_lookup`]
-///   talks to the same socket and cannot succeed either, so the key work
-///   would be discarded a few hundred milliseconds later regardless. This
-///   does not suppress hydration that would otherwise have happened; it
-///   only stops paying for a lookup that is already guaranteed to fail.
-/// * Any **other** failure (a status reply that timed out, a protocol
-///   error) is "unknown" and falls through to the lookup. A daemon whose
-///   control plane is still warming up after launch answers a 2 s status
-///   probe late but the lookup fine; reading that timeout as "no daemon"
-///   silently disabled hydration for every `soldr cook` that had just
-///   brought its own daemon up (soldr#3117).
 fn cook_lookup_is_worthwhile(sock: &Path) -> bool {
     lookup_worthwhile_from_status(client::status(sock))
 }
@@ -160,73 +145,217 @@ fn lookup_worthwhile_from_status(
     }
 }
 
-/// Fast local pre-check: if `<cook_cache_dir>` does not exist or contains no
-/// `*.tar.zst` cook archives, skip hydration without issuing a daemon IPC
-/// `status` round-trip (soldr#5765 / MAT-08).
+/// Fast local pre-check: returns `true` when `<cook_cache_dir>` contains either
+/// any `*.tar.zst` archive (including symlinked archives) OR any valid
+/// `unpacked/<sha>/` base directory (`MAT-08`, `ADV3-13`).
 fn cook_cache_dir_has_archives(cook_dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(cook_dir) else {
         return false;
     };
-    entries.flatten().any(|entry| {
+    let has_tarball = entries.flatten().any(|entry| {
         entry
             .file_name()
             .to_str()
             .is_some_and(|name| name.ends_with(".tar.zst"))
-            && entry.file_type().is_ok_and(|ft| ft.is_file())
+            && std::fs::metadata(entry.path()).is_ok_and(|meta| meta.is_file())
+    });
+    if has_tarball {
+        return true;
+    }
+    let unpacked_dir = cook_dir.join("unpacked");
+    let Ok(unpacked_entries) = std::fs::read_dir(&unpacked_dir) else {
+        return false;
+    };
+    unpacked_entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        !name_str.starts_with(".staging-")
+            && !name_str.starts_with(".soldr-deleting-")
+            && std::fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
     })
+}
+
+/// Exhaustive target scope for hydration (`ADV3-12`, `ADV3-20`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HydrateTargetScope {
+    /// Unscoped host build landing directly in `target_root/<profile>`.
+    UnscopedHost(String),
+    /// Explicit `--target <triple>` (or `CARGO_BUILD_TARGET` / `.cargo/config.toml`)
+    /// landing in `target_root/<triple>/<profile>`.
+    ExplicitTarget(String),
+}
+
+impl HydrateTargetScope {
+    fn lookup_triple(&self) -> &str {
+        match self {
+            Self::UnscopedHost(t) | Self::ExplicitTarget(t) => t.as_str(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HydrateScope {
-    lookup_triple: TargetSpec,
+    scope: HydrateTargetScope,
     extract_dir: PathBuf,
 }
 
-/// Build the ordered hydration scopes for a cargo invocation (MAT-01 & MAT-02):
-/// - Plain host builds hydrate `(host_triple, target_root)`.
-/// - Single or multi-`--target` builds hydrate the host profile
-///   `(host_triple, target_root)` FIRST (for host proc-macros & build scripts),
-///   then each unique requested `--target <triple>` into `target_root/<triple>`.
-fn build_hydrate_plan(
-    target_root: &Path,
-    host_triple: Option<TargetTriple>,
-    args: &[String],
-    env_hydrate_target: Option<&str>,
-) -> Vec<HydrateScope> {
-    let mut explicit_targets: Vec<TargetSpec> = Vec::new();
-    for raw in super::subcommand::cargo_args_targets(args) {
-        if let Ok(spec) = TargetSpec::parse(raw) {
-            if !explicit_targets.contains(&spec) {
-                explicit_targets.push(spec);
-            }
-        }
-    }
-    if explicit_targets.is_empty() {
-        if let Some(spec) = env_hydrate_target.and_then(|value| TargetSpec::parse(value).ok()) {
-            explicit_targets.push(spec);
+impl HydrateScope {
+    fn unscoped_host(host: String, target_root: &Path) -> Self {
+        Self {
+            scope: HydrateTargetScope::UnscopedHost(host),
+            extract_dir: target_root.to_path_buf(),
         }
     }
 
+    fn explicit_target(triple: String, target_root: &Path) -> Self {
+        Self {
+            extract_dir: target_root.join(&triple),
+            scope: HydrateTargetScope::ExplicitTarget(triple),
+        }
+    }
+}
+
+/// Resolve Cargo's effective `--target` list from (in precedence order):
+/// 1. CLI `--target` flags (deduplicated, in order)
+/// 2. `CARGO_BUILD_TARGET` environment variable
+/// 3. `.cargo/config` / `.cargo/config.toml` `[build].target` (string or array)
+///    walking up from `cwd`, then `$CARGO_HOME/config[.toml]` (`ADV3-12(3)`).
+pub(super) fn resolve_configured_build_targets(
+    cwd: &Path,
+    args: &[String],
+    env_build_target: Option<&str>,
+    cargo_home: Option<&Path>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in super::subcommand::cargo_args_targets(args) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    if let Some(env_val) = env_build_target
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        out.push(env_val.to_owned());
+        return out;
+    }
+    if let Some(config_targets) = config_file_build_targets(cwd, cargo_home) {
+        for raw in config_targets {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn config_file_build_targets(cwd: &Path, cargo_home: Option<&Path>) -> Option<Vec<String>> {
+    for dir in cwd.ancestors() {
+        if let Some(targets) = dot_cargo_build_targets(&dir.join(".cargo")) {
+            return Some(targets);
+        }
+    }
+    let home = cargo_home?;
+    dot_cargo_build_targets(home)
+}
+
+fn dot_cargo_build_targets(dir: &Path) -> Option<Vec<String>> {
+    let file = ["config", "config.toml"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())?;
+    let parsed: toml::Value = toml::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let target_val = parsed.get("build")?.get("target")?;
+    match target_val {
+        toml::Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| vec![trimmed.to_owned()])
+        }
+        toml::Value::Array(items) => {
+            let values: Vec<String> = items
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            (!values.is_empty()).then_some(values)
+        }
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_)
+        | toml::Value::Table(_) => None,
+    }
+}
+
+/// Build the ordered hydration scopes for a cargo invocation (`MAT-01`, `MAT-02`,
+/// `ADV3-12`):
+/// - Plain host builds (no explicit target): hydrate `(UnscopedHost(host), target_root)`.
+/// - Cross-target builds (`--target <cross>` where `<cross> != host`): hydrate
+///   `(UnscopedHost(host), target_root)` FIRST (for host proc-macros & build
+///   scripts), then each unique requested `<triple>` into `target_root/<triple>`.
+/// - Explicit `--target <host>` (or `SOLDR_COOK_HYDRATE_TARGET=<host>`): do NOT
+///   double-extract the same `<host>` archive into both `target_root` AND
+///   `target_root/<host>` (`ADV3-12(1)`) — emit ONLY `ExplicitTarget(<host>)`
+///   into `target_root/<host>` (plus any other explicit targets).
+fn build_hydrate_plan_with_targets(
+    target_root: &Path,
+    host_triple: Option<&str>,
+    configured_targets: Vec<String>,
+    env_hydrate_target: Option<&str>,
+) -> Vec<HydrateScope> {
+    let mut explicit_targets = configured_targets;
+    if explicit_targets.is_empty() {
+        if let Some(env_target) = env_hydrate_target
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            explicit_targets.push(env_target.to_owned());
+        }
+    }
+
+    let explicit_includes_host =
+        host_triple.is_some_and(|host| explicit_targets.iter().any(|t| t == host));
+
     let mut plan = Vec::new();
     if let Some(host) = host_triple {
-        plan.push(HydrateScope {
-            lookup_triple: TargetSpec::Known(host),
-            extract_dir: target_root.to_path_buf(),
-        });
+        if !explicit_includes_host {
+            plan.push(HydrateScope::unscoped_host(host.to_owned(), target_root));
+        }
     }
     for triple in explicit_targets {
-        plan.push(HydrateScope {
-            extract_dir: target_root.join(triple.as_str()),
-            lookup_triple: triple,
-        });
+        plan.push(HydrateScope::explicit_target(triple, target_root));
     }
     plan
 }
 
+#[cfg(test)]
+fn build_hydrate_plan(
+    target_root: &Path,
+    host_triple: Option<&str>,
+    args: &[String],
+    env_hydrate_target: Option<&str>,
+) -> Vec<HydrateScope> {
+    let explicit_targets = resolve_configured_build_targets(Path::new(""), args, None, None);
+    build_hydrate_plan_with_targets(
+        target_root,
+        host_triple,
+        explicit_targets,
+        env_hydrate_target,
+    )
+}
+
 struct HydrateSharedContext<'a> {
     sock: &'a Path,
-    cook_dir: &'a Path,
-    recipe_hash: [u8; 32],
+    cook_dir: CookCacheDir,
+    recipe_hash: RecipeHash,
     cook_profile: &'a str,
     channel: &'a str,
     rustc_version: &'a str,
@@ -234,8 +363,8 @@ struct HydrateSharedContext<'a> {
     lineage: &'a [String],
 }
 
-fn handle_sha_mismatch(artifact: &Path, sha256: &[u8; 32]) {
-    let abbrev = sha_abbrev(sha256);
+fn handle_sha_mismatch(artifact: &Path, sha256: ArchiveSha256) {
+    let abbrev = sha_abbrev(sha256.as_bytes());
     if let Ok(quarantined) = quarantine_artifact(artifact) {
         eprintln!(
             "{} cook artifact sha256 mismatch — quarantined to {}",
@@ -253,8 +382,8 @@ fn handle_sha_mismatch(artifact: &Path, sha256: &[u8; 32]) {
 fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) -> bool {
     let Ok(outcome) = client::cook_lookup_with_branch_lineage(
         ctx.sock,
-        ctx.recipe_hash,
-        scope.lookup_triple.triple(),
+        ctx.recipe_hash.as_bytes(),
+        scope.scope.lookup_triple().to_owned(),
         ctx.cook_profile.to_string(),
         ctx.channel.to_string(),
         ctx.rustc_version.to_string(),
@@ -278,6 +407,7 @@ fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) ->
     else {
         return false;
     };
+    let archive_sha = ArchiveSha256(sha256);
 
     let estimated_transport_ms = match decide_cook_restore(size_bytes, compile_duration_ms) {
         CookRestoreDecision::Restore {
@@ -297,37 +427,45 @@ fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) ->
         }
     };
 
-    let artifact = PathBuf::from(&path);
-    let unpacked_base = unpacked_dir_for_sha(ctx.cook_dir, &sha256);
-    let target_dir = &scope.extract_dir;
-    let (restore_outcome, restore_elapsed_ms) = timed_verified_extract(
-        || {
-            if unpacked_base.is_dir() {
-                Ok(true)
-            } else {
-                verify_sha256(&artifact, &sha256)
+    let artifact = CookArchivePath::new(&path);
+    let target_dir = WritableTargetDir::new(&scope.extract_dir);
+    // ADV3-04: acquire shared ArtifactUse lease on unpacked/<sha>/ BEFORE
+    // skipping SHA-256 verification and hold VerifiedUnpackedBase across the
+    // entire materialization so cook_gc cannot race deletion mid-hydrate!
+    let restore_started = Instant::now();
+    let restore_outcome = match VerifiedUnpackedBase::acquire_and_prepare(
+        &artifact,
+        &ctx.cook_dir,
+        archive_sha.as_bytes(),
+        true,
+    ) {
+        Ok(VerifiedUnpackedOutcome::Ready(verified_base)) => {
+            match hydrate_from_verified_base(&verified_base, &target_dir) {
+                Ok(report) => {
+                    warn_if_cargo_home_mismatch(verified_base.dir());
+                    TimedRestoreOutcome::Restored(report)
+                }
+                Err(_) => TimedRestoreOutcome::Failed,
             }
-        },
-        || {
-            std::fs::create_dir_all(target_dir).ok()?;
-            let (base_dir, report) =
-                hydrate_via_unpacked_reflink(&artifact, ctx.cook_dir, &sha256, target_dir).ok()?;
-            warn_if_cargo_home_mismatch(&base_dir);
-            Some(report)
-        },
-    );
+        }
+        Ok(VerifiedUnpackedOutcome::ShaMismatch) => TimedRestoreOutcome::ShaMismatch,
+        Err(_) => TimedRestoreOutcome::Failed,
+    };
+    let restore_elapsed_ms =
+        u64::try_from(restore_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
     let report = match restore_outcome {
         TimedRestoreOutcome::Restored(report) => report,
         TimedRestoreOutcome::ShaMismatch => {
-            handle_sha_mismatch(&artifact, &sha256);
+            handle_sha_mismatch(artifact.as_path(), archive_sha);
             return false;
         }
         TimedRestoreOutcome::Failed => return false,
     };
 
-    let _ = client::cook_touch(ctx.sock, sha256);
+    let _ = client::cook_touch(ctx.sock, *archive_sha.as_bytes());
     emit_hydrate_line(HydrateLog {
-        sha256: &sha256,
+        sha256: archive_sha.as_bytes(),
         size_bytes,
         origin_hint: origin_url_normalized.as_deref(),
         matched_recipe_hash: matched_recipe_hash.as_ref(),
@@ -346,12 +484,20 @@ fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) ->
     true
 }
 
-async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
-    let manifest_path = crate::trampoline::find_nearest_manifest()?;
-    let manifest_dir = manifest_path.parent()?.to_path_buf();
+/// Resolve the workspace root directory containing `Cargo.lock` from either
+/// `--manifest-path` or the nearest manifest, walking up to `[workspace]` when
+/// invoked from a member subdirectory (`ADV3-12(2)`).
+fn resolve_hydrate_workspace_dir(args: &[String]) -> Option<PathBuf> {
+    let manifest_path =
+        cli_manifest_path(args).or_else(crate::trampoline::find_nearest_manifest)?;
+    Some(resolve_workspace_root_from_manifest(&manifest_path))
+}
 
-    // Cargo.lock must exist — without it the recipe hash is undefined.
-    if !manifest_dir.join("Cargo.lock").is_file() {
+async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
+    let workspace_dir = resolve_hydrate_workspace_dir(args)?;
+
+    // Cargo.lock must exist at the workspace root — without it the recipe hash is undefined.
+    if !workspace_dir.join("Cargo.lock").is_file() {
         return None;
     }
 
@@ -363,11 +509,11 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
             return None;
         }
     };
-    if !auto_hydrate_enabled(&manifest_dir, &config.cook) {
+    if !auto_hydrate_enabled(&workspace_dir, &config.cook) {
         return None;
     }
 
-    // Fast-skip without daemon IPC when no local cook archives exist (MAT-08).
+    // Fast-skip without daemon IPC when no local cook archives or unpacked bases exist.
     let cook_dir = cook_cache_dir(paths);
     if !cook_cache_dir_has_archives(&cook_dir) {
         return None;
@@ -375,14 +521,24 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
 
     let profile = hydrate_profile(args);
     let profile_dir = profile.target_dir_name();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| manifest_dir.clone());
-    let target_root = resolve_target_root_in(&cwd, &manifest_dir, args);
-    let host_triple = TargetTriple::detect_in_dir(&manifest_dir).ok();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| workspace_dir.clone());
+    let target_root = resolve_target_root_in(&cwd, &workspace_dir, args);
+    let host_triple = TargetTriple::detect_in_dir(&workspace_dir)
+        .ok()
+        .map(|t| t.to_string());
     let env_hydrate_target = crate::core::EnvKey::SoldrCookHydrateTarget.var().ok();
-    let pending_scopes: Vec<HydrateScope> = build_hydrate_plan(
-        &target_root,
-        host_triple,
+    let env_build_target = crate::core::EnvKey::CargoBuildTarget.var().ok();
+    let cargo_home = current_cargo_home();
+    let configured_targets = resolve_configured_build_targets(
+        &cwd,
         args,
+        env_build_target.as_deref(),
+        cargo_home.as_deref(),
+    );
+    let pending_scopes: Vec<HydrateScope> = build_hydrate_plan_with_targets(
+        &target_root,
+        host_triple.as_deref(),
+        configured_targets,
         env_hydrate_target.as_deref(),
     )
     .into_iter()
@@ -397,8 +553,8 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
         return None;
     }
 
-    let recipe_hash = compute_recipe_hash_proxy(&manifest_dir)?;
-    let channel: String = read_rust_toolchain_manifest(&manifest_dir)
+    let recipe_hash = RecipeHash(compute_recipe_hash_proxy(&workspace_dir)?);
+    let channel: String = read_rust_toolchain_manifest(&workspace_dir)
         .ok()
         .and_then(|m| m.channel)
         .and_then(|raw| ToolchainChannel::parse(&raw).ok())
@@ -407,10 +563,10 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
     let rustc_version = rustc_version_for_hydrate(rustc)?;
     let rustc_version_str = rustc_version.into_inner();
     let (origin, lineage) =
-        kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir));
+        kernal_api::rt::tokio::join!(origin_url(&workspace_dir), branch_lineage(&workspace_dir));
     let ctx = HydrateSharedContext {
         sock: &sock,
-        cook_dir: &cook_dir,
+        cook_dir: CookCacheDir::new(cook_dir),
         recipe_hash,
         cook_profile: profile.cook_index_name(),
         channel: &channel,
@@ -553,9 +709,6 @@ fn hydrate_profile(args: &[String]) -> CargoProfile {
     CargoProfile::parse(&raw).unwrap_or(CargoProfile::Dev)
 }
 
-/// cargo profile NAME (the same string cargo passes through to
-/// `[profile.<NAME>]`). Maps to a directory name via
-/// [`CargoProfile::target_dir_name`].
 pub(super) fn resolve_profile_name(args: &[String]) -> String {
     ParsedCargoInvocation::parse(args)
         .effective_profile()
@@ -564,9 +717,6 @@ pub(super) fn resolve_profile_name(args: &[String]) -> String {
         .to_string()
 }
 
-/// Map a cargo profile name to its target/ directory name. cargo writes
-/// `dev` and `test` to `target/debug/`, and `release` and `bench` to
-/// `target/release/`; a custom profile uses its own name.
 pub(crate) fn profile_dir_name(profile: &str) -> &str {
     match CargoProfile::parse(profile) {
         Some(CargoProfile::Dev | CargoProfile::Test) => CargoProfile::Dev.target_dir_name(),
@@ -577,9 +727,6 @@ pub(crate) fn profile_dir_name(profile: &str) -> &str {
     }
 }
 
-/// The cook-index key for a cargo profile. Profiles that share a target
-/// directory share a cooked tree, so `test` finds a `dev` archive and `bench`
-/// finds a `release` one (soldr#4108).
 pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
     match CargoProfile::parse(profile) {
         Some(CargoProfile::Dev | CargoProfile::Test) => CargoProfile::Dev.cook_index_name(),
@@ -590,22 +737,6 @@ pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
     }
 }
 
-/// Resolve the extraction root for a hydrated cook archive.
-///
-/// Packed archives record entries with the profile directory as the leading
-/// component (`release/`, `debug/`, ...). Without `--target`, bare `target/`
-/// is the extraction root; with `--target X`, `soldr cook` packs from
-/// `target/X/<profile>` (`resolve_cook_target_dir` in `cook.rs`), so the
-/// extraction root must be `target/X` (soldr#3043). Keyed off the literal
-/// `--target` in argv (with [`SOLDR_COOK_HYDRATE_TARGET_ENV`] as the fallback
-/// via [`explicit_target_scope`] for `soldr cook`'s `cargo chef prepare`),
-/// not [`resolve_target_triple`].
-///
-/// Known key/scope asymmetry: [`resolve_target_triple`] (used for index
-/// lookup) falls back to the host triple when `--target` is absent, so a
-/// plain `cargo build` can match an archive cooked with `--target <host>`
-/// and extract it into bare `target/` (where cargo reads for an unscoped
-/// host build). Closing that mismatch requires an index/archive-schema change.
 fn resolve_target_root_in(cwd: &Path, manifest_dir: &Path, args: &[String]) -> PathBuf {
     let inputs = crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(cwd, args);
     crate::core::cargo_target_dir::resolve_cargo_target_dir(&inputs)
@@ -621,16 +752,6 @@ fn resolve_target_dir(manifest_dir: &Path, args: &[String]) -> PathBuf {
     }
 }
 
-/// The triple this invocation's artifacts are scoped under, or `None` for an
-/// unscoped (host, no `--target`) build whose artifacts land directly in the
-/// target root. argv wins; [`SOLDR_COOK_HYDRATE_TARGET_ENV`] is the fallback
-/// for `soldr cook`'s own `cargo chef prepare` (soldr#3043).
-/// Whether `soldr cook` has already cooked `target_dir` in place.
-///
-/// `target_dir` is the archive's extraction root (`target/<triple>/`); the
-/// cook writes its marker one level down, in the profile directory it cooked
-/// (`resolve_cook_target_dir` in cook.rs), so the check is scoped to the
-/// profile this build resolves to.
 fn target_already_cooked(target_dir: &Path, profile_dir: &str) -> bool {
     target_dir
         .join(profile_dir)
@@ -650,8 +771,6 @@ fn explicit_target_scope(args: &[String]) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// `rustc -V` for the cook-index key. A failure is not silent: the hydrate
-/// lookup degrades to a miss, but only after saying why (soldr#3381).
 pub(crate) fn rustc_version_for_hydrate(rustc: &Path) -> Option<RustcVersionLine> {
     let mut stderr = std::io::stderr();
     rustc_version_for_hydrate_with(rustc, &mut stderr, tool_output::default_log_path())

@@ -1,21 +1,26 @@
-//! Automatic front-door sibling worktree selection, ranking, and multi-target
-//! seeding orchestration (forge-ci/soldr#5027, #5765).
+//! Automatic front-door sibling worktree selection, compatibility gating, and
+//! multi-target seeding orchestration (forge-ci/soldr#5027, #5765, #5830).
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::log::tracing;
+use soldr_core::cargo_args::CargoInvocation;
 
-use super::cook_hydrate::profile_dir_name;
+use super::cook_hydrate::resolve_configured_build_targets;
 use super::cook_hydrate_profile::hydrate_profile_name;
-use super::cook_sibling_seed::{
-    discover_sibling_worktrees, normalize_path, resolve_active_cargo_home, resolve_profile_dir,
-    seed_registry_and_git_units_from_sibling, SiblingSeedOptions, SiblingSeedReport,
+use super::cook_sibling_seed::io_ops::is_completed_fingerprint_dir;
+use super::cook_sibling_seed::types::{
+    normalize_path, CargoHomeDir, DestTargetDir, ProfileDirName, SeedProfileLockGuard,
+    SiblingTargetDir, WorktreeRoot,
 };
-
-const SEED_STAMP_FILE_NAME: &str = ".soldr-sibling-seed.stamp";
+use super::cook_sibling_seed::{
+    discover_sibling_worktrees, is_real_dir, resolve_active_cargo_home, resolve_profile_dir,
+    seed_under_lock, SiblingSeedOptions, SiblingSeedReport,
+};
 
 /// Whether automatic sibling worktree seeding is enabled (`SOLDR_SIBLING_SEED`, default ON).
 pub(crate) fn sibling_seed_enabled() -> bool {
@@ -29,26 +34,41 @@ pub(crate) fn sibling_seed_enabled() -> bool {
     true
 }
 
-/// Count candidate warm unit directories in a profile dir to rank siblings and
-/// decide whether bounded top-up seeding is warranted.
-fn count_warm_units(profile_dir: &Path) -> usize {
-    let mut count = 0usize;
+/// Collect warm unit IDs in a profile dir (both legacy `.fingerprint/<id>` and
+/// new-layout `build/<pkg>/<hash>` with completed fingerprint) for set-diff
+/// top-up gating (`ADV3-19`).
+fn collect_warm_unit_ids(profile_dir: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
     let legacy_fp = profile_dir.join(".fingerprint");
     if let Ok(entries) = fs::read_dir(&legacy_fp) {
-        count += entries.flatten().filter(|e| e.path().is_dir()).count();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_completed_fingerprint_dir(&path) {
+                ids.insert(format!("legacy:{}", entry.file_name().to_string_lossy()));
+            }
+        }
     }
     let build_dir = profile_dir.join("build");
     if let Ok(pkgs) = fs::read_dir(&build_dir) {
         for pkg in pkgs.flatten() {
-            if let Ok(hashes) = fs::read_dir(pkg.path()) {
-                count += hashes
-                    .flatten()
-                    .filter(|h| h.path().join("fingerprint").is_dir())
-                    .count();
+            let pkg_path = pkg.path();
+            if !is_real_dir(&pkg_path) {
+                continue;
+            }
+            let pkg_name = pkg.file_name().to_string_lossy().into_owned();
+            if let Ok(hashes) = fs::read_dir(&pkg_path) {
+                for hash in hashes.flatten() {
+                    if is_completed_fingerprint_dir(&hash.path().join("fingerprint")) {
+                        ids.insert(format!(
+                            "bd:{pkg_name}/{}",
+                            hash.file_name().to_string_lossy()
+                        ));
+                    }
+                }
             }
         }
     }
-    count
+    ids
 }
 
 fn hash_cargo_lock(workspace_root: &Path) -> Option<[u8; 32]> {
@@ -56,6 +76,14 @@ fn hash_cargo_lock(workspace_root: &Path) -> Option<[u8; 32]> {
     let mut hasher = Sha256Hasher::new();
     hasher.update(&bytes);
     Some(*hasher.finalize().as_bytes())
+}
+
+fn read_toolchain_channel(workspace_root: &Path) -> Option<String> {
+    crate::core::read_rust_toolchain_manifest(workspace_root)
+        .ok()
+        .and_then(|m| m.channel)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn hex_sha256_opt(sha: Option<[u8; 32]>) -> String {
@@ -147,7 +175,7 @@ fn lexically_normal(path: &Path) -> PathBuf {
     out
 }
 
-fn cli_manifest_path(args: &[String]) -> Option<PathBuf> {
+pub(crate) fn cli_manifest_path(args: &[String]) -> Option<PathBuf> {
     let mut iter = args.iter().take_while(|arg| arg.as_str() != "--");
     let mut found = None;
     while let Some(arg) = iter.next() {
@@ -167,55 +195,119 @@ fn cli_manifest_path(args: &[String]) -> Option<PathBuf> {
     }
 }
 
+/// Compatibility classification for automatic sibling seeding (`ADV3-19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SiblingLanePolicy {
+    /// Standard default toolchain & default flags: may fall back to sibling
+    /// `target/` or own `workspace_root/target` when seeding a nested lane.
+    Standard,
+    /// Specialized lane (`dylint`, `miri`, `llvm-cov`, custom `RUSTFLAGS`, or
+    /// `+toolchain` / `RUSTUP_TOOLCHAIN` override): ONLY seed from matching
+    /// relative target paths, never falling back to default `target/`.
+    StrictRelativeOnly,
+    /// Explicit toolchain override (e.g. `+nightly` or `RUSTUP_TOOLCHAIN`)
+    /// targeting the workspace's default `target/` directory: skip auto-seed
+    /// altogether so incompatible units are never copied into `target/`.
+    IncompatibleSkip,
+}
+
+pub(crate) fn classify_auto_seed_lane(
+    args: &[String],
+    workspace_root: &Path,
+    dest_target: &Path,
+    env_rustup_toolchain: Option<&str>,
+    env_has_custom_rustflags: bool,
+    is_dylint_scope: bool,
+) -> SiblingLanePolicy {
+    let parsed = CargoInvocation::parse(args);
+    let subcmd = super::subcommand::first_cargo_subcommand(args);
+    let is_special_subcmd =
+        is_dylint_scope || matches!(subcmd, Some("dylint" | "miri" | "llvm-cov"));
+
+    let workspace_channel = read_toolchain_channel(workspace_root);
+    let override_tc = parsed.toolchain.as_deref().or_else(|| {
+        env_rustup_toolchain
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    });
+    let toolchain_mismatch =
+        override_tc.is_some_and(|tc| workspace_channel.as_deref().is_none_or(|ws_ch| ws_ch != tc));
+
+    let is_default_target =
+        normalize_path(dest_target) == normalize_path(&workspace_root.join("target"));
+    if toolchain_mismatch && is_default_target {
+        return SiblingLanePolicy::IncompatibleSkip;
+    }
+    if is_special_subcmd || toolchain_mismatch || env_has_custom_rustflags {
+        return SiblingLanePolicy::StrictRelativeOnly;
+    }
+    SiblingLanePolicy::Standard
+}
+
 struct PickedSibling {
     workspace: PathBuf,
     target: PathBuf,
-    warm_units: usize,
+    unit_ids: BTreeSet<String>,
     lock_sha_hex: String,
+    toolchain_channel: String,
 }
 
-/// Pick the best sibling `(workspace, target_root)` for `(target_triple, profile)`,
-/// ranking by `(cargo_lock_sha256_matches, warm_unit_count)` (MAT-06).
+/// Pick the best compatible sibling `(workspace, target_root)` for
+/// `(target_triple, profile)` (`ADV3-19`).
 ///
-/// When `strict_relative_target` is true (e.g. Dylint nightly lanes, MAT-02),
-/// ONLY matching relative target paths (`sib_ws.join(rel_target)`) are eligible
-/// and fallback to `sib_ws/target` (or own `workspace_root/target`) is disabled.
-/// When `strict_relative_target` is false and `dest_target != workspace_root/target`
-/// (e.g. `target/lint-targets/<lane>`), self `workspace_root/target` is also
-/// eligible as a candidate (MAT-06).
+/// Hard compatibility gates:
+/// - `Cargo.lock` SHA-256 MUST match (incompatible lockfiles are rejected).
+/// - `rust-toolchain.toml` channel MUST match (incompatible toolchains rejected).
+/// - When `strict_relative_target` is true, ONLY matching relative target paths
+///   (`sib_ws.join(rel_target)`) are eligible; fallback to default `target/` is
+///   disabled.
 fn pick_warmest_sibling(
     workspace_root: &Path,
     dest_target: &Path,
     siblings: &[PathBuf],
     target_triple: Option<&str>,
-    profile: &str,
+    profile: &ProfileDirName,
     strict_relative_target: bool,
 ) -> Option<PickedSibling> {
     let ws_norm = normalize_path(workspace_root);
     let dest_norm = normalize_path(dest_target);
     let rel_target = dest_norm.strip_prefix(&ws_norm).ok().map(Path::to_path_buf);
     let self_lock = hash_cargo_lock(workspace_root);
+    let self_channel = read_toolchain_channel(workspace_root);
 
-    let mut best: Option<((bool, usize), PickedSibling)> = None;
-    let mut consider = |cand_ws: &Path, cand_target: PathBuf, cand_lock: Option<[u8; 32]>| {
+    let mut best: Option<(usize, PickedSibling)> = None;
+    let mut consider = |cand_ws: &Path,
+                        cand_target: PathBuf,
+                        cand_lock: Option<[u8; 32]>,
+                        cand_channel: Option<&str>| {
         if normalize_path(&cand_target) == dest_norm {
             return;
         }
+        // ADV3-19: hard-gate Cargo.lock and toolchain compatibility.
+        if cand_lock != self_lock {
+            return;
+        }
+        if cand_channel != self_channel.as_deref() {
+            return;
+        }
         let sib_profile = resolve_profile_dir(&cand_target, target_triple, profile);
-        let units = count_warm_units(&sib_profile);
+        let unit_ids = collect_warm_unit_ids(&sib_profile);
+        let units = unit_ids.len();
         if units == 0 {
             return;
         }
-        let lock_matches = self_lock.is_some() && cand_lock == self_lock;
-        let rank = (lock_matches, units);
-        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_units, _)| units > *best_units)
+        {
             best = Some((
-                rank,
+                units,
                 PickedSibling {
                     workspace: cand_ws.to_path_buf(),
                     target: cand_target,
-                    warm_units: units,
+                    unit_ids,
                     lock_sha_hex: hex_sha256_opt(cand_lock),
+                    toolchain_channel: cand_channel.unwrap_or("default").to_owned(),
                 },
             ));
         }
@@ -223,6 +315,7 @@ fn pick_warmest_sibling(
 
     for sib_ws in siblings {
         let sib_lock = hash_cargo_lock(sib_ws);
+        let sib_channel = read_toolchain_channel(sib_ws);
         let mut candidate_targets = Vec::new();
         if let Some(rel) = &rel_target {
             candidate_targets.push(sib_ws.join(rel));
@@ -234,14 +327,19 @@ fn pick_warmest_sibling(
             }
         }
         for sib_target in candidate_targets {
-            consider(sib_ws, sib_target, sib_lock);
+            consider(sib_ws, sib_target, sib_lock, sib_channel.as_deref());
         }
     }
 
     if !strict_relative_target {
         let self_default_target = workspace_root.join("target");
         if normalize_path(&self_default_target) != dest_norm {
-            consider(workspace_root, self_default_target, self_lock);
+            consider(
+                workspace_root,
+                self_default_target,
+                self_lock,
+                self_channel.as_deref(),
+            );
         }
     }
 
@@ -249,20 +347,19 @@ fn pick_warmest_sibling(
 }
 
 fn format_seed_stamp(picked: &PickedSibling) -> String {
+    let mut ids_hasher = Sha256Hasher::new();
+    for id in &picked.unit_ids {
+        ids_hasher.update(id.as_bytes());
+        ids_hasher.update(b"\n");
+    }
+    let ids_hex = crate::core::hex_lower(ids_hasher.finalize().as_bytes());
     format!(
-        "{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n",
         normalize_path(&picked.target).display(),
-        picked.warm_units,
-        picked.lock_sha_hex
+        ids_hex,
+        picked.lock_sha_hex,
+        picked.toolchain_channel
     )
-}
-
-fn read_seed_stamp(dst_profile: &Path) -> Option<String> {
-    fs::read_to_string(dst_profile.join(SEED_STAMP_FILE_NAME)).ok()
-}
-
-fn write_seed_stamp(dst_profile: &Path, content: &str) {
-    let _ = fs::write(dst_profile.join(SEED_STAMP_FILE_NAME), content);
 }
 
 fn merge_seed_reports(
@@ -286,32 +383,25 @@ fn merge_seed_reports(
     }
 }
 
-/// Frozen inputs for automatic sibling worktree seeding (`soldr#5506`).
-///
-/// Resolving `dest_cargo_home` once at the front-door edge keeps the core
-/// seeding routine pure with respect to process-global `CARGO_HOME` so unit
-/// tests never race with sibling tests mutating `CARGO_HOME`.
+/// Frozen inputs for automatic sibling worktree seeding (`soldr#5506`, `ST-11`).
 #[derive(Debug, Clone)]
 pub(crate) struct AutoSeedInputs<'a> {
     pub(crate) workspace_root: &'a Path,
     pub(crate) dest_target: &'a Path,
     pub(crate) target_triple: Option<&'a crate::core::TargetSpec>,
-    pub(crate) profile: &'a str,
+    pub(crate) profile: ProfileDirName,
     pub(crate) dest_cargo_home: &'a Path,
-    /// When true (Dylint nightly lanes), seed strictly from matching relative
-    /// target paths and never fall back to stable `target/`.
+    /// When true (Dylint / nightly / custom RUSTFLAGS lanes), seed strictly from
+    /// matching relative target paths and never fall back to default `target/`.
     pub(crate) strict_relative_target: bool,
 }
 
 /// Best-effort automatic sibling seeding for a fresh worktree target dir
-/// (called from `cargo_front_door::run_prepare`, soldr#5027, #5765).
+/// (called from `cargo_front_door::run_prepare`, soldr#5027, #5765, #5830).
 pub(crate) async fn maybe_auto_seed_from_sibling(args: &[String]) {
     if !sibling_seed_enabled() {
         return;
     }
-    let is_dylint = crate::dylint_toolchain::active_scope_channel().is_some()
-        || super::subcommand::first_cargo_subcommand(args) == Some("dylint");
-
     let Some(manifest_path) =
         cli_manifest_path(args).or_else(crate::trampoline::find_nearest_manifest)
     else {
@@ -322,21 +412,50 @@ pub(crate) async fn maybe_auto_seed_from_sibling(args: &[String]) {
         return;
     };
     let dest_target = resolve_dest_target_root(&workspace_root, args);
-    let profile = profile_dir_name(&hydrate_profile_name(args)).to_owned();
+
+    let is_dylint_scope = crate::dylint_toolchain::active_scope_channel().is_some();
+    let env_rustup_tc = crate::core::EnvKey::RustupToolchain.var().ok();
+    let has_custom_rustflags = [
+        crate::core::EnvKey::Rustflags,
+        crate::core::EnvKey::CargoEncodedRustflags,
+        crate::core::EnvKey::CargoBuildRustflags,
+    ]
+    .into_iter()
+    .any(|k| k.var().is_ok_and(|v| !v.trim().is_empty()));
+
+    let lane_policy = classify_auto_seed_lane(
+        args,
+        &workspace_root,
+        &dest_target,
+        env_rustup_tc.as_deref(),
+        has_custom_rustflags,
+        is_dylint_scope,
+    );
+    let strict_relative_target = match lane_policy {
+        SiblingLanePolicy::IncompatibleSkip => return,
+        SiblingLanePolicy::StrictRelativeOnly => true,
+        SiblingLanePolicy::Standard => false,
+    };
+
+    let profile = ProfileDirName::from_profile_str(&hydrate_profile_name(args));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| workspace_root.clone());
+    let env_build_target = crate::core::EnvKey::CargoBuildTarget.var().ok();
 
     let mut targets = Vec::new();
-    let mut seen_triples = BTreeSet::new();
-    for raw in super::subcommand::cargo_args_targets(args) {
-        if seen_triples.insert(raw.to_owned()) {
-            match crate::core::TargetSpec::parse(raw) {
-                Ok(spec) => targets.push(spec),
-                Err(err) => {
-                    tracing::warn!(
-                        target = raw,
-                        %err,
-                        "skipping sibling auto-seed for invalid --target"
-                    );
-                }
+    for raw in resolve_configured_build_targets(
+        &cwd,
+        args,
+        env_build_target.as_deref(),
+        Some(&dest_cargo_home),
+    ) {
+        match crate::core::TargetSpec::parse(&raw) {
+            Ok(spec) => targets.push(spec),
+            Err(err) => {
+                tracing::warn!(
+                    target = raw,
+                    %err,
+                    "skipping sibling auto-seed for invalid build target"
+                );
             }
         }
     }
@@ -347,7 +466,7 @@ pub(crate) async fn maybe_auto_seed_from_sibling(args: &[String]) {
         &targets,
         &profile,
         &dest_cargo_home,
-        is_dylint,
+        strict_relative_target,
     )
     .await;
 }
@@ -359,7 +478,7 @@ pub(crate) async fn auto_seed_targets_for_workspace(
     workspace_root: &Path,
     dest_target: &Path,
     targets: &[crate::core::TargetSpec],
-    profile: &str,
+    profile: &ProfileDirName,
     dest_cargo_home: &Path,
     strict_relative_target: bool,
 ) -> Option<SiblingSeedReport> {
@@ -375,14 +494,11 @@ pub(crate) async fn auto_seed_targets_for_workspace(
         }
     };
 
-    // Always seed the host profile first (handles plain host builds AND ensures
-    // host proc-macros / build_script_build binaries are present before any
-    // `--target <triple>` units, MAT-01).
     let host_inputs = AutoSeedInputs {
         workspace_root,
         dest_target,
         target_triple: None,
-        profile,
+        profile: profile.clone(),
         dest_cargo_home,
         strict_relative_target,
     };
@@ -393,7 +509,7 @@ pub(crate) async fn auto_seed_targets_for_workspace(
             workspace_root,
             dest_target,
             target_triple: Some(spec),
-            profile,
+            profile: profile.clone(),
             dest_cargo_home,
             strict_relative_target,
         };
@@ -404,8 +520,6 @@ pub(crate) async fn auto_seed_targets_for_workspace(
     combined
 }
 
-/// Testable core for automatic sibling seeding: when `target_triple.is_some()`,
-/// seeds the host profile (`None`) first before `Some(triple)` (MAT-01).
 #[cfg(test)]
 pub(crate) async fn auto_seed_for_workspace(
     inputs: &AutoSeedInputs<'_>,
@@ -415,7 +529,7 @@ pub(crate) async fn auto_seed_for_workspace(
         inputs.workspace_root,
         inputs.dest_target,
         &targets,
-        inputs.profile,
+        &inputs.profile,
         inputs.dest_cargo_home,
         inputs.strict_relative_target,
     )
@@ -428,41 +542,62 @@ fn auto_seed_single_target_with_siblings(
 ) -> Option<SiblingSeedReport> {
     let target_str = inputs.target_triple.map(crate::core::TargetSpec::triple);
     let dst_profile =
-        resolve_profile_dir(inputs.dest_target, target_str.as_deref(), inputs.profile);
+        resolve_profile_dir(inputs.dest_target, target_str.as_deref(), &inputs.profile);
     let picked = pick_warmest_sibling(
         inputs.workspace_root,
         inputs.dest_target,
         siblings,
         target_str.as_deref(),
-        inputs.profile,
+        &inputs.profile,
         inputs.strict_relative_target,
     )?;
 
-    // MAT-06: bounded idempotent top-up instead of permanently bailing out on 1 unit.
-    let dst_units = count_warm_units(&dst_profile);
-    if picked.warm_units <= dst_units {
-        return None;
-    }
-    let expected_stamp = format_seed_stamp(&picked);
-    if dst_units > 0 && read_seed_stamp(&dst_profile).as_deref() == Some(expected_stamp.as_str()) {
+    // ST-12 / ADV3-19: acquire SeedProfileLockGuard BEFORE inspecting destination
+    // units or reading/writing `.soldr-sibling-seed.stamp`.
+    let lock = match SeedProfileLockGuard::acquire(&dst_profile) {
+        Ok(lock) => lock,
+        Err(err) => {
+            tracing::warn!(
+                dest = %dst_profile.display(),
+                %err,
+                "failed to acquire sibling seed lock"
+            );
+            return None;
+        }
+    };
+
+    // ADV3-19: compare eligible unit IDs (set-diff) rather than raw counts so
+    // wrong-hash units already in dst_profile cannot block top-up seeding.
+    let dst_unit_ids = collect_warm_unit_ids(lock.dst_profile());
+    let has_missing_units = picked.unit_ids.iter().any(|id| !dst_unit_ids.contains(id));
+    if !has_missing_units {
         return None;
     }
 
-    let report = match seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
-        sibling_workspace: picked.workspace.clone(),
-        sibling_target: picked.target.clone(),
-        dest_target: inputs.dest_target.to_path_buf(),
+    let expected_stamp = format_seed_stamp(&picked);
+    if !dst_unit_ids.is_empty()
+        && lock.read_seed_stamp().as_deref() == Some(expected_stamp.as_str())
+    {
+        return None;
+    }
+
+    let opts = SiblingSeedOptions {
+        sibling_workspace: WorktreeRoot::new(picked.workspace.clone()),
+        sibling_target: SiblingTargetDir::new(picked.target.clone()),
+        dest_target: DestTargetDir::new(inputs.dest_target.to_path_buf()),
         target_triple: inputs.target_triple.cloned(),
-        profile: inputs.profile.to_owned(),
-        dest_cargo_home: inputs.dest_cargo_home.to_path_buf(),
+        profile: inputs.profile.clone(),
+        dest_cargo_home: CargoHomeDir::new(inputs.dest_cargo_home.to_path_buf()),
         sibling_cargo_home: None,
-    }) {
+    };
+
+    let report = match seed_under_lock(&lock, &opts, Instant::now(), &|_| Ok(())) {
         Ok(report) => report,
         Err(err) => {
             tracing::warn!(
                 sibling = %picked.workspace.display(),
                 dest = %inputs.dest_target.display(),
-                profile = inputs.profile,
+                profile = %inputs.profile,
                 target = ?target_str,
                 %err,
                 "sibling worktree auto-seed failed"
@@ -471,7 +606,12 @@ fn auto_seed_single_target_with_siblings(
         }
     };
 
-    write_seed_stamp(&dst_profile, &expected_stamp);
+    let _ = lock.write_seed_stamp_atomic(&expected_stamp);
+    log_auto_seed_report(&report, &picked.workspace);
+    Some(report)
+}
+
+fn log_auto_seed_report(report: &SiblingSeedReport, sibling_ws: &Path) {
     if report.units_seeded > 0 {
         tracing::info!(
             units_seeded = report.units_seeded,
@@ -480,9 +620,8 @@ fn auto_seed_single_target_with_siblings(
             files_reflinked = report.files_reflinked,
             files_copied = report.files_copied,
             elapsed_ms = report.elapsed_ms,
-            sibling = %picked.workspace.display(),
+            sibling = %sibling_ws.display(),
             "auto-seeded worktree target dir from sibling worktree"
         );
     }
-    Some(report)
 }

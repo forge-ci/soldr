@@ -715,6 +715,13 @@ impl LeaseDirectory {
     /// deleter's tree does not wait for another deletion beside it. Returns
     /// how many were removed.
     pub fn reap_pending(&self) -> usize {
+        self.reap_pending_with(remove_tree)
+    }
+
+    fn reap_pending_with<F>(&self, mut remover: F) -> usize
+    where
+        F: FnMut(&Path, &DeletionLeaseProof<'_>) -> io::Result<()>,
+    {
         let Ok(records) = fs::read_dir(self.dir.join(PENDING_DIR)) else {
             return 0;
         };
@@ -736,10 +743,18 @@ impl LeaseDirectory {
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Ok(metadata) if !is_link_or_reparse(&metadata) => {
-                    match remove_tree(&path, &lease.deletion_proof()) {
+                    match remover(&path, &lease.deletion_proof()) {
                         Ok(()) => reaped += 1,
                         Err(error) => {
-                            warn_leftover(&path, &error);
+                            if is_readonly_fs_error(&error) {
+                                kernal_api::log::tracing::warn!(
+                                    leftover = %path.display(),
+                                    %error,
+                                    "pending tree hit EROFS (read-only mount or subvolume); skipping until writable"
+                                );
+                            } else {
+                                warn_leftover(&path, &error);
+                            }
                             continue;
                         }
                     }
@@ -815,9 +830,13 @@ struct HiddenFromGit {
 
 impl HiddenFromGit {
     /// `None` when there is nothing to hide or it cannot be done. A full disk
-    /// must not stop the deletion that would free it.
+    /// must not stop the deletion that would free it. Skips btrfs subvolumes
+    /// so read-only snapshots do not incur pointless EROFS writes before rename.
     fn hide(tree: &Path) -> Option<Self> {
         if !fs::symlink_metadata(tree).ok()?.is_dir() {
+            return None;
+        }
+        if crate::platform::fs::volume::is_btrfs_subvolume(tree) {
             return None;
         }
         let file = tree.join(".gitignore");
@@ -859,11 +878,25 @@ fn is_retryable(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::TimedOut || lock_is_held(error)
 }
 
+#[path = "artifact_lease_btrfs.rs"]
+mod btrfs_remove;
+use btrfs_remove::{is_readonly_fs_error, remove_dir_topology_aware};
+
 /// Recursively remove `path` while holding a live [`DeletionLeaseProof`]
-/// (soldr#5753). This is the sole production owner helper permitted to call
-/// `std::fs::remove_dir_all` under `ban_unleased_remove_dir_all`.
+/// (soldr#5753, soldr#5828). This is the sole production owner helper permitted
+/// to call `std::fs::remove_dir_all` under `ban_unleased_remove_dir_all`.
+///
+/// Confirmed Btrfs subvolumes (including read-only snapshots) and trees
+/// containing nested read-only Btrfs subvolumes are dispatched to
+/// [`crate::platform::fs::volume::delete_btrfs_subvolume_sync`] so read-only
+/// subvolumes never trap `reap_pending` in an infinite `EROFS` loop.
 pub fn remove_dir_all_with_lease(path: &Path, _proof: &DeletionLeaseProof<'_>) -> io::Result<()> {
-    fs::remove_dir_all(path)
+    remove_dir_topology_aware(
+        path,
+        crate::platform::fs::volume::is_btrfs_subvolume,
+        |p| fs::remove_dir_all(p),
+        crate::platform::fs::volume::delete_btrfs_subvolume_sync,
+    )
 }
 
 /// Take the exclusive host-wide lease on `artifact` without waiting.
@@ -954,3 +987,7 @@ pub fn delete_artifact_allowing_exdev_in_place<G>(
 #[cfg(test)]
 #[path = "artifact_lease_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "artifact_lease_btrfs_tests.rs"]
+mod btrfs_reap_tests;

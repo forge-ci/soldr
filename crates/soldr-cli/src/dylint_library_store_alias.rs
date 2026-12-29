@@ -1,18 +1,54 @@
 //! Variant target directory aliasing, legacy promotion/retirement, and
-//! non-aliased store target reconciliation for [`super`] (soldr#5202, #5767).
+//! non-aliased store target reconciliation for [`super`] (soldr#5202, #5767,
+//! #5832).
 
 use std::path::{Path, PathBuf};
 
+use super::types::LockedIdleDir;
 use super::{freshness, gc, handoff, swap, SHARED_TARGET_DIR};
 
 static RETIRING_VARIANT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn acquire_nested_store_write_lock_if_needed(
+    canonical_parent: &Path,
+    locked_stores: &[PathBuf],
+) -> Option<Option<freshness::NestedStoreWriteLock>> {
+    if locked_stores.iter().any(|p| p == canonical_parent) {
+        return Some(None);
+    }
+    let lock = if handoff::parent_holds_exclusive_store_lock(canonical_parent) {
+        // ADV5-04: serialize concurrent nested builds under the same parent
+        // `exclusive-store` via a dedicated sub-lock that never deadlocks with
+        // the parent's `ExclusiveKeyLock`.
+        freshness::NestedStoreWriteLock::UnderParent(gc::lock_nested_build(canonical_parent).ok()?)
+    } else {
+        freshness::NestedStoreWriteLock::Direct(gc::lock_key(canonical_parent).ok()?)
+    };
+    Some(Some(lock))
+}
+
+fn write_proof_for<'a>(
+    canonical_parent: &Path,
+    locked_stores: &[PathBuf],
+    store_locks: &'a [freshness::NestedStoreWriteLock],
+    acquired: &'a Option<freshness::NestedStoreWriteLock>,
+) -> Option<freshness::StoreWriteProof<'a>> {
+    if let Some(lock) = acquired.as_ref() {
+        return Some(lock.as_write_proof());
+    }
+    locked_stores
+        .iter()
+        .position(|p| p == canonical_parent)
+        .and_then(|pos| store_locks.get(pos))
+        .map(freshness::NestedStoreWriteLock::as_write_proof)
+}
 
 pub(super) fn alias_variant_target_dir(
     paths: &crate::core::SoldrPaths,
     raw_target: &str,
     args: &[String],
     locked_stores: &mut Vec<PathBuf>,
-    store_locks: &mut Vec<gc::LockFile>,
+    store_locks: &mut Vec<freshness::NestedStoreWriteLock>,
 ) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
@@ -31,17 +67,20 @@ pub(super) fn alias_variant_target_dir(
         return None;
     }
 
-    let already_locked = locked_stores.contains(&canonical_parent)
-        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
-    let acquired_lock = if already_locked {
-        None
-    } else {
-        Some(gc::lock_key(&canonical_parent).ok()?)
-    };
+    // ST-14: acquire exclusive write proof BEFORE mutating aliases or dirs,
+    // and only retain it in `store_locks` if aliasing actually succeeds.
+    let acquired_lock =
+        acquire_nested_store_write_lock_if_needed(&canonical_parent, locked_stores)?;
+    let write_proof = write_proof_for(
+        &canonical_parent,
+        locked_stores,
+        store_locks,
+        &acquired_lock,
+    )?;
 
     let variant_path = canonical_parent.join(entry_name);
     let canonical_dir = canonical_parent.join(SHARED_TARGET_DIR);
-    if !sanitize_canonical_dir(&canonical_parent, &canonical_dir) {
+    if !sanitize_canonical_dir(&canonical_parent, &canonical_dir, write_proof) {
         return None;
     }
 
@@ -51,6 +90,7 @@ pub(super) fn alias_variant_target_dir(
             &variant_path,
             &canonical_dir,
             SHARED_TARGET_DIR,
+            write_proof,
         ),
         Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
             verify_existing_variant_alias(
@@ -58,6 +98,7 @@ pub(super) fn alias_variant_target_dir(
                 &variant_path,
                 &canonical_dir,
                 crate_name,
+                write_proof,
             )
         }
         Ok(meta) if meta.is_dir() => migrate_real_variant_dir(
@@ -66,10 +107,11 @@ pub(super) fn alias_variant_target_dir(
             &canonical_dir,
             entry_name,
             SHARED_TARGET_DIR,
+            write_proof,
         ),
         Ok(_) | Err(_) => None,
     }?;
-    let (_, stamp) = freshness::reconcile_nested_build(Path::new(&aliased), args);
+    let (_, stamp) = freshness::reconcile_nested_build(Path::new(&aliased), args, write_proof);
     if let Some(lock) = acquired_lock {
         locked_stores.push(canonical_parent);
         store_locks.push(lock);
@@ -86,7 +128,7 @@ pub(super) fn reconcile_non_aliased_store_target_dir(
     raw_target: &str,
     args: &[String],
     locked_stores: &mut Vec<PathBuf>,
-    store_locks: &mut Vec<gc::LockFile>,
+    store_locks: &mut Vec<freshness::NestedStoreWriteLock>,
 ) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
@@ -107,6 +149,16 @@ pub(super) fn reconcile_non_aliased_store_target_dir(
     {
         return None;
     }
+    // ST-14: acquire exclusive write lock BEFORE creating `canonical_target`,
+    // and retain it in `store_locks` only on success.
+    let acquired_lock =
+        acquire_nested_store_write_lock_if_needed(&canonical_parent, locked_stores)?;
+    let write_proof = write_proof_for(
+        &canonical_parent,
+        locked_stores,
+        store_locks,
+        &acquired_lock,
+    )?;
     let canonical_target = canonical_parent.join(entry_name);
     match std::fs::symlink_metadata(&canonical_target) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -115,14 +167,7 @@ pub(super) fn reconcile_non_aliased_store_target_dir(
         Ok(meta) if meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta) => {}
         Ok(_) | Err(_) => return None,
     }
-    let already_locked = locked_stores.contains(&canonical_parent)
-        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
-    let acquired_lock = if already_locked {
-        None
-    } else {
-        Some(gc::lock_key(&canonical_parent).ok()?)
-    };
-    let (_, stamp) = freshness::reconcile_nested_build(&canonical_target, args);
+    let (_, stamp) = freshness::reconcile_nested_build(&canonical_target, args, write_proof);
     if let Some(lock) = acquired_lock {
         locked_stores.push(canonical_parent);
         store_locks.push(lock);
@@ -136,7 +181,11 @@ pub(super) fn reconcile_non_aliased_store_target_dir(
 /// strictly-internal relative symlinks whose entire chain stays inside
 /// `canonical_parent` are unlinked (link-only) so the canonical directory can
 /// be created cleanly.
-pub(super) fn sanitize_canonical_dir(canonical_parent: &Path, canonical_dir: &Path) -> bool {
+pub(super) fn sanitize_canonical_dir(
+    canonical_parent: &Path,
+    canonical_dir: &Path,
+    _write_proof: freshness::StoreWriteProof<'_>,
+) -> bool {
     match std::fs::symlink_metadata(canonical_dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
@@ -161,6 +210,7 @@ fn create_variant_alias(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
     let created_canonical = !canonical_dir.exists();
     std::fs::create_dir_all(canonical_dir).ok()?;
@@ -172,6 +222,7 @@ fn create_variant_alias(
                 variant_path,
                 canonical_dir,
                 crate_name,
+                write_proof,
             );
         }
         Err(_) => {
@@ -194,21 +245,26 @@ fn create_variant_alias(
     Some(resolved_canonical.to_string_lossy().into_owned())
 }
 
-fn migrate_real_variant_dir(
+pub(super) fn migrate_real_variant_dir(
     canonical_parent: &Path,
     variant_path: &Path,
     canonical_dir: &Path,
     entry_name: &str,
     crate_name: &str,
+    write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    if !matches!(
-        crate::cache_lib::cargo_lock::probe(variant_path),
-        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
-    ) {
-        return None;
-    }
+    // ST-13: keep `CargoLockGuard` alive continuously across promotion /
+    // retirement instead of dropping it immediately inside `matches!`.
+    let variant_idle = LockedIdleDir::try_acquire(variant_path)?;
     if !canonical_dir.exists() {
-        promote_real_variant_dir(canonical_parent, variant_path, canonical_dir, crate_name)
+        promote_real_variant_dir(
+            canonical_parent,
+            variant_path,
+            canonical_dir,
+            crate_name,
+            &variant_idle,
+            write_proof,
+        )
     } else {
         retire_duplicate_real_variant_dir(
             canonical_parent,
@@ -216,6 +272,8 @@ fn migrate_real_variant_dir(
             canonical_dir,
             entry_name,
             crate_name,
+            variant_idle,
+            write_proof,
         )
     }
 }
@@ -225,18 +283,28 @@ fn promote_real_variant_dir(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    variant_idle: &LockedIdleDir<'_>,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    swap::park_variant(variant_path, canonical_dir, crate_name).ok()?;
+    let alias = swap::AliasTargetName::parse(crate_name).ok()?;
+    let parked = swap::park_variant(
+        swap::VariantDirPath::new(variant_path),
+        swap::ParkDestinationPath::new(canonical_dir),
+        alias,
+        variant_idle,
+    )
+    .ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        swap::restore_variant(variant_path, canonical_dir);
+        parked.restore();
         return None;
     }
-    scrub_promoted_build_script_fingerprints(canonical_dir);
+    let committed = parked.commit();
+    scrub_promoted_build_script_fingerprints(committed);
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
@@ -246,30 +314,40 @@ fn retire_duplicate_real_variant_dir(
     canonical_dir: &Path,
     entry_name: &str,
     crate_name: &str,
+    variant_idle: LockedIdleDir<'_>,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    if !matches!(
-        crate::cache_lib::cargo_lock::probe(canonical_dir),
-        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
-    ) {
-        return None;
-    }
+    // ST-13: hold `canonical_idle` continuously across retirement.
+    let _canonical_idle = LockedIdleDir::try_acquire(canonical_dir)?;
+    let alias = swap::AliasTargetName::parse(crate_name).ok()?;
     let nonce = RETIRING_VARIANT_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let retired = canonical_parent.join(format!(
         "{}{entry_name}-{}-{nonce}",
         crate::cache_lib::dylint_libraries_gc::RETIRING_VARIANT_PREFIX,
         std::process::id(),
     ));
-    swap::park_variant(variant_path, &retired, crate_name).ok()?;
+    let parked = swap::park_variant(
+        swap::VariantDirPath::new(variant_path),
+        swap::ParkDestinationPath::new(&retired),
+        alias,
+        &variant_idle,
+    )
+    .ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        swap::restore_variant(variant_path, &retired);
+        parked.restore();
         return None;
     }
-    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&retired);
+    let committed_retired = parked.commit();
+    // On Windows open lock handles inside `retired` prevent deletion; on Unix
+    // `variant_idle` stays alive across the swap and can be released once
+    // `retired` is unreachable from `variant_path`.
+    drop(variant_idle);
+    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(committed_retired);
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
@@ -347,6 +425,7 @@ fn verify_existing_variant_alias(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
     let meta = std::fs::symlink_metadata(variant_path).ok()?;
     if !crate::platform::fs::links::is_link_or_reparse(&meta) {

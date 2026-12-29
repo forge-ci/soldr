@@ -222,8 +222,17 @@ fn materialize_verified_cached_file_tiers(
     };
     // Legacy (non-staged) blobs honor the output's delivery policy exactly
     // like staged ones: an independent-only output (an executable, a depfile)
-    // never shares the cache inode in any mode (#1653, #1792).
-    let hardlink_eligible = matches!(delivery, crate::compiler::DeliveryPolicy::HardlinkEligible);
+    // and any output inside a Cargo `target/` tree (`#4382`, `Adv-2-07`) never
+    // shares the cache inode in any mode (#1653, #1792).
+    let effective_delivery = if is_cargo_target_output_path(out_path) {
+        crate::compiler::DeliveryPolicy::IndependentOnly
+    } else {
+        delivery
+    };
+    let hardlink_eligible = matches!(
+        effective_delivery,
+        crate::compiler::DeliveryPolicy::HardlinkEligible
+    );
     // The mode can only demote: a same-inode output left by an earlier
     // linking delivery is detached below when this mode forbids sharing, so
     // switching modes migrates existing outputs on their next hit (#1683).
@@ -258,7 +267,7 @@ fn materialize_verified_cached_file_tiers(
     let caps = delivery_caps(mode, cache_file, out_path);
     // The reflink decision never depends on the link count, so a successful
     // clone costs no link-count stat.
-    let try_reflink = plan_tiers(mode, hardlink_eligible, caps, 0).reflink;
+    let try_reflink = plan_tiers_for_policy(mode, effective_delivery, caps, 0).reflink;
     let reflink_allowed = {
         #[cfg(test)]
         {
@@ -269,13 +278,32 @@ fn materialize_verified_cached_file_tiers(
             true
         }
     };
-    if reflink_allowed
-        && try_reflink
-        && kernal_api::platform::fs::reflink_file(cache_file, out_path).is_ok()
-    {
-        crate::platform::fs::permissions::make_writable(out_path)?;
-        stamp_mtime(out_path, hit.mtime)?;
-        return Ok(observed(1, 0, 0, 0));
+    if reflink_allowed && try_reflink {
+        match kernal_api::platform::fs::reflink_file(cache_file, out_path) {
+            Ok(()) => {
+                crate::platform::fs::permissions::make_writable(out_path)?;
+                stamp_mtime(out_path, hit.mtime)?;
+                return Ok(observed(1, 0, 0, 0));
+            }
+            Err(error) => {
+                // Adv-2-11: a failed reflink may leave a 0-byte or partial
+                // destination behind; remove it before falling through to
+                // hard_link or copy_file so neither fails with EEXIST.
+                if std::fs::symlink_metadata(out_path).is_ok() {
+                    if kernal_api::platform::host::target_is_windows() {
+                        let _ = crate::platform::fs::permissions::make_writable(out_path);
+                    }
+                    let _ = remove_output_file_scoped(destination);
+                }
+                if crate::core::config::classify_reflink_error(&error)
+                    == crate::core::config::ReflinkErrorClass::FileIneligibleOrTransient
+                    && (error.kind() == std::io::ErrorKind::InvalidInput
+                        || error.raw_os_error() == Some(22))
+                {
+                    record_dir_reflink_ineligible(out_path.parent());
+                }
+            }
+        }
     }
     if mode == MaterializationMode::Reflink {
         note_reflink_fallback(cache_file, out_path);
@@ -293,7 +321,7 @@ fn materialize_verified_cached_file_tiers(
         0
     };
     let hardlink_candidate =
-        plan_tiers(mode, hardlink_eligible, caps, link_count).hardlink && !hit.raised;
+        plan_tiers_for_policy(mode, effective_delivery, caps, link_count).hardlink && !hit.raised;
     #[cfg(test)]
     let hardlink_candidate = hardlink_candidate
         && inject_staged_fault(out_path, StagedFaultPoint::MaterializeHardlink).is_ok();
@@ -372,14 +400,29 @@ fn materialize_verified_cached_file_tiers(
     }
     #[cfg(test)]
     inject_staged_fault(out_path, StagedFaultPoint::MaterializeCopy)?;
-    let may_reflink = if mode == MaterializationMode::Copy {
-        copy_may_reflink_without_probing(cache_file, out_path)
+    let copy_policy = if mode == MaterializationMode::Copy {
+        copy_extent_policy_without_probing(cache_file, out_path)
     } else {
-        caps.reflink
+        crate::core::config::CopyExtentPolicy::KernelCopyFileRange
     };
-    let copied_bytes = mode.copy_file_with_reflink_capability(cache_file, out_path, may_reflink)?;
-    crate::platform::fs::permissions::make_writable(out_path)?;
-    stamp_mtime(out_path, hit.mtime)?;
+    // Adv-2-11: stage copy into a sibling temporary and atomically replace
+    // `out_path`, ensuring ENOSPC/EIO never leaves a truncated partial file.
+    let tmp_destination = destination.sibling_temporary();
+    let tmp_path = tmp_destination.as_ref();
+    let copied_bytes = (|| -> std::io::Result<u64> {
+        let bytes = mode.copy_file_with_policy(cache_file, tmp_path, copy_policy)?;
+        crate::platform::fs::permissions::make_writable(tmp_path)?;
+        stamp_mtime(tmp_path, hit.mtime)?;
+        crate::platform::fs::replace::replace_with_delete_fallback(tmp_path, out_path)?;
+        Ok(bytes)
+    })();
+    let copied_bytes = match copied_bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = tmp_destination.unlink();
+            return Err(error);
+        }
+    };
     Ok(observed(0, 0, 1, copied_bytes))
 }
 
@@ -396,17 +439,58 @@ pub(in crate::daemon::server) fn write_cached_file_observed(
     )
 }
 
+/// RAII drop guard guaranteeing that a shared cache blob is re-sealed
+/// read-only (per `readonly_enabled()`) on every exit path, including `ENOSPC`
+/// or other I/O errors during hardlink detachment or removal (`Adv-2-10`,
+/// `A4-06`).
+struct SealedBlobDetachGuard<'a> {
+    cache_file: &'a Path,
+    seal: bool,
+    armed: bool,
+}
+
+impl<'a> SealedBlobDetachGuard<'a> {
+    fn new(cache_file: &'a Path) -> Self {
+        Self {
+            cache_file,
+            seal: readonly_enabled(),
+            armed: true,
+        }
+    }
+
+    fn seal_now(mut self) -> std::io::Result<()> {
+        self.armed = false;
+        crate::platform::fs::permissions::set_cache_blob_sealed(self.cache_file, self.seal)
+    }
+}
+
+impl Drop for SealedBlobDetachGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ =
+                crate::platform::fs::permissions::set_cache_blob_sealed(self.cache_file, self.seal);
+        }
+    }
+}
+
 fn cleanup_failed_hardlink(
     registration: crate::platform::fs::FileIdentity,
     cache_file: &Path,
     destination: &OutputDestination,
 ) -> std::io::Result<()> {
     let out_path = destination.as_ref();
+    let seal_guard = SealedBlobDetachGuard::new(cache_file);
     cancel_hardlink_registration(registration, out_path);
 
-    let removed = match crate::platform::fs::permissions::make_writable(out_path) {
-        Ok(()) => remove_output_file_scoped(destination),
-        Err(error) => Err(error),
+    // On Unix, unlinking a hardlink only needs directory write permission —
+    // never unseal the shared cache blob before unlink (`A4-06`).
+    let removed = if kernal_api::platform::host::target_is_windows() {
+        match crate::platform::fs::permissions::make_writable(out_path) {
+            Ok(()) => remove_output_file_scoped(destination),
+            Err(error) => Err(error),
+        }
+    } else {
+        remove_output_file_scoped(destination)
     }
     .or_else(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -419,8 +503,9 @@ fn cleanup_failed_hardlink(
         commit_registered_detach(registration, out_path);
     }
     let restored = if removed.is_ok() {
-        crate::platform::fs::permissions::set_cache_blob_sealed(cache_file, readonly_enabled())
+        seal_guard.seal_now()
     } else {
+        drop(seal_guard);
         Ok(())
     };
 
@@ -428,13 +513,21 @@ fn cleanup_failed_hardlink(
 }
 
 /// `out_path` IS `cache_file` here (same inode, already hardlinked from a
-/// prior materialization) and the sibling-floor mtime requirement
-/// (#466/#467) needs to raise this output's mtime. Mutating it in place
-/// would bump the *shared blob's* mtime too, corrupting it for every other
-/// hardlink pointing at the same cache entry. Detach this specific output
-/// into a private copy instead, so only it gets the floored mtime — the
-/// cache blob itself, and every other output still hardlinked to it, is
-/// left untouched.
+/// prior materialization) and either a mode switch or the sibling-floor mtime
+/// requirement (#466/#467) needs an independent private copy.
+///
+/// Atomic via sibling temporary + rename and protected by
+/// [`SealedBlobDetachGuard`] (`Adv-2-10`, `A4-06`, `ST-07`):
+/// 1. Copies `cache_file` into a private sibling temp file FIRST without ever
+///    unsealing `cache_file` or removing `out_path`.
+/// 2. Makes the temp file writable and stamps `floor` mtime on it.
+/// 3. Atomically renames the temp file over `out_path` (only unsealing
+///    `out_path` immediately before replacement on Windows, where replacing a
+///    sealed target requires it; Unix `rename(2)` never touches `cache_file`'s
+///    mode bits).
+/// 4. On any error (`ENOSPC`, `EIO`, etc.), the temp file is unlinked,
+///    `out_path` stays intact, and `SealedBlobDetachGuard` guarantees
+///    `cache_file` remains sealed read-only.
 fn detach_with_floored_mtime(
     destination: &OutputDestination,
     cache_file: &Path,
@@ -442,21 +535,43 @@ fn detach_with_floored_mtime(
     mode: MaterializationMode,
 ) -> std::io::Result<()> {
     let out_path = destination.as_ref();
+    let seal_guard = SealedBlobDetachGuard::new(cache_file);
+    let tmp_destination = destination.sibling_temporary();
+    let tmp_path = tmp_destination.as_ref();
+    let copy_policy = if mode == MaterializationMode::Copy {
+        copy_extent_policy_without_probing(cache_file, tmp_path)
+    } else {
+        crate::core::config::CopyExtentPolicy::KernelCopyFileRange
+    };
+    let staged = (|| -> std::io::Result<()> {
+        #[cfg(test)]
+        inject_staged_fault(out_path, StagedFaultPoint::MaterializeCopy)?;
+        mode.copy_file_with_policy(cache_file, tmp_path, copy_policy)?;
+        crate::platform::fs::permissions::make_writable(tmp_path)?;
+        set_materialized_mtime(tmp_path, floor)?;
+        Ok(())
+    })();
+    if let Err(error) = staged {
+        let _ = tmp_destination.unlink();
+        return Err(error);
+    }
     let registration = prepare_registered_detach(out_path);
-    crate::platform::fs::permissions::make_writable(out_path)?;
-    remove_output_file_scoped(destination)?;
-    mode.copy_file_with_reflink_capability(
-        cache_file,
-        out_path,
-        copy_may_reflink_without_probing(cache_file, out_path),
-    )?;
-    crate::platform::fs::permissions::make_writable(out_path)?;
-    let result = set_materialized_mtime(out_path, floor);
-    crate::platform::fs::permissions::set_cache_blob_sealed(cache_file, readonly_enabled())?;
+    if kernal_api::platform::host::target_is_windows() {
+        if let Err(error) = crate::platform::fs::permissions::make_writable(out_path) {
+            let _ = tmp_destination.unlink();
+            return Err(error);
+        }
+    }
+    if let Err(error) =
+        crate::platform::fs::replace::replace_with_delete_fallback(tmp_path, out_path)
+    {
+        let _ = tmp_destination.unlink();
+        return Err(error);
+    }
     if let Some((id, _)) = registration {
         commit_registered_detach(id, out_path);
     }
-    result
+    seal_guard.seal_now()
 }
 
 fn remove_materialized_output(destination: &OutputDestination) -> std::io::Result<()> {
@@ -467,22 +582,17 @@ fn remove_materialized_output(destination: &OutputDestination) -> std::io::Resul
         Err(error) => return Err(error),
     }
     let registration = prepare_registered_detach(path);
-    crate::platform::fs::permissions::make_writable(path)?;
-    if let Err(error) = remove_output_file_scoped(destination) {
-        if let Some((_, blob_path)) = &registration {
-            let _ = crate::platform::fs::permissions::set_cache_blob_sealed(
-                blob_path,
-                readonly_enabled(),
-            );
-        }
-        return Err(error);
+    let _seal_guard = registration
+        .as_ref()
+        .map(|(_, blob_path)| SealedBlobDetachGuard::new(blob_path));
+    // A4-06: on Unix, unlinking a hardlink only requires write permission on
+    // the parent directory — never unseal the shared cache blob before unlink.
+    if kernal_api::platform::host::target_is_windows() {
+        crate::platform::fs::permissions::make_writable(path)?;
     }
+    remove_output_file_scoped(destination)?;
     if let Some((id, _)) = &registration {
         commit_registered_detach(*id, path);
-    }
-    if let Some((_, blob_path)) = registration {
-        let _ =
-            crate::platform::fs::permissions::set_cache_blob_sealed(&blob_path, readonly_enabled());
     }
     Ok(())
 }
@@ -1001,5 +1111,108 @@ fn classify_cache_read_error(cache_path: &Path, error: std::io::Error) -> Materi
             cache_blob_missing(cache_path, source_error)
         }
         _ => cache_read_failure(cache_path, error),
+    }
+}
+
+#[cfg(test)]
+mod atomic_detach_tests {
+    use super::*;
+
+    /// Adv-2-10 / A4-06: when `detach_with_floored_mtime` fails mid-copy
+    /// (e.g. ENOSPC), `out_path` must remain intact (no non-atomic unlink
+    /// window), no partial sibling temp file may leak, and the shared
+    /// `cache_file` must stay sealed read-only via `SealedBlobDetachGuard`.
+    #[test]
+    fn detach_with_floored_mtime_preserves_seal_and_output_on_copy_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache_blob.o");
+        let out = dir.path().join("out.o");
+        std::fs::write(&cache, b"sealed cached bytes").unwrap();
+        write_authoritative_blob_digest(&cache).unwrap();
+        if !fs_caps_raw(&cache, &out).hardlink {
+            return;
+        }
+        std::fs::hard_link(&cache, &out).unwrap();
+        crate::platform::fs::permissions::set_cache_blob_sealed(&cache, true).unwrap();
+        assert!(crate::platform::fs::permissions::is_sealed(&cache).unwrap());
+
+        let floor = kernal_api::platform::fs::FileTime::from_unix_time(2_000_000_000, 0);
+        let faults = StagedFaultGuard::arm(&out, [StagedFaultPoint::MaterializeCopy]);
+        let err = detach_with_floored_mtime(
+            &OutputDestination::for_test(&out),
+            &cache,
+            floor,
+            MaterializationMode::Copy,
+        )
+        .unwrap_err();
+        faults.assert_all_consumed();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+
+        assert!(
+            out.exists(),
+            "Adv-2-10: failed detach must not have unlinked out_path before replacement"
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"sealed cached bytes");
+        assert!(
+            crate::platform::fs::permissions::is_sealed(&cache).unwrap(),
+            "Adv-2-10 / A4-06: cache_file must remain sealed after ENOSPC/copy fault"
+        );
+        // Clean up sealed fixture so tempdir drops cleanly on Windows too.
+        crate::platform::fs::permissions::make_writable(&cache).unwrap();
+    }
+
+    /// A4-06: on Unix, removing a hardlinked materialized output must unlink
+    /// without ever unsealing the shared cache blob.
+    #[cfg(unix)]
+    #[test]
+    fn remove_materialized_output_on_unix_keeps_shared_cache_blob_sealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache_blob.o");
+        let out = dir.path().join("out.o");
+        std::fs::write(&cache, b"sealed cached bytes").unwrap();
+        std::fs::hard_link(&cache, &out).unwrap();
+        crate::platform::fs::permissions::set_cache_blob_sealed(&cache, true).unwrap();
+
+        remove_materialized_output(&OutputDestination::for_test(&out)).unwrap();
+        assert!(!out.exists());
+        assert!(
+            crate::platform::fs::permissions::is_sealed(&cache).unwrap(),
+            "A4-06: unlinking a hardlinked output on Unix must not unseal the cache blob"
+        );
+        crate::platform::fs::permissions::make_writable(&cache).unwrap();
+    }
+
+    /// Adv-2-07 / #4382: Cargo build-script C/C++ outputs under
+    /// `target/.../build/*/out/` must never be hardlinked even under `LINK`.
+    #[test]
+    fn cargo_build_script_target_outputs_never_hardlink_even_under_link_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache_blob.o");
+        std::fs::write(&cache, b"native object bytes").unwrap();
+        write_authoritative_blob_digest(&cache).unwrap();
+        let out = dir
+            .path()
+            .join("target/debug/build/cc-sys-deadbeef/out/foo.o");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+
+        let delivery = native_output_delivery(MaterializationMode::Link, &out);
+        assert_eq!(delivery, crate::compiler::DeliveryPolicy::IndependentOnly);
+
+        let stats = materialize_cached_file_with_mode(
+            &out,
+            &cache,
+            crate::compiler::DeliveryPolicy::HardlinkEligible,
+            MaterializationMode::Link,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            stats.hardlink_count, 0,
+            "Adv-2-07: Cargo target/build/*/out/*.o must never be hardlinked"
+        );
+        assert!(
+            !crate::platform::fs::identity::same_file(&cache, &out).unwrap(),
+            "target/ output must not share the cache blob inode"
+        );
     }
 }

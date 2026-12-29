@@ -9,7 +9,8 @@ use std::process::Command;
 use std::time::Instant;
 
 use soldr_cli::cargo_front_door::cook_sibling_seed::{
-    seed_registry_and_git_units_from_sibling, SiblingSeedOptions,
+    seed_registry_and_git_units_from_sibling, CargoHomeDir, DestTargetDir, ProfileDirName,
+    SiblingSeedOptions, SiblingTargetDir, WorktreeRoot,
 };
 
 fn build_registry_crate(rustc: &str, src: &Path, deps_dir: &Path, fp_dir: &Path, name: &str) {
@@ -83,12 +84,12 @@ fn perf_sibling_seed_beats_fresh_worktree_registry_compiles() {
     let seeded_target = tmp.path().join("wt-seeded/target");
     let t_seed = Instant::now();
     let report = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
-        sibling_workspace: sibling_ws,
-        sibling_target,
-        dest_target: seeded_target.clone(),
+        sibling_workspace: WorktreeRoot::new(sibling_ws),
+        sibling_target: SiblingTargetDir::new(sibling_target),
+        dest_target: DestTargetDir::new(seeded_target.clone()),
         target_triple: None,
-        profile: "debug".into(),
-        dest_cargo_home: cargo_home,
+        profile: ProfileDirName::debug(),
+        dest_cargo_home: CargoHomeDir::new(cargo_home),
         sibling_cargo_home: None,
     })
     .expect("seed from sibling");

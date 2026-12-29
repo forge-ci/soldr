@@ -618,24 +618,31 @@ fn bundle_mode() -> std::io::Result<zccache_core::config::MaterializationMode> {
         .unwrap_or_default())
 }
 
+#[cfg(test)]
 pub(super) fn bundle_clone_allowed_for(mode: zccache_core::config::MaterializationMode) -> bool {
     mode != zccache_core::config::MaterializationMode::Copy
 }
 
-/// Independent bundle copy: a clone unless COPY, else the mode's copy tier
-/// (COPY writes its own bytes so the bundle file owns its blocks).
+/// Independent bundle copy: stages into a sibling temporary via the
+/// mode-aware cached reflink-or-copy helper and atomically replaces `dst` so
+/// ext4 performs zero doomed `FICLONE` syscalls, `COPY` uses kernel
+/// `copy_file_range` on non-CoW mounts, and `ENOSPC` never leaves a partial
+/// destination file behind (`Adv-2-01`, `Adv-2-03`, `Adv-2-11`).
 pub(super) fn copy_bundle_file(
     src: &Path,
     dst: &Path,
     mode: zccache_core::config::MaterializationMode,
 ) -> std::io::Result<()> {
-    if !bundle_clone_allowed_for(mode) || kernal_api::platform::fs::reflink_file(src, dst).is_err()
-    {
-        // Replace, like `std::fs::copy` would: a restore may land on an
-        // existing target file, and a failed clone may leave a partial one.
-        let _ = std::fs::remove_file(dst);
-        mode.copy_file(src, dst)?;
-    }
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+    let tmp_path: &Path = tmp.as_ref();
+    mode.reflink_or_copy_file(src, tmp_path)?;
+    kernal_api::platform::fs::replacement::replace_with_delete_fallback(tmp_path, dst)?;
+    // Already moved into `dst`; disarm TempPath cleanup so Drop is a no-op.
+    let _ = tmp.keep();
     Ok(())
 }
 

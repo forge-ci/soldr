@@ -1217,3 +1217,50 @@ fn ensure_prebuilt_driver_refuses_legacy_6_2_before_network_or_source_build() {
         }
     ));
 }
+
+/// ADV5-08 RED -> GREEN: `.probe-v1.json` must hash the real `dylint-driver-real`
+/// binary (not only the Unix `#!/bin/sh` wrapper) and reject a wrapper whose
+/// real binary is missing or mutated.
+#[test]
+fn adv5_08_probe_cache_hashes_real_driver_binary_and_detects_mutation() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let driver_dir = temp.path().join("driver");
+    std::fs::create_dir_all(&driver_dir).unwrap();
+    let wrapper = driver_dir.join("dylint-driver");
+    let real_bin = driver_dir.join("dylint-driver-real");
+    std::fs::write(&wrapper, "#!/bin/sh\nexec \"$0-real\" \"$@\"\n").unwrap();
+    std::fs::write(&real_bin, b"real-driver-binary-v1").unwrap();
+
+    let plan = DylintToolchainPlan::identity(
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu".into(),
+        "1.97.0-nightly".into(),
+        "deadbeef1234567890".into(),
+    );
+    let version = DylintDriverVersion::new(6, 6, 0);
+
+    write_cached_driver_probe(&driver_dir, &wrapper, &plan, version);
+    assert!(
+        cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        "probe cache must match immediately after writing"
+    );
+
+    // Mutate `dylint-driver-real` with same length (and even preserved mtime)
+    // while leaving shell wrapper `dylint-driver` untouched.
+    let orig_mtime = std::fs::metadata(&real_bin).unwrap().modified().unwrap();
+    std::fs::write(&real_bin, b"real-driver-binary-v2").unwrap();
+    let _ = kernal_api::fs::set_file_mtime(
+        &real_bin,
+        kernal_api::fs::FileTime::from_system_time(orig_mtime),
+    );
+    assert!(
+        !cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        "ADV5-08: mutating dylint-driver-real must invalidate cached probe even when wrapper is untouched"
+    );
+
+    // Removing `dylint-driver-real` behind a shell wrapper must also fail closed.
+    std::fs::remove_file(&real_bin).unwrap();
+    assert!(
+        !cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        "ADV5-08: shell wrapper without dylint-driver-real must never match cached probe"
+    );
+}

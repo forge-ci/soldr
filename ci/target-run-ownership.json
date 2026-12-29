@@ -240,6 +240,7 @@
         "multicall_bin_layout",
         "no_panicking_argv_collection",
         "no_rustup_bypass_lint",
+        "no_target_hardlink_lint",
         "no_timed_test_guard",
         "no_unleased_remove_dir_all_lint",
         "offline_root_guard",
@@ -249,7 +250,8 @@
         "static_liblzma",
         "target_env_plan_guard",
         "target_hygiene",
-        "tool_manifest_guard"
+        "tool_manifest_guard",
+        "worktree_adversarial_guards"
       ],
       "disposition": "native-linux-once",
       "reason": "Repository guards read source files or launch fixture commands to enforce platform-independent policy and should run once in canonical validation."

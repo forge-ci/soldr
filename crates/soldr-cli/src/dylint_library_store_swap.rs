@@ -3,6 +3,80 @@
 
 use std::path::Path;
 
+/// Typed path wrapper for a real `<crate>-<hash>` variant directory (`ST-19`).
+#[derive(Clone, Copy)]
+pub(super) struct VariantDirPath<'a>(&'a Path);
+
+impl<'a> VariantDirPath<'a> {
+    pub(super) fn new(path: &'a Path) -> Self {
+        Self(path)
+    }
+
+    pub(super) fn as_path(self) -> &'a Path {
+        self.0
+    }
+}
+
+/// Typed path wrapper for the vacant destination where a parked variant
+/// directory is relocated (either `<store>/shared` or `<store>/.retiring-*`)
+/// (`ST-19`). Distinct from [`VariantDirPath`] so arguments cannot be swapped.
+#[derive(Clone, Copy)]
+pub(super) struct ParkDestinationPath<'a>(&'a Path);
+
+impl<'a> ParkDestinationPath<'a> {
+    pub(super) fn new(path: &'a Path) -> Self {
+        Self(path)
+    }
+
+    pub(super) fn as_path(self) -> &'a Path {
+        self.0
+    }
+}
+
+/// Validated single-segment alias target name (e.g. `"shared"`), forbidding
+/// path separators or traversal (`ST-19`).
+#[derive(Clone, Copy)]
+pub(super) struct AliasTargetName<'a>(&'a str);
+
+impl<'a> AliasTargetName<'a> {
+    pub(super) fn parse(name: &'a str) -> std::io::Result<Self> {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid Dylint alias target segment `{name}`"),
+            ));
+        }
+        Ok(Self(name))
+    }
+
+    pub(super) fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+/// Proof witness that `variant_path` was parked at `parked_path` and replaced
+/// with an alias link (`ST-19`). Callers must either [`Self::commit`] after
+/// verifying the alias or [`Self::restore`] to undo the park; swapping the two
+/// paths at call sites is a compile error.
+#[must_use]
+pub(super) struct ParkedVariant<'a> {
+    variant_path: VariantDirPath<'a>,
+    parked_path: ParkDestinationPath<'a>,
+}
+
+impl<'a> ParkedVariant<'a> {
+    /// Finalize the park after verifying the alias resolves cleanly.
+    pub(super) fn commit(self) -> &'a Path {
+        self.parked_path.as_path()
+    }
+
+    /// Undo [`park_variant`], restoring the real directory back to
+    /// `variant_path`.
+    pub(super) fn restore(self) {
+        restore_variant_paths(self.variant_path.as_path(), self.parked_path.as_path());
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static STEP_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
@@ -20,52 +94,60 @@ fn step() {
 }
 
 /// Move the real directory at `variant_path` to `parked`, which must not
-/// exist, and put a relative link to `crate_name` in its place. The entry
-/// stays present throughout: the link is staged at `parked` and the two are
-/// exchanged in one operation. When `parked` is the canonical directory the
-/// staged link points at itself until the exchange. Where the filesystem
-/// cannot exchange, the two-step move leaves a short gap.
-pub(super) fn park_variant(
-    variant_path: &Path,
-    parked: &Path,
-    crate_name: &str,
-) -> std::io::Result<()> {
+/// exist, and put a relative link to `alias_target` in its place. Requires a
+/// live [`super::LockedIdleDir`] proving no Cargo build holds locks inside
+/// `variant_path` (`ST-13`, `ST-19`).
+pub(super) fn park_variant<'a>(
+    variant_path: VariantDirPath<'a>,
+    parked: ParkDestinationPath<'a>,
+    alias_target: AliasTargetName<'_>,
+    _idle: &super::LockedIdleDir<'_>,
+) -> std::io::Result<ParkedVariant<'a>> {
     park_with_exchange(
         variant_path,
         parked,
-        crate_name,
+        alias_target,
         crate::platform::fs::links::exchange,
     )
 }
 
-fn park_with_exchange(
-    variant_path: &Path,
-    parked: &Path,
-    crate_name: &str,
+fn park_with_exchange<'a>(
+    variant_path: VariantDirPath<'a>,
+    parked: ParkDestinationPath<'a>,
+    alias_target: AliasTargetName<'_>,
     exchange: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    crate::platform::fs::links::create(crate_name, parked, true)?;
+) -> std::io::Result<ParkedVariant<'a>> {
+    let variant = variant_path.as_path();
+    let dest = parked.as_path();
+    let target = alias_target.as_str();
+    crate::platform::fs::links::create(target, dest, true)?;
     step();
-    match exchange(parked, variant_path) {
+    match exchange(dest, variant) {
         Ok(()) => {
             step();
-            return Ok(());
+            return Ok(ParkedVariant {
+                variant_path,
+                parked_path: parked,
+            });
         }
         Err(error) => {
-            crate::platform::fs::links::remove(parked)?;
+            crate::platform::fs::links::remove(dest)?;
             if error.kind() != std::io::ErrorKind::Unsupported {
                 return Err(error);
             }
         }
     }
-    std::fs::rename(variant_path, parked)?;
+    std::fs::rename(variant, dest)?;
     step();
-    if let Err(error) = crate::platform::fs::links::create(crate_name, variant_path, true) {
-        let _ = std::fs::rename(parked, variant_path);
+    if let Err(error) = crate::platform::fs::links::create(target, variant, true) {
+        let _ = std::fs::rename(dest, variant);
         return Err(error);
     }
     step();
-    Ok(())
+    Ok(ParkedVariant {
+        variant_path,
+        parked_path: parked,
+    })
 }
 
 #[test]
@@ -79,21 +161,27 @@ fn only_unsupported_exchange_falls_back_to_rename() {
         return;
     }
     crate::platform::fs::links::remove(&parked).unwrap();
-    let migrate =
-        |kind: ErrorKind| park_with_exchange(&variant, &parked, "lib", |_, _| Err(kind.into()));
-    let error = migrate(ErrorKind::PermissionDenied).unwrap_err();
+    let alias = AliasTargetName::parse("lib").unwrap();
+    let migrate = |kind: ErrorKind| {
+        park_with_exchange(
+            VariantDirPath::new(&variant),
+            ParkDestinationPath::new(&parked),
+            alias,
+            |_, _| Err(kind.into()),
+        )
+    };
+    let error = migrate(ErrorKind::PermissionDenied).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert!(std::fs::symlink_metadata(&variant).unwrap().is_dir());
     assert!(std::fs::symlink_metadata(&parked).is_err());
-    migrate(ErrorKind::Unsupported).unwrap();
+    let parked_proof = migrate(ErrorKind::Unsupported).unwrap();
     assert_eq!(
         variant.canonicalize().unwrap(),
-        parked.canonicalize().unwrap()
+        parked_proof.commit().canonicalize().unwrap()
     );
 }
 
-/// Undo [`park_variant`].
-pub(super) fn restore_variant(variant_path: &Path, parked: &Path) {
+fn restore_variant_paths(variant_path: &Path, parked: &Path) {
     match crate::platform::fs::links::exchange(parked, variant_path) {
         Ok(()) => {
             let _ = crate::platform::fs::links::remove(parked);

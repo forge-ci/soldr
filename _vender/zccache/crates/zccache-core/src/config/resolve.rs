@@ -347,10 +347,17 @@ fn colocated_cache_dir(home: &NormalizedPath) -> Option<NormalizedPath> {
 }
 
 /// Walk `path` upward to find the volume root: drive-letter prefix on
-/// Windows (e.g. `C:\`), the first `/` on Unix where the parent stops
-/// existing (i.e. the filesystem root accessible from this path). Returns
-/// `None` only if the path has no anchored root.
+/// Windows (e.g. `C:\`), or on Unix the mountpoint / subvolume root where
+/// `st_dev` (`volume_identity_u128`) changes relative to its parent (`ADV1-15`).
+/// Returns `None` only if the path has no anchored root.
 pub(super) fn volume_root(path: &Path) -> Option<std::path::PathBuf> {
+    if crate::host::is_windows() {
+        return windows_volume_root(path);
+    }
+    unix_volume_root(path)
+}
+
+fn windows_volume_root(path: &Path) -> Option<std::path::PathBuf> {
     use std::path::Component;
     let mut root = std::path::PathBuf::new();
     // Eat any leading Prefix (Windows) + RootDir.
@@ -374,6 +381,41 @@ pub(super) fn volume_root(path: &Path) -> Option<std::path::PathBuf> {
     } else {
         None
     }
+}
+
+fn unix_volume_root(path: &Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    if !matches!(path.components().next(), Some(Component::RootDir)) {
+        return None;
+    }
+    // Find the nearest existing ancestor so paths that do not yet exist
+    // (or live behind symlinks) still resolve to their real mountpoint.
+    let mut existing = path;
+    while !existing.exists() {
+        let Some(parent) = existing.parent() else {
+            return Some(std::path::PathBuf::from("/"));
+        };
+        if parent == existing {
+            return Some(std::path::PathBuf::from("/"));
+        }
+        existing = parent;
+    }
+    let resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    let Some(target_dev) = kernal_api::platform::fs::volume_identity_u128(&resolved) else {
+        return Some(std::path::PathBuf::from("/"));
+    };
+    let mut current = resolved.as_path();
+    while let Some(parent) = current.parent() {
+        if parent == current {
+            break;
+        }
+        if kernal_api::platform::fs::volume_identity_u128(parent) == Some(target_dev) {
+            current = parent;
+        } else {
+            break;
+        }
+    }
+    Some(current.to_path_buf())
 }
 
 /// Compare volume roots case-insensitively on Windows (drive letters
@@ -538,5 +580,28 @@ mod version_hygiene_tests {
             daemon_state_dir_from_cache_dir_with_namespace(&state, Some("broker-a".into())),
             state
         );
+    }
+
+    #[test]
+    fn unix_volume_root_distinguishes_separate_mounts_and_rejects_relative_paths() {
+        assert_eq!(volume_root(Path::new("relative/path")), None);
+        if crate::host::is_windows() {
+            return;
+        }
+        let root_dev = kernal_api::platform::fs::volume_identity_u128(Path::new("/"));
+        // `/proc` on Linux is always a distinct pseudo-filesystem mount from `/`.
+        let proc_path = Path::new("/proc/self");
+        if proc_path.exists() {
+            let proc_dev = kernal_api::platform::fs::volume_identity_u128(proc_path);
+            if proc_dev.is_some() && proc_dev != root_dev {
+                let proc_vol = volume_root(proc_path).expect("proc mount root");
+                assert_eq!(
+                    proc_vol,
+                    std::path::PathBuf::from("/proc"),
+                    "ADV1-15: unix volume_root must identify distinct mount roots, not '/'"
+                );
+                assert!(!same_volume_root(Path::new("/"), &proc_vol));
+            }
+        }
     }
 }
