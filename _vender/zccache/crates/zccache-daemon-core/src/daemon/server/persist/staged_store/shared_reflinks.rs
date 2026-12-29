@@ -2,13 +2,46 @@
 
 use super::materialize::clone_staged_payload;
 use super::*;
+use crate::core::config::{classify_reflink_error, probe_reflink_domain, ReflinkErrorClass};
 use crate::daemon::server::persist::stamp_mtime;
+use std::sync::OnceLock;
 
 // 4,096 ordinary slots and 128 large slots bound retained logical bytes
 // to 40 GiB. Each local generation keeps its own reference to the extents.
 const MIN_SIZE: u64 = 16 * 1024;
 const LARGE_SIZE: u64 = 8 * 1024 * 1024;
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
+const UNSUPPORTED_POOL_CACHE_LIMIT: usize = 4096;
+
+/// Bounded negative cache of `(pool_root, dst_volume)` pairs proven incapable
+/// of reflinking (`Adv-2-06`), eliminating repeated double-hashing, shard-dir
+/// creation, `tempdir_in`, and doomed `FICLONE` thrash on ext4.
+static UNSUPPORTED_POOLS: OnceLock<dashmap::DashMap<(NormalizedPath, u128), ()>> = OnceLock::new();
+
+fn unsupported_pools() -> &'static dashmap::DashMap<(NormalizedPath, u128), ()> {
+    UNSUPPORTED_POOLS.get_or_init(dashmap::DashMap::new)
+}
+
+fn pool_cache_key(root: &Path, destination: &Path) -> Option<(NormalizedPath, u128)> {
+    let dst_parent = destination.parent().unwrap_or(destination);
+    let dst_vol = crate::platform::fs::volume::volume_identity_u128(dst_parent)?;
+    Some((NormalizedPath::new(root), dst_vol))
+}
+
+fn is_pool_unsupported(root: &Path, destination: &Path) -> bool {
+    pool_cache_key(root, destination).is_some_and(|key| unsupported_pools().contains_key(&key))
+}
+
+fn record_pool_unsupported(root: &Path, destination: &Path) {
+    let Some(key) = pool_cache_key(root, destination) else {
+        return;
+    };
+    let cache = unsupported_pools();
+    if cache.len() >= UNSUPPORTED_POOL_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, ());
+}
 
 pub(super) fn configured_root() -> Option<NormalizedPath> {
     if !cfg!(target_os = "linux") {
@@ -22,14 +55,19 @@ pub(super) fn configured_root() -> Option<NormalizedPath> {
 type PayloadDigest = (u64, String, [u8; 32]);
 
 pub(super) struct SharedOutput {
+    root: Option<NormalizedPath>,
     candidate: Option<Candidate>,
     verified_digest: Option<PayloadDigest>,
 }
 
 impl SharedOutput {
-    pub(super) fn new(root: Option<&Path>, source: &StagedSource<'_>) -> Self {
+    /// Lazily capture the pool root without hashing `source` yet (`Adv-2-06`).
+    /// Hashing and pool access are skipped completely when `mode == COPY` or
+    /// when the pool/destination pair cannot reflink (ext4/tmpfs/cross-fs).
+    pub(super) fn new(root: Option<&Path>, _source: &StagedSource<'_>) -> Self {
         Self {
-            candidate: root.and_then(|root| Candidate::for_source(root, source)),
+            root: root.map(NormalizedPath::new),
+            candidate: None,
             verified_digest: None,
         }
     }
@@ -40,19 +78,38 @@ impl SharedOutput {
         output: &OutputDestination,
         mode: MaterializationMode,
     ) -> io::Result<(bool, u64)> {
-        if let Some(candidate) = &self.candidate {
-            let destination = output.as_ref();
-            match candidate.try_reflink(destination) {
-                Ok(Some(digest)) => {
-                    self.verified_digest = Some(digest);
-                    return Ok((true, 0));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::debug!(%error, "shared staged reflink skipped");
-                    if destination.exists() {
-                        crate::platform::fs::permissions::make_writable(destination)?;
-                        output.unlink()?;
+        // Adv-2-06: ZCCACHE_MODE=COPY forbids reflinking and probing — skip
+        // the shared reflink pool entirely (zero hashing, zero mkdir/tempdir,
+        // zero FICLONE).
+        if mode != MaterializationMode::Copy {
+            if let Some(root) = self.root.clone() {
+                let destination = output.as_ref();
+                let domain = probe_reflink_domain(root.as_path(), destination);
+                if !domain.can_attempt_reflink() {
+                    record_pool_unsupported(root.as_path(), destination);
+                } else if !is_pool_unsupported(root.as_path(), destination) {
+                    self.candidate = Candidate::for_source(root.as_path(), source);
+                    if let Some(candidate) = &self.candidate {
+                        match candidate.try_reflink(destination) {
+                            Ok(Some(digest)) => {
+                                self.verified_digest = Some(digest);
+                                return Ok((true, 0));
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::debug!(%error, "shared staged reflink skipped");
+                                if classify_reflink_error(&error)
+                                    == ReflinkErrorClass::VolumeUnsupported
+                                {
+                                    record_pool_unsupported(root.as_path(), destination);
+                                    self.candidate = None;
+                                }
+                                if destination.exists() {
+                                    crate::platform::fs::permissions::make_writable(destination)?;
+                                    output.unlink()?;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -65,9 +122,14 @@ impl SharedOutput {
             return Ok(digest);
         }
         let digest = digest_file(destination)?;
-        if let Some(candidate) = &self.candidate {
-            if let Err(error) = candidate.seed(destination, &digest.2) {
-                tracing::debug!(%error, "shared staged reflink seed skipped");
+        if let (Some(root), Some(candidate)) = (self.root.as_ref(), self.candidate.as_ref()) {
+            if !is_pool_unsupported(root.as_path(), destination) {
+                if let Err(error) = candidate.seed(destination, &digest.2) {
+                    tracing::debug!(%error, "shared staged reflink seed skipped");
+                    if classify_reflink_error(&error) == ReflinkErrorClass::VolumeUnsupported {
+                        record_pool_unsupported(root.as_path(), destination);
+                    }
+                }
             }
         }
         Ok(digest)
@@ -237,7 +299,7 @@ mod tests {
                 &disk.path().join(slot),
                 &key,
                 &sources,
-                MaterializationMode::Copy,
+                MaterializationMode::Auto,
                 pool,
             )
             .unwrap()
@@ -280,6 +342,72 @@ mod tests {
                 .unwrap();
             assert_eq!(fs::read(&paths[0]).unwrap(), rlib_bytes);
             assert_eq!(fs::read(&paths[1]).unwrap(), rmeta_bytes);
+        }
+    }
+
+    /// Adv-2-06: ZCCACHE_MODE=COPY must skip shared_reflinks completely
+    /// (zero FICLONE attempts, zero shard directories created in pool), and on
+    /// known non-reflink mounts (ext4/tmpfs) AUTO must likewise perform zero
+    /// FICLONE attempts and create zero pool directories.
+    #[test]
+    fn shared_reflinks_skips_copy_mode_and_non_reflink_volumes_without_ficlone() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("payload.rlib");
+        fs::write(&src, vec![0x5a_u8; 32 * 1024]).unwrap();
+        let pool_copy = dir.path().join("pool-copy");
+        let sources = [StagedSource::Path(&src)];
+        let key = "7".repeat(64);
+
+        let before_copy = super::materialize::clone_attempt_count();
+        let copy_stats = persist_staged_generation_with_pool(
+            &dir.path().join("slot-copy"),
+            &key,
+            &sources,
+            MaterializationMode::Copy,
+            Some(&pool_copy),
+        )
+        .unwrap();
+        assert_eq!(copy_stats.reflink_count, 0);
+        assert_eq!(copy_stats.copy_count, 1);
+        assert_eq!(
+            super::materialize::clone_attempt_count(),
+            before_copy,
+            "Adv-2-06: COPY mode must never attempt FICLONE via shared_reflinks"
+        );
+        assert!(
+            !pool_copy.exists(),
+            "Adv-2-06: COPY mode must not create shard dirs in shared_reflinks pool"
+        );
+
+        // On known non-reflink volumes (ext4/tmpfs), AUTO also skips
+        // shared_reflinks completely without attempting FICLONE or creating dirs.
+        let pool_ext4 = dir.path().join("pool-ext4");
+        let slot_ext4 = dir.path().join("slot-ext4");
+        if probe_reflink_domain(&pool_ext4, &slot_ext4)
+            == crate::core::config::ReflinkDomain::KnownNonReflink
+        {
+            let before_ext4 = super::materialize::clone_attempt_count();
+            for i in 0..4 {
+                let stats = persist_staged_generation_with_pool(
+                    &dir.path().join(format!("slot-ext4-{i}")),
+                    &key,
+                    &sources,
+                    MaterializationMode::Auto,
+                    Some(&pool_ext4),
+                )
+                .unwrap();
+                assert_eq!(stats.reflink_count, 0);
+                assert_eq!(stats.copy_count, 1);
+            }
+            assert_eq!(
+                super::materialize::clone_attempt_count(),
+                before_ext4,
+                "Adv-2-06: ext4/tmpfs must perform zero FICLONE attempts in shared_reflinks"
+            );
+            assert!(
+                !pool_ext4.exists(),
+                "Adv-2-06: ext4/tmpfs must not pollute shared_reflinks pool with empty shard dirs"
+            );
         }
     }
 }

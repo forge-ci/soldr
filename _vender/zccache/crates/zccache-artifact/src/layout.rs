@@ -404,19 +404,26 @@ fn write_blob_digest_sidecar(blob: &Path, digest_hex: &str) -> io::Result<()> {
 
 fn copy_snapshot_file(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::metadata(source)?;
-    // soldr#4708: prefer zero-copy CoW reflink on XFS/Btrfs/APFS/ReFS, falling
-    // back cleanly to byte-copy on EXDEV/EOPNOTSUPP/ext4.
-    if kernal_api::platform::fs::reflink_file(source, destination).is_err() {
-        let mut input = fs::File::open(source)?;
-        let mut output = fs::File::create(destination)?;
-        io::copy(&mut input, &mut output)?;
+    let mode = zccache_core::config::materialization_mode_from_env()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+        .unwrap_or_default();
+    // soldr#4708 / Adv-2-01 / Adv-2-03 / Adv-2-11: route through the
+    // mode-aware, mount-classified reflink-or-copy helper so ext4 performs
+    // zero doomed FICLONE syscalls, uses kernel copy_file_range instead of
+    // 8 KiB io::copy, and cleans up partial destinations on failure.
+    let result = (|| -> io::Result<()> {
+        mode.reflink_or_copy_file(source, destination)?;
+        zccache_core::mtime::stamp_mtime(
+            destination,
+            zccache_core::mtime::FileTime::from_last_modification_time(&metadata),
+        )?;
+        fs::set_permissions(destination, metadata.permissions())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(destination);
     }
-    zccache_core::mtime::stamp_mtime(
-        destination,
-        zccache_core::mtime::FileTime::from_last_modification_time(&metadata),
-    )?;
-    fs::set_permissions(destination, metadata.permissions())?;
-    Ok(())
+    result
 }
 
 fn publish_snapshot_pointer(

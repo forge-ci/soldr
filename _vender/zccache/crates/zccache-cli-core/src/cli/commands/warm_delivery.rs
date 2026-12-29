@@ -22,20 +22,27 @@ pub(crate) fn deliver_warm_file(
     mode: crate::core::config::MaterializationMode,
     now: std::time::SystemTime,
 ) -> std::io::Result<()> {
-    use crate::core::config::MaterializationMode;
-    let reflink = mode != MaterializationMode::Copy;
-    let cloned = reflink && kernal_api::platform::fs::reflink_file(src, dst).is_ok();
-    if !cloned {
-        // A failed clone may leave a partial destination behind.
-        let _ = std::fs::remove_file(dst);
-        mode.copy_file(src, dst)?;
-    }
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+    let tmp_path: &Path = tmp.as_ref();
+    // Adv-2-01 / Adv-2-03 / Adv-2-11: stage into a sibling temp file using the
+    // mode-aware cached reflink-or-copy helper so ext4 performs zero doomed
+    // FICLONE syscalls, COPY uses kernel copy_file_range on non-CoW mounts,
+    // and any ENOSPC or chmod/mtime failure cleans up without leaving a
+    // partial or read-only destination in target/.
+    mode.reflink_or_copy_file(src, tmp_path)?;
     let stamp = crate::core::mtime::FileTime::from_system_time(now);
-    kernal_api::platform::fs::set_readonly(dst, false)?;
-    let _ = crate::core::mtime::touch_cache_object(src, stamp);
+    kernal_api::platform::fs::set_readonly(tmp_path, false)?;
     // The output carries the cache object's mtime (#1771 contract). The object
-    // was just stamped `now`, so every mode agrees.
-    let _ = crate::core::mtime::stamp_mtime(dst, stamp);
+    // is stamped `now`, so every mode agrees.
+    crate::core::mtime::stamp_mtime(tmp_path, stamp)?;
+    kernal_api::platform::fs::replacement::replace_with_delete_fallback(tmp_path, dst)?;
+    // Moved into `dst`; disarm TempPath cleanup.
+    let _ = tmp.keep();
+    let _ = crate::core::mtime::touch_cache_object(src, stamp);
     Ok(())
 }
 

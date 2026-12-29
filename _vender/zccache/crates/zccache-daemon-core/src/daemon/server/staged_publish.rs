@@ -10,7 +10,8 @@ pub(super) fn publish_and_materialize_staged_link(
     sources: &[NormalizedPath],
     mode: MaterializationMode,
 ) -> std::io::Result<bool> {
-    let publication = publish_artifact_paths_observed(state, key, metadata, sources);
+    let publication =
+        publish_artifact_paths_observed_with_mode(state, key, metadata, sources, mode);
     let salvage_reason = publication.as_ref().err().map(|reason| reason.id());
     materialize_link_plan_observed(state, plan, salvage_reason, mode)?;
     Ok(publication.is_ok())
@@ -117,24 +118,17 @@ pub(super) fn record_staged_publication_success(
         .bytes(StagedBytes::Publication, persisted.copy_bytes);
 }
 
-/// Persist a staged producer's complete output set and commit its index entry.
+/// Persist a staged producer's complete output set and commit its index entry,
+/// honoring the caller's resolved `ZCCACHE_MODE` (`Adv-2-08`).
 /// A failure is recorded exactly once and never makes the artifact cacheable.
-pub(super) fn publish_artifact_paths_observed(
+pub(super) fn publish_artifact_paths_observed_with_mode(
     state: &SharedState,
     key: &str,
     metadata: ArtifactIndex,
     sources: &[NormalizedPath],
+    mode: MaterializationMode,
 ) -> Result<PersistArtifactFileStats, StagedPublishFailure> {
-    let persisted =
-        // Staged producers publish through the staged store, which never
-        // hardlinks; the mode only reaches the legacy fallback, so the
-        // service default applies (#1683).
-        persist_artifact_paths_with_stats(
-            &state.artifact_dir,
-            key,
-            sources,
-            state.non_rustc_materialization_mode(None),
-        )
+    let persisted = persist_artifact_paths_with_stats(&state.artifact_dir, key, sources, mode)
         .map_err(|error| {
             staged_publish_failure(&error).unwrap_or(StagedPublishFailure::StoreSetup)
         });
@@ -154,6 +148,27 @@ pub(super) fn publish_artifact_paths_observed(
     };
     record_staged_publication_success(state, persisted, index_commit_ns);
     Ok(persisted)
+}
+
+/// Persist a staged producer's complete output set using the service's default
+/// non-rustc mode (demoted away from hardlinking whenever any source lives
+/// inside a Cargo `target/` tree, `#4382` / `Adv-2-07`).
+pub(super) fn publish_artifact_paths_observed(
+    state: &SharedState,
+    key: &str,
+    metadata: ArtifactIndex,
+    sources: &[NormalizedPath],
+) -> Result<PersistArtifactFileStats, StagedPublishFailure> {
+    let default_mode = state.non_rustc_materialization_mode(None);
+    let mode = if sources
+        .iter()
+        .any(|source| is_cargo_target_output_path(source.as_path()))
+    {
+        for_rustc_outputs(default_mode)
+    } else {
+        default_mode
+    };
+    publish_artifact_paths_observed_with_mode(state, key, metadata, sources, mode)
 }
 
 pub(super) fn record_staged_hit_materialization(

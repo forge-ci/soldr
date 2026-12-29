@@ -62,6 +62,121 @@ pub(in crate::daemon::server) fn plan_tiers(
     TierPlan { reflink, hardlink }
 }
 
+/// Hardlink-free materialization mode for Cargo `target/` and rustc outputs
+/// (`soldr#4382`, `ST-06`). Statically omits `Link` and `ReflinkOrLinkOrCopy`
+/// so a `#4382` hardlink violation is unrepresentable in this type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::daemon::server) enum TargetDeliveryMode {
+    AutoReflinkOrCopy,
+    Reflink,
+    Copy,
+}
+
+impl TargetDeliveryMode {
+    /// Demote any requested `ZCCACHE_MODE` into a hardlink-free target mode.
+    #[must_use]
+    pub(in crate::daemon::server) const fn from_requested(mode: MaterializationMode) -> Self {
+        match mode {
+            MaterializationMode::Copy => Self::Copy,
+            MaterializationMode::Reflink => Self::Reflink,
+            MaterializationMode::Auto
+            | MaterializationMode::Link
+            | MaterializationMode::ReflinkOrLinkOrCopy => Self::AutoReflinkOrCopy,
+        }
+    }
+
+    /// Convert back to the underlying `MaterializationMode` (guaranteed never
+    /// `Link` or `ReflinkOrLinkOrCopy`).
+    #[must_use]
+    pub(in crate::daemon::server) const fn into_materialization_mode(self) -> MaterializationMode {
+        match self {
+            Self::AutoReflinkOrCopy => MaterializationMode::Auto,
+            Self::Reflink => MaterializationMode::Reflink,
+            Self::Copy => MaterializationMode::Copy,
+        }
+    }
+}
+
+/// The pure tier decision taking a typed [`crate::compiler::DeliveryPolicy`]
+/// directly (`ST-06`), eliminating bare `hardlink_eligible: bool` at callers.
+pub(in crate::daemon::server) fn plan_tiers_for_policy(
+    mode: MaterializationMode,
+    policy: crate::compiler::DeliveryPolicy,
+    caps: VolumeCaps,
+    link_count: u64,
+) -> TierPlan {
+    let hardlink_eligible = matches!(policy, crate::compiler::DeliveryPolicy::HardlinkEligible);
+    plan_tiers(mode, hardlink_eligible, caps, link_count)
+}
+
+/// Return whether `path` resides inside a Cargo `target/` directory or a
+/// Cargo build-script `OUT_DIR` (`.../build/<pkg>/out/...` or Cargo's
+/// `-Z build-dir` `.../build/<pkg>/<hash>/out/...`) (`Adv-2-07`, `#4382`).
+///
+/// Nothing materialized or stored from a Cargo target tree may share a
+/// read-only hardlinked inode with a cache blob — including C/C++ objects
+/// compiled by build scripts (`cc::Build`, `cmake`) under `build/*/out/`.
+#[must_use]
+pub(in crate::daemon::server) fn is_cargo_target_output_path(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(segment) => Some(segment.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    // Check directory components only (exclude the final file name).
+    let dirs = &parts[..parts.len() - 1];
+    for (idx, seg) in dirs.iter().enumerate() {
+        let lower = seg.to_ascii_lowercase();
+        if lower == "build" {
+            // Classic Cargo `OUT_DIR`: .../build/<pkg-hash>/out/...
+            // New build-dir layout:    .../build/<pkg>/<hash>/out/...
+            let has_out_2 = dirs
+                .get(idx + 2)
+                .is_some_and(|s| s.eq_ignore_ascii_case("out"));
+            let has_out_3 = dirs
+                .get(idx + 3)
+                .is_some_and(|s| s.eq_ignore_ascii_case("out"));
+            if has_out_2 || has_out_3 {
+                return true;
+            }
+        }
+        if lower == "target" {
+            if let Some(next) = dirs.get(idx + 1) {
+                let next_lower = next.to_ascii_lowercase();
+                if matches!(
+                    next_lower.as_str(),
+                    "debug"
+                        | "release"
+                        | "deps"
+                        | "build"
+                        | "incremental"
+                        | "examples"
+                        | "lint-targets"
+                        | "native"
+                ) {
+                    return true;
+                }
+                // Cross-target layout: target/<triple>/{debug,release,deps,build}/...
+                if let Some(after) = dirs.get(idx + 2) {
+                    let after_lower = after.to_ascii_lowercase();
+                    if matches!(
+                        after_lower.as_str(),
+                        "debug" | "release" | "deps" | "build" | "incremental" | "examples"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// #1792: AUTO's never-share rule protects rustc outputs, because rustc
 /// refuses to rebuild over a read-only shared output (#1791). Outputs of
 /// every other compiler or tool keep the full reflink -> link -> copy chain
@@ -75,6 +190,22 @@ pub(in crate::daemon::server) const fn for_non_rustc_outputs(
     }
 }
 
+/// Demote a non-rustc mode for a specific output path: Cargo `target/`
+/// outputs (such as build-script C/C++ objects under `target/.../build/*/out/`)
+/// must never hardlink (`#4382`, `Adv-2-07`), while standalone non-Cargo C/C++
+/// outputs keep their configured mode.
+#[must_use]
+pub(in crate::daemon::server) fn for_non_rustc_output_path(
+    mode: MaterializationMode,
+    output: &Path,
+) -> MaterializationMode {
+    if is_cargo_target_output_path(output) {
+        TargetDeliveryMode::from_requested(mode).into_materialization_mode()
+    } else {
+        mode
+    }
+}
+
 /// soldr#4382: nothing zccache materializes into a cargo `target/` may share
 /// an inode with a cache blob. Every rustc request therefore demotes the
 /// hardlinking modes (`LINK`, `REFLINK_OR_LINK_OR_COPY`) to AUTO's
@@ -85,12 +216,7 @@ pub(in crate::daemon::server) const fn for_non_rustc_outputs(
 pub(in crate::daemon::server) const fn for_rustc_outputs(
     mode: MaterializationMode,
 ) -> MaterializationMode {
-    match mode {
-        MaterializationMode::Link | MaterializationMode::ReflinkOrLinkOrCopy => {
-            MaterializationMode::Auto
-        }
-        other => other,
-    }
+    TargetDeliveryMode::from_requested(mode).into_materialization_mode()
 }
 
 /// Delivery policy for one C/C++ compile output on a cache hit (#1764).
@@ -100,14 +226,19 @@ pub(in crate::daemon::server) const fn for_rustc_outputs(
 /// inode is safe (the pre-compile detach in
 /// `break_output_hardlink_before_compile` covers a rebuild). That is still
 /// more sharing than AUTO promises, so only an explicit `LINK` opts in;
-/// every other mode, and every `MayEditInPlace`/`Unknown` output (depfiles,
-/// executables, unrecognised names), stays independent. All native families
-/// share one classification for these extensions, so the family is not needed.
+/// every other mode, every `MayEditInPlace`/`Unknown` output (depfiles,
+/// executables, unrecognised names), and every output inside a Cargo
+/// `target/` tree (including build-script `build/*/out/*.o`, `Adv-2-07` /
+/// `#4382`) stays independent. All native families share one classification
+/// for these extensions, so the family is not needed.
 pub(in crate::daemon::server) fn native_output_delivery(
     mode: MaterializationMode,
     output: &Path,
 ) -> crate::compiler::DeliveryPolicy {
     use crate::compiler::{CompilerFamily, DeliveryPolicy, MutationContract, OutputClassification};
+    if is_cargo_target_output_path(output) {
+        return DeliveryPolicy::IndependentOnly;
+    }
     let name = output
         .file_name()
         .and_then(|name| name.to_str())
@@ -329,3 +460,59 @@ impl EmbeddedDaemon {
 #[cfg(test)]
 #[path = "delivery_mode_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cargo_target_policy_tests {
+    use super::*;
+
+    #[test]
+    fn target_delivery_mode_never_produces_hardlink_modes() {
+        for mode in MaterializationMode::ALL {
+            let narrowed = TargetDeliveryMode::from_requested(mode).into_materialization_mode();
+            assert!(!hardlink_permitted(narrowed, true), "{mode} -> {narrowed}");
+            assert!(!plan_store_tiers(narrowed).hardlink, "{mode} -> {narrowed}");
+        }
+    }
+
+    #[test]
+    fn cargo_target_and_build_script_out_paths_are_always_independent() {
+        let cargo_paths = [
+            "/ws/target/debug/build/cc-sys-deadbeef/out/foo.o",
+            "/ws/target/x86_64-unknown-linux-gnu/release/build/ring-1234/out/aes.o",
+            "/ws/target/debug/build/demo/0123456789abcdef/out/bar.obj",
+            "/ws/target/lint-targets/clippy/debug/build/zstd-sys/abcd/out/zstd.o",
+            "/custom-target/debug/build/openssl-sys-9999/out/ssl.o",
+            "/ws/target/debug/deps/libfoo.rlib",
+        ];
+        for path in cargo_paths {
+            let p = Path::new(path);
+            assert!(
+                is_cargo_target_output_path(p),
+                "expected Cargo target: {path}"
+            );
+            for mode in MaterializationMode::ALL {
+                assert_eq!(
+                    native_output_delivery(mode, p),
+                    crate::compiler::DeliveryPolicy::IndependentOnly,
+                    "Adv-2-07: {path} under {mode} must be IndependentOnly"
+                );
+                let store_mode = for_non_rustc_output_path(mode, p);
+                assert!(
+                    !plan_store_tiers(store_mode).hardlink,
+                    "Adv-2-07: store mode for {path} under {mode} must never hardlink"
+                );
+            }
+        }
+        // Standalone non-Cargo C/C++ outputs keep explicit LINK eligibility.
+        assert!(!is_cargo_target_output_path(Path::new(
+            "/tmp/project/build/foo.o"
+        )));
+        assert_eq!(
+            native_output_delivery(
+                MaterializationMode::Link,
+                Path::new("/tmp/project/build/foo.o")
+            ),
+            crate::compiler::DeliveryPolicy::HardlinkEligible
+        );
+    }
+}

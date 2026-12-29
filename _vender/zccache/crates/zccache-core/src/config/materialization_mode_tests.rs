@@ -189,6 +189,8 @@ fn copy_mode_copy_file_refuses_existing_destinations_and_cleans_up_failures() {
 #[test]
 fn raw_link_and_clone_calls_stay_in_mode_aware_modules() {
     const ALLOWED: &[&str] = &[
+        // Mode-aware cached reflink-or-copy helper (`CopyExtentPolicy`).
+        "zccache-core/src/config/materialization_mode.rs",
         // Cache-hit executor and its capability probe.
         "zccache-daemon-core/src/daemon/server/persist/write_cached.rs",
         "zccache-daemon-core/src/daemon/server/persist/fs_caps.rs",
@@ -198,9 +200,6 @@ fn raw_link_and_clone_calls_stay_in_mode_aware_modules() {
         // into `staged_store/materialize.rs` alongside the rest of the
         // independent-delivery copy logic it already depended on).
         "zccache-daemon-core/src/daemon/server/persist/staged_store/materialize.rs",
-        // `zccache warm` and rust-plan bundles (`tiers_for_shareable`).
-        "zccache-cli-core/src/cli/commands/warm_delivery.rs",
-        "zccache-artifact/src/rust_plan/local.rs",
     ];
     let needles = [concat!("fs::hard_", "link("), concat!("reflink_", "file(")];
     let offenders: Vec<String> = production_sources()
@@ -215,6 +214,14 @@ fn raw_link_and_clone_calls_stay_in_mode_aware_modules() {
         offenders.is_empty(),
         "raw hardlink/reflink outside ZCCACHE_MODE-aware modules: {offenders:?}"
     );
+}
+
+fn is_test_source_filename(name: &str) -> bool {
+    name == "tests.rs"
+        || name == "test_support.rs"
+        || name == "test_util.rs"
+        || name.ends_with("_tests.rs")
+        || name.ends_with("_test.rs")
 }
 
 /// `(path relative to crates/, contents)` of every production `.rs` file:
@@ -240,7 +247,7 @@ fn production_sources() -> Vec<(String, String)> {
                 }
                 continue;
             }
-            if !name.ends_with(".rs") || name.contains("test") {
+            if !name.ends_with(".rs") || is_test_source_filename(&name) {
                 continue;
             }
             let relative = path
@@ -255,7 +262,7 @@ fn production_sources() -> Vec<(String, String)> {
 }
 
 #[test]
-fn copy_mode_uses_fast_copy_when_volume_cannot_reflink_and_byte_copy_when_it_can() {
+fn copy_mode_uses_kernel_copy_when_policy_allows_and_userspace_when_required() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.bin");
     let bytes: Vec<u8> = (0..128 * 1024_u32).map(|i| (i % 251) as u8).collect();
@@ -266,7 +273,7 @@ fn copy_mode_uses_fast_copy_when_volume_cannot_reflink_and_byte_copy_when_it_can
     let fast_dst = dir.path().join("fast-copy.bin");
     std::fs::write(&fast_dst, b"stale").unwrap();
     let written = MaterializationMode::Copy
-        .copy_file_with_reflink_capability(&source, &fast_dst, false)
+        .copy_file_with_policy(&source, &fast_dst, CopyExtentPolicy::KernelCopyFileRange)
         .unwrap();
     assert_eq!(written, bytes.len() as u64);
     assert_eq!(std::fs::read(&fast_dst).unwrap(), bytes);
@@ -276,17 +283,138 @@ fn copy_mode_uses_fast_copy_when_volume_cannot_reflink_and_byte_copy_when_it_can
     let safe_dst = dir.path().join("safe-copy.bin");
     std::fs::write(&safe_dst, b"existing").unwrap();
     let err = MaterializationMode::Copy
-        .copy_file_with_reflink_capability(&source, &safe_dst, true)
+        .copy_file_with_policy(&source, &safe_dst, CopyExtentPolicy::UserspaceUnsharedBytes)
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&safe_dst).unwrap(), b"existing");
 
     let fresh_safe_dst = dir.path().join("fresh-safe-copy.bin");
     let written = MaterializationMode::Copy
-        .copy_file_with_reflink_capability(&source, &fresh_safe_dst, true)
+        .copy_file_with_policy(
+            &source,
+            &fresh_safe_dst,
+            CopyExtentPolicy::UserspaceUnsharedBytes,
+        )
         .unwrap();
     assert_eq!(written, bytes.len() as u64);
     assert_eq!(std::fs::read(&fresh_safe_dst).unwrap(), bytes);
+}
+
+#[test]
+fn kernel_copy_failure_cleans_up_partial_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let failed = dir.path().join("partial.bin");
+    // Copying from a directory fails; no partial destination file may remain.
+    assert!(MaterializationMode::Auto
+        .copy_file_with_policy(dir.path(), &failed, CopyExtentPolicy::KernelCopyFileRange)
+        .is_err());
+    assert!(
+        !failed.exists(),
+        "Adv-2-11: failed KernelCopyFileRange must not leave a partial destination"
+    );
+}
+
+#[test]
+fn classify_linux_fs_pair_enables_btrfs_subvolume_reflink_and_forces_copy_isolation() {
+    let fsid_a = [0x1122_3344, 0x5566_7788];
+    let fsid_b = [0x0102_0304, 0x0506_0708];
+
+    // ADV1-01: distinct st_dev on sibling btrfs subvolumes of the SAME fs.
+    let cross_subvol = classify_linux_fs_pair(
+        40,
+        41,
+        Some((BTRFS_SUPER_MAGIC, fsid_a)),
+        Some((BTRFS_SUPER_MAGIC, fsid_a)),
+    );
+    assert_eq!(
+        cross_subvol,
+        ReflinkDomain::SameBtrfsFilesystem {
+            cross_subvolume: true
+        }
+    );
+    assert!(cross_subvol.can_attempt_reflink());
+    assert!(!cross_subvol.hardlink_possible());
+    assert_eq!(
+        cross_subvol.copy_extent_policy(),
+        CopyExtentPolicy::UserspaceUnsharedBytes,
+        "ADV1-01: ZCCACHE_MODE=COPY must use UserspaceUnsharedBytes across sibling btrfs subvolumes"
+    );
+
+    // Distinct btrfs filesystems (different f_fsid): genuinely disjoint.
+    let other_btrfs = classify_linux_fs_pair(
+        40,
+        42,
+        Some((BTRFS_SUPER_MAGIC, fsid_a)),
+        Some((BTRFS_SUPER_MAGIC, fsid_b)),
+    );
+    assert_eq!(other_btrfs, ReflinkDomain::DistinctFilesystems);
+    assert!(!other_btrfs.can_attempt_reflink());
+    assert_eq!(
+        other_btrfs.copy_extent_policy(),
+        CopyExtentPolicy::KernelCopyFileRange
+    );
+
+    // Same ext4 volume: never reflinks, COPY uses fast KernelCopyFileRange.
+    let ext4 = classify_linux_fs_pair(259, 259, Some((0xEF53, fsid_a)), Some((0xEF53, fsid_a)));
+    assert_eq!(ext4, ReflinkDomain::KnownNonReflink);
+    assert!(!ext4.can_attempt_reflink());
+    assert!(ext4.hardlink_possible());
+    assert_eq!(
+        ext4.copy_extent_policy(),
+        CopyExtentPolicy::KernelCopyFileRange
+    );
+}
+
+#[test]
+fn classify_reflink_error_separates_einval_nocow_from_eopnotsupp() {
+    let eopnotsupp = std::io::Error::from_raw_os_error(95);
+    let exdev = std::io::Error::from_raw_os_error(18);
+    let einval = std::io::Error::from_raw_os_error(22);
+    let enospc = std::io::Error::from_raw_os_error(28);
+    assert_eq!(
+        classify_reflink_error(&eopnotsupp),
+        ReflinkErrorClass::VolumeUnsupported
+    );
+    assert_eq!(
+        classify_reflink_error(&exdev),
+        ReflinkErrorClass::VolumeUnsupported
+    );
+    assert_eq!(
+        classify_reflink_error(&einval),
+        ReflinkErrorClass::FileIneligibleOrTransient
+    );
+    assert_eq!(
+        classify_reflink_error(&enospc),
+        ReflinkErrorClass::FileIneligibleOrTransient
+    );
+}
+
+#[test]
+fn reflink_or_copy_file_performs_zero_ficlone_on_known_non_reflink_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src.bin");
+    std::fs::write(&src, b"ext4 zero-ficlone test payload").unwrap();
+    let domain = probe_reflink_domain(&src, &dir.path().join("dst.bin"));
+    if domain != ReflinkDomain::KnownNonReflink {
+        return;
+    }
+    let before = reflink_or_copy_clone_attempt_count();
+    for i in 0..8 {
+        let dst = dir.path().join(format!("out-{i}.bin"));
+        let outcome = MaterializationMode::Auto
+            .reflink_or_copy_file(&src, &dst)
+            .unwrap();
+        assert!(matches!(outcome, CopyOutcome::Copied(_)));
+        assert_eq!(
+            std::fs::read(&dst).unwrap(),
+            b"ext4 zero-ficlone test payload"
+        );
+    }
+    assert_eq!(
+        reflink_or_copy_clone_attempt_count(),
+        before,
+        "Adv-2-01: ext4/tmpfs must perform zero FICLONE attempts"
+    );
 }
 
 #[test]
