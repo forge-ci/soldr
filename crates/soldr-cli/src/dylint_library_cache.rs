@@ -186,10 +186,11 @@ pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
 }
 
 fn shared_closure_worktree_root(target: &Path) -> std::path::PathBuf {
+    // ADV5-07: strip to the closure store parent ONLY when `parent` is a real
+    // closure store (carrying `.soldr-libraries`), never for an arbitrary
+    // user directory literally named `"shared"`.
     if let Some(parent) = target.parent() {
-        if parent.join(".soldr-libraries").is_dir()
-            || target.file_name() == Some(std::ffi::OsStr::new("shared"))
-        {
+        if parent.join(".soldr-libraries").is_dir() {
             return parent.to_path_buf();
         }
     }
@@ -214,14 +215,35 @@ pub(crate) fn apply_compile_root(env: &mut [SessionEnvVar]) {
     let Some(source) = get(SOURCE_ROOT).map(str::to_owned) else {
         return;
     };
-    if !get("CARGO_MANIFEST_DIR").is_some_and(|manifest| Path::new(manifest).starts_with(&source)) {
+    let Some(manifest) = get("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    // ADV5-07: canonicalize both paths when present on disk so symlinked
+    // worktree roots (e.g. `/var/...` -> `/mnt/...` or `/tmp` -> `/private/tmp`)
+    // match `CARGO_MANIFEST_DIR` instead of silently busting zccache hits.
+    let manifest_path = Path::new(manifest);
+    let source_path = Path::new(&source);
+    let (matches, remapped_source) = if manifest_path.starts_with(source_path) {
+        (true, source)
+    } else if let (Ok(canon_manifest), Ok(canon_source)) =
+        (manifest_path.canonicalize(), source_path.canonicalize())
+    {
+        if canon_manifest.starts_with(&canon_source) {
+            (true, canon_source.to_string_lossy().into_owned())
+        } else {
+            (false, source)
+        }
+    } else {
+        (false, source)
+    };
+    if !matches {
         return;
     }
     if let Some(root) = env
         .iter_mut()
         .find(|entry| entry.key == crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR)
     {
-        root.value = source;
+        root.value = remapped_source;
     }
 }
 

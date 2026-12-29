@@ -42,6 +42,7 @@ const MANDATORY_RUST_COMPILE_INPUTS: &[&str] = &[
     "ci/audit-policy-cases.json",
     "contracts/soldr-host-contract.v1.json",
     "contracts/cache-runtime-paths.v1.json",
+    "contracts/soldr-cli-json.v1.json",
     "src/soldr/_bundle_bins.py",
     "src/soldr/_process.py",
     "src/soldr/_env.py",
@@ -49,8 +50,7 @@ const MANDATORY_RUST_COMPILE_INPUTS: &[&str] = &[
 ];
 
 /// Gate and policy metadata files that belong to the Rust attestation lane
-/// (so edits never hit `rust/all/unchanged`) without affecting Rust
-/// compilation or target-conditional Dylint analysis (LINT-09 / soldr#5767).
+/// (so edits never hit `rust/all/unchanged`).
 const MANDATORY_RUST_POLICY_INPUTS: &[&str] = &[
     "deny.toml",
     "ci.toml",
@@ -60,6 +60,74 @@ const MANDATORY_RUST_POLICY_INPUTS: &[&str] = &[
     "ci/push_rust_lint.py",
     "ci/rust_attestation.py",
 ];
+
+/// Non-compiling prefixes and root files matching `ci/cross_dylint.py`
+/// (`NON_COMPILE_PREFIXES` / `NON_COMPILE_ROOT_FILES`, `ADV5-11`).
+const CROSS_DYLINT_NON_COMPILE_PREFIXES: &[&str] = &[".github/", "docs/", "tests/"];
+const CROSS_DYLINT_NON_COMPILE_ROOT_FILES: &[&str] = &["ci.toml"];
+
+/// Unified classification of a repository path for Rust lane and cross-Dylint
+/// skip decisions (`ADV5-11`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RustInputClassification {
+    /// Affects Rust compilation and may diverge across target triples.
+    CompileTargetSensitive,
+    /// Affects Rust compilation inside a non-platform crate without target
+    /// sensitivity; covered by host Dylint.
+    CompilePlatformNeutral { crate_name: String },
+    /// Policy/pin file that prevents `rust/all/unchanged` but never enters
+    /// Rust compilation (matches `ci/cross_dylint.py::NON_COMPILE_ROOT_FILES`).
+    PolicyGateOnly,
+    /// Non-Rust file outside the Rust lane.
+    NonRust,
+}
+
+/// Sweep mode controlling whether cross-target Dylint skips may be proved
+/// (`ADV5-11`). `SweepMode::Full` (e.g. `SOLDR_PUSH_RUST_LINT_FULL=1` or
+/// `SOLDR_PUSH_RUST_LINT_NO_SKIP=1`) cannot construct a [`CrossDylintSkipProof`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SweepMode {
+    Incremental,
+    Full,
+}
+
+impl SweepMode {
+    pub(crate) const fn from_env_cfg(env_cfg: &AttestPlanEnvConfig) -> Self {
+        if env_cfg.full_sweep || env_cfg.no_skip {
+            Self::Full
+        } else {
+            Self::Incremental
+        }
+    }
+}
+
+/// Strong-type proof authorizing a cross-target Dylint skip (`ADV5-11`).
+///
+/// Constructible ONLY via [`Self::try_prove`], which requires BOTH a
+/// [`VerifiedBase`] AND [`SweepMode::Incremental`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CrossDylintSkipProof {
+    reason: String,
+}
+
+impl CrossDylintSkipProof {
+    pub(crate) fn try_prove(
+        root: &Path,
+        changed: &[String],
+        rules: Option<&RustLaneRules>,
+        _verified_base: &VerifiedBase,
+        sweep: SweepMode,
+    ) -> Option<Self> {
+        if sweep == SweepMode::Full {
+            return None;
+        }
+        cross_dylint_skip_reason(root, changed, rules).map(|reason| Self { reason })
+    }
+
+    pub(crate) fn into_reason(self) -> String {
+        self.reason
+    }
+}
 
 const MANDATORY_RUST_PREFIXES: &[&str] = &[
     "crates/",
@@ -428,18 +496,32 @@ pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
     true
 }
 
-/// Whether `path` reaches a Rust/Cargo/Dylint compile, excluding non-compiling
-/// gate/policy metadata (`ci/local_gate.py`, `local-gate.toml`, `ci.toml`,
-/// `deny.toml`, etc.) so policy-only PRs skip cross-target Dylint cleanly
-/// (LINT-09 / soldr#5767).
+fn is_cross_dylint_non_compile(normalized: &str) -> bool {
+    if normalized.starts_with("tests/fixtures/") {
+        return false;
+    }
+    if CROSS_DYLINT_NON_COMPILE_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return true;
+    }
+    !normalized.contains('/')
+        && (normalized.ends_with(".md")
+            || CROSS_DYLINT_NON_COMPILE_ROOT_FILES.contains(&normalized))
+}
+
+/// Whether `path` reaches a Rust/Cargo/Dylint compile (`ADV5-11`).
+///
+/// Honors `local-gate.toml` `[gate.lanes.rust].keep` BEFORE non-compile
+/// exclusions and aligns with `ci/cross_dylint.py` (never silently skipping
+/// `local-gate.toml`, `ci/local_gate.py`, `deny.toml`, `ci-attestations.yml`,
+/// or `contracts/soldr-cli-json.v1.json`).
 pub(crate) fn is_rust_compile_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
     let trimmed = path.trim();
     let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
     if normalized.is_empty() {
         return true;
-    }
-    if MANDATORY_RUST_POLICY_INPUTS.contains(&normalized) {
-        return false;
     }
     if MANDATORY_RUST_COMPILE_INPUTS.contains(&normalized) {
         return true;
@@ -450,12 +532,18 @@ pub(crate) fn is_rust_compile_input(path: &str, rules: Option<&RustLaneRules>) -
     {
         return true;
     }
+    // ADV5-11: respect `[gate.lanes.rust].keep` BEFORE any non-compile skip.
+    if let Some(rules) = rules {
+        if rules.keep.iter().any(|pat| matches_glob(normalized, pat)) {
+            return true;
+        }
+    }
+    if is_cross_dylint_non_compile(normalized) {
+        return false;
+    }
     let Some(rules) = rules else {
         return true;
     };
-    if rules.keep.iter().any(|pat| matches_glob(normalized, pat)) {
-        return true;
-    }
     if rules
         .exclude
         .iter()
@@ -464,6 +552,105 @@ pub(crate) fn is_rust_compile_input(path: &str, rules: Option<&RustLaneRules>) -
         return false;
     }
     true
+}
+
+fn crate_custom_build_script(root: &Path, crate_name: &str) -> Option<String> {
+    let manifest_path = root.join("crates").join(crate_name).join("Cargo.toml");
+    let text = fs::read_to_string(&manifest_path).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value
+        .get("package")?
+        .get("build")?
+        .as_str()
+        .map(|s| s.trim().trim_start_matches("./").to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn rust_source_has_target_conditional_cfg(root: &Path, rel_path: &str) -> bool {
+    if !rel_path.ends_with(".rs") {
+        return false;
+    }
+    let full_path = root.join(rel_path);
+    let Ok(contents) = fs::read_to_string(&full_path) else {
+        return false;
+    };
+    // Detect target-conditional `#[cfg(...)]` / `#[cfg_attr(...)]` attributes
+    // that can produce target-specific post-expansion Dylint findings (`ADV5-11`).
+    for line in contents.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if !(trimmed.contains("cfg(") || trimmed.contains("cfg_attr(")) {
+            continue;
+        }
+        for needle in [
+            "target_os",
+            "target_arch",
+            "target_env",
+            "target_family",
+            "target_vendor",
+            "target_pointer_width",
+            "target_endian",
+            "cfg(windows)",
+            "cfg(unix)",
+            "cfg_attr(windows",
+            "cfg_attr(unix",
+            "(windows",
+            "(unix",
+            " windows)",
+            " unix)",
+        ] {
+            if trimmed.contains(needle) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classify a single path into [`RustInputClassification`] (`ADV5-11`).
+pub(crate) fn classify_rust_input(
+    root: &Path,
+    path: &str,
+    crates: &BTreeSet<String>,
+    rules: Option<&RustLaneRules>,
+) -> RustInputClassification {
+    let trimmed = path.trim();
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    if !is_rust_compile_input(normalized, rules) {
+        return if is_rust_input(normalized, rules) {
+            RustInputClassification::PolicyGateOnly
+        } else {
+            RustInputClassification::NonRust
+        };
+    }
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if parts.len() < 3 || parts[0] != "crates" || !crates.contains(parts[1]) {
+        return RustInputClassification::CompileTargetSensitive;
+    }
+    let crate_name = parts[1];
+    let Some(&file_name) = parts.last() else {
+        return RustInputClassification::CompileTargetSensitive;
+    };
+    if crate_name == PLATFORM_CRATE || file_name == "Cargo.toml" || file_name == "build.rs" {
+        return RustInputClassification::CompileTargetSensitive;
+    }
+    // ADV5-11: reject `crates/<crate>/build/**` modules and custom
+    // `[package].build = "..."` scripts as target-sensitive.
+    if parts.len() >= 4 && parts[2] == "build" {
+        return RustInputClassification::CompileTargetSensitive;
+    }
+    let crate_rel = parts[2..].join("/");
+    if crate_custom_build_script(root, crate_name).is_some_and(|custom| custom == crate_rel) {
+        return RustInputClassification::CompileTargetSensitive;
+    }
+    if rust_source_has_target_conditional_cfg(root, normalized) {
+        return RustInputClassification::CompileTargetSensitive;
+    }
+    RustInputClassification::CompilePlatformNeutral {
+        crate_name: crate_name.to_owned(),
+    }
 }
 
 fn verify_trailer_json(
@@ -741,9 +928,11 @@ fn workspace_crate_names(root: &Path) -> Option<BTreeSet<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// Mirror `ci/cross_dylint.py::skip_reason` (soldr#3787): skip cross-target
-/// Dylint only on proof that every Rust-compiling change lives in a non-platform
-/// workspace crate and touches neither `Cargo.toml` nor `build.rs`.
+/// Mirror `ci/cross_dylint.py::skip_reason` (soldr#3787, `ADV5-11`): skip
+/// cross-target Dylint only on proof that every Rust-compiling change is
+/// platform-neutral (no `soldr-platform`, no `Cargo.toml`, no `build.rs`, no
+/// `crates/*/build/**`, no custom `[package].build` script, and no
+/// target-conditional `#[cfg(...)]`).
 pub(crate) fn cross_dylint_skip_reason(
     root: &Path,
     changed: &[String],
@@ -755,18 +944,15 @@ pub(crate) fn cross_dylint_skip_reason(
     let crates = workspace_crate_names(root)?;
     let mut touched = BTreeSet::new();
     for path in changed {
-        if !is_rust_compile_input(path, rules) {
-            continue;
+        match classify_rust_input(root, path, &crates, rules) {
+            RustInputClassification::NonRust | RustInputClassification::PolicyGateOnly => {
+                continue;
+            }
+            RustInputClassification::CompileTargetSensitive => return None,
+            RustInputClassification::CompilePlatformNeutral { crate_name } => {
+                touched.insert(crate_name);
+            }
         }
-        let parts: Vec<&str> = path.split('/').collect();
-        if parts.len() < 3 || parts[0] != "crates" || !crates.contains(parts[1]) {
-            return None;
-        }
-        let file_name = *parts.last()?;
-        if parts[1] == PLATFORM_CRATE || file_name == "Cargo.toml" || file_name == "build.rs" {
-            return None;
-        }
-        touched.insert(parts[1].to_owned());
     }
     if touched.is_empty() {
         return Some(
@@ -872,7 +1058,8 @@ pub(crate) fn decide_rust_plan_from_inputs(
     env_cfg: &AttestPlanEnvConfig,
 ) -> RustPlanDecision {
     let kernal_api_changed = changed.iter().any(|p| p.starts_with(KERNAL_API_PREFIX));
-    if !env_cfg.full_sweep && !env_cfg.no_skip {
+    let sweep = SweepMode::from_env_cfg(env_cfg);
+    if sweep == SweepMode::Incremental {
         let zero_rust_inputs = changed.iter().all(|path| !is_rust_input(path, rules));
         if zero_rust_inputs {
             if let Some(verified) = verified_base {
@@ -883,11 +1070,13 @@ pub(crate) fn decide_rust_plan_from_inputs(
             }
         }
     }
-    let cross_dylint_skip_reason = if env_cfg.no_skip {
-        None
-    } else {
-        cross_dylint_skip_reason(root, changed, rules)
-    };
+    // ADV5-11: cross-Dylint skip requires BOTH `SweepMode::Incremental`
+    // (honoring `SOLDR_PUSH_RUST_LINT_FULL=1` and `NO_SKIP=1`) AND a
+    // `VerifiedBase` proof (failing closed on unverified detached-HEAD bases).
+    let cross_dylint_skip_reason = verified_base
+        .as_ref()
+        .and_then(|base| CrossDylintSkipProof::try_prove(root, changed, rules, base, sweep))
+        .map(CrossDylintSkipProof::into_reason);
     RustPlanDecision::Compile {
         cross_dylint_skip_reason,
         kernal_api_changed,
@@ -963,12 +1152,9 @@ pub(crate) async fn decide_rust_plan_async(
         return fallback;
     };
     let rules = RustLaneRules::load(root);
-    let verified_base = if !env_cfg.full_sweep
-        && !env_cfg.no_skip
-        && changed
-            .iter()
-            .all(|path| !is_rust_input(path, rules.as_ref()))
-    {
+    // ADV5-11: verify base trust for BOTH `UnchangedFastPath` and
+    // `CrossDylintSkipProof` whenever running incrementally.
+    let verified_base = if SweepMode::from_env_cfg(&env_cfg) == SweepMode::Incremental {
         match rules.as_ref() {
             Some(r) => {
                 verify_base_trust_with_git(
@@ -1026,55 +1212,40 @@ mod tests {
         dir
     }
 
-    /// LINT-09 (soldr#5767): editing non-compiling gate/policy files such as
-    /// `ci/local_gate.py`, `local-gate.toml`, `ci.toml`, or `deny.toml` must
-    /// skip the 8 cross-target Dylint passes while still refusing the
-    /// `rust/all/unchanged` fast path.
+    /// ADV5-11: cross-target Dylint skip rules must stay aligned with
+    /// `ci/cross_dylint.py` and `local-gate.toml` `[gate.lanes.rust].keep`,
+    /// honor `SOLDR_PUSH_RUST_LINT_FULL=1`, require a `VerifiedBase`, and
+    /// classify `crates/*/build/**`, custom `package.build`, and
+    /// target-conditional `#[cfg(...)]` files as target-sensitive.
     #[test]
     fn lint_09_gate_and_policy_only_changes_skip_cross_dylint() {
         let dir = fixture_workspace();
         let rules = RustLaneRules::parse(include_str!("../../../local-gate.toml"));
-        for policy_file in [
-            "ci/local_gate.py",
-            "local-gate.toml",
-            "ci.toml",
-            "deny.toml",
-            "ci/push_rust_lint.py",
-            "ci/rust_attestation.py",
-            "ci-attestations.yml",
-        ] {
-            assert!(
-                is_rust_input(policy_file, rules.as_ref()),
-                "{policy_file} must still require the Rust lane (never rust/all/unchanged)"
-            );
-            let reason =
-                cross_dylint_skip_reason(dir.path(), &[policy_file.to_owned()], rules.as_ref());
-            assert!(
-                reason
-                    .as_deref()
-                    .is_some_and(|msg| msg.starts_with("cross dylint: SKIPPED")),
-                "policy-only change `{policy_file}` must skip cross-target Dylint, got {reason:?}"
-            );
-        }
 
-        // Combining a policy file with a non-platform crate edit still skips cross-target Dylint.
-        let mixed = cross_dylint_skip_reason(
-            dir.path(),
-            &[
-                "ci/local_gate.py".into(),
-                "crates/soldr-cli/src/lib.rs".into(),
-            ],
-            rules.as_ref(),
-        );
+        // `ci.toml` is a policy-only pin file (`NON_COMPILE_ROOT_FILES` in
+        // `ci/cross_dylint.py`): never hits `rust/all/unchanged`, skips cross-dylint.
         assert!(
-            mixed
+            is_rust_input("ci.toml", rules.as_ref()),
+            "ci.toml must still require the Rust lane (never rust/all/unchanged)"
+        );
+        let ci_toml_reason =
+            cross_dylint_skip_reason(dir.path(), &["ci.toml".to_owned()], rules.as_ref());
+        assert!(
+            ci_toml_reason
                 .as_deref()
-                .is_some_and(|msg| msg.contains("soldr-cli")),
-            "mixed policy + non-platform crate must skip cross-target Dylint, got {mixed:?}"
+                .is_some_and(|msg| msg.starts_with("cross dylint: SKIPPED")),
+            "ci.toml must skip cross-target Dylint, got {ci_toml_reason:?}"
         );
 
-        // Actual Rust-compile inputs still force cross-target Dylint (fail-closed).
-        for compile_file in [
+        // `local-gate.toml` `[gate.lanes.rust].keep` entries and files NOT in
+        // `ci/cross_dylint.py` non-compile exclusions must NOT skip cross-Dylint.
+        for must_not_skip in [
+            "ci/local_gate.py",
+            "ci/push_rust_lint.py",
+            "local-gate.toml",
+            "deny.toml",
+            "ci-attestations.yml",
+            "contracts/soldr-cli-json.v1.json",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
@@ -1083,10 +1254,144 @@ mod tests {
             "src/soldr/_env.py",
         ] {
             assert_eq!(
-                cross_dylint_skip_reason(dir.path(), &[compile_file.to_owned()], rules.as_ref(),),
+                cross_dylint_skip_reason(dir.path(), &[must_not_skip.to_owned()], rules.as_ref()),
                 None,
-                "compile input `{compile_file}` must NOT skip cross-target Dylint"
+                "input `{must_not_skip}` must NOT skip cross-target Dylint (ADV5-11)"
             );
         }
+
+        // Combining `ci.toml` with a platform-neutral crate edit still skips cross-target Dylint.
+        let mixed = cross_dylint_skip_reason(
+            dir.path(),
+            &["ci.toml".into(), "crates/soldr-cli/src/lib.rs".into()],
+            rules.as_ref(),
+        );
+        assert!(
+            mixed
+                .as_deref()
+                .is_some_and(|msg| msg.contains("soldr-cli")),
+            "mixed ci.toml + non-platform crate must skip cross-target Dylint, got {mixed:?}"
+        );
+    }
+
+    /// ADV5-11 RED -> GREEN: `SOLDR_PUSH_RUST_LINT_FULL=1` (`full_sweep`) and
+    /// missing `verified_base` MUST NEVER skip cross-target Dylint, and
+    /// target-sensitive paths (`crates/*/build/**`, custom `[package].build`,
+    /// and `.rs` files with `#[cfg(target_os = ...)]` / `#[cfg(windows)]`)
+    /// MUST block cross-target Dylint skipping.
+    #[test]
+    fn adv5_11_full_sweep_missing_base_and_target_sensitive_inputs_block_cross_dylint_skip() {
+        let dir = fixture_workspace();
+        let rules = RustLaneRules::parse(include_str!("../../../local-gate.toml"));
+        let verified = VerifiedBase {
+            base_sha: "a".repeat(40),
+            trust: BaseTrust::CryptographicTrailers,
+        };
+        let neutral_change = vec!["crates/soldr-cli/src/lib.rs".to_owned()];
+
+        // 1. Incremental + VerifiedBase -> skips cross-Dylint.
+        let ok = decide_rust_plan_from_inputs(
+            dir.path(),
+            &neutral_change,
+            rules.as_ref(),
+            Some(verified.clone()),
+            &AttestPlanEnvConfig::default(),
+        );
+        assert!(matches!(
+            ok,
+            RustPlanDecision::Compile {
+                cross_dylint_skip_reason: Some(_),
+                ..
+            }
+        ));
+
+        // 2. `SOLDR_PUSH_RUST_LINT_FULL=1` (`full_sweep: true`) -> NEVER skips!
+        let full = decide_rust_plan_from_inputs(
+            dir.path(),
+            &neutral_change,
+            rules.as_ref(),
+            Some(verified.clone()),
+            &AttestPlanEnvConfig {
+                full_sweep: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(
+                full,
+                RustPlanDecision::Compile {
+                    cross_dylint_skip_reason: None,
+                    ..
+                }
+            ),
+            "ADV5-11: SOLDR_PUSH_RUST_LINT_FULL=1 must never skip cross-target Dylint, got {full:?}"
+        );
+
+        // 3. Missing `verified_base` -> NEVER skips (even on `ci.toml` or neutral crate)!
+        for changes in [neutral_change, vec!["ci.toml".to_owned()]] {
+            let unverified = decide_rust_plan_from_inputs(
+                dir.path(),
+                &changes,
+                rules.as_ref(),
+                None,
+                &AttestPlanEnvConfig::default(),
+            );
+            assert!(
+                matches!(
+                    unverified,
+                    RustPlanDecision::Compile {
+                        cross_dylint_skip_reason: None,
+                        ..
+                    }
+                ),
+                "ADV5-11: unverified base must fail closed for {changes:?}, got {unverified:?}"
+            );
+        }
+
+        // 4. `crates/<crate>/build/*.rs` blocks cross-Dylint skip.
+        assert_eq!(
+            CrossDylintSkipProof::try_prove(
+                dir.path(),
+                &["crates/soldr-cli/build/gen.rs".to_owned()],
+                rules.as_ref(),
+                &verified,
+                SweepMode::Incremental,
+            ),
+            None
+        );
+
+        // 5. Custom `[package].build = "custom_build.rs"` blocks cross-Dylint skip.
+        fs::write(
+            dir.path().join("crates/soldr-cli/Cargo.toml"),
+            "[package]\nname = \"soldr-cli\"\nversion = \"0.1.0\"\nbuild = \"custom_build.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            CrossDylintSkipProof::try_prove(
+                dir.path(),
+                &["crates/soldr-cli/custom_build.rs".to_owned()],
+                rules.as_ref(),
+                &verified,
+                SweepMode::Incremental,
+            ),
+            None
+        );
+
+        // 6. `.rs` file with `#[cfg(target_os = "windows")]` blocks cross-Dylint skip.
+        fs::write(
+            dir.path().join("crates/soldr-cli/src/target_cond.rs"),
+            "#[cfg(target_os = \"windows\")]\npub fn win_only() {}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            CrossDylintSkipProof::try_prove(
+                dir.path(),
+                &["crates/soldr-cli/src/target_cond.rs".to_owned()],
+                rules.as_ref(),
+                &verified,
+                SweepMode::Incremental,
+            ),
+            None
+        );
     }
 }

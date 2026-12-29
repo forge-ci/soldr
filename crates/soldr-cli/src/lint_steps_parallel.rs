@@ -37,10 +37,47 @@ const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 /// / ample-disk CI (LINT-02 / soldr#5767).
 const DEFAULT_HIGH_VCPU_MAX_CROSS_TARGETS: usize = 8;
 /// Floor for per-lane `CARGO_BUILD_JOBS` when running multiple concurrent lint
-/// lanes so N parallel Cargo children do not spawn N * cpus wrapper processes
-/// (LINT-02 / soldr#5767).
-const MIN_PER_LANE_CARGO_BUILD_JOBS: usize = 2;
+/// lanes so N parallel Cargo children do not oversubscribe the host across
+/// multiple worktrees (`ADV5-09`).
+const MIN_PER_LANE_CARGO_BUILD_JOBS: usize = 1;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Refcounted in-process active-build guard backed by [`AtomicUsize`]
+/// (`ADV5-10`).
+///
+/// Replaces bare boolean toggles so concurrent in-process callers never
+/// prematurely clear `build_active` while sibling steps are still running.
+static IN_PROCESS_BUILD_REFCOUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[must_use]
+pub(crate) struct InProcessBuildGuard {
+    _private: (),
+}
+
+impl InProcessBuildGuard {
+    pub(crate) fn acquire() -> Self {
+        let prev = IN_PROCESS_BUILD_REFCOUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if prev == 0 {
+            crate::cache_lib::build_active::set(true);
+        }
+        Self { _private: () }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_count() -> usize {
+        IN_PROCESS_BUILD_REFCOUNT.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for InProcessBuildGuard {
+    fn drop(&mut self) {
+        let prev = IN_PROCESS_BUILD_REFCOUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if prev == 1 {
+            crate::cache_lib::build_active::set(false);
+        }
+    }
+}
 
 /// Typed cross-target concurrency policy thresholds (soldr#5122, soldr#5338,
 /// soldr#5479, soldr#5558, LINT-02 / soldr#5767).
@@ -439,13 +476,13 @@ impl RunningStep {
 }
 
 /// Compute the per-lane `CARGO_BUILD_JOBS` cap for a parallel lint wave
-/// (LINT-02 / soldr#5767).
+/// (LINT-02 / soldr#5767, `ADV5-09`).
 ///
 /// When `active_lanes > 1`, bounds each concurrent Cargo child to
-/// `max(2, compile_slots / active_lanes)` so N concurrent Cargo processes do
-/// not spawn `N * cpus` blocked `soldr-dylint` / `rustc` wrapper children.
-/// Returns `None` for single-lane waves or when the caller explicitly set
-/// `CARGO_BUILD_JOBS` or passed `-j` / `--jobs`.
+/// `max(1, compile_slots / active_lanes)` so N concurrent Cargo processes do
+/// not spawn `N * cpus` blocked `soldr-dylint` / `rustc` wrapper children even
+/// under 8-worktree host contention. Returns `None` for single-lane waves or
+/// when the caller explicitly set `CARGO_BUILD_JOBS` or passed `-j` / `--jobs`.
 pub(crate) fn compute_per_lane_cargo_build_jobs(
     active_lanes: usize,
     compile_slots: usize,
@@ -484,17 +521,39 @@ fn has_explicit_jobs_arg(args: &[String]) -> bool {
     false
 }
 
-fn resolve_compile_slots_for_wave() -> usize {
-    if let Ok(raw) = crate::core::EnvKey::SoldrJobs.var() {
-        if let Ok(jobs) = raw.trim().parse::<usize>() {
-            if jobs > 0 {
-                return jobs;
-            }
-        }
+/// Pure host-cap + multi-worktree compile slot resolver (`ADV5-09`).
+///
+/// Honors `SOLDR_HOST_MAX_PARALLEL_COMPILES`, `SOLDR_JOBS`, and active peer
+/// build leases so 8 concurrent worktrees divide host compile slots cleanly.
+pub(crate) fn resolve_compile_slots_from_inputs(
+    soldr_jobs: Option<usize>,
+    host_max_parallel: Option<usize>,
+    cpus: usize,
+    active_peers: usize,
+) -> usize {
+    let mut host_cap = soldr_jobs.filter(|&v| v > 0).unwrap_or(cpus.max(1));
+    if let Some(cap) = host_max_parallel.filter(|&v| v > 0) {
+        host_cap = host_cap.min(cap);
     }
-    std::thread::available_parallelism()
+    (host_cap / active_peers.max(1)).max(1)
+}
+
+fn resolve_compile_slots_for_wave() -> usize {
+    let soldr_jobs = crate::core::EnvKey::SoldrJobs
+        .var()
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&jobs| jobs > 0);
+    let host_max_parallel = crate::core::EnvKey::SoldrHostMaxParallelCompiles
+        .var()
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&cap| cap > 0);
+    let cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .unwrap_or(4);
+    let active_peers = crate::lint_memory::active_peer_worktrees();
+    resolve_compile_slots_from_inputs(soldr_jobs, host_max_parallel, cpus, active_peers)
 }
 
 fn apply_per_lane_cargo_build_jobs(
@@ -720,6 +779,13 @@ pub(crate) async fn run_parallel_wave(
     plan: &LintPlan,
     mut mode: WaveMode<'_>,
 ) -> Result<ParallelWaveOutcome, SoldrError> {
+    if wave.is_empty() {
+        return Ok(ParallelWaveOutcome {
+            results: Vec::new(),
+            failed_result_index: None,
+        });
+    }
+    let _in_process_guard = InProcessBuildGuard::acquire();
     let attesting = matches!(mode, WaveMode::Attestation(_));
     let verbose_progress = matches!(
         mode,
@@ -1058,7 +1124,9 @@ fn read_output_file(mut file: File) -> Vec<u8> {
 
 fn cancel_active_siblings(active: &mut Vec<RunningStep>, ctx: &WaveLaunchContext<'_>) {
     for running in active.iter_mut() {
-        let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
+        if matches!(running.child.try_wait(), Ok(None)) {
+            let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
+        }
         if let Err(err) =
             crate::platform::wait::wait_for(&mut running.child, crate::platform::wait::PROBE)
         {

@@ -222,31 +222,91 @@ pub(crate) fn probe_prebuilt_driver(
 const DRIVER_PROBE_CACHE_NAME: &str = ".probe-v1.json";
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-struct DriverProbeCache {
+struct DriverFileStamp {
     file_name: String,
     len: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
-    compiler_commit: String,
-    version: String,
+    sha256: String,
 }
 
-fn driver_probe_stamp(
-    driver: &Path,
-    plan: &DylintToolchainPlan,
-    version: DylintDriverVersion,
-) -> Option<DriverProbeCache> {
-    let meta = std::fs::metadata(driver).ok()?;
+/// Launcher + real binary pair for a provisioned Dylint driver (`ADV5-08`).
+///
+/// On Unix, `dylint-driver` is a tiny `#!/bin/sh` loader wrapper that `exec`s
+/// sibling `dylint-driver-real`. Both files are hashed into `.probe-v1.json`
+/// so corruption or replacement of `dylint-driver-real` always invalidates the
+/// cached `-V` probe.
+struct DriverBinaryPair {
+    launcher: PathBuf,
+    payload: Option<PathBuf>,
+}
+
+impl DriverBinaryPair {
+    fn resolve(driver_dir: &Path, launcher: &Path) -> Self {
+        let sibling_real = driver_dir.join("dylint-driver-real");
+        let is_shell_wrapper = launcher.file_name() == Some(std::ffi::OsStr::new("dylint-driver"))
+            && std::fs::File::open(launcher)
+                .and_then(|mut f| {
+                    let mut prefix = [0u8; 2];
+                    f.read_exact(&mut prefix).map(|()| prefix == *b"#!")
+                })
+                .unwrap_or(false);
+        let payload = if sibling_real.is_file() || is_shell_wrapper {
+            Some(sibling_real)
+        } else {
+            None
+        };
+        Self {
+            launcher: launcher.to_path_buf(),
+            payload,
+        }
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<DriverFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let modified = meta
         .modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    Some(DriverProbeCache {
-        file_name: driver.file_name()?.to_string_lossy().into_owned(),
+    let bytes = std::fs::read(path).ok()?;
+    let sha256 = kernal_api::hash::Sha256Hasher::digest(&bytes).to_hex();
+    Some(DriverFileStamp {
+        file_name: path.file_name()?.to_string_lossy().into_owned(),
         len: meta.len(),
         mtime_secs: modified.as_secs(),
         mtime_nanos: modified.subsec_nanos(),
+        sha256,
+    })
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct DriverProbeCache {
+    launcher: DriverFileStamp,
+    payload: Option<DriverFileStamp>,
+    compiler_commit: String,
+    version: String,
+}
+
+fn driver_probe_stamp(
+    driver_dir: &Path,
+    driver: &Path,
+    plan: &DylintToolchainPlan,
+    version: DylintDriverVersion,
+) -> Option<DriverProbeCache> {
+    let pair = DriverBinaryPair::resolve(driver_dir, driver);
+    let launcher = file_stamp(&pair.launcher)?;
+    let payload = match pair.payload {
+        Some(path) => Some(file_stamp(&path)?),
+        None => None,
+    };
+    Some(DriverProbeCache {
+        launcher,
+        payload,
         compiler_commit: plan.compiler_commit.clone(),
         version: version.to_string(),
     })
@@ -258,7 +318,7 @@ fn cached_driver_probe_matches(
     plan: &DylintToolchainPlan,
     expected_version: DylintDriverVersion,
 ) -> bool {
-    let Some(expected) = driver_probe_stamp(driver, plan, expected_version) else {
+    let Some(expected) = driver_probe_stamp(driver_dir, driver, plan, expected_version) else {
         return false;
     };
     let Ok(bytes) = std::fs::read(driver_dir.join(DRIVER_PROBE_CACHE_NAME)) else {
@@ -273,11 +333,18 @@ fn write_cached_driver_probe(
     plan: &DylintToolchainPlan,
     version: DylintDriverVersion,
 ) {
-    let Some(stamp) = driver_probe_stamp(driver, plan, version) else {
+    let Some(stamp) = driver_probe_stamp(driver_dir, driver, plan, version) else {
         return;
     };
-    if let Ok(bytes) = serde_json::to_vec(&stamp) {
-        let _ = std::fs::write(driver_dir.join(DRIVER_PROBE_CACHE_NAME), bytes);
+    let Ok(bytes) = serde_json::to_vec(&stamp) else {
+        return;
+    };
+    // ADV5-08: write `.probe-v1.json` atomically via unique temp file + rename
+    // so concurrent readers never observe truncated JSON.
+    if let Ok(mut staged) = kernal_api::fs::TemporaryFile::new_in(driver_dir) {
+        if std::io::Write::write_all(&mut staged, &bytes).is_ok() {
+            let _ = staged.persist(driver_dir.join(DRIVER_PROBE_CACHE_NAME));
+        }
     }
 }
 

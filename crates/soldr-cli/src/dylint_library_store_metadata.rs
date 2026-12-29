@@ -25,6 +25,8 @@ struct Resolve {
 struct Node {
     id: String,
     dependencies: Vec<String>,
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 fn load(cargo: &Path, root: &Path) -> Result<Metadata, Box<dyn std::error::Error>> {
@@ -130,15 +132,19 @@ fn collect(
         } else {
             package.id.clone()
         };
+        let node = nodes
+            .get(package.id.as_str())
+            .ok_or("missing resolve node")?;
+        let mut features = node.features.clone();
+        features.sort();
+        features.dedup();
         records.insert(serde_json::to_string(&(
             id,
             &package.name,
             &package.version,
             &package.source,
+            features,
         ))?);
-        let node = nodes
-            .get(package.id.as_str())
-            .ok_or("missing resolve node")?;
         pending.extend(node.dependencies.iter().map(String::as_str));
     }
     Ok(())

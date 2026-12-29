@@ -265,11 +265,74 @@ fn canonical_forge_work_root() -> Option<PathBuf> {
     directory_is_writable(&candidate).then_some(candidate)
 }
 
+static DRIVER_TEMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const SHARED_DRIVER_CACHE_LOCK_NAME: &str = ".publish.lock";
+
+fn next_temp_suffix() -> String {
+    let nonce = DRIVER_TEMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nonce}", std::process::id())
+}
+
+struct SharedCacheLockGuard(std::fs::File);
+
+impl Drop for SharedCacheLockGuard {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self.0);
+    }
+}
+
+fn acquire_shared_driver_cache_lock(
+    cache_dir: &Path,
+    exclusive: bool,
+) -> std::io::Result<SharedCacheLockGuard> {
+    std::fs::create_dir_all(cache_dir)?;
+    let lock_path = cache_dir.join(SHARED_DRIVER_CACHE_LOCK_NAME);
+    for _ in 0..32 {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        let opened_id = file
+            .metadata()
+            .ok()
+            .and_then(|meta| soldr_platform::fs::identity::hardlink_identity(&meta));
+        if exclusive {
+            crate::platform::wait::lock_exclusive_announced(
+                &file,
+                crate::platform::wait::LONG_LOCK,
+                &format!("shared Dylint driver cache {}", cache_dir.display()),
+            )?;
+        } else {
+            crate::platform::wait::lock_shared_for(&file, crate::platform::wait::LONG_LOCK)?;
+        }
+        let matches = match (
+            opened_id,
+            std::fs::metadata(&lock_path)
+                .ok()
+                .and_then(|meta| soldr_platform::fs::identity::hardlink_identity(&meta)),
+        ) {
+            (Some(a), Some(b)) => a.dev == b.dev && a.index == b.index,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        if matches {
+            return Ok(SharedCacheLockGuard(file));
+        }
+        let _ = kernal_api::fs_unlock(&file);
+    }
+    Err(std::io::Error::other(format!(
+        "shared driver cache lock {} changed inode repeatedly",
+        lock_path.display()
+    )))
+}
+
 fn directory_is_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".soldr-write-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".soldr-write-probe-{}", next_temp_suffix()));
     match OpenOptions::new().create_new(true).write(true).open(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);
@@ -307,11 +370,16 @@ pub(super) fn shared_driver_cache_dir(
 }
 
 /// Probe `cache_dir` for a previously built driver matching `expected_marker`
-/// and verify its SHA-256 digest fail-closed.
+/// and verify its SHA-256 digest fail-closed under a shared cache lock
+/// (`ADV5-08`).
 pub(super) fn probe_shared_driver_cache(
     cache_dir: &Path,
     expected_marker: &DylintDriverBuildMarker,
 ) -> SharedDriverCacheOutcome {
+    if !cache_dir.is_dir() {
+        return SharedDriverCacheOutcome::Miss;
+    }
+    let _shared_lock = acquire_shared_driver_cache_lock(cache_dir, false).ok();
     let metadata_path = cache_dir.join(SHARED_DRIVER_CACHE_METADATA_NAME);
     let payload_path = cache_dir.join(SHARED_DRIVER_CACHE_PAYLOAD_NAME);
     let Ok(meta_bytes) = std::fs::read(&metadata_path) else {
@@ -340,13 +408,15 @@ pub(super) fn probe_shared_driver_cache(
 }
 
 /// Atomically publish a verified local driver binary and its SHA-256 metadata
-/// into `cache_dir` so subsequent runs / slots reuse it without recompiling.
+/// into `cache_dir` under an exclusive advisory lock with unique per-thread
+/// temp files (`ADV5-08`) so concurrent daemons never tear `payload` vs
+/// `metadata.json`.
 pub(super) fn publish_shared_driver_cache(
     cache_dir: &Path,
     marker: &DylintDriverBuildMarker,
     built_binary: &Path,
 ) -> Result<String, SoldrError> {
-    std::fs::create_dir_all(cache_dir)?;
+    let _exclusive_lock = acquire_shared_driver_cache_lock(cache_dir, true)?;
     let bytes = std::fs::read(built_binary)?;
     let sha256 = crate::fetch::sha256_of(&bytes);
     let payload_path = cache_dir.join(SHARED_DRIVER_CACHE_PAYLOAD_NAME);
@@ -355,20 +425,22 @@ pub(super) fn publish_shared_driver_cache(
         marker: marker.clone(),
         sha256: sha256.clone(),
     };
-    let meta_bytes = serde_json::to_vec(&metadata).map_err(|error| {
-        SoldrError::Other(format!(
-            "shared driver cache metadata encoding failed: {error}"
-        ))
-    })?;
+    let meta_bytes =
+        serde_json::to_vec(&metadata).map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("shared driver cache metadata encoding failed: {error}"),
+        })?;
     let metadata_path = cache_dir.join(SHARED_DRIVER_CACHE_METADATA_NAME);
     let tmp_meta = cache_dir.join(format!(
         ".{SHARED_DRIVER_CACHE_METADATA_NAME}.tmp-{}",
-        std::process::id()
+        next_temp_suffix()
     ));
     std::fs::write(&tmp_meta, meta_bytes)?;
-    replace_installed_file(&tmp_meta, &metadata_path, |from, to| {
+    if let Err(error) = replace_installed_file(&tmp_meta, &metadata_path, |from, to| {
         std::fs::rename(from, to)
-    })?;
+    }) {
+        let _ = std::fs::remove_file(&tmp_meta);
+        return Err(SoldrError::Io(error));
+    }
     Ok(sha256)
 }
 
@@ -611,9 +683,15 @@ fn install_driver_file_atomically(
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("dylint-driver");
-    let temporary = driver_dir.join(format!(".{file_name}.part-{}", std::process::id()));
-    materialize(&temporary)?;
-    crate::platform::fs::permissions::make_executable(&temporary)?;
+    let temporary = driver_dir.join(format!(".{file_name}.part-{}", next_temp_suffix()));
+    if let Err(error) = materialize(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(SoldrError::Io(error));
+    }
+    if let Err(error) = crate::platform::fs::permissions::make_executable(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(SoldrError::Io(error));
+    }
     replace_installed_file(&temporary, destination, |from, to| {
         std::fs::rename(from, to)
     })

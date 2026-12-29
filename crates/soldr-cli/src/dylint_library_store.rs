@@ -55,6 +55,13 @@ pub(super) fn normalize_store_channel<'a>(channel: &'a str, triple: &str) -> &'a
     }
 }
 
+#[cfg(test)]
+use types::normalize_store_channel_segment;
+use types::{
+    normalize_store_triple_segment, CargoTargetOutputName, CompilerAbiIdentity,
+    DylintStoreEntryDir, LockedIdleDir, WorktreeTargetDir,
+};
+
 #[derive(Serialize, Deserialize)]
 struct ClosureCache {
     fingerprint: String,
@@ -311,15 +318,51 @@ impl StoreInputs {
         Some(Self { libraries, closure })
     }
 
+    #[cfg(test)]
     fn store_dir(&self, store_root: &Path, channel: &str, triple: &str) -> Option<PathBuf> {
+        let abi = CompilerAbiIdentity::resolve(channel, triple);
+        self.store_dir_with_abi(store_root, &abi, triple)
+    }
+
+    fn store_dir_with_abi(
+        &self,
+        store_root: &Path,
+        abi: &CompilerAbiIdentity,
+        triple: &str,
+    ) -> Option<PathBuf> {
         let Self { libraries, closure } = self;
-        let channel = normalize_store_channel(channel, triple);
+        let chan_seg = abi.channel_segment.as_str();
+        let triple_seg = normalize_store_triple_segment(triple);
         let mut hasher = Sha256Hasher::new();
         hasher.update(b"soldr-dylint-libraries-v2\0");
-        hasher.update(channel.as_bytes());
+        hasher.update(chan_seg.as_bytes());
+        if let Some(release) = abi.release.as_deref() {
+            hasher.update(b"\0abi-release\0");
+            hasher.update(release.as_bytes());
+        }
+        if let Some(commit) = abi.commit.as_deref() {
+            hasher.update(b"\0abi-commit\0");
+            hasher.update(commit.as_bytes());
+        }
         hasher.update(b"\0target\0");
         hasher.update(triple.as_bytes());
         hasher.update(closure.as_bytes());
+        // ADV5-06: fold CARGO_PROFILE_*_RUSTFLAGS into the store key so
+        // divergent profile rustflags never collide in one shared closure store.
+        let mut profile_rustflags: Vec<_> = crate::core::snapshot_vars_os()
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy();
+                name.starts_with("CARGO_PROFILE_") && name.ends_with("_RUSTFLAGS")
+            })
+            .collect();
+        profile_rustflags.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, value) in profile_rustflags {
+            hash_input(
+                &mut hasher,
+                name.as_encoded_bytes(),
+                value.as_encoded_bytes(),
+            );
+        }
         for library in libraries {
             // soldr#4238 / soldr#5600: portable library names MUST parse as
             // `WorkspaceRelPath`; invalid, non-UTF-8, or ambiguous names
@@ -350,14 +393,27 @@ impl StoreInputs {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        Some(store_root.join(format!("{channel}-{triple}-{key}")))
+        Some(store_root.join(format!("{chan_seg}-{triple_seg}-{key}")))
     }
 }
 
 /// Link `<target_dir>/dylint/libraries` to `store`. Any pre-existing real
 /// directory is discarded rather than adopted so foreign libraries never
 /// pollute a keyed shared store (soldr#4938).
+#[cfg(test)]
 pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Result<()> {
+    link_libraries_dir_typed(
+        WorktreeTargetDir::new(target_dir),
+        DylintStoreEntryDir::new(store),
+    )
+}
+
+fn link_libraries_dir_typed(
+    target_dir: WorktreeTargetDir<'_>,
+    store: DylintStoreEntryDir<'_>,
+) -> std::io::Result<()> {
+    let target_dir = target_dir.as_path();
+    let store = store.as_path();
     let link = target_dir.join("dylint").join("libraries");
     // Different store keys can publish to the same link. Serialize with cleanup
     // by destination, always taking this lock after any store lock.
@@ -400,6 +456,17 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
     crate::platform::fs::links::replace(&target.to_string_lossy(), &link, true)
 }
 
+/// Typed exclusivity mode for [`LibraryStoreKeyLease`] (`ST-14`).
+enum KeyLeaseMode {
+    Publisher {
+        lock: gc::ExclusiveKeyLock,
+        pending_stamps: Vec<freshness::PendingFreshnessStamp>,
+    },
+    Reader {
+        _lock: gc::SharedKeyLock,
+    },
+}
+
 /// Active per-key coordination lease for a shared Dylint library store entry
 /// (soldr#4488).
 ///
@@ -407,31 +474,47 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
 /// suffixed-library pre-placement, and upstream's post-build `copy_library`
 /// check) and until the check loads its own copies of the libraries
 /// ([`LeaseHandoff`], soldr#5338). Unrelated keys run independently.
+///
+/// Dropping this lease NEVER commits pending freshness stamps (`ADV5-05`):
+/// callers must explicitly present a [`freshness::BuildSucceededWitness`] via
+/// [`Self::commit_freshness`].
 pub(crate) struct LibraryStoreKeyLease {
-    _lock: gc::LockFile,
+    mode: KeyLeaseMode,
     /// How many lint libraries this store entry is published for.
-    libraries: usize,
-    /// True for publishers (exclusive lock); false for `--no-build` readers.
-    exclusive: bool,
+    pub(super) libraries: usize,
     store: PathBuf,
-    /// Deferred freshness stamps for reconciled target dirs (shared, per-crate,
-    /// unaliased, and legacy `<channel>-<host>`), committed on drop while
-    /// `_lock` is still held if a compiled cdylib artifact is verified present
-    /// (LINT-06 / soldr#5767).
-    pending_stamps: Vec<freshness::PendingFreshnessStamp>,
-}
-
-impl Drop for LibraryStoreKeyLease {
-    fn drop(&mut self) {
-        if self.exclusive {
-            for stamp in &self.pending_stamps {
-                stamp.commit_if_artifact_present();
-            }
-        }
-    }
 }
 
 impl LibraryStoreKeyLease {
+    pub(super) fn is_exclusive(&self) -> bool {
+        matches!(self.mode, KeyLeaseMode::Publisher { .. })
+    }
+
+    pub(super) fn store_path(&self) -> &Path {
+        &self.store
+    }
+
+    /// Commit pending freshness stamps ONLY when presented with a verified
+    /// [`freshness::BuildSucceededWitness`] while still holding the exclusive
+    /// key lock (`ADV5-05`, `ST-14`).
+    pub(crate) fn commit_freshness(&mut self, witness: &freshness::BuildSucceededWitness) -> usize {
+        match &mut self.mode {
+            KeyLeaseMode::Publisher {
+                lock,
+                pending_stamps,
+            } => {
+                let proof = freshness::StoreWriteProof::Exclusive(lock);
+                let committed = pending_stamps
+                    .iter()
+                    .filter(|stamp| stamp.commit_with_proof(witness, proof))
+                    .count();
+                pending_stamps.clear();
+                committed
+            }
+            KeyLeaseMode::Reader { .. } => 0,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn store(&self) -> &Path {
         &self.store
@@ -475,7 +558,7 @@ pub(crate) fn prepare_nested_library_build(
     let mut rewritten = args.to_vec();
     let mut changed = false;
     let mut locked_stores: Vec<PathBuf> = Vec::new();
-    let mut store_locks: Vec<gc::LockFile> = Vec::new();
+    let mut store_locks: Vec<freshness::NestedStoreWriteLock> = Vec::new();
     let mut stamps: Vec<freshness::PendingFreshnessStamp> = Vec::new();
     let mut index = 0;
     while index < rewritten.len() {
@@ -556,12 +639,46 @@ pub(crate) fn prepare_nested_library_target_args(
     prepare_nested_library_build(paths, args, in_dylint_scope).map(|(args, _)| args)
 }
 
+fn acquire_nested_store_write_lock_if_needed(
+    canonical_parent: &Path,
+    locked_stores: &[PathBuf],
+) -> Option<Option<freshness::NestedStoreWriteLock>> {
+    if locked_stores.iter().any(|p| p == canonical_parent) {
+        return Some(None);
+    }
+    let lock = if handoff::parent_holds_exclusive_store_lock(canonical_parent) {
+        // ADV5-04: serialize concurrent nested builds under the same parent
+        // `exclusive-store` via a dedicated sub-lock that never deadlocks with
+        // the parent's `ExclusiveKeyLock`.
+        freshness::NestedStoreWriteLock::UnderParent(gc::lock_nested_build(canonical_parent).ok()?)
+    } else {
+        freshness::NestedStoreWriteLock::Direct(gc::lock_key(canonical_parent).ok()?)
+    };
+    Some(Some(lock))
+}
+
+fn write_proof_for<'a>(
+    canonical_parent: &Path,
+    locked_stores: &[PathBuf],
+    store_locks: &'a [freshness::NestedStoreWriteLock],
+    acquired: &'a Option<freshness::NestedStoreWriteLock>,
+) -> Option<freshness::StoreWriteProof<'a>> {
+    if let Some(lock) = acquired.as_ref() {
+        return Some(lock.as_write_proof());
+    }
+    locked_stores
+        .iter()
+        .position(|p| p == canonical_parent)
+        .and_then(|pos| store_locks.get(pos))
+        .map(freshness::NestedStoreWriteLock::as_write_proof)
+}
+
 fn alias_variant_target_dir(
     paths: &crate::core::SoldrPaths,
     raw_target: &str,
     args: &[String],
     locked_stores: &mut Vec<PathBuf>,
-    store_locks: &mut Vec<gc::LockFile>,
+    store_locks: &mut Vec<freshness::NestedStoreWriteLock>,
 ) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
@@ -580,17 +697,20 @@ fn alias_variant_target_dir(
         return None;
     }
 
-    let already_locked = locked_stores.contains(&canonical_parent)
-        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
-    let acquired_lock = if already_locked {
-        None
-    } else {
-        Some(gc::lock_key(&canonical_parent).ok()?)
-    };
+    // ST-14: acquire exclusive write proof BEFORE mutating aliases or dirs,
+    // and only retain it in `store_locks` if aliasing actually succeeds.
+    let acquired_lock =
+        acquire_nested_store_write_lock_if_needed(&canonical_parent, locked_stores)?;
+    let write_proof = write_proof_for(
+        &canonical_parent,
+        locked_stores,
+        store_locks,
+        &acquired_lock,
+    )?;
 
     let variant_path = canonical_parent.join(entry_name);
     let canonical_dir = canonical_parent.join(SHARED_TARGET_DIR);
-    if !sanitize_canonical_dir(&canonical_parent, &canonical_dir) {
+    if !sanitize_canonical_dir(&canonical_parent, &canonical_dir, write_proof) {
         return None;
     }
 
@@ -600,6 +720,7 @@ fn alias_variant_target_dir(
             &variant_path,
             &canonical_dir,
             SHARED_TARGET_DIR,
+            write_proof,
         ),
         Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
             verify_existing_variant_alias(
@@ -607,6 +728,7 @@ fn alias_variant_target_dir(
                 &variant_path,
                 &canonical_dir,
                 crate_name,
+                write_proof,
             )
         }
         Ok(meta) if meta.is_dir() => migrate_real_variant_dir(
@@ -615,10 +737,11 @@ fn alias_variant_target_dir(
             &canonical_dir,
             entry_name,
             SHARED_TARGET_DIR,
+            write_proof,
         ),
         Ok(_) | Err(_) => None,
     }?;
-    let (_, stamp) = freshness::reconcile_nested_build(Path::new(&aliased), args);
+    let (_, stamp) = freshness::reconcile_nested_build(Path::new(&aliased), args, write_proof);
     if let Some(lock) = acquired_lock {
         locked_stores.push(canonical_parent);
         store_locks.push(lock);
@@ -635,7 +758,7 @@ fn reconcile_non_aliased_store_target_dir(
     raw_target: &str,
     args: &[String],
     locked_stores: &mut Vec<PathBuf>,
-    store_locks: &mut Vec<gc::LockFile>,
+    store_locks: &mut Vec<freshness::NestedStoreWriteLock>,
 ) -> Option<(String, Option<freshness::PendingFreshnessStamp>)> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
@@ -656,6 +779,16 @@ fn reconcile_non_aliased_store_target_dir(
     {
         return None;
     }
+    // ST-14: acquire exclusive write lock BEFORE creating `canonical_target`,
+    // and retain it in `store_locks` only on success.
+    let acquired_lock =
+        acquire_nested_store_write_lock_if_needed(&canonical_parent, locked_stores)?;
+    let write_proof = write_proof_for(
+        &canonical_parent,
+        locked_stores,
+        store_locks,
+        &acquired_lock,
+    )?;
     let canonical_target = canonical_parent.join(entry_name);
     match std::fs::symlink_metadata(&canonical_target) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -664,14 +797,7 @@ fn reconcile_non_aliased_store_target_dir(
         Ok(meta) if meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta) => {}
         Ok(_) | Err(_) => return None,
     }
-    let already_locked = locked_stores.contains(&canonical_parent)
-        || handoff::parent_holds_exclusive_store_lock(&canonical_parent);
-    let acquired_lock = if already_locked {
-        None
-    } else {
-        Some(gc::lock_key(&canonical_parent).ok()?)
-    };
-    let (_, stamp) = freshness::reconcile_nested_build(&canonical_target, args);
+    let (_, stamp) = freshness::reconcile_nested_build(&canonical_target, args, write_proof);
     if let Some(lock) = acquired_lock {
         locked_stores.push(canonical_parent);
         store_locks.push(lock);
@@ -685,7 +811,11 @@ fn reconcile_non_aliased_store_target_dir(
 /// strictly-internal relative symlinks whose entire chain stays inside
 /// `canonical_parent` are unlinked (link-only) so the canonical directory can
 /// be created cleanly.
-fn sanitize_canonical_dir(canonical_parent: &Path, canonical_dir: &Path) -> bool {
+fn sanitize_canonical_dir(
+    canonical_parent: &Path,
+    canonical_dir: &Path,
+    _write_proof: freshness::StoreWriteProof<'_>,
+) -> bool {
     match std::fs::symlink_metadata(canonical_dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
@@ -710,6 +840,7 @@ fn create_variant_alias(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
     let created_canonical = !canonical_dir.exists();
     std::fs::create_dir_all(canonical_dir).ok()?;
@@ -721,6 +852,7 @@ fn create_variant_alias(
                 variant_path,
                 canonical_dir,
                 crate_name,
+                write_proof,
             );
         }
         Err(_) => {
@@ -749,15 +881,20 @@ fn migrate_real_variant_dir(
     canonical_dir: &Path,
     entry_name: &str,
     crate_name: &str,
+    write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    if !matches!(
-        crate::cache_lib::cargo_lock::probe(variant_path),
-        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
-    ) {
-        return None;
-    }
+    // ST-13: keep `CargoLockGuard` alive continuously across promotion /
+    // retirement instead of dropping it immediately inside `matches!`.
+    let variant_idle = LockedIdleDir::try_acquire(variant_path)?;
     if !canonical_dir.exists() {
-        promote_real_variant_dir(canonical_parent, variant_path, canonical_dir, crate_name)
+        promote_real_variant_dir(
+            canonical_parent,
+            variant_path,
+            canonical_dir,
+            crate_name,
+            &variant_idle,
+            write_proof,
+        )
     } else {
         retire_duplicate_real_variant_dir(
             canonical_parent,
@@ -765,6 +902,8 @@ fn migrate_real_variant_dir(
             canonical_dir,
             entry_name,
             crate_name,
+            variant_idle,
+            write_proof,
         )
     }
 }
@@ -774,18 +913,28 @@ fn promote_real_variant_dir(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    variant_idle: &LockedIdleDir<'_>,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    swap::park_variant(variant_path, canonical_dir, crate_name).ok()?;
+    let alias = swap::AliasTargetName::parse(crate_name).ok()?;
+    let parked = swap::park_variant(
+        swap::VariantDirPath::new(variant_path),
+        swap::ParkDestinationPath::new(canonical_dir),
+        alias,
+        variant_idle,
+    )
+    .ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        swap::restore_variant(variant_path, canonical_dir);
+        parked.restore();
         return None;
     }
-    scrub_promoted_build_script_fingerprints(canonical_dir);
+    let committed = parked.commit();
+    scrub_promoted_build_script_fingerprints(committed);
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
@@ -795,30 +944,40 @@ fn retire_duplicate_real_variant_dir(
     canonical_dir: &Path,
     entry_name: &str,
     crate_name: &str,
+    variant_idle: LockedIdleDir<'_>,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
-    if !matches!(
-        crate::cache_lib::cargo_lock::probe(canonical_dir),
-        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
-    ) {
-        return None;
-    }
+    // ST-13: hold `canonical_idle` continuously across retirement.
+    let _canonical_idle = LockedIdleDir::try_acquire(canonical_dir)?;
+    let alias = swap::AliasTargetName::parse(crate_name).ok()?;
     let nonce = RETIRING_VARIANT_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let retired = canonical_parent.join(format!(
         "{}{entry_name}-{}-{nonce}",
         crate::cache_lib::dylint_libraries_gc::RETIRING_VARIANT_PREFIX,
         std::process::id(),
     ));
-    swap::park_variant(variant_path, &retired, crate_name).ok()?;
+    let parked = swap::park_variant(
+        swap::VariantDirPath::new(variant_path),
+        swap::ParkDestinationPath::new(&retired),
+        alias,
+        &variant_idle,
+    )
+    .ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        swap::restore_variant(variant_path, &retired);
+        parked.restore();
         return None;
     }
-    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&retired);
+    let committed_retired = parked.commit();
+    // On Windows open lock handles inside `retired` prevent deletion; on Unix
+    // `variant_idle` stays alive across the swap and can be released once
+    // `retired` is unreachable from `variant_path`.
+    drop(variant_idle);
+    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(committed_retired);
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
@@ -896,6 +1055,7 @@ fn verify_existing_variant_alias(
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
+    _write_proof: freshness::StoreWriteProof<'_>,
 ) -> Option<String> {
     let meta = std::fs::symlink_metadata(variant_path).ok()?;
     if !crate::platform::fs::links::is_link_or_reparse(&meta) {
@@ -945,6 +1105,19 @@ pub(crate) fn share_library_build(
     let store_root = paths.root.join("dylint").join("libraries");
     let result = (|| -> Result<Option<LibraryStoreKeyLease>, Box<dyn std::error::Error>> {
         let targets = invocation_targets(workspace_root, args)?;
+        // ADV5-10: ensure requested cross-target stdlibs BEFORE acquiring
+        // `LibraryStoreKeyLease` so the per-key lock is NEVER held across
+        // `RustupHomeGuard` / daemon `acquire_resident` / `rustup target add`.
+        // Subsequent `dylint_target::ensure_targets` in the front door then
+        // hits its lock-free fast path.
+        if let Ok(explicit_targets) = crate::dylint_target::requested_targets_for_cargo(args) {
+            if !explicit_targets.is_empty() {
+                let _ = crate::dylint_target::pre_ensure_targets_if_toolchain_ready(
+                    channel,
+                    &explicit_targets,
+                );
+            }
+        }
         let Some(inputs) = StoreInputs::resolve_cached(workspace_root, &store_root) else {
             return Ok(None);
         };
@@ -955,8 +1128,8 @@ pub(crate) fn share_library_build(
         // compiled set of lint cdylibs instead of rebuilding them N times
         // (soldr#4519 P0.0 S3).
         let host_triple = crate::pyo3_detect::host_triple();
-        let channel = normalize_store_channel(channel, host_triple);
-        let Some(store) = inputs.store_dir(&store_root, channel, host_triple) else {
+        let abi = CompilerAbiIdentity::resolve(channel, host_triple);
+        let Some(store) = inputs.store_dir_with_abi(&store_root, &abi, host_triple) else {
             return Ok(None);
         };
         // Per-key lock (soldr#4318, soldr#4488): other keys proceed in
@@ -966,7 +1139,11 @@ pub(crate) fn share_library_build(
         // `copy_library` step, until the check has its own library copies.
         let key_lock = gc::lock_key(&store)?;
         let link_targets: Vec<PathBuf> = std::iter::once(target_dir.to_path_buf())
-            .chain(targets.into_iter().map(|triple| target_dir.join(triple)))
+            .chain(
+                targets
+                    .into_iter()
+                    .map(|target| target_dir.join(target.dir_segment())),
+            )
             .collect();
         let any_local_tree = link_targets.iter().any(|target| {
             std::fs::symlink_metadata(target.join("dylint/libraries")).is_ok_and(|metadata| {
@@ -974,19 +1151,27 @@ pub(crate) fn share_library_build(
             })
         });
         if !any_local_tree {
-            if let Err(error) =
-                seed::seed_store(&store_root, &store, channel, host_triple, &inputs.libraries)
-            {
+            if let Err(error) = seed::seed_store(
+                &store_root,
+                &store,
+                &abi.channel_segment,
+                host_triple,
+                &inputs.libraries,
+                &key_lock,
+            ) {
                 eprintln!(
                     "soldr: could not seed Dylint library store ({error}); sharing without a seed"
                 );
             }
         }
         for target in &link_targets {
-            link_libraries_dir(target, &store)?;
-            gc::register_link(target, &store)?;
+            link_libraries_dir_typed(
+                WorktreeTargetDir::new(target),
+                DylintStoreEntryDir::new(&store),
+            )?;
+            gc::register_link(target, &store, &key_lock)?;
         }
-        if let Err(error) = seed::record_libraries(&store, &inputs.libraries) {
+        if let Err(error) = seed::record_libraries(&store, &inputs.libraries, &key_lock) {
             eprintln!("soldr: could not record Dylint library inventory ({error})");
         }
         // Opportunistic: skipped when another prune holds the store lock, and
@@ -995,24 +1180,39 @@ pub(crate) fn share_library_build(
             eprintln!("soldr: could not prune the Dylint library store ({error})");
         }
         let skip_build = dylint_args_skip_library_build(args);
-        let (retained_lock, pending_stamps) = if skip_build {
-            drop(key_lock);
-            (gc::lock_key_shared(&store)?, Vec::new())
+        let mode = if skip_build {
+            // ADV5-04: atomically downgrade exclusive lock -> shared lock with
+            // zero unlocked window, then verify the store directory still exists.
+            let shared = key_lock.downgrade_shared()?;
+            if !store.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "shared Dylint library store {} disappeared during lock downgrade",
+                        store.display()
+                    ),
+                )
+                .into());
+            }
+            KeyLeaseMode::Reader { _lock: shared }
         } else {
             let stamps = freshness::reconcile_store_libraries(
                 &store,
                 &inputs.libraries,
-                channel,
+                &abi.channel_segment,
                 host_triple,
+                &abi,
+                freshness::StoreWriteProof::Exclusive(&key_lock),
             );
-            (key_lock, stamps)
+            KeyLeaseMode::Publisher {
+                lock: key_lock,
+                pending_stamps: stamps,
+            }
         };
         Ok(Some(LibraryStoreKeyLease {
-            _lock: retained_lock,
+            mode,
             libraries: inputs.libraries.len(),
-            exclusive: !skip_build,
             store,
-            pending_stamps,
         }))
     })();
     let lease = match result {
@@ -1034,9 +1234,11 @@ pub(crate) fn share_library_build(
 /// a removed store. Links that still resolve are left alone.
 fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args: &[String]) {
     let targets = invocation_targets(workspace_root, args).unwrap_or_default();
-    for target in std::iter::once(target_dir.to_path_buf())
-        .chain(targets.iter().map(|triple| target_dir.join(triple)))
-    {
+    for target in std::iter::once(target_dir.to_path_buf()).chain(
+        targets
+            .iter()
+            .map(|target| target_dir.join(target.dir_segment())),
+    ) {
         let link = target.join("dylint").join("libraries");
         if let Err(error) = gc::remove_dangling_link(&link) {
             eprintln!("soldr: could not clean up {}: {error}", link.display());
@@ -1048,7 +1250,7 @@ fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args:
 fn invocation_targets(
     root: &Path,
     args: &[String],
-) -> Result<Vec<String>, crate::core::SoldrError> {
+) -> Result<Vec<CargoTargetOutputName>, crate::core::SoldrError> {
     // Reuse Dylint's parser, considering targets on either side of its separator.
     let flattened: Vec<_> = args
         .iter()
@@ -1059,11 +1261,14 @@ fn invocation_targets(
     forwarded.extend(flattened);
     let explicit = crate::dylint_target::requested_targets(&forwarded)?;
     if !explicit.is_empty() {
-        return Ok(explicit);
+        return Ok(explicit
+            .into_iter()
+            .filter_map(|raw| CargoTargetOutputName::parse(&raw))
+            .collect());
     }
     if let Ok(target) = crate::core::EnvKey::CargoBuildTarget.var() {
-        if !target.is_empty() {
-            return Ok(vec![target]);
+        if !target.trim().is_empty() {
+            return Ok(CargoTargetOutputName::parse(&target).into_iter().collect());
         }
     }
     for ancestor in root.ancestors() {
@@ -1072,21 +1277,29 @@ fn invocation_targets(
             .map(|name| ancestor.join(".cargo").join(name))
             .find(|path| path.is_file());
         if let Some(config) = config {
-            let text = std::fs::read_to_string(&config)
-                .map_err(|e| crate::core::SoldrError::Other(e.to_string()))?;
-            let value: toml::Value =
-                toml::from_str(&text).map_err(|e| crate::core::SoldrError::Other(e.to_string()))?;
+            let text = std::fs::read_to_string(&config)?;
+            let value: toml::Value = toml::from_str(&text).map_err(|error| {
+                crate::core::SoldrError::InvalidConfiguration {
+                    message: format!("failed to parse {}: {error}", config.display()),
+                }
+            })?;
             if let Some(target) = value.get("build").and_then(|v| v.get("target")) {
-                return Ok(if let Some(target) = target.as_str() {
-                    vec![target.to_string()]
+                let raw_targets: Vec<&str> = if let Some(target) = target.as_str() {
+                    vec![target]
                 } else {
                     target
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .filter_map(toml::Value::as_str)
                         .collect()
-                });
+                };
+                // ADV5-07: validate every `[build].target` entry so an absolute
+                // custom target JSON or path escape cannot escape `target_dir`.
+                return Ok(raw_targets
+                    .into_iter()
+                    .filter_map(CargoTargetOutputName::parse)
+                    .collect());
             }
         }
     }
@@ -1105,10 +1318,15 @@ mod metadata;
 mod seed;
 #[path = "dylint_library_store_swap.rs"]
 mod swap;
+#[path = "dylint_library_store_types.rs"]
+mod types;
 pub(crate) use freshness::NestedLibraryBuildGuard;
 pub(crate) use gc::run;
 pub(crate) use handoff::{take_over, LeaseHandoff, PublishedLibraries};
 
+#[cfg(test)]
+#[path = "dylint_library_store_hardening_tests.rs"]
+mod hardening_tests;
 #[cfg(test)]
 #[path = "dylint_library_store_tests.rs"]
 mod tests;

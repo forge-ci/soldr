@@ -10,11 +10,12 @@ fn library(dir: &Path, name: &str, content: &str) -> PathBuf {
 
 fn lease(store: &Path, libraries: usize) -> LibraryStoreKeyLease {
     LibraryStoreKeyLease {
-        _lock: gc::lock_key(store).unwrap(),
+        mode: super::super::KeyLeaseMode::Publisher {
+            lock: gc::lock_key(store).unwrap(),
+            pending_stamps: Vec::new(),
+        },
         libraries,
-        exclusive: true,
         store: store.to_path_buf(),
-        pending_stamps: Vec::new(),
     }
 }
 
@@ -194,11 +195,11 @@ fn exclusive_handoff_advertises_parent_store_lock_until_released_and_shared_does
 
     // Shared (`--no-build`) lease must NEVER advertise exclusive ownership.
     let shared_lease = LibraryStoreKeyLease {
-        _lock: gc::lock_key_shared(&store).unwrap(),
+        mode: super::super::KeyLeaseMode::Reader {
+            _lock: gc::lock_key_shared(&store).unwrap(),
+        },
         libraries: 1,
-        exclusive: false,
         store: store.clone(),
-        pending_stamps: Vec::new(),
     };
     let mut cmd_sh = Command::new("cargo");
     let handoff_sh = LeaseHandoff::start(shared_lease, &mut cmd_sh);
