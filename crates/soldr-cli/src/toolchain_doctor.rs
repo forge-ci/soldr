@@ -158,11 +158,28 @@ pub(crate) enum ProbeDetails {
     },
 }
 
+/// Typed target name reported by `rustup target list --installed` (soldr#5753).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum RustlibTargetName {
+    Canonical(crate::core::TargetTriple),
+    Custom(String),
+}
+
+impl RustlibTargetName {
+    fn parse(raw: &str) -> Self {
+        match crate::core::TargetTriple::from_triple(raw) {
+            Ok(triple) if triple.as_str() == raw => Self::Canonical(triple),
+            _ => Self::Custom(raw.to_string()),
+        }
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub(crate) struct RustlibTargetReport {
-    pub triple: String,
+    pub triple: RustlibTargetName,
     pub lib_dir: String,
-    pub status: &'static str,
+    pub status: RustlibLibDirStatus,
     pub ok: bool,
 }
 
@@ -437,9 +454,9 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
             corrupted.push(target.clone());
         }
         targets_report.push(RustlibTargetReport {
-            triple: target.clone(),
+            triple: RustlibTargetName::parse(target),
             lib_dir: lib_dir.display().to_string(),
-            status: status.label(),
+            status,
             ok,
         });
     }
@@ -515,11 +532,17 @@ fn parse_rustc_sysroot_stdout(stdout: &[u8]) -> Result<PathBuf, String> {
 ///   symptom class (cargo build will fail with `can't find crate for
 ///   core/std`), separately labeled so operators can tell whether the
 ///   dir was rm-rf'd vs. partially populated.
-#[derive(Debug, PartialEq, Eq)]
-enum RustlibLibDirStatus {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RustlibLibDirStatus {
     Populated,
     Missing,
     EmptyOrNoRlibs,
+}
+
+impl Serialize for RustlibLibDirStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.label())
+    }
 }
 
 impl RustlibLibDirStatus {
