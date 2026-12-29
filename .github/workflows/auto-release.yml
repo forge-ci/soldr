@@ -179,15 +179,16 @@ jobs:
           PLAN_PROMOTE_RUN_ID: ${{ inputs.promote_run_id }}
           PLAN_NPM_RELEASE_REF: ${{ inputs.npm_release_ref }}
           PLAN_REF: ${{ github.ref }}
+          PLAN_COMMIT_SHA: ${{ steps.validate.outputs.commit_sha || inputs.candidate_sha }}
           PLAN_MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
           PLAN_ADVISORY_REPLAY: ${{ inputs.run_advisory_macos_replay }}
-        run: python3 _release_control/.github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
+        run: python3 _release_control/.github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --commit-sha "$PLAN_COMMIT_SHA" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
 
       # Fail fast on PyPI storage quota exhaustion BEFORE full_ci_gate, build,
       # or immutable GitHub Release publish runs (avoids stranding an immutable
       # tag when PyPI is near its 10 GB project ceiling).
       - name: Preflight PyPI storage quota headroom
-        if: fromJSON(steps.plan.outputs.plan).should_publish_pypi && !fromJSON(steps.plan.outputs.plan).dry_run
+        if: ${{ fromJSON(steps.plan.outputs.plan || '{}').run_pypi_preflight }}
         run: python3 _release_control/.github/scripts/pypi_preflight.py --project soldr --min-headroom-bytes 300000000
 
   full_ci_gate:
@@ -226,12 +227,12 @@ jobs:
       # soldr#2469 4.1: a promotion publishes another run's artifacts, so that
       # run must be this candidate's, with every build and smoke green.
       - name: Verify promotion source run
-        if: inputs.promote_run_id != ''
+        if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').run_promotion_gate }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           python3 .github/scripts/release_promotion_gate.py
-          --run-id '${{ inputs.promote_run_id }}' --candidate-sha '${{ inputs.candidate_sha }}'
+          --run-id '${{ fromJSON(needs.prepare.outputs.plan || '{}').promote_run_id }}' --candidate-sha '${{ inputs.candidate_sha }}'
           --build-matrix '${{ needs.prepare.outputs.build_matrix }}'
   build:
     name: ${{ matrix.name }}
@@ -1436,7 +1437,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
-          ref: ${{ inputs.npm_release_ref != '' && format('refs/tags/{0}', inputs.npm_release_ref) || needs.prepare.outputs.commit_sha }}
+          ref: ${{ fromJSON(needs.prepare.outputs.plan || '{}').npm_checkout_ref }}
           path: release-source
       # soldr#2763: pin the interpreter this job's scripts run under. The
       # runner image's `python3` drifts per platform -- v0.9.3 died on macOS
@@ -1454,18 +1455,18 @@ jobs:
       # Partial recovery still requires the tested SHA. The tag checkout
       # must resolve to that candidate before any package code is executed.
       - name: Verify npm recovery candidate source
-        if: inputs.npm_release_ref != ''
+        if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').is_npm_recovery }}
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: uv run --no-project --python 3.13 python ../release-control/.github/scripts/release_full_ci_gate.py --verify-candidate --candidate-sha "$CANDIDATE_SHA"
       - name: Validate immutable npm recovery release
-        if: github.event_name == 'workflow_dispatch' && inputs.npm_release_ref != ''
+        if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').use_explicit_npm_release_ref }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           uv run --no-project --python 3.13 ../release-control/.github/scripts/validate_npm_release_recovery.py
           --repository "$GITHUB_REPOSITORY"
-          --release-ref "${{ inputs.npm_release_ref }}"
+          --release-ref "${{ fromJSON(needs.prepare.outputs.plan || '{}').npm_release_ref }}"
           --source-dir .
       # The package self-test needs node. No `registry-url` (the publish
       # action sets up its own node and must not inherit a placeholder token).

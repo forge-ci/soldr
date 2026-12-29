@@ -106,7 +106,7 @@ EXPECTED = {
     "cache-budget.yml": {
         "plan": QUICK,
         "queue-cache-sweep": PLAN_ROUTED_QUICK,
-        "closed-pr-cleanup": QUICK,
+        "closed-pr-cleanup": PLAN_ROUTED_QUICK,
     },
     "cross-compile-stress.yml": {
         "resolve-matrix": QUICK,

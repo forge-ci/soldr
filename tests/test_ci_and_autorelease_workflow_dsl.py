@@ -158,6 +158,34 @@ def test_auto_release_workflow_spec_catches_drift_red_to_green(tmp_path: Path) -
     assert release_spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
 
 
+def test_auto_release_workflow_spec_catches_gen043g_raw_event_bypass_red_to_green(
+    tmp_path: Path,
+) -> None:
+    """RED -> GREEN (GEN-043g, soldr#5798): re-introducing raw `github.event_name ==`
+    or `inputs.npm_release_ref != ''` in `publish-npm` fails workflow spec drift."""
+    original = AUTO_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    drifted = tmp_path / "auto-release.yml"
+
+    reverted = original.replace(
+        "if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').use_explicit_npm_release_ref }}",
+        "if: github.event_name == 'workflow_dispatch' && inputs.npm_release_ref != ''",
+    )
+    assert reverted != original
+    drifted.write_text(reverted, encoding="utf-8")
+    red = release_spec_mod.check_workflow_drift(drifted)
+    assert not red.in_sync
+    joined = "\n".join(red.issues)
+    assert "GEN-043g" in joined
+    assert "publish-npm" in joined
+    assert "use_explicit_npm_release_ref" in joined
+    assert release_spec_mod.main(["--check", "--workflow", str(drifted)]) == 1
+
+    drifted.write_text(original, encoding="utf-8")
+    green = release_spec_mod.check_workflow_drift(drifted)
+    assert green.in_sync, green.issues
+    assert release_spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
+
+
 @pytest.mark.parametrize(
     ("script_path", "allowed_local"),
     [

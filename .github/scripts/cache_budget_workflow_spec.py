@@ -17,8 +17,12 @@ import argparse
 import dataclasses
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -76,7 +80,6 @@ REPO_ROOT = _SCRIPT_DIR.parents[1]
 DEFAULT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "cache-budget.yml"
 PLAN_SCRIPT_REL = ".github/scripts/cache_budget_plan.py"
 CI_PRE_USES = "./.github/workflows/ci-pre.yml"
-CLOSED_PR_IF = "${{ github.event_name == 'pull_request' }}"
 QUICK_FALLBACK_OUTPUT = "${{ steps.route.outputs.quick-runs-on || '\"ubuntu-24.04\"' }}"
 DIAGNOSTIC_PLAN_FIELDS: frozenset[str] = frozenset({"reason", "summary"})
 
@@ -84,6 +87,13 @@ _CACHE_BUDGET_FLAT_BOOL_RE = re.compile(
     r"\bneeds\.plan\.outputs\.[A-Za-z0-9_-]+\s*(?:==\s*'true'|!=\s*'false')",
     re.IGNORECASE,
 )
+_RAW_SINGLE_EVENT_PAYLOAD_RE = re.compile(
+    r"\bgithub\.event\.[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.-]*"
+)
+_RAW_EVENT_OR_REF_PREDICATE_RE = re.compile(
+    r"\bgithub\.(?:event_name|ref_name|ref)\s*(?:==|!=)"
+)
+_CANONICAL_FORGE_QUICK_RUNS_ON = forge_quick_runs_on()
 
 
 # --- Typed `cache-budget.yml` orchestration contract --------------------------
@@ -111,9 +121,16 @@ class CacheBudgetWorkflowContract:
     ci_pre_run_budget: PlanField[bool]
     queue_sweep_gate: GateExpr
     queue_sweep_runs_on: str
-    closed_pr_cleanup_if: str
+    closed_pr_cleanup_gate: GateExpr
     closed_pr_cleanup_runs_on: str
+    closed_pr_checkout_ref_expr: str
+    closed_pr_ref_expr: str
     consumed_plan_fields: frozenset[str]
+
+
+def _guarded_plan_expr(field: PlanField[_T]) -> str:
+    path = ".".join(field.field_path)
+    return f"${{{{ fromJSON(needs.{field.job_id}.outputs.{field.output_key} || '{{}}').{path} }}}}"
 
 
 def build_contract() -> CacheBudgetWorkflowContract:
@@ -122,9 +139,20 @@ def build_contract() -> CacheBudgetWorkflowContract:
     run_janitor = CACHE_BUDGET_PLAN.field(lambda p: p.run_janitor)
     run_budget = CACHE_BUDGET_PLAN.field(lambda p: p.run_budget)
     run_queue_sweep = CACHE_BUDGET_PLAN.field(lambda p: p.run_queue_sweep)
+    run_closed_pr_cleanup = CACHE_BUDGET_PLAN.field(lambda p: p.run_closed_pr_cleanup)
+    closed_pr_ref = CACHE_BUDGET_PLAN.field(lambda p: p.closed_pr_ref)
+    default_branch = CACHE_BUDGET_PLAN.field(lambda p: p.default_branch)
     consumed = frozenset(
         field.field_path[0]
-        for field in (run_ci_pre, run_janitor, run_budget, run_queue_sweep)
+        for field in (
+            run_ci_pre,
+            run_janitor,
+            run_budget,
+            run_queue_sweep,
+            run_closed_pr_cleanup,
+            closed_pr_ref,
+            default_branch,
+        )
     )
     return CacheBudgetWorkflowContract(
         allowed_triggers=frozenset(
@@ -148,8 +176,10 @@ def build_contract() -> CacheBudgetWorkflowContract:
         ci_pre_run_budget=run_budget,
         queue_sweep_gate=when_plan(run_queue_sweep),
         queue_sweep_runs_on=routed_quick_runs_on("plan"),
-        closed_pr_cleanup_if=CLOSED_PR_IF,
-        closed_pr_cleanup_runs_on=forge_quick_runs_on(),
+        closed_pr_cleanup_gate=when_plan(run_closed_pr_cleanup),
+        closed_pr_cleanup_runs_on=routed_quick_runs_on("plan"),
+        closed_pr_checkout_ref_expr=_guarded_plan_expr(default_branch),
+        closed_pr_ref_expr=_guarded_plan_expr(closed_pr_ref),
         consumed_plan_fields=consumed,
     )
 
@@ -295,12 +325,17 @@ def _check_consumer_jobs(
     if cleanup is None:
         issues.append("jobs.closed-pr-cleanup: missing job")
     else:
-        check_equal(issues, "jobs.closed-pr-cleanup.needs", cleanup.needs, ())
+        check_equal(
+            issues,
+            "jobs.closed-pr-cleanup.needs",
+            cleanup.needs,
+            contract.closed_pr_cleanup_gate.needs,
+        )
         check_equal(
             issues,
             "jobs.closed-pr-cleanup.if",
             cleanup.scalar("if"),
-            contract.closed_pr_cleanup_if,
+            contract.closed_pr_cleanup_gate.expression,
         )
         check_equal(
             issues,
@@ -308,6 +343,43 @@ def _check_consumer_jobs(
             cleanup.scalar("runs-on"),
             contract.closed_pr_cleanup_runs_on,
         )
+        if contract.closed_pr_checkout_ref_expr not in cleanup.raw_body:
+            issues.append(
+                "jobs.closed-pr-cleanup (default_branch): missing "
+                f"{contract.closed_pr_checkout_ref_expr!r}"
+            )
+        if contract.closed_pr_ref_expr not in cleanup.raw_body:
+            issues.append(
+                "jobs.closed-pr-cleanup (closed_pr_ref): missing "
+                f"{contract.closed_pr_ref_expr!r}"
+            )
+
+
+def _check_downstream_no_raw_event_bypasses(
+    issues: list[str],
+    jobs: Mapping[str, ParsedJob],
+    planner_job_ids: frozenset[str],
+) -> None:
+    """GEN-043g: forbid raw event payload or event/ref predicates in downstream jobs."""
+    for job_id, job in jobs.items():
+        if job_id in planner_job_ids:
+            continue
+        for raw_line in job.raw_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped == f"runs-on: {_CANONICAL_FORGE_QUICK_RUNS_ON}":
+                continue
+            for match in _RAW_SINGLE_EVENT_PAYLOAD_RE.finditer(stripped):
+                issues.append(
+                    f"GEN-043g jobs.{job_id}: raw single-event payload reference "
+                    f"{match.group(0)!r} in downstream job"
+                )
+            for match in _RAW_EVENT_OR_REF_PREDICATE_RE.finditer(stripped):
+                issues.append(
+                    f"GEN-043g jobs.{job_id}: raw event/ref decision predicate "
+                    f"{match.group(0)!r} in downstream job"
+                )
 
 
 def check_workflow_drift(workflow_path: Path = DEFAULT_WORKFLOW) -> DriftReport:
@@ -324,6 +396,7 @@ def check_workflow_drift(workflow_path: Path = DEFAULT_WORKFLOW) -> DriftReport:
     jobs = extract_jobs(text)
     _check_plan_job(issues, jobs, contract)
     _check_consumer_jobs(issues, jobs, contract)
+    _check_downstream_no_raw_event_bypasses(issues, jobs, frozenset({"plan"}))
 
     declared_non_diag = frozenset(
         field.name
