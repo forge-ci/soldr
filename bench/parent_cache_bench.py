@@ -51,12 +51,12 @@ Requires: python>=3.10, git, soldr on PATH. uv to launch the script.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import json
 import os
 import shutil
-import subprocess
 import sys
-import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -64,22 +64,40 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
+# Use typed async tool clients without an installed Python dependency.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _bootstrap_dir in (
+    _REPO_ROOT / "src",
+    _REPO_ROOT / "ci",
+    Path(__file__).resolve().parent,
+):
+    if str(_bootstrap_dir) not in sys.path:
+        sys.path.insert(0, str(_bootstrap_dir))  # pyright: ignore[reportSysPathMutation]
 
-# soldr#4632: the build log's cache summary is parsed by the same module the
-# published benchmarks use, so the two cannot drift.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-# pylint: disable-next=wrong-import-position
-from hit_counts import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBenchClient,
+    AsyncBenchError,
+    AsyncCommandStream,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
+    AsyncHostProbeClient,
+    CloneUrl,
+    EnvOverride,
+    OutputLimits,
+    OutputStream,
+    ProbeDeadline,
+    ProcessStatSample,
+    Revision,
+    TerminationReason,
+)
+from hit_counts import (  # noqa: E402  # pylint: disable=wrong-import-position
     SampleCounts,
     parse_log,
 )
+
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ZCCACHE_REPO_URL = "https://github.com/zackees/zccache"
 DEFAULT_THRESHOLD = 5.0
@@ -327,7 +345,18 @@ def resolve_target(target: str) -> str | None:
     return parse_bench_target(target).clone_url
 
 
-def _defender_exclusion_paths() -> list[str] | None:
+class _StageCommandError(Exception):
+    """Non-zero or abnormal exit from one streamed benchmark command."""
+
+    def __init__(self, returncode: int, command: str) -> None:
+        self.returncode = returncode
+        self.command = command
+        super().__init__(f"command failed (rc={returncode}): {command}")
+
+
+async def _defender_exclusion_paths(
+    probe: AsyncHostProbeClient,
+) -> list[str] | None:
     """Return Defender's current exclusion paths, or None if unavailable.
 
     Quietly returns None if we're not on Windows, PowerShell isn't on PATH,
@@ -338,28 +367,15 @@ def _defender_exclusion_paths() -> list[str] | None:
         return None
     if shutil.which("powershell") is None:
         return None
-    try:
-        result = run_captured(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "(Get-MpPreference).ExclusionPath",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0:
-        return None
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    paths = await probe.defender_exclusions(deadline_secs=10.0)
+    return list(paths) if paths is not None else None
 
 
-def _warn_if_no_defender_exclusion(path: Path) -> None:
+async def _warn_if_no_defender_exclusion(
+    path: Path, probe: AsyncHostProbeClient
+) -> None:
     """Print a one-line warning if Defender's exclusion list doesn't cover path."""
-    exclusions = _defender_exclusion_paths()
+    exclusions = await _defender_exclusion_paths(probe)
     if exclusions is None:
         return  # silent: not on Windows, or query failed
     needle = str(path).lower()
@@ -397,38 +413,41 @@ def preflight(target: str) -> None:
             sys.exit(2)
 
 
-def run_streaming(
-    label: str,
-    cmd: list[str],
-    cwd: Path,
-    values: Mapping[EnvKey, str] | None = None,
-    remove: Iterable[EnvKey] = (),
-) -> list[str]:
-    """Run cmd, streaming stdout+stderr with hh:mm:ss timestamps.
+def _emit_labeled_line(label: str, line: str, captured: list[str]) -> None:
+    captured.append(line)
+    stamp = datetime.now().strftime("%H:%M:%S")
+    print(f"[{stamp}] [{label}] {line}", flush=True)
 
-    ``values`` are set and ``remove`` keys dropped on top of this process's
-    environment. Returns the output lines. Raises CalledProcessError on
-    non-zero exit.
-    """
+
+async def _drain_labeled_stream(
+    label: str,
+    stream: AsyncCommandStream,
+    command_desc: str,
+) -> list[str]:
+    """Drain an ``AsyncCommandStream``, timestamping stdout+stderr lines."""
     captured: list[str] = []
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=_env.child_env(values=values, remove=remove),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        bufsize=1,
-        text=True,
-    )
-    assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.rstrip("\n")
-        captured.append(line)
-        stamp = datetime.now().strftime("%H:%M:%S")
-        print(f"[{stamp}] [{label}] {line}", flush=True)
-    rc = proc.wait()
-    if rc != 0:
-        raise subprocess.CalledProcessError(rc, cmd)
+    buffers: dict[OutputStream, str] = {
+        OutputStream.STDOUT: "",
+        OutputStream.STDERR: "",
+    }
+    async with stream:
+        async for chunk in stream:
+            text = buffers[chunk.stream] + chunk.data.decode("utf-8", errors="replace")
+            parts = text.splitlines(keepends=True)
+            remainder = ""
+            for part in parts:
+                if part.endswith(("\n", "\r")):
+                    _emit_labeled_line(label, part.rstrip("\r\n"), captured)
+                else:
+                    remainder = part
+            buffers[chunk.stream] = remainder
+        outcome = await stream.finish()
+    for pending in buffers.values():
+        if pending:
+            _emit_labeled_line(label, pending.rstrip("\r\n"), captured)
+    if outcome.reason is not TerminationReason.COMPLETED or outcome.returncode != 0:
+        rc = outcome.returncode if outcome.returncode is not None else 1
+        raise _StageCommandError(rc, command_desc)
     return captured
 
 
@@ -453,135 +472,117 @@ class ProcessCpuTimes:
         return None
 
 
-def _capture_process_snapshot(
+@dataclass(frozen=True)
+class _ProcessDeltaRow:
+    """One process snapshot paired with its CPU delta over the stall interval."""
+
+    delta: float
+    sample: ProcessStatSample
+
+
+async def _capture_process_snapshot(
     label: str,
     elapsed_seconds: float,
     previous_cpu_times: ProcessCpuTimes,
+    probe: AsyncHostProbeClient,
 ) -> ProcessCpuTimes:
     """Print top-N processes by CPU-time delta since the last snapshot.
-
-    Compares cumulative CPU time per pid between successive calls. The
-    delta is the wall-CPU each process consumed during the interval --
-    high values point at the process that's actually doing work (or being
-    actively scanned by Defender / locking the disk / etc.). Defender's
-    real-time scanner runs in MsMpEng.exe, so seeing it dominate is the
-    "Defender is the bottleneck" signal we wanted.
 
     Best-effort: returns the previous map unchanged on any failure.
     Windows-only; macOS/Linux callers should never reach here.
     """
     try:
-        result = run_captured(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "Get-Process | Where-Object { $_.CPU -ne $null } | "
-                "Select-Object Name,Id,CPU,WorkingSet,Handles | "
-                "ConvertTo-Json -Compress",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
+        samples = await probe.process_cpu_snapshot(deadline_secs=20.0)
+        if not samples:
             return previous_cpu_times
-        parsed = json.loads(result.stdout)
-        if isinstance(parsed, dict):
-            parsed = [parsed]
         current: list[ProcessCpu] = []
-        rows = []
-        for p in parsed:
-            pid = int(p["Id"])
-            cpu = float(p["CPU"])
-            current.append(ProcessCpu(pid, cpu))
-            before = previous_cpu_times.cpu_for(pid)
-            delta = cpu - (cpu if before is None else before)
-            rows.append((delta, p))
-        rows.sort(key=lambda r: r[0], reverse=True)
+        rows: list[_ProcessDeltaRow] = []
+        for sample in samples:
+            current.append(ProcessCpu(sample.pid, sample.cpu_seconds))
+            before = previous_cpu_times.cpu_for(sample.pid)
+            delta = sample.cpu_seconds - (
+                sample.cpu_seconds if before is None else before
+            )
+            rows.append(_ProcessDeltaRow(delta=delta, sample=sample))
+        rows.sort(key=lambda r: r.delta, reverse=True)
         stamp = datetime.now().strftime("%H:%M:%S")
         print(
             f"[{stamp}] [profile-{label}] STALL DETECTED at elapsed={elapsed_seconds:.0f}s; "
             f"top processes by CPU-time delta this 30s window:",
             flush=True,
         )
-        for delta, p in rows[:8]:
-            name = str(p.get("Name", "?"))
-            pid = int(p.get("Id", 0))
-            mem_mb = int(p.get("WorkingSet", 0)) // 1_048_576
-            handles = int(p.get("Handles", 0))
+        for row in rows[:8]:
+            item = row.sample
+            mem_mb = item.working_set_bytes // 1_048_576
             print(
                 f"[{stamp}] [profile-{label}] "
-                f"{name:30s} pid={pid:6d} cpu+={delta:7.2f}s mem={mem_mb:5d}MB handles={handles}",
+                f"{item.name:30s} pid={item.pid:6d} cpu+={row.delta:7.2f}s "
+                f"mem={mem_mb:5d}MB handles={item.handles}",
                 flush=True,
             )
         return ProcessCpuTimes(tuple(current))
-    except (
-        subprocess.SubprocessError,
-        OSError,
-        json.JSONDecodeError,
-        ValueError,
-    ) as exc:
+    except (AsyncBenchError, OSError, ValueError) as exc:
         print(f"[profile-{label}] snapshot failed: {exc}", flush=True)
         return previous_cpu_times
 
 
-def _stall_profiler(
+async def _stall_profiler(
     label: str,
     start_time: float,
-    stop_event: threading.Event,
+    stop_event: asyncio.Event,
     threshold_seconds: int,
+    probe: AsyncHostProbeClient,
     interval_seconds: int = 30,
 ) -> None:
-    """Background thread: snapshots process activity once a stage stalls.
-
-    No-op on non-Windows or when threshold_seconds <= 0. Otherwise wakes
-    every interval_seconds; once elapsed exceeds threshold, dumps a
-    snapshot and continues until stop_event is set.
-    """
+    """Async watchdog: snapshots process activity once a stage stalls."""
     if not _is_windows() or threshold_seconds <= 0:
         return
     cpu_times = ProcessCpuTimes()
     while not stop_event.is_set():
         elapsed = time.monotonic() - start_time
         if elapsed >= threshold_seconds:
-            cpu_times = _capture_process_snapshot(label, elapsed, cpu_times)
-        if stop_event.wait(interval_seconds):
+            cpu_times = await _capture_process_snapshot(
+                label, elapsed, cpu_times, probe
+            )
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
             break
+        except asyncio.TimeoutError:
+            continue
 
 
-def time_build(
+async def time_build(
     label: str,
     cwd: Path,
+    bench_client: AsyncBenchClient,
+    probe: AsyncHostProbeClient,
     values: Mapping[EnvKey, str] | None = None,
     remove: Iterable[EnvKey] = (),
     stall_profile_seconds: int = 600,
 ) -> BuildResult:
-    """Time a soldr-wrapped cargo workspace release build.
-
-    If the stage runs longer than stall_profile_seconds (default 10 min),
-    a background watchdog starts snapshotting per-process CPU and IO
-    every 30s so we can attribute the wait to a specific process
-    (MsMpEng.exe = Defender, zccache.exe = daemon, etc.). Set to 0 to
-    disable.
-    """
-    cmd = ["soldr", "cargo", "build", "--workspace", "--release"]
+    """Time a soldr-wrapped cargo workspace release build."""
+    env_overrides: list[EnvOverride] = [EnvOverride(key, None) for key in remove]
+    if values:
+        env_overrides.extend(EnvOverride(key, val) for key, val in values.items())
     start = time.monotonic()
-    stop_event = threading.Event()
-    profiler: threading.Thread | None = None
+    stop_event = asyncio.Event()
+    profiler: asyncio.Task[None] | None = None
     if _is_windows() and stall_profile_seconds > 0:
-        profiler = threading.Thread(
-            target=_stall_profiler,
-            args=(label, start, stop_event, stall_profile_seconds),
-            daemon=True,
+        profiler = asyncio.create_task(
+            _stall_profiler(label, start, stop_event, stall_profile_seconds, probe)
         )
-        profiler.start()
     try:
-        lines = run_streaming(label, cmd, cwd, values=values, remove=remove)
+        stream = await bench_client.stream_workspace_release_build(
+            cwd, env_overrides=env_overrides
+        )
+        lines = await _drain_labeled_stream(
+            label, stream, "soldr cargo build --workspace --release"
+        )
     finally:
         stop_event.set()
         if profiler is not None:
-            profiler.join(timeout=5)
+            with contextlib.suppress(asyncio.CancelledError):
+                await profiler
     end = time.monotonic()
     return BuildResult(
         label=label, seconds=end - start, counts=parse_log("\n".join(lines))
@@ -699,7 +700,7 @@ def _sibling_target_dir(layout: str | WorktreeLayout, scratch_root: Path) -> str
     return None
 
 
-def main() -> int:  # noqa: C901
+async def _main_async() -> int:  # noqa: C901
     args = parse_args()
     target_url = resolve_target(args.target)
     try:
@@ -722,10 +723,12 @@ def main() -> int:  # noqa: C901
     worktrees: list[Path] = []
     cloned_source_root: Path | None = None
     worktree_a = Path.cwd()
+    probe = AsyncHostProbeClient()
+    bench_client = AsyncBenchClient()
 
-    if sys.platform == "win32":
-        _warn_if_no_defender_exclusion(SOLDR_BENCH_ROOT)
-        _warn_if_no_defender_exclusion(Path.home() / ".soldr" / "cache")
+    if _is_windows():
+        await _warn_if_no_defender_exclusion(SOLDR_BENCH_ROOT, probe)
+        await _warn_if_no_defender_exclusion(Path.home() / ".soldr" / "cache", probe)
 
     # Force a fresh zccache root so the only cache state in this benchmark
     # comes from worktree A's build. Without this, a cache left over from
@@ -746,14 +749,31 @@ def main() -> int:  # noqa: C901
         if target_url:
             cloned_source_root = scratch_root / "source"
             print(f"Cloning {target_url} into {cloned_source_root} ...")
-            run_streaming(
+            clone_git = AsyncGitClient(
+                Path.cwd(),
+                AsyncGitOptions(
+                    deadline=ProbeDeadline.BATCH,
+                    output_limits=OutputLimits(
+                        max_stdout_bytes=64 * 1024 * 1024,
+                        max_stderr_bytes=64 * 1024 * 1024,
+                    ),
+                ),
+            )
+            clone_stream = await clone_git.clone_stream(
+                CloneUrl(target_url), cloned_source_root, depth=1
+            )
+            await _drain_labeled_stream(
                 "clone",
-                ["git", "clone", "--depth", "1", target_url, str(cloned_source_root)],
-                cwd=Path.cwd(),
+                clone_stream,
+                f"git clone --depth 1 -- {target_url} {cloned_source_root}",
             )
             worktree_a = cloned_source_root
         else:
             worktree_a = Path.cwd()
+
+        wt_git = AsyncGitClient(
+            worktree_a, AsyncGitOptions(deadline=ProbeDeadline.REMOTE)
+        )
 
         print(
             f"=== parent-cache benchmark ({datetime.now().isoformat(timespec='seconds')}) ==="
@@ -771,8 +791,12 @@ def main() -> int:  # noqa: C901
 
         # Stage A: build the source repo cold.
         print("--- Stage A: build worktree A (cold, populate parent cache) ---")
-        a = time_build(
-            "A", cwd=worktree_a, stall_profile_seconds=args.stall_profile_seconds
+        a = await time_build(
+            "A",
+            cwd=worktree_a,
+            bench_client=bench_client,
+            probe=probe,
+            stall_profile_seconds=args.stall_profile_seconds,
         )
         print(f"Stage A finished in {a.seconds:.2f}s\n")
 
@@ -780,10 +804,13 @@ def main() -> int:  # noqa: C901
         for layout in layouts:
             worktree_b = scratch_root / f"worktree-b-{layout}"
             print(f"--- Stage B setup: add sibling worktree ({layout}) at HEAD ---")
-            run_streaming(
+            wt_stream = await wt_git.worktree_add_stream(
+                worktree_b, ref=Revision("HEAD"), detach=True
+            )
+            await _drain_labeled_stream(
                 "B-setup",
-                ["git", "worktree", "add", "--detach", str(worktree_b), "HEAD"],
-                cwd=worktree_a,
+                wt_stream,
+                f"git worktree add --detach {worktree_b} HEAD",
             )
             worktrees.append(worktree_b)
             print(f"--- Stage B: build sibling ({layout} target dir, remap auto) ---")
@@ -792,9 +819,11 @@ def main() -> int:  # noqa: C901
             target_dir = _sibling_target_dir(layout, scratch_root)
             if target_dir is not None:
                 values[EnvKey.CARGO_TARGET_DIR] = target_dir
-            siblings[layout] = time_build(
+            siblings[layout] = await time_build(
                 f"B-{layout}",
                 cwd=worktree_b,
+                bench_client=bench_client,
+                probe=probe,
                 values=values,
                 remove=[] if target_dir is not None else [EnvKey.CARGO_TARGET_DIR],
                 stall_profile_seconds=args.stall_profile_seconds,
@@ -809,9 +838,11 @@ def main() -> int:  # noqa: C901
                 "--- Stage C: build sibling worktree "
                 "(control, SOLDR_PATH_REMAP=off, fresh target/) ---"
             )
-            c = time_build(
+            c = await time_build(
                 "C-control",
                 cwd=control_tree,
+                bench_client=bench_client,
+                probe=probe,
                 values={EnvKey.SOLDR_PATH_REMAP: "off"},
                 remove=[EnvKey.CARGO_TARGET_DIR],
                 stall_profile_seconds=args.stall_profile_seconds,
@@ -863,7 +894,7 @@ def main() -> int:  # noqa: C901
             return 1
         print("PASS: parent-cache benchmark met every gate")
         return 0
-    except subprocess.CalledProcessError as exc:
+    except _StageCommandError as exc:
         # Report the stages that did finish before naming the one that did not.
         if a is not None:
             print(
@@ -873,7 +904,7 @@ def main() -> int:  # noqa: C901
                 flush=True,
             )
         print(
-            f"command failed (rc={exc.returncode}): {' '.join(exc.cmd)}",
+            f"command failed (rc={exc.returncode}): {exc.command}",
             file=sys.stderr,
         )
         return 1
@@ -890,19 +921,21 @@ def main() -> int:  # noqa: C901
             # The sibling worktrees are registered against worktree A's repo.
             # Use git worktree remove so its .git/worktrees bookkeeping is
             # cleaned up too.
+            cleanup_git = AsyncGitClient(
+                worktree_a, AsyncGitOptions(deadline=ProbeDeadline.STANDARD)
+            )
             for worktree in worktrees:
                 if not worktree.exists():
                     continue
                 try:
-                    run_captured(
-                        ["git", "worktree", "remove", "--force", str(worktree)],
-                        check=False,
-                        capture_output=True,
-                        cwd=str(worktree_a),
-                    )
-                except OSError:
+                    await cleanup_git.worktree_remove(worktree, force=True)
+                except (AsyncGitError, OSError):
                     pass
             shutil.rmtree(scratch_root, ignore_errors=True)
+
+
+def main() -> int:
+    return asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

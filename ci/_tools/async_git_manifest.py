@@ -9,9 +9,14 @@ resolved inside the async execution layer, never inside ``render``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import assert_never
+from urllib.parse import urlsplit
+
+from soldr._async_process import EnvOverride
+from soldr._env import EnvKey
 
 from ._async_transport import (
     AsyncCommandPolicy,
@@ -23,25 +28,56 @@ from ._async_transport import (
 from .git_manifest import (
     ArchiveTarRequest,
     CatFileCommitExistsRequest,
+    CheckoutBranchRequest,
     CommitId,
+    CreateCommitRequest,
+    DiffCachedQuietRequest,
     DiffFilter,
     DiffHead,
     DiffRevision,
     DiffWorktree,
     FetchRefRequest,
+    GitConfigKey,
     LogTimestampsAuthorsRequest,
     LsRemoteRefRequest,
+    LsTreeRecursiveRequest,
     MergeBaseRequest,
     OptionalLocks,
     ProbeDeadline,
+    RefSpec,
+    RemoteName,
     RepositoryTrust,
     RestorePathsRequest,
     Revision,
     RevParseAbsoluteGitDirRequest,
     RevParseGitCommonDirRequest,
+    RevParseGitDirRequest,
     RevParseRequest,
+    SetConfigRequest,
     ShowBlobRequest,
 )
+
+_NUL_NL_RE = re.compile(r"[\x00\r\n]")
+
+
+def _validate_clean_remote_url(url: str) -> str:
+    """Reject empty, option-like, or credential-bearing remote URLs."""
+    cleaned = url.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise ValueError(f"invalid Git remote URL: {url!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Git remote URL must not contain control characters")
+    parsed = urlsplit(cleaned)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            "Git remote URL must not embed credentials; pass auth via GIT_CONFIG_GLOBAL"
+        )
+    return cleaned
+
+
+# stringly: edge
+def _config_key_wire(key: GitConfigKey) -> str:
+    return key.value
 
 
 def _deadline_seconds(deadline: ProbeDeadline) -> float:
@@ -131,6 +167,118 @@ class CommitMetadataRequest:
     commit: CommitId
 
 
+@dataclass(frozen=True)
+class CloneUrl:
+    """Validated Git clone source URL or local repository path without credentials."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        cleaned = _validate_clean_remote_url(self.value)
+        object.__setattr__(self, "value", cleaned)
+
+
+def _validate_fs_path(path: Path, label: str) -> None:
+    raw = str(path)
+    if not raw or raw.startswith("-") or _NUL_NL_RE.search(raw):
+        raise ValueError(f"invalid {label}: {path!r}")
+
+
+@dataclass(frozen=True)
+class CatFileBatchCheckObjectsRequest:
+    """Check object presence via ``git [--no-lazy-fetch] cat-file --batch-check``."""
+
+    oids: tuple[CommitId, ...]
+    no_lazy_fetch: bool = True
+
+
+@dataclass(frozen=True)
+class FetchOidsStdinRequest:
+    """Batch-fetch missing blob OIDs over stdin in one promisor pack."""
+
+    remote: RemoteName
+    oids: tuple[CommitId, ...]
+
+
+@dataclass(frozen=True)
+class CloneRequest:
+    """Clone ``source`` into ``dest`` via ``git clone`` without embedded credentials."""
+
+    source: CloneUrl
+    dest: Path
+    branch: RefSpec | None = None
+    depth: int | None = None
+    quiet: bool = False
+    git_config_global: Path | None = None
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.dest, "clone destination")
+        if self.depth is not None and (isinstance(self.depth, bool) or self.depth <= 0):
+            raise ValueError(f"clone depth must be positive, got {self.depth!r}")
+
+
+@dataclass(frozen=True)
+class WorktreeAddRequest:
+    """Create a linked worktree via ``git worktree add``."""
+
+    path: Path
+    ref: Revision | None = None
+    detach: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.path, "worktree path")
+
+
+@dataclass(frozen=True)
+class WorktreeRemoveRequest:
+    """Remove a linked worktree via ``git worktree remove``."""
+
+    path: Path
+    force: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_fs_path(self.path, "worktree path")
+
+
+@dataclass(frozen=True)
+class InitRepoRequest:
+    """Initialize a fresh Git repository in ``root``."""
+
+
+@dataclass(frozen=True)
+class StageAllRequest:
+    """Stage all working-tree changes via ``git add -A``."""
+
+
+@dataclass(frozen=True)
+class RemoteGetUrlRequest:
+    """Read a remote URL via ``git remote get-url <remote>``."""
+
+    remote: RemoteName
+
+
+@dataclass(frozen=True)
+class RemoteAddRequest:
+    """Register a clean remote URL via ``git remote add <remote> <url>``."""
+
+    remote: RemoteName
+    url: str
+
+    def __post_init__(self) -> None:
+        cleaned = _validate_clean_remote_url(self.url)
+        object.__setattr__(self, "url", cleaned)
+
+
+@dataclass(frozen=True)
+class PushBranchRequest:
+    """Push a branch to a remote, with optional ephemeral ``GIT_CONFIG_GLOBAL`` auth."""
+
+    remote: RemoteName
+    branch: RefSpec
+    force: bool = False
+    git_config_global: Path | None = None
+
+
 AsyncGitRequest = (
     WorktreeStateRequest
     | HeadStateRequest
@@ -140,6 +288,7 @@ AsyncGitRequest = (
     | ChangedPathsRequest
     | CommitMetadataRequest
     | RevParseRequest
+    | RevParseGitDirRequest
     | RevParseGitCommonDirRequest
     | RevParseAbsoluteGitDirRequest
     | MergeBaseRequest
@@ -147,9 +296,24 @@ AsyncGitRequest = (
     | CatFileCommitExistsRequest
     | ArchiveTarRequest
     | LogTimestampsAuthorsRequest
+    | LsTreeRecursiveRequest
+    | DiffCachedQuietRequest
+    | CatFileBatchCheckObjectsRequest
     | FetchRefRequest
+    | FetchOidsStdinRequest
     | LsRemoteRefRequest
     | RestorePathsRequest
+    | SetConfigRequest
+    | CloneRequest
+    | WorktreeAddRequest
+    | WorktreeRemoveRequest
+    | InitRepoRequest
+    | CheckoutBranchRequest
+    | StageAllRequest
+    | CreateCommitRequest
+    | RemoteGetUrlRequest
+    | RemoteAddRequest
+    | PushBranchRequest
 )
 
 
@@ -190,6 +354,8 @@ class AsyncGitManifest:
             deadline_secs=_deadline_seconds(self._options.deadline),
             output_limits=self._options.output_limits,
             cancellation=self._options.cancellation,
+            env_overrides=rendered.env_overrides,
+            stdin_data=rendered.stdin_data,
         )
         return AsyncInvocationPlan(
             tool=AsyncToolId.GIT,
@@ -206,6 +372,8 @@ class AsyncGitManifest:
 class _RenderedTail:
     operation: str
     tail: tuple[str, ...]
+    stdin_data: bytes | None = None
+    env_overrides: tuple[EnvOverride, ...] = ()
 
 
 # stringly: edge
@@ -288,18 +456,44 @@ _CoreAsyncRequest = (
     | CommitMetadataRequest
 )
 
-_ExtendedAsyncReadRequest = (
+_ProbeReadRequest = (
     RevParseRequest
+    | RevParseGitDirRequest
     | RevParseGitCommonDirRequest
     | RevParseAbsoluteGitDirRequest
     | MergeBaseRequest
     | ShowBlobRequest
     | CatFileCommitExistsRequest
-    | ArchiveTarRequest
-    | LogTimestampsAuthorsRequest
 )
 
-_ExtendedAsyncOpRequest = FetchRefRequest | LsRemoteRefRequest | RestorePathsRequest
+_TreeReadRequest = (
+    ArchiveTarRequest
+    | LogTimestampsAuthorsRequest
+    | LsTreeRecursiveRequest
+    | DiffCachedQuietRequest
+    | CatFileBatchCheckObjectsRequest
+    | RemoteGetUrlRequest
+)
+
+_RemoteOpRequest = (
+    FetchRefRequest
+    | FetchOidsStdinRequest
+    | LsRemoteRefRequest
+    | CloneRequest
+    | RemoteAddRequest
+    | PushBranchRequest
+)
+
+_LocalMutationRequest = (
+    RestorePathsRequest
+    | WorktreeAddRequest
+    | WorktreeRemoveRequest
+    | SetConfigRequest
+    | InitRepoRequest
+    | CheckoutBranchRequest
+    | StageAllRequest
+    | CreateCommitRequest
+)
 
 
 def _render_core_tail(request: _CoreAsyncRequest) -> _RenderedTail:
@@ -336,10 +530,12 @@ def _render_core_tail(request: _CoreAsyncRequest) -> _RenderedTail:
             assert_never(request)
 
 
-def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedTail:
+def _render_probe_read_tail(request: _ProbeReadRequest) -> _RenderedTail:
     match request:
         case RevParseRequest(rev=rev):
             return _RenderedTail("rev_parse", ("rev-parse", rev.value))
+        case RevParseGitDirRequest():
+            return _RenderedTail("rev_parse_git_dir", ("rev-parse", "--git-dir"))
         case RevParseGitCommonDirRequest(absolute=absolute):
             args = (
                 ("rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -359,6 +555,12 @@ def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedT
             return _RenderedTail(
                 "cat_file_commit_exists", ("cat-file", "-e", f"{rev.value}^{{commit}}")
             )
+        case _:
+            assert_never(request)
+
+
+def _render_tree_read_tail(request: _TreeReadRequest) -> _RenderedTail:
+    match request:
         case ArchiveTarRequest(rev=rev):
             return _RenderedTail("archive_tar", ("archive", "--format=tar", rev.value))
         case LogTimestampsAuthorsRequest(ref=ref, limit=limit):
@@ -366,20 +568,132 @@ def _render_extended_read_tail(request: _ExtendedAsyncReadRequest) -> _RenderedT
                 "log_timestamps_authors",
                 ("log", f"-n{limit}", "--format=%at|%ae", ref.value),
             )
+        case LsTreeRecursiveRequest(rev=rev):
+            return _RenderedTail("ls_tree_recursive", ("ls-tree", "-r", rev.value))
+        case DiffCachedQuietRequest():
+            return _RenderedTail("diff_cached_quiet", ("diff", "--cached", "--quiet"))
+        case CatFileBatchCheckObjectsRequest(oids=oids, no_lazy_fetch=no_lazy_fetch):
+            prefix: tuple[str, ...] = ("--no-lazy-fetch",) if no_lazy_fetch else ()
+            payload = "".join(f"{oid.value}\n" for oid in oids).encode("utf-8")
+            return _RenderedTail(
+                "cat_file_batch_check_objects",
+                (*prefix, "cat-file", "--batch-check=%(objectname) %(objecttype)"),
+                stdin_data=payload,
+            )
+        case RemoteGetUrlRequest(remote=remote):
+            return _RenderedTail("remote_get_url", ("remote", "get-url", remote.value))
         case _:
             assert_never(request)
 
 
-def _render_extended_op_tail(request: _ExtendedAsyncOpRequest) -> _RenderedTail:
+def _render_clone_tail(request: CloneRequest) -> _RenderedTail:
+    args: list[str] = ["clone"]
+    if request.quiet:
+        args.append("--quiet")
+    if request.depth is not None:
+        args.extend(("--depth", str(request.depth)))
+    if request.branch is not None:
+        args.extend(("--branch", request.branch.value))
+    args.extend(("--", request.source.value, str(request.dest)))
+    env_overrides = (
+        (EnvOverride(EnvKey.GIT_CONFIG_GLOBAL, str(request.git_config_global)),)
+        if request.git_config_global is not None
+        else ()
+    )
+    return _RenderedTail("clone", tuple(args), env_overrides=env_overrides)
+
+
+def _render_worktree_add_tail(request: WorktreeAddRequest) -> tuple[str, ...]:
+    args: list[str] = ["worktree", "add"]
+    if request.detach:
+        args.append("--detach")
+    args.append(str(request.path))
+    if request.ref is not None:
+        args.append(request.ref.value)
+    return tuple(args)
+
+
+def _render_worktree_remove_tail(request: WorktreeRemoveRequest) -> tuple[str, ...]:
+    args: list[str] = ["worktree", "remove"]
+    if request.force:
+        args.append("--force")
+    args.append(str(request.path))
+    return tuple(args)
+
+
+def _render_push_branch_tail(request: PushBranchRequest) -> _RenderedTail:
+    args: list[str] = ["push"]
+    if request.force:
+        args.append("--force")
+    args.extend(("--", request.remote.value, request.branch.value))
+    env_overrides = (
+        (EnvOverride(EnvKey.GIT_CONFIG_GLOBAL, str(request.git_config_global)),)
+        if request.git_config_global is not None
+        else ()
+    )
+    return _RenderedTail("push_branch", tuple(args), env_overrides=env_overrides)
+
+
+def _render_remote_op_tail(request: _RemoteOpRequest) -> _RenderedTail:
     match request:
         case FetchRefRequest():
             return _RenderedTail("fetch_ref", _render_fetch_tail(request))
+        case FetchOidsStdinRequest(remote=remote, oids=oids):
+            payload = "".join(f"{oid.value}\n" for oid in oids).encode("utf-8")
+            return _RenderedTail(
+                "fetch_oids_stdin",
+                (
+                    "-c",
+                    "fetch.negotiationAlgorithm=noop",
+                    "fetch",
+                    remote.value,
+                    "--quiet",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--recurse-submodules=no",
+                    "--no-auto-maintenance",
+                    "--filter=blob:none",
+                    "--stdin",
+                ),
+                stdin_data=payload,
+            )
         case LsRemoteRefRequest():
             return _RenderedTail("ls_remote_ref", _render_ls_remote_tail(request))
+        case CloneRequest():
+            return _render_clone_tail(request)
+        case RemoteAddRequest(remote=remote, url=url):
+            return _RenderedTail("remote_add", ("remote", "add", remote.value, url))
+        case PushBranchRequest():
+            return _render_push_branch_tail(request)
+        case _:
+            assert_never(request)
+
+
+def _render_local_mutation_tail(request: _LocalMutationRequest) -> _RenderedTail:
+    match request:
         case RestorePathsRequest(paths=paths):
             return _RenderedTail(
                 "restore_paths", ("restore", "--", *(p.value for p in paths))
             )
+        case WorktreeAddRequest():
+            return _RenderedTail("worktree_add", _render_worktree_add_tail(request))
+        case WorktreeRemoveRequest():
+            return _RenderedTail(
+                "worktree_remove", _render_worktree_remove_tail(request)
+            )
+        case SetConfigRequest(key=key, value=value):
+            return _RenderedTail(
+                "set_config", ("config", "--local", _config_key_wire(key), value)
+            )
+        case InitRepoRequest():
+            return _RenderedTail("init_repo", ("init",))
+        case CheckoutBranchRequest(branch=branch, force_create=force_create):
+            flag = "-B" if force_create else "-b"
+            return _RenderedTail("checkout_branch", ("checkout", flag, branch.value))
+        case StageAllRequest():
+            return _RenderedTail("stage_all", ("add", "-A"))
+        case CreateCommitRequest(message=message):
+            return _RenderedTail("create_commit", ("commit", "-m", message))
         case _:
             assert_never(request)
 
@@ -387,6 +701,10 @@ def _render_extended_op_tail(request: _ExtendedAsyncOpRequest) -> _RenderedTail:
 def _render_request_tail(request: AsyncGitRequest) -> _RenderedTail:
     if isinstance(request, _CoreAsyncRequest):
         return _render_core_tail(request)
-    if isinstance(request, _ExtendedAsyncReadRequest):
-        return _render_extended_read_tail(request)
-    return _render_extended_op_tail(request)
+    if isinstance(request, _ProbeReadRequest):
+        return _render_probe_read_tail(request)
+    if isinstance(request, _TreeReadRequest):
+        return _render_tree_read_tail(request)
+    if isinstance(request, _RemoteOpRequest):
+        return _render_remote_op_tail(request)
+    return _render_local_mutation_tail(request)

@@ -7,8 +7,11 @@ import shutil
 from pathlib import Path
 
 HELPER_SCRIPT_PATHS = (
+    Path("src/soldr/_async_process.py"),
     Path("src/soldr/_env.py"),
     Path("src/soldr/_env_keys.py"),
+    Path(".github/actions/setup-soldr/_bootstrap_manifest.py"),
+    Path(".github/actions/setup-soldr/_bootstrap_tools.py"),
     Path(".github/actions/setup-soldr/resolve_setup.py"),
     Path(".github/actions/setup-soldr/ensure_rust_toolchain.py"),
     Path(".github/actions/setup-soldr/ensure_soldr.py"),

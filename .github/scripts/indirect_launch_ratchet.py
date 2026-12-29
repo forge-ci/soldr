@@ -46,7 +46,17 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PY_PRODUCTION_DIRS = ("src", "ci", ".github/scripts", "tools", ".claude/hooks")
+PY_PRODUCTION_DIRS = (
+    "src",
+    "ci",
+    ".github/scripts",
+    ".github/actions/setup-soldr",
+    "tools",
+    ".claude/hooks",
+    ".claude/skills",
+    "bench",
+)
+PY_PRODUCTION_EXTRA_FILES: tuple[str, ...] = ("push",)
 EXEMPT_SHELL_OWNER = "crates/soldr-platform/src/platform/ops/shell.rs"
 GIT_TOOL_OWNER_PREFIX = "crates/soldr-core/src/core/tools/git/"
 TOOLS_ROOT_REL = Path("crates/soldr-core/src/core/tools")
@@ -88,6 +98,9 @@ PY_EXEC_CALLEES: frozenset[str] = frozenset(
         "Popen",
         "run",
         "run_captured",
+        "_run_captured_process",
+        "run_streaming",
+        "execute_async",
         "_run",
         "run_cmd",
         "run_command",
@@ -111,6 +124,7 @@ PY_INTERP_VAR_NAMES: frozenset[str] = frozenset(
     {"python", "python_exe", "py", "py_exe"}
 )
 SHELL_KW_NAMES: frozenset[str] = frozenset({"shell"})
+ARGV_KW_NAMES: frozenset[str] = frozenset({"args", "argv", "cmd", "command"})
 SYS_MODULE_NAMES: frozenset[str] = frozenset({"sys"})
 EXECUTABLE_ATTRS: frozenset[str] = frozenset({"executable"})
 STR_CAST_NAMES: frozenset[str] = frozenset({"str"})
@@ -296,11 +310,16 @@ def _scan_python_call(
                 replacement="direct argv list with shell=False",
             )
         )
-    if node.args:
-        arg0 = node.args[0]
-        classified = _classify_py_argv(arg0)
-        if classified is None and isinstance(arg0, ast.Name):
-            classified = locals_scope.lookup(arg0.id)
+    candidates: list[ast.expr] = list(node.args)
+    for kw in node.keywords:
+        if (kw.arg is not None and kw.arg in ARGV_KW_NAMES) or isinstance(
+            kw.value, (ast.List, ast.Tuple)
+        ):
+            candidates.append(kw.value)
+    for candidate in candidates:
+        classified = _classify_py_argv(candidate)
+        if classified is None and isinstance(candidate, ast.Name):
+            classified = locals_scope.lookup(candidate.id)
         if classified is not None:
             found.append(
                 Finding(
@@ -312,6 +331,7 @@ def _scan_python_call(
                     replacement="typed direct executable invocation without shell/-c wrapper",
                 )
             )
+            break
     return found
 
 
@@ -723,6 +743,8 @@ def evaluate_ratchet(
 
 
 def is_python_production_file(rel: str) -> bool:
+    if rel.startswith("bench/"):
+        return True
     name = PurePosixPath(rel).name
     return not (name.startswith("test_") or name.endswith("_test.py"))
 
@@ -749,6 +771,15 @@ def collect_repo_findings(repo_root: Path) -> list[Finding]:
                         rel, path.read_text(encoding="utf-8", errors="replace")
                     )
                 )
+
+    for rel_file in PY_PRODUCTION_EXTRA_FILES:
+        extra = repo_root / rel_file
+        if extra.is_file():
+            findings.extend(
+                scan_python_source(
+                    rel_file, extra.read_text(encoding="utf-8", errors="replace")
+                )
+            )
 
     crates_dir = repo_root / "crates"
     if crates_dir.is_dir():

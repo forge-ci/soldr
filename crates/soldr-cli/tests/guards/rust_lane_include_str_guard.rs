@@ -180,10 +180,12 @@ fn every_rust_include_str_path_is_tracked_in_local_gate_rust_lane() {
         }
     }
 
-    // All 4 Python files embedded by wheel_bundle.rs must be discovered and tracked.
+    // All 6 Python files embedded by wheel_bundle.rs must be discovered and tracked.
     for required in [
         "src/soldr/_bundle_bins.py",
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ] {
@@ -217,7 +219,9 @@ fn removing_embedded_python_from_keep_fails_rust_lane_coverage_check() {
         &incomplete_keep
     ));
     for missing in [
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ] {

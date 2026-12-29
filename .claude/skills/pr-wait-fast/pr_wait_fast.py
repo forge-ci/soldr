@@ -3,8 +3,9 @@
 
 `gh pr checks --watch` waits for every check to finish before it returns,
 so a lane that fails in minute two still costs the full wall-clock of the
-slowest lane. This script polls `gh pr checks --json` and exits as soon as
-the outcome is decided:
+slowest lane. This script polls `gh pr checks --json` through typed
+`ci._tools.AsyncGitHubReadClient` / `AsyncGitHubMutationClient` and exits as
+soon as the outcome is decided:
 
 * exit 1 -- at least one check is in the `fail` bucket (names + links printed)
 * exit 0 -- no check is pending and none failed (pass / skipping only)
@@ -20,109 +21,188 @@ Usage:
                     [--timeout 5400] [--cancel]
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
-import json
-import subprocess
+import asyncio
 import sys
 import time
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (
-    run_captured,
-)  # noqa: E402 -- source-relative bootstrap precedes this import
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+for _bootstrap_dir in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_bootstrap_dir) not in sys.path:
+        sys.path.insert(0, str(_bootstrap_dir))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    CommitId,
+    PrCheckRecord,
+    PrSelector,
+    RepoSlug,
+    RunStatus,
+)
+
+Check = PrCheckRecord
+
+FAIL_BUCKETS: frozenset[str] = frozenset({"fail"})
+DONE_BUCKETS: frozenset[str] = frozenset({"pass", "skipping"})
+INFLIGHT_STATUSES: frozenset[RunStatus] = frozenset(
+    {
+        RunStatus.QUEUED,
+        RunStatus.IN_PROGRESS,
+        RunStatus.WAITING,
+        RunStatus.PENDING,
+    }
+)
 
 
-@dataclass(frozen=True)
-class Check:
-    """The named check fields used by the waiter."""
-
-    name: str
-    bucket: str
-    link: str
+def _make_options(repo: str | None) -> AsyncGhOptions:
+    slug = RepoSlug.parse(repo) if repo else None
+    return AsyncGhOptions(repo=slug)
 
 
-FAIL_BUCKETS = {"fail"}
-DONE_BUCKETS = {"pass", "skipping"}
+async def fetch_checks(
+    pr: str,
+    repo: str | None,
+    *,
+    client: AsyncGitHubReadClient | None = None,
+) -> list[Check]:
+    gh = client or AsyncGitHubReadClient(_make_options(repo))
+    try:
+        return list(await gh.pr_checks(PrSelector(pr)))
+    except (AsyncGitHubError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        raise SystemExit(3) from exc
 
 
-def run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return run_captured(["gh", *args], text=True, capture_output=True, check=False)
+async def head_sha(
+    pr: str,
+    repo: str | None,
+    *,
+    client: AsyncGitHubReadClient | None = None,
+) -> CommitId:
+    gh = client or AsyncGitHubReadClient(_make_options(repo))
+    try:
+        return await gh.pr_head_sha(PrSelector(pr))
+    except (AsyncGitHubError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        raise SystemExit(3) from exc
 
 
-def fetch_checks(pr: str, repo: str | None) -> list[Check]:
-    cmd = ["pr", "checks", pr, "--json", "name,state,bucket,link,workflow"]
-    if repo:
-        cmd += ["--repo", repo]
-    proc = run_gh(cmd)
-    if proc.returncode != 0 and not proc.stdout.strip():
-        # Right after a push gh prints "no checks reported on the '<branch>'
-        # branch" with no JSON: that is "pending", bounded by --grace.
-        if "no checks reported" in proc.stderr:
-            return []
-        sys.stderr.write(proc.stderr)
-        raise SystemExit(3)
-    # `gh pr checks` exits 8 when checks are pending and 1 when any failed,
-    # but still prints the JSON payload; only an empty payload is an error.
-    return [
-        Check(name=row["name"], bucket=row["bucket"], link=row["link"])
-        for row in json.loads(proc.stdout or "[]")
-    ]
-
-
-def head_sha(pr: str, repo: str | None) -> str:
-    cmd = ["pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"]
-    if repo:
-        cmd += ["--repo", repo]
-    proc = run_gh(cmd)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr)
-        raise SystemExit(3)
-    return proc.stdout.strip()
-
-
-def cancel_inflight_runs(sha: str, repo: str | None) -> list[str]:
-    cmd = [
-        "run",
-        "list",
-        "--commit",
-        sha,
-        "--json",
-        "databaseId,status,name",
-        "--limit",
-        "100",
-    ]
-    if repo:
-        cmd += ["--repo", repo]
-    proc = run_gh(cmd)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr)
+async def cancel_inflight_runs(
+    sha: CommitId,
+    repo: str | None,
+    *,
+    read_client: AsyncGitHubReadClient | None = None,
+    mutation_client: AsyncGitHubMutationClient | None = None,
+) -> list[str]:
+    options = _make_options(repo)
+    gh_read = read_client or AsyncGitHubReadClient(options)
+    gh_mut = mutation_client or AsyncGitHubMutationClient(options)
+    try:
+        runs = await gh_read.list_commit_runs(sha, limit=100)
+    except AsyncGitHubError as exc:
+        sys.stderr.write(f"{exc}\n")
         return []
     cancelled: list[str] = []
-    for run in json.loads(proc.stdout or "[]"):
-        if run["status"] in {"queued", "in_progress", "waiting", "pending"}:
-            cancel = ["run", "cancel", str(run["databaseId"])]
-            if repo:
-                cancel += ["--repo", repo]
-            if run_gh(cancel).returncode == 0:
-                cancelled.append(f"{run['name']} (#{run['databaseId']})")
+    for run in runs:
+        if run.status in INFLIGHT_STATUSES:
+            try:
+                outcome = await gh_mut.cancel_run(run.run_id)
+            except AsyncGitHubError:
+                continue
+            if outcome.ok:
+                cancelled.append(f"{run.name} (#{run.run_id.value})")
     return cancelled
 
 
-def summarize(checks: list[Check]) -> str:
+def summarize(checks: Sequence[Check]) -> str:
     counts: dict[str, int] = {}
     for check in checks:
         counts[check.bucket] = counts.get(check.bucket, 0) + 1
     return ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "no checks yet"
 
 
-def main() -> int:  # noqa: C901
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+async def _handle_failed_checks(
+    failed: Sequence[Check],
+    args: argparse.Namespace,
+    pr_selector: PrSelector,
+    gh_read: AsyncGitHubReadClient,
+    gh_mut: AsyncGitHubMutationClient,
+) -> int:
+    print("\nFAILED:")
+    for check in failed:
+        print(f"  - {check.name}  {check.link}")
+    if args.cancel:
+        sha = await head_sha(pr_selector.value, args.repo, client=gh_read)
+        cancelled = await cancel_inflight_runs(
+            sha,
+            args.repo,
+            read_client=gh_read,
+            mutation_client=gh_mut,
+        )
+        if cancelled:
+            print("\nCancelled in-flight runs:")
+            for name in cancelled:
+                print(f"  - {name}")
+    return 1
+
+
+async def wait_for_pr(
+    args: argparse.Namespace,
+    *,
+    read_client: AsyncGitHubReadClient | None = None,
+    mutation_client: AsyncGitHubMutationClient | None = None,
+) -> int:
+    try:
+        options = _make_options(args.repo)
+        pr_selector = PrSelector(args.pr)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 3
+
+    gh_read = read_client or AsyncGitHubReadClient(options)
+    gh_mut = mutation_client or AsyncGitHubMutationClient(options)
+
+    started = time.monotonic()
+    last_summary: str | None = None
+    while True:
+        checks = await fetch_checks(pr_selector.value, args.repo, client=gh_read)
+        summary = summarize(checks)
+        if summary != last_summary:
+            print(f"[{int(time.monotonic() - started):>5}s] {summary}", flush=True)
+            last_summary = summary
+
+        failed = [c for c in checks if c.bucket in FAIL_BUCKETS]
+        if failed:
+            return await _handle_failed_checks(
+                failed, args, pr_selector, gh_read, gh_mut
+            )
+
+        elapsed = time.monotonic() - started
+        if checks and all(c.bucket in DONE_BUCKETS for c in checks):
+            print("\nALL PASSED")
+            return 0
+        if not checks and elapsed > args.grace:
+            print("\nno checks reported for this PR head", file=sys.stderr)
+            return 2
+        if elapsed > args.timeout:
+            pending = [c.name for c in checks if c.bucket not in DONE_BUCKETS]
+            print(f"\nTIMEOUT with pending: {', '.join(pending)}", file=sys.stderr)
+            return 2
+        await asyncio.sleep(args.interval)
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    description = (__doc__ or "").split("\n\n")[0]
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("pr", help="PR number, branch, or URL (as accepted by gh)")
     parser.add_argument("--repo", help="owner/name; defaults to the current repo")
     parser.add_argument("--interval", type=float, default=20.0, help="poll seconds")
@@ -140,44 +220,11 @@ def main() -> int:  # noqa: C901
         default=90.0,
         help="seconds to keep polling when no checks are reported yet (fresh push)",
     )
-    args = parser.parse_args()
+    return parser.parse_args(argv)
 
-    started = time.monotonic()
-    last_summary = None
-    while True:
-        checks = fetch_checks(args.pr, args.repo)
-        summary = summarize(checks)
-        if summary != last_summary:
-            print(f"[{int(time.monotonic() - started):>5}s] {summary}", flush=True)
-            last_summary = summary
 
-        failed = [c for c in checks if c.bucket in FAIL_BUCKETS]
-        if failed:
-            print("\nFAILED:")
-            for check in failed:
-                print(f"  - {check.name}  {check.link}")
-            if args.cancel:
-                cancelled = cancel_inflight_runs(
-                    head_sha(args.pr, args.repo), args.repo
-                )
-                if cancelled:
-                    print("\nCancelled in-flight runs:")
-                    for name in cancelled:
-                        print(f"  - {name}")
-            return 1
-
-        elapsed = time.monotonic() - started
-        if checks and all(c.bucket in DONE_BUCKETS for c in checks):
-            print("\nALL PASSED")
-            return 0
-        if not checks and elapsed > args.grace:
-            print("\nno checks reported for this PR head", file=sys.stderr)
-            return 2
-        if elapsed > args.timeout:
-            pending = [c.name for c in checks if c.bucket not in DONE_BUCKETS]
-            print(f"\nTIMEOUT with pending: {', '.join(pending)}", file=sys.stderr)
-            return 2
-        time.sleep(args.interval)
+def main(argv: Sequence[str] | None = None) -> int:
+    return asyncio.run(wait_for_pr(_parse_args(argv)))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / ".github/scripts/download_large_asset.sh"
 TARGETS = {
     ROOT / ".github/workflows/baseline-zero-deps.yml": 2,
+    ROOT / ".github/workflows/benchmark-stats.yml": 1,
     ROOT / "ci/docker-aarch64-musl-cross/Dockerfile": 3,
     ROOT / "ci/docker-aarch64-windows-msvc-cross/Dockerfile": 3,
 }
@@ -33,6 +34,7 @@ def test_audited_large_downloads_use_shared_helper_and_not_short_deadlines() -> 
             source.count("download-large-asset")
             + source.count("download_large_asset.sh")
             + source.count("download_catalogued_asset.py")
+            + source.count("prefetch_zigbuild_toolchain.py")
             >= minimum_invocations
         ), path
         assert "--max-time 120" not in source, path

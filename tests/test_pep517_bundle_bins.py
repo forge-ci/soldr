@@ -322,8 +322,18 @@ class SoldrWheelCliTest(unittest.TestCase):
         wheel = root / WHEEL_NAME
         _write_wheel(wheel)
 
-        def run(command: Any, **_kwargs: Any) -> Any:
-            calls.append(list(command))
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
+        async def fake_transport(plan: Any) -> AsyncCommandOutcome:
+            command = list(plan.argv)
+            calls.append(command)
             bin_name = command[command.index("--bin") + 1]
             executable = root / bin_name
             executable.write_bytes(b"built " + bin_name.encode())
@@ -334,9 +344,21 @@ class SoldrWheelCliTest(unittest.TestCase):
                     "executable": str(executable),
                 }
             )
-            return subprocess.CompletedProcess(command, 0, stdout=message)
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=0,
+                stdout=message.encode("utf-8"),
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
 
-        with mock.patch.object(self.helper, "run_captured", run):
+        client = AsyncSoldrClient(transport=fake_transport)
+        with mock.patch.object(self.helper, "_make_soldr_client", return_value=client):
             code = self.helper.main(
                 [
                     "stage",
@@ -406,11 +428,32 @@ class SoldrWheelCliTest(unittest.TestCase):
         _write_wheel(wheel)
         before = wheel.read_bytes()
 
-        def run(command: Any, **_kwargs: Any) -> Any:
-            return subprocess.CompletedProcess(command, 101, stdout="")
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
 
+        async def fake_transport(_plan: Any) -> AsyncCommandOutcome:
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=101,
+                stdout=b"",
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
+
+        client = AsyncSoldrClient(transport=fake_transport)
         stderr = io.StringIO()
-        with mock.patch.object(self.helper, "run_captured", run):
+        with mock.patch.object(self.helper, "_make_soldr_client", return_value=client):
             with contextlib.redirect_stderr(stderr):
                 code = self.helper.main(
                     [

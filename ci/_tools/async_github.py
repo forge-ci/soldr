@@ -9,11 +9,12 @@ and ``AsyncCommandTransport`` (``soldr._async_process.execute_async``). Zero
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import assert_never
+from typing import Any, assert_never, cast
 
 from ._async_transport import (
     AsyncCommandOutcome,
@@ -24,6 +25,7 @@ from ._async_transport import (
     redact_sensitive,
 )
 from .async_github_manifest import (
+    ApiDeleteArtifactRequest,
     ApiGetCacheUsageRequest,
     ApiGetFileContentsRequest,
     ApiGetPullStateRequest,
@@ -34,13 +36,18 @@ from .async_github_manifest import (
     ApiListIssuesRequest,
     ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
+    ApiListRunArtifactsRequest,
     ApiListRunAttemptJobsRequest,
     ApiListRunJobsRequest,
     ApiListWorkflowRunsRequest,
+    ArtifactId,
     AssetPattern,
+    AsyncGhMutationRequest,
     AsyncGhOptions,
+    AsyncGhReadRequest,
     AsyncGitHubManifest,
     CacheId,
+    CancelRunRequest,
     CheckRunId,
     CloseIssueRequest,
     CommentIssueRequest,
@@ -51,14 +58,17 @@ from .async_github_manifest import (
     DeleteReleaseRequest,
     DispatchWorkflowRequest,
     DownloadReleaseAssetRequest,
-    GhMutationRequest,
-    GhReadRequest,
+    DownloadRunArtifactRequest,
     GitRef,
     IssueNumber,
     IssueStateFilter,
     ListCachesRequest,
+    ListCommitRunsRequest,
     ListIssuesRequest,
     ListWorkflowRunsRequest,
+    PrChecksRequest,
+    PrHeadShaRequest,
+    PrSelector,
     PublishReleaseRequest,
     ReleaseJsonField,
     RunAttempt,
@@ -81,6 +91,7 @@ from .github import (
     MutationOutcome,
     ReleaseSummaryRecord,
     ReleaseViewRecord,
+    RunStatus,
     TagRefProbe,
     WorkflowRunSummary,
     classify_github_exit_kind,
@@ -98,6 +109,7 @@ from .github import (
     parse_release_view,
     parse_releases_ndjson,
     parse_run_jobs,
+    parse_run_status,
     parse_workflow_run_summaries,
     validate_page_count,
 )
@@ -213,6 +225,119 @@ def _check_transport_outcome(operation: str, outcome: AsyncCommandOutcome) -> in
 
 
 @dataclass(frozen=True)
+class PrCheckRecord:
+    """Named PR check status returned by ``gh pr checks --json``."""
+
+    name: str
+    bucket: str
+    link: str
+
+
+@dataclass(frozen=True)
+class CommitRunRecord:
+    """Workflow run record returned by ``gh run list --commit``."""
+
+    run_id: RunId
+    status: RunStatus
+    name: str
+
+
+def _parse_pr_checks(raw: str) -> tuple[PrCheckRecord, ...]:
+    if not raw.strip():
+        return ()
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+            "pr_checks",
+            f"invalid JSON payload: {exc}",
+        ) from exc
+    if not isinstance(parsed, list):
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+            "pr_checks",
+            "expected JSON array",
+        )
+    out: list[PrCheckRecord] = []
+    for item in cast(list[object], parsed):
+        if not isinstance(item, dict):
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "pr_checks",
+                "expected check object entry",
+            )
+        row = cast(dict[str, Any], item)
+        name = row.get("name")
+        bucket = row.get("bucket")
+        link = row.get("link")
+        if not (
+            isinstance(name, str) and isinstance(bucket, str) and isinstance(link, str)
+        ):
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "pr_checks",
+                "check entry missing name/bucket/link strings",
+            )
+        out.append(PrCheckRecord(name=name, bucket=bucket, link=link))
+    return tuple(out)
+
+
+def _parse_commit_runs(raw: str) -> tuple[CommitRunRecord, ...]:
+    if not raw.strip():
+        return ()
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+            "list_commit_runs",
+            f"invalid JSON payload: {exc}",
+        ) from exc
+    if not isinstance(parsed, list):
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+            "list_commit_runs",
+            "expected JSON array",
+        )
+    out: list[CommitRunRecord] = []
+    for item in cast(list[object], parsed):
+        if not isinstance(item, dict):
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "list_commit_runs",
+                "expected run object entry",
+            )
+        row = cast(dict[str, Any], item)
+        raw_id = row.get("databaseId")
+        status = row.get("status")
+        name = row.get("name")
+        if (
+            not isinstance(raw_id, int)
+            or isinstance(raw_id, bool)
+            or not isinstance(status, str)
+            or not isinstance(name, str)
+        ):
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "list_commit_runs",
+                "run entry missing databaseId/status/name",
+            )
+        try:
+            run_id = RunId(raw_id)
+        except ValueError as exc:
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "list_commit_runs",
+                str(exc),
+            ) from exc
+        out.append(
+            CommitRunRecord(run_id=run_id, status=parse_run_status(status), name=name)
+        )
+    return tuple(out)
+
+
+@dataclass(frozen=True)
 class _CompletedGhRun:
     returncode: int
     stdout: str
@@ -229,12 +354,27 @@ def _translate_parse_error(exc: GitHubError) -> AsyncGitHubError:
     )
 
 
+# pyrighter: edge
+def _parse_matching_artifact_ids(raw: str, name: str) -> tuple[ArtifactId, ...]:
+    doc = parse_json_object("api_list_run_artifacts", raw)
+    raw_items = parse_json_list("api_list_run_artifacts", doc.get("artifacts"))
+    ids: list[ArtifactId] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        entry = cast(dict[str, object], item)
+        art_id = entry.get("id")
+        if entry.get("name") == name and art_id is not None:
+            ids.append(ArtifactId(str(art_id)))
+    return tuple(ids)
+
+
 class AsyncGitHubReadClient:
     """Awaitable repository-bound read-only GitHub CLI client."""
 
     def __init__(
         self,
-        options: AsyncGhOptions,
+        options: AsyncGhOptions | None = None,
         *,
         transport: AsyncCommandTransport | None = None,
     ) -> None:
@@ -245,7 +385,7 @@ class AsyncGitHubReadClient:
     def manifest(self) -> AsyncGitHubManifest:
         return self._manifest
 
-    async def _run(self, request: GhReadRequest) -> _CompletedGhRun:
+    async def _run(self, request: AsyncGhReadRequest) -> _CompletedGhRun:
         plan = self._manifest.render_read(request)
         outcome = await self._transport(plan)
         returncode = _check_transport_outcome(plan.operation, outcome)
@@ -258,7 +398,7 @@ class AsyncGitHubReadClient:
             outcome=outcome,
         )
 
-    async def _run_ok(self, request: GhReadRequest) -> str:
+    async def _run_ok(self, request: AsyncGhReadRequest) -> str:
         plan = self._manifest.render_read(request)
         outcome = await self._transport(plan)
         returncode = _check_transport_outcome(plan.operation, outcome)
@@ -472,6 +612,22 @@ class AsyncGitHubReadClient:
         except GitHubError as exc:
             raise _translate_parse_error(exc) from exc
 
+    async def list_run_artifact_ids(
+        self, run_id: RunId, name: str
+    ) -> tuple[ArtifactId, ...]:
+        raw = await self._run_ok(ApiListRunArtifactsRequest(run_id=run_id))
+        try:
+            return _parse_matching_artifact_ids(raw, name)
+        except GitHubError as exc:
+            raise _translate_parse_error(exc) from exc
+
+    async def download_run_artifact(
+        self, run_id: RunId, name: str, dest_dir: Path
+    ) -> None:
+        await self._run_ok(
+            DownloadRunArtifactRequest(run_id=run_id, name=name, dest_dir=dest_dir)
+        )
+
     async def get_file_contents_raw(self, path: RepoRelPath, ref: GitRef) -> str:
         return await self._run_ok(ApiGetFileContentsRequest(path=path, ref=ref))
 
@@ -539,6 +695,41 @@ class AsyncGitHubReadClient:
                 return tuple(collected)
             page += 1
 
+    async def pr_checks(self, pr: PrSelector) -> tuple[PrCheckRecord, ...]:
+        """Inspect PR checks; returns ``()`` when GitHub reports none yet."""
+        run = await self._run(PrChecksRequest(pr=pr))
+        if run.returncode != 0 and not run.stdout.strip():
+            if "no checks reported" in run.stderr:
+                return ()
+            detail = (run.stderr or run.stdout).strip() or f"exit {run.returncode}"
+            raise AsyncGitHubError(
+                _map_sync_error_kind(classify_github_exit_kind(detail)),
+                "pr_checks",
+                detail,
+                returncode=run.returncode,
+                partial=run.outcome.partial,
+            )
+        return _parse_pr_checks(run.stdout)
+
+    async def pr_head_sha(self, pr: PrSelector) -> CommitId:
+        """Resolve a PR's head commit OID."""
+        raw = (await self._run_ok(PrHeadShaRequest(pr=pr))).strip()
+        try:
+            return CommitId(raw)
+        except ValueError as exc:
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+                "pr_head_sha",
+                f"invalid PR head SHA: {raw!r}",
+            ) from exc
+
+    async def list_commit_runs(
+        self, commit: CommitId, *, limit: int = 100
+    ) -> tuple[CommitRunRecord, ...]:
+        """List workflow runs associated with ``commit``."""
+        raw = await self._run_ok(ListCommitRunsRequest(commit=commit, limit=limit))
+        return _parse_commit_runs(raw)
+
     async def paginate_run_attempt_jobs(
         self, run_id: RunId, attempt: RunAttempt, *, per_page: int = 100
     ) -> tuple[JobRecord, ...]:
@@ -592,7 +783,7 @@ class AsyncGitHubMutationClient:
 
     def __init__(
         self,
-        options: AsyncGhOptions,
+        options: AsyncGhOptions | None = None,
         *,
         transport: AsyncCommandTransport | None = None,
     ) -> None:
@@ -603,7 +794,7 @@ class AsyncGitHubMutationClient:
     def manifest(self) -> AsyncGitHubManifest:
         return self._manifest
 
-    async def _run(self, request: GhMutationRequest) -> _CompletedGhRun:
+    async def _run(self, request: AsyncGhMutationRequest) -> _CompletedGhRun:
         plan = self._manifest.render_mutation(request)
         outcome = await self._transport(plan)
         returncode = _check_transport_outcome(plan.operation, outcome)
@@ -616,7 +807,7 @@ class AsyncGitHubMutationClient:
             outcome=outcome,
         )
 
-    async def _run_ok(self, request: GhMutationRequest) -> str:
+    async def _run_ok(self, request: AsyncGhMutationRequest) -> str:
         plan = self._manifest.render_mutation(request)
         outcome = await self._transport(plan)
         returncode = _check_transport_outcome(plan.operation, outcome)
@@ -633,7 +824,7 @@ class AsyncGitHubMutationClient:
             )
         return stdout
 
-    async def _to_outcome(self, request: GhMutationRequest) -> MutationOutcome:
+    async def _to_outcome(self, request: AsyncGhMutationRequest) -> MutationOutcome:
         run = await self._run(request)
         return MutationOutcome(
             ok=run.returncode == 0,
@@ -729,6 +920,13 @@ class AsyncGitHubMutationClient:
     async def delete_cache(self, cache_id: CacheId) -> MutationOutcome:
         return await self._to_outcome(DeleteCacheRequest(cache_id=cache_id))
 
+    async def cancel_run(self, run_id: RunId) -> MutationOutcome:
+        """Cancel an in-flight workflow run via ``gh run cancel``."""
+        return await self._to_outcome(CancelRunRequest(run_id=run_id))
+
+    async def delete_artifact(self, artifact_id: ArtifactId) -> None:
+        await self._run_ok(ApiDeleteArtifactRequest(artifact_id=artifact_id))
+
 
 __all__ = [
     "AsyncGhOptions",
@@ -737,4 +935,6 @@ __all__ = [
     "AsyncGitHubManifest",
     "AsyncGitHubMutationClient",
     "AsyncGitHubReadClient",
+    "CommitRunRecord",
+    "PrCheckRecord",
 ]

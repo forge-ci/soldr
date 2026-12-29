@@ -44,7 +44,9 @@ GENERAL_LINT_POLICY_GATE = "general/all/lint-policy"
 # `crates/soldr-cli/src/wheel_bundle.rs` via `include_str!`.
 WHEEL_BUNDLE_EMBEDDED_PY: tuple[str, ...] = (
     "src/soldr/_bundle_bins.py",
-    "src/soldr/_process.py",
+    "src/soldr/_async_process.py",
+    "src/soldr/_soldr_manifest.py",
+    "src/soldr/_soldr_client.py",
     "src/soldr/_env.py",
     "src/soldr/_env_keys.py",
 )
