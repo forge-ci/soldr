@@ -29,6 +29,39 @@ fn classify_accepts_only_immutable_artifacts() {
     assert_eq!(c("debug/deps/.hidden.rlib"), None);
 }
 
+#[test]
+fn bs01_classify_accepts_build_dir_new_layout_and_lint_targets_out() {
+    let c = |p: &str| classify_target_path(Path::new(p));
+    // Cargo build-dir-new-layout: target/<profile>/build/<pkg>/<hash>/out/**
+    assert_eq!(
+        c("debug/build/libsqlite3-sys/9d3801841d6f2bfe/out/libsqlite3.a"),
+        Some(ArtifactClass::BuildOut)
+    );
+    assert_eq!(
+        c("aarch64-apple-darwin/debug/build/libsqlite3-sys/9d3801841d6f2bfe/out/sub/sqlite3.lib"),
+        Some(ArtifactClass::BuildOut)
+    );
+    // Nested lint-targets/<lane>/...
+    assert_eq!(
+        c("lint-targets/clippy-x86_64/debug/build/zstd-sys/1650689f/out/libzstd.a"),
+        Some(ArtifactClass::BuildOut)
+    );
+    assert_eq!(
+        c("lint-targets/clippy-x86_64/x86_64-pc-windows-msvc/debug/build/zstd-sys/1650689f/out/zstd.lib"),
+        Some(ArtifactClass::BuildOut)
+    );
+    // Non-out build-dir-new-layout dirs must remain excluded.
+    assert_eq!(
+        c("debug/build/libsqlite3-sys/9d3801841d6f2bfe/run/root-output"),
+        None
+    );
+    assert_eq!(
+        c("debug/build/libsqlite3-sys/9d3801841d6f2bfe/fingerprint/run-build-script"),
+        None
+    );
+    assert_eq!(c("debug/build/out/9d3801841d6f2bfe/foo.a"), None);
+}
+
 fn write_old(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
