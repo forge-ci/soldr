@@ -10,9 +10,19 @@ cannot make one release gate look for a different artifact than the others.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Mapping
 from enum import Enum
+from pathlib import Path
 from typing import cast
+
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
+    try_parse_target_triple,
+)
 
 
 class RunnerOs(Enum):
@@ -34,7 +44,10 @@ def parse_runner_os(raw: str) -> RunnerOs:
 
 def binary_suffix(target: str) -> str:
     """Return the executable suffix used by a release target."""
-    return ".exe" if target.endswith("-pc-windows-msvc") else ""
+    parsed = try_parse_target_triple(target)
+    if parsed is not None:
+        return parsed.exe_suffix
+    return ".exe" if "-pc-windows-" in target else ""
 
 
 def runner_binary_suffix(runner_os: str) -> str:

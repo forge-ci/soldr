@@ -9,7 +9,9 @@
 use crate::core::SoldrPaths;
 use std::path::PathBuf;
 
-pub(super) fn resolve(paths: &SoldrPaths) -> Result<PathBuf, String> {
+pub(super) fn resolve(
+    paths: &SoldrPaths,
+) -> Result<PathBuf, crate::platform::ipc::endpoint::LegacyDaemonEndpointError> {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         Ok(PathBuf::from(
             crate::platform::ipc::endpoint::legacy_daemon_endpoint(&paths.cache)?,

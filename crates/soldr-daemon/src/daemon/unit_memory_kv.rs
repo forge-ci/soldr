@@ -118,7 +118,7 @@ impl UnitMemoryKv {
                     error = %err,
                     "quarantining corrupt unit-memory-kv directory and recreating"
                 );
-                let _ = std::fs::remove_dir_all(dir);
+                let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(dir);
                 Self::open(dir)
             }
             Err(err) => Err(err),

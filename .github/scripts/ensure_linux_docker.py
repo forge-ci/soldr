@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Switch Docker Desktop to Linux containers and wait for its engine to return."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -11,7 +13,7 @@ from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,

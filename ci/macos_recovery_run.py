@@ -43,6 +43,8 @@ formatted with `diskutil eraseDisk APFS Work <disk>` and mounted at
 tarballs need to be plain, uncompressed `.tar` for bsdtar to extract.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -223,6 +225,10 @@ class ResultGate:
     diagnostics_are_always_collected: bool
 
 
+class JsonDocument(dict[str, object]):
+    """JSON-ready contract dictionary boundary (PY-002)."""
+
+
 @dataclass(frozen=True)
 class ExecutorContract:
     """The versioned handoff from soldr#3084 to soldr#3294 Phase 2."""
@@ -240,12 +246,12 @@ class ExecutorContract:
     result_gate: ResultGate
 
     # stringly: edge
-    def to_dict(self) -> dict:
+    def to_dict(self) -> JsonDocument:
         """The JSON document; guest env is keyed by variable name."""
-        document = asdict(self)
-        document["readiness"]["unavailable_action"] = (
-            self.readiness.unavailable_action.value
-        )
+        document = JsonDocument(asdict(self))
+        readiness = document["readiness"]
+        assert isinstance(readiness, dict)
+        readiness["unavailable_action"] = self.readiness.unavailable_action.value
         document["required_guest_env"] = {
             var.name: var.value for var in self.required_guest_env
         }

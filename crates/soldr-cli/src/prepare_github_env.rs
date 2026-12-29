@@ -2,26 +2,18 @@
 
 use std::path::Path;
 
-use crate::core::SoldrError;
+use crate::core::{SoldrError, TargetSpec, TargetTriple};
 
-/// Host target triple for [`TargetScope`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HostTriple(String);
-
-impl HostTriple {
-    pub(crate) fn new(triple: impl Into<String>) -> Self {
-        Self(triple.into())
+fn parse_base_spec(raw: &str) -> (Option<TargetTriple>, TargetSpec) {
+    let trimmed = raw.trim();
+    if let Ok(triple) = TargetTriple::parse_ignoring_glibc_floor(trimmed) {
+        return (Some(triple), TargetSpec::Known(triple));
     }
-}
-
-/// Target triple for a cross-compilation [`TargetScope`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TargetTripleName(String);
-
-impl TargetTripleName {
-    pub(crate) fn new(triple: impl Into<String>) -> Self {
-        Self(triple.into())
+    let lower = trimmed.to_ascii_lowercase();
+    if let Ok(triple) = TargetTriple::parse_ignoring_glibc_floor(&lower) {
+        return (Some(triple), TargetSpec::Known(triple));
     }
+    (None, TargetSpec::from_stored(trimmed))
 }
 
 /// Whether `soldr prepare` / `soldr env` is exporting for the host itself
@@ -34,21 +26,38 @@ impl TargetTripleName {
 /// target flags (soldr#4597, soldr#5133).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetScope {
-    Native(HostTriple),
+    Native(TargetSpec),
     Cross {
-        host: HostTriple,
-        target: TargetTripleName,
+        host: TargetSpec,
+        target: TargetSpec,
     },
 }
 
 impl TargetScope {
     pub(crate) fn resolve(host: &str, target: &str) -> Self {
-        if target.eq_ignore_ascii_case(host) {
-            Self::Native(HostTriple::new(host))
+        let (host_triple, host_spec) = parse_base_spec(host);
+        let (target_triple, target_spec) = parse_base_spec(target);
+        let is_native = match (host_triple, target_triple) {
+            (Some(h), Some(t)) => h == t,
+            _ => target.trim().eq_ignore_ascii_case(host.trim()),
+        };
+        if is_native {
+            Self::Native(host_spec)
         } else {
             Self::Cross {
-                host: HostTriple::new(host),
-                target: TargetTripleName::new(target),
+                host: host_spec,
+                target: target_spec,
+            }
+        }
+    }
+
+    pub(crate) fn resolve_triple(host: TargetTriple, target: TargetTriple) -> Self {
+        if host == target {
+            Self::Native(TargetSpec::Known(host))
+        } else {
+            Self::Cross {
+                host: TargetSpec::Known(host),
+                target: TargetSpec::Known(target),
             }
         }
     }
@@ -57,16 +66,24 @@ impl TargetScope {
         Self::resolve(crate::pyo3_detect::host_triple(), target)
     }
 
+    pub(crate) fn for_current_host_triple(target: TargetTriple) -> Self {
+        let host = crate::pyo3_detect::host_triple();
+        match TargetTriple::from_triple(host) {
+            Ok(host_triple) => Self::resolve_triple(host_triple, target),
+            Err(_) => Self::resolve(host, target.as_str()),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn native(triple: &str) -> Self {
-        Self::Native(HostTriple::new(triple))
+        Self::Native(parse_base_spec(triple).1)
     }
 
     #[cfg(test)]
     pub(crate) fn cross(host: &str, target: &str) -> Self {
         Self::Cross {
-            host: HostTriple::new(host),
-            target: TargetTripleName::new(target),
+            host: parse_base_spec(host).1,
+            target: parse_base_spec(target).1,
         }
     }
 }
@@ -287,5 +304,22 @@ mod tests {
                 "cross-target export must never emit global {forbidden}: {pairs:?}"
             );
         }
+    }
+
+    #[test]
+    fn glibc_floored_host_triple_resolves_as_native_scope() {
+        let scope =
+            TargetScope::resolve("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu.2.17");
+        assert!(
+            matches!(scope, TargetScope::Native(_)),
+            "glibc-floored native target must resolve as Native, got {scope:?}"
+        );
+
+        let cross =
+            TargetScope::resolve("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu.2.17");
+        assert!(
+            matches!(cross, TargetScope::Cross { .. }),
+            "different arch with glibc floor must resolve as Cross, got {cross:?}"
+        );
     }
 }

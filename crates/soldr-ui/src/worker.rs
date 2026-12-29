@@ -318,7 +318,7 @@ async fn perform(
                 s.apply(gen, Source::Doctor, reply.clone());
             }
             if let Err(e) = parse_json(Source::Doctor, &reply) {
-                return Outcome::error("Couldn't collect diagnostics.", e);
+                return Outcome::error("Couldn't collect diagnostics.", e.to_string());
             }
             let text = format!("{}\n{}", reply.stdout, reply.stderr);
             let mut clipboard = clipboard.lock();
@@ -376,7 +376,7 @@ async fn open_logs() -> Outcome {
     let reply = command(Source::Logs.args()).await;
     let value = match parse(Source::Logs, &reply) {
         Ok(v) => v,
-        Err(e) => return Outcome::error("Couldn't locate the logs.", e),
+        Err(e) => return Outcome::error("Couldn't locate the logs.", e.to_string()),
     };
     let path = value["paths"]
         .as_array()

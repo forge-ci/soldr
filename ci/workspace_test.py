@@ -534,25 +534,25 @@ def host_environment(
     ``out`` is untouched when the layout fails a check."""
     if layout.home.resolve() == real_home.resolve():
         raise IsolationError(f"private HOME {layout.home} is the caller's home")
-    env = {
-        k: v
-        for k, v in caller.items()
-        if k not in ("CI", "SOLDR_TEST_ISOLATED", "SOLDR_RUSTC_WRAPPER")
-    }
-    env.update(
-        {
-            "HOME": str(layout.home),
-            "XDG_CONFIG_HOME": str(layout.home / ".config"),
-            "XDG_RUNTIME_DIR": str(layout.runtime),
-            "TMPDIR": str(layout.tmp),
-            "SOLDR_CACHE_DIR": str(layout.home / ".soldr" / "bootstrap"),
-            "CARGO_HOME": caller.get("CARGO_HOME", str(real_home / ".cargo")),
-            "RUSTUP_HOME": caller.get("RUSTUP_HOME") or str(real_home / ".rustup"),
-            "UV_CACHE_DIR": caller.get("UV_CACHE_DIR")
+    env = _env.child_env(
+        caller,
+        remove=(EnvKey.CI, EnvKey.SOLDR_TEST_ISOLATED, EnvKey.SOLDR_RUSTC_WRAPPER),
+        values={
+            EnvKey.HOME: str(layout.home),
+            EnvKey.XDG_CONFIG_HOME: str(layout.home / ".config"),
+            EnvKey.XDG_RUNTIME_DIR: str(layout.runtime),
+            EnvKey.TMPDIR: str(layout.tmp),
+            EnvKey.SOLDR_CACHE_DIR: str(layout.home / ".soldr" / "bootstrap"),
+            EnvKey.CARGO_HOME: caller.get(
+                EnvKey.CARGO_HOME.value, str(real_home / ".cargo")
+            ),
+            EnvKey.RUSTUP_HOME: caller.get(EnvKey.RUSTUP_HOME.value)
+            or str(real_home / ".rustup"),
+            EnvKey.UV_CACHE_DIR: caller.get(EnvKey.UV_CACHE_DIR.value)
             or str(real_home / ".cache" / "uv"),
-            "UV_PYTHON_INSTALL_DIR": caller.get("UV_PYTHON_INSTALL_DIR")
+            EnvKey.UV_PYTHON_INSTALL_DIR: caller.get(EnvKey.UV_PYTHON_INSTALL_DIR.value)
             or str(real_home / ".local" / "share" / "uv" / "python"),
-        }
+        },
     )
     # soldr#4210: carry the caller's config.toml [jobs].max_parallel_compiles
     # into the private root as SOLDR_JOBS when SOLDR_JOBS is unset so moving

@@ -60,7 +60,7 @@ impl Drop for ShimDirGuard {
         if self.persistent {
             return;
         }
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&self.path);
     }
 }
 
@@ -235,14 +235,14 @@ fn prune_stale_sibling_shim_dirs(base: &Path, keep_key: &str, max_idle: std::tim
         }
         let path = entry.path();
         if shim_dir_source_is_missing(&path) {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path);
             continue;
         }
         let idle = shim_dir_last_used(&path)
             .and_then(|used| now.duration_since(used).ok())
             .unwrap_or_default();
         if idle >= max_idle {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path);
         }
     }
 }

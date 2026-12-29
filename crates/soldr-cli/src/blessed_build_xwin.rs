@@ -124,17 +124,14 @@ pub(crate) fn xwin_case_overlay(
 /// non-MSVC or unsupported-arch triple. Shared with `soldr cc` / `soldr link`.
 pub(crate) fn xwin_lib_dirs(
     cache_dir: &std::path::Path,
-    target_triple: &str,
+    target: crate::core::TargetTriple,
 ) -> Vec<std::path::PathBuf> {
-    let Ok(parsed) = crate::core::TargetTriple::from_triple(target_triple) else {
-        return Vec::new();
-    };
-    if !parsed.is_windows_msvc() {
+    if !target.is_windows_msvc() {
         return Vec::new();
     }
-    let arch_dirs: &[&str] = if parsed.is_aarch64() {
+    let arch_dirs: &[&str] = if target.is_aarch64() {
         &["arm64", "aarch64"]
-    } else if parsed.is_x86_64() {
+    } else if target.is_x86_64() {
         &["x64", "x86_64"]
     } else {
         return Vec::new();
@@ -172,17 +169,15 @@ pub(crate) fn xwin_lib_dirs(
 /// `sdk/lib/{um,ucrt}/<arch>/` where `<arch>` is the MS arch name
 /// (`x64`, `arm64`) — matching xwin's `--preserve-ms-arch-notation`
 /// flag in the upstream recipe.
-fn xwin_msvc_link_args(
+fn xwin_msvc_link_args_for(
     xwin: &crate::core::BundleLocation,
-    target_triple: &str,
+    target: crate::core::TargetTriple,
     linkage: CrtLinkage,
 ) -> Result<String, crate::core::SoldrError> {
-    if !crate::core::TargetTriple::from_triple(target_triple)
-        .is_ok_and(|t| t.is_windows_msvc() && (t.is_aarch64() || t.is_x86_64()))
-    {
+    if !(target.is_windows_msvc() && (target.is_aarch64() || target.is_x86_64())) {
         return Ok(String::new());
     }
-    let lib_dirs = xwin_lib_dirs(xwin.as_path(), target_triple);
+    let lib_dirs = xwin_lib_dirs(xwin.as_path(), target);
     // soldr#4886: best-effort like the include overlay; a read-only SDK must
     // never fail env preparation (a `cargo check` never even links).
     let overlay = xwin_case_overlay(xwin, &lib_dirs);
@@ -229,4 +224,16 @@ fn xwin_msvc_link_args(
             }),
     );
     Ok(args.join(" "))
+}
+
+#[cfg(test)]
+fn xwin_msvc_link_args(
+    xwin: &crate::core::BundleLocation,
+    target_triple: &str,
+    linkage: CrtLinkage,
+) -> Result<String, crate::core::SoldrError> {
+    let Ok(parsed) = crate::core::TargetTriple::from_triple(target_triple) else {
+        return Ok(String::new());
+    };
+    xwin_msvc_link_args_for(xwin, parsed, linkage)
 }

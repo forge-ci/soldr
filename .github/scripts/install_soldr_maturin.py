@@ -12,6 +12,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -69,35 +71,38 @@ def install_command(python: Path) -> list[str]:
 
 def source_build_environment(
     base: Mapping[str, str], *, rustc: Path, cargo: Path
-) -> dict:
+) -> MappingProxyType[str, str]:
     """Expose real rustc to probes while routing Cargo through Soldr.
 
     soldr#3123: the CI smoke installer runs the sdist compile at the
     runner's full width; the release scripts keep their own cap.
     """
 
-    env = dict(base)
-    for key in list(env):
-        if key in {
-            "CARGO_BUILD_TARGET",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "MATURIN_USE_XWIN",
-            "RUSTC",
-            "RUSTC_WRAPPER",
-            "RUSTFLAGS",
-        } or key.startswith("CARGO_TARGET_"):
-            env.pop(key, None)
     rustc = rustc.resolve()
     cargo = cargo.resolve()
-    env.update(
-        {
-            "CARGO": str(cargo),
-            "PATH": f"{rustc.parent}{os.pathsep}{cargo.parent}{os.pathsep}{env.get('PATH', '')}",
-            "RUSTC": str(rustc),
-            "RUSTUP_TOOLCHAIN": SOLDR_TOOLCHAIN,
-        }
+    env = _env.child_env(
+        base,
+        remove=(
+            EnvKey.CARGO_BUILD_TARGET,
+            EnvKey.CARGO_ENCODED_RUSTFLAGS,
+            EnvKey.MATURIN_USE_XWIN,
+            EnvKey.RUSTC_WRAPPER,
+            EnvKey.RUSTFLAGS,
+        ),
+        values={
+            EnvKey.CARGO: str(cargo),
+            EnvKey.PATH: (
+                f"{rustc.parent}{os.pathsep}{cargo.parent}{os.pathsep}"
+                f"{base.get(EnvKey.PATH.value, '')}"
+            ),
+            EnvKey.RUSTC: str(rustc),
+            EnvKey.RUSTUP_TOOLCHAIN: SOLDR_TOOLCHAIN,
+        },
     )
-    return env
+    for key in list(env):
+        if key.startswith("CARGO_TARGET_"):
+            env.pop(key, None)
+    return MappingProxyType(env)
 
 
 def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:

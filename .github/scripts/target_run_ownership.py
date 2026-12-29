@@ -8,6 +8,8 @@ test/module replay selectors enter the target-run filter: classifying source
 never implicitly selects a whole category binary.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -17,11 +19,15 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import TargetOs, parse_target_os  # noqa: E402
+from _tools.targets import try_parse_target_triple  # noqa: E402
 
 SCHEMA_VERSION = 2
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -251,9 +257,10 @@ def _parse_targets(value: Any, label: str) -> tuple[str, ...] | None:
         return None
     if not isinstance(value, list) or not value:
         raise ValueError(f"{label} must be a non-empty array")
+    raw_items = cast(list[object], value)
     targets = tuple(
         _require_nonempty_string(target, f"{label}[{index}]")
-        for index, target in enumerate(value)
+        for index, target in enumerate(raw_items)
     )
     if any(not SAFE_TARGET.fullmatch(target) for target in targets):
         raise ValueError(f"{label} contains an unsafe target triple")
@@ -291,26 +298,30 @@ def _selector_patterns_overlap(left: ReplaySelector, right: ReplaySelector) -> b
 def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
     if not isinstance(payload, dict):
         raise ValueError("target-run ownership manifest must be a JSON object")
-    if payload.get("schema_version") != SCHEMA_VERSION:
+    payload_map = cast(dict[str, object], payload)
+    if payload_map.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(
             f"target-run ownership schema_version must be {SCHEMA_VERSION}"
         )
-    if payload.get("policy_issue") != "soldr#2999":
+    if payload_map.get("policy_issue") != "soldr#2999":
         raise ValueError("target-run ownership policy_issue must be soldr#2999")
-    raw_classifications = payload.get("source_classifications")
-    raw_selectors = payload.get("replay_selectors")
-    if not isinstance(raw_classifications, list):
+    raw_classifications_obj = payload_map.get("source_classifications")
+    raw_selectors_obj = payload_map.get("replay_selectors")
+    if not isinstance(raw_classifications_obj, list):
         raise ValueError("target-run source_classifications must be an array")
-    if not isinstance(raw_selectors, list):
+    if not isinstance(raw_selectors_obj, list):
         raise ValueError("target-run replay_selectors must be an array")
+    raw_classifications = cast(list[object], raw_classifications_obj)
+    raw_selectors = cast(list[object], raw_selectors_obj)
 
     classifications: list[SourceClassification] = []
     classifications_by_id: dict[str, SourceClassification] = {}
     classified_sources: dict[SourceKey, str] = {}
-    for index, raw in enumerate(raw_classifications):
+    for index, raw_item in enumerate(raw_classifications):
         label = f"source_classifications[{index}]"
-        if not isinstance(raw, dict):
+        if not isinstance(raw_item, dict):
             raise ValueError(f"{label} must be an object")
+        raw = cast(dict[str, object], raw_item)
         allowed = {"id", "package", "binary", "modules", "disposition", "reason"}
         extra = set(raw) - allowed
         missing = {"id", "package", "binary", "disposition", "reason"} - set(raw)
@@ -342,9 +353,10 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
         elif not isinstance(raw_modules, list) or not raw_modules:
             raise ValueError(f"{label}.modules must be a non-empty array")
         else:
+            raw_modules_list = cast(list[object], raw_modules)
             modules = tuple(
                 _require_nonempty_string(module, f"{label}.modules[{module_index}]")
-                for module_index, module in enumerate(raw_modules)
+                for module_index, module in enumerate(raw_modules_list)
             )
             if any(not SAFE_NAME.fullmatch(module) for module in modules):
                 raise ValueError(f"{label}.modules contains unsafe characters")
@@ -368,10 +380,11 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
 
     selectors: list[ReplaySelector] = []
     selector_ids: set[str] = set()
-    for index, raw in enumerate(raw_selectors):
+    for index, raw_sel in enumerate(raw_selectors):
         label = f"replay_selectors[{index}]"
-        if not isinstance(raw, dict):
+        if not isinstance(raw_sel, dict):
             raise ValueError(f"{label} must be an object")
+        raw = cast(dict[str, object], raw_sel)
         allowed = {
             "id",
             "source_id",
@@ -478,28 +491,32 @@ def load_manifest(path: Path) -> OwnershipManifest:
 def _inventory_tests(payload: object) -> tuple[InventoryTest, ...]:
     if not isinstance(payload, dict):
         raise ValueError("nextest list JSON must be an object")
-    suites = payload.get("rust-suites")
-    if not isinstance(suites, dict):
+    payload_map = cast(dict[str, object], payload)
+    suites_obj = payload_map.get("rust-suites")
+    if not isinstance(suites_obj, dict):
         raise ValueError("nextest list JSON is missing rust-suites object")
+    suites = cast(dict[str, object], suites_obj)
     tests: list[InventoryTest] = []
-    for suite_id, raw_suite in suites.items():
-        if not isinstance(raw_suite, dict):
+    for suite_id, raw_suite_obj in suites.items():
+        if not isinstance(raw_suite_obj, dict):
             raise ValueError(f"nextest suite {suite_id!r} must be an object")
+        raw_suite = cast(dict[str, object], raw_suite_obj)
         package = raw_suite.get("package-name")
         binary = raw_suite.get("binary-name")
-        testcases = raw_suite.get("testcases")
+        testcases_obj = raw_suite.get("testcases")
         if not isinstance(package, str) or not isinstance(binary, str):
             raise ValueError(
                 f"nextest suite {suite_id!r} is missing package-name/binary-name"
             )
-        if not isinstance(testcases, dict):
+        if not isinstance(testcases_obj, dict):
             raise ValueError(f"nextest suite {suite_id!r} is missing testcases")
+        testcases = cast(dict[object, object], testcases_obj)
         tests.extend(
             InventoryTest(package, binary, name)
             for name in testcases
             if isinstance(name, str)
         )
-    declared_count = payload.get("test-count")
+    declared_count = payload_map.get("test-count")
     if not isinstance(declared_count, int) or isinstance(declared_count, bool):
         raise ValueError("nextest list JSON is missing integer test-count")
     if declared_count != len(tests):
@@ -717,6 +734,15 @@ def _platform_gated_tests(
 
 
 def _canonical_target(triple: str) -> CanonicalTarget:
+    parsed = try_parse_target_triple(triple)
+    if parsed is not None:
+        return CanonicalTarget(
+            parsed.as_str(),
+            parsed.rust_cfg_arch,
+            parsed.rust_cfg_os,
+            parsed.rust_cfg_env,
+            parsed.is_unix,
+        )
     arch = triple.split("-", 1)[0]
     if "-pc-windows-" in triple:
         return CanonicalTarget(triple, arch, "windows", triple.rsplit("-", 1)[1], False)
@@ -729,11 +755,10 @@ def _canonical_target(triple: str) -> CanonicalTarget:
 
 # stringly: edge
 def _is_cross_ci_entry(ci: object) -> bool:
-    return (
-        isinstance(ci, dict)
-        and ci.get("kind") == "cross"
-        and isinstance(ci.get("run_job"), str)
-    )
+    if not isinstance(ci, dict):
+        return False
+    ci_map = cast(dict[str, object], ci)
+    return ci_map.get("kind") == "cross" and isinstance(ci_map.get("run_job"), str)
 
 
 # stringly: edge
@@ -746,24 +771,30 @@ def _load_canonical_targets(repo_root: Path) -> CanonicalContract:
     if not contract_path.is_file():
         # Focused source fixtures need not reproduce the repository CI contract.
         return CanonicalContract((), frozenset(), ())
-    payload = json.loads(contract_path.read_text(encoding="utf-8"))
-    raw_targets = payload.get("targets") if isinstance(payload, dict) else None
-    if not isinstance(raw_targets, list):
+    payload_obj: object = json.loads(contract_path.read_text(encoding="utf-8"))
+    raw_targets_obj = (
+        cast(dict[str, object], payload_obj).get("targets")
+        if isinstance(payload_obj, dict)
+        else None
+    )
+    if not isinstance(raw_targets_obj, list):
         return CanonicalContract(
             (),
             frozenset(),
             (f"canonical target contract has no targets array: {contract_path}",),
         )
+    raw_targets = cast(list[object], raw_targets_obj)
 
     canonical: dict[str, CanonicalTarget] = {}
     replayed: set[str] = set()
     failures: list[str] = []
-    for raw in raw_targets:
-        if not isinstance(raw, dict):
+    for raw_item in raw_targets:
+        if not isinstance(raw_item, dict):
             failures.append(
-                f"canonical target contract contains an invalid target: {raw!r}"
+                f"canonical target contract contains an invalid target: {raw_item!r}"
             )
             continue
+        raw = cast(dict[str, object], raw_item)
         triple = raw.get("triple")
         if not isinstance(triple, str):
             failures.append(
@@ -1010,10 +1041,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.list_json is None or args.target is None or args.filter_output is None:
         parser.error("selection requires --list-json, --target, and --filter-output")
-    inventory = json.loads(args.list_json.read_text(encoding="utf-8"))
+    inventory: object = json.loads(args.list_json.read_text(encoding="utf-8"))
     if not isinstance(inventory, dict):
         raise ValueError("nextest list JSON must be an object")
-    selection = build_selection(manifest, inventory, args.target)
+    selection = build_selection(
+        manifest, cast(dict[str, object], inventory), args.target
+    )
     write_filter(args.filter_output, selection.filter_expression)
     if args.github_summary is not None:
         append_summary(args.github_summary, selection)

@@ -20,7 +20,11 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import cast
+from typing import TypeAlias, cast
+
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -225,6 +229,155 @@ def skip_cause_wire(cause: SkipCause) -> str:
 
 
 # stringly: edge
+@dataclass(frozen=True)
+class _AttemptJob:
+    """Typed boundary projection of one GitHub Actions attempt job object."""
+
+    name: str
+    job_id: int | None
+    html_url: str
+    status: JobOutcomeKind
+    is_completed: bool
+    conclusion: JobOutcomeKind
+    completed_at: str
+    started_at: str
+    failed_step: str
+    runner_assigned: bool | None
+
+
+# stringly: edge
+@dataclass(frozen=True)
+class _NeedsEntry:
+    """Typed boundary projection of one GitHub Actions `needs.<job>` object."""
+
+    job_id: str
+    result: JobOutcomeKind
+    outputs: Mapping[str, JsonValue]
+
+
+# stringly: edge
+@dataclass(frozen=True)
+class _WorkflowRunRecord:
+    """Typed boundary projection of one GitHub Actions workflow run object."""
+
+    run_id: int
+    event: str
+    html_url: str
+    head_sha: str
+
+
+# stringly: edge
+def _parse_attempt_job(raw_job: object) -> _AttemptJob | None:
+    if isinstance(raw_job, _AttemptJob):
+        return raw_job
+    if not isinstance(raw_job, Mapping):
+        return None
+    job_map = cast(Mapping[str, object], raw_job)
+    raw_id = job_map.get("id")
+    job_id = (
+        raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+    )
+    raw_url = job_map.get("html_url")
+    html_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else ""
+    raw_status = job_map.get("status")
+    is_completed = raw_status == "completed"
+    raw_steps = job_map.get("steps")
+    failed_step = ""
+    has_steps = False
+    if isinstance(raw_steps, list):
+        step_items = cast(list[object], raw_steps)
+        has_steps = len(step_items) > 0
+        for raw_step in step_items:
+            if not isinstance(raw_step, Mapping):
+                continue
+            step_map = cast(Mapping[str, object], raw_step)
+            if step_map.get("conclusion") == "failure" and not failed_step:
+                failed_step = str(step_map.get("name", ""))
+    runner_name = job_map.get("runner_name")
+    runner_id = job_map.get("runner_id")
+    runner_assigned: bool | None
+    if (
+        (isinstance(runner_name, str) and runner_name.strip())
+        or (
+            isinstance(runner_id, int)
+            and not isinstance(runner_id, bool)
+            and runner_id > 0
+        )
+        or has_steps
+    ):
+        runner_assigned = True
+    elif "runner_name" in job_map or "runner_id" in job_map or "steps" in job_map:
+        runner_assigned = False
+    else:
+        runner_assigned = None
+    return _AttemptJob(
+        name=str(job_map.get("name", "")),
+        job_id=job_id,
+        html_url=html_url,
+        status=parse_outcome_kind(raw_status),
+        is_completed=is_completed,
+        conclusion=parse_outcome_kind(job_map.get("conclusion")),
+        completed_at=str(job_map.get("completed_at") or ""),
+        started_at=str(job_map.get("started_at") or ""),
+        failed_step=failed_step,
+        runner_assigned=runner_assigned,
+    )
+
+
+# stringly: edge
+def _parse_needs_entry(needs: object, job_id: str) -> _NeedsEntry | None:
+    if not isinstance(needs, Mapping):
+        return None
+    entry = cast(Mapping[str, object], needs).get(job_id)
+    if not isinstance(entry, Mapping):
+        return None
+    entry_map = cast(Mapping[str, object], entry)
+    raw_out = entry_map.get("outputs")
+    outputs: Mapping[str, JsonValue] = (
+        cast(Mapping[str, JsonValue], raw_out) if isinstance(raw_out, Mapping) else {}
+    )
+    return _NeedsEntry(
+        job_id=job_id,
+        result=parse_outcome_kind(entry_map.get("result")),
+        outputs=outputs,
+    )
+
+
+# stringly: edge
+def _parse_needs_items(needs: object) -> tuple[_NeedsEntry, ...]:
+    if not isinstance(needs, Mapping):
+        return ()
+    needs_map = cast(Mapping[str, object], needs)
+    parsed: list[_NeedsEntry] = []
+    for job_id in needs_map:
+        entry = _parse_needs_entry(needs_map, job_id)
+        if entry is not None:
+            parsed.append(entry)
+    return tuple(parsed)
+
+
+# stringly: edge
+def _parse_workflow_run(raw_run: object) -> _WorkflowRunRecord | None:
+    if not isinstance(raw_run, Mapping):
+        return None
+    run = cast(Mapping[str, object], raw_run)
+    rid = run.get("id")
+    if not isinstance(rid, int) or isinstance(rid, bool):
+        return None
+    url = run.get("html_url")
+    if not isinstance(url, str) or not url.strip():
+        return None
+    event = run.get("event")
+    head_sha = run.get("head_sha")
+    return _WorkflowRunRecord(
+        run_id=rid,
+        event=event if isinstance(event, str) else "",
+        html_url=url.strip(),
+        head_sha=head_sha if isinstance(head_sha, str) else "",
+    )
+
+
+# stringly: edge
 def _bool_output(outputs: object, key: str) -> bool | None:
     if not isinstance(outputs, Mapping):
         return None
@@ -248,13 +401,6 @@ def _str_output(outputs: object, key: str) -> str:
 
 
 # stringly: edge
-def _job_status_is_completed(job: object) -> bool:
-    if not isinstance(job, Mapping):
-        return False
-    return cast(Mapping[str, object], job).get("status") == "completed"
-
-
-# stringly: edge
 def _is_expected_skipped(raw: str) -> bool:
     return raw.strip().lower() == "skipped"
 
@@ -267,14 +413,6 @@ def _is_expected_never(raw: str) -> bool:
 # stringly: edge
 def _is_cancel_sentinel_name(name: str) -> bool:
     return name.startswith("Cancel run (")
-
-
-# stringly: edge
-def _has_runner_metadata_fields(job: object) -> bool:
-    if not isinstance(job, Mapping):
-        return False
-    job_map = cast(Mapping[str, object], job)
-    return "runner_name" in job_map or "runner_id" in job_map or "steps" in job_map
 
 
 def sanitize_diagnostic_text(text: str, *, secrets: tuple[str, ...] = ()) -> str:
@@ -625,17 +763,19 @@ def display_name_for_job(job_id: str) -> str:
 
 def _first_matching_job(
     attempt_jobs: Sequence[object], matcher: Callable[[str], bool]
-) -> object | None:
+) -> _AttemptJob | None:
     for raw_job in attempt_jobs:
-        if not isinstance(raw_job, Mapping):
+        parsed = _parse_attempt_job(raw_job)
+        if parsed is None:
             continue
-        name = str(cast(Mapping[str, object], raw_job).get("name", ""))
-        if matcher(name):
-            return cast(object, raw_job)
+        if matcher(parsed.name):
+            return parsed
     return None
 
 
-def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | None:
+def _find_attempt_job(
+    job_id: str, attempt_jobs: Sequence[object]
+) -> _AttemptJob | None:
     display = display_name_for_job(job_id)
     candidates = (display, job_id)
     found = _first_matching_job(attempt_jobs, lambda name: name in candidates)
@@ -663,63 +803,30 @@ def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | N
     return None
 
 
-def _url_from_job_obj(raw_job: object, run_ctx: RunContext) -> str:
-    if not isinstance(raw_job, Mapping):
+def _url_from_job(job: _AttemptJob | None, run_ctx: RunContext) -> str:
+    if job is None:
         return ""
-    job_map = cast(Mapping[str, object], raw_job)
-    raw_url = job_map.get("html_url")
-    if isinstance(raw_url, str) and raw_url.strip():
-        return raw_url.strip()
-    raw_id = job_map.get("id")
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        return run_ctx.job_url_for_id(raw_id)
+    if job.html_url:
+        return job.html_url
+    if job.job_id is not None:
+        return run_ctx.job_url_for_id(job.job_id)
     return ""
 
 
 def resolve_job_url(
     job_id: str, attempt_jobs: Sequence[object], run_ctx: RunContext
 ) -> str:
-    return _url_from_job_obj(_find_attempt_job(job_id, attempt_jobs), run_ctx)
-
-
-def _job_runner_assigned(raw_job: object | None) -> bool | None:
-    if not isinstance(raw_job, Mapping):
-        return None
-    job_map = cast(Mapping[str, object], raw_job)
-    runner_name = job_map.get("runner_name")
-    runner_id = job_map.get("runner_id")
-    steps = job_map.get("steps")
-    if isinstance(runner_name, str) and runner_name.strip():
-        return True
-    if isinstance(runner_id, int) and not isinstance(runner_id, bool) and runner_id > 0:
-        return True
-    if isinstance(steps, list) and len(cast(list[object], steps)) > 0:
-        return True
-    if _has_runner_metadata_fields(job_map):
-        return False
-    return None
-
-
-def _needs_entry(needs: object, job_id: str) -> object | None:
-    if not isinstance(needs, Mapping):
-        return None
-    entry = cast(Mapping[str, object], needs).get(job_id)
-    return cast(object, entry) if isinstance(entry, Mapping) else None
+    return _url_from_job(_find_attempt_job(job_id, attempt_jobs), run_ctx)
 
 
 def _needs_outputs(needs: object, job_id: str) -> object:
-    entry = _needs_entry(needs, job_id)
-    if not isinstance(entry, Mapping):
-        return cast(object, {})
-    raw_out = cast(Mapping[str, object], entry).get("outputs")
-    return cast(object, raw_out) if isinstance(raw_out, Mapping) else cast(object, {})
+    entry = _parse_needs_entry(needs, job_id)
+    return entry.outputs if entry is not None else {}
 
 
 def _needs_outcome(needs: object, job_id: str) -> JobOutcomeKind:
-    entry = _needs_entry(needs, job_id)
-    if not isinstance(entry, Mapping):
-        return JobOutcomeKind.MISSING
-    return parse_outcome_kind(cast(Mapping[str, object], entry).get("result"))
+    entry = _parse_needs_entry(needs, job_id)
+    return entry.result if entry is not None else JobOutcomeKind.MISSING
 
 
 def _collect_prerequisites(
@@ -728,9 +835,9 @@ def _collect_prerequisites(
     attempt_jobs: Sequence[object],
     run_ctx: RunContext,
 ) -> tuple[PrerequisiteState, ...]:
-    if not isinstance(needs, Mapping):
+    needs_by_id = {entry.job_id: entry for entry in _parse_needs_items(needs)}
+    if not needs_by_id:
         return ()
-    needs_map = cast(Mapping[str, object], needs)
     parsed_job = parse_ci_job_id(job_id)
     prereq_enums: tuple[CiJobId | LegacyCiJobId, ...] = (
         _JOB_PREREQUISITES.get(parsed_job, (CiJobId.CI_MODE,))
@@ -740,12 +847,13 @@ def _collect_prerequisites(
     items: list[PrerequisiteState] = []
     for prereq_enum in prereq_enums:
         pid = ci_job_wire(prereq_enum)
-        if pid not in needs_map:
+        entry = needs_by_id.get(pid)
+        if entry is None:
             continue
         items.append(
             PrerequisiteState(
                 job_id=pid,
-                outcome=_needs_outcome(needs_map, pid),
+                outcome=entry.result,
                 url=resolve_job_url(pid, attempt_jobs, run_ctx),
             )
         )
@@ -798,10 +906,8 @@ def _diagnose_missing_job(
     links: tuple[DiagnosticLink, ...],
 ) -> RequiredJobDiagnostic:
     matched = _find_attempt_job(job_id, attempt_jobs)
-    if matched is not None and not _job_status_is_completed(matched):
-        api_status = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("status")
-        )
+    if matched is not None and not matched.is_completed:
+        api_status = matched.status
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -818,12 +924,10 @@ def _diagnose_missing_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
     if matched is not None:
-        api_conclusion = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("conclusion")
-        )
+        api_conclusion = matched.conclusion
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -840,7 +944,7 @@ def _diagnose_missing_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
     return RequiredJobDiagnostic(
         job_id=job_id,
@@ -940,7 +1044,7 @@ def _diagnose_skip_from_gate_or_planner(
     ci_mode_id = ci_job_wire(CiJobId.CI_MODE)
     gate_linux_id = ci_job_wire(LegacyCiJobId.GATE_BUILD_LINUX_X64)
     ci_mode_out = _needs_outputs(needs, ci_mode_id)
-    gate_entry = _needs_entry(needs, gate_linux_id)
+    gate_entry = _parse_needs_entry(needs, gate_linux_id)
     gate_out = _needs_outputs(needs, gate_linux_id)
     gate_allow = _bool_output(gate_out, "allow_build_linux_x64")
     planner_run_build = _bool_output(ci_mode_out, "run_build_linux_x64")
@@ -1050,10 +1154,8 @@ def _diagnose_skipped_job(
     matched = _find_attempt_job(job_id, attempt_jobs)
     prereq_text = _format_prereq_states(prereqs)
 
-    if matched is not None and not _job_status_is_completed(matched):
-        api_status = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("status")
-        )
+    if matched is not None and not matched.is_completed:
+        api_status = matched.status
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -1069,7 +1171,7 @@ def _diagnose_skipped_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
 
     upstream = _diagnose_skip_from_upstream(
@@ -1217,8 +1319,10 @@ def diagnose_required_job(
             next_step="Check whether an earlier job failure triggered cancellation; otherwise rerun the lane.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     elif outcome in _PRIMARY_FAILURE_OUTCOMES:
@@ -1234,8 +1338,10 @@ def diagnose_required_job(
             next_step="Inspect the failed step and job log linked below.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     else:
@@ -1251,8 +1357,10 @@ def diagnose_required_job(
             next_step=f"Inspect {job_id} in the workflow attempt.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     if not secrets:
@@ -1268,22 +1376,6 @@ def diagnose_required_job(
         links=diag.links,
         runner_assigned=diag.runner_assigned,
     )
-
-
-# stringly: edge
-def _failed_step_from_job(job: object) -> str:
-    if not isinstance(job, Mapping):
-        return ""
-    raw_steps = cast(Mapping[str, object], job).get("steps")
-    if not isinstance(raw_steps, list):
-        return ""
-    for raw_step in cast(list[object], raw_steps):
-        if not isinstance(raw_step, dict):
-            continue
-        step = cast(dict[str, object], raw_step)
-        if step.get("conclusion") == "failure":
-            return str(step.get("name", ""))
-    return ""
 
 
 @dataclass(frozen=True, order=True)
@@ -1302,22 +1394,20 @@ def _sort_key_for_failure(record: FailedJobRecord) -> FailureSortKey:
 
 
 def _record_from_attempt_job(
-    raw_job: object,
+    job: _AttemptJob,
     *,
     run_ctx: RunContext,
     outcome: JobOutcomeKind,
     is_unfinished: bool,
 ) -> FailedJobRecord:
-    job_map = cast(Mapping[str, object], raw_job)
-    name = str(job_map.get("name", ""))
     return FailedJobRecord(
-        name=name,
-        job_id=name,
+        name=job.name,
+        job_id=job.name,
         outcome=outcome,
-        completed_at=str(job_map.get("completed_at") or ""),
-        started_at=str(job_map.get("started_at") or ""),
-        step_name=_failed_step_from_job(job_map),
-        url=_url_from_job_obj(job_map, run_ctx),
+        completed_at=job.completed_at,
+        started_at=job.started_at,
+        step_name=job.failed_step,
+        url=_url_from_job(job, run_ctx),
         is_unfinished=is_unfinished,
     )
 
@@ -1330,14 +1420,9 @@ def _append_needs_only_failures(
     primary: list[FailedJobRecord],
     seen_names: set[str],
 ) -> None:
-    if not isinstance(needs, Mapping):
-        return
-    for job_id, raw_value in cast(Mapping[str, object], needs).items():
-        if not isinstance(raw_value, Mapping):
-            continue
-        outcome = parse_outcome_kind(
-            cast(Mapping[str, object], raw_value).get("result")
-        )
+    for entry in _parse_needs_items(needs):
+        job_id = entry.job_id
+        outcome = entry.result
         if outcome not in _PRIMARY_FAILURE_OUTCOMES:
             continue
         display = display_name_for_job(job_id)
@@ -1370,28 +1455,27 @@ def _classify_attempt_job(
     cancelled_siblings: list[str],
     cancel_sentinels: list[str],
 ) -> None:
-    if not isinstance(raw_job, Mapping):
+    job = _parse_attempt_job(raw_job)
+    if job is None:
         return
-    job = cast(Mapping[str, object], raw_job)
-    name = str(job.get("name", ""))
+    name = job.name
     if _is_cancel_sentinel_name(name):
-        if parse_outcome_kind(job.get("conclusion")) is JobOutcomeKind.SUCCESS:
+        if job.conclusion is JobOutcomeKind.SUCCESS:
             cancel_sentinels.append(name)
         return
     if name.startswith(exempt_prefixes):
         return
-    if not _job_status_is_completed(job):
+    if not job.is_completed:
         if name.startswith(unordered_prefixes):
             return
-        status_kind = parse_outcome_kind(job.get("status"))
         primary.append(
             _record_from_attempt_job(
-                job, run_ctx=run_ctx, outcome=status_kind, is_unfinished=True
+                job, run_ctx=run_ctx, outcome=job.status, is_unfinished=True
             )
         )
         seen_names.add(name)
         return
-    conclusion = parse_outcome_kind(job.get("conclusion"))
+    conclusion = job.conclusion
     if conclusion in (JobOutcomeKind.SUCCESS, JobOutcomeKind.SKIPPED):
         return
     if conclusion is JobOutcomeKind.CANCELLED:
@@ -1552,22 +1636,15 @@ def pick_replacement_url(
     """Select the newest matching replacement workflow run URL for supersession."""
     fallback_url = ""
     for raw_run in runs:
-        if not isinstance(raw_run, Mapping):
+        run = _parse_workflow_run(raw_run)
+        if run is None or run.run_id <= current_id:
             continue
-        run = cast(Mapping[str, object], raw_run)
-        rid = run.get("id")
-        if not isinstance(rid, int) or isinstance(rid, bool) or rid <= current_id:
+        if event_name and run.event != event_name:
             continue
-        if event_name and run.get("event") != event_name:
-            continue
-        url = run.get("html_url")
-        if not isinstance(url, str) or not url.strip():
-            continue
-        cleaned = url.strip()
-        if head_sha and run.get("head_sha") == head_sha:
-            return cleaned
+        if head_sha and run.head_sha == head_sha:
+            return run.html_url
         if not fallback_url:
-            fallback_url = cleaned
+            fallback_url = run.html_url
     return fallback_url
 
 

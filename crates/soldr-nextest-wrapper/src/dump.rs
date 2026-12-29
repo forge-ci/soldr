@@ -52,7 +52,38 @@ fn proc_thread_dump(pid: u32) {
     }
 }
 
-fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
+#[derive(Debug)]
+enum GdbDumpError {
+    Spawn(std::io::Error),
+    Exited(Option<i32>),
+    TimedOut(Duration),
+    Wait(std::io::Error),
+}
+
+impl std::fmt::Display for GdbDumpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(error) | Self::Wait(error) => {
+                writeln!(
+                    f,
+                    "nextest timeout: gdb failed ({error}); using /proc fallback"
+                )
+            }
+            Self::Exited(code) => writeln!(
+                f,
+                "nextest timeout: gdb exited {}; using /proc fallback",
+                code.unwrap_or(-1)
+            ),
+            Self::TimedOut(timeout) => writeln!(
+                f,
+                "nextest timeout: gdb failed (timed out after {} seconds); using /proc fallback",
+                timeout.as_secs()
+            ),
+        }
+    }
+}
+
+fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), GdbDumpError> {
     let mut child = Command::new(debugger)
         .args([
             "--quiet",
@@ -69,15 +100,10 @@ fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
         .stdout(Stdio::from(std::io::stderr()))
         .stderr(Stdio::from(std::io::stderr()))
         .spawn()
-        .map_err(|error| {
-            format!("nextest timeout: gdb failed ({error}); using /proc fallback\n")
-        })?;
+        .map_err(GdbDumpError::Spawn)?;
     match soldr_platform::wait::try_wait_for(&mut child, DIAGNOSTIC_TIMEOUT) {
         Ok(Some(status)) if status.success() => Ok(()),
-        Ok(Some(status)) => Err(format!(
-            "nextest timeout: gdb exited {}; using /proc fallback\n",
-            status.code().unwrap_or(-1)
-        )),
+        Ok(Some(status)) => Err(GdbDumpError::Exited(status.code())),
         Ok(None) => {
             let _ = child.kill();
             if let Err(err) =
@@ -85,14 +111,9 @@ fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
             {
                 eprintln!("soldr-nextest-wrapper: gdb reap after timeout failed: {err}");
             }
-            Err(format!(
-                "nextest timeout: gdb failed (timed out after {} seconds); using /proc fallback\n",
-                DIAGNOSTIC_TIMEOUT.as_secs()
-            ))
+            Err(GdbDumpError::TimedOut(DIAGNOSTIC_TIMEOUT))
         }
-        Err(error) => Err(format!(
-            "nextest timeout: gdb failed ({error}); using /proc fallback\n"
-        )),
+        Err(error) => Err(GdbDumpError::Wait(error)),
     }
 }
 
@@ -111,7 +132,7 @@ pub fn dump_threads(pid: u32) {
                 write_stderr("=== nextest timeout: debugger thread dump complete ===\n");
                 return;
             }
-            Err(message) => write_stderr(&message),
+            Err(error) => write_stderr(&error.to_string()),
         }
     }
     if is_linux() {

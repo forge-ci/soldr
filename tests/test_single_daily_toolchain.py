@@ -15,12 +15,16 @@ WORKFLOW_TOOLCHAIN = re.compile(r"^\s+toolchain:\s*([0-9][^\s#]*|nightly-[^\s#]+
 
 # Python constants that pin the compiler a release/wheel lane builds with.
 SCRIPT_PINS = {
-    ".github/scripts/native_release_build.py": "TOOLCHAIN",
-    ".github/scripts/build_release_wheel.py": "SOLDR_TOOLCHAIN",
     ".github/scripts/install_soldr_maturin.py": "SOLDR_TOOLCHAIN",
     ".github/scripts/pep517_daemon_smoke.py": "DEFAULT_RUST_TOOLCHAIN",
     ".github/scripts/win_gnu_link_smoke.py": "TOOLCHAIN",
     "ci/win_wheel_local.py": "RUST_TOOLCHAIN",
+}
+
+# Scripts that read rust-toolchain.toml dynamically via _tools.targets.
+DYNAMIC_SCRIPT_PINS = {
+    ".github/scripts/native_release_build.py": "TOOLCHAIN",
+    ".github/scripts/build_release_wheel.py": "SOLDR_TOOLCHAIN",
 }
 
 
@@ -111,6 +115,15 @@ def test_every_release_script_pin_uses_the_root_pin():
         f"{pin_.script}: {pin_.value}" for pin_ in script_pins() if pin_.value != pin
     ]
     assert not stale, f"script pins differ from {pin}:\n" + "\n".join(stale)
+
+
+def test_dynamic_release_script_pins_read_rust_toolchain_toml():
+    from conftest import load_script_module
+
+    pin = root_pin()
+    for rel, name in DYNAMIC_SCRIPT_PINS.items():
+        mod = load_script_module(REPO_ROOT / rel, f"pin_check_{Path(rel).stem}")
+        assert getattr(mod, name) == pin, f"{rel}:{name} drifted from {pin}"
 
 
 def test_soldr_maturin_task_uses_the_root_pin():

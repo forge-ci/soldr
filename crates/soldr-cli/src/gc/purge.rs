@@ -90,7 +90,7 @@ pub(crate) fn run_gc_purge_registry_src_command(
     let mut reclaimed_bytes: u64 = 0;
     for entry in &selected {
         let path = std::path::PathBuf::from(&entry.path);
-        match std::fs::remove_dir_all(&path) {
+        match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path) {
             Ok(()) => {
                 reclaimed_bytes = reclaimed_bytes.saturating_add(entry.size_bytes);
                 deleted_paths.push(entry.path.clone());
@@ -203,7 +203,7 @@ pub(crate) fn run_gc_purge_git_checkouts_command(
     let mut reclaimed_bytes: u64 = 0;
     for entry in &selected {
         let path = std::path::PathBuf::from(&entry.path);
-        match std::fs::remove_dir_all(&path) {
+        match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path) {
             Ok(()) => {
                 reclaimed_bytes = reclaimed_bytes.saturating_add(entry.size_bytes);
                 deleted_paths.push(entry.path.clone());
@@ -852,7 +852,7 @@ fn delete_path_within_target(
     path: &std::path::Path,
     target_root: &std::path::Path,
 ) -> Result<(), std::io::Error> {
-    let _guard = match crate::cache_lib::cargo_lock::probe(target_root) {
+    let guard = match crate::cache_lib::cargo_lock::probe(target_root) {
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(lock)) => {
             return Err(std::io::Error::new(
@@ -875,7 +875,7 @@ fn delete_path_within_target(
         Err(err) => return Err(err),
     };
     if metadata.is_dir() {
-        std::fs::remove_dir_all(path)
+        crate::cache_lib::artifact_lease::remove_dir_all_with_lease(path, &guard.deletion_proof())
     } else {
         std::fs::remove_file(path)
     }
@@ -889,8 +889,11 @@ fn delete_path(path: &std::path::Path) -> Result<(), std::io::Error> {
     };
     if metadata.is_dir() {
         match crate::cache_lib::cargo_lock::probe(path) {
-            Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_guard)) => {
-                std::fs::remove_dir_all(path)
+            Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => {
+                crate::cache_lib::artifact_lease::remove_dir_all_with_lease(
+                    path,
+                    &guard.deletion_proof(),
+                )
             }
             Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(lock)) => {
                 Err(std::io::Error::new(

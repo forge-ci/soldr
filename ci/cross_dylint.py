@@ -12,6 +12,8 @@ Usage: `python ci/cross_dylint.py <target-triple>`. It skips only on proof
 command the gate ran before the skip existed.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import subprocess

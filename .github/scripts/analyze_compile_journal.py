@@ -117,6 +117,8 @@ USAGE
         --fail-on-baseline-delta
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -128,7 +130,16 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON object boundary (PY-002)."""
+
+
+class NameCounts(dict[str, int]):
+    """Typed name -> count map at the JSON boundary (PY-002)."""
+
 
 SCHEMA_VERSION = 1
 
@@ -278,8 +289,8 @@ class NamedCount:
     count: int
 
 
-def _counts_to_json(entries: list[NamedCount]) -> dict:
-    return {entry.name: entry.count for entry in entries}
+def _counts_to_json(entries: list[NamedCount]) -> NameCounts:
+    return NameCounts({entry.name: entry.count for entry in entries})
 
 
 def _named_counts(mapping: Counter[str]) -> list[NamedCount]:
@@ -513,9 +524,9 @@ class Summary:
     cargo: CargoSummary = field(default_factory=CargoSummary)
     buckets: BucketStats = field(default_factory=BucketStats)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> JsonDict:
         """JSON-ready payload; key order matches the dataclass field order."""
-        payload = asdict(self)
+        payload = JsonDict(asdict(self))
         payload["outcomes"] = _counts_to_json(self.outcomes)
         payload["miss_reasons"] = _counts_to_json(self.miss_reasons)
         payload["trees"] = _counts_to_json(self.trees)
@@ -540,14 +551,15 @@ class Baseline:
     metrics: list[NamedCount] = field(default_factory=list)
 
     @staticmethod
-    def from_json(obj: dict) -> "Baseline":
+    def from_json(obj: JsonDict) -> "Baseline":
         """Build from a decoded baseline JSON object."""
+        raw_metrics = obj.get("metrics", {})
+        metrics_map = (
+            cast(dict[str, int], raw_metrics) if isinstance(raw_metrics, dict) else {}
+        )
         return Baseline(
-            tolerance=obj.get("tolerance", 0),
-            metrics=[
-                NamedCount(name, value)
-                for name, value in obj.get("metrics", {}).items()
-            ],
+            tolerance=float(obj.get("tolerance", 0)),
+            metrics=[NamedCount(name, value) for name, value in metrics_map.items()],
         )
 
 
@@ -631,7 +643,7 @@ def _is_native_compiler(compiler: str | None) -> bool:
 
 # stringly: edge
 def _derive_crate_name_and_type(  # noqa: C901
-    obj: dict, compiler: str | None, args: list[str]
+    obj: JsonDict, compiler: str | None, args: list[str]
 ) -> CrateIdentity:
     raw_name = obj.get("crate_name")
     crate_name = raw_name if isinstance(raw_name, str) and raw_name else None
@@ -707,58 +719,59 @@ def record_from_json(obj: Any, source: str) -> Record | None:
     """
     if not isinstance(obj, dict):
         return None
-    outcome_raw = obj.get("outcome")
+    obj_map = cast(JsonDict, obj)
+    outcome_raw: object = obj_map.get("outcome")
     if not isinstance(outcome_raw, str) or not outcome_raw:
         return None
 
-    ts_raw = obj.get("ts")
+    ts_raw: object = obj_map.get("ts")
     ts = ts_raw if isinstance(ts_raw, str) else None
     ts_ns = _parse_ts_ns(ts) if ts else None
 
-    latency_raw = obj.get("latency_ns")
+    latency_raw: object = obj_map.get("latency_ns")
     latency_ns = (
         latency_raw
         if isinstance(latency_raw, int) and not isinstance(latency_raw, bool)
         else None
     )
 
-    miss_reason_raw = obj.get("miss_reason")
+    miss_reason_raw: object = obj_map.get("miss_reason")
     miss_reason = miss_reason_raw if isinstance(miss_reason_raw, str) else None
 
-    context_key_raw = obj.get("context_key")
+    context_key_raw: object = obj_map.get("context_key")
     context_key = (
         context_key_raw
         if isinstance(context_key_raw, str) and context_key_raw
         else None
     )
 
-    generation_raw = obj.get("daemon_generation")
+    generation_raw: object = obj_map.get("daemon_generation")
     daemon_generation = generation_raw if isinstance(generation_raw, str) else None
 
-    compiler_raw = obj.get("compiler")
+    compiler_raw: object = obj_map.get("compiler")
     compiler = compiler_raw if isinstance(compiler_raw, str) else None
 
-    args_raw = obj.get("args")
+    args_raw: object = obj_map.get("args")
     args = (
-        [item for item in args_raw if isinstance(item, str)]
+        [item for item in cast(list[object], args_raw) if isinstance(item, str)]
         if isinstance(args_raw, list)
         else []
     )
 
-    cwd_raw = obj.get("cwd")
+    cwd_raw: object = obj_map.get("cwd")
     cwd = cwd_raw if isinstance(cwd_raw, str) else None
 
-    exit_code_raw = obj.get("exit_code")
+    exit_code_raw: object = obj_map.get("exit_code")
     exit_code = (
         exit_code_raw
         if isinstance(exit_code_raw, int) and not isinstance(exit_code_raw, bool)
         else None
     )
 
-    session_id_raw = obj.get("session_id")
+    session_id_raw: object = obj_map.get("session_id")
     session_id = session_id_raw if isinstance(session_id_raw, str) else None
 
-    identity = _derive_crate_name_and_type(obj, compiler, args)
+    identity = _derive_crate_name_and_type(obj_map, compiler, args)
     crate_name, crate_type = identity.name, identity.crate_type
     test_harness = "--test" in args
     dylint_link = any("dylint-link" in arg for arg in args)
@@ -1352,7 +1365,9 @@ SESSION_EVENT_KEY = "event"
 
 
 def _is_session_event(obj: object) -> bool:
-    return isinstance(obj, dict) and obj.get(SESSION_EVENT_KEY) is not None
+    return (
+        isinstance(obj, dict) and cast(JsonDict, obj).get(SESSION_EVENT_KEY) is not None
+    )
 
 
 def _is_duplicate_record(obj: object, seen: set[str]) -> bool:
@@ -1369,7 +1384,7 @@ def _is_duplicate_record(obj: object, seen: set[str]) -> bool:
 def _is_stale_record(obj: object, since_ns: int | None) -> bool:
     if since_ns is None or not isinstance(obj, dict):
         return False
-    ts_raw = obj.get("ts")
+    ts_raw: object = cast(JsonDict, obj).get("ts")
     ts_ns = _parse_ts_ns(ts_raw) if isinstance(ts_raw, str) and ts_raw else None
     return ts_ns is not None and ts_ns < since_ns
 
@@ -1521,7 +1536,7 @@ def analyze(
     dedupe: bool = True,
     *,
     since_epoch: float | None = None,
-) -> dict:
+) -> JsonDict:
     """`analyze_summary(...)` as the JSON-ready payload (`Summary.to_dict()`).
 
     The dict is the on-disk / cross-script JSON boundary; in-process callers
@@ -1750,7 +1765,12 @@ def compare_baseline(summary: Summary, baseline: Baseline) -> list[BaselineRow]:
         if name not in metrics:
             continue
         expected = metrics[name]
-        actual = payload.get(path.section, {}).get(path.key, 0)
+        section_obj: object = payload.get(path.section, {})
+        actual = (
+            int(cast(JsonDict, section_obj).get(path.key, 0))
+            if isinstance(section_obj, dict)
+            else 0
+        )
         delta = actual - expected
         if expected == 0:
             within = delta == 0
@@ -1920,7 +1940,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             )
             baseline = None
         if baseline is not None:
-            parsed_baseline = Baseline.from_json(baseline)
+            parsed_baseline = Baseline.from_json(cast(JsonDict, baseline))
             rows = compare_baseline(summary, parsed_baseline)
             _print_baseline_table(rows, parsed_baseline.tolerance)
             if args.fail_on_baseline_delta and not all(

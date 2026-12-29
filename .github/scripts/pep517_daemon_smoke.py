@@ -100,15 +100,18 @@ def build_smoke_env(
     target_dir: Path,
 ) -> MappingProxyType[str, str]:
     """Build an isolated smoke env with private SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR."""
-    env = dict(base_env)
+    env = _env.child_env(base_env)
     scrub_outer_soldr_env(env)
-    env["PATH"] = str(venv_bin(venv)) + os.pathsep + env.get("PATH", "")
-    env["SOLDR_DAEMON_REQUIRED"] = "1"
-    env.setdefault("SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS", "5000")
-    env["SOLDR_CACHE_DIR"] = str(cache_dir)
-    env["ZCCACHE_CACHE_DIR"] = str(cache_dir / "cache" / "zccache")
-    env["CARGO_TARGET_DIR"] = str(target_dir)
-    env["SOLDR_PEP517_STABLE_TARGET_DIR"] = "0"
+    env.set_key(
+        EnvKey.PATH,
+        str(venv_bin(venv)) + os.pathsep + (env.get_key(EnvKey.PATH) or ""),
+    )
+    env.set_key(EnvKey.SOLDR_DAEMON_REQUIRED, "1")
+    env.setdefault(EnvKey.SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS.value, "5000")
+    env.set_key(EnvKey.SOLDR_CACHE_DIR, str(cache_dir))
+    env.set_key(EnvKey.ZCCACHE_CACHE_DIR, str(cache_dir / "cache" / "zccache"))
+    env.set_key(EnvKey.CARGO_TARGET_DIR, str(target_dir))
+    env.set_key(EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR, "0")
     return MappingProxyType(env)
 
 
@@ -361,7 +364,7 @@ def main() -> int:
 
         write_project(project)
         wheelhouse.mkdir()
-        env = dict(
+        env = _env.child_env(
             build_smoke_env(
                 _env.snapshot(),
                 venv=venv,

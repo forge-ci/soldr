@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Ensure Dylint UI-test artifacts use CI's one shared target (soldr#2865)."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -25,7 +27,7 @@ def implicit_dylint_target_dirs(repo_root: Path) -> list[Path]:
 def local_dylint_target_artifacts(repo_root: Path) -> list[Path]:
     """Return local target files other than harmless bookkeeping."""
 
-    artifacts = []
+    artifacts: list[Path] = []
     for target_dir in implicit_dylint_target_dirs(repo_root):
         for path in target_dir.rglob("*"):
             if not path.is_file():

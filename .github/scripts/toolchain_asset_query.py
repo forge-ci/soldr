@@ -692,6 +692,10 @@ def resolve_tool_metadata(
     )
 
 
+class ResolvedMetadata(dict[str, Any]):
+    """Wire-dict metadata returned by `resolve_metadata` (PY-002)."""
+
+
 def resolve_metadata(
     *,
     tool: str,
@@ -701,17 +705,19 @@ def resolve_metadata(
     arch: str,
     extra: str | None,
     version: str,
-) -> dict:
+) -> ResolvedMetadata:
     """Wire-dict form of `resolve_tool_metadata` for the JSON consumers."""
-    return resolve_tool_metadata(
-        tool=tool,
-        origin=origin,
-        tool_manifest_url_override=tool_manifest_url_override,
-        platform=platform,
-        arch=arch,
-        extra=extra,
-        version=version,
-    ).to_dict()
+    return ResolvedMetadata(
+        resolve_tool_metadata(
+            tool=tool,
+            origin=origin,
+            tool_manifest_url_override=tool_manifest_url_override,
+            platform=platform,
+            arch=arch,
+            extra=extra,
+            version=version,
+        ).to_dict()
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -659,7 +659,7 @@ fn reusable_dump(
 }
 fn prune_dumps(logs: &std::path::Path, keep: usize) -> std::io::Result<()> {
     for dir in dump_dirs(logs)?.into_iter().skip(keep) {
-        std::fs::remove_dir_all(dir)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&dir)?;
     }
     Ok(())
 }

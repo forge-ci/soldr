@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Prove that Soldr can bootstrap and build on an Alpine musl host."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -9,7 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

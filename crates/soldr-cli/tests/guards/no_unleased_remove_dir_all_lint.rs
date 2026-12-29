@@ -20,189 +20,24 @@ use crate::common;
 /// The module that implements the guarded delete.
 const GUARDED_DELETE: (&str, &str) = (
     "crates/soldr-cache/src/cache_lib/artifact_lease.rs",
-    "remove_tree",
+    "remove_dir_all_with_lease",
 );
 
 /// Production users that predate the lease module, as `(file, function)`.
+/// Kept in 1:1 parity with `dylints/soldr_dylints/src/ban_unleased_remove_dir_all.rs`.
 const NOT_YET_LEASED: &[(&str, &str)] = &[
-    (
-        "crates/soldr-cache/src/cache_lib/cargo_target_gc.rs",
-        "sweep_candidate",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/cook_gc.rs",
-        "remove_unpacked_base",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/dylint_libraries_gc.rs",
-        "evict_entry",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/dylint_libraries_gc.rs",
-        "evict_inner_variant_dir",
-    ),
-    ("crates/soldr-cache/src/cache_lib/gc.rs", "purge_one"),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "delete_candidate_dir",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "detach_candidate_dir",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "reclaim_detached_candidate",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/load_replay.rs",
-        "apply_cache_tombstones",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/pep517_gc.rs",
-        "sweep_root",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/prune_target.rs",
-        "delete_entry",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/retired_versions_gc.rs",
-        "evict_retired_dir",
-    ),
     ("crates/soldr-cache/src/cache_lib/snapshot_store.rs", "gc"),
-    (
-        "crates/soldr-cache/src/cache_lib/strip_target.rs",
-        "delete_entry",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/trash_gc.rs",
-        "sweep_trash_yielding",
-    ),
     (
         "crates/soldr-cli/src/blessed_build.rs",
         "sweep_mismatched_cmake_build_dirs",
-    ),
-    ("crates/soldr-cli/src/broker_daemon_disk.rs", "remove_entry"),
-    (
-        "crates/soldr-cli/src/build_from_source_cmd.rs",
-        "execute_plan",
-    ),
-    ("crates/soldr-cli/src/cc_clang_cross.rs", "write_drivers"),
-    ("crates/soldr-cli/src/cook_watchdog_dump.rs", "prune_dumps"),
-    (
-        "crates/soldr-cli/src/dylint_library_store.rs",
-        "link_libraries_dir",
-    ),
-    (
-        "crates/soldr-cli/src/dylint_library_store.rs",
-        "retire_duplicate_real_variant_dir",
-    ),
-    (
-        "crates/soldr-cli/src/dylint_library_store.rs",
-        "scrub_promoted_build_script_fingerprints",
-    ),
-    (
-        "crates/soldr-cli/src/dylint_library_store_gc.rs",
-        "prune_with_decisions",
-    ),
-    (
-        "crates/soldr-cli/src/dylint_library_store_handoff.rs",
-        "prune",
-    ),
-    (
-        "crates/soldr-cli/src/lint_steps_parallel.rs",
-        "prune_ephemeral_target_dir",
-    ),
-    ("crates/soldr-cli/src/logs_retention.rs", "prune_history"),
-    ("crates/soldr-cli/src/shim_dir.rs", "drop"),
-    (
-        "crates/soldr-cli/src/shim_dir.rs",
-        "prune_stale_sibling_shim_dirs",
-    ),
-    (
-        "crates/soldr-cli/src/cache/mod.rs",
-        "clear_zccache_cache_in",
-    ),
-    (
-        "crates/soldr-cli/src/cache/mod.rs",
-        "remove_soldr_artifact_dir",
     ),
     (
         "crates/soldr-cli/src/cache/release_worktree.rs",
         "release_worktree",
     ),
     (
-        "crates/soldr-cli/src/cache/trim.rs",
-        "remove_incremental_dirs",
-    ),
-    (
-        "crates/soldr-cli/src/cargo_front_door/cook_sibling_seed.rs",
-        "cleanup_stale_staging_dirs",
-    ),
-    (
-        "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs",
-        "cleanup_target_incremental_dirs_after_aborted_build",
-    ),
-    (
-        "crates/soldr-cli/src/ci_test/test_pressure.rs",
-        "remove_dir",
-    ),
-    ("crates/soldr-cli/src/gc/auto.rs", "sweep_stale_scratch"),
-    ("crates/soldr-cli/src/gc/mod.rs", "remove_target_dir"),
-    ("crates/soldr-cli/src/gc/orphan_roots.rs", "reclaim"),
-    (
-        "crates/soldr-cli/src/gc/purge.rs",
-        "run_gc_purge_registry_src_command",
-    ),
-    (
-        "crates/soldr-cli/src/gc/purge.rs",
-        "run_gc_purge_git_checkouts_command",
-    ),
-    (
-        "crates/soldr-cli/src/gc/purge.rs",
-        "delete_path_within_target",
-    ),
-    ("crates/soldr-cli/src/gc/purge.rs", "delete_path"),
-    (
-        "crates/soldr-cli/src/gc/reclaim_remove.rs",
-        "remove_reclaimed_dir",
-    ),
-    (
-        "crates/soldr-cli/src/gc/stale_versions.rs",
-        "sweep_stale_versions",
-    ),
-    ("crates/soldr-cli/src/install/cache.rs", "sweep_expired"),
-    ("crates/soldr-cli/src/install/fill.rs", "drop"),
-    ("crates/soldr-cli/src/install/fill.rs", "begin"),
-    (
-        "crates/soldr-cli-remote/src/attest_snapshot.rs",
-        "remove_tree",
-    ),
-    ("crates/soldr-cli-remote/src/retention.rs", "collect"),
-    (
         "crates/soldr-core/src/self_relocate.rs",
         "purge_stale_runtime_copies",
-    ),
-    (
-        "crates/soldr-daemon/src/zccache_embedded_legacy.rs",
-        "remove_retired_store",
-    ),
-    (
-        "crates/soldr-daemon/src/daemon/history_gc.rs",
-        "publish_or_discard",
-    ),
-    (
-        "crates/soldr-daemon/src/daemon/history_gc.rs",
-        "sweep_presized",
-    ),
-    (
-        "crates/soldr-daemon/src/daemon/history_gc.rs",
-        "sweep_with_ops",
-    ),
-    (
-        "crates/soldr-daemon/src/daemon/unit_memory_kv.rs",
-        "open_or_recover",
     ),
     (
         "crates/soldr-fetch/src/fetch/apple_sdk.rs",
@@ -296,8 +131,25 @@ fn declared_fn(line: &str) -> Option<&str> {
     Some(&name[..end.unwrap_or(name.len())])
 }
 
-/// Functions in the production part of `text` that name `remove_dir_all`,
-/// whether they call it or pass it along.
+fn line_has_raw_remove_dir_all(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(idx) = rest.find("remove_dir_all") {
+        let after = &rest[idx + "remove_dir_all".len()..];
+        let next_is_ident = after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if !next_is_ident {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Functions in the production part of `text` that name raw `remove_dir_all`,
+/// whether they call it or pass it along. Leased wrappers
+/// (`remove_dir_all_with_lease`, `remove_dir_all_exclusive`) are excluded.
 fn removing_functions(text: &str) -> BTreeSet<String> {
     let mut current = "<file>";
     let mut found = BTreeSet::new();
@@ -310,7 +162,7 @@ fn removing_functions(text: &str) -> BTreeSet<String> {
         if let Some(name) = declared_fn(line) {
             current = name;
         }
-        if line.contains("remove_dir_all") {
+        if line_has_raw_remove_dir_all(line) {
             found.insert(current.to_string());
         }
     }
@@ -404,6 +256,10 @@ pub(crate) fn a() {
 // remove_dir_all
 fn b<T>() {
     run(std::fs::remove_dir_all)
+}
+fn leased() {
+    remove_dir_all_with_lease(p, &proof)?;
+    remove_dir_all_exclusive(p)?;
 }
 #[cfg(test)]
 mod tests {

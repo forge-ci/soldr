@@ -202,7 +202,7 @@ fn sweep_candidate(
         return;
     }
     report.candidates += 1;
-    let _cargo_locks = match cargo_lock::probe(candidate) {
+    let cargo_locks = match cargo_lock::probe(candidate) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
             report.retained += 1;
@@ -215,7 +215,10 @@ fn sweep_candidate(
         }
     };
     let bytes = directory_size(candidate);
-    match fs::remove_dir_all(candidate) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_with_lease(
+        candidate,
+        &cargo_locks.deletion_proof(),
+    ) {
         Ok(()) => {
             report.removed += 1;
             report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);

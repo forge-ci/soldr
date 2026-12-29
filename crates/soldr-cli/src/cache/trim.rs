@@ -317,7 +317,9 @@ fn remove_incremental_dirs(
         }
         let size = trim_dir_size(&incremental_path);
         if !dry_run {
-            if let Err(err) = std::fs::remove_dir_all(&incremental_path) {
+            if let Err(err) =
+                crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&incremental_path)
+            {
                 return Err(SoldrError::Other(format!(
                     "failed to remove {}: {}",
                     incremental_path.display(),

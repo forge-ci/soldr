@@ -193,7 +193,7 @@ fn plan_prefetch_spec(
     let target = crate::target_alias::split_glibc_floor(target).map_or(target, |(base, _)| base);
     Some(PrefetchPlan {
         target: target.to_string(),
-        manifest_path: flags.manifest_path.map(std::path::PathBuf::from),
+        manifest_path: flags.manifest_path,
     })
 }
 
@@ -232,34 +232,16 @@ fn cargo_net_offline(env_value: Option<&str>) -> bool {
 struct BuildFlagScan {
     offline: bool,
     frozen: bool,
-    manifest_path: Option<String>,
+    manifest_path: Option<std::path::PathBuf>,
 }
 
 fn scan_build_flags(args: &[String]) -> BuildFlagScan {
-    let mut out = BuildFlagScan::default();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--" => break,
-            "--offline" => out.offline = true,
-            "--frozen" => out.frozen = true,
-            "--manifest-path" => {
-                if let Some(value) = iter.next() {
-                    if !value.is_empty() {
-                        out.manifest_path = Some(value.clone());
-                    }
-                }
-            }
-            other => {
-                if let Some(value) = other.strip_prefix("--manifest-path=") {
-                    if !value.is_empty() {
-                        out.manifest_path = Some(value.to_string());
-                    }
-                }
-            }
-        }
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
+    BuildFlagScan {
+        offline: parsed.offline.offline,
+        frozen: parsed.offline.frozen,
+        manifest_path: parsed.manifest_path,
     }
-    out
 }
 
 #[cfg(test)]
@@ -438,5 +420,31 @@ mod tests {
             None,
         );
         assert_eq!(plan, Some(args(&["fetch", "--target", TARGET])));
+    }
+
+    #[test]
+    fn prefetch_manifest_path_does_not_swallow_double_dash_barrier() {
+        let dir = project_with_lockfile("fo-manifest-barrier");
+        // `--manifest-path` followed immediately by `--` is missing its value;
+        // it must not consume `--` and allow `--offline` after `--` to suppress prefetch.
+        let plan = plan_prefetch(
+            &args(&[
+                "build",
+                "--target",
+                TARGET,
+                "--manifest-path",
+                "--",
+                "--offline",
+            ]),
+            TARGET,
+            dir.path(),
+            None,
+            None,
+        );
+        assert_eq!(
+            plan,
+            Some(args(&["fetch", "--target", TARGET])),
+            "dangling `--manifest-path` before `--` must not swallow the barrier or expose post-`--` `--offline`"
+        );
     }
 }

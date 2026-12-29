@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install exact target-native tools from the hash-pinned toolchain catalogue."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -15,22 +17,29 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterator, TypeGuard, TypeVar
+from typing import Any, TypeAlias, TypedDict, TypeGuard, TypeVar, cast
 from urllib.parse import urlsplit
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (
     Path(__file__).resolve().parent,
-    Path(__file__).resolve().parents[2] / "src",
+    _BOOT_ROOT / "src",
+    _BOOT_ROOT / "ci",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import is_windows_host  # noqa: E402
+from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
+    load_release_included_triples,
+    try_parse_target_triple,
+)
 from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     OriginFetchError,
     display_url,
@@ -41,7 +50,7 @@ from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-posit
     with_origin_failover,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -85,16 +94,7 @@ def _valid_publication_slot(slot: JsonObject) -> bool:
     )
 
 
-SUPPORTED_TARGETS = {
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-musl",
-    "aarch64-unknown-linux-musl",
-}
+SUPPORTED_TARGETS: set[str] = {t.as_str() for t in load_release_included_triples()}
 DOWNLOAD_TIMEOUT_SECS = 120
 SMOKE_TIMEOUT_SECS = 30
 DOWNLOAD_ATTEMPTS = 3
@@ -106,12 +106,20 @@ CATALOGUE_CAPABILITY = 2
 
 T = TypeVar("T")
 
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON object boundary (PY-002)."""
+
 
 @dataclass(frozen=True)
 class JsonObject:
     """A strictly parsed JSON object whose schema is validated field by field."""
 
-    fields: dict
+    fields: Mapping[str, JsonValue]
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.fields.get(key, default)
@@ -124,6 +132,41 @@ class JsonObject:
 
     def __contains__(self, key: object) -> bool:
         return key in self.fields
+
+
+@dataclass(frozen=True)
+class CataloguePart:
+    """One verified multipart segment of a catalogued release asset."""
+
+    number: int
+    size_bytes: int
+    sha256: str
+    urls: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CatalogueEntry:
+    """One validated catalogue-v2 entry with typed transport metadata."""
+
+    owner: str
+    repo: str
+    tag: str
+    asset: str
+    size_bytes: int
+    sha256: str
+    urls: tuple[str, ...] = ()
+    parts: tuple[CataloguePart, ...] = ()
+    min_client_version: int | None = None
+    source_path: str | None = None
+
+
+class InstalledToolPayload(TypedDict):
+    """JSON wire payload for one installed tool."""
+
+    tool: str
+    asset: str
+    sha256: str
+    version_output: str
 
 
 @dataclass(frozen=True)
@@ -152,6 +195,14 @@ class InstalledTool:
     asset: str
     sha256: str
     version_output: str
+
+    def to_payload(self) -> InstalledToolPayload:
+        return {
+            "tool": self.tool,
+            "asset": self.asset,
+            "sha256": self.sha256,
+            "version_output": self.version_output,
+        }
 
 
 def retry_network(action: Callable[[], T], *, label: str) -> T:
@@ -211,9 +262,14 @@ def valid_generation(value: object) -> bool:
 
 
 def strict_json_document(raw: bytes, *, label: str) -> JsonObject:
-    def reject_duplicate_keys(pairs: Any) -> Any:
-        document: dict = {}
-        for key, value in pairs:
+    def reject_duplicate_keys(
+        pairs: Sequence[Sequence[JsonValue]],
+    ) -> dict[str, JsonValue]:
+        document: dict[str, JsonValue] = {}
+        for pair in pairs:
+            if len(pair) != 2 or not isinstance(pair[0], str):
+                raise ValueError(f"invalid JSON object pair {pair!r}")
+            key, value = pair[0], pair[1]
             if key in document:
                 raise ValueError(f"duplicate JSON key {key!r}")
             document[key] = value
@@ -223,7 +279,7 @@ def strict_json_document(raw: bytes, *, label: str) -> JsonObject:
         raise ValueError(f"non-finite JSON number {value}")
 
     try:
-        payload = json.loads(
+        payload: object = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=reject_duplicate_keys,
             parse_constant=reject_nonfinite_number,
@@ -232,7 +288,7 @@ def strict_json_document(raw: bytes, *, label: str) -> JsonObject:
         raise SystemExit(f"{label} is not strict UTF-8 JSON: {error}") from error
     if not isinstance(payload, dict):
         raise SystemExit(f"{label} is not a JSON object")
-    return JsonObject(payload)
+    return JsonObject(cast(JsonDict, payload))
 
 
 def canonical_json_sha256(value: object) -> str:
@@ -249,11 +305,12 @@ def require_exact_keys(
         value = value.fields
     if not isinstance(value, dict):
         raise SystemExit(f"{label} is not an object")
-    keys = set(value)
+    mapping = cast(JsonDict, value)
+    keys = set(mapping)
     allowed = required | (optional or set())
     if not required <= keys or not keys <= allowed:
         raise SystemExit(f"{label} has missing or unknown fields")
-    return JsonObject(value)
+    return JsonObject(mapping)
 
 
 def safe_source_path(value: object) -> bool:
@@ -262,99 +319,162 @@ def safe_source_path(value: object) -> bool:
     return not any(part in {"", ".", ".."} for part in value.split("/"))
 
 
-def validate_transport(entry: JsonObject, *, asset: str) -> None:  # noqa: C901
-    """Validate the catalogue-v2 direct/multipart transport union."""
+def parse_catalogue_entry(entry: JsonObject, *, asset: str) -> CatalogueEntry:  # noqa: C901
+    """Validate the catalogue-v2 direct/multipart transport union into a typed record."""
     size_bytes = entry.get("size_bytes")
     if not positive_int(size_bytes) or size_bytes > MAX_ASSET_BYTES:
         raise SystemExit(f"catalogue row {asset} has invalid size_bytes")
-    if not valid_sha256(entry.get("sha256")):
+    sha = entry.get("sha256")
+    if not valid_sha256(sha) or not isinstance(sha, str):
         raise SystemExit(f"catalogue row {asset} has no valid sha256")
+    owner = entry.get("owner")
+    repo = entry.get("repo")
+    tag = entry.get("tag")
+    entry_asset = entry.get("asset")
     if any(
-        not isinstance(entry.get(field), str) or not entry[field]
-        for field in ("owner", "repo", "tag", "asset")
+        not isinstance(val, str) or not val for val in (owner, repo, tag, entry_asset)
     ):
         raise SystemExit(f"catalogue row {asset} has invalid identity fields")
+    assert (
+        isinstance(owner, str)
+        and isinstance(repo, str)
+        and isinstance(tag, str)
+        and isinstance(entry_asset, str)
+    )
 
-    urls = entry.get("urls") or []
-    parts = entry.get("parts") or []
+    urls_obj: object = entry.get("urls")
+    parts_obj: object = entry.get("parts")
+    urls: list[object] = (
+        cast(list[object], urls_obj) if isinstance(urls_obj, list) else []
+    )
+    parts: list[object] = (
+        cast(list[object], parts_obj) if isinstance(parts_obj, list) else []
+    )
+    if (urls_obj not in (None, []) and not isinstance(urls_obj, list)) or (
+        parts_obj not in (None, []) and not isinstance(parts_obj, list)
+    ):
+        raise SystemExit(f"catalogue row {asset} has invalid transport data")
     if bool(urls) == bool(parts):
         raise SystemExit(
             f"catalogue row {asset} must contain exactly one transport shape"
         )
     if urls:
-        if not isinstance(urls, list) or any(
-            not isinstance(url, str) or not url for url in urls
-        ):
+        if any(not isinstance(url, str) or not url for url in urls):
             raise SystemExit(f"catalogue row {asset} has invalid download URLs")
         if entry.get("source_path") is not None:
             raise SystemExit(f"catalogue row {asset} direct transport has source_path")
+        validated_urls: list[str] = []
         for url in urls:
-            validate_https_url(url, label=f"catalogue row {asset}")
-        return
+            validated_urls.append(
+                validate_https_url(url, label=f"catalogue row {asset}")
+            )
+        return CatalogueEntry(
+            owner=owner,
+            repo=repo,
+            tag=tag,
+            asset=entry_asset,
+            size_bytes=size_bytes,
+            sha256=sha,
+            urls=tuple(validated_urls),
+        )
 
-    if not isinstance(parts, list):
-        raise SystemExit(f"catalogue row {asset} has invalid multipart data")
     if len(parts) > MAX_PARTS:
         raise SystemExit(f"catalogue row {asset} has too many parts")
-    if entry.get("min_client_version") != CATALOGUE_CAPABILITY:
+    min_client_version = entry.get("min_client_version")
+    if min_client_version != CATALOGUE_CAPABILITY:
         raise SystemExit(
             f"catalogue row {asset} requires min_client_version {CATALOGUE_CAPABILITY}"
         )
-    if not safe_source_path(entry.get("source_path")):
+    source_path = entry.get("source_path")
+    if not safe_source_path(source_path) or not isinstance(source_path, str):
         raise SystemExit(f"catalogue row {asset} has invalid source_path")
     total_size = 0
-    for expected_number, part in enumerate(parts, start=1):
-        if not isinstance(part, dict):
+    parsed_parts: list[CataloguePart] = []
+    for expected_number, raw_part in enumerate(parts, start=1):
+        if not isinstance(raw_part, dict):
             raise SystemExit(f"catalogue row {asset} has invalid multipart data")
+        part = cast(JsonDict, raw_part)
         require_exact_keys(
             part,
             required={"number", "size_bytes", "sha256", "urls"},
             label=f"catalogue row {asset} part {expected_number}",
         )
-        part_number = part.get("number")
+        part_number: object = part.get("number")
         if (
             not isinstance(part_number, int)
             or isinstance(part_number, bool)
             or part_number != expected_number
         ):
             raise SystemExit(f"catalogue row {asset} has non-contiguous parts")
-        part_size = part.get("size_bytes")
+        part_size: object = part.get("size_bytes")
         if not positive_int(part_size) or part_size > MAX_PART_BYTES:
             raise SystemExit(
                 f"catalogue row {asset} part {expected_number} has invalid size_bytes"
             )
-        if not valid_sha256(part.get("sha256")):
+        part_sha = part.get("sha256")
+        if not valid_sha256(part_sha) or not isinstance(part_sha, str):
             raise SystemExit(
                 f"catalogue row {asset} part {expected_number} has no valid sha256"
             )
-        part_urls = part.get("urls") or []
+        part_urls_obj: object = part.get("urls")
         if (
-            not isinstance(part_urls, list)
-            or not part_urls
-            or any(not isinstance(url, str) or not url for url in part_urls)
+            not isinstance(part_urls_obj, list)
+            or not part_urls_obj
+            or any(
+                not isinstance(url, str) or not url
+                for url in cast(list[object], part_urls_obj)
+            )
         ):
             raise SystemExit(
                 f"catalogue row {asset} part {expected_number} has invalid URLs"
             )
-        for url in part_urls:
-            validate_https_url(
-                url, label=f"catalogue row {asset} part {expected_number}"
+        validated_part_urls: list[str] = []
+        for url in cast(list[object], part_urls_obj):
+            validated_part_urls.append(
+                validate_https_url(
+                    url, label=f"catalogue row {asset} part {expected_number}"
+                )
             )
+        parsed_parts.append(
+            CataloguePart(
+                number=part_number,
+                size_bytes=part_size,
+                sha256=part_sha,
+                urls=tuple(validated_part_urls),
+            )
+        )
         total_size += part_size
     if total_size != size_bytes:
         raise SystemExit(
             f"catalogue row {asset} multipart size mismatch: "
             f"expected {size_bytes}, got {total_size}"
         )
+    return CatalogueEntry(
+        owner=owner,
+        repo=repo,
+        tag=tag,
+        asset=entry_asset,
+        size_bytes=size_bytes,
+        sha256=sha,
+        parts=tuple(parsed_parts),
+        min_client_version=CATALOGUE_CAPABILITY,
+        source_path=source_path,
+    )
+
+
+def validate_transport(entry: JsonObject, *, asset: str) -> None:
+    """Validate the catalogue-v2 direct/multipart transport union."""
+    parse_catalogue_entry(entry, asset=asset)
 
 
 def select_entry(
     catalogue: JsonObject, *, tool: str, version: str, target: str
 ) -> JsonObject:
     expected = asset_name(tool, version, target)
-    entries = catalogue.get("entries")
-    if not isinstance(entries, list):
+    entries_obj: object = catalogue.get("entries")
+    if not isinstance(entries_obj, list):
         raise SystemExit("catalogue has no entries list")
+    entries = cast(list[JsonDict], entries_obj)
     matches = [entry for entry in entries if entry.get("asset") == expected]
     if len(matches) != 1:
         raise SystemExit(
@@ -372,7 +492,7 @@ def fetch_bytes(url: str, *, label: str) -> bytes:
     def read() -> bytes:
         request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
         with open_url(request, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
-            return response.read()
+            return cast(bytes, response.read())
 
     return retry_network(read, label=label)
 
@@ -457,9 +577,10 @@ def validate_publication_state(  # noqa: C901
 
     if not positive_int(state.get("published_at")):
         raise SystemExit("publication state has invalid published_at")
-    retained = state["retained_generations"]
-    if not isinstance(retained, list) or not retained:
+    retained_obj: object = state["retained_generations"]
+    if not isinstance(retained_obj, list) or not retained_obj:
         raise SystemExit("publication state has no retained generations")
+    retained = cast(list[object], retained_obj)
     retained_names: set[str] = set()
     for row in retained:
         retained_row = require_exact_keys(
@@ -478,13 +599,18 @@ def validate_publication_state(  # noqa: C901
     if generation not in retained_names:
         raise SystemExit("publication state does not retain its current generation")
 
-    assets = state["assets_by_sha256"]
-    logical_assets = state["logical_assets"]
-    part_index = state["parts_by_sha256"]
-    if not all(
-        isinstance(value, dict) for value in (assets, logical_assets, part_index)
+    assets_obj: object = state["assets_by_sha256"]
+    logical_assets_obj: object = state["logical_assets"]
+    part_index_obj: object = state["parts_by_sha256"]
+    if not (
+        isinstance(assets_obj, dict)
+        and isinstance(logical_assets_obj, dict)
+        and isinstance(part_index_obj, dict)
     ):
         raise SystemExit("publication state identity tables are invalid")
+    assets = cast(JsonDict, assets_obj)
+    logical_assets = cast(JsonDict, logical_assets_obj)
+    part_index = cast(JsonDict, part_index_obj)
 
     expected_part_index: dict[str, PartIdentity] = {}
     for asset_sha, raw_asset in assets.items():
@@ -500,7 +626,7 @@ def validate_publication_state(  # noqa: C901
         )
         asset_size = published.get("size_bytes")
         target_bytes = published_partitioner.get("target_bytes")
-        parts = published.get("parts")
+        parts_list_obj: object = published.get("parts")
         if (
             not valid_sha256(asset_sha)
             or not positive_int(asset_size)
@@ -508,13 +634,14 @@ def validate_publication_state(  # noqa: C901
             or published_partitioner.get("version") != 1
             or not positive_int(target_bytes)
             or target_bytes > MAX_PART_BYTES
-            or not isinstance(parts, list)
-            or not parts
-            or len(parts) > MAX_PARTS
+            or not isinstance(parts_list_obj, list)
+            or not parts_list_obj
+            or len(cast(list[object], parts_list_obj)) > MAX_PARTS
         ):
             raise SystemExit(f"publication asset {asset_sha} is invalid")
+        parts_list = cast(list[object], parts_list_obj)
         total_size = 0
-        for expected_number, raw_part in enumerate(parts, start=1):
+        for expected_number, raw_part in enumerate(parts_list, start=1):
             part = require_exact_keys(
                 raw_part,
                 required={"number", "sha256", "size_bytes", "path", "git_blob"},
@@ -528,8 +655,8 @@ def validate_publication_state(  # noqa: C901
                 or not valid_sha256(part_sha)
                 or not positive_int(part_size)
                 or part_size > MAX_PART_BYTES
-                or (expected_number < len(parts) and part_size != target_bytes)
-                or (expected_number == len(parts) and part_size > target_bytes)
+                or (expected_number < len(parts_list) and part_size != target_bytes)
+                or (expected_number == len(parts_list) and part_size > target_bytes)
                 or part.get("path") != expected_path
                 or not valid_git_object(part.get("git_blob"))
             ):
@@ -574,11 +701,10 @@ def validate_publication_state(  # noqa: C901
         )
         oid = logical.get("source_oid_sha256")
         size = logical.get("source_size_bytes")
-        provenance = logical.get("provenance")
-        published = assets.get(oid)
+        provenance_obj: object = logical.get("provenance")
+        published_obj: object = assets.get(str(oid)) if isinstance(oid, str) else None
         if (
-            not isinstance(logical_key, str)
-            or not logical_key
+            not logical_key
             or not safe_source_path(logical.get("source_path"))
             or not isinstance(logical.get("asset"), str)
             or not logical["asset"]
@@ -586,11 +712,14 @@ def validate_publication_state(  # noqa: C901
             or not valid_sha256(logical.get("metadata_fingerprint"))
             or not positive_int(size)
             or size > MAX_ASSET_BYTES
-            or not isinstance(provenance, dict)
-            or not provenance
-            or any(not isinstance(key, str) or not key for key in provenance)
-            or not isinstance(published, dict)
-            or published.get("size_bytes") != size
+            or not isinstance(provenance_obj, dict)
+            or not provenance_obj
+            or any(
+                not isinstance(key, str) or not key
+                for key in cast(dict[object, object], provenance_obj)
+            )
+            or not isinstance(published_obj, dict)
+            or cast(JsonDict, published_obj).get("size_bytes") != size
         ):
             raise SystemExit(f"publication logical asset {logical_key!r} is invalid")
         logical_oids.add(str(oid))
@@ -599,10 +728,11 @@ def validate_publication_state(  # noqa: C901
 
 
 def bind_catalogue_entries(catalogue: JsonObject, state: JsonObject) -> None:  # noqa: C901
-    entries = catalogue.get("entries")
-    logical_assets = state["logical_assets"]
-    if not isinstance(entries, list):
+    entries_obj: object = catalogue.get("entries")
+    logical_assets = cast(JsonDict, state["logical_assets"])
+    if not isinstance(entries_obj, list):
         raise SystemExit("catalogue has no entries list")
+    entries = cast(list[object], entries_obj)
     source_paths: set[str] = set()
     logical_keys: set[str] = set()
     logical_rows: set[AssetIdentity] = set()
@@ -636,7 +766,7 @@ def bind_catalogue_entries(catalogue: JsonObject, state: JsonObject) -> None:  #
             raise SystemExit(f"catalogue row {asset} duplicates a logical identity")
         logical_rows.add(identity)
 
-        urls = entry.get("urls") or []
+        urls: list[str] = cast(list[str], entry.get("urls") or [])
         if urls:
             for url in urls:
                 if url in direct_urls or url in part_urls:
@@ -646,10 +776,10 @@ def bind_catalogue_entries(catalogue: JsonObject, state: JsonObject) -> None:  #
                 direct_urls.add(url)
             continue
 
-        for part in entry["parts"]:
+        for part in cast(list[JsonDict], entry["parts"]):
             part_identity = PartIdentity(int(part["size_bytes"]), str(part["sha256"]))
             local_urls: set[str] = set()
-            for url in part["urls"]:
+            for url in cast(list[str], part["urls"]):
                 if url in local_urls or url in direct_urls:
                     raise SystemExit(
                         f"catalogue row {asset} duplicates a transport URL"
@@ -668,9 +798,10 @@ def bind_catalogue_entries(catalogue: JsonObject, state: JsonObject) -> None:  #
         logical_key = "\0".join(
             (identity.owner, identity.repo, identity.tag, identity.asset)
         )
-        logical = logical_assets.get(logical_key)
-        if not isinstance(logical, dict):
+        logical_obj: object = logical_assets.get(logical_key)
+        if not isinstance(logical_obj, dict):
             raise SystemExit(f"publication state does not bind catalogue row {asset}")
+        logical = cast(JsonDict, logical_obj)
         logical_asset = logical.get("asset")
         provenance = logical.get("provenance")
         identity_matches = asset == logical_asset or (
@@ -747,7 +878,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_one_of(urls: list[object], expected: str, output: Path) -> str:
+def download_one_of(urls: Sequence[object], expected: str, output: Path) -> str:
     """Download one verified object, retrying availability failures by mirror."""
     last_error: SystemExit | None = None
     for raw_url in urls:
@@ -780,34 +911,35 @@ def download_one_of(urls: list[object], expected: str, output: Path) -> str:
     raise SystemExit("catalogued asset has no download URL")
 
 
-def download_verified(entry: JsonObject, output: Path) -> None:
-    asset = str(entry.get("asset") or output.name)
-    validate_transport(entry, asset=asset)
-    expected = str(entry["sha256"]).lower()
+def download_verified(entry: CatalogueEntry | JsonObject, output: Path) -> None:
+    if isinstance(entry, JsonObject):
+        asset = str(entry.get("asset") or output.name)
+        typed_entry = parse_catalogue_entry(entry, asset=asset)
+    else:
+        typed_entry = entry
+    expected = typed_entry.sha256.lower()
     if not valid_sha256(expected):
-        raise SystemExit(f"catalogue row {asset} has no valid sha256")
-    expected_size = int(entry["size_bytes"])
+        raise SystemExit(f"catalogue row {typed_entry.asset} has no valid sha256")
+    expected_size = typed_entry.size_bytes
     temporary = output.with_suffix(output.suffix + ".part")
     part_paths: list[Path] = []
 
     try:
-        urls = entry.get("urls") or []
-        if urls:
-            download_one_of(urls, expected, temporary)
+        if typed_entry.urls:
+            download_one_of(typed_entry.urls, expected, temporary)
         else:
             with temporary.open("wb") as assembled:
-                for part in entry["parts"]:
-                    number = int(part["number"])
-                    part_path = output.with_name(f"{output.name}.part-{number:04d}")
-                    part_paths.append(part_path)
-                    download_one_of(
-                        part["urls"], str(part["sha256"]).lower(), part_path
+                for part in typed_entry.parts:
+                    part_path = output.with_name(
+                        f"{output.name}.part-{part.number:04d}"
                     )
+                    part_paths.append(part_path)
+                    download_one_of(part.urls, part.sha256.lower(), part_path)
                     actual_size = part_path.stat().st_size
-                    if actual_size != part["size_bytes"]:
+                    if actual_size != part.size_bytes:
                         raise SystemExit(
-                            f"catalogued part {number} size mismatch: expected "
-                            f"{part['size_bytes']}, got {actual_size}"
+                            f"catalogued part {part.number} size mismatch: expected "
+                            f"{part.size_bytes}, got {actual_size}"
                         )
                     with part_path.open("rb") as part_input:
                         shutil.copyfileobj(part_input, assembled)
@@ -839,6 +971,9 @@ def safe_member(name: str) -> bool:
 
 
 def executable_name(tool: str, target: str) -> str:
+    parsed = try_parse_target_triple(target)
+    if parsed is not None:
+        return f"{tool}{parsed.exe_suffix}"
     return f"{tool}.exe" if "-windows-" in target else tool
 
 
@@ -1041,7 +1176,7 @@ def main() -> int:
     )
     print(
         json.dumps(
-            {"target": args.target, "tools": [asdict(item) for item in result]},
+            {"target": args.target, "tools": [item.to_payload() for item in result]},
             sort_keys=True,
         )
     )

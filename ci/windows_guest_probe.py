@@ -16,6 +16,8 @@ Modes:
 * ``delete-artifact`` removes the run's disk artifact once restore finished.
 """
 
+# pyright: strict
+
 # No ``from __future__ import annotations``: ci/winvm_lane.py loads this file by
 # path without registering it in sys.modules, which dataclasses cannot resolve
 # string annotations against.
@@ -36,6 +38,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
@@ -48,7 +51,7 @@ from _tools import (  # noqa: E402
     Revision,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -513,30 +516,38 @@ def _summary_rows(record: Emitting | HostInfo) -> list[SummaryRow]:
 # stringly: edge
 def _capability_value(raw: object) -> CapabilityValue:
     if isinstance(raw, dict) and "accelerated" in raw:
-        adapters = raw.get("adapters")
-        if adapters is None:
+        raw_map = cast(dict[str, Any], raw)
+        adapters_obj: object = raw_map.get("adapters")
+        adapters: tuple[object, ...] | list[object]
+        if adapters_obj is None:
             adapters = ()
-        elif isinstance(adapters, (str, bytes)):
-            adapters = (adapters,)
+        elif isinstance(adapters_obj, (str, bytes)):
+            adapters = (adapters_obj,)
+        elif isinstance(adapters_obj, list):
+            adapters = cast(list[object], adapters_obj)
+        else:
+            adapters = (adapters_obj,)
+        accel = raw_map.get("accelerated")
         return GpuRendering(
-            accelerated=raw.get("accelerated"),
+            accelerated=accel if isinstance(accel, bool) else None,
             adapters=tuple(str(adapter) for adapter in adapters),
         )
     if raw is None or isinstance(raw, (str, bool, int, float)):
         return raw
-    return str(raw)
+    return str(cast(object, raw))
 
 
 def _nextest_from_json(raw: object) -> NextestResult:
     if not isinstance(raw, dict) or not raw:
         return NEXTEST_NOT_RUN
+    raw_map = cast(dict[str, Any], raw)
     return NextestResult(
-        emit=tuple(key for key in NEXTEST_KEYS if key in raw),
-        status=parse_nextest_status(raw.get("status")),
-        exit_code=raw.get("exit_code"),
-        run=raw.get("run"),
-        passed=raw.get("passed"),
-        failed=raw.get("failed"),
+        emit=tuple(key for key in NEXTEST_KEYS if key in raw_map),
+        status=parse_nextest_status(raw_map.get("status")),
+        exit_code=raw_map.get("exit_code"),
+        run=raw_map.get("run"),
+        passed=raw_map.get("passed"),
+        failed=raw_map.get("failed"),
     )
 
 
@@ -544,11 +555,12 @@ def _guest_from_json(data: object) -> GuestResult | None:
     """Parse the guest's result document; empty or non-object means no result."""
     if not isinstance(data, dict) or not data:
         return None
-    raw_caps = data.get("capabilities")
-    caps = raw_caps if isinstance(raw_caps, dict) else {}
+    data_map = cast(dict[str, Any], data)
+    raw_caps: object = data_map.get("capabilities")
+    caps = cast(dict[str, object], raw_caps) if isinstance(raw_caps, dict) else {}
     return GuestResult(
-        error=str(data.get("error") or "")[:500],
-        nextest=_nextest_from_json(data.get("nextest")),
+        error=str(data_map.get("error") or "")[:500],
+        nextest=_nextest_from_json(data_map.get("nextest")),
         capabilities=GuestCapabilities(
             **{
                 name: _capability_value(caps[name])
@@ -561,17 +573,21 @@ def _guest_from_json(data: object) -> GuestResult | None:
 
 def _manifest_from_json(data: object) -> CacheManifest:
     """The budget numbers from an ownership manifest, zeros when absent."""
-    budget = data.get("budget") if isinstance(data, dict) else None
-    if not isinstance(budget, dict):
+    budget_obj: object = (
+        cast(dict[str, Any], data).get("budget") if isinstance(data, dict) else None
+    )
+    if not isinstance(budget_obj, dict):
         return CacheManifest()
-    families = budget.get("families")
-    if not isinstance(families, dict):
-        families = {}
+    budget = cast(dict[str, Any], budget_obj)
+    families_obj: object = budget.get("families")
+    families = (
+        cast(dict[str, object], families_obj) if isinstance(families_obj, dict) else {}
+    )
     return CacheManifest(
         total_max_bytes=int(budget.get("total_max_bytes") or 0),
         fail_total_bytes=int(budget.get("fail_total_bytes") or 0),
         family_max_bytes=tuple(
-            int(family.get("max_bytes") or 0)
+            int(cast(dict[str, Any], family).get("max_bytes") or 0)
             for family in families.values()
             if isinstance(family, dict)
         ),
@@ -929,7 +945,7 @@ def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
 
 def _log_events(log: str) -> list[LogEvent]:
     """Host timestamp and lowercased message for each `docker logs -t` line."""
-    events = []
+    events: list[LogEvent] = []
     for line in log.splitlines():
         try:
             timestamp, message = line.split(" ", 1)
@@ -1317,9 +1333,11 @@ def _load_manifest(path: Path) -> CacheManifest:
         # pylint: disable-next=import-outside-toplevel
         import cache_families
 
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data: object = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            data = cache_families.with_budget(data)
+            data = cache_families.with_budget(
+                cache_families.JsonMap(cast(dict[str, Any], data))
+            )
     except (ImportError, OSError, ValueError):
         return CacheManifest()
     return _manifest_from_json(data)

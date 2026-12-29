@@ -447,7 +447,7 @@ pub async fn ensure_msvc_env_for_native_in(
                 .await
                 .map_err(|download_err| MsvcDetectionError::HostAndDownloadFailed {
                     host_reason: reason.to_string(),
-                    download_error: download_err,
+                    download_error: download_err.to_string(),
                 })?;
             let cl_exe = crate::fetch::msvc_toolset::cl_exe(&bundle_root);
             if !cl_exe.is_file() {
@@ -509,15 +509,11 @@ pub async fn probe_host_toolset() -> HostProbeOutcome {
 /// Materialize the soldr-managed MSVC bundle (soldr#2292) for the
 /// current host and return its root. Thin wrapper over
 /// `soldr_fetch::fetch::msvc_toolset::ensure_msvc_bundle` that resolves
-/// `SoldrPaths` and stringifies the error, since [`MsvcDetectionError`]
-/// carries download failures as `String` (it lives in soldr-cli, which
-/// depends on soldr-fetch's `SoldrError` only transitively here).
-async fn download_managed_msvc_bundle() -> Result<PathBuf, String> {
-    let paths = crate::core::SoldrPaths::new().map_err(|e| e.to_string())?;
+/// `SoldrPaths`.
+async fn download_managed_msvc_bundle() -> Result<PathBuf, crate::core::SoldrError> {
+    let paths = crate::core::SoldrPaths::new()?;
     let host = crate::fetch::cmake_tools::current_host_triple();
-    crate::fetch::msvc_toolset::ensure_msvc_bundle(&paths, host)
-        .await
-        .map_err(|e| e.to_string())
+    crate::fetch::msvc_toolset::ensure_msvc_bundle(&paths, host).await
 }
 
 /// Walk from `cwd` up to the filesystem root looking for a cargo
@@ -664,7 +660,8 @@ pub fn vswhere_path() -> PathBuf {
     if let Some(p) = soldr_core::core::EnvKey::SoldrVswhere.get_os() {
         return PathBuf::from(p);
     }
-    let pf86 = std::env::var_os("ProgramFiles(x86)")
+    let pf86 = soldr_core::core::EnvKey::ProgramFilesX86
+        .get_os()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
     pf86.join("Microsoft Visual Studio")
@@ -717,8 +714,11 @@ fn probe_windows_sdk() -> Result<(PathBuf, String), MsvcDetectionError> {
         return Ok((root, version));
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for env_name in ["ProgramFiles(x86)", "ProgramFiles"] {
-        if let Some(pf) = std::env::var_os(env_name) {
+    for env_key in [
+        soldr_core::core::EnvKey::ProgramFilesX86,
+        soldr_core::core::EnvKey::ProgramFiles,
+    ] {
+        if let Some(pf) = env_key.get_os() {
             candidates.push(PathBuf::from(pf).join("Windows Kits").join("10"));
         }
     }

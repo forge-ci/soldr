@@ -12,7 +12,10 @@
 //! shim digest in `CARGO_TARGET_*_LINKER` also gives the wrapper cache a
 //! stable identity for its exact content.
 
-use crate::core::{CommandTargetEnvExt as _, EnvFamily, SoldrError, SoldrPaths, TargetEnvKey};
+use crate::core::{
+    CommandTargetEnvExt as _, Env, EnvFamily, Os, SoldrError, SoldrPaths, TargetEnvKey, TargetSpec,
+    TargetTriple,
+};
 use kernal_api::hash::Sha256Hasher;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -185,43 +188,10 @@ pub use crate::linker_project::{
     ProjectLinkerSelection, ReldCargoConfig,
 };
 
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
-pub(crate) fn target_kind(target: &str) -> TargetKind {
-    if let Ok(parsed) = crate::core::TargetTriple::parse_ignoring_glibc_floor(target) {
-        if parsed.is_windows_msvc() {
-            return TargetKind::WindowsMsvc;
-        }
-        if parsed.is_windows_gnu() {
-            return TargetKind::WindowsGnu;
-        }
-        if parsed.is_darwin() {
-            return TargetKind::Apple;
-        }
-        if parsed.is_linux() {
-            return TargetKind::Linux;
-        }
-    }
-    // Edge fallback for non-canonical triples (e.g. 32-bit, iOS, armv7).
-    if target.contains("-windows-msvc") {
-        TargetKind::WindowsMsvc
-    } else if target.contains("-windows-gnu") {
-        TargetKind::WindowsGnu
-    } else if target.contains("-apple-") || target.contains("-darwin") {
-        TargetKind::Apple
-    } else if target.contains("-linux-") {
-        TargetKind::Linux
-    } else {
-        TargetKind::Other
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TargetKind {
-    Linux,
-    Apple,
-    WindowsMsvc,
-    WindowsGnu,
-    Other,
+/// Whether `target` drives its linker through a `clang` driver shim
+/// (Linux ELF and Apple Mach-O targets).
+pub(crate) fn target_uses_clang_driver(target: TargetTriple) -> bool {
+    target.is_linux() || target.is_darwin()
 }
 
 /// Resolve a `LinkerChoice` plus an active target triple into the env
@@ -239,32 +209,39 @@ pub fn resolve_for_target(
 
 /// Same as [`resolve_for_target`] but with the reld-on-PATH probe injected so
 /// tests can exercise both branches of `fast`.
-#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn resolve_for_target_with_probe(
     choice: LinkerChoice,
     target: &str,
     reld_present: &dyn Fn() -> bool,
 ) -> Result<LinkerInjection, SoldrError> {
-    let kind = target_kind(target);
+    let parsed = TargetTriple::parse_ignoring_glibc_floor(target).ok();
+    resolve_for_parsed_target(choice, parsed, target, reld_present)
+}
+
+fn resolve_for_parsed_target(
+    choice: LinkerChoice,
+    parsed: Option<TargetTriple>,
+    display_target: &str,
+    reld_present: &dyn Fn() -> bool,
+) -> Result<LinkerInjection, SoldrError> {
+    let family = parsed.map(|t| (t.os, t.env));
     match choice {
         LinkerChoice::Default | LinkerChoice::Ld => Ok(LinkerInjection::none()),
-        LinkerChoice::Mold => match kind {
-            TargetKind::Linux => Ok(LinkerInjection::clang_with_fuse("mold")),
+        LinkerChoice::Mold => match family {
+            Some((Os::Linux, _)) => Ok(LinkerInjection::clang_with_fuse("mold")),
             _ => Err(SoldrError::Other(format!(
-                "mold is not supported on `{target}`; use 'fast' for a portable fallback"
+                "mold is not supported on `{display_target}`; use 'fast' for a portable fallback"
             ))),
         },
-        LinkerChoice::RustLld => match kind {
-            TargetKind::WindowsMsvc => Ok(LinkerInjection::rust_lld_msvc()),
+        LinkerChoice::RustLld => match family {
+            Some((Os::Windows, Env::Msvc)) => Ok(LinkerInjection::rust_lld_msvc()),
             // Apple clang only accepts `-fuse-ld=lld` when the toolchain has
             // wired up a `ld64.lld` shim, and stock macOS toolchains do not.
             // Injecting `-fuse-ld=lld` breaks even `cc-rs` build-script
             // compilations (issue #509). Fall back to the platform default
             // linker silently on Apple targets.
-            TargetKind::Apple => Ok(LinkerInjection::apple_fast_linker()),
-            TargetKind::Linux | TargetKind::WindowsGnu | TargetKind::Other => {
-                Ok(LinkerInjection::clang_with_fuse("lld"))
-            }
+            Some((Os::MacOs, _)) => Ok(LinkerInjection::apple_fast_linker()),
+            _ => Ok(LinkerInjection::clang_with_fuse("lld")),
         },
         // reld is the explicit choice (`SOLDR_LINKER=reld`): no probe, the
         // caller asked for reld specifically. On Linux its native ELF backend
@@ -278,10 +255,8 @@ pub fn resolve_for_target_with_probe(
         // to translate (reld#192); clang turns them into raw ld64 argv and
         // supplies the SDK. On Windows reld bridges to lld-link, which takes
         // rustc's MSVC argv directly, so the bare `reld` injection is right.
-        LinkerChoice::Reld => match kind {
-            TargetKind::Linux | TargetKind::Apple => {
-                Ok(LinkerInjection::clang_with_ld_path("reld"))
-            }
+        LinkerChoice::Reld => match family {
+            Some((Os::Linux | Os::MacOs, _)) => Ok(LinkerInjection::clang_with_ld_path("reld")),
             _ => Ok(LinkerInjection::reld()),
         },
         // `Fast` is the automatic/default choice (soldr#3262): prefer reld,
@@ -289,22 +264,22 @@ pub fn resolve_for_target_with_probe(
         // it and fall back to the prior per-platform fast linker rather than
         // failing the link with `invalid linker name in argument
         // '--ld-path=reld'`.
-        LinkerChoice::Fast => match kind {
-            TargetKind::Linux => {
+        LinkerChoice::Fast => match family {
+            Some((Os::Linux, _)) => {
                 if reld_present() {
                     Ok(LinkerInjection::clang_with_ld_path("reld"))
                 } else {
                     Ok(LinkerInjection::clang_with_fuse("lld"))
                 }
             }
-            TargetKind::WindowsMsvc => {
+            Some((Os::Windows, Env::Msvc)) => {
                 if reld_present() {
                     Ok(LinkerInjection::reld())
                 } else {
                     Ok(LinkerInjection::rust_lld_msvc())
                 }
             }
-            TargetKind::Apple => {
+            Some((Os::MacOs, _)) => {
                 if reld_present() {
                     // Same `darwin-cc` constraint as the explicit arm above.
                     Ok(LinkerInjection::clang_with_ld_path("reld"))
@@ -312,7 +287,7 @@ pub fn resolve_for_target_with_probe(
                     Ok(LinkerInjection::apple_fast_linker())
                 }
             }
-            TargetKind::WindowsGnu => {
+            Some((Os::Windows, Env::Gnu)) => {
                 if reld_present() {
                     Ok(LinkerInjection::reld())
                 } else {
@@ -321,7 +296,7 @@ pub fn resolve_for_target_with_probe(
                     Ok(LinkerInjection::none())
                 }
             }
-            TargetKind::Other => {
+            None | Some((Os::Windows, Env::Musl | Env::None)) => {
                 if reld_present() {
                     Ok(LinkerInjection::reld())
                 } else {
@@ -400,8 +375,9 @@ pub async fn apply_pep517_override(
     let rustflags_key = EnvFamily::CargoTargetRustflags.with_segment(&prefix);
     let mut injected_env = Vec::new();
 
+    let target_spec = TargetSpec::from_stored(target);
     let cache_key = if automatic_fast && injection != LinkerInjection::default() {
-        pep517_fallback_key(target, &injection)
+        pep517_fallback_key(&target_spec, &injection)
     } else {
         None
     };
@@ -549,7 +525,7 @@ pub(crate) fn target_config_value_in_files(
     None
 }
 
-fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<String> {
+fn pep517_fallback_key(target: &TargetSpec, injection: &LinkerInjection) -> Option<String> {
     let rustc = crate::core::EnvKey::Rustc
         .get_os()
         .unwrap_or_else(|| OsStr::new("rustc").to_os_string());
@@ -567,7 +543,7 @@ fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<Stri
 
     let mut hasher = Sha256Hasher::new();
     hash_field(&mut hasher, b"schema", b"pep517-linker-fallback-v1");
-    hash_field(&mut hasher, b"target", target.as_bytes());
+    hash_field(&mut hasher, b"target", target.as_str().as_bytes());
     hash_field(
         &mut hasher,
         b"injection",
@@ -753,19 +729,19 @@ fn builds_a_proc_macro(args: &[String]) -> bool {
 
 /// The target this invocation compiles for: an explicit `--target`, else the
 /// host.
-fn effective_target(args: &[String], host: &str) -> String {
+fn effective_target(args: &[String], host: &str) -> TargetSpec {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if let Some(value) = arg.strip_prefix("--target=") {
-            return value.to_string();
+            return TargetSpec::from_stored(value);
         }
         if arg == "--target" {
             if let Some(value) = iter.next() {
-                return value.clone();
+                return TargetSpec::from_stored(value);
             }
         }
     }
-    host.to_string()
+    TargetSpec::from_stored(host)
 }
 
 /// Drop an injected `-C linker=rust-lld` / `-C linker=reld` when this
@@ -789,8 +765,9 @@ fn effective_target(args: &[String], host: &str) -> String {
 /// for every derive crate.
 pub fn strip_fast_linker_for_proc_macro<'a>(args: &'a [String], host: &str) -> Cow<'a, [String]> {
     if !builds_a_proc_macro(args)
-        || !crate::core::TargetTriple::from_triple(&effective_target(args, host))
-            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+        || !effective_target(args, host)
+            .as_known()
+            .is_some_and(|t| t.is_windows_msvc())
     {
         return Cow::Borrowed(args);
     }

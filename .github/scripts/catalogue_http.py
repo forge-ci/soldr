@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared fail-closed HTTP policy and origin list for soldr-toolchain consumers."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import http.client
@@ -10,11 +12,11 @@ import urllib.error
 import urllib.request
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Mapping, TextIO, TypeVar
+from typing import Any, Callable, Mapping, TextIO, TypeVar, cast
 from urllib.parse import urlsplit, urlunsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 MAX_URL_BYTES = 8192
@@ -163,24 +165,30 @@ def parse_redirect_manifest(raw: bytes) -> list[str] | None:
     if len(raw) > MAX_REDIRECT_BODY_BYTES:
         return None
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        raw_payload: object = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(payload, dict):
+    if not isinstance(raw_payload, dict):
         return None
+    payload = cast(dict[str, object], raw_payload)
     schema = payload.get("schema_version")
     if isinstance(schema, bool) or schema != 1:
         return None
-    toolchain = payload.get("toolchain")
-    origins = toolchain.get("origins") if isinstance(toolchain, dict) else None
-    if not isinstance(origins, list) or not origins:
+    toolchain_obj = payload.get("toolchain")
+    origins_obj = (
+        cast(dict[str, object], toolchain_obj).get("origins")
+        if isinstance(toolchain_obj, dict)
+        else None
+    )
+    if not isinstance(origins_obj, list) or not origins_obj:
         return None
+    origins = cast(list[object], origins_obj)
     if len(origins) > MAX_REDIRECT_ORIGINS:
         return None
     accepted: list[str] = []
-    for origin in origins:
+    for origin_obj in origins:
         try:
-            validate_https_url(origin, label="redirect origin")
+            origin = validate_https_url(origin_obj, label="redirect origin")
         except SystemExit:
             return None
         parsed = urlsplit(origin)
@@ -205,7 +213,7 @@ def fetch_redirect_origins(url: str) -> list[str] | None:
     try:
         request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
         with open_url(request, timeout=REDIRECT_TIMEOUT_SECS) as response:
-            raw = response.read(MAX_REDIRECT_BODY_BYTES + 1)
+            raw: bytes = response.read(MAX_REDIRECT_BODY_BYTES + 1)
     except (SystemExit, OSError, ValueError, http.client.HTTPException):
         return None
     return parse_redirect_manifest(raw)

@@ -214,7 +214,7 @@ fn sweep_stale_scratch(paths: &SoldrPaths, now_ms: i64) -> u64 {
         }
         let path = entry.path();
         let outcome = if metadata.is_dir() {
-            std::fs::remove_dir_all(&path)
+            crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path)
         } else {
             std::fs::remove_file(&path)
         };

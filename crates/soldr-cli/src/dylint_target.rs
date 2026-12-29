@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::core::rustup_home_lock::RustupHomeGuard;
-use crate::core::SoldrError;
+use crate::core::{SoldrError, TargetSpec, TargetTriple};
 use crate::dylint_toolchain_readiness::{dylint_toolchain_readiness_at, DylintToolchainReadiness};
 
 pub(crate) fn requested_targets(args: &[String]) -> Result<Vec<String>, SoldrError> {
@@ -48,8 +48,12 @@ fn parse_targets(args: &[String], strict: bool) -> Result<Vec<String>, SoldrErro
                     "Dylint --target requires a target triple".into(),
                 ));
             }
-            if !targets.iter().any(|existing| existing == target) {
-                targets.push(target.to_string());
+            let spec =
+                TargetSpec::parse(target).map_err(|error| SoldrError::InvalidConfiguration {
+                    message: format!("invalid Dylint --target `{target}`: {error}"),
+                })?;
+            if !targets.iter().any(|existing| existing == spec.as_str()) {
+                targets.push(spec.triple());
             }
         } else if strict {
             return Err(SoldrError::Other(format!(
@@ -71,6 +75,15 @@ pub(crate) fn ensure_targets(channel: &str, targets: &[String]) -> Result<(), So
     })
 }
 
+fn target_matches_host(target: &TargetSpec, host: Option<TargetTriple>, host_raw: &str) -> bool {
+    if let Some(host_triple) = host {
+        if let Ok(parsed) = TargetTriple::parse_ignoring_glibc_floor(target.as_str()) {
+            return parsed == host_triple;
+        }
+    }
+    target.as_str() == host_raw
+}
+
 fn ensure_targets_at<F>(
     home: &Path,
     channel: &str,
@@ -80,53 +93,61 @@ fn ensure_targets_at<F>(
 where
     F: FnOnce(&RustupHomeGuard, &[String]) -> Result<i32, SoldrError>,
 {
-    let host = crate::pyo3_detect::host_triple();
-    let mut missing = Vec::new();
-    let ready_dir = ready_toolchain_dir(home, channel, "").ok();
-    for target in targets {
-        if target == host || missing.iter().any(|existing| existing == target) {
+    let host_raw = crate::pyo3_detect::host_triple();
+    let host_triple = TargetTriple::from_triple(host_raw).ok();
+    let mut missing: Vec<TargetSpec> = Vec::new();
+    let ready_dir = ready_toolchain_dir(home, channel, None).ok();
+    for raw in targets {
+        let spec = TargetSpec::parse(raw).map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("invalid Dylint target `{raw}`: {error}"),
+        })?;
+        if target_matches_host(&spec, host_triple, host_raw)
+            || missing.iter().any(|existing| existing == &spec)
+        {
             continue;
         }
         if let Some(dir) = ready_dir.as_deref() {
-            if target_std_complete(dir, target) {
+            if target_std_complete(dir, &spec) {
                 continue;
             }
         }
-        missing.push(target.clone());
+        missing.push(spec);
     }
     if missing.is_empty() {
         return Ok(());
     }
     if missing.len() == 1 {
         let single = &missing[0];
+        let single_arg = single.triple();
         return ensure_target_at(home, channel, single, |guard| {
-            install_batch(guard, std::slice::from_ref(single))
+            install_batch(guard, std::slice::from_ref(&single_arg))
         });
     }
     // Multiple targets missing: acquire the home-wide rustup lock once and
     // install all still-missing targets in a single `rustup target add` call
     // so rustup downloads and unpacks them concurrently (soldr#4519).
     with_dylint_rustup_lock(home, "install Dylint rustup targets", |guard| {
-        let toolchain_dir = ready_toolchain_dir(guard.home(), channel, &missing[0])?;
-        let to_install: Vec<String> = missing
+        let toolchain_dir = ready_toolchain_dir(guard.home(), channel, Some(&missing[0]))?;
+        let to_install: Vec<TargetSpec> = missing
             .iter()
-            .filter(|target| !target_std_installed(&toolchain_dir, target))
+            .filter(|target| !target_std_installed(&toolchain_dir, target.as_str()))
             .cloned()
             .collect();
         if !to_install.is_empty() {
+            let install_args: Vec<String> = to_install.iter().map(TargetSpec::triple).collect();
             eprintln!(
                 "soldr: installing Dylint rust-std for {} on {channel}",
-                to_install.join(", ")
+                install_args.join(", ")
             );
-            let code = install_batch(guard, &to_install)?;
+            let code = install_batch(guard, &install_args)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "rustup failed to install rust-std for Dylint targets {} on {channel} (exit {code})",
-                    to_install.join(", ")
+                    install_args.join(", ")
                 )));
             }
             for target in &to_install {
-                if !target_std_installed(&toolchain_dir, target) {
+                if !target_std_installed(&toolchain_dir, target.as_str()) {
                     return Err(SoldrError::Other(format!(
                         "rustup reported success but rust-std for Dylint target {target} is missing from {} ({channel})",
                         toolchain_dir.display()
@@ -165,16 +186,16 @@ fn is_stamped_lower_toolchain(toolchain_dir: &Path) -> bool {
 /// lock-free fast path trusts only this marker (or a stamped read-only lower),
 /// so it can never observe a partially extracted rust-std as warm (soldr#4317,
 /// soldr#4612).
-fn complete_marker(toolchain_dir: &Path, target: &str) -> std::path::PathBuf {
+fn complete_marker(toolchain_dir: &Path, target: &TargetSpec) -> std::path::PathBuf {
     toolchain_dir
         .join("lib/rustlib")
-        .join(target)
+        .join(target.as_str())
         .join(".soldr-dylint-std-complete")
 }
 
-fn target_std_complete(toolchain_dir: &Path, target: &str) -> bool {
+fn target_std_complete(toolchain_dir: &Path, target: &TargetSpec) -> bool {
     (complete_marker(toolchain_dir, target).is_file() || is_stamped_lower_toolchain(toolchain_dir))
-        && target_std_installed(toolchain_dir, target)
+        && target_std_installed(toolchain_dir, target.as_str())
 }
 
 fn is_readonly_marker_error(err: &std::io::Error) -> bool {
@@ -184,7 +205,7 @@ fn is_readonly_marker_error(err: &std::io::Error) -> bool {
     )
 }
 
-fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Result<()> {
+fn publish_complete_marker(toolchain_dir: &Path, target: &TargetSpec) -> std::io::Result<()> {
     if is_stamped_lower_toolchain(toolchain_dir) {
         return Ok(());
     }
@@ -210,13 +231,16 @@ fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Resul
 fn ready_toolchain_dir(
     home: &Path,
     channel: &str,
-    target: &str,
+    target: Option<&TargetSpec>,
 ) -> Result<std::path::PathBuf, SoldrError> {
     match dylint_toolchain_readiness_at(home, channel) {
         DylintToolchainReadiness::Ready { directory, .. } => Ok(directory),
-        other => Err(SoldrError::Other(format!(
-            "Dylint nightly {channel} is not ready for target {target}: {other:?}"
-        ))),
+        other => {
+            let target_label = target.map_or("", TargetSpec::as_str);
+            Err(SoldrError::Other(format!(
+                "Dylint nightly {channel} is not ready for target {target_label}: {other:?}"
+            )))
+        }
     }
 }
 
@@ -247,14 +271,14 @@ fn sanitize_lock_component(value: &str) -> String {
 fn ensure_target_at<F>(
     home: &Path,
     channel: &str,
-    target: &str,
+    target: &TargetSpec,
     install: F,
 ) -> Result<(), SoldrError>
 where
     F: FnOnce(&RustupHomeGuard) -> Result<i32, SoldrError>,
 {
     // Lock-free fast path: a published marker means a complete install.
-    if let Ok(directory) = ready_toolchain_dir(home, channel, target) {
+    if let Ok(directory) = ready_toolchain_dir(home, channel, Some(target)) {
         if target_std_complete(&directory, target) {
             return Ok(());
         }
@@ -263,7 +287,7 @@ where
     let key = format!(
         "{}-{}.lock",
         sanitize_lock_component(channel),
-        sanitize_lock_component(target)
+        sanitize_lock_component(target.as_str())
     );
     let lock = open_lock(&dylint_target_key_lock_dir(home)?.join(key))?;
     crate::platform::wait::lock_exclusive_announced(
@@ -308,19 +332,19 @@ fn dylint_target_key_lock_dir(home: &Path) -> Result<std::path::PathBuf, SoldrEr
 fn ensure_target_locked<F>(
     home: &Path,
     channel: &str,
-    target: &str,
+    target: &TargetSpec,
     install: F,
 ) -> Result<(), SoldrError>
 where
     F: FnOnce(&RustupHomeGuard) -> Result<i32, SoldrError>,
 {
-    let toolchain_dir = ready_toolchain_dir(home, channel, target)?;
+    let toolchain_dir = ready_toolchain_dir(home, channel, Some(target))?;
     if target_std_complete(&toolchain_dir, target) {
         return Ok(());
     }
     // Under the per-target lock no other Soldr process mutates this target,
     // so an existing libcore is a finished install (possibly pre-marker).
-    if !target_std_installed(&toolchain_dir, target) {
+    if !target_std_installed(&toolchain_dir, target.as_str()) {
         eprintln!("soldr: installing Dylint rust-std for {target} on {channel}");
         // rustup does not lock its home against concurrent mutation, so the
         // rustup call itself stays serialized per home. Only the call: the
@@ -331,7 +355,7 @@ where
                 "rustup failed to install rust-std for Dylint target {target} on {channel} (exit {code})"
             )));
         }
-        if !target_std_installed(&toolchain_dir, target) {
+        if !target_std_installed(&toolchain_dir, target.as_str()) {
             return Err(SoldrError::Other(format!(
                 "rustup reported success but rust-std for Dylint target {target} is missing from {} ({channel})",
                 toolchain_dir.display()
@@ -381,24 +405,25 @@ mod tests {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let warm = "nightly-2026-05-28";
         let cold = "nightly-2026-06-01";
-        let target = "x86_64-pc-windows-msvc";
+        let target = TargetSpec::Known(TargetTriple::X86_64_PC_WINDOWS_MSVC);
         let warm_tc = stub_toolchain(home.path(), warm);
         let cold_tc = stub_toolchain(home.path(), cold);
-        ensure_target_at(home.path(), warm, target, |_guard| {
-            fake_install(&warm_tc, target);
+        ensure_target_at(home.path(), warm, &target, |_guard| {
+            fake_install(&warm_tc, target.as_str());
             Ok(0)
         })
         .unwrap();
-        assert!(complete_marker(&warm_tc, target).is_file());
+        assert!(complete_marker(&warm_tc, &target).is_file());
 
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let home_path = home.path().to_path_buf();
+        let cold_target = target.clone();
         let installer = std::thread::spawn(move || {
-            ensure_target_at(&home_path, cold, target, |_guard| {
+            ensure_target_at(&home_path, cold, &cold_target, |_guard| {
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
-                fake_install(&cold_tc, target);
+                fake_install(&cold_tc, cold_target.as_str());
                 Ok(0)
             })
         });
@@ -406,7 +431,7 @@ mod tests {
         // The other channel is mid-install and holds its per-target lock and
         // the rustup lock; the warm probe must return without waiting.
         let begun = std::time::Instant::now();
-        ensure_target_at(home.path(), warm, target, |_guard| {
+        ensure_target_at(home.path(), warm, &target, |_guard| {
             panic!("warm target must not reinstall")
         })
         .unwrap();
@@ -421,15 +446,15 @@ mod tests {
     fn libcore_without_marker_is_not_taken_on_the_fast_path() {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
-        let target = "x86_64-apple-darwin";
+        let target = TargetSpec::Known(TargetTriple::X86_64_APPLE_DARWIN);
         let toolchain = stub_toolchain(home.path(), channel);
-        fake_install(&toolchain, target);
-        assert!(!target_std_complete(&toolchain, target));
-        ensure_target_at(home.path(), channel, target, |_guard| {
+        fake_install(&toolchain, target.as_str());
+        assert!(!target_std_complete(&toolchain, &target));
+        ensure_target_at(home.path(), channel, &target, |_guard| {
             panic!("already present")
         })
         .unwrap();
-        assert!(target_std_complete(&toolchain, target));
+        assert!(target_std_complete(&toolchain, &target));
     }
 
     #[test]
@@ -468,7 +493,7 @@ mod tests {
     fn installs_only_missing_std_in_the_selected_nightly_home() {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
-        let target = "x86_64-pc-windows-msvc";
+        let target = TargetSpec::Known(TargetTriple::X86_64_PC_WINDOWS_MSVC);
         let toolchain = home
             .path()
             .join("toolchains")
@@ -487,14 +512,17 @@ mod tests {
             "",
         )
         .unwrap();
-        let expected = toolchain.join("lib/rustlib").join(target).join("lib");
-        ensure_target_at(home.path(), channel, target, |_guard| {
+        let expected = toolchain
+            .join("lib/rustlib")
+            .join(target.as_str())
+            .join("lib");
+        ensure_target_at(home.path(), channel, &target, |_guard| {
             std::fs::create_dir_all(&expected).unwrap();
             std::fs::write(expected.join("libcore-test.rlib"), "").unwrap();
             Ok(0)
         })
         .unwrap();
-        ensure_target_at(home.path(), channel, target, |_guard| {
+        ensure_target_at(home.path(), channel, &target, |_guard| {
             panic!("warm target must not reinstall")
         })
         .unwrap();
@@ -505,7 +533,7 @@ mod tests {
     fn unavailable_target_fails_before_cargo() {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
-        let target = "x86_64-apple-darwin";
+        let target = TargetSpec::Known(TargetTriple::X86_64_APPLE_DARWIN);
         let toolchain = home
             .path()
             .join("toolchains")
@@ -524,9 +552,9 @@ mod tests {
             "",
         )
         .unwrap();
-        let error = ensure_target_at(home.path(), channel, target, |_guard| Ok(1)).unwrap_err();
+        let error = ensure_target_at(home.path(), channel, &target, |_guard| Ok(1)).unwrap_err();
         assert!(error.to_string().contains(channel));
-        assert!(error.to_string().contains(target));
+        assert!(error.to_string().contains(target.as_str()));
     }
 
     #[test]
@@ -550,8 +578,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls.get(), 1);
-        assert!(target_std_complete(&toolchain, "x86_64-pc-windows-msvc"));
-        assert!(target_std_complete(&toolchain, "aarch64-apple-darwin"));
+        assert!(target_std_complete(
+            &toolchain,
+            &TargetSpec::Known(TargetTriple::X86_64_PC_WINDOWS_MSVC)
+        ));
+        assert!(target_std_complete(
+            &toolchain,
+            &TargetSpec::Known(TargetTriple::AARCH64_APPLE_DARWIN)
+        ));
 
         // Second call must hit the lock-free fast path with zero installs.
         ensure_targets_at(home.path(), channel, &targets, |_guard, _| {
@@ -567,28 +601,31 @@ mod tests {
     fn stamped_lower_toolchain_is_warm_without_writing_marker() {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-11-13";
-        let target = "x86_64-pc-windows-msvc";
+        let target = TargetSpec::Known(TargetTriple::X86_64_PC_WINDOWS_MSVC);
         let toolchain = stub_toolchain(home.path(), channel);
-        fake_install(&toolchain, target);
+        fake_install(&toolchain, target.as_str());
         std::fs::write(
             toolchain.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
             b"complete",
         )
         .unwrap();
 
-        assert!(target_std_complete(&toolchain, target));
-        assert!(!complete_marker(&toolchain, target).exists());
+        assert!(target_std_complete(&toolchain, &target));
+        assert!(!complete_marker(&toolchain, &target).exists());
 
-        ensure_target_at(home.path(), channel, target, |_guard| {
+        ensure_target_at(home.path(), channel, &target, |_guard| {
             panic!("stamped lower with target std must not invoke installer")
         })
         .unwrap();
-        ensure_targets_at(home.path(), channel, &args(&[target]), |_guard, _| {
-            panic!("stamped lower batch must not invoke installer")
-        })
+        ensure_targets_at(
+            home.path(),
+            channel,
+            &args(&[target.as_str()]),
+            |_guard, _| panic!("stamped lower batch must not invoke installer"),
+        )
         .unwrap();
-        publish_complete_marker(&toolchain, target).unwrap();
-        assert!(!complete_marker(&toolchain, target).exists());
+        publish_complete_marker(&toolchain, &target).unwrap();
+        assert!(!complete_marker(&toolchain, &target).exists());
     }
 
     /// soldr#4612: an unstamped read-only target directory that already has
@@ -607,22 +644,41 @@ mod tests {
 
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-11-13";
-        let target = "x86_64-pc-windows-msvc";
+        let target = TargetSpec::Known(TargetTriple::X86_64_PC_WINDOWS_MSVC);
         let toolchain = stub_toolchain(home.path(), channel);
-        fake_install(&toolchain, target);
+        fake_install(&toolchain, target.as_str());
 
-        let target_dir = toolchain.join("lib/rustlib").join(target);
+        let target_dir = toolchain.join("lib/rustlib").join(target.as_str());
         let original = std::fs::metadata(&target_dir).unwrap().permissions();
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         std::fs::set_permissions(&target_dir, readonly).unwrap();
 
-        let result = ensure_target_at(home.path(), channel, target, |_guard| {
+        let result = ensure_target_at(home.path(), channel, &target, |_guard| {
             panic!("present libcore must not reinstall")
         });
 
         // Restore permissions so TempDir cleanup always succeeds.
         let _ = std::fs::set_permissions(&target_dir, original);
         result.expect("read-only target dir must not crash on marker write");
+    }
+
+    #[test]
+    fn glibc_floored_host_target_is_skipped_without_installing() {
+        let host = crate::pyo3_detect::host_triple();
+        let Ok(parsed_host) = crate::core::TargetTriple::from_triple(host) else {
+            return;
+        };
+        if !parsed_host.is_linux_gnu() {
+            return;
+        }
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let channel = "nightly-2026-11-13";
+        let _toolchain = stub_toolchain(home.path(), channel);
+        let floored = format!("{host}.2.17");
+        ensure_targets_at(home.path(), channel, &[floored], |_guard, batch| {
+            panic!("glibc-floored host target must not invoke rustup target add: {batch:?}")
+        })
+        .unwrap();
     }
 }

@@ -343,14 +343,14 @@ fn remove_retired_store(path: &std::path::Path) -> RetiredStoreRemoval {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return RetiredStoreRemoval::Failed,
     };
-    if std::fs::remove_dir_all(path).is_ok() {
+    if crate::cache_lib::artifact_lease::remove_dir_all_exclusive(path).is_ok() {
         return RetiredStoreRemoval::Removed;
     }
     // Windows will not delete a file this process holds open, so the lock file
     // itself blocks the removal above. Release the lock and retry once. The
     // remaining window is the one zccache's own version pruning accepts.
     drop(lock);
-    match std::fs::remove_dir_all(path) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(path) {
         Ok(()) => RetiredStoreRemoval::Removed,
         Err(_) => RetiredStoreRemoval::Failed,
     }

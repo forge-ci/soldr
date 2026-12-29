@@ -320,7 +320,7 @@ fn remove_unpacked_base(
     report: &mut CookEvictReport,
 ) {
     let unpacked = unpacked_dir_for_sha(cook_dir, sha256);
-    match std::fs::remove_dir_all(&unpacked) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&unpacked) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {

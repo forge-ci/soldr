@@ -10,6 +10,7 @@
 //! Signing credentials live outside the build workload and are scrubbed from
 //! every child environment before compilation begins.
 
+use soldr_core::cargo_args::{BuiltinCargoVerb, CargoInvocation, CargoSubcommand};
 use soldr_core::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -432,10 +433,8 @@ pub fn evaluate_rust_matrix_for_mode(
     }
 }
 
-fn has_package_flag(args: &[String], pkg: &str) -> bool {
-    args.windows(2)
-        .any(|w| (w[0] == "-p" || w[0] == "--package") && w[1] == pkg)
-        || args.iter().any(|a| a == &format!("--package={pkg}"))
+fn has_package_flag(inv: &CargoInvocation, pkg: &str) -> bool {
+    inv.packages.packages.iter().any(|p| p == pkg)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,37 +481,47 @@ pub fn step_matches_push_scope(
     if step.tool != tool || step.target != target || step.exit_code != Some(0) {
         return false;
     }
-    let has_target_flag = step
-        .args
-        .windows(2)
-        .any(|w| w[0] == "--target" && w[1] == target)
-        || step.args.iter().any(|a| a == &format!("--target={target}"));
+    let outer = CargoInvocation::parse(&step.args);
+    let is_dylint = matches!(outer.subcommand, Some(CargoSubcommand::Dylint));
+    let inner_cargo = if is_dylint {
+        let inner_args = outer.passthrough_args(&step.args);
+        let mut synthetic = Vec::with_capacity(inner_args.len() + 1);
+        synthetic.push("check".to_owned());
+        synthetic.extend_from_slice(inner_args);
+        CargoInvocation::parse(&synthetic)
+    } else {
+        outer.clone()
+    };
+    let has_target_flag = outer
+        .effective_targets()
+        .iter()
+        .any(|t| t.as_str() == target);
+    let has_any_target_flag =
+        outer.has_explicit_target_flag() || inner_cargo.has_explicit_target_flag();
     let target_ok = if target == host_triple {
-        !step
-            .args
-            .iter()
-            .any(|a| a == "--target" || a.starts_with("--target="))
-            || has_target_flag
+        !has_any_target_flag || has_target_flag
     } else {
         has_target_flag
     };
     if !target_ok {
         return false;
     }
-    let is_workspace = step.args.iter().any(|a| a == "--workspace");
-    let has_all_targets = step.args.iter().any(|a| a == "--all-targets");
-    let has_lib_bins =
-        step.args.iter().any(|a| a == "--lib") && step.args.iter().any(|a| a == "--bins");
+    let is_workspace = inner_cargo.packages.workspace;
+    let has_all_targets = inner_cargo.target_kinds.all_targets();
+    let has_lib_bins = inner_cargo.target_kinds.lib() && inner_cargo.target_kinds.bins();
     let has_platform_lib =
-        has_package_flag(&step.args, "soldr-platform") && step.args.iter().any(|a| a == "--lib");
+        has_package_flag(&inner_cargo, "soldr-platform") && inner_cargo.target_kinds.lib();
     let tier = orthogonal_tier(target, host_triple);
     match tool {
         "clippy" => {
-            if step.args.first().map(String::as_str) != Some("clippy")
-                || !step
-                    .args
-                    .windows(3)
-                    .any(|w| w[0] == "--" && w[1] == "-D" && w[2] == "warnings")
+            let passthrough = outer.passthrough_args(&step.args);
+            let has_deny_warnings =
+                passthrough.len() >= 2 && passthrough[0] == "-D" && passthrough[1] == "warnings";
+            if !matches!(
+                outer.subcommand,
+                Some(CargoSubcommand::Builtin(BuiltinCargoVerb::Clippy))
+            ) || step.args.first().map(String::as_str) != Some("clippy")
+                || !has_deny_warnings
             {
                 return false;
             }
@@ -525,18 +534,21 @@ pub fn step_matches_push_scope(
             }
         }
         "dylint" => {
-            if step.args.first().map(String::as_str) != Some("dylint")
-                || !step.args.iter().any(|a| a == "--all")
+            let dylint_prefix =
+                &step.args[..outer.passthrough_separator.unwrap_or(step.args.len())];
+            if !is_dylint
+                || step.args.first().map(String::as_str) != Some("dylint")
+                || !dylint_prefix.iter().any(|a| a == "--all")
             {
                 return false;
             }
+            let kinds = &inner_cargo.target_kinds;
             let has_any_dylint_target = has_all_targets
-                || step.args.iter().any(|a| {
-                    matches!(
-                        a.as_str(),
-                        "--lib" | "--bins" | "--tests" | "--examples" | "--benches"
-                    )
-                });
+                || kinds.lib()
+                || kinds.bins()
+                || kinds.tests()
+                || kinds.examples()
+                || kinds.benches();
             match tier {
                 OrthogonalTier::AllTargets | OrthogonalTier::LibBins => {
                     is_workspace && has_any_dylint_target
@@ -566,11 +578,12 @@ pub fn step_evidences_from_cargo(
     let tool = soldr_core::cargo_args::first_cargo_subcommand(args)
         .unwrap_or("cargo")
         .to_owned();
-    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    let parsed = CargoInvocation::parse(args);
     let mut targets: Vec<String> = Vec::new();
     for target in parsed.effective_targets() {
-        if !targets.iter().any(|existing| existing == target) {
-            targets.push(target.clone());
+        let triple = target.triple();
+        if !targets.iter().any(|existing| existing == &triple) {
+            targets.push(triple);
         }
     }
     if targets.is_empty() {

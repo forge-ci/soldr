@@ -27,6 +27,8 @@ Usage (CI):
         --driver target/release/soldr --runner-os Linux
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -37,9 +39,13 @@ import tempfile
 from enum import Enum
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import TargetArch, parse_target_arch  # noqa: E402
+from _tools.targets import try_parse_target_triple  # noqa: E402
 from release_artifacts import (  # noqa: E402
     RunnerOs,
     binary_suffix,
@@ -67,9 +73,7 @@ def parse_version_status(raw: str | None) -> _VersionStatus:
     return _VersionStatus.OK
 
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -116,16 +120,19 @@ def native_arch_match(runner_os: str, runner_arch: str, target: str) -> bool:
     on Apple silicon; dropping it would silently skip every dynamic check on
     the macOS ARM lane while still reporting success.
     """
+    parsed_triple = try_parse_target_triple(target)
+    if parsed_triple is None:
+        return False
     parsed_os = parse_runner_os(runner_os)
     os_matches = (
-        (parsed_os is RunnerOs.LINUX and "-unknown-linux-" in target)
-        or (parsed_os is RunnerOs.MACOS and target.endswith("-apple-darwin"))
-        or (parsed_os is RunnerOs.WINDOWS and target.endswith("-pc-windows-msvc"))
+        (parsed_os is RunnerOs.LINUX and parsed_triple.is_linux)
+        or (parsed_os is RunnerOs.MACOS and parsed_triple.is_darwin)
+        or (parsed_os is RunnerOs.WINDOWS and parsed_triple.is_windows)
     )
     parsed_arch = parse_target_arch(runner_arch)
-    arch_matches = (
-        parsed_arch is TargetArch.X86_64 and target.startswith("x86_64-")
-    ) or (parsed_arch is TargetArch.AARCH64 and target.startswith("aarch64-"))
+    arch_matches = (parsed_arch is TargetArch.X86_64 and parsed_triple.is_x86_64) or (
+        parsed_arch is TargetArch.AARCH64 and parsed_triple.is_aarch64
+    )
     return os_matches and arch_matches
 
 
@@ -185,7 +192,14 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def smoke(args: argparse.Namespace) -> None:  # noqa: C901
-    archive = Path(args.archive)
+    archive_raw: str = args.archive
+    driver_raw: str = args.driver
+    target: str = args.target
+    binary: str = args.binary
+    runner_os: str = args.runner_os
+    version: str = args.version
+
+    archive = Path(archive_raw)
     if not archive.is_file():
         raise SmokeError(f"missing archive: {archive}")
 
@@ -193,7 +207,7 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
         extract = Path(raw_extract)
         extracted = run(
             [
-                args.driver,
+                driver_raw,
                 "archive",
                 "--input",
                 str(archive),
@@ -209,30 +223,30 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
         for entry in sorted(extract.iterdir()):
             print(f"  {entry.name}")
 
-        for required in required_entries(args.target, args.binary):
+        for required in required_entries(target, binary):
             if not (extract / required).is_file():
                 raise SmokeError(f"missing {required} in {archive}")
 
-        suffix = binary_suffix(args.target)
+        suffix = binary_suffix(target)
         if suffix and find_pdb(extract) is None:
             raise SmokeError(f"missing soldr PDB sidecar in {archive}")
 
         print("--- extracted manifest.json ---")
         print((extract / "manifest.json").read_text(encoding="utf-8"))
 
-        soldr = extract / args.binary
+        soldr = extract / binary
         problem = stub_floor_problem(soldr.stat().st_size, str(soldr))
         if problem:
             raise SmokeError(problem)
         print(
-            f"archive smoke test — {args.binary} size {soldr.stat().st_size} bytes "
+            f"archive smoke test — {binary} size {soldr.stat().st_size} bytes "
             f">= {MIN_SOLDR_BYTES} floor OK"
         )
 
         runner_arch = platform.machine()
-        if not native_arch_match(args.runner_os, runner_arch, args.target):
+        if not native_arch_match(runner_os, runner_arch, target):
             print(
-                f"skipping --version (runner {args.runner_os}/{runner_arch} vs target {args.target})"
+                f"skipping --version (runner {runner_os}/{runner_arch} vs target {target})"
             )
             return
 
@@ -244,9 +258,7 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
         version_json = run([str(soldr), "version", "--json"])
         problem = version_json_problem(
             version_json.stdout,
-            expected_reported_version(
-                args.version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)
-            ),
+            expected_reported_version(version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)),
         )
         if problem:
             raise SmokeError(problem)

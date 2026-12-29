@@ -83,9 +83,10 @@ pub fn sweep_trash_yielding(
     if should_stop() || !paths.root.exists() {
         return Ok(report);
     }
-    let Some(_lease) = try_trash_reclaim_lock(&paths.root, false)? else {
+    let Some(lease) = try_trash_reclaim_lock(&paths.root, false)? else {
         return Ok(report);
     };
+    let proof = super::artifact_lease::DeletionLeaseProof::from_exclusive_file_lock(&lease);
     let entries = match std::fs::read_dir(&paths.root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
@@ -124,7 +125,9 @@ pub fn sweep_trash_yielding(
                     bucket_retained += 1;
                     continue;
                 }
-                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(kind) if kind.is_dir() => {
+                    super::artifact_lease::remove_dir_all_with_lease(&path, &proof)
+                }
                 Ok(kind) if kind.is_file() => std::fs::remove_file(&path),
                 _ => continue,
             };

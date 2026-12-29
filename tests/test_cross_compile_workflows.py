@@ -910,7 +910,7 @@ def test_normal_gnu_lifecycle_has_no_zig_fallback() -> None:
 
     assert not (REPO_ROOT / "crates" / "soldr-cli" / "src" / "linux_cross.rs").exists()
     assert "no catalogue-backed GNU/Linux toolchain is available" in lifecycle
-    assert "abi == Some(TargetAbi::Musl)" in lifecycle
+    assert "target_triple.is_linux_musl()" in lifecycle
     assert "GNU/Linux toolchain" in prepare
     assert "GNU uses the catalogue-backed toolchain" in prepare_tests
 
@@ -1067,7 +1067,8 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # test_canonical_target_contract.py against release.build.
     assert "include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}" in release
     assert (
-        '"x86_64-apple-darwin": ToolchainPlatform("darwin", "x86_64")' in support_fetch
+        'TargetTriple.X86_64_APPLE_DARWIN: ToolchainPlatform("darwin", "x86_64")'
+        in support_fetch
     )
     # soldr#2469 step 2.2: the GNU-Linux `soldr prepare` hook moved into
     # `native_release_build.py matrix-binary`. The invariant is unchanged --

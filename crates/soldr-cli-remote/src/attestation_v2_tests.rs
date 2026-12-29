@@ -350,3 +350,136 @@ fn publish_signed_v2_and_cli_verifier_bind_exact_blobs_and_nine_target_matrix() 
         .get_envs()
         .any(|(k, v)| k == ATTESTATION_KEY_ENV && v.is_none()));
 }
+
+fn step_with_args(tool: &str, target: &str, args: &[&str]) -> StepEvidence {
+    StepEvidence {
+        gate: Some(format!("rust/{target}/{tool}")),
+        label: tool.into(),
+        tool: tool.into(),
+        target: target.into(),
+        args: args.iter().map(|a| (*a).into()).collect(),
+        status: StepStatus::Passed,
+        exit_code: Some(0),
+        duration_ms: 10,
+        reason: None,
+    }
+}
+
+#[test]
+fn step_matches_push_scope_handles_attached_short_package() {
+    let host = "x86_64-unknown-linux-gnu";
+    let platform_only_target = "aarch64-unknown-linux-gnu";
+
+    // Attached `-p<pkg>` form must be accepted for PlatformOnly tier.
+    let attached_clippy = step_with_args(
+        "clippy",
+        platform_only_target,
+        &[
+            "clippy",
+            "-psoldr-platform",
+            "--lib",
+            "--target",
+            platform_only_target,
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(step_matches_push_scope(
+        &attached_clippy,
+        "clippy",
+        platform_only_target,
+        host
+    ));
+
+    let attached_dylint = step_with_args(
+        "dylint",
+        platform_only_target,
+        &[
+            "dylint",
+            "--all",
+            "--",
+            "-psoldr-platform",
+            "--lib",
+            "--target",
+            platform_only_target,
+        ],
+    );
+    assert!(step_matches_push_scope(
+        &attached_dylint,
+        "dylint",
+        platform_only_target,
+        host
+    ));
+}
+
+#[test]
+fn step_matches_push_scope_rejects_flags_smuggled_after_double_dash() {
+    let host = "x86_64-unknown-linux-gnu";
+    let all_targets_target = "x86_64-pc-windows-msvc";
+
+    // Flags smuggled after `--` in clippy must be rejected.
+    let smuggled_clippy = step_with_args(
+        "clippy",
+        all_targets_target,
+        &[
+            "clippy",
+            "--",
+            "-D",
+            "warnings",
+            "--workspace",
+            "--all-targets",
+            "--target",
+            all_targets_target,
+        ],
+    );
+    assert!(!step_matches_push_scope(
+        &smuggled_clippy,
+        "clippy",
+        all_targets_target,
+        host
+    ));
+
+    // Flags smuggled after the second `--` in dylint must be rejected.
+    let smuggled_dylint = step_with_args(
+        "dylint",
+        all_targets_target,
+        &[
+            "dylint",
+            "--all",
+            "--",
+            "--workspace",
+            "--",
+            "--all-targets",
+            "--target",
+            all_targets_target,
+        ],
+    );
+    assert!(!step_matches_push_scope(
+        &smuggled_dylint,
+        "dylint",
+        all_targets_target,
+        host
+    ));
+
+    // `--all` smuggled after `--` in dylint must not satisfy `dylint --all`.
+    let smuggled_dylint_all = step_with_args(
+        "dylint",
+        all_targets_target,
+        &[
+            "dylint",
+            "--",
+            "--all",
+            "--workspace",
+            "--all-targets",
+            "--target",
+            all_targets_target,
+        ],
+    );
+    assert!(!step_matches_push_scope(
+        &smuggled_dylint_all,
+        "dylint",
+        all_targets_target,
+        host
+    ));
+}
