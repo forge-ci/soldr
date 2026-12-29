@@ -6,7 +6,7 @@
 
 | Field | Value |
 |---|---|
-| **Pinned `forge-ci/soldr` SHA** | `dfd8336bf031c51592267fda365b583a9ad30b81` (`origin/main`, post-Wave-1, Wave-2, and `#5710`) |
+| **Pinned `forge-ci/soldr` SHA** | `2afae5e49` + `#5726` hardening (`origin/main`, post-Wave-1, Wave-2, `#5710`, `#5715`, `#5726`) |
 | **Pinned `forge-ci/ci.yml` `ci-lint` SHA** | `1d278bd006628200c7f168c9f8bda5be4d671845` (`ci.toml`, schema `3`, profile `rust-pypi-app`) |
 | **Measurement host** | `Linux 6.18.48 x86_64`, AMD Ryzen Threadripper 3990X (128 logical CPUs) |
 | **Toolchains** | Rust `1.100.1` (edition 2021), Dylint nightly `nightly-2026-11-13`, Python `3.13.16`, Ruff `0.12.12`, basedpyright `1.40.0` |
@@ -31,6 +31,7 @@
 | **Wave 2** | Typed `PassthroughManifest` boundary; drain `ban_raw_command_new` allowlist to `0` (`#5662`) | `#5708` | `99be64d8a` |
 | **Wave 2** | Zero out `rust-raw-git`, `rust-indirect`, and `py-indirect` ratchets (`#5663`) | `#5680` | `0d83de9c0` |
 | **Integration** | Post-merge async `BtrfsTool` wiring in `attest_snapshot` & Windows lock fix | `#5710` | `dfd8336bf` |
+| **Hardening** | Manifest-internal argv/path/redaction/purity fixes, 35-variant Git witness & Unix non-UTF-8 conformance | `#5726` | `fix/5726-manifest-contract-gaps` |
 
 ---
 
@@ -41,7 +42,7 @@
 The Soldr pilot meets every technical qualification gate at `dfd8336bf031c51592267fda365b583a9ad30b81`:
 
 - **Zero residual debt** across all four tracked bidirectional ratchets (`py-indirect=0`, `rust-indirect=0`, `rust-raw-git=0`, `tool-manifest-violations=0`), `UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST = 0` across all 8 workspace production crates, and `0/0` raw `git`/`gh` subprocesses across 229 production Python files.
-- **Zero false positives (`0 FP`) and zero false negatives (`0 FN`)** across 52 Dylint compiletest UI fixtures, 9 Rust boundary/async guard tests, 38 Python async/boundary pytest cases, and 18,642 exhaustively checked finite-domain manifest states with 9 mutation-kill counterexamples.
+- **Zero false positives (`0 FP`) and zero false negatives (`0 FN`)** across 52 Dylint compiletest UI fixtures, 9 Rust boundary/async guard tests, Python async/boundary/typed-tool pytest suites, and **26,509** exhaustively checked finite-domain manifest states on Unix (`19,506` on non-Unix) with **11** mutation-kill counterexamples.
 - **Zero hot-path subprocess overhead (`+0` spawns)** and `< 2.6 s` per static AST guard (`6 s` total parallel `guards` lane; `2.87 s` warm Dylint UI suite; `0.15 s` formal conformance verifier).
 
 | Candidate Policy | Recommendation | Consent Tier (`CONSTITUTION.md`) | Target Rollout |
@@ -197,10 +198,10 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 467 filtered out; f
 
 | Tool Family | Product Space | Exhaustively Verified States | Broken-Renderer / Decoder Counterexamples (RED -> GREEN) |
 |---|---|---:|---:|
-| **Git `Manifest`** | `2 trust × 2 locks × 2 replace × 3 deadline × 6 path_edges × 2 resolved × 40 requests` | `11,520` | `4` (`wildcard_safe_directory`, `missing_double_dash_on_leading_dash_pathspec`, `reordered_global_flags_after_subcommand`, `silent_probe_failure_coerced_to_success`) |
-| **Git `CheckoutManifest`** | `6 path_edges × 3 checkout_cases` | `18` | Covered with `git_no_false_success_credit` fail-closed decode proof |
-| **CargoStream `Manifest`** (non-Git second family) | `4 program × 2 color × 2 resolution × 2 deadline × 6 path_edges × 37 requests` | `7,104` | `5` (`missing_format_version_in_metadata`, `partial_locked_without_offline`, `flag_leak_into_version_probe`, `manifest_path_split_on_spaces`, `silent_malformed_json_coercion`) |
-| **Total** | **2 independent tool families** | **`18,642` states** | **`9` mutation-kill counterexamples + `2` fail-closed decode proofs** |
+| **Git `Manifest`** | `2 trust × 2 locks × 2 replace × 3 deadline × 7 path_edges (Unix; 6 non-Unix) × 2 resolved × 43 requests (35/35 variants)` | `14,448` (Unix) / `12,384` (non-Unix) | `5` (`wildcard_safe_directory`, `missing_double_dash_on_leading_dash_pathspec`, `reordered_global_flags_after_subcommand`, `silent_probe_failure_coerced_to_success`, `lossy_utf8_safe_directory`) |
+| **Git `CheckoutManifest`** | `7 path_edges (Unix; 6 non-Unix) × 3 checkout_cases` (with `--` on `Init`) | `21` (Unix) / `18` (non-Unix) | Covered with `git_no_false_success_credit` fail-closed decode proof |
+| **CargoStream `Manifest`** (non-Git second family) | `5 program (Unix; 4 non-Unix) × 2 color × 2 resolution × 2 deadline × 7 path_edges (Unix; 6 non-Unix) × 43 requests (Unix; 37 non-Unix)` | `12,040` (Unix) / `7,104` (non-Unix) | `6` (`missing_format_version_in_metadata`, `partial_locked_without_offline`, `flag_leak_into_version_probe`, `manifest_path_split_on_spaces`, `silent_malformed_json_coercion`, `lossy_utf8_program_and_manifest_path`) |
+| **Total** | **2 independent tool families (with Unix non-UTF-8 `OsString` coverage & compile-time exhaustiveness witness)** | **`26,509` (Unix) / `19,506` (non-Unix)** | **`11` mutation-kill counterexamples + `2` fail-closed decode proofs** |
 
 **Explicitly Unproven Assumptions (`ci.yml#738`):**
 1. **External CLI version drift:** The model verifies rendered argv and parser behavior against pinned Git/Cargo contracts; incompatible upstream CLI flag changes on host `PATH` fail closed into `InvalidOutput` rather than being statically prevented.

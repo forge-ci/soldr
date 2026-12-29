@@ -134,20 +134,20 @@ async fn run_fetched_tool(
         tool_args
     };
     let mut final_tool_args = tool_args.to_vec();
+    let maturin_plan = if crate_name == "maturin" {
+        Some(prepare_maturin_plan(tool_args, &mut final_tool_args).await?)
+    } else {
+        None
+    };
     let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
         crate::core::tools::passthrough::PassthroughKind::UserExec,
         &result.binary_path,
     )?
-    .render_empty(crate::core::ChildEnvPolicy::Passthrough);
-    let maturin = if crate_name == "maturin" {
-        Some(
-            prepare_maturin_child(&mut command, tool_args, &mut final_tool_args, cache_enabled)
-                .await?,
-        )
-    } else {
-        None
+    .render_strings(crate::core::ChildEnvPolicy::Passthrough, &final_tool_args);
+    let maturin = match maturin_plan {
+        Some(plan) => Some(prepare_maturin_child(&mut command, tool_args, plan, cache_enabled).await?),
+        None => None,
     };
-    command.args(&final_tool_args);
 
     // Issue #493: when the user runs `soldr <external-tool>`,
     // install a transient PATH shim so any nested `cargo` /
@@ -204,6 +204,57 @@ struct Pep517Build {
     paths: SoldrPaths,
 }
 
+/// Pre-render maturin build state whose target preparation may append Cargo
+/// `--config` arguments before the child `Command` is rendered once.
+struct MaturinPreRender {
+    paths: SoldrPaths,
+    workspace_root: std::path::PathBuf,
+    maturin_build: bool,
+    stamp_dir: Option<std::path::PathBuf>,
+    build_lease: Option<crate::cache_lib::build_active::BuildActivityLease>,
+    maturin_target: String,
+}
+
+async fn prepare_maturin_plan(
+    tool_args: &[String],
+    final_tool_args: &mut Vec<String>,
+) -> Result<MaturinPreRender, SoldrError> {
+    let paths = SoldrPaths::new()?;
+    let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let maturin_build = crate::pyo3_detect::maturin_args_are_build(tool_args);
+    let stamp_dir = crate::wheel_stamp::wheel_dir_for_stamp(tool_args, &workspace_root);
+    let build_lease = acquire_maturin_build_lease(&paths, tool_args)?;
+    let maturin_target = crate::pyo3_detect::resolve_build_target(tool_args, &workspace_root);
+    if maturin_build
+        && crate::wheel_cmd::maturin_target_needs_prep(
+            &maturin_target,
+            crate::pyo3_detect::host_triple(),
+        )
+    {
+        // Target OS/SDK preparation is orthogonal to Python ABI policy.
+        // Direct maturin and PEP 517 builds receive the same blessed target
+        // preparation as `soldr build` before rendering the child command.
+        let target_prep =
+            crate::target_lifecycle::prepare_for_invocation(&paths, &maturin_target, &[]).await?;
+        crate::target_lifecycle::apply_to_process(&target_prep)?;
+        // Maturin forwards Cargo's unstable --config option. Preserve
+        // target-scoped build-script overrides just as the direct cargo
+        // lifecycle does.
+        crate::target_lifecycle::insert_args_before_separator(
+            final_tool_args,
+            target_prep.cargo_args,
+        );
+    }
+    Ok(MaturinPreRender {
+        paths,
+        workspace_root,
+        maturin_build,
+        stamp_dir,
+        build_lease,
+        maturin_target,
+    })
+}
+
 /// soldr#1264: `soldr maturin ...` is the engine behind the PEP
 /// 517 build backend (src/soldr/__init__.py). maturin spawns
 /// `cargo` itself, so on a PATH-poisoned machine (e.g. a
@@ -224,7 +275,7 @@ struct Pep517Build {
 async fn prepare_maturin_child(
     command: &mut std::process::Command,
     tool_args: &[String],
-    final_tool_args: &mut Vec<String>,
+    plan: MaturinPreRender,
     cache_enabled: bool,
 ) -> Result<MaturinChild, SoldrError> {
     let pinned_rustc = pin_maturin_toolchain(command);
@@ -237,24 +288,20 @@ async fn prepare_maturin_child(
     // (Windows-only; explicit user env always wins). Both
     // cargo and maturin honor CARGO_BUILD_TARGET, so even
     // a wrong-host cargo emits the right-target wheel.
-    let paths = SoldrPaths::new()?;
+    let MaturinPreRender {
+        paths,
+        workspace_root,
+        maturin_build,
+        stamp_dir,
+        build_lease,
+        maturin_target,
+    } = plan;
     // The Python PEP 517 backend must select the same effective
     // product root as this binary (#1763): an explicit SOLDR_CACHE_DIR
     // here must not be dropped by the child's own default.
     command.env_key(crate::core::EnvKey::SoldrCacheDir, &paths.root);
-    let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let maturin_build = crate::pyo3_detect::maturin_args_are_build(tool_args);
-    let stamp_dir = crate::wheel_stamp::wheel_dir_for_stamp(tool_args, &workspace_root);
-    let build_lease = acquire_maturin_build_lease(&paths, tool_args)?;
-    let maturin_target = crate::pyo3_detect::resolve_build_target(tool_args, &workspace_root);
     if maturin_build {
-        Box::pin(apply_maturin_build_target(
-            command,
-            &paths,
-            &maturin_target,
-            final_tool_args,
-        ))
-        .await?;
+        apply_maturin_build_target_env(command, &maturin_target);
     }
     command.env_key(
         crate::core::EnvKey::SoldrCacheEnabled,
@@ -365,14 +412,8 @@ fn pin_maturin_toolchain(command: &mut std::process::Command) -> Option<std::pat
     }
 }
 
-/// A `maturin build`'s target: the xwin policy, `CARGO_BUILD_TARGET`, and
-/// the blessed target preparation.
-async fn apply_maturin_build_target(
-    command: &mut std::process::Command,
-    paths: &SoldrPaths,
-    maturin_target: &str,
-    final_tool_args: &mut Vec<String>,
-) -> Result<(), SoldrError> {
+/// A `maturin build`'s target environment: the xwin policy and `CARGO_BUILD_TARGET`.
+fn apply_maturin_build_target_env(command: &mut std::process::Command, maturin_target: &str) {
     let explicit_maturin = crate::core::EnvKey::MaturinUseXwin.get_os().map(|_| "set");
     if let Some(policy) = maturin_xwin_policy(maturin_target, explicit_maturin) {
         command.env_key(crate::core::EnvKey::MaturinUseXwin, policy);
@@ -384,27 +425,6 @@ async fn apply_maturin_build_target(
     {
         command.env_key(crate::core::EnvKey::CargoBuildTarget, maturin_target);
     }
-
-    // Target OS/SDK preparation is orthogonal to Python ABI
-    // policy. Direct maturin and PEP 517 builds receive the same
-    // blessed target preparation as `soldr build` before the
-    // PyO3 plan decides whether any Python variables are valid.
-    if crate::wheel_cmd::maturin_target_needs_prep(
-        maturin_target,
-        crate::pyo3_detect::host_triple(),
-    ) {
-        let target_prep =
-            crate::target_lifecycle::prepare_for_invocation(paths, maturin_target, &[]).await?;
-        crate::target_lifecycle::apply_to_process(&target_prep)?;
-        // Maturin forwards Cargo's unstable --config option.
-        // Preserve target-scoped build-script overrides just as
-        // the direct cargo lifecycle does.
-        crate::target_lifecycle::insert_args_before_separator(
-            final_tool_args,
-            target_prep.cargo_args,
-        );
-    }
-    Ok(())
 }
 
 /// The maturin child's `RUSTC_WRAPPER` route: soldr's managed wrapper, or

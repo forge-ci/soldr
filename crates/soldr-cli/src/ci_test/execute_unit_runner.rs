@@ -22,8 +22,9 @@
 use super::branches::PeerStageHooks;
 use super::{configure_stage_cache_lifecycle, exit_code, stage_named, StageCommandFactory};
 use crate::ci_test::model::{CiTestPlan, Stage};
-use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand, SoldrError};
+use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, SoldrError};
 use serde::Deserialize;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -528,7 +529,7 @@ fn run_single_unit_binary(
 ) -> Result<UnitBinaryOutcome, SoldrError> {
     let started = Instant::now();
     let adjusted_args = rewrite_libtest_threads(&binary.libtest_args, ctx.per_binary_threads);
-    let mut command = build_unit_binary_command(binary, ctx, &adjusted_args);
+    let mut command = build_unit_binary_command(binary, ctx, &adjusted_args)?;
     let mut child = super::spawn_unit_binary_command(&mut command, &binary.executable)?;
     let outcome = collect_child_output(binary, &mut child, started)?;
     Ok(outcome)
@@ -538,25 +539,34 @@ pub(super) fn build_unit_binary_command(
     binary: &UnitTestBinary,
     ctx: &BinaryExecContext,
     libtest_args: &[String],
-) -> std::process::Command {
-    let mut managed = if let Some((first, rest)) = ctx.runner_prefix.split_first() {
-        let mut cmd = ManagedCommand::new(first, ChildEnvPolicy::Passthrough);
-        cmd.args(rest).arg(&binary.executable).args(libtest_args);
-        cmd
-    } else {
-        let mut cmd = ManagedCommand::new(&binary.executable, ChildEnvPolicy::Passthrough);
-        cmd.args(libtest_args);
-        cmd
-    };
-    managed
-        .current_dir(&binary.manifest_dir)
+) -> Result<std::process::Command, SoldrError> {
+    let (program, rendered_args): (&Path, Vec<OsString>) =
+        if let Some((first, rest)) = ctx.runner_prefix.split_first() {
+            let mut args = Vec::with_capacity(rest.len() + 1 + libtest_args.len());
+            args.extend(rest.iter().map(|p| p.as_os_str().to_os_string()));
+            args.push(binary.executable.as_os_str().to_os_string());
+            args.extend(libtest_args.iter().map(OsString::from));
+            (first.as_path(), args)
+        } else {
+            let args = libtest_args.iter().map(OsString::from).collect();
+            (binary.executable.as_path(), args)
+        };
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::TestCapacityRunner,
+        program,
+    )?
+    .render_request(crate::core::tools::passthrough::PassthroughRequest {
+        env_policy: ChildEnvPolicy::Passthrough,
+        forwarded: crate::core::tools::passthrough::ForwardedArgv::OsStrings(&rendered_args),
+        working_dir: Some(&binary.manifest_dir),
+    });
+    command
         .env_key(EnvKey::CargoManifestDir, &binary.manifest_dir)
         .env_key(EnvKey::SoldrCanonical, "off")
         .env_key(EnvKey::SoldrNextestStageCapacityRoot, &ctx.capacity_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut command = managed.into_command();
     configure_stage_cache_lifecycle(&mut command);
     for (key, value) in &ctx.admission_env {
         if *key == EnvKey::SoldrNextestTestMemoryCeilingBytes {
@@ -579,7 +589,7 @@ pub(super) fn build_unit_binary_command(
     // `SOLDR_REENTRANCY_GUARD` itself live for any real re-entry inside a test.
     command.env_remove_key(EnvKey::InSoldrPid);
     command.env_remove_key(EnvKey::InSoldrRole);
-    command
+    Ok(command)
 }
 
 pub(super) fn collect_child_output(

@@ -7,7 +7,7 @@ use crate::cargo_metadata_soldr::{
 use crate::core::{git::find_git_worktree_root, SoldrError};
 use crate::lint_steps::{resolve_tool, ExtraCommand, PlannedStep};
 use soldr_cli_build::tools::uv::{
-    BaselineMode, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
+    BaselineMode, NonFlagPath, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
 };
 use soldr_cli_build::tools::{ExactPin, ToolSource, WheelUrl};
 use std::path::{Path, PathBuf};
@@ -462,6 +462,17 @@ fn plan_basedpyright_args(
     let pin = parse_exact_pin("basedpyright", &pyright.version)?;
     let with_deps = basedpyright_with_deps(root, &pyright.with)?;
     let project = resolve_project_file(root, pyright.project.as_ref());
+    let validated_paths: Vec<NonFlagPath> = explicit_paths
+        .iter()
+        .map(|path| {
+            NonFlagPath::parse(path).map_err(|err| SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: invalid basedpyright path {}: {err}",
+                    path.display()
+                ),
+            })
+        })
+        .collect::<Result<_, _>>()?;
     render_uv_args(
         uv_planner,
         &pin,
@@ -470,7 +481,7 @@ fn plan_basedpyright_args(
             threads: basedpyright_threads(),
             project: project.as_deref(),
             baseline_discard: true,
-            paths: explicit_paths,
+            paths: &validated_paths,
         },
     )
 }

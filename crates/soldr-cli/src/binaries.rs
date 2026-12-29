@@ -562,6 +562,10 @@ pub(crate) fn home_origin_for_binary_opt(binary: &std::path::Path) -> Option<Hom
     Some(home_origin_for_binary(binary, &paths))
 }
 
+pub(crate) fn resolved_build_cargo_home(start_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    cargo_home::build_cargo_home(start_dir).map(|(home, _)| home)
+}
+
 pub(crate) fn apply_resolved_toolchain_homes(
     command: &mut std::process::Command,
     binary: &std::path::Path,

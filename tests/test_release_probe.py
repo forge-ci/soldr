@@ -121,8 +121,25 @@ def test_release_probe_manifest_renders_golden_argv_without_dash_c_or_dash_comma
         "-File",
         str(ps1),
         "-LiteralPath",
-        str(binary.resolve()),
+        str(binary),
     )
+
+
+def test_release_probe_manifest_render_performs_zero_filesystem_io(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _boom(self: Path, strict: bool = False) -> Path:
+        del self, strict
+        raise AssertionError("Path.resolve() must not be called inside pure render()")
+
+    monkeypatch.setattr(Path, "resolve", _boom)
+    manifest = ReleaseProbeManifest(
+        worker_script=tmp_path / "worker.py",
+        authenticode_script=tmp_path / "authenticode.ps1",
+    )
+    target = Path("nonexistent-dir") / "soldr.exe"
+    plan = manifest.render(AuthenticodeStatusRequest(binary=ProbeBinaryPath(target)))
+    assert plan.argv[-2:] == ("-LiteralPath", str(target))
 
 
 def test_release_probe_decoders_classify_valid_and_error_outputs() -> None:

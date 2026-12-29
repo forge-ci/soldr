@@ -23,7 +23,7 @@ use soldr_platform::sync::Mutex;
 use zccache::artifact::snapshot::{export_store_snapshot, import_snapshot};
 use zccache::artifact::{ArtifactIndex, ArtifactStore};
 
-use crate::agent_worktree_share::{git, FixtureGuard};
+use crate::agent_worktree_share::FixtureGuard;
 use crate::common;
 
 const CHECKSUM: &str =
@@ -344,41 +344,20 @@ fn setup_remote_mirror_worktrees(workdir: &Path) -> (PathBuf, PathBuf) {
         ),
     )
     .expect("write");
-    git(&["init", "-q", "-b", "main"], &repo);
-    git(
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/forge-ci/soldr-remote-mirror-fixture.git",
-        ],
-        &repo,
-    );
-    git(&["add", "."], &repo);
-    git(
-        &[
-            "-c",
-            "user.email=test@soldr.invalid",
-            "-c",
-            "user.name=test",
-            "commit",
-            "-q",
-            "-m",
-            "init",
-        ],
-        &repo,
-    );
-
     let wt_a = workdir.join("wt-a");
     let wt_b = workdir.join("wt-b");
-    git(
-        &["worktree", "add", "-q", wt_a.to_str().unwrap(), "HEAD"],
-        &repo,
-    );
-    git(
-        &["worktree", "add", "-q", wt_b.to_str().unwrap(), "HEAD"],
-        &repo,
-    );
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(&repo);
+        git.init().await;
+        git.remote_add(
+            "origin",
+            "https://github.com/forge-ci/soldr-remote-mirror-fixture.git",
+        )
+        .await;
+        git.commit("init").await;
+        git.worktree_add_detached(&wt_a, "HEAD").await;
+        git.worktree_add_detached(&wt_b, "HEAD").await;
+    });
     (wt_a, wt_b)
 }
 

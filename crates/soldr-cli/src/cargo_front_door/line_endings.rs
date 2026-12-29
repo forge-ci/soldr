@@ -63,29 +63,19 @@ fn crlf_warning_message(setting: CrlfCheckoutSetting, repo_root: &Path, use_colo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_fixture::{Config, Fixture};
 
-    fn init_repo_with_autocrlf(value: &str) -> kernal_api::fs::TemporaryDirectory {
+    async fn init_repo_with_autocrlf(value: &str) -> kernal_api::fs::TemporaryDirectory {
         let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let init = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args(["init", "-q"])
-            .status()
-            .expect("git init");
-        assert!(init.success());
-        let config = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args(["config", "--local", "core.autocrlf", value])
-            .status()
-            .expect("git config");
-        assert!(config.success());
+        let git = Fixture(repo.path());
+        git.init().await;
+        git.configure(Config::AutoCrlf, value).await;
         repo
     }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn crlf_probe_runs_once_for_lexical_aliases_of_a_repo() {
-        let repo = init_repo_with_autocrlf("true");
+        let repo = init_repo_with_autocrlf("true").await;
         let nested = repo.path().join("nested");
         std::fs::create_dir_all(&nested).expect("nested directory");
 
@@ -101,7 +91,7 @@ mod tests {
         // RED -> GREEN regression for soldr#5548: cargo_front_door runs inside
         // soldr_main's outer Tokio runtime, so CRLF probing must await directly
         // rather than calling cli_runtime::drive_sync (which panics on nesting).
-        let repo = init_repo_with_autocrlf("true");
+        let repo = init_repo_with_autocrlf("true").await;
         maybe_emit_crlf_warning(repo.path()).await;
         // Second call hits the process cache and returns immediately without panicking.
         assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
@@ -109,16 +99,12 @@ mod tests {
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn no_warning_probe_result_is_cached_for_the_process() {
-        let repo = init_repo_with_autocrlf("input");
+        let repo = init_repo_with_autocrlf("input").await;
         assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
 
-        let config = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args(["config", "--local", "core.autocrlf", "true"])
-            .status()
-            .expect("git config");
-        assert!(config.success());
+        Fixture(repo.path())
+            .configure(Config::AutoCrlf, "true")
+            .await;
         assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
     }
 

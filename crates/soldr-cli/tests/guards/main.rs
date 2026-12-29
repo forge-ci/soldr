@@ -19,6 +19,7 @@ mod cargo_args_parser_guard;
 mod cargo_lock_kind_guard;
 mod cfg_test_strip;
 mod cli_ci_test;
+mod cli_command_boundary_guard;
 mod cli_lint;
 mod cli_startup_smoke;
 mod color_predicate_guard;

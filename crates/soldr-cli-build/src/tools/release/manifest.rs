@@ -454,8 +454,11 @@ impl ToolManifest for ReleaseManifest {
                         managed.arg("--token").arg(token.expose_for_transport());
                     }
                 }
-                for artifact in artifacts {
-                    managed.arg(artifact);
+                if !artifacts.is_empty() {
+                    managed.arg("--");
+                    for artifact in artifacts {
+                        managed.arg(artifact);
+                    }
                 }
                 managed.into_command()
             }
@@ -516,7 +519,10 @@ mod tests {
     #[test]
     fn release_publish_dry_run_vs_live_and_redacted_summary() {
         let manifest = ReleaseManifest::new(ReleaseToolOptions::new("/repo"));
-        let artifacts = vec![PathBuf::from("dist/soldr-0.9.70.whl")];
+        let artifacts = vec![
+            PathBuf::from("dist/soldr-0.9.70.whl"),
+            PathBuf::from("-leading-dash.whl"),
+        ];
 
         let dry = manifest.render(ReleaseRequest::PublishArtifacts {
             artifacts: &artifacts,
@@ -529,7 +535,9 @@ mod tests {
             "--check-url",
             "https://pypi.org/simple/",
             "--dry-run",
+            "--",
             "dist/soldr-0.9.70.whl",
+            "-leading-dash.whl",
         ]));
 
         let token = SecretToken::new("pypi-super-secret-value").expect("token");
@@ -547,7 +555,9 @@ mod tests {
                 "publish",
                 "--token",
                 "<redacted>",
-                "dist/soldr-0.9.70.whl"
+                "--",
+                "dist/soldr-0.9.70.whl",
+                "-leading-dash.whl",
             ]
         );
         assert!(!summary.join(" ").contains("pypi-super-secret-value"));

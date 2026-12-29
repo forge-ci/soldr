@@ -8,7 +8,7 @@
 //! the derivation cannot account for is a reason not to skip, never a
 //! reason to guess.
 
-use crate::core::EnvKey;
+use crate::core::{CommandEnvExt as _, EnvKey};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -431,31 +431,39 @@ pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process
         // edge, and identity probes must scrub `SOLDR_PORCELAIN` + the owned
         // `RUSTC_WRAPPER` mirror so output stays plain and never re-enters a
         // stale compile wrapper.
-        let mut command = crate::core::ManagedCommand::new(
-            exe,
-            crate::core::ChildEnvPolicy::NestedSoldr {
-                preserve_dylint_scope: false,
-                inherit_process_group: false,
-                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-            },
-        );
+        let rest_owned: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
+        let mut command = soldr_cli_build::tools::soldr::SoldrTool::new(
+            soldr_cli_build::tools::soldr::SoldrOptions::new(exe).with_cwd(cwd),
+        )
+        .plan_command(soldr_cli_build::tools::soldr::SoldrRequest::CargoStep {
+            args: &rest_owned,
+            preserve_dylint_scope: false,
+            inherit_process_group: false,
+            wrapper: soldr_cli_build::tools::soldr::WrapperPolicy::RemoveOwned,
+        });
         command
-            .arg("cargo")
             .env_remove_key(EnvKey::SoldrCacheLifecycle)
             .env_remove_key(EnvKey::SoldrCacheShutdownTimeoutSecs)
             .env_remove_key(EnvKey::Makeflags)
             .env_remove_key(EnvKey::CargoMakeflags);
         command
     } else {
-        crate::core::ManagedCommand::new(program, crate::core::ChildEnvPolicy::Probe)
+        crate::core::tools::passthrough::PassthroughCommand::from_program(
+            crate::core::tools::passthrough::PassthroughKind::VerdictProbe,
+            program,
+        )
+        .map_err(|err| err.to_string())?
+        .render_request(crate::core::tools::passthrough::PassthroughRequest {
+            env_policy: crate::core::ChildEnvPolicy::Probe,
+            forwarded: crate::core::tools::passthrough::ForwardedArgv::StrSlices(rest),
+            working_dir: Some(cwd),
+        })
     };
     command
-        .args(rest)
-        .current_dir(cwd)
         .env_key(crate::core::EnvKey::SoldrVerdicts, "off")
         .env_remove_key(EnvKey::SoldrPorcelain)
         .stdin(std::process::Stdio::null());
-    Ok(command.into_command())
+    Ok(command)
 }
 
 /// Run an identity probe. A probe starting with `cargo` goes through this

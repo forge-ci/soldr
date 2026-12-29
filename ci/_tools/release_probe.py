@@ -284,6 +284,6 @@ class ReleaseProbeClient:
 
     def authenticode_status(self, binary: Path) -> AuthenticodeResult:
         """Query Windows Authenticode signature status for ``binary``."""
-        req = AuthenticodeStatusRequest(binary=ProbeBinaryPath(binary))
+        req = AuthenticodeStatusRequest(binary=ProbeBinaryPath(binary.resolve()))
         out = self._execute(self._manifest.render(req))
         return decode_authenticode_output(out.stdout)

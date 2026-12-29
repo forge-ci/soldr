@@ -695,13 +695,17 @@ fn warm_cook(
     let run = || -> io::Result<String> {
         let archives = kernal_api::fs::TemporaryDirectory::new_in(output)?;
         let target = kernal_api::fs::TemporaryDirectory::new_in(&lease.workspace)?;
-        let result = bounded_postprocessing(
-            runner_soldr(soldr, cache_root)
-                .current_dir(source)
-                .env_key(crate::core::EnvKey::CargoTargetDir, target.path())
-                .args(["cook", "--workspace", "--no-index"]),
-            wait::WHOLE_COMMAND,
-        )?;
+        let mut cook_command = worker_soldr_command(
+            soldr,
+            cache_root,
+            source,
+            soldr_cli_build::tools::soldr::SoldrRequest::Cook {
+                workspace: true,
+                no_index: true,
+            },
+        );
+        cook_command.env_key(crate::core::EnvKey::CargoTargetDir, target.path());
+        let result = bounded_postprocessing(&mut cook_command, wait::WHOLE_COMMAND)?;
         if !result.status.success() {
             return Err(io::Error::other(format!(
                 "soldr cook exited with {}: {}",
@@ -786,17 +790,18 @@ fn save_cache(
     level: i32,
     stderr: &mut Vec<u8>,
 ) -> bool {
-    let cache = bounded_postprocessing(
-        runner_soldr(soldr, cache_root)
-            .current_dir(source)
-            .args(["save", "--zstd-level"])
-            .arg(level.to_string())
-            .arg("--cache-dir")
-            .arg(cache_dir)
-            .arg("--out")
-            .arg(output.join("cache.tar.zst")),
-        wait::LONG_CHILD,
+    let out_path = output.join("cache.tar.zst");
+    let mut save_command = worker_soldr_command(
+        soldr,
+        cache_root,
+        source,
+        soldr_cli_build::tools::soldr::SoldrRequest::SaveCache {
+            zstd_level: level,
+            cache_dir,
+            out_path: &out_path,
+        },
     );
+    let cache = bounded_postprocessing(&mut save_command, wait::LONG_CHILD);
     match cache {
         Ok(cache) if cache.status.success() => true,
         Ok(cache) => {
@@ -832,22 +837,20 @@ fn bounded_postprocessing(
     Ok(output)
 }
 
-fn runner_soldr(executable: &Path, cache_root: &Path) -> Command {
-    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::RemoteTestHarness,
-        executable,
+pub(super) fn worker_soldr_command(
+    executable: &Path,
+    cache_root: &Path,
+    cwd: &Path,
+    request: soldr_cli_build::tools::soldr::SoldrRequest<'_>,
+) -> Command {
+    let mut command = soldr_cli_build::tools::soldr::SoldrTool::new(
+        soldr_cli_build::tools::soldr::SoldrOptions::new(executable)
+            .with_cwd(cwd)
+            .with_worker_cache_dir(cache_root),
     )
-    .map(|cmd| cmd.render_empty(crate::core::ChildEnvPolicy::Passthrough))
-    .unwrap_or_else(|_| {
-        crate::core::ManagedCommand::new(executable, crate::core::ChildEnvPolicy::Passthrough)
-            .into_command()
-    });
+    .plan_command(request);
     outbox::remove_service_credentials(&mut command);
     attestation_v2::scrub_signing_env(&mut command);
-    command
-        .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
-        .env_key(crate::core::EnvKey::SoldrCacheDir, cache_root)
-        .env_key(crate::core::EnvKey::SoldrForgeWorkerBuild, "1");
     command
 }
 

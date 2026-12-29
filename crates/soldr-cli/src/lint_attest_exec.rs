@@ -12,9 +12,13 @@ use std::time::Instant;
 
 use super::{AttestPlanStep, PlanStepKind};
 use crate::cargo_front_door::porcelain_lint;
+use crate::core::tools::passthrough::{
+    ForwardedArgv, PassthroughCommand, PassthroughKind, PassthroughRequest,
+};
 use crate::core::CommandEnvExt as _;
-use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
+use crate::core::{ChildEnvPolicy, SoldrError};
 use crate::remote_build::attestation_v2::{StepEvidence, StepStatus};
+use soldr_cli_build::tools::soldr::{SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy};
 
 pub(crate) async fn execute_with_local_steps(
     cwd: PathBuf,
@@ -76,8 +80,32 @@ pub(crate) fn run_local_steps_parallel(
 
 pub(crate) fn build_local_step_command(cwd: &Path, step: &AttestPlanStep) -> Option<Command> {
     let (program, rest) = step.argv.split_first()?;
-    let mut cmd = ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command();
-    cmd.args(rest).current_dir(cwd);
+    let mut cmd =
+        if step.kind == PlanStepKind::Format && rest.first().map(String::as_str) == Some("cargo") {
+            let tool = SoldrTool::new(SoldrOptions::new(program).with_cwd(cwd));
+            if rest
+                .iter()
+                .map(String::as_str)
+                .eq(["cargo", "fmt", "--all", "--", "--check"])
+            {
+                tool.plan_command(SoldrRequest::CargoFmtCheck)
+            } else {
+                tool.plan_command(SoldrRequest::CargoStep {
+                    args: &rest[1..],
+                    preserve_dylint_scope: false,
+                    inherit_process_group: false,
+                    wrapper: WrapperPolicy::RemoveOwned,
+                })
+            }
+        } else {
+            PassthroughCommand::from_program(PassthroughKind::LintExtra, program)
+                .ok()?
+                .render_request(PassthroughRequest {
+                    env_policy: ChildEnvPolicy::Probe,
+                    forwarded: ForwardedArgv::Strings(rest),
+                    working_dir: Some(cwd),
+                })
+        };
     if step.kind == PlanStepKind::Format {
         // Format re-invokes `soldr cargo fmt --all -- --check` from a FrontDoor
         // parent; declare the sanctioned lint-extra edge and scrub porcelain mode

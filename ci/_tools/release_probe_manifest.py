@@ -171,7 +171,7 @@ class ReleaseProbeManifest:
                         "-File",
                         str(self._authenticode_script),
                         "-LiteralPath",
-                        str(request.binary.value.resolve()),
+                        str(request.binary.value),
                     ),
                     timeout=request.timeout,
                 )

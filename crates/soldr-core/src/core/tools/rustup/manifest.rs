@@ -402,4 +402,20 @@ mod tests {
         assert_eq!(passthrough.get_program(), OsStr::new("rustup"));
         assert_eq!(args_of(&passthrough), vec!["show", "active-toolchain"]);
     }
+
+    #[test]
+    fn rustup_preserves_spaced_and_leading_dash_paths() {
+        let manifest = Manifest::new(RustupOptions {
+            executable: RustupExecutable::Path(Path::new("/opt/rust tools/-rustup")),
+            working_dir: Some(Path::new("/tmp/ws with spaces/-dir")),
+            ..RustupOptions::default()
+        });
+        let cmd = manifest.render(Request::ToolchainList);
+        assert_eq!(cmd.get_program(), "/opt/rust tools/-rustup");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/ws with spaces/-dir"))
+        );
+        assert_eq!(args_of(&cmd), vec!["toolchain", "list"]);
+    }
 }

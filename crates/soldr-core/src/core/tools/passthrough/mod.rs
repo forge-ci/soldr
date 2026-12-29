@@ -16,7 +16,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::tools::async_transport::{
+    execute_command_async, AsyncCommandOutcome, AsyncCommandPolicy,
+};
 use crate::core::tools::ToolManifest as _;
 use crate::core::{ChildEnvPolicy, SoldrError};
 
@@ -47,6 +49,12 @@ pub enum PassthroughKind {
     ToolchainTrampoline,
     BrokerDaemon,
     UserExec,
+    PythonTestRunner,
+    LintExtra,
+    TestCapacityRunner,
+    VerdictProbe,
+    NextestTestBinary,
+    AgentHealthProbe,
 }
 
 impl PassthroughKind {
@@ -60,6 +68,36 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain-trampoline",
             Self::BrokerDaemon => "broker-daemon",
             Self::UserExec => "user-exec",
+            Self::PythonTestRunner => "python-test-runner",
+            Self::LintExtra => "lint-extra",
+            Self::TestCapacityRunner => "test-capacity-runner",
+            Self::VerdictProbe => "verdict-probe",
+            Self::NextestTestBinary => "nextest-test-binary",
+            Self::AgentHealthProbe => "agent-health-probe",
+        }
+    }
+
+    /// Whether this passthrough category refuses hardcoded fixed-tool names
+    /// (`git`, `sh`, `bash`, `rustup`, etc.). Operator-configured categories
+    /// whose program string comes verbatim from repository metadata or Cargo's
+    /// test runner still enforce non-empty/NUL-free validation and immutable
+    /// single-call rendering inside [`PassthroughManifest`].
+    #[must_use]
+    pub const fn forbids_fixed_tools(self) -> bool {
+        match self {
+            Self::CargoFrontDoor
+            | Self::LinkerOrCompiler
+            | Self::MulticallDispatch
+            | Self::RemoteTestHarness
+            | Self::ToolchainTrampoline
+            | Self::BrokerDaemon
+            | Self::UserExec
+            | Self::NextestTestBinary
+            | Self::AgentHealthProbe => true,
+            Self::PythonTestRunner
+            | Self::LintExtra
+            | Self::TestCapacityRunner
+            | Self::VerdictProbe => false,
         }
     }
 
@@ -72,6 +110,12 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain trampoline passthrough",
             Self::BrokerDaemon => "broker daemon launch",
             Self::UserExec => "user command passthrough",
+            Self::PythonTestRunner => "python test runner passthrough",
+            Self::LintExtra => "lint extra tool passthrough",
+            Self::TestCapacityRunner => "test capacity runner passthrough",
+            Self::VerdictProbe => "verdict identity probe passthrough",
+            Self::NextestTestBinary => "nextest test binary passthrough",
+            Self::AgentHealthProbe => "agent health probe passthrough",
         }
     }
 }
@@ -296,6 +340,24 @@ impl PassthroughCommand {
     pub async fn output(&self, request: PassthroughRequest<'_>) -> Result<Output, SoldrError> {
         let policy = AsyncCommandPolicy::new(self.manifest.deadline());
         crate::core::tools::execute_async(&self.manifest, request, &policy).await
+    }
+
+    /// Execute `args` asynchronously under [`ChildEnvPolicy::Probe`] and an
+    /// explicit [`AsyncCommandPolicy`], returning the full
+    /// [`AsyncCommandOutcome`] including partial stdout/stderr and process-tree
+    /// cleanup metadata. The returned future is `Send` because the rendered
+    /// `Command` is produced before the first `.await`.
+    pub async fn execute_probe_strings(
+        &self,
+        args: &[String],
+        policy: &AsyncCommandPolicy,
+    ) -> AsyncCommandOutcome {
+        let command = self.manifest.render(PassthroughRequest {
+            env_policy: ChildEnvPolicy::Probe,
+            forwarded: ForwardedArgv::Strings(args),
+            working_dir: None,
+        });
+        execute_command_async(command, policy).await
     }
 }
 

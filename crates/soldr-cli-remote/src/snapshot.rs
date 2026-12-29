@@ -1,12 +1,10 @@
-use soldr_core::core::tools::git::{Git, Revision, TreeEntry, WorktreeState};
+use soldr_core::core::tools::git::{Git, GitError, Revision, WorktreeState};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use kernal_api::hash::Sha256Hasher;
-
-use crate::platform::wait;
 
 use super::wire::Source;
 
@@ -88,39 +86,61 @@ pub async fn capture(directory: &Path) -> io::Result<Snapshot> {
         .tree_entries(&commit)
         .await
         .map_err(io::Error::other)?;
-    let mut batch_cmd = git_root.cat_file_batch_command();
-    let mut reader = running_process::spawn(
-        &mut batch_cmd,
-        running_process::SpawnStdio {
-            stdin: running_process::StdioSource::Pipe,
-            stdout: running_process::StdioSource::Pipe,
-            stderr: running_process::StdioSource::Parent,
-            drain_timeout: Some(wait::HELPER_JOIN),
-            show_console: false,
-        },
-    )?;
-    let input = reader
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("missing Git input"))?;
-    let output = reader
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("missing Git output"))?;
-    let snapshot = read_tree(
-        commit.as_str().to_owned(),
-        &entries,
-        input,
-        BufReader::new(output),
-    );
-    let status = reader.wait()?;
-    let snapshot = snapshot?;
-    if status != 0 {
-        return Err(io::Error::other(
-            "git cat-file failed while reading the commit",
-        ));
+    let mut validated = Vec::with_capacity(entries.len());
+    let mut object_ids = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        relative_path(&entry.path)?;
+        if entry.mode == "160000" && entry.kind == "commit" {
+            continue;
+        }
+        if !matches!(entry.mode.as_str(), "100644" | "100755" | "120000") || entry.kind != "blob" {
+            return Err(io::Error::other(format!(
+                "unsupported Git file mode for {}",
+                entry.path
+            )));
+        }
+        object_ids.push(entry.object.as_str());
+        validated.push(entry);
     }
-    Ok(snapshot)
+    let mut raw_blobs = git_root
+        .read_blobs_batch(&object_ids, super::wire::MAX_FRAME)
+        .await
+        .map_err(|err| match err {
+            GitError::BlobTooLarge { .. } => {
+                io::Error::other("committed file exceeds the remote build message limit")
+            }
+            other @ (GitError::InvalidRevision
+            | GitError::InvalidOutput
+            | GitError::Run(_)
+            | GitError::Exit { .. }) => io::Error::other(other),
+        })?;
+    let mut files = Vec::with_capacity(validated.len());
+    let mut blobs = BTreeMap::new();
+    let mut oid_to_digest = BTreeMap::<&str, String>::new();
+    for entry in validated {
+        let hash = if let Some(hash) = oid_to_digest.get(entry.object.as_str()) {
+            hash.clone()
+        } else {
+            let data = raw_blobs
+                .remove(&entry.object)
+                .ok_or_else(|| io::Error::other("missing Git blob from batch read"))?;
+            let hash = digest(&data);
+            oid_to_digest.insert(entry.object.as_str(), hash.clone());
+            blobs.insert(hash.clone(), data);
+            hash
+        };
+        files.push(Source {
+            path: entry.path.clone(),
+            digest: hash,
+            executable: entry.mode == "100755",
+            symlink: entry.mode == "120000",
+        });
+    }
+    Ok(Snapshot {
+        commit: commit.as_str().to_owned(),
+        files,
+        blobs,
+    })
 }
 
 pub async fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
@@ -237,99 +257,10 @@ fn read_worktree_file(
     Ok(data)
 }
 
-fn read_tree(
-    commit: String,
-    entries: &[TreeEntry],
-    mut input: impl Write,
-    mut output: impl BufRead,
-) -> io::Result<Snapshot> {
-    let mut files = Vec::new();
-    let mut blobs = BTreeMap::new();
-    let mut objects = BTreeMap::<String, String>::new();
-    for entry in entries {
-        relative_path(&entry.path)?;
-        if entry.mode == "160000" && entry.kind == "commit" {
-            continue;
-        }
-        if !matches!(entry.mode.as_str(), "100644" | "100755" | "120000") || entry.kind != "blob" {
-            return Err(io::Error::other(format!(
-                "unsupported Git file mode for {}",
-                entry.path
-            )));
-        }
-        let hash = if let Some(hash) = objects.get(&entry.object) {
-            hash.clone()
-        } else {
-            let data = read_blob(&entry.object, &mut input, &mut output)?;
-            let hash = digest(&data);
-            objects.insert(entry.object.clone(), hash.clone());
-            blobs.insert(hash.clone(), data);
-            hash
-        };
-        files.push(Source {
-            path: entry.path.clone(),
-            digest: hash,
-            executable: entry.mode == "100755",
-            symlink: entry.mode == "120000",
-        });
-    }
-    Ok(Snapshot {
-        commit,
-        files,
-        blobs,
-    })
-}
-
-fn read_blob(object: &str, mut input: impl Write, mut output: impl BufRead) -> io::Result<Vec<u8>> {
-    writeln!(input, "{object}")?;
-    input.flush()?;
-    let mut header = String::new();
-    output.read_line(&mut header)?;
-    let mut parts = header.split_whitespace();
-    if parts.next() != Some(object) || parts.next() != Some("blob") {
-        return Err(io::Error::other("unexpected Git blob header"));
-    }
-    let size: usize = parts
-        .next()
-        .ok_or_else(|| io::Error::other("missing Git blob length"))?
-        .parse()
-        .map_err(io::Error::other)?;
-    if size > super::wire::MAX_FRAME {
-        return Err(io::Error::other(
-            "committed file exceeds the remote build message limit",
-        ));
-    }
-    let mut data = vec![0; size];
-    output.read_exact(&mut data)?;
-    let mut terminator = [0];
-    output.read_exact(&mut terminator)?;
-    if terminator != *b"\n" {
-        return Err(io::Error::other("missing Git blob terminator"));
-    }
-    Ok(data)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soldr_core::core::{ChildEnvPolicy, CommandEnvExt as _, ManagedCommand};
-
-    fn git(directory: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-        let mut command = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
-        command
-            .current_dir(directory)
-            .env_key(soldr_core::core::EnvKey::GitNoReplaceObjects, "1")
-            .args(args);
-        let result = wait::output_for(&mut command, wait::PROBE)?;
-        if !result.status.success() {
-            return Err(io::Error::other(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&result.stderr).trim()
-            )));
-        }
-        Ok(result.stdout)
-    }
+    use soldr_core::core::tools::git::fixture::Fixture;
 
     fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
         let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
@@ -344,7 +275,7 @@ mod tests {
         block_on_single_thread(async {
             let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let root = workspace.path();
-            git(root, &["init"]).unwrap();
+            Fixture(root).init().await;
             std::fs::write(root.join(".gitignore"), "/private\n").unwrap();
             std::fs::write(root.join("private"), "excluded").unwrap();
             std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
@@ -358,7 +289,11 @@ mod tests {
                 .collect();
             assert_eq!(paths, [".gitignore", "Cargo.toml"]);
             assert!(capture(root).await.is_err());
-            assert!(git(root, &["ls-files", "--cached"]).unwrap().is_empty());
+            assert!(Git::for_snapshot(root)
+                .staged_entries()
+                .await
+                .unwrap()
+                .is_empty());
         });
     }
 
@@ -367,31 +302,17 @@ mod tests {
         block_on_single_thread(async {
             let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let root = workspace.path();
-            git(root, &["init"]).unwrap();
+            let fixture = Fixture(root);
+            fixture.init().await;
             std::fs::write(root.join(".gitignore"), "/ignored\n").unwrap();
             std::fs::write(root.join("edited"), "old edit").unwrap();
             std::fs::write(root.join("deleted"), "old deletion").unwrap();
-            git(root, &["add", "."]).unwrap();
-            git(
-                root,
-                &[
-                    "-c",
-                    "user.name=Soldr Test",
-                    "-c",
-                    "user.email=soldr-test@example.com",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "-m",
-                    "initial",
-                ],
-            )
-            .unwrap();
+            fixture.commit("initial").await;
             std::fs::write(root.join("edited"), "new edit").unwrap();
             std::fs::rename(root.join("deleted"), root.join("ignored")).unwrap();
             std::fs::write(root.join("added"), "new file").unwrap();
             std::fs::write(root.join("ignored"), "private").unwrap();
-            let index_before = git(root, &["ls-files", "--stage"]).unwrap();
+            let index_before = Git::for_snapshot(root).ls_files_index().await.unwrap();
 
             let snapshot = capture_worktree(root).await.unwrap();
             let sources: BTreeMap<_, _> = snapshot
@@ -408,7 +329,10 @@ mod tests {
             assert_eq!(sources["added"], b"new file");
             assert!(!sources.contains_key("deleted"));
             assert!(!sources.contains_key("ignored"));
-            assert_eq!(git(root, &["ls-files", "--stage"]).unwrap(), index_before);
+            assert_eq!(
+                Git::for_snapshot(root).ls_files_index().await.unwrap(),
+                index_before
+            );
             assert!(capture(root).await.is_err());
         });
     }
@@ -416,48 +340,28 @@ mod tests {
     #[test]
     fn remote_snapshots_skip_git_submodule_gitlinks() {
         block_on_single_thread(async {
-            let commit_args = [
-                "-c",
-                "user.name=Soldr Test",
-                "-c",
-                "user.email=soldr-test@example.com",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-m",
-                "initial",
-            ];
-
             let sub = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            git(sub.path(), &["init"]).unwrap();
+            let sub_fixture = Fixture(sub.path());
+            sub_fixture.init().await;
             std::fs::write(sub.path().join("fixture.txt"), "sub").unwrap();
-            git(sub.path(), &["add", "."]).unwrap();
-            git(sub.path(), &commit_args).unwrap();
+            sub_fixture.commit("initial").await;
 
             let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let root = workspace.path();
-            git(root, &["init"]).unwrap();
+            let root_fixture = Fixture(root);
+            root_fixture.init().await;
             std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-            let sub_url = sub.path().to_str().expect("utf8 submodule path");
-            git(
-                root,
-                &[
-                    "-c",
-                    "protocol.file.allow=always",
-                    "submodule",
-                    "add",
-                    sub_url,
-                    "crates/reld/tests/bins",
-                ],
-            )
-            .unwrap();
-            git(root, &["add", "."]).unwrap();
-            git(root, &commit_args).unwrap();
+            root_fixture
+                .submodule_add(sub.path(), "crates/reld/tests/bins")
+                .await;
+            root_fixture.commit("initial").await;
 
-            let stage = String::from_utf8(git(root, &["ls-files", "--stage"]).unwrap()).unwrap();
+            let staged = Git::for_snapshot(root).staged_entries().await.unwrap();
             assert!(
-                stage.contains("160000 ") && stage.contains("crates/reld/tests/bins"),
-                "fixture must contain a mode 160000 gitlink: {stage}"
+                staged
+                    .iter()
+                    .any(|entry| entry.mode == "160000" && entry.path == "crates/reld/tests/bins"),
+                "fixture must contain a mode 160000 gitlink: {staged:?}"
             );
 
             let worktree = capture_worktree(root)

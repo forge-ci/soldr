@@ -184,9 +184,11 @@ impl ToolManifest for CurlManifest {
                     .arg("--connect-timeout")
                     .arg(self.options.connect_timeout_secs.to_string())
                     .arg("--max-time")
-                    .arg(self.options.max_time_secs.to_string())
-                    .arg("--")
-                    .arg(url.as_str());
+                    .arg(self.options.max_time_secs.to_string());
+                if self.options.ip_policy == IpFamilyPolicy::Ipv4Only {
+                    cmd.arg("--ipv4");
+                }
+                cmd.arg("--").arg(url.as_str());
             }
         }
         cmd
@@ -253,5 +255,50 @@ mod tests {
                 "https://example.com/releases/tool.tar.zst",
             ]
         );
+    }
+
+    #[test]
+    fn curl_manifest_renders_head_with_ipv4_policy_and_version_probe() {
+        let url = HttpUrl::parse("https://example.com/releases/tool.tar.zst").unwrap();
+
+        let ipv4_manifest = CurlManifest::new(CurlOptions {
+            connect_timeout_secs: 10,
+            max_time_secs: 60,
+            max_redirects: MaxRedirects::new(5).unwrap(),
+            retries: CurlRetries::new(0).unwrap(),
+            ip_policy: IpFamilyPolicy::Ipv4Only,
+        })
+        .unwrap();
+        let head_ipv4 = ipv4_manifest.render(CurlRequest::Head { url: &url });
+        assert_eq!(head_ipv4.get_program(), "curl");
+        assert_eq!(
+            head_ipv4.get_args().collect::<Vec<_>>(),
+            vec![
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--head",
+                "--location",
+                "--max-redirs",
+                "5",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "60",
+                "--ipv4",
+                "--",
+                "https://example.com/releases/tool.tar.zst",
+            ]
+        );
+
+        let dual_manifest = CurlManifest::new(CurlOptions::default()).unwrap();
+        let head_dual = dual_manifest.render(CurlRequest::Head { url: &url });
+        assert!(
+            !head_dual.get_args().any(|arg| arg == "--ipv4"),
+            "DualStack HEAD must not emit --ipv4"
+        );
+        let version = dual_manifest.render(CurlRequest::Version);
+        assert_eq!(version.get_program(), "curl");
+        assert_eq!(version.get_args().collect::<Vec<_>>(), vec!["--version"]);
     }
 }

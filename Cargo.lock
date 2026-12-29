@@ -5901,7 +5901,6 @@ dependencies = [
  "clap",
  "kernal-api",
  "prost",
- "running-process",
  "rusqlite",
  "serde",
  "serde_json",

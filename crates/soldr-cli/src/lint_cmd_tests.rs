@@ -814,15 +814,6 @@ fn write_soldr_platform_canonical_workspace(
     }
 }
 
-fn git_ok_in(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .status()
-        .expect("spawn git");
-    assert!(status.success(), "git {args:?} failed with {status}");
-}
-
 fn nine_cross_targets_for_host() -> Vec<String> {
     let host = crate::pyo3_detect::host_triple();
     [
@@ -902,18 +893,16 @@ fn issue_5558_orthogonal_batched_activates_with_default_canonical_profile() {
         );
     }
 
-    git_ok_in(dir.path(), &["init", "-q", "-b", "main"]);
-    git_ok_in(dir.path(), &["config", "user.name", "Test"]);
-    git_ok_in(
-        dir.path(),
-        &["config", "user.email", "test@example.invalid"],
-    );
-    git_ok_in(dir.path(), &["add", "."]);
-    git_ok_in(dir.path(), &["commit", "-qm", "base"]);
-    git_ok_in(
-        dir.path(),
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    );
+    crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(dir.path());
+            git.init().await;
+            git.commit("base").await;
+            git.update_ref("refs/remotes/origin/main", "HEAD").await;
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
     std::fs::write(
         dir.path().join("crates/soldr-cli/src/lib.rs"),
         "pub fn touched() {}\n",

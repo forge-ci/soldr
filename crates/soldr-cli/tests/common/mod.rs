@@ -527,6 +527,14 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
     command
 }
 
+pub(crate) fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("single-thread tokio runtime")
+        .block_on(future)
+}
+
 pub(crate) fn rustup_which(tool: &str) -> String {
     let output = isolated_soldr_command()
         .args(["rustup", "which", tool])

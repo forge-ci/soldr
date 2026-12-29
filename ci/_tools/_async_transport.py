@@ -40,6 +40,8 @@ from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import
     execute_async,
 )
 
+from ._path_utils import format_git_safe_directory_path  # noqa: E402
+
 DEFAULT_ERROR_EXCERPT_CHARS = 500
 
 _SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -166,7 +168,9 @@ async def _resolve_deferred_trust(
             ),
         )
     argv_list = list(plan.argv)
-    argv_list[plan.trust_arg_index] = f"safe.directory={resolved}"
+    argv_list[plan.trust_arg_index] = (
+        f"safe.directory={format_git_safe_directory_path(resolved)}"
+    )
     return _ResolvedTrustPlan(argv=tuple(argv_list))
 
 

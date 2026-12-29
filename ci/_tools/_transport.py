@@ -25,6 +25,8 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
+from ._path_utils import format_git_safe_directory_path  # noqa: E402
+
 DEFAULT_ERROR_EXCERPT_CHARS = 500
 
 _SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -63,6 +65,8 @@ class InvocationPlan:
     timeout: float | None = None
     binary_stdout: bool = False
     stdin_data: bytes | str | None = None
+    deferred_trust_root: Path | None = None
+    trust_arg_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -115,8 +119,17 @@ def _coerce_bytes(raw: bytes | str | None) -> bytes:
     return raw.encode("utf-8", errors="replace")
 
 
+def _resolve_plan_argv(plan: InvocationPlan) -> list[str]:
+    argv = list(plan.argv)
+    if plan.deferred_trust_root is not None and plan.trust_arg_index is not None:
+        resolved = format_git_safe_directory_path(plan.deferred_trust_root.resolve())
+        argv[plan.trust_arg_index] = f"safe.directory={resolved}"
+    return argv
+
+
 def default_transport(plan: InvocationPlan) -> ProcessOutput:
     """Execute ``plan`` with temporary-file capture via ``soldr._process`` (PY-003)."""
+    resolved_argv = _resolve_plan_argv(plan)
     try:
         if plan.binary_stdout:
             stdin_bytes = (
@@ -125,7 +138,7 @@ def default_transport(plan: InvocationPlan) -> ProcessOutput:
                 else plan.stdin_data
             )
             proc_bytes = run_captured(
-                list(plan.argv),
+                resolved_argv,
                 cwd=plan.cwd,
                 capture_stdout=True,
                 capture_stderr=True,
@@ -148,7 +161,7 @@ def default_transport(plan: InvocationPlan) -> ProcessOutput:
             else plan.stdin_data
         )
         proc_text = run_captured(
-            list(plan.argv),
+            resolved_argv,
             cwd=plan.cwd,
             capture_stdout=True,
             capture_stderr=True,

@@ -118,47 +118,16 @@ checks = [{ step = "clippy", targets = "cross", id = "a/{target}" }, { step = "t
     );
 }
 
-fn git_ok(root: &Path, args: &[&str]) {
-    assert!(Command::new("git")
-        .current_dir(root)
-        .args(args)
-        .status()
-        .unwrap()
-        .success());
-}
-
-#[test]
-fn dirty_tree_cannot_bind_evidence() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn dirty_tree_cannot_bind_evidence() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    git_ok(temp.path(), &["init", "--quiet"]);
+    let git = crate::git_fixture::Fixture(temp.path());
+    git.init().await;
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
-    git_ok(temp.path(), &["add", "."]);
-    git_ok(
-        temp.path(),
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "fixture",
-        ],
-    );
-    assert!(
-        crate::cli_runtime::drive_sync(clean_tree(temp.path()), crate::platform::wait::PROBE)
-            .expect("drive")
-            .unwrap()
-            .is_some()
-    );
+    git.commit("fixture").await;
+    assert!(clean_tree(temp.path()).await.unwrap().is_some());
     std::fs::write(temp.path().join("untracked"), "dirty").unwrap();
-    assert!(
-        crate::cli_runtime::drive_sync(clean_tree(temp.path()), crate::platform::wait::PROBE)
-            .expect("drive")
-            .unwrap()
-            .is_none()
-    );
+    assert!(clean_tree(temp.path()).await.unwrap().is_none());
 }
 
 fn result(ok: bool, exit_code: Option<i32>) -> ResultRow {
@@ -231,7 +200,7 @@ fn workspace_is_canonical_from_member_directory() {
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn dirty_attestation_exits_three_before_running_commands() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    git_ok(temp.path(), &["init", "--quiet"]);
+    crate::git_fixture::Fixture(temp.path()).init().await;
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     assert_eq!(
         run_at(
@@ -293,27 +262,19 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
     }
     let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let state = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    git_ok(repo.path(), &["init", "--quiet"]);
     std::fs::write(repo.path().join("Cargo.toml"), "[workspace]\n").unwrap();
-    git_ok(repo.path(), &["add", "."]);
-    git_ok(
-        repo.path(),
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "fixture",
-        ],
-    );
-    let tree =
-        crate::cli_runtime::drive_sync(clean_tree(repo.path()), crate::platform::wait::PROBE)
-            .expect("drive")
-            .unwrap()
-            .unwrap();
+    let tree = crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(repo.path());
+            git.init().await;
+            git.commit("fixture").await;
+            clean_tree(repo.path()).await
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap()
+    .unwrap();
     let runner = state.path().join("soldr");
     for code in [0, 1, 75] {
         let script = format!("#!/bin/sh\nif [ \"$1\" != cargo ]; then exit 99; fi\nif [ -z \"$SOLDR_ATTEST_KEY_FILE\" ]; then exit 0; fi\nprintf 'existing-verdict-key' > \"$SOLDR_ATTEST_KEY_FILE\"\nexit {code}\n");
@@ -453,21 +414,16 @@ PY
 
 fn committed_attestation_repo() -> kernal_api::fs::TemporaryDirectory {
     let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    git_ok(repo.path(), &["init", "--quiet"]);
     std::fs::write(repo.path().join("tracked.txt"), "before").unwrap();
-    git_ok(repo.path(), &["add", "."]);
-    git_ok(
-        repo.path(),
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-qm",
-            "fixture",
-        ],
-    );
+    crate::cli_runtime::drive_sync(
+        async {
+            let git = crate::git_fixture::Fixture(repo.path());
+            git.init().await;
+            git.commit("fixture").await;
+        },
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive git fixture");
     repo
 }
 

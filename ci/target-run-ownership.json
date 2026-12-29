@@ -227,6 +227,7 @@
         "canonical_targets_parity",
         "canonical_targets_sync",
         "cli_ci_test",
+        "cli_command_boundary_guard",
         "cli_lint",
         "cli_startup_smoke",
         "daemon_console_policy_guard",

@@ -7,9 +7,40 @@ use std::time::Duration;
 use soldr_core::core::{ChildEnvPolicy, EnvKey, ManagedCommand};
 
 use crate::tools::{
-    ExactPin, GitHubPin, OfflinePolicy, PythonVersion, TimeoutProfile, ToolManifest, ToolSource,
-    WheelUrl,
+    ExactPin, GitHubPin, OfflinePolicy, PythonVersion, TimeoutProfile, ToolError, ToolManifest,
+    ToolSource, WheelUrl,
 };
+
+/// Validated filesystem path guaranteed not to start with `-` or contain NUL
+/// bytes. Used for CLIs such as `basedpyright` that do not support `--` option
+/// termination.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NonFlagPath(PathBuf);
+
+impl NonFlagPath {
+    pub fn parse(path: impl Into<PathBuf>) -> Result<Self, ToolError> {
+        let path = path.into();
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if bytes.is_empty() {
+            return Err(ToolError::InvalidInput {
+                field: "basedpyright path",
+                detail: "path must not be empty".to_owned(),
+            });
+        }
+        if bytes.starts_with(b"-") || bytes.contains(&0) {
+            return Err(ToolError::InvalidInput {
+                field: "basedpyright path",
+                detail: "path must not start with `-` or contain NUL bytes".to_owned(),
+            });
+        }
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
 
 /// Package dependency passed via `--with` to `uv run`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +108,7 @@ pub enum PinnedToolOp<'a> {
         threads: usize,
         project: Option<&'a Path>,
         baseline_discard: bool,
-        paths: &'a [PathBuf],
+        paths: &'a [NonFlagPath],
     },
     Pyrighter {
         threads: usize,
@@ -107,8 +138,11 @@ impl PinnedToolOp<'_> {
                 if force_exclude {
                     cmd.arg("--force-exclude");
                 }
-                for path in paths {
-                    cmd.arg(path);
+                if !paths.is_empty() {
+                    cmd.arg("--");
+                    for path in paths {
+                        cmd.arg(path);
+                    }
                 }
             }
             Self::RuffFormat {
@@ -127,8 +161,11 @@ impl PinnedToolOp<'_> {
                 if let Some(length) = line_length {
                     cmd.arg("--line-length").arg(length.to_string());
                 }
-                for path in paths {
-                    cmd.arg(path);
+                if !paths.is_empty() {
+                    cmd.arg("--");
+                    for path in paths {
+                        cmd.arg(path);
+                    }
                 }
             }
             Self::RuffCheck {
@@ -149,8 +186,11 @@ impl PinnedToolOp<'_> {
                         cmd.args(["--select", "I"]);
                     }
                 }
-                for path in paths {
-                    cmd.arg(path);
+                if !paths.is_empty() {
+                    cmd.arg("--");
+                    for path in paths {
+                        cmd.arg(path);
+                    }
                 }
             }
             Self::Basedpyright {
@@ -167,7 +207,7 @@ impl PinnedToolOp<'_> {
                     cmd.args(["--baselinemode", "discard"]);
                 }
                 for path in paths {
-                    cmd.arg(path);
+                    cmd.arg(path.as_path());
                 }
             }
             Self::Pyrighter {
@@ -539,6 +579,7 @@ mod tests {
             "--force-exclude",
             "--extend-select",
             "I",
+            "--",
             "ci",
         ]));
 
@@ -613,5 +654,108 @@ mod tests {
             envs.get(std::ffi::OsStr::new("UV_CACHE_DIR")),
             Some(&Some(std::ffi::OsStr::new("/tmp/uv-cache")))
         );
+    }
+
+    #[test]
+    fn ruff_emits_option_terminator_and_basedpyright_rejects_leading_dash_paths() {
+        let pin = ExactPin::parse_version("ruff", "0.12.12").expect("pin");
+        let paths = vec![
+            PathBuf::from("-leading-dash.py"),
+            PathBuf::from("dir with spaces/mod.py"),
+        ];
+        let manifest = Manifest::new(UvOptions::default());
+
+        let isort = manifest.render(UvRequest::PinnedToolRun {
+            pin: &pin,
+            with_deps: &[],
+            isolated: true,
+            no_config: true,
+            op: PinnedToolOp::RuffIsortFix {
+                force_exclude: true,
+                paths: &paths,
+            },
+        });
+        assert!(isort.get_args().eq([
+            "--no-config",
+            "tool",
+            "run",
+            "--isolated",
+            "--from",
+            "ruff==0.12.12",
+            "ruff",
+            "check",
+            "--select",
+            "I",
+            "--fix",
+            "--no-unsafe-fixes",
+            "--force-exclude",
+            "--",
+            "-leading-dash.py",
+            "dir with spaces/mod.py",
+        ]));
+
+        let fmt = manifest.render(UvRequest::PinnedToolRun {
+            pin: &pin,
+            with_deps: &[],
+            isolated: true,
+            no_config: true,
+            op: PinnedToolOp::RuffFormat {
+                check: true,
+                line_length: Some(88),
+                force_exclude: true,
+                paths: &paths,
+            },
+        });
+        assert!(fmt.get_args().eq([
+            "--no-config",
+            "tool",
+            "run",
+            "--isolated",
+            "--from",
+            "ruff==0.12.12",
+            "ruff",
+            "format",
+            "--force-exclude",
+            "--check",
+            "--line-length",
+            "88",
+            "--",
+            "-leading-dash.py",
+            "dir with spaces/mod.py",
+        ]));
+
+        // Basedpyright does not accept `--`, so NonFlagPath rejects leading `-`.
+        assert!(NonFlagPath::parse("").is_err());
+        assert!(NonFlagPath::parse("-leading-dash.py").is_err());
+        assert!(NonFlagPath::parse("--project").is_err());
+        assert!(NonFlagPath::parse("bad\0path.py").is_err());
+        let safe = [NonFlagPath::parse("dir with spaces/mod.py").expect("safe path")];
+        let bp_pin = ExactPin::parse_version("basedpyright", "1.40.0").expect("pin");
+        let bp_cmd = manifest.render(UvRequest::PinnedToolRun {
+            pin: &bp_pin,
+            with_deps: &[],
+            isolated: true,
+            no_config: true,
+            op: PinnedToolOp::Basedpyright {
+                threads: 2,
+                project: Some(Path::new("/tmp/my proj/pyproject.toml")),
+                baseline_discard: false,
+                paths: &safe,
+            },
+        });
+        assert!(bp_cmd.get_args().eq([
+            "--no-config",
+            "tool",
+            "run",
+            "--isolated",
+            "--from",
+            "basedpyright==1.40.0",
+            "basedpyright",
+            "--threads",
+            "2",
+            "--project",
+            "/tmp/my proj/pyproject.toml",
+            "dir with spaces/mod.py",
+        ]));
     }
 }

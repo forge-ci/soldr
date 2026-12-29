@@ -1,6 +1,9 @@
 //! Optional `[soldr.test] python = "..."` suite execution (soldr#4811).
 
-use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
+use crate::core::tools::passthrough::{
+    ForwardedArgv, PassthroughCommand, PassthroughKind, PassthroughRequest,
+};
+use crate::core::{ChildEnvPolicy, SoldrError};
 use crate::lint_steps;
 use soldr_cli_build::tools::python::{PythonModule, PythonOptions, PythonRequest, PythonTool};
 use soldr_cli_build::tools::uv::{UvOptions, UvRequest, UvTool};
@@ -42,7 +45,11 @@ pub(crate) fn split_command(spec: &str) -> Result<(String, Vec<String>), SoldrEr
     Ok((program.clone(), rest.to_vec()))
 }
 
-fn build_python_suite_command(resolved: &Path, args: &[String], workspace_root: &Path) -> Command {
+fn build_python_suite_command(
+    resolved: &Path,
+    args: &[String],
+    workspace_root: &Path,
+) -> Result<Command, SoldrError> {
     let stem = resolved
         .file_stem()
         .and_then(|name| name.to_str())
@@ -56,12 +63,14 @@ fn build_python_suite_command(resolved: &Path, args: &[String], workspace_root: 
                 };
                 if let Some((runner, tail)) = rest.split_first() {
                     if runner == "pytest" {
-                        return UvTool::new(UvOptions::new(resolved).with_cwd(workspace_root))
-                            .plan_command(UvRequest::RunPytest {
-                                python: None,
-                                no_project,
-                                forwarded_args: tail,
-                            });
+                        return Ok(
+                            UvTool::new(UvOptions::new(resolved).with_cwd(workspace_root))
+                                .plan_command(UvRequest::RunPytest {
+                                    python: None,
+                                    no_project,
+                                    forwarded_args: tail,
+                                }),
+                        );
                     }
                 }
             }
@@ -72,21 +81,26 @@ fn build_python_suite_command(resolved: &Path, args: &[String], workspace_root: 
             if flag == "-m" {
                 if let Some((module, tail)) = rest.split_first() {
                     if module == "pytest" {
-                        return PythonTool::new(
+                        return Ok(PythonTool::new(
                             PythonOptions::new(resolved.as_os_str()).with_cwd(workspace_root),
                         )
                         .plan_command(PythonRequest::RunModule {
                             module: PythonModule::Pytest,
                             args: tail,
-                        });
+                        }));
                     }
                 }
             }
         }
     }
-    let mut command = ManagedCommand::new(resolved, ChildEnvPolicy::Probe);
-    command.args(args).current_dir(workspace_root);
-    command.into_command()
+    Ok(
+        PassthroughCommand::from_program(PassthroughKind::PythonTestRunner, resolved)?
+            .render_request(PassthroughRequest {
+                env_policy: ChildEnvPolicy::Probe,
+                forwarded: ForwardedArgv::Strings(args),
+                working_dir: Some(workspace_root),
+            }),
+    )
 }
 
 /// Run the declared `[soldr.test] python` command in `workspace_root`.
@@ -97,7 +111,7 @@ pub(crate) fn run(workspace_root: &Path, spec: &str) -> Result<i32, SoldrError> 
             "soldr test: [soldr.test].python tool `{program}` not found on PATH"
         ))
     })?;
-    let mut command = build_python_suite_command(&resolved, &args, workspace_root);
+    let mut command = build_python_suite_command(&resolved, &args, workspace_root)?;
     crate::exit_guard::mark_spoke();
     let mut child = lint_steps::spawn_guarded(&mut command).map_err(|err| {
         SoldrError::Other(format!(
@@ -137,7 +151,8 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let uv_cmd = build_python_suite_command(Path::new("/usr/bin/uv"), &uv_args, Path::new("."));
+        let uv_cmd = build_python_suite_command(Path::new("/usr/bin/uv"), &uv_args, Path::new("."))
+            .expect("uv pytest command");
         assert!(uv_cmd
             .get_args()
             .eq(["run", "--no-project", "pytest", "-q"]));
@@ -147,7 +162,18 @@ mod tests {
             .map(str::to_owned)
             .collect();
         let py_cmd =
-            build_python_suite_command(Path::new("/usr/bin/python3"), &py_args, Path::new("."));
+            build_python_suite_command(Path::new("/usr/bin/python3"), &py_args, Path::new("."))
+                .expect("python -m pytest command");
         assert!(py_cmd.get_args().eq(["-m", "pytest", "-k", "smoke"]));
+
+        let custom_args: Vec<String> = ["-k", "fast"].into_iter().map(str::to_owned).collect();
+        let custom_cmd = build_python_suite_command(
+            Path::new("/opt/bin/custom-pytest"),
+            &custom_args,
+            Path::new("."),
+        )
+        .expect("custom python test runner");
+        assert_eq!(custom_cmd.get_program(), "/opt/bin/custom-pytest");
+        assert!(custom_cmd.get_args().eq(["-k", "fast"]));
     }
 }

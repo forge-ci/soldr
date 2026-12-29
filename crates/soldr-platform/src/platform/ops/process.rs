@@ -51,6 +51,20 @@ pub struct ProcessTableEntry {
     pub name: String,
 }
 
+/// One row from `/bin/ps -A -o pid=,ppid=,rss=` (parent/child RSS tree table).
+///
+/// Uses raw `u32` for `pid` and `ppid` because macOS reports `kernel_task` as
+/// `pid = 0, ppid = 0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessTreeEntry {
+    /// Process identifier (`0` is valid for kernel pseudo-processes).
+    pub pid: u32,
+    /// Parent process identifier.
+    pub ppid: u32,
+    /// Resident set size in KiB as reported by `ps`.
+    pub rss_kib: u64,
+}
+
 /// Validated non-empty CPU core index list for `taskset -c`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuAffinityList(Vec<u32>);
@@ -87,6 +101,7 @@ impl CpuAffinityList {
 enum ProcessRequest<'a> {
     MacOsPsRss(ProcessId),
     MacOsPsCommandImage(ProcessId),
+    UnixPsTreeRssTable,
     WindowsTaskList,
     UnixProcessTable,
     LinuxTasksetQuery(ProcessId),
@@ -128,6 +143,18 @@ impl PlatformManifest for ProcessOpsManifest {
                 StreamPolicy::Capture,
                 PrivilegeClass::ReadOnlyProbe,
                 "macOS ps executable path probe",
+            ),
+            ProcessRequest::UnixPsTreeRssTable => InvocationPlan::new(
+                "/bin/ps",
+                vec![
+                    OsString::from("-A"),
+                    OsString::from("-o"),
+                    OsString::from("pid=,ppid=,rss="),
+                ],
+                Duration::from_secs(5),
+                StreamPolicy::Capture,
+                PrivilegeClass::ReadOnlyProbe,
+                "Unix ps process-tree RSS table",
             ),
             ProcessRequest::WindowsTaskList => InvocationPlan::new(
                 "tasklist",
@@ -212,6 +239,13 @@ impl<R: CommandRunner + 'static> ProcessOpsClient<R> {
         ProcessOpsManifest.render(ProcessRequest::MacOsPsCommandImage(pid))
     }
 
+    /// Render the pure plan for sampling the Unix process-tree RSS table via
+    /// `/bin/ps -A -o pid=,ppid=,rss=`.
+    #[must_use]
+    pub fn plan_ps_tree_rss_table(&self) -> InvocationPlan {
+        ProcessOpsManifest.render(ProcessRequest::UnixPsTreeRssTable)
+    }
+
     /// Render the pure plan for enumerating Windows processes via `tasklist`.
     #[must_use]
     pub fn plan_windows_tasklist(&self) -> InvocationPlan {
@@ -250,6 +284,21 @@ impl<R: CommandRunner + 'static> ProcessOpsClient<R> {
         let plan = self.plan_ps_image_path(pid);
         let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
         decode_ps_image_output(&plan, &out)
+    }
+
+    /// Sample the Unix process-tree RSS table via `/bin/ps -A -o pid=,ppid=,rss=`.
+    pub async fn ps_tree_rss_table(&self) -> Result<Vec<ProcessTreeEntry>, CommandError> {
+        let plan = self.plan_ps_tree_rss_table();
+        let out = execute_async(Arc::clone(&self.runner), plan.clone()).await?;
+        if !out.success() {
+            return Err(CommandError::UnexpectedExit {
+                context: plan.context(),
+                exit_code: out.exit_code,
+                stderr_excerpt: out.redacted_stderr_excerpt(&plan),
+            });
+        }
+        let text = out.stdout_utf8(plan.context())?;
+        Ok(parse_ps_tree_rss_table(text))
     }
 
     /// Enumerate Windows processes via `tasklist /FO CSV /NH`.
@@ -395,6 +444,23 @@ pub fn parse_windows_tasklist_csv(raw: &str) -> Vec<ProcessTableEntry> {
         }
     }
     entries
+}
+
+/// Parse `/bin/ps -A -o pid=,ppid=,rss=` output into typed tree rows.
+#[must_use]
+pub fn parse_ps_tree_rss_table(raw: &str) -> Vec<ProcessTreeEntry> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            let ppid = fields.next()?.parse::<u32>().ok()?;
+            let rss_kib = fields.next()?.parse::<u64>().ok()?;
+            if fields.next().is_some() {
+                return None;
+            }
+            Some(ProcessTreeEntry { pid, ppid, rss_kib })
+        })
+        .collect()
 }
 
 /// Parse `ps -eo pid=,comm=` lines into typed process table entries.

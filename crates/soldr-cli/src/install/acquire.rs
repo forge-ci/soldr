@@ -270,38 +270,38 @@ pub(crate) fn cargo_install_from_path(
     std::fs::create_dir_all(staging_root)?;
     let staging_bin = staging_root.join("bin");
 
-    let mut command = crate::core::ManagedCommand::new(
-        &cargo,
-        crate::core::ChildEnvPolicy::ChildCargo {
-            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-            scrub_cache_lifecycle: true,
-        },
-    )
-    .into_command();
+    let features = (!resolved.features.is_empty()).then(|| resolved.features.join(","));
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+                scrub_cache_lifecycle: true,
+            },
+            // Neutral working dir before opting back into the cache wrapper.
+            working_dir: Some(source_dir),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Install(
+            crate::core::tools::cargo::InstallRequest {
+                crate_spec: crate::core::tools::cargo::InstallCrateSpec::Path(source_dir),
+                version: None,
+                target: Some(&resolved.triple),
+                locked: resolved.locked,
+                profile: if resolved.debug {
+                    crate::core::tools::cargo::InstallProfile::Debug
+                } else {
+                    crate::core::tools::cargo::InstallProfile::Release
+                },
+                bins: &resolved.bins,
+                no_default_features: false,
+                features,
+                root: Some(staging_root),
+                force: true,
+            },
+        ));
+    // Scrub makeflags before opting back into the cache wrapper.
     command
-        .arg("install")
-        .arg("--path")
-        .arg(source_dir)
-        .arg("--root")
-        .arg(staging_root)
-        .arg("--force");
-    if resolved.locked {
-        command.arg("--locked");
-    }
-    if resolved.debug {
-        command.arg("--debug");
-    }
-    for bin in &resolved.bins {
-        command.arg("--bin").arg(bin);
-    }
-    if !resolved.features.is_empty() {
-        command.arg("--features").arg(resolved.features.join(","));
-    }
-    command
-        .arg("--target")
-        .arg(&resolved.triple)
-        // Neutral working dir + scrub makeflags before opting back into the cache wrapper.
-        .current_dir(source_dir)
         .env_remove_key(crate::core::EnvKey::Makeflags)
         .env_remove_key(crate::core::EnvKey::CargoMakeflags);
     apply_source_build_cache_wrapper(&mut command);
@@ -428,55 +428,22 @@ mod tests {
         ));
     }
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
     /// soldr#3690: `--rev <sha>` on the ShallowClone lane must check out
     /// exactly that commit; `git clone --branch <sha>` rejects a sha.
-    #[test]
-    fn shallow_clone_rev_checks_out_exact_sha() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn shallow_clone_rev_checks_out_exact_sha() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
+        let git = crate::git_fixture::Fixture(&work);
+        git.init().await;
         std::fs::write(work.join("Cargo.toml"), "[package]\nname = \"foo\"\n").unwrap();
-        git(&work, &["add", "."]);
-        git(&work, &["commit", "-q", "-m", "first"]);
-        let first = git(&work, &["rev-parse", "HEAD"]);
+        git.commit("first").await;
+        let first = git.head().await;
         std::fs::write(work.join("second.txt"), "2").unwrap();
-        git(&work, &["add", "."]);
-        git(&work, &["commit", "-q", "-m", "second"]);
+        git.commit("second").await;
         let bare = tmp.path().join("bare.git");
-        git(
-            tmp.path(),
-            &[
-                "clone",
-                "-q",
-                "--bare",
-                work.to_str().unwrap(),
-                bare.to_str().unwrap(),
-            ],
-        );
+        git.clone_bare(&bare).await;
         let url = format!("file://{}", bare.display());
 
         let root = tmp.path().join("soldr-home");
@@ -494,14 +461,10 @@ mod tests {
         r.git_ref = Ref::Rev(first.clone());
         r.sha = first.clone();
 
-        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("rt");
-        let checkout = rt
-            .block_on(acquire_shallow_clone(&paths, &r, &url))
+        let checkout = acquire_shallow_clone(&paths, &r, &url)
+            .await
             .expect("rev clone");
-        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), first);
+        assert_eq!(crate::git_fixture::Fixture(&checkout).head().await, first);
         assert!(checkout.join("Cargo.toml").is_file());
         assert!(!checkout.join("second.txt").exists());
     }

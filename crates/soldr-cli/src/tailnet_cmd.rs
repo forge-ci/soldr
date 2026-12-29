@@ -410,6 +410,6 @@ mod tests {
         let plans = runner.plans.lock().unwrap();
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].program(), "secret-tool");
-        assert_eq!(plans[0].args(), &["lookup", "soldr-tailnet", "prod"]);
+        assert_eq!(plans[0].args(), &["lookup", "--", "soldr-tailnet", "prod"]);
     }
 }

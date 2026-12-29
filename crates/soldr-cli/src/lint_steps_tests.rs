@@ -103,7 +103,7 @@ fn extra_command_scrubs_soldr_porcelain() {
         args: Vec::new(),
         cwd: PathBuf::from("."),
     };
-    let cmd = extra_command(&extra);
+    let cmd = extra_command(&extra).expect("extra_command");
     let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
     assert_eq!(
         envs.get(std::ffi::OsStr::new(

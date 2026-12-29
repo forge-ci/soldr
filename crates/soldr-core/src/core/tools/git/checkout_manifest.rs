@@ -43,7 +43,7 @@ impl ToolManifest for CheckoutManifest<'_> {
         let mut cmd = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
         match request {
             CheckoutRequest::Init => {
-                cmd.args(["init", "-q"]).arg(self.checkout_dir);
+                cmd.args(["init", "-q", "--"]).arg(self.checkout_dir);
             }
             CheckoutRequest::FetchShallow { remote_url, rev } => {
                 cmd.arg("-C").arg(self.checkout_dir).args([
@@ -81,7 +81,12 @@ mod tests {
         assert_eq!(init.get_program(), "git");
         assert_eq!(
             init.get_args().collect::<Vec<_>>(),
-            [OsStr::new("init"), OsStr::new("-q"), dir.as_os_str()]
+            [
+                OsStr::new("init"),
+                OsStr::new("-q"),
+                OsStr::new("--"),
+                dir.as_os_str()
+            ]
         );
 
         let rev = Revision::parse("9f2c1ab3").unwrap();
@@ -114,6 +119,22 @@ mod tests {
                 OsStr::new("-q"),
                 OsStr::new("--detach"),
                 OsStr::new("FETCH_HEAD"),
+            ]
+        );
+    }
+
+    #[test]
+    fn checkout_init_terminates_options_before_leading_dash_directory() {
+        let dir = Path::new("-leading-dash-checkout");
+        let manifest = CheckoutManifest::new(dir);
+        let init = manifest.render(CheckoutRequest::Init);
+        assert_eq!(
+            init.get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("init"),
+                OsStr::new("-q"),
+                OsStr::new("--"),
+                OsStr::new("-leading-dash-checkout"),
             ]
         );
     }

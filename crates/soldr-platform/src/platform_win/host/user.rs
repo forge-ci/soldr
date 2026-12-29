@@ -44,14 +44,15 @@ pub fn relaunch_elevated(
     use crate::host::user::ElevationError;
     let current = std::env::current_exe().map_err(ElevationError::CurrentExe)?;
     let env_name = EnvVarName::parse(helper_output_env).map_err(ElevationError::InvalidEnvName)?;
-    let spec = WindowsUacRelaunchSpec {
-        powershell: powershell.to_path_buf(),
-        executable: current,
-        args: args.to_vec(),
-        helper_output_path: helper_output_path.to_path_buf(),
-        helper_output_env: env_name,
-        deadline: crate::platform::wait::LONG_CHILD,
-    };
+    let spec = WindowsUacRelaunchSpec::new(
+        powershell,
+        &current,
+        args.to_vec(),
+        helper_output_path,
+        env_name,
+        crate::platform::wait::LONG_CHILD,
+    )
+    .map_err(ElevationError::InvalidRelaunchSpec)?;
     let plan = HostOpsClient::new().plan_windows_uac_relaunch(&spec);
     let output = SystemRunner::new()
         .execute(&plan)

@@ -262,13 +262,13 @@ def test_merge_group_uses_base_head_range_and_falls_back_to_head_parent(
     )
     paths = MODULE.changed_paths_for_event("merge_group", payload_with_base)
     assert paths == [".claude/skills/foo/SKILL.md", "tests/test_foo.py"]
-    assert calls[-1][-1] == f"{BASE_SHA}...{HEAD_SHA}"
+    assert calls[-1][-2:] == [f"{BASE_SHA}...{HEAD_SHA}", "--"]
 
     # Without base_sha, fall back to HEAD^1 HEAD.
     payload_no_base = json.dumps({"merge_group": {"head_sha": HEAD_SHA}})
     paths = MODULE.changed_paths_for_event("merge_group", payload_no_base)
     assert paths == [".claude/skills/foo/SKILL.md", "tests/test_foo.py"]
-    assert calls[-1][-2:] == ["HEAD^1", "HEAD"]
+    assert calls[-1][-3:] == ["HEAD^1", "HEAD", "--"]
 
 
 def test_git_diff_failure_fails_closed_to_none_and_rust_changed_true(

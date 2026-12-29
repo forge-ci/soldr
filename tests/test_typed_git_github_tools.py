@@ -67,6 +67,7 @@ from _tools import (  # noqa: E402
     from_completed_process_runner,
     redact_sensitive,
 )
+from _tools._path_utils import format_git_safe_directory_path  # noqa: E402
 from _tools.git_manifest import (  # noqa: E402
     AmendCommitMessageRequest,
     CatFileBatchRequest,
@@ -74,18 +75,24 @@ from _tools.git_manifest import (  # noqa: E402
     DiffNamesRequest,
     DiffNameStatusRequest,
     FetchRefRequest,
+    GitConfigKey,
     GrepFilesWithMatchesRequest,
     IsAncestorRequest,
     LsFilesRequest,
     LsRemoteTagRequest,
     MergeBaseRequest,
     RevParseGitDirRequest,
+    RevParseRequest,
     RevParseVerifyCommitRequest,
+    RevParseVerifyRequest,
+    SetConfigRequest,
     ShowBlobRequest,
+    StagePathsRequest,
     SymbolicRefRequest,
     WorktreeStatusRequest,
 )
 from _tools.github_manifest import (  # noqa: E402
+    ApiGetFileContentsRequest,
     ApiGetRunRequest,
     ApiGetTagRefRequest,
     ApiListRepoRunsRequest,
@@ -170,10 +177,17 @@ def test_github_value_types_validate_repo_ids_and_workflow_names() -> None:
 
 
 def test_git_manifest_workspace_trust_uses_exact_canonical_path_never_wildcard(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     spaced = tmp_path / "repo with spaces"
     spaced.mkdir()
+
+    def _boom(self: Path, strict: bool = False) -> Path:
+        del self, strict
+        raise AssertionError("Path.resolve() must be deferred out of GitManifest")
+
+    monkeypatch.setattr(Path, "resolve", _boom)
     manifest = GitManifest(
         spaced,
         GitOptions(
@@ -186,15 +200,38 @@ def test_git_manifest_workspace_trust_uses_exact_canonical_path_never_wildcard(
     assert plan.tool is ToolId.GIT
     assert plan.cwd == spaced
     assert plan.timeout == 10.0
+    assert plan.deferred_trust_root == spaced
+    assert plan.trust_arg_index == 2
     assert plan.argv == (
         "git",
         "-c",
-        f"safe.directory={spaced.resolve()}",
+        f"safe.directory={format_git_safe_directory_path(spaced)}",
         "--no-optional-locks",
         "status",
         "--porcelain",
     )
     assert "safe.directory=*" not in plan.argv
+
+    # Windows verbatim / UNC / drive paths normalize to forward slashes while POSIX `\` is preserved.
+    assert (
+        format_git_safe_directory_path(r"\\?\C:\Users\runner\repo")
+        == "C:/Users/runner/repo"
+    )
+    assert (
+        format_git_safe_directory_path(r"\\?\UNC\server\share\repo")
+        == "//server/share/repo"
+    )
+    assert (
+        format_git_safe_directory_path(r"C:\Users\runner\repo")
+        == "C:/Users/runner/repo"
+    )
+    assert (
+        format_git_safe_directory_path(r"\\server\share\repo") == "//server/share/repo"
+    )
+    assert (
+        format_git_safe_directory_path(r"/home/runner/dir\with\backslash")
+        == r"/home/runner/dir\with\backslash"
+    )
 
 
 def test_git_manifest_default_trust_and_requests_render_exact_argv(
@@ -213,9 +250,30 @@ def test_git_manifest_default_trust_and_requests_render_exact_argv(
         "rev-parse",
         "--git-dir",
     )
+    assert manifest.render(RevParseRequest(Revision("HEAD"))).argv == (
+        "git",
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        "HEAD",
+    )
+    assert manifest.render(RevParseVerifyRequest(Revision("HEAD"))).argv == (
+        "git",
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        "HEAD",
+    )
     assert manifest.render(
         RevParseVerifyCommitRequest(Revision(SHA_A), quiet=True)
-    ).argv == ("git", "rev-parse", "--verify", "--quiet", f"{SHA_A}^{{commit}}")
+    ).argv == (
+        "git",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        f"{SHA_A}^{{commit}}",
+    )
     assert manifest.render(SymbolicRefRequest(Revision("HEAD"))).argv == (
         "git",
         "symbolic-ref",
@@ -265,6 +323,9 @@ def test_git_manifest_default_trust_and_requests_render_exact_argv(
         DiffNamesRequest(Revision(SHA_A), DiffWorktree(), nul_terminated=True)
     ).argv == ("git", "diff", "--name-only", "-z", "--no-renames", SHA_A, "--")
     assert manifest.render(
+        DiffNamesRequest(Revision(SHA_A), DiffWorktree(), nul_terminated=False)
+    ).argv == ("git", "diff", "--name-only", "--no-renames", SHA_A, "--")
+    assert manifest.render(
         DiffNameStatusRequest(Revision(SHA_A), DiffRevision(Revision(SHA_B)))
     ).argv == (
         "git",
@@ -274,6 +335,7 @@ def test_git_manifest_default_trust_and_requests_render_exact_argv(
         "--diff-filter=AMR",
         SHA_A,
         SHA_B,
+        "--",
     )
     assert manifest.render(
         LsFilesRequest(
@@ -292,18 +354,27 @@ def test_git_manifest_default_trust_and_requests_render_exact_argv(
         "src",
     )
     assert manifest.render(
-        GrepFilesWithMatchesRequest("include_str!", Revision(SHA_A), PathGlob("*.rs"))
+        GrepFilesWithMatchesRequest(
+            "--open-files-in-pager=evil", Revision(SHA_A), PathGlob("*.rs")
+        )
     ).argv == (
         "git",
         "grep",
         "-l",
         "-z",
         "-E",
-        "include_str!",
+        "-e",
+        "--open-files-in-pager=evil",
         SHA_A,
         "--",
         "*.rs",
     )
+    assert manifest.render(
+        StagePathsRequest((RepoRelPath("Cargo.toml"), RepoRelPath("src/lib.rs")))
+    ).argv == ("git", "add", "--", "Cargo.toml", "src/lib.rs")
+    assert manifest.render(
+        SetConfigRequest(GitConfigKey.USER_NAME, "-leading-dash-name")
+    ).argv == ("git", "config", "--", "user.name", "-leading-dash-name")
     batch_plan = manifest.render(
         CatFileBatchRequest((CommitId(SHA_A), CommitId(SHA_B)))
     )
@@ -519,14 +590,12 @@ def test_github_manifest_renders_exact_read_and_mutation_argv() -> None:
             TagName("v1.0.0"),
             title="v1.0.0",
             target_sha=CommitId(SHA_A),
-            assets=(Path("dist/a.whl"),),
+            assets=(Path("dist/a.whl"), Path("-leading-dash.whl")),
         )
     ).argv == (
         "gh",
         "release",
         "create",
-        "v1.0.0",
-        "dist/a.whl",
         "--repo",
         "forge-ci/soldr",
         "--draft",
@@ -535,18 +604,61 @@ def test_github_manifest_renders_exact_read_and_mutation_argv() -> None:
         SHA_A,
         "--title",
         "v1.0.0",
+        "--",
+        "v1.0.0",
+        "dist/a.whl",
+        "-leading-dash.whl",
     )
     assert manifest.render_mutation(
-        UploadReleaseAssetsRequest(TagName("v1.0.0"), (Path("dist/a.whl"),))
+        UploadReleaseAssetsRequest(
+            TagName("v1.0.0"), (Path("dist/a.whl"), Path("-leading-dash.whl"))
+        )
     ).argv == (
         "gh",
         "release",
         "upload",
-        "v1.0.0",
-        "dist/a.whl",
         "--repo",
         "forge-ci/soldr",
         "--clobber",
+        "--",
+        "v1.0.0",
+        "dist/a.whl",
+        "-leading-dash.whl",
+    )
+
+    # REST API URL validation & percent-encoding reject `?`/`#`/`&`/`..` smuggling.
+    for bad_tag in ("v1.0?foo=1", "v1.0#frag", "v1.0&bar=2", "../etc/passwd"):
+        with pytest.raises(ValueError):
+            TagName(bad_tag)
+    for bad_ref in ("main?foo=1", "main#frag", "main&bar=2", "a..b"):
+        with pytest.raises(ValueError):
+            GitRef(bad_ref)
+    for bad_path in (
+        "../secret",
+        "a/../b",
+        "/abs/path",
+        "a?ref=evil",
+        "a#frag",
+        "a&b",
+    ):
+        with pytest.raises(ValueError):
+            ApiGetFileContentsRequest(RepoRelPath(bad_path), GitRef("main"))
+
+    assert manifest.render_read(
+        ApiGetFileContentsRequest(
+            RepoRelPath("dir with spaces/file+1.txt"), GitRef("release/v1+2")
+        )
+    ).argv == (
+        "gh",
+        "api",
+        "repos/forge-ci/soldr/contents/dir%20with%20spaces/file%2B1.txt?ref=release%2Fv1%2B2",
+    )
+    assert manifest.render_read(
+        ApiGetTagRefRequest(TagName("v1.0.0+build.1"))
+    ).argv == (
+        "gh",
+        "api",
+        "repos/forge-ci/soldr/git/ref/tags/v1.0.0%2Bbuild.1",
     )
     assert manifest.render_mutation(PublishReleaseRequest(TagName("v1.0.0"))).argv == (
         "gh",

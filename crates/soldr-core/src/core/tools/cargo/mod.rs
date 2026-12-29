@@ -3,7 +3,7 @@
 pub mod manifest;
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
@@ -136,15 +136,89 @@ pub enum MessageFormat {
     JsonDiagnosticRenderedAnsi,
 }
 
+/// Validated Cargo `--config <KEY=VALUE|PATH.toml>` override entry.
+///
+/// Rejects empty inputs, leading `-` (flag smuggling), NUL/CR/LF control
+/// characters, and bare tokens that are neither a `KEY=VALUE` assignment nor a
+/// `.toml` file path.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CargoConfigOverride(String);
+
+impl CargoConfigOverride {
+    pub fn parse(raw: impl AsRef<str>) -> Result<Self, &'static str> {
+        let raw = raw.as_ref();
+        if raw.trim().is_empty() || raw.starts_with('-') || raw.contains(['\0', '\r', '\n']) {
+            return Err(
+                "cargo --config override must be non-empty, not start with `-`, and contain no NUL/newlines",
+            );
+        }
+        let is_kv = raw
+            .split_once('=')
+            .is_some_and(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty());
+        let is_toml_path = raw.ends_with(".toml");
+        if !is_kv && !is_toml_path {
+            return Err(
+                "cargo --config override must be a `KEY=VALUE` pair or `.toml` config path",
+            );
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct MetadataRequest<'a> {
+pub struct MetadataRequest {
     pub format: MetadataFormat,
     pub no_deps: bool,
     pub offline: OfflinePolicy,
-    pub manifest_path: Option<&'a Path>,
-    pub filter_platform: Option<&'a str>,
+    pub manifest_path: Option<PathBuf>,
+    pub filter_platforms: Vec<String>,
     pub features: FeatureSelection,
-    pub config_overrides: Vec<String>,
+    pub config_overrides: Vec<CargoConfigOverride>,
+}
+
+impl MetadataRequest {
+    /// Build a `--no-deps --format-version 1` metadata probe carrying over the
+    /// manifest, offline/lock, feature, platform-filter, and `--config` flags
+    /// from an outer Cargo invocation via [`crate::cargo_args::CargoInvocation`]
+    /// (stopping at `--`).
+    #[must_use]
+    pub fn no_deps_from_cargo_args(args: &[String]) -> Self {
+        let parsed = crate::cargo_args::CargoInvocation::parse(args);
+        let offline = if parsed.offline.frozen {
+            OfflinePolicy::Frozen
+        } else if parsed.offline.offline && parsed.offline.locked {
+            OfflinePolicy::OfflineLocked
+        } else if parsed.offline.offline {
+            OfflinePolicy::Offline
+        } else if parsed.offline.locked {
+            OfflinePolicy::Locked
+        } else {
+            OfflinePolicy::Online
+        };
+        let config_overrides = parsed
+            .config_overrides
+            .into_iter()
+            .filter_map(|raw| CargoConfigOverride::parse(raw).ok())
+            .collect();
+        Self {
+            format: MetadataFormat::V1,
+            no_deps: true,
+            offline,
+            manifest_path: parsed.manifest_path,
+            filter_platforms: parsed.filter_platforms,
+            features: FeatureSelection {
+                all_features: parsed.features.all_features,
+                no_default_features: parsed.features.no_default_features,
+                features: parsed.features.features,
+            },
+            config_overrides,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -209,6 +283,14 @@ pub struct ClippyRequest<'a> {
 pub enum InstallCrateSpec<'a> {
     Name(&'a str),
     NameAtVersion { name: &'a str, version: &'a str },
+    Path(&'a Path),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InstallProfile {
+    #[default]
+    Release,
+    Debug,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +299,8 @@ pub struct InstallRequest<'a> {
     pub version: Option<&'a str>,
     pub target: Option<&'a str>,
     pub locked: bool,
+    pub profile: InstallProfile,
+    pub bins: &'a [String],
     pub no_default_features: bool,
     pub features: Option<String>,
     pub root: Option<&'a Path>,
@@ -266,7 +350,7 @@ impl CargoGcCleanRequest {
 
 #[derive(Clone, Debug)]
 pub enum CargoRequest<'a> {
-    Metadata(MetadataRequest<'a>),
+    Metadata(MetadataRequest),
     Build(BuildRequest<'a>),
     Check(CheckRequest<'a>),
     Test(TestRequest<'a>),
@@ -332,10 +416,7 @@ impl<'a> Cargo<'a> {
         manifest::rendered_args(&self.manifest.render(request))
     }
 
-    pub async fn metadata_raw(
-        &self,
-        request: MetadataRequest<'_>,
-    ) -> Result<Vec<u8>, CargoToolError> {
+    pub async fn metadata_raw(&self, request: MetadataRequest) -> Result<Vec<u8>, CargoToolError> {
         let policy = AsyncCommandPolicy::new(self.manifest.deadline());
         let output = crate::core::tools::execute_async(
             &self.manifest,
@@ -355,7 +436,7 @@ impl<'a> Cargo<'a> {
 
     pub async fn metadata_json<T: DeserializeOwned>(
         &self,
-        request: MetadataRequest<'_>,
+        request: MetadataRequest,
     ) -> Result<T, CargoToolError> {
         let bytes = self.metadata_raw(request).await?;
         serde_json::from_slice(&bytes).map_err(CargoToolError::MalformedMetadata)

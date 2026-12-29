@@ -130,7 +130,7 @@ pub(super) fn metadata_command(cargo: &Path, args: &[String], cwd: &Path) -> std
             crate::core::tools::cargo::MetadataRequest {
                 no_deps: true,
                 offline: crate::core::tools::cargo::OfflinePolicy::Offline,
-                manifest_path: manifest_path.as_deref(),
+                manifest_path,
                 ..crate::core::tools::cargo::MetadataRequest::default()
             },
         ));

@@ -252,4 +252,27 @@ mod tests {
         }));
         assert!(!live.get_args().any(|arg| arg == "--dry-run"));
     }
+
+    #[test]
+    fn prooft_preserves_spaced_and_leading_dash_paths() {
+        let manifest = Manifest::new(ProoftOptions::direct(
+            "/opt/my tools/prooft",
+            "/tmp/repo with spaces/-ws",
+        ));
+        let cmd = manifest.render(ManifestRequest::Probe(ProoftProbeRequest::Inspect {
+            proof_path: Path::new("/tmp/repo with spaces/-proof.json"),
+        }));
+        assert_eq!(cmd.get_program(), "/opt/my tools/prooft");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("/tmp/repo with spaces/-ws"))
+        );
+        assert!(cmd.get_args().eq([
+            "inspect",
+            "--format",
+            "json",
+            "--proof",
+            "/tmp/repo with spaces/-proof.json",
+        ]));
+    }
 }
