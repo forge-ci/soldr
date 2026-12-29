@@ -45,13 +45,17 @@ pub use persistence::{
 
 /// On-disk format version. Bump when snapshot layout changes.
 ///
+/// v10 (`A4-09`): persists explicit rustc identity (`ContextKindSnapshot`,
+/// preserving zero-extern leaf rustc crates and `rustc_check_metadata_compat`
+/// build-alias bindings across restarts) and shares `T1-3` compaction across
+/// both `depgraph.bin` and `depgraph.entries/`.
 /// v9 (zccache#1899): each context gained a persisted `undefines` list so a
 /// reloaded context carries the same key inputs it was registered under.
 /// v8 (zccache#1661): payload switched from rkyv to bincode 1 and each
 /// context gained a persisted wall-clock `last_accessed_unix_ms`. An older
 /// file is classified as a version mismatch, so the first start after
 /// upgrade is a one-time cold depgraph.
-pub const DEPGRAPH_VERSION: u32 = 9;
+pub const DEPGRAPH_VERSION: u32 = 10;
 
 /// Magic bytes identifying a depgraph snapshot file ("ZCDG").
 pub const DEPGRAPH_MAGIC: [u8; 4] = [0x5A, 0x43, 0x44, 0x47];
@@ -84,6 +88,20 @@ pub struct IncludeDirectiveSnapshot {
     pub line: u32,
 }
 
+/// Persisted kind tag distinguishing C/C++ contexts from zero-extern rustc
+/// leaf crates and compacted vs populated rustc extern lists (`A4-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextKindSnapshot {
+    /// Non-rustc (C/C++) context.
+    Cc,
+    /// Rustc context whose extern table is genuinely empty (`cfg-if`, `libc`, `build.rs`).
+    RustcZeroExterns,
+    /// Rustc context with persisted extern entries (or active compat target).
+    RustcWithExterns,
+    /// Rustc context whose non-empty extern list was stripped by `T1-3` on disk.
+    RustcCompactedExterns,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextEntrySnapshot {
     /// Checkout-specific map key for mutable graph state.
@@ -109,6 +127,13 @@ pub struct ContextEntrySnapshot {
     pub artifact_key: Option<[u8; 32]>,
     pub last_file_hashes: Vec<(String, [u8; 32])>,
     pub rustc_externs: Vec<RustcExternSnapshot>,
+    /// Explicit persisted context kind so zero-extern rustc crates retain
+    /// their rustc key domain across restarts (`A4-09`).
+    pub context_kind: ContextKindSnapshot,
+    /// Checkout-specific `rustc_check_metadata_compat` alias map keys pointing
+    /// to this build-style context (`A4-09`), preserving `cargo build -> check`
+    /// `.rmeta` reuse across daemon restarts.
+    pub rustc_metadata_compat_keys: Vec<[u8; 32]>,
     /// Rustc env-dep snapshot (zccache#1021): env variable names the
     /// crate read via `env!()`/`option_env!()` with the blake3 hash of
     /// each value at the last compile (`None` = unset).
@@ -180,14 +205,26 @@ impl DepGraph {
         key: &ContextKey,
         ctx: &ContextEntry,
     ) -> ContextEntrySnapshot {
-        let rustc_externs = self
-            .rustc_extern_inputs(key)
-            .unwrap_or_default()
+        let (context_kind, rustc_externs) = match self.rustc_extern_inputs(key) {
+            None => (ContextKindSnapshot::Cc, Vec::new()),
+            Some(externs) if externs.is_empty() => {
+                (ContextKindSnapshot::RustcZeroExterns, Vec::new())
+            }
+            Some(externs) => (
+                ContextKindSnapshot::RustcWithExterns,
+                externs
+                    .into_iter()
+                    .map(|(name, path)| RustcExternSnapshot {
+                        name,
+                        path: path.to_string_lossy().into_owned(),
+                    })
+                    .collect(),
+            ),
+        };
+        let rustc_metadata_compat_keys = self
+            .metadata_compat_keys_for(key)
             .into_iter()
-            .map(|(name, path)| RustcExternSnapshot {
-                name,
-                path: path.to_string_lossy().into_owned(),
-            })
+            .map(|compat_key| *compat_key.hash().as_bytes())
             .collect();
         let rustc_env_deps = ctx
             .rustc_env_deps
@@ -225,6 +262,8 @@ impl DepGraph {
                 .map(|(p, h)| (p.to_string_lossy().into_owned(), *h.as_bytes()))
                 .collect(),
             rustc_externs,
+            context_kind,
+            rustc_metadata_compat_keys,
             rustc_env_deps,
             state: match ctx.state {
                 ContextState::Cold => 0,
@@ -322,9 +361,12 @@ impl DepGraph {
         let contexts: DashMap<ContextKey, ContextEntry> = DashMap::new();
         let equivalent_contexts: DashMap<ContextKey, Vec<ContextKey>> = DashMap::new();
         let rustc_externs: DashMap<ContextKey, Vec<(String, NormalizedPath)>> = DashMap::new();
+        let rustc_check_metadata_compat: DashMap<ContextKey, ContextKey> = DashMap::new();
         snap.contexts.into_par_iter().for_each(|c| {
             let key = ContextKey::from_raw(c.context_key);
             let logical_key = ContextKey::from_raw(c.logical_context_key);
+            let context_kind = c.context_kind;
+            let compat_keys = c.rustc_metadata_compat_keys;
             let externs: Vec<(String, NormalizedPath)> = c
                 .rustc_externs
                 .into_iter()
@@ -397,12 +439,30 @@ impl DepGraph {
                 .entry(logical_key)
                 .and_modify(|instances| instances.push(key))
                 .or_insert_with(|| vec![key]);
-            if !externs.is_empty() {
-                rustc_externs.insert(key, externs);
+            match context_kind {
+                ContextKindSnapshot::RustcZeroExterns => {
+                    rustc_externs.insert(key, Vec::new());
+                }
+                ContextKindSnapshot::RustcWithExterns => {
+                    rustc_externs.insert(key, externs);
+                }
+                ContextKindSnapshot::Cc | ContextKindSnapshot::RustcCompactedExterns => {
+                    if !externs.is_empty() {
+                        rustc_externs.insert(key, externs);
+                    }
+                }
+            }
+            for compat_raw in compat_keys {
+                rustc_check_metadata_compat.insert(ContextKey::from_raw(compat_raw), key);
             }
         });
 
-        let mut graph = DepGraph::from_maps_with_rustc_externs(files, contexts, rustc_externs);
+        let mut graph = DepGraph::from_maps_with_rustc_externs_and_compat(
+            files,
+            contexts,
+            rustc_externs,
+            rustc_check_metadata_compat,
+        );
         graph.indexes.equivalent_contexts = equivalent_contexts;
         graph
     }

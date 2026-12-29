@@ -179,6 +179,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         mut context_key,
         logical_context_key,
         rustc_metadata_compat_key,
+        published_compat_key,
         worktree_equivalent_context,
         registered_context_state,
     ) = match build_result {
@@ -214,6 +215,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 None,
                 registration.map_key,
                 registration.key,
+                None,
                 None,
                 registration.rebased_from_equivalent_root,
                 registration.state,
@@ -321,6 +323,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 registration.map_key,
                 registration.key,
                 compat_map_key,
+                published_compat_key,
                 registration.rebased_from_equivalent_root,
                 registration.state,
             )
@@ -412,6 +415,8 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         source_path: &source_path,
         ctx: &ctx,
         rustc_extern_paths: &rustc_extern_paths,
+        rustc_current_externs: is_rustc.then_some(rustc_current_externs.as_slice()),
+        request_key_root: request_cache_key_root.as_deref(),
         client_env: client_env.as_deref(),
         snap_clock,
     }) {
@@ -782,11 +787,12 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     state.fast_hit_cache.remove(&context_key);
 
     // BS-04: singleflight compile coalescing for concurrent identical misses.
-    let _coalesce_guard = match super::coalesce::enter_compile_coalesce(
+    let mut coalesce_guard = match super::coalesce::enter_compile_coalesce(
         super::coalesce::CompileCoalesceInput {
             state,
             sid: &sid,
-            context_key: &mut context_key,
+            context_key,
+            published_compat_key,
             hash_map: &mut hash_map,
             source_path: &source_path,
             output_path: &output_path,
@@ -977,6 +983,9 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             )
             .await
             {
+                if let Some(guard) = coalesce_guard.as_mut() {
+                    guard.mark_published();
+                }
                 write_session_log(
                     &state.sessions,
                     &sid,
@@ -1030,6 +1039,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             synchronous_persist,
             cwd_path: &cwd_path,
             depfile_key_root: &default_key_root,
+            request_key_root: request_cache_key_root.as_deref(),
             worktree_bound,
             ctx: &ctx,
             compilation: &compilation,
@@ -1037,6 +1047,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             rustc_args_opt: rustc_args_opt.as_deref(),
             rustc_dylint_input_hash,
             rustc_extern_paths: &rustc_extern_paths,
+            rustc_current_externs: is_rustc.then_some(rustc_current_externs.as_slice()),
             client_env: client_env.as_deref(),
             is_rustc,
             rust_profile_enabled,
@@ -1076,6 +1087,9 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         .await
         {
             return response;
+        }
+        if let Some(guard) = coalesce_guard.as_mut() {
+            guard.mark_published();
         }
     }
 

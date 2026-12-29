@@ -85,6 +85,7 @@ impl DepGraph {
             } else {
                 legacy_contexts(path, &LoadOptions::default())?
             };
+            let compat_targets = self.metadata_compat_targets();
             // A recovered sidecar may be the only copy of these live contexts.
             let contexts: Vec<_> = legacy
                 .into_iter()
@@ -92,7 +93,12 @@ impl DepGraph {
                     self.contexts_iter()
                         .map(|entry| self.snapshot_context(entry.key(), &entry)),
                 )
-                .map(|entry| (entry.context_key, entry))
+                .map(|mut entry| {
+                    let is_compat =
+                        compat_targets.contains(&ContextKey::from_raw(entry.context_key));
+                    super::persistence::compact_context_snapshot(&mut entry, is_compat);
+                    (entry.context_key, entry)
+                })
                 .collect::<BTreeMap<_, _>>()
                 .into_values()
                 .collect();
@@ -109,6 +115,7 @@ impl DepGraph {
             .into_iter()
             .filter_map(|key| self.pending_contexts.remove(&key))
             .collect();
+        let compat_targets = self.metadata_compat_targets();
         let rows: Vec<Row> = pending
             .iter()
             .map(|(key, accessed)| {
@@ -119,6 +126,8 @@ impl DepGraph {
                     snapshot.last_accessed_unix_ms = snapshot
                         .last_accessed_unix_ms
                         .max(accessed.unwrap_or_default());
+                    let is_compat = compat_targets.contains(key);
+                    super::persistence::compact_context_snapshot(&mut snapshot, is_compat);
                     snapshot
                 });
                 (*key.hash().as_bytes(), value)
@@ -140,7 +149,15 @@ impl DepGraph {
         let journal = self.journal(path);
         let view = journal.read().map_err(io_error)?;
         let covered = view.covered.clone();
-        let contexts: Vec<_> = replay(view, Vec::new())?.into_values().collect();
+        let compat_targets = self.metadata_compat_targets();
+        let contexts: Vec<_> = replay(view, Vec::new())?
+            .into_values()
+            .map(|mut ctx| {
+                let is_compat = compat_targets.contains(&ContextKey::from_raw(ctx.context_key));
+                super::persistence::compact_context_snapshot(&mut ctx, is_compat);
+                ctx
+            })
+            .collect();
         journal
             .checkpoint(&encode_record(&contexts).map_err(io_error)?, &covered)
             .map_err(io_error)
@@ -167,11 +184,15 @@ pub(super) fn load_committed(
     };
     let contexts = replay(view, legacy)?;
     let ttl_ms = u64::try_from(opts.ttl.as_millis()).unwrap_or(u64::MAX);
-    let (contexts, expired): (Vec<_>, Vec<_>) = contexts.into_values().partition(|context| {
-        opts.now_unix_ms
-            .saturating_sub(context.last_accessed_unix_ms)
-            <= ttl_ms
-    });
+    let (mut contexts, expired): (Vec<_>, Vec<_>) =
+        contexts.into_values().partition(|context| {
+            opts.now_unix_ms
+                .saturating_sub(context.last_accessed_unix_ms)
+                <= ttl_ms
+        });
+    for ctx in &mut contexts {
+        super::persistence::restore_compacted_context_snapshot(ctx);
+    }
     let snapshot = DepGraphSnapshot {
         stats: SnapshotStats {
             saved_at_epoch_secs: opts.now_unix_ms / 1000,

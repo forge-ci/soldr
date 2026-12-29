@@ -546,13 +546,33 @@ impl DepGraph {
         G: Fn(&Path) -> Option<ContentHash>,
         E: Fn(&str) -> Option<String>,
     {
+        self.check_diagnostic_with_env_and_externs(key, is_fresh, get_hash, env_value, None)
+    }
+
+    /// [`Self::check_diagnostic_with_env`] with an explicit immutable rustc
+    /// extern list (`A4-08`) so concurrent same-worktree lanes never observe
+    /// another lane's overwritten `rustc_externs` entry.
+    pub fn check_diagnostic_with_env_and_externs<F, G, E>(
+        &self,
+        key: &ContextKey,
+        is_fresh: F,
+        get_hash: G,
+        env_value: E,
+        request_externs: Option<&[(String, NormalizedPath)]>,
+    ) -> (CacheVerdict, String)
+    where
+        F: Fn(&Path) -> bool,
+        G: Fn(&Path) -> Option<ContentHash>,
+        E: Fn(&str) -> Option<String>,
+    {
         let Some(key) = self.resolve_instance_key(key) else {
             self.misses.fetch_add(1, Ordering::Relaxed);
             return (CacheVerdict::Cold, "context_key not registered".to_string());
         };
         self.checks.fetch_add(1, Ordering::Relaxed);
 
-        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash);
+        let rustc_extern_hashes =
+            self.collect_rustc_extern_hashes_for_with_override(&key, request_externs, &get_hash);
         let has_rustc_externs = !matches!(rustc_extern_hashes, Some(None));
         let mut entry = match self.contexts.get_mut(&key) {
             Some(e) => e,

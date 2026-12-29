@@ -165,6 +165,8 @@ pub(super) fn lookup_exact(defines: OutDirDefines, lookup: ExactOutDirLookup<'_>
             source_path: lookup.source_path,
             ctx: &exact,
             rustc_extern_paths: &[],
+            rustc_current_externs: None,
+            request_key_root: Some(lookup.key_root.as_path()),
             client_env: lookup.client_env,
             snap_clock: lookup.snap_clock,
         }) {

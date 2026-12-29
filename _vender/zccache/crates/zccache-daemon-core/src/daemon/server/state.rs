@@ -50,10 +50,77 @@ impl Drop for OwnedActiveCacheRequest {
     }
 }
 
-/// Singleflight slot for an in-flight compile miss (BS-04).
+/// Validated singleflight coalescing key (`A4-12`), preventing raw `String`
+/// confusion across `in_flight_compiles`, `artifacts`, and `pending_cache_writes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CoalesceKey(pub(super) ContentHash);
+
+impl CoalesceKey {
+    pub(super) fn from_hash(hash: ContentHash) -> Self {
+        Self(hash)
+    }
+
+    pub(super) fn to_hex(self) -> String {
+        self.0.to_hex()
+    }
+}
+
+impl std::fmt::Display for CoalesceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.to_hex())
+    }
+}
+
+/// Terminal state published by a singleflight coalesce leader before waking waiters (`A4-02`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum CoalesceSlotOutcome {
+    InFlight = 0,
+    Published = 1,
+    Abandoned = 2,
+}
+
+impl CoalesceSlotOutcome {
+    pub(super) fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Published,
+            2 => Self::Abandoned,
+            _ => Self::InFlight,
+        }
+    }
+}
+
+/// Singleflight slot for an in-flight compile miss (BS-04 / `A4-02`).
 pub(super) struct InFlightCompileSlot {
     pub(super) notify: kernal_api::async_engine::Notify,
     pub(super) leader_context_key: ContextKey,
+    pub(super) leader_session_id: SessionId,
+    pub(super) leader_client_pid: Option<u32>,
+    pub(super) outcome: std::sync::atomic::AtomicU8,
+}
+
+impl InFlightCompileSlot {
+    pub(super) fn new(
+        leader_context_key: ContextKey,
+        leader_session_id: SessionId,
+        leader_client_pid: Option<u32>,
+    ) -> Self {
+        Self {
+            notify: kernal_api::async_engine::Notify::new(),
+            leader_context_key,
+            leader_session_id,
+            leader_client_pid,
+            outcome: std::sync::atomic::AtomicU8::new(CoalesceSlotOutcome::InFlight as u8),
+        }
+    }
+
+    pub(super) fn outcome(&self) -> CoalesceSlotOutcome {
+        CoalesceSlotOutcome::from_u8(self.outcome.load(Ordering::Acquire))
+    }
+
+    pub(super) fn finish(&self, outcome: CoalesceSlotOutcome) {
+        self.outcome.store(outcome as u8, Ordering::Release);
+    }
 }
 
 /// Shared state accessible by all connection handlers.
@@ -394,7 +461,7 @@ pub(super) struct SharedState {
     /// concurrent identical cold/miss compiles across sibling worktrees or lint
     /// lanes share one leader compile while waiters wait on `Notify`, re-check
     /// `dep_graph`, and materialize as cache hits.
-    pub(super) in_flight_compiles: DashMap<String, Arc<InFlightCompileSlot>>,
+    pub(super) in_flight_compiles: DashMap<CoalesceKey, Arc<InFlightCompileSlot>>,
     /// Pending cache-write registry (issue #610, DD-025 condition 1).
     ///
     /// Keyed by `artifact_key_hex` — every cold-miss path that defers its

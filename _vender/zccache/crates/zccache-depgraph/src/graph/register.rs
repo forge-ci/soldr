@@ -6,11 +6,13 @@ use std::path::Path;
 
 use zccache_core::NormalizedPath;
 
-use super::super::context::{compute_context_key_with, CompileContext, ContextKey};
+use super::super::context::{
+    compute_context_key_with, strip_root_prefix_canonical_aware, CompileContext, ContextKey,
+};
 use super::super::snapshot::now_unix_ms;
 use super::{
     extract_cc_out_dir_roots_map, rebase_context_path, ContextEntry, ContextRegistration,
-    ContextState, DepGraph,
+    ContextState, DepGraph, ExternVariantLaneKey, RebaseOutcome,
 };
 
 impl DepGraph {
@@ -129,6 +131,37 @@ impl DepGraph {
         super::ContextInstanceKey::new(compat_key, source_file, key_root).map_key()
     }
 
+    fn record_rustc_extern_variant(
+        &self,
+        map_key: ContextKey,
+        source_file: &NormalizedPath,
+        key_root: &Option<NormalizedPath>,
+        externs: &[(String, NormalizedPath)],
+    ) {
+        let is_shared_external = key_root.as_ref().is_some_and(|root| {
+            strip_root_prefix_canonical_aware(source_file.as_path(), root.as_path()).is_none()
+        });
+        if is_shared_external && !externs.is_empty() {
+            let max_variants = max_equivalent_contexts();
+            let lane_key = ExternVariantLaneKey::for_externs(key_root.clone(), externs);
+            self.rustc_extern_variants
+                .entry(map_key)
+                .and_modify(|variants| {
+                    if let Some(pos) = variants.iter().position(|(lane, _)| lane == &lane_key) {
+                        variants.remove(pos);
+                    }
+                    variants.push((lane_key.clone(), externs.to_vec()));
+                    if variants.len() > max_variants {
+                        variants.remove(0);
+                    }
+                })
+                .or_insert_with(|| vec![(lane_key, externs.to_vec())]);
+        } else {
+            self.rustc_extern_variants.remove(&map_key);
+        }
+        self.rustc_externs.insert(map_key, externs.to_vec());
+    }
+
     /// Register a rustc context with its current `--extern` file inputs.
     ///
     /// Rustc context keys already reduce extern path prefixes to filename
@@ -144,27 +177,7 @@ impl DepGraph {
     ) -> ContextRegistration {
         let source_file = ctx.source_file.clone();
         let registration = self.register_context_entry(key, ctx, key_root.clone());
-        let is_shared_external = key_root
-            .as_ref()
-            .is_some_and(|root| !source_file.as_path().starts_with(root.as_path()));
-        if is_shared_external && !externs.is_empty() {
-            let max_variants = max_equivalent_contexts();
-            self.rustc_extern_variants
-                .entry(registration.map_key)
-                .and_modify(|variants| {
-                    if let Some(pos) = variants.iter().position(|(r, _)| r == &key_root) {
-                        variants.remove(pos);
-                    }
-                    variants.push((key_root.clone(), externs.clone()));
-                    if variants.len() > max_variants {
-                        variants.remove(0);
-                    }
-                })
-                .or_insert_with(|| vec![(key_root.clone(), externs.clone())]);
-        } else {
-            self.rustc_extern_variants.remove(&registration.map_key);
-        }
-        self.rustc_externs.insert(registration.map_key, externs);
+        self.record_rustc_extern_variant(registration.map_key, &source_file, &key_root, &externs);
         let metadata_compat_map_key = check_metadata_compat_key.map(|compat_key| {
             Self::rustc_metadata_compat_map_key(compat_key, &source_file, key_root.as_ref())
         });
@@ -176,6 +189,104 @@ impl DepGraph {
             metadata_compat_map_key,
             ..registration
         })
+    }
+
+    /// Atomically rebase a cold/stale sibling-worktree context instance in-place
+    /// from a newly warmed equivalent sibling without calling `evict_contexts`
+    /// (`A4-01`).
+    ///
+    /// Preserves `instance_key`, its `key_root`, and any
+    /// `rustc_check_metadata_compat` alias, eliminates the O(N) depgraph scan
+    /// per coalesced hit, and is idempotent under concurrent sibling waiters.
+    pub fn rebase_cold_instance_in_place(
+        &self,
+        instance_key: ContextKey,
+        logical_key: ContextKey,
+        rustc_current_externs: Option<&[(String, NormalizedPath)]>,
+        check_metadata_compat_key: Option<ContextKey>,
+    ) -> RebaseOutcome {
+        if let Some(entry) = self.contexts.get(&instance_key) {
+            if entry.state == ContextState::Warm && entry.artifact_key.is_some() {
+                return RebaseOutcome::AlreadyWarm;
+            }
+        } else {
+            return RebaseOutcome::NoWarmSibling;
+        }
+
+        let Some((_candidate_key, candidate)) =
+            self.best_warm_equivalent_sibling(&logical_key, instance_key)
+        else {
+            return RebaseOutcome::NoWarmSibling;
+        };
+
+        let (source_file, key_root) = {
+            let Some(mut entry) = self.contexts.get_mut(&instance_key) else {
+                return RebaseOutcome::NoWarmSibling;
+            };
+            if entry.state == ContextState::Warm && entry.artifact_key.is_some() {
+                return RebaseOutcome::AlreadyWarm;
+            }
+            let new_out_dirs = extract_cc_out_dir_roots_map(&entry.context);
+            let old_root = candidate.key_root.as_ref();
+            let new_root = entry.key_root.clone();
+            entry.resolved_includes = candidate
+                .resolved_includes
+                .iter()
+                .map(|path| rebase_context_path(path, old_root, new_root.as_ref(), &new_out_dirs))
+                .collect();
+            entry.last_file_hashes = candidate
+                .last_file_hashes
+                .iter()
+                .map(|(path, hash)| {
+                    (
+                        rebase_context_path(path, old_root, new_root.as_ref(), &new_out_dirs),
+                        *hash,
+                    )
+                })
+                .collect();
+            entry.unresolved_includes = candidate.unresolved_includes;
+            entry.has_computed_includes = candidate.has_computed_includes;
+            entry.rustc_env_deps = candidate.rustc_env_deps;
+            entry.state = candidate.state;
+            entry.last_accessed_unix_ms = now_unix_ms();
+            self.set_artifact_key(instance_key, &mut entry, candidate.artifact_key);
+            self.queue_context(instance_key, &entry);
+            (entry.context.source_file.clone(), entry.key_root.clone())
+        };
+
+        if let Some(externs) = rustc_current_externs {
+            self.record_rustc_extern_variant(instance_key, &source_file, &key_root, externs);
+        }
+        if let Some(compat_key) = check_metadata_compat_key {
+            let compat_map_key =
+                Self::rustc_metadata_compat_map_key(compat_key, &source_file, key_root.as_ref());
+            self.rustc_check_metadata_compat
+                .insert(compat_map_key, instance_key);
+        }
+        self.mark_dirty();
+        RebaseOutcome::Rebased
+    }
+
+    fn best_warm_equivalent_sibling(
+        &self,
+        logical_key: &ContextKey,
+        exclude: ContextKey,
+    ) -> Option<(ContextKey, ContextEntry)> {
+        let instances = self.indexes.equivalent_contexts.get(logical_key)?;
+        let best_key = instances
+            .iter()
+            .filter(|candidate_key| **candidate_key != exclude)
+            .filter_map(|candidate_key| {
+                self.contexts.get(candidate_key).and_then(|entry| {
+                    (entry.state == ContextState::Warm && entry.artifact_key.is_some())
+                        .then_some((entry.last_accessed_unix_ms, *candidate_key))
+                })
+            })
+            .max_by_key(|(accessed, _)| *accessed)
+            .map(|(_, candidate_key)| candidate_key)?;
+        self.contexts
+            .get(&best_key)
+            .map(|entry| (best_key, entry.clone()))
     }
 
     pub(super) fn register_context_entry(

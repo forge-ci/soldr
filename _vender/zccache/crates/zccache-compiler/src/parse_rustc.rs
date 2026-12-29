@@ -12,6 +12,205 @@ use super::rustc_path::RustcPathSyntax;
 #[cfg(feature = "native")]
 use super::{CacheableCompilation, CompilerFamily, ParsedInvocation};
 
+/// Closed classification of a rustc invocation's linked product kind (`A4-03`).
+///
+/// Shared between `zccache-compiler` (admission + output planning) and
+/// `zccache-daemon-core` (`link_key`) so every admitted linked crate type
+/// — including Unix sole-`cdylib` (`T2-3`) — is statically guaranteed to fold
+/// `-C linker=` and `-C link-arg(s)=` into its cache key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RustcLinkedProduct {
+    /// Host-native Dylint lint library (`-C linker=dylint-link`).
+    DylintCdylib,
+    /// `--test` harness executable.
+    TestHarness,
+    /// Linux/macOS sole-`cdylib` link build without `dylint-link` (`T2-3`).
+    UnixCdylib,
+    /// Ordinary cargo linked output (`bin`, `staticlib`, `proc-macro`, default `bin`).
+    CargoLinkedBinary,
+}
+
+/// Closed classification of an admitted rustc invocation's output shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RustcCacheableShape {
+    /// No link product emitted (e.g. `--emit=metadata,dep-info`).
+    MetadataOnly,
+    /// Only Rust archive outputs (`lib`/`rlib`) — output bytes are linker-independent.
+    ArchiveOnly,
+    /// Output bytes are shaped by the linker; linker identity & args MUST be keyed.
+    Linked(RustcLinkedProduct),
+}
+
+/// Complete declared link output filenames for an admitted rustc invocation (`A4-04`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustcDeclaredLinkOutputs {
+    /// Primary output filename (first/canonical output).
+    pub primary: String,
+    /// Additional linked output filenames for multi-type crate invocations
+    /// (e.g. `libfoo.rlib` alongside `libfoo.a` for `crate-type = ["rlib", "staticlib"]`).
+    pub extras: Vec<String>,
+}
+
+/// Strong-typed output & linker-key plan tying cacheability to declared outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustcLinkOutputPlan {
+    pub shape: RustcCacheableShape,
+    pub requires_link_key: bool,
+}
+
+/// Whether `target` (or `host` when `target` is absent) is a Unix platform
+/// whose sole-`cdylib` links emit a single `.so`/`.dylib` with no `.dll.lib`/`.exp`.
+#[must_use]
+pub fn is_unix_cdylib_target(target: Option<&str>, host: RustcHost) -> bool {
+    match target {
+        None => matches!(host, RustcHost::Linux | RustcHost::Macos),
+        Some(triple) => triple
+            .split('-')
+            .any(|part| matches!(part, "linux" | "apple")),
+    }
+}
+
+/// Whether `crate_types` is a Unix sole-`cdylib` link (soldr#5763 `T2-3`).
+#[must_use]
+pub fn is_unix_sole_cdylib(
+    crate_types: &[String],
+    is_dylint_linker: bool,
+    target: Option<&str>,
+    host: RustcHost,
+) -> bool {
+    crate_types.len() == 1
+        && crate_types[0] == "cdylib"
+        && !is_dylint_linker
+        && is_unix_cdylib_target(target, host)
+}
+
+/// Single shared classifier used by BOTH `zccache-compiler` admission and
+/// `zccache-daemon-core::daemon::server::rustc::link_key` so the two can never drift.
+#[must_use]
+pub fn classify_rustc_link_output_plan(
+    crate_types: &[String],
+    emit_types: &[String],
+    is_test_harness: bool,
+    is_dylint_cdylib: bool,
+    is_unix_cdylib: bool,
+) -> RustcLinkOutputPlan {
+    if !emit_types.is_empty() && !emit_types.iter().any(|kind| kind == "link") {
+        return RustcLinkOutputPlan {
+            shape: RustcCacheableShape::MetadataOnly,
+            requires_link_key: false,
+        };
+    }
+    let linked = if is_dylint_cdylib {
+        Some(RustcLinkedProduct::DylintCdylib)
+    } else if is_test_harness {
+        Some(RustcLinkedProduct::TestHarness)
+    } else if is_unix_cdylib || crate_types.iter().any(|ct| ct == "cdylib") {
+        Some(RustcLinkedProduct::UnixCdylib)
+    } else if crate_types.is_empty()
+        || crate_types
+            .iter()
+            .any(|ct| matches!(ct.as_str(), "bin" | "staticlib" | "proc-macro" | "dylib"))
+    {
+        Some(RustcLinkedProduct::CargoLinkedBinary)
+    } else {
+        None
+    };
+    match linked {
+        Some(product) => RustcLinkOutputPlan {
+            shape: RustcCacheableShape::Linked(product),
+            requires_link_key: true,
+        },
+        None => RustcLinkOutputPlan {
+            shape: RustcCacheableShape::ArchiveOnly,
+            requires_link_key: false,
+        },
+    }
+}
+
+/// Enumerate every linked output filename produced for `crate_types` (`A4-04`).
+///
+/// The primary filename preserves the historical single-output precedence
+/// (`proc-macro` > `cdylib` > `bin` > `staticlib` > `rlib`); every additional
+/// distinct linked output filename (such as `libfoo.rlib` alongside `libfoo.a`
+/// for `crate-type = ["rlib", "staticlib"]` / `["lib", "staticlib"]`) is
+/// returned in `extras` so staging and caching never silently discard it.
+#[must_use]
+pub fn rustc_declared_link_outputs(
+    crate_types: &[String],
+    crate_name: &str,
+    suffix: &str,
+    target: Option<&str>,
+    host: RustcHost,
+    is_dylint_cdylib: bool,
+    is_unix_cdylib: bool,
+) -> RustcDeclaredLinkOutputs {
+    let effective_types: Vec<&str> = if crate_types.is_empty() {
+        vec!["bin"]
+    } else {
+        crate_types.iter().map(String::as_str).collect()
+    };
+    let primary = rustc_primary_output_filename(&RustcOutputShape {
+        host,
+        primary_emit: Some("link"),
+        metadata_only: false,
+        name: crate_name,
+        suffix,
+        target,
+        is_proc_macro: effective_types.contains(&"proc-macro"),
+        is_bin: effective_types.contains(&"bin"),
+        is_dylint_cdylib,
+        is_unix_cdylib,
+        is_staticlib: effective_types.contains(&"staticlib"),
+    });
+    let mut extras = Vec::new();
+    for ct in effective_types {
+        let filename = match ct {
+            "proc-macro" => rustc_proc_macro_filename(crate_name, suffix, host),
+            "cdylib" if is_dylint_cdylib => rustc_dylint_cdylib_filename(crate_name, host),
+            "cdylib" => rustc_unix_cdylib_filename(crate_name, suffix, target, host),
+            "bin" => rustc_bin_filename(crate_name, suffix, target, host),
+            "staticlib" => rustc_staticlib_filename(crate_name, suffix, target, host),
+            _ => format!("lib{crate_name}{suffix}.rlib"),
+        };
+        if filename != primary && !extras.contains(&filename) {
+            extras.push(filename);
+        }
+    }
+    RustcDeclaredLinkOutputs { primary, extras }
+}
+
+/// Additional linked output filenames beyond the primary output for a
+/// multi-`--crate-type` rustc invocation (`A4-04`). Returns empty for
+/// metadata-only or single-output invocations.
+#[must_use]
+pub fn rustc_extra_link_output_filenames(
+    crate_types: &[String],
+    emit_types: &[String],
+    crate_name: &str,
+    suffix: &str,
+    target: Option<&str>,
+    host: RustcHost,
+    is_dylint_cdylib: bool,
+    is_unix_cdylib: bool,
+) -> Vec<String> {
+    if crate_types.len() <= 1 {
+        return Vec::new();
+    }
+    if !emit_types.is_empty() && !emit_types.iter().any(|kind| kind == "link") {
+        return Vec::new();
+    }
+    rustc_declared_link_outputs(
+        crate_types,
+        crate_name,
+        suffix,
+        target,
+        host,
+        is_dylint_cdylib,
+        is_unix_cdylib,
+    )
+    .extras
+}
+
 /// Native compiler host facts used by Rustc output/cacheability policy.
 /// This is not the requested `--target` or the policy module's build target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,7 +225,9 @@ pub enum RustcHost {
 
 #[cfg(feature = "native")]
 impl RustcHost {
-    fn current() -> Self {
+    /// Detect the current native compiler host family.
+    #[must_use]
+    pub fn current() -> Self {
         if kernal_api::platform::host::target_is_windows() {
             Self::Windows
         } else if kernal_api::platform::host::target_is_macos() {
@@ -812,14 +1013,7 @@ pub fn parse_rustc_plan_with_syntax(
     // `--crate-type cdylib` link builds even without `-C linker=dylint-link`
     // (soldr#5763 T2-3). Invocations explicitly passing `dylint-link` keep the
     // strict `is_dylint_cdylib` shape so sidecar naming stays exact.
-    let is_unix_cdylib = crate_types == ["cdylib"]
-        && !is_dylint_linker
-        && match target {
-            None => matches!(host, RustcHost::Linux | RustcHost::Macos),
-            Some(triple) => triple
-                .split('-')
-                .any(|part| matches!(part, "linux" | "apple")),
-        };
+    let is_unix_cdylib = is_unix_sole_cdylib(&crate_types, is_dylint_linker, target, host);
 
     // Check all crate types are cacheable.
     for ct in &crate_types {
@@ -838,6 +1032,14 @@ pub fn parse_rustc_plan_with_syntax(
             reason: RUSTC_TEST_HARNESS_REASON.to_string(),
         };
     }
+
+    let _link_plan = classify_rustc_link_output_plan(
+        &crate_types,
+        &emit_types,
+        is_test_harness,
+        is_dylint_cdylib,
+        is_unix_cdylib,
+    );
 
     // Determine primary output filename based on --emit and --crate-type.
     // - `--emit metadata` (no link) → rmeta sidecar
@@ -881,19 +1083,19 @@ pub fn parse_rustc_plan_with_syntax(
     } else {
         ""
     };
-    let filename = rustc_primary_output_filename(&RustcOutputShape {
-        host,
-        primary_emit,
-        metadata_only,
-        name,
-        suffix,
-        target,
-        is_proc_macro,
-        is_bin,
-        is_dylint_cdylib,
-        is_unix_cdylib,
-        is_staticlib: crate_types.iter().any(|t| t == "staticlib"),
-    });
+    let declared_links = if primary_emit.is_none() || primary_emit == Some("link") {
+        Some(rustc_declared_link_outputs(
+            &crate_types,
+            name,
+            suffix,
+            target,
+            host,
+            is_dylint_cdylib,
+            is_unix_cdylib,
+        ))
+    } else {
+        None
+    };
     let implicit_count = if output_file.is_some() {
         emit_types
             .iter()
@@ -911,6 +1113,35 @@ pub fn parse_rustc_plan_with_syntax(
         .into_iter()
         .rev()
         .find(|(kind, _)| Some(kind.as_str()) == primary_emit);
+    // Multi-type link builds with `-o` or explicit `--emit=link=<path>` produce
+    // ambiguous output paths across crate types; refuse cleanly rather than
+    // under-declaring emitted files (`A4-04`).
+    if declared_links
+        .as_ref()
+        .is_some_and(|links| !links.extras.is_empty())
+        && (output_file.is_some() || explicit_primary.is_some())
+    {
+        return RustcPlan::NonCacheable {
+            reason: "multi-crate-type rustc link with explicit output path is not modeled"
+                .to_string(),
+        };
+    }
+    let filename = match &declared_links {
+        Some(links) => links.primary.clone(),
+        None => rustc_primary_output_filename(&RustcOutputShape {
+            host,
+            primary_emit,
+            metadata_only,
+            name,
+            suffix,
+            target,
+            is_proc_macro,
+            is_bin,
+            is_dylint_cdylib,
+            is_unix_cdylib,
+            is_staticlib: crate_types.iter().any(|t| t == "staticlib"),
+        }),
+    };
     let output = if let Some((_, path)) = explicit_primary {
         RustcOutputPlan::Explicit(path)
     } else if let Some(output) = output_file {

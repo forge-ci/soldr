@@ -19,55 +19,50 @@
 
 use std::path::Path;
 
+use crate::compiler::{
+    classify_rustc_link_output_plan, is_unix_sole_cdylib, RustcCacheableShape, RustcHost,
+    RustcLinkedProduct,
+};
 use crate::depgraph::RustcParsedArgs;
 use crate::hash::ContentHash;
 
 /// A linked product whose key carries linker inputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LinkedProduct {
-    DylintCdylib,
-    TestHarness,
-    /// An ordinary cargo `bin` / `staticlib` unit (zccache#1900).
-    ///
-    /// These crate types are cacheable *and* their output bytes are produced
-    /// by the linker, so the key folds the linker identity and every
-    /// `-C link-arg(s)` exactly like the harness lane above. Without that, a
-    /// build that switched `-C linker=` or `-C link-arg=-Wl,...` between two
-    /// invocations was served the previously linked artifact.
-    CargoLinkedBinary,
-}
-
-/// Whether these declared crate types (or their absence) mean the linker
-/// produces this unit's output bytes.
 ///
-/// An argv with no `--crate-type` at all is rustc's `bin` default, and the
-/// admission side admits it on exactly that basis
-/// (`RUSTC_CACHEABLE_CRATE_TYPES` plus the default-to-`bin` fallback in
-/// `zccache-compiler`'s `parse_rustc_plan`). `parse_rustc_args` leaves the
-/// vector empty instead of filling that default in, so the default has to be
-/// applied here — otherwise the most common `bin` shape, a bare
-/// `rustc src/main.rs` and the repro in zccache#1900, is the one linked
-/// product that still drops `-C linker=` / `-C link-arg(s)`.
-fn links_output(crate_types: &[String]) -> bool {
-    crate_types.is_empty()
-        || crate_types
-            .iter()
-            .any(|ct| matches!(ct.as_str(), "bin" | "staticlib" | "proc-macro"))
+/// Unified with `zccache_compiler::RustcLinkedProduct` (`A4-03`) so admission
+/// and linker-key folding share one closed enum and can never drift.
+pub(super) type LinkedProduct = RustcLinkedProduct;
+
+fn is_dylint_linker_path(args: &RustcParsedArgs) -> bool {
+    args.linker
+        .as_ref()
+        .and_then(|linker| linker.file_stem())
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("dylint-link"))
 }
 
 /// Which linked product `args` builds, if its key needs linker inputs.
 pub(super) fn linked_product(args: &RustcParsedArgs) -> Option<LinkedProduct> {
-    if !args.emit_types.is_empty() && !args.emit_types.iter().any(|kind| kind == "link") {
-        return None;
-    }
-    if super::is_dylint_cdylib_args(args) {
-        Some(LinkedProduct::DylintCdylib)
-    } else if args.unknown_flags.iter().any(|flag| flag == "--test") {
-        Some(LinkedProduct::TestHarness)
-    } else if links_output(&args.crate_types) {
-        Some(LinkedProduct::CargoLinkedBinary)
-    } else {
-        None
+    let is_dylint_cdylib = super::is_dylint_cdylib_args(args);
+    let is_test_harness = args.unknown_flags.iter().any(|flag| flag == "--test");
+    let is_unix_cdylib = is_unix_sole_cdylib(
+        &args.crate_types,
+        is_dylint_linker_path(args),
+        args.target.as_deref(),
+        RustcHost::current(),
+    );
+    let plan = classify_rustc_link_output_plan(
+        &args.crate_types,
+        &args.emit_types,
+        is_test_harness,
+        is_dylint_cdylib,
+        is_unix_cdylib,
+    );
+    match plan.shape {
+        RustcCacheableShape::Linked(product) => {
+            debug_assert!(plan.requires_link_key);
+            Some(product)
+        }
+        RustcCacheableShape::MetadataOnly | RustcCacheableShape::ArchiveOnly => None,
     }
 }
 
@@ -95,6 +90,10 @@ pub(super) fn add_link_key_material(
         ),
         (LinkedProduct::TestHarness, Some(hash)) => format!("test-harness-linker-hash={hash}"),
         (LinkedProduct::TestHarness, None) => "test-harness-linker=default".to_string(),
+        // Distinct from Dylint cdylib and bin lanes so a Unix sole-`cdylib`
+        // (`T2-3`) always hashes `-C linker=` and `-C link-arg(s)=` (`A4-03`).
+        (LinkedProduct::UnixCdylib, Some(hash)) => format!("unix-cdylib-linker-hash={hash}"),
+        (LinkedProduct::UnixCdylib, None) => "unix-cdylib-linker=default".to_string(),
         // Distinct from the harness markers above so a `bin` unit and a
         // `--test` unit compiled from the same sources with the same linker
         // never share one key material shape.

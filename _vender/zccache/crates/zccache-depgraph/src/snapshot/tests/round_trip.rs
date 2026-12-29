@@ -661,3 +661,157 @@ fn stats_reset_after_load() {
     assert_eq!(stats.hits, 0, "hits must reset on load");
     assert_eq!(stats.misses, 0, "misses must reset on load");
 }
+
+/// `A4-09`: `rustc_check_metadata_compat` build aliases AND zero-extern leaf
+/// rustc crates (`cfg-if`, `libc`, `build.rs`) must survive BOTH full
+/// `depgraph.bin` save/load AND incremental `depgraph.entries/` persistence.
+#[test]
+fn rustc_check_metadata_compat_and_zero_extern_leaf_survive_snapshot_and_incremental_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let path_bin = dir.path().join("bin-roundtrip.bin");
+    let path_inc = dir.path().join("inc-roundtrip.bin");
+    let graph = DepGraph::new();
+
+    let ctx_build = make_ctx("/src/build_compat.rs");
+    let key_build = ctx_build.context_key();
+    let compat_alias = crate::context::ContextKey::from_raw([0x99; 32]);
+    let externs = vec![(
+        "dep".to_string(),
+        NormalizedPath::from("/target/debug/deps/libdep-1.rlib"),
+    )];
+    let reg_build = graph.register_rustc_with_key_and_root_result(
+        key_build,
+        ctx_build,
+        None,
+        externs.clone(),
+        Some(compat_alias),
+    );
+    let build_art = graph
+        .update(
+            &reg_build.map_key,
+            ScanResult {
+                resolved: vec![NormalizedPath::from("/src/build_compat_inc.rs")],
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            super::dummy_hash,
+        )
+        .expect("build context warm");
+
+    // Zero-extern leaf rustc crate (e.g. cfg-if / build.rs).
+    let ctx_leaf = make_ctx("/src/leaf_zero_extern.rs");
+    let key_leaf = ctx_leaf.context_key();
+    let reg_leaf = graph.register_rustc_with_key_and_root_result(
+        key_leaf,
+        ctx_leaf,
+        None,
+        Vec::new(),
+        None,
+    );
+    let leaf_art = graph
+        .update(
+            &reg_leaf.map_key,
+            ScanResult {
+                resolved: Vec::new(),
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            super::dummy_hash,
+        )
+        .expect("leaf context warm");
+
+    // 1. Full snapshot (`depgraph.bin`) round-trip.
+    save_to_file(&graph, &path_bin).unwrap();
+    let loaded_bin = load_from_file(&path_bin).unwrap();
+    let compat_map_key = reg_build.metadata_compat_map_key.expect("compat map key");
+    let (verdict_bin, reason_bin, _) = loaded_bin.check_rustc_metadata_compat_diagnostic(
+        &compat_map_key,
+        &externs,
+        super::always_fresh,
+        super::dummy_hash,
+    );
+    assert!(
+        matches!(verdict_bin, crate::CacheVerdict::Hit { artifact_key } if artifact_key == build_art),
+        "metadata compat alias must survive depgraph.bin reload: {reason_bin}"
+    );
+    assert_eq!(
+        loaded_bin.get_rustc_externs(&reg_leaf.map_key),
+        Some(Vec::new()),
+        "zero-extern leaf rustc crate must keep its rustc identity after depgraph.bin reload"
+    );
+    assert!(matches!(
+        loaded_bin.check(&reg_leaf.map_key, super::always_fresh, super::dummy_hash),
+        crate::CacheVerdict::Hit { artifact_key } if artifact_key == leaf_art
+    ));
+
+    // 2. Incremental journal (`depgraph.entries/`) round-trip.
+    graph.persist_incremental(&path_inc).unwrap();
+    let loaded_inc = load_from_file(&path_inc).unwrap();
+    let (verdict_inc, reason_inc, _) = loaded_inc.check_rustc_metadata_compat_diagnostic(
+        &compat_map_key,
+        &externs,
+        super::always_fresh,
+        super::dummy_hash,
+    );
+    assert!(
+        matches!(verdict_inc, crate::CacheVerdict::Hit { artifact_key } if artifact_key == build_art),
+        "metadata compat alias must survive depgraph.entries reload: {reason_inc}"
+    );
+    assert_eq!(
+        loaded_inc.get_rustc_externs(&reg_leaf.map_key),
+        Some(Vec::new()),
+        "zero-extern leaf rustc crate must keep its rustc identity after depgraph.entries reload"
+    );
+    assert_eq!(
+        loaded_inc.get_includes(&reg_build.map_key),
+        Some(vec![NormalizedPath::from("/src/build_compat_inc.rs")]),
+        "compacted resolved_includes must restore losslessly from depgraph.entries"
+    );
+}
+
+/// `A4-09`: `T1-3` compaction must run on `depgraph.entries/` (the primary
+/// incremental journal), stripping non-compat `rustc_externs` while restoring
+/// deduplicated `resolved_includes` cleanly on load.
+#[test]
+fn incremental_entries_apply_t1_3_compaction() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("inc-compact.bin");
+    let graph = DepGraph::new();
+
+    let ctx_plain = make_ctx("/src/plain_rustc.rs");
+    let key_plain = ctx_plain.context_key();
+    let reg = graph.register_rustc_with_key_and_root_result(
+        key_plain,
+        ctx_plain,
+        None,
+        vec![(
+            "big_dep".to_string(),
+            NormalizedPath::from("/target/debug/deps/libbig_dep.rlib"),
+        )],
+        None,
+    );
+    graph
+        .update(
+            &reg.map_key,
+            ScanResult {
+                resolved: vec![NormalizedPath::from("/src/helper.rs")],
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            super::dummy_hash,
+        )
+        .expect("warm");
+
+    graph.persist_incremental(&path).unwrap();
+    let loaded = load_from_file(&path).unwrap();
+    assert_eq!(
+        loaded.get_rustc_externs(&reg.map_key),
+        None,
+        "non-compat rustc_externs must be compacted in depgraph.entries (T1-3 / A4-09)"
+    );
+    assert_eq!(
+        loaded.get_includes(&reg.map_key),
+        Some(vec![NormalizedPath::from("/src/helper.rs")]),
+        "compacted resolved_includes must restore losslessly"
+    );
+}

@@ -177,6 +177,21 @@ impl DepGraph {
             self.rustc_externs.remove(&key);
         }
 
+        let stale_variants: Vec<ContextKey> = self
+            .rustc_extern_variants
+            .iter()
+            .filter_map(|entry| {
+                if live_contexts.contains(entry.key()) {
+                    None
+                } else {
+                    Some(*entry.key())
+                }
+            })
+            .collect();
+        for key in stale_variants {
+            self.rustc_extern_variants.remove(&key);
+        }
+
         let stale_compat: Vec<ContextKey> = self
             .rustc_check_metadata_compat
             .iter()
@@ -234,6 +249,7 @@ impl DepGraph {
         });
         self.indexes.equivalent_contexts.clear();
         self.rustc_externs.clear();
+        self.rustc_extern_variants.clear();
         self.rustc_check_metadata_compat.clear();
         self.indexes.path_key_cache.clear();
         self.clear_requested.store(true, Ordering::Release);

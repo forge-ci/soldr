@@ -802,6 +802,85 @@ fn maintain_disk_artifacts(pass: MaintenancePass<'_>) -> io::Result<DiskMaintena
 // `shutdown_requested` is checked between eviction rounds so a shutdown
 // mid-scan doesn't have to wait out however many rounds a large cache still
 // has queued (zccache#1775). `None` in tests that don't exercise shutdown.
+/// Account for and reclaim expired / pressure-evicted `<cache_dir>/rust-plan/`
+/// entries (`A4-07`) so the 4th store never leaks disk unboundedly.
+fn scan_rust_plan_entries(rust_plan_dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let Ok(meta) = std::fs::symlink_metadata(rust_plan_dir) else {
+        return Vec::new();
+    };
+    if !meta.is_dir()
+        || crate::platform::fs::links::classify(rust_plan_dir)
+            .is_ok_and(|kind| kind != crate::platform::fs::links::LinkKind::Regular)
+    {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(rust_plan_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(entry_meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let mut bytes = 0u64;
+        let mut newest = entry_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut stack = vec![path.clone()];
+        while let Some(cur) = stack.pop() {
+            let Ok(m) = std::fs::symlink_metadata(&cur) else {
+                continue;
+            };
+            if let Ok(mtime) = m.modified() {
+                newest = newest.max(mtime);
+            }
+            if m.is_file() {
+                bytes = bytes.saturating_add(m.len());
+            } else if m.is_dir() {
+                if let Ok(children) = std::fs::read_dir(&cur) {
+                    for child in children.flatten() {
+                        stack.push(child.path());
+                    }
+                }
+            }
+        }
+        out.push((path, bytes, newest));
+    }
+    out
+}
+
+fn sweep_rust_plan_entries(
+    artifact_dir: &Path,
+    now: SystemTime,
+    evict_for_pressure: bool,
+) -> (u64, u64) {
+    let Some(rust_plan_dir) = artifact_dir.parent().map(|p| p.join("rust-plan")) else {
+        return (0, 0);
+    };
+    let mut entries = scan_rust_plan_entries(&rust_plan_dir);
+    if entries.is_empty() {
+        return (0, 0);
+    }
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut remaining = 0u64;
+    let mut reclaimed = 0u64;
+    for (path, bytes, mtime) in entries {
+        let expired = age(now, mtime) > EXPIRE_AGE;
+        if expired || evict_for_pressure {
+            let removed = match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path).is_ok(),
+                Ok(_) => std::fs::remove_file(&path).is_ok(),
+                Err(_) => false,
+            };
+            if removed {
+                reclaimed = reclaimed.saturating_add(bytes);
+                continue;
+            }
+        }
+        remaining = remaining.saturating_add(bytes);
+    }
+    (remaining, reclaimed)
+}
+
 fn maintain_disk_artifacts_with_barrier(
     pass: MaintenancePass<'_>,
     publication_barrier: Option<&Arc<crate::core::sync::PublicationBarrier>>,
@@ -830,6 +909,15 @@ fn maintain_disk_artifacts_with_barrier(
         .map_or(0, |(top_level, current)| {
             retired_store_bytes(top_level, current)
         });
+    let mut rust_plan_bytes: u64 = artifact_dir
+        .parent()
+        .map(|p| p.join("rust-plan"))
+        .map(|dir| {
+            scan_rust_plan_entries(&dir)
+                .into_iter()
+                .fold(0u64, |acc, (_, bytes, _)| acc.saturating_add(bytes))
+        })
+        .unwrap_or(0);
     let mut retired_swept = false;
     let mut retired_bytes_reclaimed = 0_u64;
     let usage_before = scanned
@@ -838,11 +926,17 @@ fn maintain_disk_artifacts_with_barrier(
             total.saturating_add(artifact.allocated_bytes)
         })
         .saturating_add(retired_bytes)
-        .saturating_add(pending_trash_bytes);
+        .saturating_add(pending_trash_bytes)
+        .saturating_add(rust_plan_bytes);
     let mut pressure = MaintenancePressure::None;
     let mut removed = HashSet::new();
     let mut expired_removed = HashSet::new();
     let mut artifact_bytes_reclaimed = 0_u64;
+    let (remaining_rust_plan, expired_rust_plan_reclaimed) =
+        sweep_rust_plan_entries(artifact_dir, now, false);
+    rust_plan_bytes = remaining_rust_plan;
+    artifact_bytes_reclaimed =
+        artifact_bytes_reclaimed.saturating_add(expired_rust_plan_reclaimed);
     match detach_orphaned_staged_paths_for(artifact_dir, Duration::from_secs(2)) {
         Ok((_, detached)) => {
             artifact_bytes_reclaimed = detached
@@ -877,9 +971,19 @@ fn maintain_disk_artifacts_with_barrier(
             space,
             &scanned,
             pending_write_bytes,
-            retired_bytes.saturating_add(pending_trash_bytes),
+            retired_bytes
+                .saturating_add(pending_trash_bytes)
+                .saturating_add(rust_plan_bytes),
             pressure,
         );
+        if rust_plan_bytes > 0 && plan.pressure != MaintenancePressure::None {
+            let (remaining, reclaimed) = sweep_rust_plan_entries(artifact_dir, now, true);
+            rust_plan_bytes = remaining;
+            artifact_bytes_reclaimed = artifact_bytes_reclaimed.saturating_add(reclaimed);
+            if reclaimed > 0 {
+                continue;
+            }
+        }
         // #1659: reclaim retired sibling stores before evicting any live
         // entry. At most once per pass (bounded work, no loop): whatever
         // survives -- a live writer lock, young shared files -- stays with
@@ -937,7 +1041,8 @@ fn maintain_disk_artifacts_with_barrier(
             total.saturating_add(artifact.allocated_bytes)
         })
         .saturating_add(retired_bytes)
-        .saturating_add(pending_trash_bytes);
+        .saturating_add(pending_trash_bytes)
+        .saturating_add(rust_plan_bytes);
     Ok(DiskMaintenanceReport {
         kind,
         pressure,

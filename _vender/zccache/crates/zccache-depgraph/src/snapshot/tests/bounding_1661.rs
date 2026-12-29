@@ -12,9 +12,10 @@ use super::super::super::graph::DepGraph;
 use super::super::super::snapshot::now_unix_ms;
 use super::super::super::snapshot::{
     classify_load, load_from_file, load_from_file_with, save_to_file, save_to_file_with,
-    ContextEntrySnapshot, DepGraphLoadOutcome, DepGraphSnapshot, FileEntrySnapshot,
-    IncludeDirectiveSnapshot, LoadOptions, RustcEnvDepSnapshot, RustcExternSnapshot, SaveOptions,
-    SnapshotError, SnapshotStats, DEPGRAPH_MAGIC, DEPGRAPH_VERSION, GC_TTL, HEADER_SIZE,
+    ContextEntrySnapshot, ContextKindSnapshot, DepGraphLoadOutcome, DepGraphSnapshot,
+    FileEntrySnapshot, IncludeDirectiveSnapshot, LoadOptions, RustcEnvDepSnapshot,
+    RustcExternSnapshot, SaveOptions, SnapshotError, SnapshotStats, DEPGRAPH_MAGIC,
+    DEPGRAPH_VERSION, GC_TTL, HEADER_SIZE,
 };
 use super::{make_ctx, test_path};
 
@@ -53,6 +54,8 @@ fn ctx_snap(i: u8, last_accessed_unix_ms: u64) -> ContextEntrySnapshot {
             name: format!("dep{i}"),
             path: format!("/target/libdep{i}.rlib"),
         }],
+        context_kind: ContextKindSnapshot::RustcWithExterns,
+        rustc_metadata_compat_keys: Vec::new(),
         rustc_env_deps: vec![
             RustcEnvDepSnapshot {
                 name: "CARGO_PKG_NAME".into(),
@@ -148,6 +151,7 @@ fn every_field_round_trips_through_the_file() {
     let mut expected = full_snapshot().contexts;
     for want in &mut expected {
         want.rustc_externs.clear();
+        want.context_kind = ContextKindSnapshot::Cc;
     }
     // Access times and restored resolved_includes survive verbatim.
     for (got, want) in contexts.iter().zip(expected.iter()) {
@@ -205,10 +209,10 @@ fn garbage_payload_is_err_not_panic() {
 /// per-context `undefines` list (#1899); v8 predates it, v7 was rkyv.
 #[test]
 fn pre_v9_header_is_version_mismatch() {
-    assert_eq!(DEPGRAPH_VERSION, 9);
+    assert_eq!(DEPGRAPH_VERSION, 10);
     let dir = TempDir::new().unwrap();
     let path = test_path(&dir);
-    for stale in [7u32, 8u32] {
+    for stale in [7u32, 8u32, 9u32] {
         let mut data = Vec::new();
         data.extend_from_slice(&DEPGRAPH_MAGIC);
         data.extend_from_slice(&stale.to_le_bytes());
@@ -219,8 +223,11 @@ fn pre_v9_header_is_version_mismatch() {
         match classify_load(&path) {
             DepGraphLoadOutcome::VersionMismatch {
                 file_version,
-                expected_version: 9,
-            } => assert_eq!(file_version, stale),
+                expected_version,
+            } => {
+                assert_eq!(file_version, stale);
+                assert_eq!(expected_version, DEPGRAPH_VERSION);
+            }
             other => panic!("expected VersionMismatch v{stale}, got {other:?}"),
         }
     }

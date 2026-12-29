@@ -12,6 +12,18 @@ fn test_ctx_key(label: &[u8]) -> ContextKey {
     ContextKey::from_raw(*crate::hash::hash_bytes(label).as_bytes())
 }
 
+fn test_coalesce_key(label: &[u8]) -> CoalesceKey {
+    CoalesceKey::from_hash(crate::hash::hash_bytes(label))
+}
+
+fn test_slot(leader_context_key: ContextKey) -> Arc<InFlightCompileSlot> {
+    Arc::new(InFlightCompileSlot::new(
+        leader_context_key,
+        "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+        Some(12345),
+    ))
+}
+
 #[cfg(unix)]
 fn test_session_config(worktree: &Path) -> crate::depgraph::SessionConfig {
     crate::depgraph::SessionConfig {
@@ -29,11 +41,9 @@ fn test_session_config(worktree: &Path) -> crate::depgraph::SessionConfig {
 #[tokio::test]
 async fn slot_gone_resolves_without_waiting() {
     let map = DashMap::new();
-    let slot = Arc::new(InFlightCompileSlot {
-        notify: Notify::new(),
-        leader_context_key: test_ctx_key(b"ctx"),
-    });
-    let outcome = guarded(coalesce_wait_slot(&map, "k", slot, Duration::from_secs(30))).await;
+    let slot = test_slot(test_ctx_key(b"ctx"));
+    let key = test_coalesce_key(b"k");
+    let outcome = guarded(coalesce_wait_slot(&map, key, slot, Duration::from_secs(30))).await;
     assert_eq!(outcome, CoalesceWaitOutcome::SlotResolved);
 }
 
@@ -41,20 +51,12 @@ async fn slot_gone_resolves_without_waiting() {
 async fn slot_replaced_resolves_without_waiting() {
     let map = DashMap::new();
     let leader_context_key = test_ctx_key(b"ctx");
-    let old_slot = Arc::new(InFlightCompileSlot {
-        notify: Notify::new(),
-        leader_context_key,
-    });
-    map.insert(
-        "k".to_string(),
-        Arc::new(InFlightCompileSlot {
-            notify: Notify::new(),
-            leader_context_key,
-        }),
-    );
+    let old_slot = test_slot(leader_context_key);
+    let key = test_coalesce_key(b"k");
+    map.insert(key, test_slot(leader_context_key));
     let outcome = guarded(coalesce_wait_slot(
         &map,
-        "k",
+        key,
         old_slot,
         Duration::from_secs(30),
     ))
@@ -65,11 +67,9 @@ async fn slot_replaced_resolves_without_waiting() {
 #[tokio::test]
 async fn owner_notification_wakes_waiter() {
     let map = DashMap::new();
-    let slot = Arc::new(InFlightCompileSlot {
-        notify: Notify::new(),
-        leader_context_key: test_ctx_key(b"ctx"),
-    });
-    map.insert("k".to_string(), Arc::clone(&slot));
+    let slot = test_slot(test_ctx_key(b"ctx"));
+    let key = test_coalesce_key(b"k");
+    map.insert(key, Arc::clone(&slot));
     let waker = {
         let slot = Arc::clone(&slot);
         tokio::spawn(async move {
@@ -77,7 +77,7 @@ async fn owner_notification_wakes_waiter() {
             slot.notify.notify_waiters();
         })
     };
-    let outcome = guarded(coalesce_wait_slot(&map, "k", slot, Duration::from_secs(30))).await;
+    let outcome = guarded(coalesce_wait_slot(&map, key, slot, Duration::from_secs(30))).await;
     assert_eq!(outcome, CoalesceWaitOutcome::Woken);
     waker.await.unwrap();
 }
@@ -85,12 +85,10 @@ async fn owner_notification_wakes_waiter() {
 #[tokio::test]
 async fn wedged_owner_times_out_bounded() {
     let map = DashMap::new();
-    let slot = Arc::new(InFlightCompileSlot {
-        notify: Notify::new(),
-        leader_context_key: test_ctx_key(b"ctx"),
-    });
-    map.insert("k".to_string(), Arc::clone(&slot));
-    let outcome = guarded(coalesce_wait_slot(&map, "k", slot, Duration::from_millis(50))).await;
+    let slot = test_slot(test_ctx_key(b"ctx"));
+    let key = test_coalesce_key(b"k");
+    map.insert(key, Arc::clone(&slot));
+    let outcome = guarded(coalesce_wait_slot(&map, key, slot, Duration::from_millis(50))).await;
     assert_eq!(outcome, CoalesceWaitOutcome::TimedOut);
 }
 
@@ -451,4 +449,104 @@ async fn four_concurrent_identical_rustc_compiles_across_worktrees_coalesce_to_o
         state.in_flight_compiles.is_empty(),
         "in_flight_compiles must be empty after completion"
     );
+}
+
+/// `A4-02`: dropping `CoalesceLeaderGuard` without `mark_published()` marks
+/// the slot `Abandoned`, removes it from `in_flight_compiles`, and wakes
+/// waiters so they enter single-leader re-election rather than thundering-herding.
+#[tokio::test]
+async fn abandoned_leader_guard_marks_abandoned_and_published_guard_marks_published() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = crate::daemon::server::tests::bind_isolated_server(temp.path());
+    let state = Arc::clone(&server.state);
+
+    let key_abandoned = test_coalesce_key(b"abandoned-leader");
+    let slot_abandoned = test_slot(test_ctx_key(b"ctx-abandoned"));
+    state
+        .in_flight_compiles
+        .insert(key_abandoned, Arc::clone(&slot_abandoned));
+    {
+        let _guard = CoalesceLeaderGuard {
+            state: Arc::clone(&state),
+            key: key_abandoned,
+            slot: Arc::clone(&slot_abandoned),
+            published: false,
+        };
+        assert_eq!(slot_abandoned.outcome(), CoalesceSlotOutcome::InFlight);
+    }
+    assert_eq!(
+        slot_abandoned.outcome(),
+        CoalesceSlotOutcome::Abandoned,
+        "dropping guard without mark_published must mark slot Abandoned"
+    );
+    assert!(!state.in_flight_compiles.contains_key(&key_abandoned));
+
+    let key_published = test_coalesce_key(b"published-leader");
+    let slot_published = test_slot(test_ctx_key(b"ctx-published"));
+    state
+        .in_flight_compiles
+        .insert(key_published, Arc::clone(&slot_published));
+    {
+        let mut guard = CoalesceLeaderGuard {
+            state: Arc::clone(&state),
+            key: key_published,
+            slot: Arc::clone(&slot_published),
+            published: false,
+        };
+        guard.mark_published();
+    }
+    assert_eq!(
+        slot_published.outcome(),
+        CoalesceSlotOutcome::Published,
+        "dropping guard after mark_published must mark slot Published"
+    );
+    assert!(!state.in_flight_compiles.contains_key(&key_published));
+}
+
+/// `A4-02`: a recursive child compile spawned beneath this daemon (carrying
+/// `ZCCACHE_DAEMON_PID`, `ZCCACHE_SESSION_ID`, or `ZCCACHE_LINEAGE`) must be
+/// detected immediately and bypass coalescing instead of deadlocking for 120s.
+#[test]
+fn recursive_descendant_detection_bypasses_self_deadlock() {
+    let slot = test_slot(test_ctx_key(b"recursive-ctx"));
+    let other_sid: SessionId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let daemon_pid = std::process::id().to_string();
+
+    // Unrelated peer without daemon lineage does NOT bypass.
+    assert!(!is_recursive_compile_descendant(&slot, &other_sid, None));
+    assert!(!is_recursive_compile_descendant(
+        &slot,
+        &other_sid,
+        Some(&[("ZCCACHE_LINEAGE".to_string(), "111>222".to_string())])
+    ));
+
+    // Descendant carrying this daemon's PID in ZCCACHE_DAEMON_PID bypasses immediately.
+    assert!(is_recursive_compile_descendant(
+        &slot,
+        &other_sid,
+        Some(&[(
+            crate::daemon::lineage::ENV_DAEMON_PID.to_string(),
+            daemon_pid.clone(),
+        )])
+    ));
+
+    // Descendant carrying the leader's client PID in ZCCACHE_LINEAGE bypasses immediately.
+    assert!(is_recursive_compile_descendant(
+        &slot,
+        &other_sid,
+        Some(&[(
+            crate::daemon::lineage::ENV_LINEAGE.to_string(),
+            "999>12345>55555".to_string(),
+        )])
+    ));
+
+    // Descendant carrying this daemon's PID in ZCCACHE_LINEAGE bypasses immediately.
+    assert!(is_recursive_compile_descendant(
+        &slot,
+        &other_sid,
+        Some(&[(
+            crate::daemon::lineage::ENV_LINEAGE.to_string(),
+            format!("999>{daemon_pid}"),
+        )])
+    ));
 }

@@ -1100,3 +1100,82 @@ fn rustc_apple_dsym_directory_is_staged_and_uplifted_preserving_tree() {
     );
     plan.cleanup().unwrap();
 }
+
+/// `A4-04`: multi-type `crate-type = ["rlib", "staticlib"]` declares BOTH
+/// `libfoo-H.a` and `libfoo-H.rlib` in `StagedCompilePlan::rustc` so staging
+/// never discards `.rlib`, and fails loud if any undeclared link artifact is
+/// written into staging.
+#[test]
+fn staged_rustc_multi_type_rlib_staticlib_materializes_both_archive_and_rlib() {
+    let temp = tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let out_dir = temp.path().join("target/debug/deps");
+    let primary: NormalizedPath = out_dir.join("libdual-abc123.a").into();
+    let rlib: NormalizedPath = out_dir.join("libdual-abc123.rlib").into();
+    let rmeta: NormalizedPath = out_dir.join("libdual-abc123.rmeta").into();
+    let depfile: NormalizedPath = out_dir.join("dual-abc123.d").into();
+    let args: Vec<String> = vec![
+        "--crate-name".into(),
+        "dual".into(),
+        "--crate-type=rlib".into(),
+        "--crate-type=staticlib".into(),
+        "--emit=dep-info,metadata,link".into(),
+        "-C".into(),
+        "extra-filename=-abc123".into(),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+        "src/lib.rs".into(),
+    ];
+    // Simulate caller passing only primary + rmeta + depfile (omitting .rlib):
+    // `StagedCompilePlan::rustc` must expand and declare `.rlib` automatically.
+    let partial_expected = vec![primary.clone(), rmeta.clone(), depfile.clone()];
+    let plan = StagedCompilePlan::rustc(
+        &staging,
+        &args,
+        &primary,
+        &partial_expected,
+        temp.path(),
+    )
+    .unwrap()
+    .unwrap();
+
+    let staged_primary = plan
+        .staged_for_requested(primary.as_path())
+        .expect("staticlib primary staged");
+    let staged_rlib = plan
+        .staged_for_requested(rlib.as_path())
+        .expect("rlib secondary link output must be declared in staged plan (A4-04)");
+    let staged_rmeta = plan
+        .staged_for_requested(rmeta.as_path())
+        .expect("rmeta staged");
+    let staged_depfile = plan
+        .staged_for_requested(depfile.as_path())
+        .expect("depfile staged");
+
+    std::fs::write(staged_primary.as_path(), b"staticlib-bytes").unwrap();
+    std::fs::write(staged_rlib.as_path(), b"rlib-bytes").unwrap();
+    std::fs::write(staged_rmeta.as_path(), b"rmeta-bytes").unwrap();
+    std::fs::write(staged_depfile.as_path(), b"libdual-abc123.a: src/lib.rs\n").unwrap();
+
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect("rlib+staticlib dual output materialization must succeed");
+
+    assert_eq!(std::fs::read(primary.as_path()).unwrap(), b"staticlib-bytes");
+    assert_eq!(
+        std::fs::read(rlib.as_path()).unwrap(),
+        b"rlib-bytes",
+        ".rlib must be materialized alongside .a, never silently dropped"
+    );
+    assert_eq!(std::fs::read(rmeta.as_path()).unwrap(), b"rmeta-bytes");
+
+    // Defense-in-depth: an undeclared `.rlib` left in staging must fail loud.
+    std::fs::write(plan.root.join("libunexpected.rlib"), b"rogue").unwrap();
+    let err = plan
+        .materialize_without_cleanup(MaterializationMode::Auto)
+        .expect_err("undeclared staged link output must fail loud");
+    assert!(
+        err.to_string().contains("undeclared link artifact"),
+        "unexpected error: {err}"
+    );
+    plan.cleanup().unwrap();
+}
