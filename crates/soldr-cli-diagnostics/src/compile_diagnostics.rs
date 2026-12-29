@@ -96,7 +96,7 @@ pub fn maxpath_headroom_warning(cache_root: &std::path::Path) -> Option<String> 
          leaves no room for staged compile paths under Windows' {limit}-character MAX_PATH \
          limit (projected {projected}). Linking can fail with LNK1104 naming a file \
          inside soldr's cache -- see soldr#2188. Point SOLDR_CACHE_DIR at a shorter \
-         root, or run `ZCCACHE_DISABLE=1 soldr cargo ...`."
+         root (for example C:\\s) so staged compile paths stay under MAX_PATH."
     ))
 }
 
@@ -204,8 +204,8 @@ impl<W: Write> SilenceDetectingWriter<W> {
                             "soldr: the linker cannot open it at any length of retry -- see ",
                             "soldr#2188.\n",
                             "soldr: point SOLDR_CACHE_DIR at a shorter root (the default ",
-                            "~/.soldr works because it is short), or run ",
-                            "`ZCCACHE_DISABLE=1 soldr cargo ...` to bypass the cache entirely."
+                            "~/.soldr works because it is short) so staged compile paths stay ",
+                            "under MAX_PATH."
                         ),
                         limit = LEGACY_MAX_PATH,
                         len = self.longest_cache_path,
@@ -439,6 +439,10 @@ mod tests {
             "must name the knob that fixes it, got: {text}"
         );
         assert!(
+            !text.contains("ZCCACHE_DISABLE"),
+            "over-MAX_PATH advice must not recommend ZCCACHE_DISABLE (soldr#5769), got: {text}"
+        );
+        assert!(
             !text.contains("retrying usually succeeds"),
             "must not advise a retry that cannot work, got: {text}"
         );
@@ -591,8 +595,8 @@ mod tests {
                 "must point at the issue: {warning}"
             );
             assert!(
-                warning.contains("SOLDR_CACHE_DIR") && warning.contains("ZCCACHE_DISABLE=1"),
-                "must give both remedies: {warning}"
+                warning.contains("SOLDR_CACHE_DIR") && !warning.contains("ZCCACHE_DISABLE"),
+                "must recommend a shorter SOLDR_CACHE_DIR without ZCCACHE_DISABLE: {warning}"
             );
         } else {
             // The limit is Windows-only; warning elsewhere would be noise.

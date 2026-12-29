@@ -111,7 +111,6 @@ fn cargo_front_door_preserves_live_target_hash_families() {
             .current_dir(&workspace)
             .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
             .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-            .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
             .output()
             .expect("run soldr cargo check");
 
@@ -305,7 +304,7 @@ fn cargo_multicall_shim_routes_rustc_through_cargo_front_door() {
         // soldr#3203: from this crate Cargo's target is the repository's own
         // `target/`, which the running suite lives in.
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0")
         .output()
         .expect("run cargo multicall shim");
 
@@ -804,6 +803,45 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
     );
 }
 
+fn assert_timeout_abort_record(cache_root: &Path) {
+    let abort_log_path = cache_root.join("logs").join("cargo-aborts.jsonl");
+    let abort_log = fs::read_to_string(&abort_log_path).unwrap_or_else(|err| {
+        panic!(
+            "first timeout should persist cargo abort log at {}: {err}",
+            abort_log_path.display()
+        )
+    });
+    let abort_record: Value = serde_json::from_str(
+        abort_log
+            .lines()
+            .next()
+            .expect("cargo abort log should have one record"),
+    )
+    .expect("cargo abort log should be JSON");
+    assert_eq!(abort_record["event"], Value::from("cargo_abort"));
+    assert_eq!(abort_record["timeout"], Value::from(true));
+    assert_eq!(abort_record["auto_retry_planned"], Value::from(false));
+    assert_eq!(
+        abort_record["cleanup"]["incremental_dirs_removed"],
+        Value::from(1)
+    );
+    assert!(
+        abort_record["recovery"]["retry_with_zccache_disabled"].is_null(),
+        "abort recovery must not emit retry_with_zccache_disabled: {}",
+        abort_record["recovery"]
+    );
+    assert_eq!(
+        abort_record["recovery"]["daemon_status"],
+        serde_json::json!(["soldr", "daemon", "status"])
+    );
+    assert_eq!(
+        abort_record["recovery"]["daemon_restart"],
+        serde_json::json!(["soldr", "daemon", "restart"])
+    );
+    assert!(!abort_record.to_string().contains("ZCCACHE_DISABLE"));
+    assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
+}
+
 #[test]
 fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let root = unique_temp_dir("cargo-timeout-cleanup");
@@ -851,36 +889,7 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
         !workspace.join("target/debug/incremental").exists(),
         "aborted-build cleanup should remove target/debug/incremental"
     );
-    let abort_log_path = cache_root.join("logs").join("cargo-aborts.jsonl");
-    let abort_log = fs::read_to_string(&abort_log_path).unwrap_or_else(|err| {
-        panic!(
-            "first timeout should persist cargo abort log at {}: {err}",
-            abort_log_path.display()
-        )
-    });
-    let abort_record: Value = serde_json::from_str(
-        abort_log
-            .lines()
-            .next()
-            .expect("cargo abort log should have one record"),
-    )
-    .expect("cargo abort log should be JSON");
-    assert_eq!(abort_record["event"], Value::from("cargo_abort"));
-    assert_eq!(abort_record["timeout"], Value::from(true));
-    assert_eq!(abort_record["auto_retry_planned"], Value::from(false));
-    assert_eq!(
-        abort_record["cleanup"]["incremental_dirs_removed"],
-        Value::from(1)
-    );
-    assert_eq!(
-        abort_record["recovery"]["retry_with_zccache_disabled"]["argv"],
-        serde_json::json!(["soldr", "cargo", "build"])
-    );
-    assert_eq!(
-        abort_record["recovery"]["retry_with_zccache_disabled"]["env"]["ZCCACHE_DISABLE"],
-        Value::from("1")
-    );
-    assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
+    assert_timeout_abort_record(&cache_root);
 
     // Ensure the marker exists before `second` even if `first` was killed
     // before its shell reached `: > "$marker"` (soldr#4991). `second` tests
@@ -914,15 +923,15 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
 }
 
 #[test]
-fn cargo_timeout_retries_once_without_cache() {
-    let root = unique_temp_dir("cargo-timeout-retry");
+fn cargo_timeout_fails_loudly_without_no_cache_auto_retry() {
+    let root = unique_temp_dir("cargo-timeout-no-auto-retry");
     let workspace = root.join("workspace");
     let tool_dir = root.join("tool");
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
     let fake_tool_log = root.join("fake-toolchain.log");
     let marker = root.join("first-run.marker");
-    setup_timeout_workspace(&workspace, &tool_dir, "timeout_retry");
+    setup_timeout_workspace(&workspace, &tool_dir, "timeout_no_retry");
     let cargo = fake_script_path(&tool_dir, "cargo");
     let (_unused_cargo, rustc, _zccache) = install_fake_toolchain(&fake_tool_log);
     write_fake_script(
@@ -939,32 +948,32 @@ fn cargo_timeout_retries_once_without_cache() {
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
-        .expect("soldr cargo build with timeout retry");
+        .expect("soldr cargo build with timeout");
 
     assert!(
-            output.status.success(),
-            "cached run should time out once, retry without cache, and succeed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        !output.status.success(),
+        "timed-out cached run must fail loudly instead of silently retrying without cache\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("retrying timed-out cargo run without cache"),
-        "timeout should announce the no-cache retry: {stderr}"
+        !stderr.contains("retrying timed-out cargo run without cache"),
+        "timeout must not trigger a silent --no-cache retry (soldr#5769): {stderr}"
     );
     assert!(
-        stderr.contains("no-cache cargo retry exited with code 0"),
-        "successful retry should report its exit code: {stderr}"
+        stderr.contains("soldr daemon status") && stderr.contains("soldr logs paths"),
+        "timeout error should point to daemon and log diagnostics: {stderr}"
     );
     assert!(
         !workspace.join("target/debug/incremental").exists(),
-        "aborted cached run should clean target/debug/incremental before retry"
+        "aborted cached run should clean target/debug/incremental"
     );
 
     let abort_log_path = cache_root.join("logs").join("cargo-aborts.jsonl");
     let abort_log = fs::read_to_string(&abort_log_path).unwrap_or_else(|err| {
         panic!(
-            "timeout retry should persist cargo abort log at {}: {err}",
+            "timeout should persist cargo abort log at {}: {err}",
             abort_log_path.display()
         )
     });
@@ -983,81 +992,52 @@ fn cargo_timeout_retries_once_without_cache() {
         "SOLDR_CARGO_WAIT_TIMEOUT_SECS"
     );
     assert_eq!(abort_record["timeout_config"]["duration_secs"], 1);
-    assert_eq!(abort_record["auto_retry_planned"], Value::from(true));
-    assert_eq!(
-        abort_record["recovery"]["retry_with_zccache_disabled"]["argv"],
-        serde_json::json!(["soldr", "cargo", "build"])
-    );
+    assert_eq!(abort_record["auto_retry_planned"], Value::from(false));
+    assert!(!abort_record.to_string().contains("ZCCACHE_DISABLE"));
     assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
 
     let log = fs::read_to_string(&log_path).expect("fake cargo log");
-    assert!(
-        log.lines().count() >= 2,
-        "fake cargo should have been invoked by the timed-out run and the no-cache retry: {log}"
-    );
+    assert_build_lines(&log, &[COUNTED_BUILD]);
 }
 
 #[test]
-fn cargo_timeout_during_no_cache_retry_does_not_recurse() {
-    let root = unique_temp_dir("cargo-timeout-retry-no-recursion");
+fn zccache_disable_fails_closed_before_spawning_cargo() {
+    let root = unique_temp_dir("zccache-disable-banned");
     let workspace = root.join("workspace");
     let tool_dir = root.join("tool");
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
-    let fake_tool_log = root.join("fake-toolchain.log");
-    setup_minimal_workspace(&workspace, &tool_dir, "timeout_retry_no_recursion");
+    setup_minimal_workspace(&workspace, &tool_dir, "zccache_disable_banned");
     let cargo = fake_script_path(&tool_dir, "cargo");
-    let (_unused_cargo, rustc, _zccache) = install_fake_toolchain(&fake_tool_log);
-    write_fake_script(&cargo, &fake_always_slow_cargo_script(&log_path));
+    write_fake_script(&cargo, &fake_cargo_toolchain_recorder_script(&log_path));
 
-    let mut command = common::isolated_soldr_command();
-    command
-        .args(["cargo", "build"])
+    let output = common::isolated_soldr_command()
+        .args(["cargo", "check"])
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_key(
-            soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs,
-            slow_cargo_timeout_secs(),
-        )
-        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
-    let output = wait_for_timeout_test_completion(
-        common::tracked_child::spawn_tracked(&mut command)
-            .expect("spawn soldr cargo build with retry timeout"),
-        "timed-out cargo retry attempt",
-    );
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .output()
+        .expect("run soldr cargo check with banned ZCCACHE_DISABLE=1");
 
     assert!(
         !output.status.success(),
-        "both explicitly timed runs should fail\nstdout:\n{}\nstderr:\n{}",
+        "ZCCACHE_DISABLE=1 must fail closed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        stderr
-            .matches("retrying timed-out cargo run without cache")
-            .count(),
-        1,
-        "the no-cache retry must not recursively retry: {stderr}"
+    assert!(
+        stderr.contains("ZCCACHE_DISABLE") && stderr.contains("banned"),
+        "error must name the ZCCACHE_DISABLE ban: {stderr}"
     );
-    let log = fs::read_to_string(&log_path).expect("fake cargo log");
-    // The cached attempt, then exactly one no-cache retry.
-    assert_build_lines(&log, &[COUNTED_BUILD, "cargo build"]);
-    let abort_log = fs::read_to_string(cache_root.join("logs/cargo-aborts.jsonl"))
-        .expect("both timeout attempts should be logged");
-    let records: Vec<Value> = abort_log
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("abort record JSON"))
-        .collect();
-    assert_eq!(records.len(), 2, "each timed-out attempt must be logged");
-    assert_eq!(records[0]["auto_retry_planned"], true);
-    assert_eq!(records[1]["auto_retry_planned"], false);
-    assert_ne!(
-        records[0]["session_id"], records[1]["session_id"],
-        "retry metadata must not be attributed to the earlier invocation"
+    assert!(
+        stderr.contains("soldr daemon status") && stderr.contains("soldr logs paths"),
+        "error must direct users to daemon diagnostics: {stderr}"
+    );
+    assert!(
+        !log_path.exists(),
+        "soldr must fail closed without spawning Cargo"
     );
 }
 

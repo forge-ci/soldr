@@ -49,6 +49,12 @@ from lint_bootstrap_retention import (  # noqa: E402  # pylint: disable=wrong-im
 from local_gate import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
+from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CanonicalHostTarget,
+)
+from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    canonical_host_target_mode as _canonical_host_target_mode,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -141,6 +147,10 @@ class TargetSelection(Enum):
     ALL_TARGETS = "all-targets"
     LIB_BINS = "lib-bins"
     LIB_ONLY = "lib"
+
+
+def canonical_host_target_mode(root: Path = ROOT) -> CanonicalHostTarget:
+    return _canonical_host_target_mode(root)
 
 
 @dataclass(frozen=True)
@@ -322,13 +332,22 @@ def _clippy_commands(
     *,
     full: bool,
     changed: list[str] | None,
+    explicit_host_target: bool = False,
 ) -> Iterator[RustLintCheck]:
     deny_warnings = ("--", "-D", "warnings")
     clippy = ("soldr", "cargo", _tool_wire(LintTool.CLIPPY))
+    host_target_flags: tuple[str, ...] = (
+        ("--target", host) if explicit_host_target else ()
+    )
     yield RustLintCheck(
         LintTool.CLIPPY,
         host,
-        (*clippy, *ALL_TARGETS_SCOPE.to_cargo_args(), *deny_warnings),
+        (
+            *clippy,
+            *ALL_TARGETS_SCOPE.to_cargo_args(),
+            *host_target_flags,
+            *deny_warnings,
+        ),
         scope=ALL_TARGETS_SCOPE,
     )
     # Linux targets batch only with targets that share their Clippy scope.
@@ -366,16 +385,20 @@ def _dylint_commands(
     *,
     full: bool,
     changed: list[str] | None,
+    explicit_host_target: bool = False,
 ) -> Iterator[RustLintCheck]:
     dylint_prefix = ("soldr", "cargo", _tool_wire(LintTool.DYLINT), "--all", "--")
     dylint_flags = dylint_target_flags()
     dylint_workspace_scope = (
         ALL_TARGETS_SCOPE if "--all-targets" in dylint_flags else LIB_BINS_SCOPE
     )
+    host_target_flags: tuple[str, ...] = (
+        ("--target", host) if explicit_host_target else ()
+    )
     yield RustLintCheck(
         LintTool.DYLINT,
         host,
-        (*dylint_prefix, *dylint_workspace_scope.to_cargo_args()),
+        (*dylint_prefix, *dylint_workspace_scope.to_cargo_args(), *host_target_flags),
         scope=dylint_workspace_scope,
     )
     # soldr#4779, #5122: Linux cross-target Dylint batches by scope so shared
@@ -421,7 +444,12 @@ def rust_lint_commands(
     *,
     full: bool = True,
     changed: list[str] | None = None,
+    explicit_host_target: bool | None = None,
 ) -> Iterator[RustLintCheck]:
+    if explicit_host_target is None:
+        explicit_host_target = (
+            canonical_host_target_mode() is CanonicalHostTarget.EXPLICIT_HOST
+        )
     cross = tuple(dict.fromkeys(target for target in targets if target != host))
     # The other SDKs use per-architecture process globals and PATH shims.
     linux = tuple(
@@ -430,8 +458,22 @@ def rust_lint_commands(
         if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
         and target in LINUX_BATCHABLE
     )
-    yield from _clippy_commands(host, cross, linux, full=full, changed=changed)
-    yield from _dylint_commands(host, cross, linux, full=full, changed=changed)
+    yield from _clippy_commands(
+        host,
+        cross,
+        linux,
+        full=full,
+        changed=changed,
+        explicit_host_target=explicit_host_target,
+    )
+    yield from _dylint_commands(
+        host,
+        cross,
+        linux,
+        full=full,
+        changed=changed,
+        explicit_host_target=explicit_host_target,
+    )
 
 
 def check_cost_rank(check: RustLintCheck, host: str) -> int:
@@ -501,7 +543,15 @@ def select_checks(
     unless `CiPlan` / diff proves no change reaches a Rust compile.
     """
     checks = tuple(
-        rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
+        rust_lint_commands(
+            targets,
+            host,
+            full=full_sweep_requested(),
+            changed=changed,
+            explicit_host_target=(
+                canonical_host_target_mode(root) is CanonicalHostTarget.EXPLICIT_HOST
+            ),
+        )
     )
     checks = longest_first(checks, host)
     if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):

@@ -26,7 +26,7 @@ test -n "$build_script"
 printf 'warm restored build script: %s\n' "$build_script"
 
 started_ns="$(date +%s%N)"
-ZCCACHE_DISABLE=1 /tools/soldr cargo build \
+SOLDR_CACHE_DIR="/tmp/cook-remat-warm-soldr" /tools/soldr cargo build \
   --release \
   --locked \
   -vv \

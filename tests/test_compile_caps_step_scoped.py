@@ -99,7 +99,7 @@ def test_setup_soldr_action_caps_only_the_no_cache_test() -> None:
     assert "--no-cache cargo nextest run" in test.run
 
 
-def test_cook_size_gate_caps_only_the_cache_disabled_cook() -> None:
+def test_cook_size_gate_caps_only_the_isolated_cook() -> None:
     build = _step(
         "cook-size-gate.yml", "cook-size-gate", "Build soldr CLI (ci-release)"
     )
@@ -109,6 +109,7 @@ def test_cook_size_gate_caps_only_the_cache_disabled_cook() -> None:
         "cook-size-gate",
         "Run soldr cook against zccache (release profile)",
     )
-    assert cook.env_value("ZCCACHE_DISABLE") == "1"
+    assert cook.env_value("ZCCACHE_DISABLE") is None
+    assert cook.env_value("SOLDR_CACHE_DIR") is not None
     assert cook.env_value("CARGO_BUILD_JOBS") == "1"
     assert cook.env_value("SOLDR_JOBS") == "1"

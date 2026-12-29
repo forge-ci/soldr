@@ -21,7 +21,7 @@ def test_cook_size_gate_bounds_build_and_isolates_the_measured_runtime() -> None
         "ZCCACHE_CACHE_DIR: ${{ runner.temp }}/cook-size-soldr/cache/zccache"
         in cook_step
     )
-    assert 'ZCCACHE_DISABLE: "1"' in cook_step
+    assert "ZCCACHE_DISABLE" not in workflow
 
 
 def test_cook_fixture_preparation_pins_uv_python_313() -> None:
@@ -32,13 +32,14 @@ def test_cook_fixture_preparation_pins_uv_python_313() -> None:
     assert "uv run --no-project --python 3.13 python" in fixture_step
 
 
-def test_only_the_cache_disabled_cook_keeps_a_compile_cap() -> None:
-    """The cook step keeps jobs=1 for its rung-4 reason; the build is uncapped.
+def test_only_the_isolated_cook_keeps_a_compile_cap() -> None:
+    """The cook step keeps jobs=1 for deterministic measurement; the build is uncapped.
 
     The ci-release build ran capped only while the pinned soldr predated
     soldr#3211 (soldr#3210: PDEATHSIG killed long compiler children when their
     spawning thread retired). The 0.9.16 pin carries the fix (soldr#3148). The
-    cook step: ZCCACHE_DISABLE=1 leaves no admission gate (CLAUDE.md, rung 4).
+    cook step runs against an isolated ephemeral SOLDR_CACHE_DIR /
+    ZCCACHE_CACHE_DIR without ZCCACHE_DISABLE (soldr#5769).
     """
 
     import yaml
@@ -54,7 +55,8 @@ def test_only_the_cache_disabled_cook_keeps_a_compile_cap() -> None:
     assert "SOLDR_JOBS" not in build_env
     assert "soldr#3211" in WORKFLOW.read_text(encoding="utf-8")
     cook_env = steps["Run soldr cook against zccache (release profile)"]["env"]
-    assert cook_env["ZCCACHE_DISABLE"] == "1"
+    assert "ZCCACHE_DISABLE" not in cook_env
+    assert cook_env["SOLDR_CACHE_DIR"] == "${{ runner.temp }}/cook-size-soldr"
     assert cook_env["CARGO_BUILD_JOBS"] == "1"
     assert cook_env["SOLDR_JOBS"] == "1"
 

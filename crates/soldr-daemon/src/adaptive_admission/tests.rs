@@ -600,3 +600,102 @@ fn cfs_throttling_shrinks_toward_the_floor_and_blocks_growth() {
     assert!(decide(target(), Some(throttled(0.0)), 12, 5).limit.slots() > 12);
     assert!(decide(target(), Some(idle()), 12, 5).limit.slots() > 12);
 }
+
+/// RED -> GREEN for soldr#5768 (T6-9): incremental debug compiles on a 128-core
+/// host must not be charged 18 units (9 slots) due to rustc's 256-CGU default;
+/// they stay capped at <= 6 units while still preserving `codegen_options.units()`.
+#[test]
+fn incremental_debug_codegen_cost_is_capped_on_high_core_hosts() {
+    let incremental = [
+        "--crate-name".into(),
+        "foo".into(),
+        "-C".into(),
+        "incremental=/tmp/inc".into(),
+    ];
+    let cost = codegen_cost(&incremental, 128);
+    assert!(
+        cost <= 6,
+        "incremental debug build on 128 cores must cost <= 6 units, got {cost}"
+    );
+    assert_eq!(cost, 4);
+
+    // Explicit smaller CGU count still lowers cost further.
+    let small_inc = [
+        "-C".into(),
+        "incremental=/tmp/inc".into(),
+        "-C".into(),
+        "codegen-units=1".into(),
+    ];
+    assert_eq!(codegen_cost(&small_inc, 128), 2);
+}
+
+/// RED -> GREEN for soldr#5768 (T6-9): low writeback-induced `cgroup memory PSI`
+/// (`full < 5%`) must not pin the daemon to its floor when `MemAvailable` is
+/// abundant (>= 25% of effective limit) and no tight cgroup memory cap applies;
+/// genuine severe PSI (`full >= 5%`) or tight cgroup caps still throttle.
+#[test]
+fn abundant_mem_available_prevents_false_writeback_psi_floor_pinning() {
+    let workstation = Target::new(
+        soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, 66),
+        true,
+        true,
+        128,
+        Some(512),
+    );
+    // Live workstation forensic snapshot: 251.5 GiB total, 168.8 GiB available
+    // (67% free), memory.max = max (`available_is_cgroup = false`), writeback
+    // page-cache reclaim PSI `some=3.62, full=3.60` (< 5%).
+    let writeback_psi = Pressure {
+        some: 3.62,
+        full: 3.60,
+    };
+    let abundant = HostPressure {
+        cpu_busy: 40.0,
+        memory: writeback_psi,
+        cgroup_memory: Some(writeback_psi),
+        available_bytes: Some(168 * GIB),
+        effective_memory_limit_bytes: Some(251 * GIB),
+        available_is_cgroup: false,
+        ..idle()
+    };
+    let grown = decide(workstation, Some(abundant), 66, 5);
+    assert!(
+        grown.limit.slots() > 66,
+        "abundant MemAvailable with writeback PSI full=3.60% must grow above floor, got {} ({})",
+        grown.limit.slots(),
+        grown.reason
+    );
+
+    // Severe sustained stall (`full >= 5%`) STILL shrinks even with high free RAM.
+    let severe_psi = Pressure {
+        some: 8.0,
+        full: 5.5,
+    };
+    let severe = HostPressure {
+        memory: severe_psi,
+        cgroup_memory: Some(severe_psi),
+        ..abundant
+    };
+    let shrunk = decide(workstation, Some(severe), 100, 5);
+    assert!(shrunk.limit.slots() < 100, "severe PSI must still shrink");
+    assert_eq!(shrunk.reason, "cgroup memory PSI");
+
+    // Tight cgroup memory cap (`available_is_cgroup = true`) STILL honors strict PSI.
+    let cgroup_capped = HostPressure {
+        available_is_cgroup: true,
+        memory: Pressure {
+            some: 4.5,
+            full: 1.5,
+        },
+        cgroup_memory: Some(Pressure {
+            some: 4.5,
+            full: 1.5,
+        }),
+        ..abundant
+    };
+    let cgroup_shrunk = decide(workstation, Some(cgroup_capped), 100, 5);
+    assert!(
+        cgroup_shrunk.limit.slots() < 100,
+        "binding cgroup memory limit must keep strict PSI thresholds"
+    );
+}

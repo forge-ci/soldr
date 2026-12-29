@@ -69,17 +69,22 @@ impl ResidentCompileAdmission {
 
     /// Construct the daemon's live compile admission policy with host-wide
     /// slot pooling (soldr#4332), memory-gated exclusive policy (soldr#4452),
-    /// shadow memory logging, and unit history wired from `paths`.
+    /// opt-in shadow memory logging (soldr#5768 T6-6), and unit history wired
+    /// from `paths`.
     pub(crate) fn for_daemon(
         target: Target,
         paths: &crate::core::SoldrPaths,
         unit_history: crate::daemon::unit_memory_history::UnitMemoryHistory,
     ) -> Self {
-        Self::with_target(target)
+        let mut admission = Self::with_target(target)
             .with_host_pool_from_env()
             .with_exclusive_policy(ExclusivePolicy::from_env_and_config(paths))
-            .with_estimate_log(crate::memory_estimate::estimate_log_path(paths))
-            .with_unit_history(unit_history)
+            .with_unit_history(unit_history);
+        if crate::memory_estimate::estimate_log_enabled() {
+            admission =
+                admission.with_estimate_log(crate::memory_estimate::estimate_log_path(paths));
+        }
+        admission
     }
 
     /// Override the exclusive-gate policy (soldr#4452).
@@ -240,15 +245,18 @@ impl ResidentCompileAdmission {
         let demand = Demand::compile(cpu, weight);
         let units = self.capacity.units_for(demand);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
-        let (mut permit, host_slot) = acquire_budget_then_host(
+        let host_pool = self.host_pool.as_ref();
+        let (mut permit, host_slot) = acquire_budget_then_host_with_wait(
             &self.capacity,
             demand,
             session,
             lint,
-            |limit| {
-                self.host_pool
-                    .as_ref()
-                    .map_or(Some(None), |pool| pool.poll_slot(limit, priority).map(Some))
+            |limit| host_pool.map_or(Some(None), |pool| pool.poll_slot(limit, priority).map(Some)),
+            |limit, backoff| async move {
+                match host_pool {
+                    Some(pool) => pool.wait_for_retry(limit, priority, backoff).await,
+                    None => kernal_api::rt::tokio::time::sleep(backoff).await,
+                }
             },
             HostSlotPool::poll_interval(priority),
         )
@@ -405,30 +413,57 @@ pub(crate) enum ResidentCapacityError {
 /// The budget permit is an RAII guard, so it is returned on every exit path:
 /// completion, error, panic, and the future being dropped by cancellation or
 /// a timeout. While the host pool is saturated the permit is dropped before
-/// sleeping and re-queued afterwards, so "compile budget in use" only counts
+/// waiting and re-queued afterwards, so "compile budget in use" only counts
 /// requests that can actually start, and a request waiting on other daemons
 /// cannot pin the whole (possibly 1-slot) local budget.
-async fn acquire_budget_then_host<H>(
+async fn acquire_budget_then_host_with_wait<H, W, WFut>(
     capacity: &Arc<Capacity>,
     demand: impl Into<Demand>,
     session: Option<&str>,
     lint: bool,
     mut poll_host: impl FnMut(usize) -> Option<H>,
+    mut wait_retry: W,
     (min_poll, max_poll): (std::time::Duration, std::time::Duration),
-) -> (Permit, H) {
+) -> (Permit, H)
+where
+    W: FnMut(usize, std::time::Duration) -> WFut,
+    WFut: Future<Output = ()>,
+{
     let demand = demand.into();
     let mut backoff = min_poll;
     loop {
         let permit = capacity
             .acquire_for_session_with_priority(demand, false, session, lint)
             .await;
-        if let Some(host) = poll_host(capacity.current_limit()) {
+        let limit = capacity.current_limit();
+        if let Some(host) = poll_host(limit) {
             return (permit, host);
         }
         drop(permit);
-        kernal_api::rt::tokio::time::sleep(backoff).await;
+        wait_retry(limit, backoff).await;
         backoff = (backoff * 2).min(max_poll);
     }
+}
+
+#[cfg(test)]
+async fn acquire_budget_then_host<H>(
+    capacity: &Arc<Capacity>,
+    demand: impl Into<Demand>,
+    session: Option<&str>,
+    lint: bool,
+    poll_host: impl FnMut(usize) -> Option<H>,
+    poll_bounds: (std::time::Duration, std::time::Duration),
+) -> (Permit, H) {
+    acquire_budget_then_host_with_wait(
+        capacity,
+        demand,
+        session,
+        lint,
+        poll_host,
+        |_, backoff| kernal_api::rt::tokio::time::sleep(backoff),
+        poll_bounds,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -833,5 +868,35 @@ mod tests {
             .expect("waiter unblocks after daemon A releases host slot")
             .expect("task ok");
         drop((p2, p3));
+    }
+
+    /// RED -> GREEN for soldr#5768 (T6-6): by default (without trace opt-in),
+    /// `ResidentCompileAdmission::for_daemon` leaves `estimate_log` disabled so
+    /// hot-path `decide_exclusive` performs zero `--extern` stat / file writes
+    /// and never creates `admission-estimate.jsonl`.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn for_daemon_disables_admission_estimate_log_by_default() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = crate::core::SoldrPaths::with_root(temp.path().join("soldr"));
+        let history = crate::daemon::unit_memory_history::UnitMemoryHistory::start(
+            temp.path().join("unit-memory-kv"),
+        );
+        let target = Target {
+            floor: 4,
+            ceiling: 4,
+            memory: Default::default(),
+            logical_cpus: 4,
+        };
+        let admission = ResidentCompileAdmission::for_daemon(target, &paths, history);
+        if !crate::memory_estimate::estimate_log_enabled() {
+            assert!(
+                admission.estimate_log.is_none(),
+                "admission-estimate.jsonl must be opt-in and disabled by default"
+            );
+            assert!(
+                !crate::memory_estimate::estimate_log_path(&paths).exists(),
+                "no admission-estimate.jsonl file should exist by default"
+            );
+        }
     }
 }

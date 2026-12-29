@@ -18,17 +18,11 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         std::fs::create_dir_all(parent)?;
     }
 
-    let retry_with_zccache_disabled: Vec<&str> = ["soldr", "cargo"]
-        .into_iter()
-        .chain(args.iter().map(String::as_str))
-        .collect();
     let record = serde_json::json!({
-        // soldr#2424: v2 drops the `--no-cache` spellings. soldr#2364 deprecated
-        // and hid that flag in favour of `ZCCACHE_DISABLE=1`, and soldr#2777
-        // removed it from every printed recovery message, but this record still
-        // offered it twice: a `retry_without_cache` duplicate of
-        // `retry_with_zccache_disabled`, and a bare-argv `clean_hint`.
-        "schema_version": 2,
+        // soldr#5769: v3 removes all cache-bypass recovery suggestions and
+        // points directly at daemon diagnostics, log discovery, and targeted
+        // cargo cleanup instead.
+        "schema_version": 3,
         "event": "cargo_abort",
         "ts_ms": ended_at_ms,
         "session_id": session_id,
@@ -51,14 +45,9 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         },
         "recovery": {
             "inspect_logs": ["soldr", "logs", "paths"],
-            "retry_with_zccache_disabled": {
-                "env": { "ZCCACHE_DISABLE": "1" },
-                "argv": retry_with_zccache_disabled,
-            },
-            "clean_hint": {
-                "env": { "ZCCACHE_DISABLE": "1" },
-                "argv": ["soldr", "cargo", "clean", "-p", "<crate>"],
-            },
+            "daemon_status": ["soldr", "daemon", "status"],
+            "daemon_restart": ["soldr", "daemon", "restart"],
+            "clean_hint": ["soldr", "cargo", "clean", "-p", "<crate>"],
             "timeout_env": {
                 "cargo_wait": CARGO_WAIT_TIMEOUT_ENV_VAR,
                 "compile_reply": "SOLDR_COMPILE_REPLY_TIMEOUT_SECS",
@@ -73,53 +62,6 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         .open(&path)?;
     writeln!(file, "{line}")?;
     Ok(path)
-}
-
-fn cargo_timeout_retry_allowed(cache_enabled_for_cargo: bool, args: &[String]) -> bool {
-    // A library timeout must fail through the managed route rather than
-    // silently recompiling its entire dependency graph with caching disabled.
-    if !cache_enabled_for_cargo
-        || env_flag_truthy(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR)
-        || crate::dylint_library_cache::is_nested_library_build(args)
-    {
-        return false;
-    }
-    matches!(
-        first_cargo_subcommand(args),
-        Some("b" | "build" | "c" | "check" | "t" | "test" | "clippy" | "d" | "doc")
-    )
-}
-
-fn retry_timed_out_cargo_without_cache(
-    args: &[String],
-    explicit_toolchain: Option<&str>,
-) -> Result<std::process::ExitStatus, SoldrError> {
-    let exe = std::env::current_exe()?;
-    let prefix = ["--no-cache".to_string(), "cargo".to_string()];
-    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-        &exe,
-    )?
-    .render_prefixed_strings(
-        crate::core::ChildEnvPolicy::Passthrough,
-        &prefix,
-        args,
-    );
-    if let Some(toolchain) = explicit_toolchain {
-        command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
-    }
-    command.env_key(crate::core::EnvKey::SoldrNoCargoTimeoutRetry, "1");
-    // soldr#2739: same as the -Zthreads retry -- a fresh-pid soldr -> soldr
-    // spawn needs the edge marker. Bounded by the disable flag above.
-    command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
-    nested_cargo_guard::forward_mode_to_front_door_retry(&mut command);
-    let _signals = prepare_cargo_child(&mut command)?;
-    let mut child = debug_trace::spawn_traced(&mut command, "soldr no-cache cargo retry")
-        .map_err(|err| SoldrError::Other(format!("spawn no-cache cargo retry failed: {err}")))?;
-    // The nested soldr invocation inherits the explicit timeout that caused
-    // this retry and has recursion disabled above. The outer supervisor must
-    // not add a second, implicit deadline of its own.
-    wait_for_cargo_child(&mut child, "soldr no-cache cargo retry", None)
 }
 
 use build_session::{new_build_record, persist_build_session_end_fallback};
@@ -193,27 +135,30 @@ fn persist_build_log_history_inner(
     // The global stats file can already belong to a concurrent invocation.
     let archived_session_stats_path = session.final_stats.get().and_then(|raw| {
         let dest = archive_dir.join("last-session-stats.json");
-        std::fs::write(&dest, raw).ok().map(|()| dest.display().to_string())
+        std::fs::write(&dest, raw)
+            .ok()
+            .map(|()| dest.display().to_string())
     });
     let cache_summary = cache_stats_file::session_summary(session).fresh();
     let expected_compile_journal_entries = cache_summary
         .as_ref()
         .and_then(|summary| (summary.compilations > 0).then_some(summary.compilations));
     let compile_journal_path = embedded_compile_journal_path(paths);
+    let filter_session_id = (!session.session_id.is_empty()).then_some(session.session_id.as_str());
     if let Some(expected) = expected_compile_journal_entries {
-        wait_for_compile_journal_tail(&compile_journal_path, compile_journal_start_len, expected);
+        wait_for_session_compile_journal_tail(
+            &compile_journal_path,
+            compile_journal_start_len,
+            expected,
+            filter_session_id,
+        );
     }
-    let archived_compile_journal_path = copy_session_artifact_tail(
+    let (archived_compile_journal_path, miss_reasons) = archive_session_compile_journal_tail(
         &compile_journal_path,
         &archive_dir,
         "compile_journal.jsonl",
         compile_journal_start_len,
-    );
-
-    let miss_reasons = read_build_miss_reasons(
-        archived_compile_journal_path
-            .as_ref()
-            .map(|path| Path::new(path.as_str())),
+        filter_session_id,
     );
     let log_paths = crate::daemon::protocol::BuildLogPaths {
         zccache_session_id: Some(session.session_id.clone()),
@@ -277,15 +222,16 @@ fn persist_build_log_history_inner(
         let proof = owner.state_db_proof();
         // Daemon unreachable — do the merge locally. Safe precisely because
         // `owner` holds `root-owner.lock` excluding any daemon from this root.
-        let mut record = crate::daemon::offline_state_db::get_build(proof, &builds_db, build_session_id)
-            .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
-            .unwrap_or_else(|| {
-                new_build_record(
-                    build_session_id,
-                    repo_root.display().to_string(),
-                    started_at_ms,
-                )
-            });
+        let mut record =
+            crate::daemon::offline_state_db::get_build(proof, &builds_db, build_session_id)
+                .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
+                .unwrap_or_else(|| {
+                    new_build_record(
+                        build_session_id,
+                        repo_root.display().to_string(),
+                        started_at_ms,
+                    )
+                });
         record.cache_summary = cache_summary;
         record.miss_reasons = miss_reasons;
         // soldr#1536: only recompute the aggregate when BuildSessionEnd did
@@ -381,12 +327,13 @@ fn write_always_on_build_log(
     // stderr when the front door captured one; empty otherwise.
     fingerprint_dirty: Vec<crate::build_log::FingerprintDirty>,
 ) -> Option<PathBuf> {
-    let toolchain = crate::dylint_rustup_home::child_home_origin(cargo_bin, dylint_scoped).map(
-        |origin| crate::build_log::ToolchainHomes {
-            home_origin: origin.as_str(),
-            binary: cargo_bin.to_path_buf(),
-        },
-    );
+    let toolchain =
+        crate::dylint_rustup_home::child_home_origin(cargo_bin, dylint_scoped).map(|origin| {
+            crate::build_log::ToolchainHomes {
+                home_origin: origin.as_str(),
+                binary: cargo_bin.to_path_buf(),
+            }
+        });
     let request = crate::build_log::BuildLogRequest {
         paths,
         session_id,
@@ -503,9 +450,7 @@ fn scrub_cached_fallback_diagnostics_once(
         .walk()
     {
         let entry = entry.map_err(std::io::Error::other)?;
-        if !entry.is_file()
-            || !entry.file_name().to_string_lossy().starts_with("output-")
-        {
+        if !entry.is_file() || !entry.file_name().to_string_lossy().starts_with("output-") {
             continue;
         }
         let path = entry.into_path();
@@ -536,193 +481,6 @@ fn scrub_cached_fallback_diagnostics_once(
 
     std::fs::write(marker, [])?;
     Ok(FallbackOutputScrub::Complete(scrubbed))
-}
-
-/// Wait for the embedded compile journal to contain the expected number
-/// of entries for this build.
-///
-/// soldr#1536: the pre-#1536 version demanded three consecutive 25 ms
-/// "stable length" polls even when the journal was already complete,
-/// putting a fixed ~75 ms floor on every finalization. Completeness is
-/// now judged directly: an entry only counts once its line is
-/// newline-terminated (the zccache journal thread writes whole lines),
-/// so as soon as `expected_entries` complete lines are visible the wait
-/// returns without sleeping at all — the common case, since the journal
-/// entries were enqueued before the last compile reply and the daemon
-/// ack round-trip already happened. The 2 s deadline only bounds the
-/// rare case where the journal writer thread lags.
-fn wait_for_compile_journal_tail(path: &Path, start_offset: u64, expected_entries: u64) -> bool {
-    wait_for_compile_journal_tail_with(
-        path,
-        start_offset,
-        expected_entries,
-        COMPILE_JOURNAL_TAIL_WAIT,
-        || std::thread::sleep(COMPILE_JOURNAL_TAIL_POLL),
-    )
-}
-
-/// Testable core of [`wait_for_compile_journal_tail`] with an injected
-/// sleep so tests can assert the zero-sleep fast path.
-fn wait_for_compile_journal_tail_with(
-    path: &Path,
-    start_offset: u64,
-    expected_entries: u64,
-    wait_budget: Duration,
-    mut sleep: impl FnMut(),
-) -> bool {
-    let deadline = Instant::now() + wait_budget;
-    loop {
-        if expected_entries == 0
-            || count_complete_compile_journal_tail_entries(path, start_offset).unwrap_or(0)
-                >= expected_entries
-        {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            // Best effort past the deadline: report whether ANY tail
-            // showed up so the caller still archives what exists.
-            return file_len(path) > start_offset;
-        }
-        sleep();
-    }
-}
-
-/// Count newline-terminated, non-empty journal lines past `start_offset`.
-/// A trailing line without its `\n` is still in flight (partial write by
-/// the journal thread or a concurrent build) and does not count.
-fn count_complete_compile_journal_tail_entries(path: &Path, start_offset: u64) -> Option<u64> {
-    let tail = read_file_tail(path, start_offset)?;
-    Some(
-        tail.split_inclusive('\n')
-            .filter(|line| line.ends_with('\n') && !line.trim().is_empty())
-            // soldr#5211: a session event is not one of the awaited compiles.
-            .filter(|line| !line.contains("\"event\":\"session_fresh_units\""))
-            .count() as u64,
-    )
-}
-
-fn read_file_tail(path: &Path, start_offset: u64) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len <= start_offset {
-        return None;
-    }
-    file.seek(SeekFrom::Start(start_offset)).ok()?;
-    let mut body = String::new();
-    file.read_to_string(&mut body).ok()?;
-    if body.is_empty() {
-        None
-    } else {
-        Some(body)
-    }
-}
-
-fn copy_session_artifact_tail(
-    source: &Path,
-    archive_dir: &Path,
-    file_name: &str,
-    start_offset: u64,
-) -> Option<String> {
-    let tail = read_file_tail(source, start_offset)?;
-    // soldr#1536: drop a trailing partial line (an in-flight write by
-    // the journal thread or a concurrent build) so the archive holds
-    // only complete JSONL records. A tail with no newline at all is
-    // kept whole — better a truncated best-effort record than nothing.
-    let complete = match tail.rfind('\n') {
-        Some(last_newline) => &tail[..=last_newline],
-        None => tail.as_str(),
-    };
-    let complete = sanitize_compile_journal_jsonl(complete);
-    if complete.is_empty() {
-        return None;
-    }
-    std::fs::create_dir_all(archive_dir).ok()?;
-    let dest = archive_dir.join(file_name);
-    std::fs::write(&dest, complete).ok()?;
-    Some(dest.display().to_string())
-}
-
-/// Defense-in-depth at the Soldr archive boundary. zccache#1149 sanitizes the
-/// live journal before persistence; applying the same shared sanitizer while
-/// copying means an unexpected legacy/raw line can never be promoted into a
-/// new build-history archive. Invalid JSON is dropped closed.
-fn sanitize_compile_journal_jsonl(body: &str) -> String {
-    let mut output = String::new();
-    for line in body.lines().filter(|line| !line.trim().is_empty()) {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if let Some(object) = value.as_object_mut() {
-            if let Some(raw_env) = object.remove("env") {
-                let env = serde_json::from_value::<Vec<(String, String)>>(raw_env).ok();
-                if let Some(sanitized) = zccache::daemon::compile_journal::sanitize_journal_env(env)
-                {
-                    if let Ok(safe) = serde_json::to_value(sanitized) {
-                        object.insert("env".to_string(), safe);
-                    }
-                }
-            }
-        }
-        if let Ok(line) = serde_json::to_string(&value) {
-            output.push_str(&line);
-            output.push('\n');
-        }
-    }
-    output
-}
-
-fn read_build_miss_reasons(
-    compile_journal_path: Option<&Path>,
-) -> Vec<crate::daemon::protocol::BuildMissReason> {
-    compile_journal_path
-        .map(read_build_miss_reasons_from_journal)
-        .unwrap_or_default()
-}
-
-fn read_build_miss_reasons_from_journal(
-    journal_path: &Path,
-) -> Vec<crate::daemon::protocol::BuildMissReason> {
-    let Ok(raw) = std::fs::read_to_string(journal_path) else {
-        return Vec::new();
-    };
-    parse_build_miss_reasons_from_journal(&raw)
-}
-
-fn parse_build_miss_reasons_from_journal(
-    journal_body: &str,
-) -> Vec<crate::daemon::protocol::BuildMissReason> {
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for line in journal_body.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let outcome = value
-            .get("outcome")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if !matches!(outcome, "miss" | "link_miss") {
-            continue;
-        }
-        let reason = value
-            .get("miss_reason")
-            .and_then(serde_json::Value::as_str)
-            .filter(|reason| !reason.trim().is_empty())
-            .unwrap_or("unknown")
-            .to_string();
-        *counts.entry(reason).or_insert(0) += 1;
-    }
-    sorted_miss_reasons(counts)
-}
-
-fn sorted_miss_reasons(
-    counts: BTreeMap<String, u64>,
-) -> Vec<crate::daemon::protocol::BuildMissReason> {
-    let mut reasons: Vec<_> = counts
-        .into_iter()
-        .map(|(reason, count)| crate::daemon::protocol::BuildMissReason { reason, count })
-        .collect();
-    reasons.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.reason.cmp(&b.reason)));
-    reasons
 }
 
 fn cargo_wait_timeout() -> Result<Option<Duration>, SoldrError> {
@@ -808,7 +566,9 @@ fn wait_for_cargo_child_guarded(
                 return Err(cargo_timeout_error(child, context, timeout));
             }
         }
-        let mut wait_for = next_heartbeat.saturating_sub(elapsed).min(Duration::from_millis(100));
+        let mut wait_for = next_heartbeat
+            .saturating_sub(elapsed)
+            .min(Duration::from_millis(100));
         if let Some(timeout) = timeout {
             wait_for = wait_for.min(timeout.saturating_sub(elapsed));
         }
@@ -869,7 +629,10 @@ fn cargo_timeout_error(
     timeout: Duration,
 ) -> SoldrError {
     let kill_result = kill_cargo_process_tree(child);
-    let reap_result = crate::platform::wait::try_wait_for(child, Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS));
+    let reap_result = crate::platform::wait::try_wait_for(
+        child,
+        Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS),
+    );
     let timeout_secs = timeout.as_secs();
     let mut message = format!(
         "{context} timed out after {timeout_secs} seconds \
@@ -939,7 +702,10 @@ fn prepare_cargo_child(
 
 pub(crate) fn configure_cargo_child_for_timeout(command: &mut std::process::Command) {
     crate::platform::process::command::configure_parent_death(command);
-    if crate::core::EnvKey::SoldrInternalInheritProcessGroup.get_os().is_none() {
+    if crate::core::EnvKey::SoldrInternalInheritProcessGroup
+        .get_os()
+        .is_none()
+    {
         crate::platform::process::command::configure_process_group(command);
     } else {
         command.env_remove_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup);
@@ -970,3 +736,4 @@ fn begin_build_activity_lease(
 }
 
 // Retired target-GC opt-out flags, still stripped for compatibility.
+

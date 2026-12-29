@@ -11,11 +11,30 @@ use crate::core::wire::proto::WireAdaptiveAdmission;
 use crate::platform::sync::Mutex;
 use kernal_api::rt::tokio::sync::Notify;
 
+/// Maximum consecutive lint-tier compile grants while an ordinary waiter is
+/// queued before guaranteeing an ordinary turn (soldr#5768, T6-9).
+const MAX_CONSECUTIVE_LINT_GRANTS: u32 = 3;
+
+/// Wait age after which an ordinary waiter is promoted into the high-priority
+/// tier so ordinary builds can never starve behind lint bursts (soldr#5768, T6-9).
+const ORDINARY_PROMOTION_AGE: Duration = Duration::from_secs(15);
+
+/// Maximum smaller backfill grants that may bypass a blocked heavy head waiter
+/// before holding free units to guarantee bounded progress (soldr#5768, T6-9).
+const MAX_BACKFILLS_PER_HEAD: u32 = 8;
+
+/// Wait age after which a blocked heavy head waiter reserves free capacity so
+/// running compiles drain and admit it promptly (soldr#5768, T6-9).
+const HEAVY_RESERVATION_AGE: Duration = Duration::from_secs(10);
+
 #[derive(Debug)]
 struct CompileWaiter {
     id: u64,
     session: String,
     lint: bool,
+    demand: Demand,
+    enqueued_at: Instant,
+    backfills_bypassed: u32,
     notify: Arc<Notify>,
 }
 
@@ -86,46 +105,12 @@ struct State {
     quiet_since: Option<Instant>,
     active_by_session: HashMap<String, usize>,
     next_waiter_id: u64,
+    consecutive_lint_grants: u32,
     compile_waiters: Vec<CompileWaiter>,
     resident_waiters: Vec<ResidentWaiter>,
 }
 
 impl State {
-    /// Choose the next compile waiter: lint-priority waiters always rank ahead
-    /// of ordinary waiters (soldr#4218); within each tier, apply per-session
-    /// fair share (soldr#3814) by picking the FIFO head of each distinct
-    /// session with the fewest active compile units.
-    fn pick_next_waiter_index(&self) -> Option<usize> {
-        let pick_tier = |want_lint: bool| -> Option<usize> {
-            let mut seen_sessions = HashSet::new();
-            let mut best: Option<(usize, usize)> = None;
-            for (idx, waiter) in self.compile_waiters.iter().enumerate() {
-                if waiter.lint != want_lint {
-                    continue;
-                }
-                if !seen_sessions.insert(waiter.session.as_str()) {
-                    continue;
-                }
-                let active = self
-                    .active_by_session
-                    .get(&waiter.session)
-                    .copied()
-                    .unwrap_or(0);
-                if best.is_none_or(|(_, best_active)| active < best_active) {
-                    best = Some((idx, active));
-                }
-            }
-            best.map(|(idx, _)| idx)
-        };
-        pick_tier(true).or_else(|| pick_tier(false))
-    }
-
-    fn wake_next_compile_waiter(&self) {
-        if let Some(idx) = self.pick_next_waiter_index() {
-            self.compile_waiters[idx].notify.notify_one();
-        }
-    }
-
     fn pick_next_resident_waiter_index(&self) -> Option<usize> {
         self.resident_waiters
             .iter()
@@ -153,7 +138,8 @@ impl Drop for CompileWaiterGuard {
         }
         let mut state = self.capacity.state.lock();
         state.compile_waiters.retain(|w| w.id != self.id);
-        state.wake_next_compile_waiter();
+        self.capacity
+            .wake_next_compile_waiter_locked(&state, Instant::now());
     }
 }
 
@@ -189,9 +175,110 @@ impl Capacity {
                 quiet_since: None,
                 active_by_session: HashMap::new(),
                 next_waiter_id: 1,
+                consecutive_lint_grants: 0,
                 compile_waiters: Vec::new(),
                 resident_waiters: Vec::new(),
             }),
+        }
+    }
+
+    /// Units a compile waiter would actually reserve at `state`'s current limit
+    /// (matching [`Self::try_acquire_locked`]).
+    fn effective_compile_units(&self, state: &State, demand: Demand) -> usize {
+        let total = state.limit.slots() * self.units_per_slot();
+        let requested = demand.units(total, self.ceiling_units());
+        requested.min(total.saturating_sub(state.resident).max(1))
+    }
+
+    /// Choose the next compile waiter with:
+    /// 1. Bounded lint-priority fairness + age promotion (soldr#4218, soldr#5768 T6-9):
+    ///    lint ranks ahead of ordinary work by default, but after
+    ///    [`MAX_CONSECUTIVE_LINT_GRANTS`] consecutive lint admissions while an
+    ///    ordinary waiter is queued — or once an ordinary waiter has waited
+    ///    `>= ORDINARY_PROMOTION_AGE` — ordinary work is promoted so it can
+    ///    never starve.
+    /// 2. Per-session fair share within each tier (soldr#3814).
+    /// 3. Non-HOL backfilling (soldr#5768 T6-9): if the highest-priority head
+    ///    waiter does not fit in currently free units and has not yet hit its
+    ///    reservation threshold ([`MAX_BACKFILLS_PER_HEAD`] or
+    ///    [`HEAVY_RESERVATION_AGE`]), select the highest-priority waiter that
+    ///    fits, returning `Some(head.id)` so its bypass counter advances on
+    ///    admission and heavy waiters retain bounded progress.
+    fn pick_next_waiter_index_locked(
+        &self,
+        state: &State,
+        now: Instant,
+    ) -> Option<(usize, Option<u64>)> {
+        if state.compile_waiters.is_empty() {
+            return None;
+        }
+        let total = state.limit.slots() * self.units_per_slot();
+        let free_units = total.saturating_sub(self.held_units(state));
+        let can_admit = state.running < self.target.ceiling;
+        let has_ordinary = state.compile_waiters.iter().any(|w| !w.lint);
+        let force_ordinary =
+            has_ordinary && state.consecutive_lint_grants >= MAX_CONSECUTIVE_LINT_GRANTS;
+
+        let is_high_tier = |waiter: &CompileWaiter| -> bool {
+            if force_ordinary {
+                !waiter.lint
+            } else {
+                waiter.lint
+                    || now.saturating_duration_since(waiter.enqueued_at) >= ORDINARY_PROMOTION_AGE
+            }
+        };
+
+        let pick_tier = |want_high: bool, only_fitting: bool| -> Option<usize> {
+            let mut seen_sessions = HashSet::new();
+            let mut best: Option<(usize, usize)> = None;
+            for (idx, waiter) in state.compile_waiters.iter().enumerate() {
+                if is_high_tier(waiter) != want_high {
+                    continue;
+                }
+                if only_fitting
+                    && (!can_admit
+                        || self.effective_compile_units(state, waiter.demand) > free_units)
+                {
+                    continue;
+                }
+                if !seen_sessions.insert(waiter.session.as_str()) {
+                    continue;
+                }
+                let active = state
+                    .active_by_session
+                    .get(&waiter.session)
+                    .copied()
+                    .unwrap_or(0);
+                if best.is_none_or(|(_, best_active)| active < best_active) {
+                    best = Some((idx, active));
+                }
+            }
+            best.map(|(idx, _)| idx)
+        };
+
+        let head_idx = pick_tier(true, false).or_else(|| pick_tier(false, false))?;
+        if !can_admit {
+            return Some((head_idx, None));
+        }
+        let head = &state.compile_waiters[head_idx];
+        let head_units = self.effective_compile_units(state, head.demand);
+        if head_units <= free_units {
+            return Some((head_idx, None));
+        }
+        let head_reserving = head.backfills_bypassed >= MAX_BACKFILLS_PER_HEAD
+            || now.saturating_duration_since(head.enqueued_at) >= HEAVY_RESERVATION_AGE;
+        if head_reserving {
+            return Some((head_idx, None));
+        }
+        if let Some(fit_idx) = pick_tier(true, true).or_else(|| pick_tier(false, true)) {
+            return Some((fit_idx, Some(head.id)));
+        }
+        Some((head_idx, None))
+    }
+
+    fn wake_next_compile_waiter_locked(&self, state: &State, now: Instant) {
+        if let Some((idx, _)) = self.pick_next_waiter_index_locked(state, now) {
+            state.compile_waiters[idx].notify.notify_one();
         }
     }
 
@@ -270,61 +357,76 @@ impl Capacity {
         lint: bool,
     ) -> Permit {
         let demand = demand.into();
+        if resident {
+            return self.acquire_resident_permit(demand, lint).await;
+        }
+        self.acquire_compile_permit(demand, session, lint).await
+    }
+
+    async fn acquire_resident_permit(self: &Arc<Self>, demand: Demand, lint: bool) -> Permit {
         // Resident reservations stay on their own queue so a waiting lease
         // cannot block compilers submitted by an existing lease, while still
         // letting lint-priority leases overtake queued ordinary leases.
-        if resident {
-            let (waiter_id, notify) = {
+        let (waiter_id, notify) = {
+            let mut state = self.state.lock();
+            if state.resident_waiters.is_empty() {
+                if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "") {
+                    return permit;
+                }
+            }
+            let id = state.next_waiter_id;
+            state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
+            let notify = Arc::new(Notify::new());
+            state.resident_waiters.push(ResidentWaiter {
+                id,
+                lint,
+                notify: notify.clone(),
+            });
+            state.wake_next_resident_waiter();
+            (id, notify)
+        };
+
+        let mut guard = ResidentWaiterGuard {
+            capacity: self.clone(),
+            id: waiter_id,
+            armed: true,
+        };
+        loop {
+            {
                 let mut state = self.state.lock();
-                if state.resident_waiters.is_empty() {
+                let is_selected = state
+                    .pick_next_resident_waiter_index()
+                    .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
+                if is_selected {
                     if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "") {
+                        state.resident_waiters.retain(|w| w.id != waiter_id);
+                        state.wake_next_resident_waiter();
+                        guard.armed = false;
                         return permit;
                     }
                 }
-                let id = state.next_waiter_id;
-                state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
-                let notify = Arc::new(Notify::new());
-                state.resident_waiters.push(ResidentWaiter {
-                    id,
-                    lint,
-                    notify: notify.clone(),
-                });
-                state.wake_next_resident_waiter();
-                (id, notify)
-            };
-
-            let mut guard = ResidentWaiterGuard {
-                capacity: self.clone(),
-                id: waiter_id,
-                armed: true,
-            };
-            loop {
-                {
-                    let mut state = self.state.lock();
-                    let is_selected = state
-                        .pick_next_resident_waiter_index()
-                        .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
-                    if is_selected {
-                        if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "")
-                        {
-                            state.resident_waiters.retain(|w| w.id != waiter_id);
-                            state.wake_next_resident_waiter();
-                            guard.armed = false;
-                            return permit;
-                        }
-                    }
-                }
-                notify.notified().await;
             }
+            notify.notified().await;
         }
+    }
 
+    async fn acquire_compile_permit(
+        self: &Arc<Self>,
+        demand: Demand,
+        session: Option<&str>,
+        lint: bool,
+    ) -> Permit {
         let session_key = session.filter(|s| !s.is_empty()).unwrap_or("").to_string();
         let (waiter_id, notify) = {
             let mut state = self.state.lock();
+            let now = Instant::now();
             if state.compile_waiters.is_empty() {
                 if let Some(permit) =
                     self.try_acquire_locked(&mut state, demand, false, &session_key)
                 {
+                    if !lint {
+                        state.consecutive_lint_grants = 0;
+                    }
                     return permit;
                 }
             }
@@ -335,9 +437,12 @@ impl Capacity {
                 id,
                 session: session_key.clone(),
                 lint,
+                demand,
+                enqueued_at: now,
+                backfills_bypassed: 0,
                 notify: notify.clone(),
             });
-            state.wake_next_compile_waiter();
+            self.wake_next_compile_waiter_locked(&state, now);
             (id, notify)
         };
 
@@ -349,22 +454,55 @@ impl Capacity {
         loop {
             {
                 let mut state = self.state.lock();
-                let is_selected = state
-                    .pick_next_waiter_index()
-                    .is_some_and(|idx| state.compile_waiters[idx].id == waiter_id);
-                if is_selected {
-                    if let Some(permit) =
-                        self.try_acquire_locked(&mut state, demand, false, &session_key)
-                    {
-                        state.compile_waiters.retain(|w| w.id != waiter_id);
-                        state.wake_next_compile_waiter();
-                        guard.armed = false;
-                        return permit;
+                let now = Instant::now();
+                if let Some((idx, bypassed_head_id)) =
+                    self.pick_next_waiter_index_locked(&state, now)
+                {
+                    if state.compile_waiters[idx].id == waiter_id {
+                        if let Some(permit) =
+                            self.try_acquire_locked(&mut state, demand, false, &session_key)
+                        {
+                            self.complete_compile_waiter_locked(
+                                &mut state,
+                                waiter_id,
+                                lint,
+                                bypassed_head_id,
+                                now,
+                            );
+                            guard.armed = false;
+                            return permit;
+                        }
                     }
                 }
             }
             notify.notified().await;
         }
+    }
+
+    fn complete_compile_waiter_locked(
+        &self,
+        state: &mut State,
+        waiter_id: u64,
+        lint: bool,
+        bypassed_head_id: Option<u64>,
+        now: Instant,
+    ) {
+        if let Some(head_id) = bypassed_head_id {
+            if let Some(head) = state.compile_waiters.iter_mut().find(|w| w.id == head_id) {
+                head.backfills_bypassed = head.backfills_bypassed.saturating_add(1);
+            }
+        }
+        let other_ordinary_waiting = state
+            .compile_waiters
+            .iter()
+            .any(|w| w.id != waiter_id && !w.lint);
+        if lint && other_ordinary_waiting {
+            state.consecutive_lint_grants = state.consecutive_lint_grants.saturating_add(1);
+        } else {
+            state.consecutive_lint_grants = 0;
+        }
+        state.compile_waiters.retain(|w| w.id != waiter_id);
+        self.wake_next_compile_waiter_locked(state, now);
     }
 
     fn try_acquire_locked(
@@ -485,7 +623,7 @@ impl Capacity {
         if decision.limit != state.limit {
             state.limit = decision.limit;
             state.changed = now;
-            state.wake_next_compile_waiter();
+            self.wake_next_compile_waiter_locked(&state, now);
             state.wake_next_resident_waiter();
         }
     }
@@ -564,419 +702,12 @@ impl Drop for Permit {
         if let Some(request) = self.request {
             crate::admission_progress::release(request);
         }
-        state.wake_next_compile_waiter();
+        self.capacity
+            .wake_next_compile_waiter_locked(&state, Instant::now());
         state.wake_next_resident_waiter();
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn workstation() -> Target {
-        Target {
-            floor: 66,
-            ceiling: 512,
-            memory: Default::default(),
-            logical_cpus: 128,
-        }
-    }
-
-    fn calm() -> HostPressure {
-        use crate::platform::host::pressure::Pressure;
-
-        HostPressure {
-            cpu_busy: 10.0,
-            cpu: Pressure::default(),
-            memory: Pressure::default(),
-            io: Pressure::default(),
-            cgroup_memory: Some(Pressure::default()),
-            available_bytes: Some(206 * super::super::GIB),
-            effective_memory_limit_bytes: None,
-            available_is_cgroup: false,
-            cpu_throttled: None,
-        }
-    }
-
-    #[test]
-    fn quiet_samples_grow_the_limit_without_compiles() {
-        let capacity = Capacity::new(workstation());
-        let now = Instant::now();
-        let calm = calm();
-        let pressure = crate::platform::host::pressure::Pressure {
-            some: 2.0,
-            full: 0.0,
-        };
-        capacity.update(Some(calm), now);
-        capacity.update(
-            Some(HostPressure {
-                cgroup_memory: Some(pressure),
-                ..calm
-            }),
-            now + Duration::from_secs(4),
-        );
-        assert_eq!(capacity.status().unwrap().reason, "cgroup memory PSI");
-        capacity.update(Some(calm), now + Duration::from_secs(5));
-        capacity.update(Some(calm), now + Duration::from_secs(9));
-        assert_eq!(capacity.current_limit(), 66);
-
-        capacity.update(Some(calm), now + Duration::from_secs(10));
-        let status = capacity.status().unwrap();
-        assert_eq!(status.limit, 82);
-        assert_eq!(status.held_units, 0);
-        assert_eq!(status.reason, "CPU and memory headroom and low PSI");
-        capacity.update(Some(calm), now + Duration::from_secs(11));
-        assert_eq!(
-            capacity.status().unwrap().reason,
-            "low-pressure recovery dwell"
-        );
-
-        capacity.update(Some(calm), now + Duration::from_secs(15));
-        assert_eq!(capacity.current_limit(), 102);
-    }
-
-    #[test]
-    fn cgroup_psi_cannot_repeat_the_17_to_1_ratchet() {
-        let capacity = Capacity::new(workstation());
-        let now = Instant::now();
-        let cgroup = crate::platform::host::pressure::Pressure {
-            some: 4.0,
-            full: 0.0,
-        };
-        let signals = HostPressure {
-            cgroup_memory: Some(cgroup),
-            ..calm()
-        };
-
-        // The two limits observed before this fix are both bounded on entry.
-        for previously_observed in [17, 1] {
-            let limit = CompileLimit::new(previously_observed, capacity.target);
-            assert_eq!(limit.slots(), 66);
-        }
-        capacity.state.lock().limit = CompileLimit::new(80, capacity.target);
-        for seconds in (5..60).step_by(5) {
-            capacity.update(Some(signals), now + Duration::from_secs(seconds));
-            assert_eq!(capacity.current_limit(), 66);
-        }
-        assert_eq!(
-            capacity.status().unwrap().reason,
-            "topology floor (cgroup memory PSI)"
-        );
-    }
-
-    #[test]
-    fn cache_heavy_host_replaces_stale_psi_at_the_memory_ceiling() {
-        use crate::platform::host::pressure::Pressure;
-        const GIB: u64 = super::super::GIB;
-
-        let capacity = Capacity::new(workstation());
-        let now = Instant::now();
-        // One pressure-driven decrease from 272 reaches 204 slots.
-        capacity.state.lock().limit = CompileLimit::new(272, capacity.target);
-        let roomy = HostPressure {
-            available_bytes: Some(400 * GIB),
-            cgroup_memory: Some(Pressure {
-                some: 5.0,
-                full: 0.0,
-            }),
-            ..calm()
-        };
-        capacity.update(Some(roomy), now + Duration::from_secs(5));
-        assert_eq!(capacity.current_limit(), 204);
-        assert_eq!(capacity.status().unwrap().reason, "cgroup memory PSI");
-
-        // The workstation snapshot leaves 206 GiB available of 251 GiB total.
-        let cache_heavy = HostPressure {
-            effective_memory_limit_bytes: Some(251 * GIB),
-            ..calm()
-        };
-        capacity.update(Some(cache_heavy), now + Duration::from_secs(6));
-        assert_eq!(capacity.current_limit(), 204);
-        assert_eq!(capacity.status().unwrap().reason, "host memory headroom");
-
-        let fresh = Capacity::new(workstation());
-        let start = Instant::now();
-        for second in (0..=60).step_by(5) {
-            fresh.update(Some(cache_heavy), start + Duration::from_secs(second));
-            assert!((66..=204).contains(&fresh.current_limit()));
-        }
-        assert_eq!(fresh.current_limit(), 204);
-        assert_eq!(fresh.status().unwrap().reason, "host memory headroom");
-    }
-
-    #[test]
-    fn restart_keeps_the_floor_with_an_exhausted_memory_budget() {
-        let mut target = workstation();
-        target.memory.limit_bytes = Some(super::super::GIB);
-        let before_restart = Capacity::new(target);
-        before_restart.update(Some(calm()), Instant::now());
-        assert_eq!(before_restart.current_limit(), 66);
-
-        // A daemon generation creates fresh capacity; limits are not persisted.
-        let after_restart = Capacity::new(target);
-        assert_eq!(after_restart.current_limit(), 66);
-        let mut signals = calm();
-        signals.available_bytes = Some(0);
-        after_restart.update(Some(signals), Instant::now());
-        assert_eq!(after_restart.current_limit(), 66);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn frontend_budget_is_per_request_and_drops_with_the_compiler() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 8,
-            ceiling: 16,
-            memory: Default::default(),
-            logical_cpus: 16,
-        }));
-        let mut small = capacity.acquire(2, false).await;
-        assert_eq!(small.reserve_frontend(2, 8, 0), 2);
-        let mut wide = capacity.acquire(2, false).await;
-        assert_eq!(wide.reserve_frontend(16, 8, 0), 4);
-        assert_eq!(capacity.available_permits(), 2);
-        drop(small);
-        let mut next = capacity.acquire(2, false).await;
-        assert_eq!(next.reserve_frontend(2, 8, 0), 1);
-        drop(next);
-        drop(wide);
-        assert_eq!(capacity.available_permits(), 8);
-        let mut recovered = capacity.acquire(2, false).await;
-        assert_eq!(recovered.reserve_frontend(16, 8, 0), 8);
-        drop(recovered);
-        assert_eq!(capacity.available_permits(), 8);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn frontend_budget_declines_extra_workers_when_queued_or_under_pressure() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 8,
-            ceiling: 16,
-            memory: Default::default(),
-            logical_cpus: 16,
-        }));
-        for (cpus, memory, queued) in [(8, 8, 1), (8, 1, 0), (1, 8, 0)] {
-            let mut permit = capacity.acquire(2, false).await;
-            assert_eq!(permit.reserve_frontend(cpus, memory, queued), 1);
-        }
-        let mut cancelled = Box::pin(async {
-            let mut permit = capacity.acquire(2, false).await;
-            assert_eq!(permit.reserve_frontend(8, 8, 0), 8);
-            std::future::pending::<()>().await;
-        });
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(
-                std::future::Future::poll(cancelled.as_mut(), cx).is_pending()
-            ))
-            .await
-        );
-        assert_eq!(capacity.available_permits(), 0);
-        drop(cancelled);
-        assert_eq!(capacity.available_permits(), 8);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn shrink_drains_active_permits_before_granting_again() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 2,
-            ceiling: 4,
-            memory: Default::default(),
-            logical_cpus: 16,
-        }));
-        capacity.state.lock().limit = CompileLimit::new(4, capacity.target);
-        let first = capacity.acquire(2, false).await;
-        let second = capacity.acquire(2, false).await;
-        let third = capacity.acquire(2, false).await;
-        capacity.update(None, Instant::now());
-        let shrunk = capacity.status().expect("adaptive capacity status");
-        assert_eq!(shrunk.limit, 2);
-        assert_eq!(shrunk.held_units, 6);
-        assert!(capacity.try_acquire(1, false).is_none());
-        drop(first);
-        assert!(capacity.try_acquire(1, false).is_none());
-        drop(second);
-        assert!(capacity.try_acquire(1, false).is_some());
-        drop(third);
-        assert_eq!(capacity.status().unwrap().held_units, 0);
-    }
-
-    #[test]
-    fn a_memory_share_holds_while_the_limit_moves() {
-        // soldr#5284: a unit admitted at 84 slots keeps 60% of the slots when
-        // the limit grows to 320, so a second 60% unit still cannot join it.
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 84,
-            ceiling: 320,
-            memory: Default::default(),
-            logical_cpus: 80,
-        }));
-        let admit =
-            |demand| capacity.try_acquire_locked(&mut capacity.state.lock(), demand, false, "");
-        let held = || capacity.status().unwrap().held_units;
-        let sixty_percent = Demand::compile(2, 384);
-        let first = admit(sixty_percent).expect("an idle host admits it");
-        assert_eq!((first.units, held()), (101, 101));
-
-        capacity.state.lock().limit = CompileLimit::new(320, capacity.target);
-        assert_eq!(held(), 384);
-        assert!(admit(sixty_percent).is_none());
-        let light = admit(2.into()).expect("the other 40% stays usable");
-        assert_eq!(held(), 386);
-
-        // A shrink scales it back instead of blocking everything else.
-        capacity.state.lock().limit = CompileLimit::new(84, capacity.target);
-        assert_eq!(held(), 103);
-        drop((first, light));
-        assert_eq!(held(), 0);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn resident_lease_and_compiler_make_progress_at_a_one_slot_floor() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 1,
-            ceiling: 12,
-            memory: Default::default(),
-            logical_cpus: 3,
-        }));
-        let signals = HostPressure {
-            available_bytes: Some(0),
-            effective_memory_limit_bytes: Some(7 * super::super::GIB),
-            ..calm()
-        };
-        capacity.update(Some(signals), Instant::now());
-        assert_eq!(capacity.status().unwrap().limit, 1);
-
-        // First resident lease (e.g., rustfmt or nextest requesting 1 slot = 2 units)
-        // clamps to 1 unit rather than deadlocking, leaving 1 unit for a compiler.
-        let resident =
-            kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, true))
-                .await
-                .expect("resident lease must not deadlock at 1-slot floor");
-        assert_eq!(resident.units, 1);
-
-        // A second resident lease waits while the first holds the 1-slot budget.
-        let mut second_resident = std::pin::pin!(capacity.acquire(2, true));
-        assert!(
-            std::future::poll_fn(|cx| {
-                use std::future::Future;
-                std::task::Poll::Ready(second_resident.as_mut().poll(cx).is_pending())
-            })
-            .await
-        );
-
-        // A compiler spawned alongside the resident lease still makes progress.
-        let compiler = kernal_api::rt::tokio::time::timeout(
-            Duration::from_secs(2),
-            capacity.acquire(2, false),
-        )
-        .await
-        .expect("compiler must still fit beside the resident lease at 1-slot floor");
-        assert_eq!(compiler.units, 1);
-
-        drop((compiler, resident));
-        let second = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), second_resident)
-            .await
-            .expect("queued resident lease proceeds after the first drops");
-        assert_eq!(second.units, 1);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn fair_share_prevents_one_session_burst_from_starving_another() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 2,
-            ceiling: 2,
-            memory: Default::default(),
-            logical_cpus: 2,
-        }));
-        let a1 = capacity.acquire_for_session(1, false, Some("sess-a")).await;
-        let a2 = capacity.acquire_for_session(1, false, Some("sess-a")).await;
-
-        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-        let a3 = kernal_api::rt::tokio::spawn({
-            let capacity = capacity.clone();
-            let order = order.clone();
-            async move {
-                let p = capacity.acquire_for_session(1, false, Some("sess-a")).await;
-                order.lock().push("a3");
-                p
-            }
-        });
-        let a4 = kernal_api::rt::tokio::spawn({
-            let capacity = capacity.clone();
-            let order = order.clone();
-            async move {
-                let p = capacity.acquire_for_session(1, false, Some("sess-a")).await;
-                order.lock().push("a4");
-                p
-            }
-        });
-        // Ensure a3 and a4 are queued before b1 arrives.
-        kernal_api::rt::tokio::task::yield_now().await;
-        kernal_api::rt::tokio::task::yield_now().await;
-
-        let b1 = kernal_api::rt::tokio::spawn({
-            let capacity = capacity.clone();
-            let order = order.clone();
-            async move {
-                let p = capacity.acquire_for_session(1, false, Some("sess-b")).await;
-                order.lock().push("b1");
-                p
-            }
-        });
-        kernal_api::rt::tokio::task::yield_now().await;
-        kernal_api::rt::tokio::task::yield_now().await;
-
-        // Releasing one slot from sess-a leaves sess-a with 1 active and sess-b with 0:
-        // fair-share must admit b1 ahead of a3 and a4.
-        drop(a1);
-        let p_b1 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), b1)
-            .await
-            .expect("b1 admitted promptly ahead of sess-a burst")
-            .expect("b1 task ok");
-        assert_eq!(order.lock().as_slice(), &["b1"]);
-
-        drop((a2, p_b1));
-        let p_a3 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), a3)
-            .await
-            .expect("a3 admitted")
-            .expect("a3 task ok");
-        let p_a4 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), a4)
-            .await
-            .expect("a4 admitted")
-            .expect("a4 task ok");
-        drop((p_a3, p_a4));
-        assert_eq!(capacity.available_permits(), 2);
-    }
-
-    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-    async fn cancelling_selected_fair_share_waiter_wakes_next_waiter() {
-        let capacity = Arc::new(Capacity::new(Target {
-            floor: 1,
-            ceiling: 1,
-            memory: Default::default(),
-            logical_cpus: 1,
-        }));
-        let holder = capacity.acquire_for_session(1, false, Some("sess-a")).await;
-
-        let cancelled = kernal_api::rt::tokio::spawn({
-            let capacity = capacity.clone();
-            async move { capacity.acquire_for_session(1, false, Some("sess-b")).await }
-        });
-        kernal_api::rt::tokio::task::yield_now().await;
-        let next = kernal_api::rt::tokio::spawn({
-            let capacity = capacity.clone();
-            async move { capacity.acquire_for_session(1, false, Some("sess-c")).await }
-        });
-        kernal_api::rt::tokio::task::yield_now().await;
-
-        cancelled.abort();
-        let _ = cancelled.await;
-        drop(holder);
-
-        let permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), next)
-            .await
-            .expect("next waiter must not wedge after cancellation")
-            .expect("next task ok");
-        drop(permit);
-        assert_eq!(capacity.available_permits(), 1);
-    }
-}
+#[path = "capacity_tests.rs"]
+mod tests;

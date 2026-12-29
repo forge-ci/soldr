@@ -2,19 +2,6 @@
 use super::*;
 
 #[test]
-fn library_timeout_never_switches_to_an_uncached_retry() {
-    let _lock = crate::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _retry = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrNoCargoTimeoutRetry);
-    let _library = crate::EnvVarGuard::set(crate::core::EnvKey::DylintBuildingLibraries, "1");
-    let args = ["build".to_string(), "--release".to_string()];
-    assert!(!cargo_timeout_retry_allowed(true, &args));
-    let _ordinary = crate::EnvVarGuard::set(crate::core::EnvKey::DylintBuildingLibraries, "0");
-    assert!(cargo_timeout_retry_allowed(true, &args));
-}
-
-#[test]
 fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
@@ -189,14 +176,6 @@ fn cargo_dylint_6_6_active_scope_activates_consumers_without_marker_env() {
     let build_args = ["build".to_string(), "--release".to_string()];
     let check_args = ["check".to_string(), "--workspace".to_string()];
     assert!(
-        !cargo_timeout_retry_allowed(true, &build_args),
-        "nested library build in active Dylint scope must not retry uncached"
-    );
-    assert!(
-        cargo_timeout_retry_allowed(true, &check_args),
-        "workspace check inside Dylint scope is not a library build"
-    );
-    assert!(
         crate::dylint_library_cache::is_nested_library_build_with_scope(&build_args, true),
         "shared predicate must fire for nested build in Dylint scope"
     );
@@ -280,10 +259,6 @@ fn non_build_with_marker_skips_library_build_hooks() {
         !crate::dylint_library_cache::is_nested_library_build_with_scope(&check_args, true),
         "cargo check must never match library-build predicate even with DYLINT_BUILDING_LIBRARIES=1"
     );
-    assert!(
-        cargo_timeout_retry_allowed(true, &check_args),
-        "cargo check must not suppress timeout retries when DYLINT_BUILDING_LIBRARIES=1 is inherited"
-    );
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
@@ -359,7 +334,6 @@ fn dylint_dependency_cook_skips_library_build_hooks() {
     let (child_cook, _) = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: Default::default(),
         args: &build_args,
-        paths: &paths,
         cargo: Path::new("cargo"),
         rustc: Path::new("rustc"),
         trust_inherited_soldr_env: false,

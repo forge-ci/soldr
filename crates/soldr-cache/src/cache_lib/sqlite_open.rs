@@ -393,6 +393,61 @@ pub fn idle_wal_checkpoint_passive_in(
     conn.idle_wal_checkpoint_passive(should_yield)
 }
 
+/// Default `-wal` size threshold above which confirmed-idle maintenance runs a
+/// bounded `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim dead high-water WAL
+/// tails (soldr#5768, T6-2).
+pub const IDLE_WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Short busy timeout for idle WAL truncation so an arriving reader/writer is
+/// never stalled behind a `TRUNCATE` checkpoint.
+const IDLE_WAL_TRUNCATE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Confirmed-idle WAL truncation boundary (soldr#5768, T6-2).
+///
+/// The ONLY production site permitted to execute `PRAGMA wal_checkpoint(TRUNCATE)`
+/// (enforced by `state_store_tests::no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_truncate`).
+///
+/// Immediately yields (`Ok(false)`) when `should_yield()` is true or the `-wal`
+/// sidecar is missing / at or below `max_bytes`. Uses a short 50 ms busy
+/// timeout so concurrent readers/writers are never blocked; busy contention
+/// yields cleanly as `Ok(false)`.
+pub fn idle_wal_truncate_if_oversized(
+    db_path: &Path,
+    max_bytes: u64,
+    should_yield: &dyn Fn() -> bool,
+) -> rusqlite::Result<bool> {
+    if should_yield() {
+        return Ok(false);
+    }
+    let wal_path = sidecar_path(db_path, "-wal");
+    let wal_len = match std::fs::metadata(&wal_path) {
+        Ok(meta) => meta.len(),
+        Err(_) => return Ok(false),
+    };
+    if wal_len <= max_bytes {
+        return Ok(false);
+    }
+    let conn = match open_read_write(db_path, IDLE_WAL_TRUNCATE_BUSY_TIMEOUT) {
+        Ok(conn) => conn,
+        Err(error) if is_busy(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if should_yield() {
+        return Ok(false);
+    }
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        Ok((
+            row.get::<_, i32>(0)?,
+            row.get::<_, i32>(1)?,
+            row.get::<_, i32>(2)?,
+        ))
+    }) {
+        Ok((busy, _log_frames, _checkpointed)) => Ok(busy == 0),
+        Err(error) if is_busy(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Open an in-memory read-write SQLite database configured with
 /// `TransactionBehavior::Immediate`, wrapped as a [`WalReadWriteConn`].
 pub fn open_in_memory_with_setup(
@@ -619,331 +674,5 @@ pub fn open_read_only(path: &Path, busy_timeout: Duration) -> rusqlite::Result<R
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    #[test]
-    fn open_wal_with_setup_survives_concurrent_cold_opens() {
-        const ROUNDS: usize = 8;
-        const THREADS: usize = 12;
-
-        for round in 0..ROUNDS {
-            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-            let db_path = dir.path().join("concurrent.sqlite3");
-            let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
-            let mut handles = Vec::with_capacity(THREADS);
-            for thread_idx in 0..THREADS {
-                let db_path = db_path.clone();
-                let barrier = Arc::clone(&barrier);
-                handles.push(std::thread::spawn(move || {
-                    barrier
-                        .wait_for(crate::platform::wait::HELPER_JOIN)
-                        .expect("barrier wait");
-                    open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-                        conn.execute_batch(
-                            "CREATE TABLE IF NOT EXISTS items (
-                                 id INTEGER PRIMARY KEY,
-                                 label TEXT NOT NULL
-                             );
-                             CREATE INDEX IF NOT EXISTS items_label ON items(label);",
-                        )
-                    })
-                    .map_err(|error| (round, thread_idx, describe_sqlite_error(&error)))
-                }));
-            }
-            for handle in handles {
-                if let Err((round, thread_idx, error)) =
-                    crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
-                        .expect("opener thread must join within budget")
-                {
-                    panic!(
-                        "concurrent open_wal_with_setup failed \
-                         (round {round}, thread {thread_idx}): {error}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn open_read_only_reads_existing_and_refuses_writes() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("ro.sqlite3");
-        {
-            let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-                conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER);")
-            })
-            .expect("create db");
-            conn.execute("INSERT INTO kv(k, v) VALUES('a', 42)", [])
-                .expect("seed row");
-        }
-        let ro = open_read_only(&db_path, Duration::from_millis(500)).expect("open read-only");
-        let value: i64 = ro
-            .query_row("SELECT v FROM kv WHERE k = 'a'", [], |row| row.get(0))
-            .expect("read row");
-        assert_eq!(value, 42);
-        let write_result = ro
-            .prepare("INSERT INTO kv(k, v) VALUES('b', 99)")
-            .and_then(|mut stmt| stmt.execute([]));
-        assert!(
-            write_result.is_err(),
-            "read-only handle must reject writes even via prepared statement"
-        );
-    }
-
-    #[test]
-    fn retry_on_busy_with_zero_budget_attempts_once_without_sleeping() {
-        let mut attempts = 0usize;
-        let err = retry_on_busy(Duration::ZERO, || {
-            attempts += 1;
-            Err::<(), _>(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                None,
-            ))
-        })
-        .expect_err("must return busy error");
-        assert!(is_busy(&err));
-        assert_eq!(attempts, 1);
-    }
-
-    #[test]
-    fn retry_write_txn_retries_transient_busy_and_commits() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("retry_write.sqlite3");
-        let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER);")
-        })
-        .expect("open db");
-
-        let mut calls = 0usize;
-        retry_write_txn(&conn, Duration::from_secs(2), |tx| {
-            calls += 1;
-            if calls < 3 {
-                return Err(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                    None,
-                ));
-            }
-            tx.execute("INSERT INTO kv(k, v) VALUES('ok', 7)", [])?;
-            Ok(())
-        })
-        .expect("retry_write_txn should succeed on 3rd attempt");
-        assert_eq!(calls, 3);
-        let value: i64 = conn
-            .query_row("SELECT v FROM kv WHERE k = 'ok'", [], |row| row.get(0))
-            .expect("read committed row");
-        assert_eq!(value, 7);
-    }
-
-    #[test]
-    fn open_with_setup_or_recover_quarantines_corrupt_db_and_recreates() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("corrupt.sqlite3");
-        std::fs::write(&db_path, b"not a valid sqlite database header at all!").expect("seed");
-        std::fs::write(sidecar_path(&db_path, "-wal"), b"garbage wal").expect("seed wal");
-
-        let conn = open_wal_with_setup_or_recover(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);")
-        })
-        .expect("corrupt DB must recover cleanly");
-        conn.execute("INSERT INTO items(id) VALUES(1)", [])
-            .expect("write recovered DB");
-        assert!(
-            sidecar_path(&db_path, ".corrupt").exists(),
-            "corrupt original should be quarantined"
-        );
-    }
-
-    #[test]
-    fn is_corruption_distinguishes_corruption_from_busy_and_permissions() {
-        let corrupt = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
-            None,
-        );
-        let notadb = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
-            None,
-        );
-        let busy = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-            None,
-        );
-        let perm = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
-            None,
-        );
-        assert!(is_corruption(&corrupt));
-        assert!(is_corruption(&notadb));
-        assert!(!is_corruption(&busy));
-        assert!(!is_corruption(&perm));
-    }
-
-    #[test]
-    fn idle_wal_checkpoint_passive_yields_when_active_and_checkpoints_when_idle() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("ckpt.sqlite3");
-        let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY);")
-        })
-        .expect("open db");
-        assert!(!idle_wal_checkpoint_passive_in(&conn, &|| true).expect("yield"));
-        assert!(idle_wal_checkpoint_passive_in(&conn, &|| false).expect("checkpoint"));
-    }
-
-    #[test]
-    fn open_with_setup_or_recover_fails_closed_when_recovery_lock_is_held() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("locked_corrupt.sqlite3");
-        let garbage = b"not a valid sqlite database header!";
-        std::fs::write(&db_path, garbage).expect("seed corrupt db");
-
-        // Hold `<db>.recover.lock` exclusively from another handle; recovery
-        // must fail closed without quarantining or deleting `<db>` (soldr#5095).
-        let lock_path = recovery_lock_path(&db_path);
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
-            .expect("open lockfile");
-        let _held = kernal_api::platform::fs::try_lock_exclusive_owned(lock_file)
-            .expect("hold recovery lock");
-
-        let err = open_wal_with_setup_or_recover(&db_path, Duration::from_millis(25), |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);")
-        })
-        .expect_err("must fail closed while recovery lock is held");
-        assert!(
-            is_corruption(&err),
-            "expected original corruption error, got: {err}"
-        );
-        assert!(
-            db_path.exists(),
-            "corrupt DB must not be moved or deleted without holding recovery lock"
-        );
-        assert_eq!(std::fs::read(&db_path).expect("read untouched db"), garbage);
-        assert!(
-            !sidecar_path(&db_path, ".corrupt").exists(),
-            "must not create .corrupt sidecar without holding recovery lock"
-        );
-    }
-
-    #[test]
-    fn open_with_setup_or_recover_does_not_quarantine_on_sqlite_busy() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("busy.sqlite3");
-
-        let holder = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY);")
-        })
-        .expect("init db");
-        holder
-            .execute("INSERT INTO kv(k) VALUES('keep')", [])
-            .expect("seed row");
-
-        // Hold an active IMMEDIATE write transaction so a zero-budget write
-        // setup fails immediately with SQLITE_BUSY (soldr#5095).
-        holder
-            .write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
-                tx.execute("INSERT INTO kv(k) VALUES('in-flight')", [])?;
-                let err = open_with_setup_or_recover(&db_path, Duration::ZERO, |conn| {
-                    conn.execute("INSERT INTO kv(k) VALUES('contender')", [])
-                        .map(|_| ())
-                })
-                .expect_err("zero-budget contended write must return SQLITE_BUSY");
-                assert!(is_busy(&err), "expected busy error, got: {err}");
-                assert!(
-                    !sidecar_path(&db_path, ".corrupt").exists(),
-                    "SQLITE_BUSY must never quarantine or delete the database"
-                );
-                Ok(())
-            })
-            .expect("hold write lock");
-
-        let verify = open_read_only(&db_path, DEFAULT_BUSY_TIMEOUT).expect("reopen ro");
-        let kept: i64 = verify
-            .query_row("SELECT COUNT(*) FROM kv WHERE k = 'keep'", [], |r| r.get(0))
-            .expect("verify intact row");
-        assert_eq!(kept, 1, "original database must remain intact");
-    }
-
-    #[test]
-    fn classify_sqlite_error_handles_busy_corrupt_duplicate_column_and_io_wrapper() {
-        let busy = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-            Some("custom non-english text".into()),
-        );
-        let locked = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
-            None,
-        );
-        let corrupt = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
-            None,
-        );
-        let notadb = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
-            None,
-        );
-        let malformed_schema = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-            Some("malformed database schema (t) - near \"bogus\"".into()),
-        );
-        let unrelated_sql_err = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-            Some("no such table: missing".into()),
-        );
-
-        assert_eq!(classify_sqlite_error(&busy), SqliteErrorKind::Busy);
-        assert_eq!(classify_sqlite_error(&locked), SqliteErrorKind::Busy);
-        assert_eq!(classify_sqlite_error(&corrupt), SqliteErrorKind::Corrupt);
-        assert_eq!(classify_sqlite_error(&notadb), SqliteErrorKind::Corrupt);
-        assert_eq!(
-            classify_sqlite_error(&malformed_schema),
-            SqliteErrorKind::Corrupt
-        );
-        assert_eq!(
-            classify_sqlite_error(&unrelated_sql_err),
-            SqliteErrorKind::Other
-        );
-        assert_eq!(
-            classify_sqlite_error(&rusqlite::Error::QueryReturnedNoRows),
-            SqliteErrorKind::Other
-        );
-
-        // Live SQLite duplicate-column DDL error is classified via SQLITE_ERROR.
-        let mem = open_in_memory_with_setup(|conn| {
-            conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, extra INTEGER);")
-        })
-        .expect("in-memory db");
-        let dup_err = mem
-            .execute_batch("ALTER TABLE t ADD COLUMN extra INTEGER;")
-            .expect_err("duplicate column must fail");
-        assert!(
-            is_duplicate_column(&dup_err),
-            "expected DuplicateColumn for live ALTER TABLE, got: {dup_err:?}"
-        );
-        assert!(!is_busy(&dup_err));
-        assert!(!is_corruption(&dup_err));
-
-        // Typed std::io::Error wrapper preserves ErrorCode without string sniffing.
-        let wrapped_busy = into_io_error(busy);
-        assert!(is_busy_io(&wrapped_busy));
-        assert_eq!(
-            classify_io_error(&wrapped_busy),
-            Some(SqliteErrorKind::Busy)
-        );
-        let wrapped_corrupt = into_io_error(corrupt);
-        assert!(!is_busy_io(&wrapped_corrupt));
-        assert_eq!(
-            classify_io_error(&wrapped_corrupt),
-            Some(SqliteErrorKind::Corrupt)
-        );
-        // Untyped string io::Error must NOT match via English text sniffing.
-        let untyped = std::io::Error::other("database is locked");
-        assert!(!is_busy_io(&untyped));
-        assert_eq!(classify_io_error(&untyped), None);
-    }
-}
+#[path = "sqlite_open_tests.rs"]
+mod tests;

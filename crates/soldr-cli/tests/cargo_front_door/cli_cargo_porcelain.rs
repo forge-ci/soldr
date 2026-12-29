@@ -138,7 +138,7 @@ fn run_soldr(fixture: &Fixture, args: &[&str], porcelain_env: bool) -> std::proc
         .current_dir(&fixture.workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &fixture.cargo)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0");
     if porcelain_env {
         command.env_key(soldr_cli::core::EnvKey::SoldrPorcelain, "1");
     } else {

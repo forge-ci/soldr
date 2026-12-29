@@ -161,7 +161,7 @@ pub(crate) fn heartbeat_message(
     format!(
         "soldr: {operation} still waiting after {}s ({deadline}); \
          if this is a wedged cache rather than slow work, \
-         `ZCCACHE_DISABLE=1 soldr cargo ...` bypasses the daemon",
+         inspect `soldr daemon status` and `soldr logs paths`",
         elapsed.as_secs(),
     )
 }
@@ -229,10 +229,16 @@ mod tests {
             Duration::from_secs(1800),
             Some("SOLDR_COMPILE_REPLY_TIMEOUT_SECS"),
         );
-        assert!(msg.contains("ZCCACHE_DISABLE=1"), "{msg}");
+        assert!(
+            !msg.contains("ZCCACHE_DISABLE"),
+            "heartbeat must not recommend ZCCACHE_DISABLE (soldr#5769): {msg}"
+        );
+        assert!(
+            msg.contains("soldr daemon status") && msg.contains("soldr logs paths"),
+            "heartbeat must direct operators to daemon and log diagnostics: {msg}"
+        );
         // soldr#2424: `--no-cache` is deprecated and `hide = true`, so a
-        // reader cannot find it in `soldr --help`. Advice must name only the
-        // supported kill-switch.
+        // reader cannot find it in `soldr --help`.
         assert!(!msg.contains("--no-cache"), "{msg}");
     }
 

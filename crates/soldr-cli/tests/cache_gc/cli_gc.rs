@@ -491,7 +491,6 @@ fn gc_list_json_reports_built_project_target_dir() {
         .env_key(soldr_cli::core::EnvKey::Home, &home_root)
         .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0")
         .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
         // This fixture intentionally exercises soldr as a plain

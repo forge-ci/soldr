@@ -674,7 +674,17 @@ fn no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_trun
             scanned += 1;
             // Skip inline `#[cfg(test)] mod tests { ... }` tails inside production files.
             let prod_prefix = content.split("\n#[cfg(test)]").next().unwrap_or(&content);
+            let is_centralized_idle_truncate_boundary = path
+                .ends_with("soldr-cache/src/cache_lib/sqlite_open.rs")
+                || path.ends_with("soldr-cache\\src\\cache_lib\\sqlite_open.rs");
+            let mut allowed_truncate_hits = 0usize;
             for (line, kind) in find_forbidden_sqlite_pragmas(prod_prefix) {
+                if kind == "wal_checkpoint(TRUNCATE)" && is_centralized_idle_truncate_boundary {
+                    allowed_truncate_hits += 1;
+                    if allowed_truncate_hits == 1 {
+                        continue;
+                    }
+                }
                 offenders.push(format!("{}:{line} ({kind})", path.display()));
             }
         }
@@ -686,6 +696,72 @@ fn no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_trun
     assert!(
         offenders.is_empty(),
         "production Rust sources must not set SQLite locking_mode=EXCLUSIVE or \
-         wal_checkpoint(TRUNCATE) (soldr#5096): {offenders:?}"
+         wal_checkpoint(TRUNCATE) outside sqlite_open::idle_wal_truncate_if_oversized \
+         (soldr#5096, soldr#5768): {offenders:?}"
+    );
+}
+
+/// RED -> GREEN for soldr#5768 (T6-1 & T6-2): connections opened via
+/// `open_db` must enable bounded non-blocking PASSIVE auto-checkpointing and
+/// `PRAGMA journal_size_limit`, keeping `-wal` bounded under sustained writes
+/// while concurrent readers never hit `SQLITE_BUSY`.
+#[test]
+fn state_store_connections_configure_bounded_wal_autocheckpoint_and_journal_limit() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let db_path = dir.path().join("targets.sqlite3");
+    let wal_path = dir.path().join("targets.sqlite3-wal");
+    let writer = open_targets_db(&db_path).expect("open targets");
+    let reader = open_targets_db(&db_path).expect("open reader");
+
+    let journal_limit: i64 = writer
+        .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+        .expect("pragma journal_size_limit");
+    assert_eq!(
+        journal_limit, WAL_JOURNAL_SIZE_LIMIT_BYTES,
+        "every state store connection must set PRAGMA journal_size_limit=16MiB"
+    );
+
+    if soldr_platform::durability::DurabilityMode::current()
+        != soldr_platform::durability::DurabilityMode::Strict
+    {
+        let autockpt: i64 = writer
+            .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
+            .expect("pragma wal_autocheckpoint");
+        assert_eq!(
+            autockpt, WAL_AUTOCHECKPOINT_PAGES,
+            "non-strict connections must keep bounded non-blocking wal_autocheckpoint"
+        );
+    }
+
+    // Sustain >16 MiB of raw writes across 3,000 committed batches while
+    // periodically reading from a concurrent handle; `-wal` must stay bounded
+    // rather than growing monotonically past 16 MiB.
+    let big_path_prefix = "x".repeat(2_048);
+    for i in 0..3_000_i64 {
+        let key = format!("/{big_path_prefix}/target-{i}");
+        writer
+            .write_txn(REQUIRED_BUSY_TIMEOUT, |tx| {
+                tx.execute(
+                    "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![key, i],
+                )?;
+                Ok(())
+            })
+            .expect("commit batch");
+        if i % 250 == 0 {
+            let count: i64 = reader
+                .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |row| {
+                    row.get(0)
+                })
+                .expect("concurrent reader must never hit SQLITE_BUSY");
+            assert!(count > i);
+        }
+    }
+
+    let wal_bytes = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    assert!(
+        wal_bytes <= WAL_JOURNAL_SIZE_LIMIT_BYTES as u64,
+        "sustained commits must keep -wal bounded <= 16 MiB, got {wal_bytes} bytes"
     );
 }

@@ -351,3 +351,38 @@ fn codegen_units_are_priced_as_llvm_fanout_capped_by_cores() {
     );
     assert!(estimate_peak_bytes_with(&base, 1) < fanned);
 }
+
+/// RED -> GREEN for soldr#5768 (T6-6): when opted in, `admission-estimate.jsonl`
+/// rotates cleanly at `max_bytes` so total retained bytes stay strictly bounded.
+#[test]
+fn record_with_history_capped_rotates_and_bounds_log_size() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let log = temp.path().join("logs").join("admission-estimate.jsonl");
+    let rotated = temp.path().join("logs").join("admission-estimate.jsonl.1");
+    let command = args(&["--crate-name", "broker", "-C", "metadata=0123456789abcdef"]);
+    let features = features_with(&command, no_sizes);
+    let estimate = estimate_peak_bytes(&features);
+    let cap = 2_048;
+
+    for _ in 0..40 {
+        record_with_history_capped(&log, &command, &features, estimate, false, None, cap);
+    }
+
+    let current_len = std::fs::metadata(&log).expect("current log exists").len();
+    let rotated_len = std::fs::metadata(&rotated)
+        .expect("rotated backup exists")
+        .len();
+    assert!(
+        current_len <= cap,
+        "current log must stay bounded <= {cap} bytes, got {current_len}"
+    );
+    assert!(
+        rotated_len <= cap,
+        "rotated backup must stay bounded <= {cap} bytes, got {rotated_len}"
+    );
+    let text = std::fs::read_to_string(&log).expect("read current");
+    assert!(!text.is_empty());
+    for line in text.lines() {
+        let _: serde_json::Value = serde_json::from_str(line).expect("valid jsonl row");
+    }
+}

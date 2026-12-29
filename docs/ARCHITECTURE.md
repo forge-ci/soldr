@@ -106,7 +106,7 @@ Global caps (`CARGO_BUILD_JOBS`, `SOLDR_JOBS`, `[jobs] max_parallel_compiles`) a
 1. **Make the unit cheaper:** `codegen-units = 1`, `debug = false`, `lto = false` (see `[profile.*.package.zccache]`).
 2. **Weighted / exclusive admission (`SoldrHostAdmissionClassifier`, `history_admission.rs`, #3152, #4331):** units with >=2 measured tree-peak RSS samples (`>= 8 MiB`) hold `ceil(1.5 * tree_peak / (available / slots))` slots instead of serializing the whole build. Cold-start CI roots fall back to shape-based rules + 6 GiB cold weight. Prefer measuring file/work shape over name lists.
 3. **Headroom:** `.github/scripts/setup_ci_swap.sh` (14 GB swap in <1 s).
-4. **Cap concurrency:** only when no admission gate exists (`RUSTC_WRAPPER=""`, `ZCCACHE_DISABLE=1`, `--no-cache`), always **step-scoped** (never job-scoped or `GITHUB_ENV`), with an inline comment explaining why.
+4. **Cap concurrency:** only when no admission gate exists (`RUSTC_WRAPPER=""`, `--no-cache`) or for deterministic isolated measurements, always **step-scoped** (never job-scoped or `GITHUB_ENV`), with an inline comment explaining why.
 
 **Diagnosing before capping:** cgroup OOM counters miss kills above 5 GiB (`amalgamation.rs`) — measure **peak RSS per compiler child** (`tree_peak_rss_bytes` in `state.sqlite3`, scored by `.github/scripts/fit_memory_estimate.py`). Daemon admission logs go to the daemon log file, not CI stdout; check `soldr status` and `soldr daemon status`.
 
@@ -114,9 +114,9 @@ Global caps (`CARGO_BUILD_JOBS`, `SOLDR_JOBS`, `[jobs] max_parallel_compiles`) a
 
 | Site | Why a cap, not admission |
 |---|---|
-| `_ci-cross-build-linux.yml` bootstrap steps | `RUSTC_WRAPPER: ""` / `ZCCACHE_DISABLE=1` — no gate. Step-scoped. |
+| `_ci-cross-build-linux.yml` bootstrap steps | `RUSTC_WRAPPER: ""` — no gate. Step-scoped. |
 | `ci.yml` `wheel-cross-verify` | Bootstrap-shaped build (#2469). |
-| `cook-size-gate.yml` cook step | `ZCCACHE_DISABLE=1` — no gate. Step-scoped. |
+| `cook-size-gate.yml` cook step | Isolated ephemeral `SOLDR_CACHE_DIR` cook measurement. Step-scoped. |
 | `setup-soldr-action.yml` "Test through soldr" | `--no-cache` — no gate. Step-scoped. |
 | `macos-universal2-probe.yml` `build-slice` | Job-scoped `workflow_dispatch` only (#2781); allowlisted in `tests/test_compile_caps_step_scoped.py`. |
 | `auto-release.yml` build steps | Swap is in place (#3148); canary a lift via `dry_run=true` and verify `soldr: daemon compile concurrency =` (#3206) before removing. |
