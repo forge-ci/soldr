@@ -651,7 +651,7 @@ async fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
         workspace_root: &fresh_wt,
         dest_target: &fresh_lint_target,
         target_triple: None,
-        profile: "debug",
+        profile: ProfileDirName::debug(),
         dest_cargo_home: &cargo_home,
         strict_relative_target: false,
     };
@@ -770,12 +770,12 @@ fn debug_seed_opts(
     cargo_home: &Path,
 ) -> SiblingSeedOptions {
     SiblingSeedOptions {
-        sibling_workspace: sib_ws.to_path_buf(),
-        sibling_target: sib_target.to_path_buf(),
-        dest_target: dst_target.to_path_buf(),
+        sibling_workspace: WorktreeRoot::new(sib_ws),
+        sibling_target: SiblingTargetDir::new(sib_target),
+        dest_target: DestTargetDir::new(dst_target),
         target_triple: None,
-        profile: "debug".into(),
-        dest_cargo_home: cargo_home.to_path_buf(),
+        profile: ProfileDirName::debug(),
+        dest_cargo_home: CargoHomeDir::new(cargo_home),
         sibling_cargo_home: None,
     }
 }
@@ -790,7 +790,7 @@ fn auto_inputs<'a>(
         workspace_root: ws,
         dest_target: dst,
         target_triple: triple,
-        profile: "debug",
+        profile: ProfileDirName::debug(),
         dest_cargo_home: cargo_home,
         strict_relative_target: false,
     }
@@ -1205,7 +1205,7 @@ async fn mat02_multi_target_and_dylint_strict_relative_seeding() {
         &fresh_wt,
         &batch_dst,
         &[t1.clone(), t2.clone()],
-        "debug",
+        &ProfileDirName::debug(),
         &cargo_home,
         false,
     )
@@ -1240,7 +1240,7 @@ async fn assert_dylint_strict_relative_seeding(
         fresh_wt,
         &dylint_dst,
         std::slice::from_ref(t1),
-        "debug",
+        &ProfileDirName::debug(),
         cargo_home,
         true
     )
@@ -1268,7 +1268,7 @@ async fn assert_dylint_strict_relative_seeding(
         fresh_wt,
         &dylint_dst,
         std::slice::from_ref(t1),
-        "debug",
+        &ProfileDirName::debug(),
         cargo_home,
         true,
     )
@@ -1310,17 +1310,25 @@ fn mat04_transient_sibling_enoent_skips_only_vanished_unit() {
     );
 
     let rw = TargetRewrite::new("/sib/target", "/dst/target", "/sib/target");
-    assert!(!stage_single_file_from_bytes(
-        &sibling_target.join("debug/does-not-exist.rlib"),
-        &dest_target.join("tmp.rlib"),
-        None,
-        false,
-        false,
-        &rw,
-        &AtomicBool::new(true),
-        &AtomicSeedCounters::default(),
-    )
-    .expect("missing sibling file returns Ok(false)"));
+    let matcher = PathLeakMatcher::new(
+        &types::PathAliases::from_path(&sibling_ws),
+        &types::PathAliases::from_path(&sibling_target),
+    );
+    assert_eq!(
+        scan_and_stage_file(
+            &sibling_target.join("debug/does-not-exist.rlib"),
+            &dest_target.join("tmp.rlib"),
+            FileTransferPolicy::DirectKernelTransfer {
+                leak_policy: LeakScanPolicy::ForbidAll,
+            },
+            &matcher,
+            &rw,
+            &VolumeReflinkLatch::new(),
+            &AtomicSeedCounters::default(),
+        )
+        .expect("missing sibling file returns StageFileOutcome::Vanished"),
+        StageFileOutcome::Vanished
+    );
 
     let _ = fs::remove_file(sibling_target.join("debug/build/alpha/aaa1/out/libalpha-aaa1.rmeta"));
     let report = seed_registry_and_git_units_from_sibling(&debug_seed_opts(

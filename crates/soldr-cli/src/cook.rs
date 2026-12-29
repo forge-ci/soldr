@@ -279,7 +279,9 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     crate::cook_source_journal::recover_stale_cook_journals(&ctx.manifest_dir)?;
 
     if let Some(from_sibling) = parsed.mode.sibling_path() {
-        let profile = resolve_profile_name(&parsed);
+        let profile = cargo_front_door::cook_sibling_seed::ProfileDirName::from_profile_str(
+            resolve_profile_name(&parsed),
+        );
         let target_triple = parsed.target.as_ref().map(crate::core::TargetSpec::triple);
         let report = cargo_front_door::cook_sibling_seed::run_cook_from_sibling(
             &ctx.manifest_dir,

@@ -519,20 +519,13 @@ fn mat08_cook_cache_dir_has_archives_fast_skips_empty_or_missing_dir() {
 #[test]
 fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() {
     let root = Path::new("/ws/target");
-    let host = TargetTriple::X86_64_UNKNOWN_LINUX_GNU;
-    let host_spec = TargetSpec::Known(host);
+    let host = "x86_64-unknown-linux-gnu";
 
-    // Plain host build: single host scope.
+    // Plain host build: single unscoped host scope.
     let plain = build_hydrate_plan(root, Some(host), &["build".into()], None);
-    assert_eq!(
-        plain,
-        vec![HydrateScope {
-            lookup_triple: host_spec.clone(),
-            extract_dir: root.to_path_buf(),
-        }]
-    );
+    assert_eq!(plain, vec![HydrateScope::unscoped_host(host.into(), root)]);
 
-    // Single --target: host FIRST, then target.
+    // Single cross --target: host FIRST, then target.
     let single = build_hydrate_plan(
         root,
         Some(host),
@@ -546,14 +539,8 @@ fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() 
     assert_eq!(
         single,
         vec![
-            HydrateScope {
-                lookup_triple: host_spec.clone(),
-                extract_dir: root.to_path_buf(),
-            },
-            HydrateScope {
-                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_APPLE_DARWIN),
-                extract_dir: root.join("aarch64-apple-darwin"),
-            },
+            HydrateScope::unscoped_host(host.into(), root),
+            HydrateScope::explicit_target("aarch64-apple-darwin".into(), root),
         ]
     );
 
@@ -574,18 +561,134 @@ fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() 
     assert_eq!(
         multi,
         vec![
-            HydrateScope {
-                lookup_triple: host_spec,
-                extract_dir: root.to_path_buf(),
-            },
-            HydrateScope {
-                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU),
-                extract_dir: root.join("aarch64-unknown-linux-gnu"),
-            },
-            HydrateScope {
-                lookup_triple: TargetSpec::Known(TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
-                extract_dir: root.join("x86_64-unknown-linux-musl"),
-            },
+            HydrateScope::unscoped_host(host.into(), root),
+            HydrateScope::explicit_target("aarch64-unknown-linux-gnu".into(), root),
+            HydrateScope::explicit_target("x86_64-unknown-linux-musl".into(), root),
         ]
     );
+}
+
+#[test]
+fn adv3_12_explicit_host_target_does_not_double_extract_unscoped_target_root() {
+    let root = Path::new("/ws/target");
+    let host = "x86_64-unknown-linux-gnu";
+
+    // Explicit `--target <host>` must ONLY hydrate `target/<host>` — never double-extract into `target/`.
+    let explicit_host = build_hydrate_plan(
+        root,
+        Some(host),
+        &["build".into(), "--target".into(), host.into()],
+        None,
+    );
+    assert_eq!(
+        explicit_host,
+        vec![HydrateScope::explicit_target(host.into(), root)]
+    );
+
+    // Same for `SOLDR_COOK_HYDRATE_TARGET=<host>` during `cargo chef prepare`.
+    let env_host = build_hydrate_plan(
+        root,
+        Some(host),
+        &["chef".into(), "prepare".into()],
+        Some(host),
+    );
+    assert_eq!(
+        env_host,
+        vec![HydrateScope::explicit_target(host.into(), root)]
+    );
+}
+
+#[test]
+fn adv3_12_member_subdir_resolves_workspace_root_and_cargo_config_targets() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("workspace");
+    let member = ws.join("crates/member");
+    std::fs::create_dir_all(&member).unwrap();
+    std::fs::create_dir_all(ws.join(".cargo")).unwrap();
+    std::fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/member\"]\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join("Cargo.lock"), "version = 4\n").unwrap();
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join(".cargo/config.toml"),
+        "[build]\ntarget = [\"aarch64-unknown-linux-gnu\", \"x86_64-unknown-linux-musl\"]\n",
+    )
+    .unwrap();
+
+    // Workspace root resolved from --manifest-path pointing at member crate.
+    let args = vec![
+        "build".to_string(),
+        "--manifest-path".to_string(),
+        member.join("Cargo.toml").display().to_string(),
+    ];
+    let resolved_ws = resolve_hydrate_workspace_dir(&args).expect("workspace root");
+    assert_eq!(resolved_ws, ws);
+    assert!(resolved_ws.join("Cargo.lock").is_file());
+
+    // `.cargo/config.toml` [build].target array honored when CLI & env absent.
+    let from_cfg = resolve_configured_build_targets(&member, &["build".into()], None, None);
+    assert_eq!(
+        from_cfg,
+        vec![
+            "aarch64-unknown-linux-gnu".to_string(),
+            "x86_64-unknown-linux-musl".to_string()
+        ]
+    );
+
+    // `CARGO_BUILD_TARGET` env beats `.cargo/config.toml`.
+    let from_env = resolve_configured_build_targets(
+        &member,
+        &["build".into()],
+        Some("wasm32-unknown-unknown"),
+        None,
+    );
+    assert_eq!(from_env, vec!["wasm32-unknown-unknown".to_string()]);
+
+    // CLI `--target` beats both env and config.
+    let from_cli = resolve_configured_build_targets(
+        &member,
+        &[
+            "build".into(),
+            "--target".into(),
+            "riscv64gc-unknown-linux-gnu".into(),
+        ],
+        Some("wasm32-unknown-unknown"),
+        None,
+    );
+    assert_eq!(from_cli, vec!["riscv64gc-unknown-linux-gnu".to_string()]);
+}
+
+#[test]
+fn adv3_13_cook_cache_dir_has_archives_recognizes_unpacked_bases_and_symlinked_tarballs() {
+    let tmp = TempDir::new().unwrap();
+    let cook_dir = tmp.path().join("cook");
+    let unpacked = cook_dir.join("unpacked");
+    std::fs::create_dir_all(&unpacked).unwrap();
+
+    // Staging dir alone does NOT count as an unpacked base.
+    std::fs::create_dir_all(unpacked.join(".staging-123")).unwrap();
+    assert!(!cook_cache_dir_has_archives(&cook_dir));
+
+    // A sealed unpacked base directory DOES count even if `.tar.zst` was removed!
+    std::fs::create_dir_all(unpacked.join("abcdef0123456789")).unwrap();
+    assert!(cook_cache_dir_has_archives(&cook_dir));
+
+    // Symlinked `.tar.zst` archive ALSO counts.
+    #[cfg(unix)]
+    {
+        let cook_symlink_dir = tmp.path().join("cook-symlink");
+        std::fs::create_dir_all(&cook_symlink_dir).unwrap();
+        let real_archive = tmp.path().join("shared.tar.zst");
+        std::fs::write(&real_archive, b"zstd").unwrap();
+        std::os::unix::fs::symlink(&real_archive, cook_symlink_dir.join("deadbeef.tar.zst"))
+            .unwrap();
+        assert!(cook_cache_dir_has_archives(&cook_symlink_dir));
+    }
 }
