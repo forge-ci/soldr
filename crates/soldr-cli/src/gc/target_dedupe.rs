@@ -1,5 +1,5 @@
 //! Offline content-addressed (blake3) dedupe of workspace-independent
-//! `target/` outputs across worktrees (soldr#4033).
+//! `target/` outputs across worktrees (soldr#4033, soldr#5835).
 //!
 //! Collapses already-produced byte-identical `deps/*.rlib`, `deps/*.rmeta`,
 //! and `build/*/out/**` files into a shared store without attempting unsound
@@ -11,15 +11,18 @@
 //!   in place (`fs::write` on a hardlink corrupts other worktrees,
 //!   zccache#1791), and rustc opens existing `.rmeta`/`.rlib` for writing on
 //!   rebuild (read-only shared inodes fail with `EACCES`, soldr#4333).
-//!   Volumes without reflink (e.g. ext4) skip `deps/`; legacy `hard/`
-//!   hardlinks are detached into private writable copies without chmod-ing
-//!   store blobs.
+//! * **One upfront reflink-domain probe per `(store, target)` pair:** volumes
+//!   without reflink (e.g. ext4) or cross-filesystem pairs fail the single
+//!   probe before walking/hashing `deps/` or creating any `cow/<xx>`
+//!   directories (both `DryRun` and `Apply`). On Linux Btrfs, sibling
+//!   subvolumes on the same filesystem (`f_fsid` identical, distinct `st_dev`)
+//!   pass the probe symmetrically for both `Deps` and `BuildOut` (ADV1-03,
+//!   Adv-2-02, ST-15). Legacy `hard/` hardlinks are still detached into
+//!   private writable copies when `<store>/hard/` exists.
 //! * **Locking & eligibility:** targets with a live cargo build are skipped;
 //!   `.cargo-lock` is held across the pass; files younger than `min_age_secs`,
-//!   smaller than `min_size`, or modified during hashing are skipped. Same-
-//!   device checks restrict `deps/` store deduplication to the store's
-//!   filesystem; hosts without device/inode/link-count identity (Windows)
-//!   report `unsupported`.
+//!   smaller than `min_size`, or modified during hashing are skipped. Hosts
+//!   without device/inode/link-count identity (Windows) report `unsupported`.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,25 @@ pub(crate) const DEDUPE_MIN_SIZE_BYTES: u64 = 4 * 1024;
 /// independent copies, so pruning only drops the dedupe source; the next
 /// pass reseeds it from a surviving target.
 pub(crate) const COW_BLOB_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Execution mode for a target-dedupe pass (ST-15).
+///
+/// Replaces bare `dry_run: bool` so dry-run and apply enforce identical
+/// reflink-domain checks and never report phantom savings on non-reflink or
+/// cross-device pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DedupeMode {
+    #[default]
+    Apply,
+    DryRun,
+}
+
+impl DedupeMode {
+    #[must_use]
+    pub(crate) const fn is_dry_run(self) -> bool {
+        matches!(self, Self::DryRun)
+    }
+}
 
 /// How a target-relative path may be shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +107,7 @@ pub(crate) struct DedupeOptions {
     pub store: PathBuf,
     pub min_age_secs: u64,
     pub min_size: u64,
-    pub dry_run: bool,
+    pub mode: DedupeMode,
 }
 
 impl DedupeOptions {
@@ -94,7 +116,7 @@ impl DedupeOptions {
             store: paths.root.join("target-store"),
             min_age_secs,
             min_size: DEDUPE_MIN_SIZE_BYTES,
-            dry_run: false,
+            mode: DedupeMode::Apply,
         }
     }
 }
@@ -106,6 +128,7 @@ pub(crate) struct DedupeReport {
     pub targets_scanned: usize,
     pub targets_skipped_active: usize,
     pub files_examined: u64,
+    pub files_hashed: u64,
     pub files_hardlinked: u64,
     pub files_reflinked: u64,
     pub files_added_to_store: u64,
@@ -188,7 +211,7 @@ fn identity(meta: &std::fs::Metadata) -> Option<soldr_platform::fs::identity::Ha
 /// Deduplicate eligible artifacts across `targets` into the store.
 pub(crate) fn dedupe_targets(targets: &[PathBuf], opts: &DedupeOptions) -> DedupeReport {
     let mut report = DedupeReport {
-        dry_run: opts.dry_run,
+        dry_run: opts.mode.is_dry_run(),
         ..DedupeReport::default()
     };
     imp::run(targets, opts, &mut report);
@@ -197,21 +220,236 @@ pub(crate) fn dedupe_targets(targets: &[PathBuf], opts: &DedupeOptions) -> Dedup
 
 mod imp {
     use super::{
-        classify_target_path, identity, walk_files, ArtifactClass, DedupeOptions, DedupeReport,
+        classify_target_path, identity, walk_files, ArtifactClass, DedupeMode, DedupeOptions,
+        DedupeReport,
     };
-    use std::collections::HashSet;
+    use soldr_core::core::Blake3Digest;
+    use std::collections::{HashMap, HashSet};
+    use std::io;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct Ctx<'a> {
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum BlobBucket {
+        LegacyHard,
+        Cow,
+    }
+
+    impl BlobBucket {
+        const fn dir_name(self) -> &'static str {
+            match self {
+                Self::LegacyHard => "hard",
+                Self::Cow => "cow",
+            }
+        }
+    }
+
+    /// Result of probing whether `(store, target_dir)` share a CoW reflink
+    /// domain (e.g. same Btrfs filesystem across sibling subvolumes, XFS
+    /// `reflink=1`, APFS, or ReFS).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum ReflinkDomainCap {
+        Supported,
+        Unsupported,
+    }
+
+    /// Sealed witness minted only after probing that `(store, target_dir)`
+    /// supports CoW reflinks. Required by [`link_or_store`] so no code path
+    /// can hash/store/report reflink savings without first proving capability.
+    #[derive(Debug, Clone, Copy)]
+    struct ReflinkProof(());
+
+    /// Structured outcome of an atomic file swap, preserving real I/O errors
+    /// (`ENOSPC`, `EACCES`, `EROFS`) instead of erasing them into
+    /// `skipped_unsupported` (ST-15).
+    #[derive(Debug)]
+    pub(super) enum SwapError {
+        Unsupported,
+        Io(io::Error),
+    }
+
+    impl SwapError {
+        pub(super) fn from_reflink_io(err: io::Error) -> Self {
+            if is_reflink_unsupported(&err) {
+                Self::Unsupported
+            } else {
+                Self::Io(err)
+            }
+        }
+    }
+
+    fn is_reflink_unsupported(err: &io::Error) -> bool {
+        matches!(
+            err.kind(),
+            io::ErrorKind::Unsupported
+                | io::ErrorKind::CrossesDevices
+                | io::ErrorKind::InvalidInput
+        )
+    }
+
+    /// Structured extent-sharing stamp persisted under `<store>/seen/`.
+    ///
+    /// Omits ephemeral anonymous Btrfs `st_dev` (`0:N`) so reboots do not
+    /// invalidate 100% of `seen/` markers (ADV1-03, ST-15).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct SharedExtentStamp {
+        pub(super) ino: u64,
+        pub(super) len: u64,
+        pub(super) mtime_nanos: u128,
+    }
+
+    impl SharedExtentStamp {
+        pub(super) fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+            let id = identity(meta)?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            Some(Self {
+                ino: id.index,
+                len: meta.len(),
+                mtime_nanos: mtime.as_nanos(),
+            })
+        }
+
+        pub(super) fn encode(self) -> String {
+            format!("v2 {} {} {}", self.ino, self.len, self.mtime_nanos)
+        }
+
+        pub(super) fn parse(raw: &str) -> Option<Self> {
+            let mut parts = raw.split_whitespace();
+            let first = parts.next()?;
+            if first == "v2" {
+                let ino = parts.next()?.parse().ok()?;
+                let len = parts.next()?.parse().ok()?;
+                let mtime_nanos = parts.next()?.parse().ok()?;
+                if parts.next().is_some() {
+                    return None;
+                }
+                return Some(Self {
+                    ino,
+                    len,
+                    mtime_nanos,
+                });
+            }
+            // Legacy v1 format: "<dev> <ino> <len> <mtime_nanos>".
+            let _dev: u64 = first.parse().ok()?;
+            let ino = parts.next()?.parse().ok()?;
+            let len = parts.next()?.parse().ok()?;
+            let mtime_nanos = parts.next()?.parse().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(Self {
+                ino,
+                len,
+                mtime_nanos,
+            })
+        }
+    }
+
+    /// Probe whether `target_dir` can CoW-reflink into `store` (or its nearest
+    /// existing ancestor when `store` has not been created yet).
+    ///
+    /// Performs one tiny `reflink_file` test and immediately unlinks both
+    /// probe files, never creating `<store>` or `<store>/cow/`. On Linux
+    /// Btrfs, `ioctl(FICLONE)` checks superblock identity (`f_fsid`), so
+    /// sibling subvolumes with distinct `st_dev` pass this probe while
+    /// distinct filesystems (`EXDEV`) and ext4 (`EOPNOTSUPP`) fail fast.
+    pub(super) fn probe_reflink_pair(store: &Path, target_dir: &Path) -> ReflinkDomainCap {
+        let Some(store_probe_dir) = existing_ancestor_dir(store) else {
+            return ReflinkDomainCap::Unsupported;
+        };
+        if !target_dir.is_dir() {
+            return ReflinkDomainCap::Unsupported;
+        }
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let src = target_dir.join(format!(".soldr-dedupe-probe-{pid}-{seq}.src"));
+        let dst = store_probe_dir.join(format!(".soldr-dedupe-probe-{pid}-{seq}.dst"));
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&dst);
+        if std::fs::write(&src, b"soldr-dedupe-cap").is_err() {
+            return ReflinkDomainCap::Unsupported;
+        }
+        let ok = reflink(&src, &dst).is_ok();
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&dst);
+        if ok {
+            ReflinkDomainCap::Supported
+        } else {
+            ReflinkDomainCap::Unsupported
+        }
+    }
+
+    fn existing_ancestor_dir(path: &Path) -> Option<PathBuf> {
+        path.ancestors()
+            .find(|candidate| candidate.is_dir())
+            .map(Path::to_path_buf)
+    }
+
+    struct Ctx<'a, F: Fn(&Path, &Path) -> ReflinkDomainCap> {
         opts: &'a DedupeOptions,
-        store_dev: Option<u64>,
+        has_legacy_hard: bool,
+        probe_fn: F,
+        /// Cached reflink capability per target device id (`st_dev`), allowing
+        /// distinct Btrfs subvolumes on the same filesystem (`f_fsid`) to each
+        /// probe `Supported` while ext4 / cross-fs pairs cache `Unsupported`.
+        reflink_caps: HashMap<u64, ReflinkDomainCap>,
         verified: HashSet<PathBuf>,
         /// Dry run: blobs that would exist after this pass.
         virtual_blobs: HashSet<PathBuf>,
         now: std::time::SystemTime,
     }
 
+    impl<F: Fn(&Path, &Path) -> ReflinkDomainCap> Ctx<'_, F> {
+        fn reflink_cap_for_dir(&mut self, dir: &Path) -> ReflinkDomainCap {
+            let dev = std::fs::metadata(dir)
+                .ok()
+                .and_then(|m| identity(&m))
+                .map(|id| id.dev);
+            if let Some(dev) = dev {
+                if let Some(&cached) = self.reflink_caps.get(&dev) {
+                    return cached;
+                }
+                let probed = (self.probe_fn)(&self.opts.store, dir);
+                self.reflink_caps.insert(dev, probed);
+                return probed;
+            }
+            (self.probe_fn)(&self.opts.store, dir)
+        }
+
+        fn prove_reflink_for_file(&mut self, path: &Path, file_dev: u64) -> Option<ReflinkProof> {
+            let cap = if let Some(&cached) = self.reflink_caps.get(&file_dev) {
+                cached
+            } else {
+                let probe_dir = path.parent().unwrap_or(path);
+                let probed = (self.probe_fn)(&self.opts.store, probe_dir);
+                self.reflink_caps.insert(file_dev, probed);
+                probed
+            };
+            match cap {
+                ReflinkDomainCap::Supported => Some(ReflinkProof(())),
+                ReflinkDomainCap::Unsupported => None,
+            }
+        }
+    }
+
     pub(super) fn run(targets: &[PathBuf], opts: &DedupeOptions, report: &mut DedupeReport) {
+        run_with_probe(targets, opts, report, probe_reflink_pair);
+    }
+
+    pub(super) fn run_with_probe<F>(
+        targets: &[PathBuf],
+        opts: &DedupeOptions,
+        report: &mut DedupeReport,
+        probe_fn: F,
+    ) where
+        F: Fn(&Path, &Path) -> ReflinkDomainCap,
+    {
         // Without device/inode/link-count identity (Windows) neither the
         // already-shared check nor store pruning is sound: do nothing.
         report.supported = std::fs::metadata(std::env::temp_dir())
@@ -221,21 +459,12 @@ mod imp {
         if !report.supported {
             return;
         }
-        if !opts.dry_run {
-            for sub in ["hard", "cow"] {
-                if std::fs::create_dir_all(opts.store.join(sub)).is_err() {
-                    report.errors += 1;
-                    return;
-                }
-            }
-        }
-        let store_dev = std::fs::metadata(&opts.store)
-            .ok()
-            .and_then(|m| identity(&m))
-            .map(|id| id.dev);
+        let has_legacy_hard = opts.store.join(BlobBucket::LegacyHard.dir_name()).is_dir();
         let mut ctx = Ctx {
             opts,
-            store_dev,
+            has_legacy_hard,
+            probe_fn,
+            reflink_caps: HashMap::new(),
             verified: HashSet::new(),
             virtual_blobs: HashSet::new(),
             now: std::time::SystemTime::now(),
@@ -258,30 +487,47 @@ mod imp {
                 }
             };
             report.targets_scanned += 1;
+
+            // Probe reflink capability ONCE per (store, target) pair BEFORE
+            // walking or BLAKE3-hashing any files or creating `cow/<xx>` dirs
+            // (Adv-2-02, ADV1-03).
+            let target_cap = ctx.reflink_cap_for_dir(target);
+            if target_cap == ReflinkDomainCap::Unsupported && !ctx.has_legacy_hard {
+                continue;
+            }
+
             for (path, rel) in walk_files(target) {
                 let Some(class) = classify_target_path(&rel) else {
                     continue;
                 };
+                // On a non-reflink volume with legacy `hard/` present, only
+                // `Deps` can hold legacy hardlinks — skip `BuildOut` completely
+                // without examining/hashing it.
+                if target_cap == ReflinkDomainCap::Unsupported && class != ArtifactClass::Deps {
+                    continue;
+                }
                 report.files_examined += 1;
                 if let Err(()) = process_file(&mut ctx, &path, class, report) {
                     report.errors += 1;
                 }
             }
         }
-        if !opts.dry_run {
+        if opts.mode == DedupeMode::Apply {
             report.blobs_pruned = prune_store(&opts.store, ctx.now);
         }
     }
 
-    fn hash_file(path: &Path) -> std::io::Result<String> {
+    fn hash_file(path: &Path) -> io::Result<Blake3Digest> {
         let mut file = std::fs::File::open(path)?;
         let mut hasher = kernal_api::hash::Blake3Hasher::new();
-        std::io::copy(&mut file, &mut hasher)?;
-        Ok(hasher.finalize().to_hex())
+        io::copy(&mut file, &mut hasher)?;
+        Ok(Blake3Digest::from_bytes(*hasher.finalize().as_bytes()))
     }
 
-    fn blob_path(store: &Path, kind: &str, hex: &str) -> PathBuf {
-        store.join(kind).join(&hex[..2]).join(hex)
+    fn blob_path(store: &Path, bucket: BlobBucket, digest: &Blake3Digest) -> PathBuf {
+        let hex = digest.to_hex();
+        let shard = format!("{:02x}", digest.as_bytes()[0]);
+        store.join(bucket.dir_name()).join(shard).join(hex)
     }
 
     fn tmp_sibling(path: &Path) -> PathBuf {
@@ -290,22 +536,26 @@ mod imp {
         path.with_file_name(name)
     }
 
-    /// Atomically replace `file` with `make(tmp)`'s result.
-    fn swap_in(file: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> bool {
+    /// Atomically replace `file` with `make(tmp)`'s result, distinguishing
+    /// unsupported reflink operations from real I/O failures (ST-15).
+    fn swap_in(
+        file: &Path,
+        make: impl FnOnce(&Path) -> Result<(), SwapError>,
+    ) -> Result<(), SwapError> {
         let tmp = tmp_sibling(file);
         let _ = std::fs::remove_file(&tmp);
-        if make(&tmp).is_err() {
+        if let Err(err) = make(&tmp) {
             let _ = std::fs::remove_file(&tmp);
-            return false;
+            return Err(err);
         }
-        if std::fs::rename(&tmp, file).is_err() {
+        if let Err(err) = std::fs::rename(&tmp, file) {
             let _ = std::fs::remove_file(&tmp);
-            return false;
+            return Err(SwapError::Io(err));
         }
-        true
+        Ok(())
     }
 
-    fn reflink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fn reflink(src: &Path, dst: &Path) -> io::Result<()> {
         soldr_platform::fs::reflink::reflink_file(src, dst)
     }
 
@@ -316,8 +566,8 @@ mod imp {
         }
     }
 
-    fn process_file(
-        ctx: &mut Ctx<'_>,
+    fn process_file<F: Fn(&Path, &Path) -> ReflinkDomainCap>(
+        ctx: &mut Ctx<'_, F>,
         path: &Path,
         class: ArtifactClass,
         report: &mut DedupeReport,
@@ -331,98 +581,117 @@ mod imp {
         if age < ctx.opts.min_age_secs {
             return Ok(());
         }
-        if !ctx.opts.dry_run && shared_stamp_matches(&ctx.opts.store, path, &meta) {
-            report.files_already_shared += 1;
-            return Ok(());
-        }
-        let hex = hash_file(path).map_err(|_| ())?;
-        // Changed while hashing: leave it for a later pass.
-        let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
-        if after.len() != meta.len() || after.modified().ok() != Some(mtime) {
-            return Ok(());
-        }
         let Some(id) = identity(&meta) else {
             report.skipped_unsupported += 1;
             return Ok(());
         };
-        let same_dev = ctx.store_dev == Some(id.dev);
 
-        match class {
-            ArtifactClass::Deps => {
-                let legacy = blob_path(&ctx.opts.store, "hard", &hex);
+        // Fast-path: check legacy `hard/` unshare for multi-linked `Deps`
+        // BEFORE checking reflink capability so legacy hardlinks are still
+        // detached on ext4 without hashing single-link files.
+        if class == ArtifactClass::Deps && id.links > 1 {
+            if ctx.has_legacy_hard {
+                let digest = hash_file(path).map_err(|_| ())?;
+                report.files_hashed += 1;
+                let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
+                if after.len() != meta.len() || after.modified().ok() != Some(mtime) {
+                    return Ok(());
+                }
+                let legacy = blob_path(&ctx.opts.store, BlobBucket::LegacyHard, &digest);
                 if let Ok(bmeta) = std::fs::symlink_metadata(&legacy) {
                     if same_file(&bmeta, &meta) {
                         return unshare(ctx, path, report);
                     }
                 }
-                if id.links > 1 {
-                    // Linked by someone else (cargo uplift, zccache); not ours
-                    // to rewrite.
-                    report.files_already_shared += 1;
-                    return Ok(());
-                }
-                if !same_dev && !ctx.opts.dry_run {
-                    report.skipped_unsupported += 1;
-                    return Ok(());
-                }
-                let blob = blob_path(&ctx.opts.store, "cow", &hex);
-                link_or_store(ctx, path, &meta, &blob, &hex, report)
             }
-            ArtifactClass::BuildOut => {
-                let blob = blob_path(&ctx.opts.store, "cow", &hex);
-                link_or_store(ctx, path, &meta, &blob, &hex, report)
-            }
+            // Linked by someone else (cargo uplift, zccache); not ours to rewrite.
+            report.files_already_shared += 1;
+            return Ok(());
         }
+
+        // Symmetric same-reflink-domain check for BOTH `Deps` and `BuildOut`
+        // BEFORE hashing or touching the store (ADV1-03, Adv-2-02, ST-15).
+        let Some(proof) = ctx.prove_reflink_for_file(path, id.dev) else {
+            report.skipped_unsupported += 1;
+            return Ok(());
+        };
+
+        if ctx.opts.mode == DedupeMode::Apply && shared_stamp_matches(&ctx.opts.store, path, &meta)
+        {
+            report.files_already_shared += 1;
+            return Ok(());
+        }
+
+        let digest = hash_file(path).map_err(|_| ())?;
+        report.files_hashed += 1;
+        // Changed while hashing: leave it for a later pass.
+        let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
+        if after.len() != meta.len() || after.modified().ok() != Some(mtime) {
+            return Ok(());
+        }
+
+        let blob = blob_path(&ctx.opts.store, BlobBucket::Cow, &digest);
+        link_or_store(ctx, path, &meta, &blob, &digest, &proof, report)
     }
 
     /// Replace a `deps/` file that shares its inode with a legacy `hard/`
     /// blob by a private, writable copy (soldr#4333). Only the new inode's
     /// mode is set; the shared blob is left untouched.
-    fn unshare(ctx: &Ctx<'_>, path: &Path, report: &mut DedupeReport) -> Result<(), ()> {
-        if ctx.opts.dry_run {
+    fn unshare<F: Fn(&Path, &Path) -> ReflinkDomainCap>(
+        ctx: &Ctx<'_, F>,
+        path: &Path,
+        report: &mut DedupeReport,
+    ) -> Result<(), ()> {
+        if ctx.opts.mode == DedupeMode::DryRun {
             report.files_unshared += 1;
             return Ok(());
         }
-        let detached = swap_in(path, |tmp| {
-            let source = std::fs::metadata(path)?;
-            std::fs::copy(path, tmp)?;
+        swap_in(path, |tmp| {
+            let source = std::fs::metadata(path).map_err(SwapError::Io)?;
+            std::fs::copy(path, tmp).map_err(SwapError::Io)?;
             // fchmod needs no write access; the copy is still read-only here.
-            let file = std::fs::File::open(tmp)?;
-            crate::platform::fs::permissions::make_writable_like(&file, &source.permissions())?;
+            let file = std::fs::File::open(tmp).map_err(SwapError::Io)?;
+            crate::platform::fs::permissions::make_writable_like(&file, &source.permissions())
+                .map_err(SwapError::Io)?;
             drop(file);
             // Keep the artifact's mtime so cargo does not see dependents as
             // stale. File times go through zccache's mtime owner (soldr#3462).
+            let modified = source.modified().map_err(SwapError::Io)?;
             zccache::core::mtime::stamp_mtime(
                 tmp,
-                zccache::core::mtime::FileTime::from_system_time(source.modified()?),
+                zccache::core::mtime::FileTime::from_system_time(modified),
             )
-        });
-        if !detached {
-            return Err(());
-        }
+            .map_err(SwapError::Io)
+        })
+        .map_err(|_| ())?;
         report.files_unshared += 1;
         Ok(())
     }
 
     /// Point `path` at a reflink of the stored copy of its content, or seed
-    /// the store from it. Never hardlinks (soldr#4333).
-    fn link_or_store(
-        ctx: &mut Ctx<'_>,
+    /// the store from it. Never hardlinks (soldr#4333). Requires a
+    /// [`ReflinkProof`] witness minted by the reflink-domain probe.
+    fn link_or_store<F: Fn(&Path, &Path) -> ReflinkDomainCap>(
+        ctx: &mut Ctx<'_, F>,
         path: &Path,
         meta: &std::fs::Metadata,
         blob: &Path,
-        hex: &str,
+        digest: &Blake3Digest,
+        _proof: &ReflinkProof,
         report: &mut DedupeReport,
     ) -> Result<(), ()> {
-        if ctx.opts.dry_run {
-            if blob.exists() || ctx.virtual_blobs.contains(blob) {
-                report.bytes_saved = report.bytes_saved.saturating_add(meta.len());
-                report.files_reflinked += 1;
-            } else {
-                ctx.virtual_blobs.insert(blob.to_path_buf());
-                report.files_added_to_store += 1;
+        match ctx.opts.mode {
+            DedupeMode::DryRun => {
+                if blob.exists() || ctx.virtual_blobs.contains(blob) {
+                    report.bytes_saved = report.bytes_saved.saturating_add(meta.len());
+                    report.files_reflinked += 1;
+                } else {
+                    ctx.virtual_blobs.insert(blob.to_path_buf());
+                    report.files_added_to_store += 1;
+                }
+                return Ok(());
             }
-            return Ok(());
+            DedupeMode::Apply => {}
         }
 
         match std::fs::symlink_metadata(blob) {
@@ -431,7 +700,7 @@ mod imp {
                     return Err(());
                 }
                 if !ctx.verified.contains(blob) {
-                    if hash_file(blob).map_err(|_| ())? != hex {
+                    if hash_file(blob).map_err(|_| ())? != *digest {
                         // Corrupt blob: drop it; the next pass reseeds.
                         let _ = remove_blob(blob);
                         return Err(());
@@ -439,33 +708,60 @@ mod imp {
                     ctx.verified.insert(blob.to_path_buf());
                 }
                 let mtime = meta.modified().map_err(|_| ())?;
-                if swap_in(path, |tmp| {
-                    reflink(blob, tmp)?;
+                match swap_in(path, |tmp| {
+                    reflink(blob, tmp).map_err(SwapError::from_reflink_io)?;
                     // A fresh inode carries a fresh mtime; keep the artifact's
                     // so cargo does not see dependents as stale (soldr#3462).
                     zccache::core::mtime::stamp_mtime(
                         tmp,
                         zccache::core::mtime::FileTime::from_system_time(mtime),
                     )
+                    .map_err(SwapError::Io)
                 }) {
-                    report.files_reflinked += 1;
-                    record_shared(&ctx.opts.store, path);
-                } else {
-                    report.skipped_unsupported += 1;
-                    return Ok(());
+                    Ok(()) => {
+                        report.files_reflinked += 1;
+                        report.bytes_saved = report.bytes_saved.saturating_add(meta.len());
+                        record_shared(&ctx.opts.store, path);
+                        Ok(())
+                    }
+                    Err(SwapError::Unsupported) => {
+                        report.skipped_unsupported += 1;
+                        Ok(())
+                    }
+                    Err(SwapError::Io(err)) => {
+                        kernal_api::log::tracing::debug!(
+                            path = %path.display(),
+                            error = %err,
+                            "target_dedupe swap failed with I/O error"
+                        );
+                        Err(())
+                    }
                 }
-                report.bytes_saved = report.bytes_saved.saturating_add(meta.len());
-                Ok(())
             }
             Err(_) => {
                 let parent = blob.parent().ok_or(())?;
                 std::fs::create_dir_all(parent).map_err(|_| ())?;
                 let tmp = tmp_sibling(blob);
                 let _ = std::fs::remove_file(&tmp);
-                if reflink(path, &tmp).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
-                    report.skipped_unsupported += 1;
-                    return Ok(());
+                match reflink(path, &tmp) {
+                    Ok(()) => {}
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        return match SwapError::from_reflink_io(err) {
+                            SwapError::Unsupported => {
+                                report.skipped_unsupported += 1;
+                                Ok(())
+                            }
+                            SwapError::Io(io_err) => {
+                                kernal_api::log::tracing::debug!(
+                                    path = %path.display(),
+                                    error = %io_err,
+                                    "target_dedupe store seed failed with I/O error"
+                                );
+                                Err(())
+                            }
+                        };
+                    }
                 }
                 if std::fs::rename(&tmp, blob).is_err() {
                     let _ = std::fs::remove_file(&tmp);
@@ -486,30 +782,18 @@ mod imp {
     fn shared_marker(store: &Path, path: &Path) -> PathBuf {
         let mut hasher = kernal_api::hash::Blake3Hasher::new();
         // Writing to a hasher cannot fail.
-        let _ = std::io::Write::write_all(&mut hasher, path.as_os_str().as_encoded_bytes());
-        let hex = hasher.finalize().to_hex();
-        store.join("seen").join(&hex[..2]).join(hex)
-    }
-
-    fn shared_stamp(meta: &std::fs::Metadata) -> Option<String> {
-        let id = identity(meta)?;
-        let mtime = meta
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some(format!(
-            "{} {} {} {}",
-            id.dev,
-            id.index,
-            meta.len(),
-            mtime.as_nanos()
-        ))
+        let _ = io::Write::write_all(&mut hasher, path.as_os_str().as_encoded_bytes());
+        let digest = Blake3Digest::from_bytes(*hasher.finalize().as_bytes());
+        let shard = format!("{:02x}", digest.as_bytes()[0]);
+        store.join("seen").join(shard).join(digest.to_hex())
     }
 
     fn shared_stamp_matches(store: &Path, path: &Path, meta: &std::fs::Metadata) -> bool {
-        shared_stamp(meta).is_some_and(|stamp| {
-            std::fs::read_to_string(shared_marker(store, path)).is_ok_and(|seen| seen == stamp)
+        SharedExtentStamp::from_metadata(meta).is_some_and(|stamp| {
+            std::fs::read_to_string(shared_marker(store, path))
+                .ok()
+                .and_then(|raw| SharedExtentStamp::parse(&raw))
+                .is_some_and(|seen| seen == stamp)
         })
     }
 
@@ -517,7 +801,7 @@ mod imp {
     fn record_shared(store: &Path, path: &Path) {
         let Some(stamp) = std::fs::symlink_metadata(path)
             .ok()
-            .and_then(|m| shared_stamp(&m))
+            .and_then(|m| SharedExtentStamp::from_metadata(&m))
         else {
             return;
         };
@@ -525,10 +809,10 @@ mod imp {
         if let Some(parent) = marker.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(marker, stamp);
+        let _ = std::fs::write(marker, stamp.encode());
     }
 
-    fn remove_blob(blob: &Path) -> std::io::Result<()> {
+    fn remove_blob(blob: &Path) -> io::Result<()> {
         std::fs::remove_file(blob)
     }
 
@@ -536,7 +820,7 @@ mod imp {
     /// and reflink blobs older than `COW_BLOB_RETENTION_SECS`.
     fn prune_store(store: &Path, now: std::time::SystemTime) -> u64 {
         let mut pruned = 0;
-        for (path, _) in walk_files(&store.join("hard")) {
+        for (path, _) in walk_files(&store.join(BlobBucket::LegacyHard.dir_name())) {
             if std::fs::symlink_metadata(&path)
                 .ok()
                 .and_then(|m| identity(&m))
@@ -555,7 +839,7 @@ mod imp {
                 })
                 .unwrap_or(false)
         };
-        for (path, _) in walk_files(&store.join("cow")) {
+        for (path, _) in walk_files(&store.join(BlobBucket::Cow.dir_name())) {
             if stale(&path) && remove_blob(&path).is_ok() {
                 pruned += 1;
             }
@@ -589,7 +873,11 @@ pub(crate) fn run_gc_dedupe_command(
         targets
     };
     let mut opts = DedupeOptions::for_paths(&paths, config.auto_gc.min_age_secs);
-    opts.dry_run = dry_run;
+    opts.mode = if dry_run {
+        DedupeMode::DryRun
+    } else {
+        DedupeMode::Apply
+    };
     let report = dedupe_targets(&targets, &opts);
     let sharing: Vec<GcDedupeTargetOutput> = targets
         .iter()
@@ -620,7 +908,11 @@ pub(crate) fn run_gc_dedupe_command(
         "soldr gc dedupe{}: {} target dir(s) scanned, {} skipped (active build); \
          {} saved ({} hardlinked, {} reflinked, {} newly stored, {} already shared, \
          {} unsupported, {} errors, {} store blobs pruned)",
-        if dry_run { " (dry run)" } else { "" },
+        if opts.mode.is_dry_run() {
+            " (dry run)"
+        } else {
+            ""
+        },
         report.targets_scanned,
         report.targets_skipped_active,
         human(report.bytes_saved),

@@ -1,4 +1,4 @@
-//! CLI surface and worker hook for attestation base snapshots (soldr#4498).
+//! CLI surface and worker hook for attestation base snapshots (soldr#4498, soldr#5835).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -9,7 +9,10 @@ use clap::{Args, Subcommand};
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
 
-use super::{SnapshotBackend, SnapshotKey, SnapshotStore, DEFAULT_MAX_DELTA_BYTES};
+use super::{
+    RequestedSnapshotBackend, Sha256Hex, SnapshotKey, SnapshotKeyId, SnapshotStore,
+    DEFAULT_MAX_DELTA_BYTES,
+};
 
 /// CLI subcommands exposed under `soldr attestation snapshot`.
 #[derive(Args)]
@@ -44,8 +47,8 @@ pub enum SnapshotCommand {
         dylint_abi: Option<String>,
         #[arg(long, value_delimiter = ',')]
         codegen_env: Vec<String>,
-        #[arg(long, value_enum, default_value_t = SnapshotBackend::Auto)]
-        backend: SnapshotBackend,
+        #[arg(long, value_enum, default_value_t = RequestedSnapshotBackend::Auto)]
+        backend: RequestedSnapshotBackend,
         #[arg(long)]
         json: bool,
     },
@@ -82,8 +85,8 @@ pub enum SnapshotCommand {
         dest: PathBuf,
         #[arg(long, default_value_t = DEFAULT_MAX_DELTA_BYTES)]
         max_delta_bytes: u64,
-        #[arg(long, value_enum, default_value_t = SnapshotBackend::Auto)]
-        backend: SnapshotBackend,
+        #[arg(long, value_enum, default_value_t = RequestedSnapshotBackend::Auto)]
+        backend: RequestedSnapshotBackend,
         #[arg(long)]
         json: bool,
     },
@@ -127,11 +130,23 @@ fn parse_codegen_env(pairs: &[String]) -> io::Result<BTreeMap<String, String>> {
             continue;
         }
         let (k, v) = item.split_once('=').ok_or_else(|| {
-            io::Error::other(format!("codegen env must be KEY=VALUE, got {item:?}"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("codegen env must be KEY=VALUE, got {item:?}"),
+            )
         })?;
         map.insert(k.to_owned(), v.to_owned());
     }
     Ok(map)
+}
+
+fn parse_sha256_flag(flag: &str, raw: &str) -> io::Result<Sha256Hex> {
+    Sha256Hex::parse_ascii_case_insensitive(raw).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid {flag}: {err}"),
+        )
+    })
 }
 
 pub async fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
@@ -194,7 +209,11 @@ pub async fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             max_delta_bytes,
             backend,
             json,
-        } => run_checkout(&store, &key, &dest, max_delta_bytes, backend, json).await,
+        } => {
+            let key_id = SnapshotKeyId::parse(&key)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            run_checkout(&store, &key_id, &dest, max_delta_bytes, backend, json).await
+        }
         SnapshotCommand::DeltaStatus {
             store,
             dest,
@@ -233,6 +252,8 @@ fn build_key(
     dylint_driver_abi: Option<String>,
     codegen_env: &[String],
 ) -> io::Result<SnapshotKey> {
+    let toolchain_hash = parse_sha256_flag("--toolchain-hash", &toolchain_hash)?;
+    let lockfile_hash = parse_sha256_flag("--lockfile-hash", &lockfile_hash)?;
     Ok(SnapshotKey {
         repo,
         tree_hash,
@@ -250,7 +271,7 @@ async fn run_freeze(
     target_dir: &Path,
     key: &SnapshotKey,
     branch: &str,
-    backend: SnapshotBackend,
+    backend: RequestedSnapshotBackend,
     json: bool,
 ) -> io::Result<i32> {
     let record = SnapshotStore::open(store)?
@@ -269,10 +290,10 @@ async fn run_freeze(
 
 async fn run_checkout(
     store: &Path,
-    key: &str,
+    key: &SnapshotKeyId,
     dest: &Path,
     max_delta_bytes: u64,
-    backend: SnapshotBackend,
+    backend: RequestedSnapshotBackend,
     json: bool,
 ) -> io::Result<i32> {
     let marker = SnapshotStore::open(store)?
@@ -365,6 +386,10 @@ fn emit_value(value: &impl Serialize, json: bool, summary: &str) -> io::Result<(
     Ok(())
 }
 
+fn sha256_bytes(bytes: &[u8]) -> Sha256Hex {
+    Sha256Hex::from_bytes(*Sha256Hasher::digest(bytes).as_bytes())
+}
+
 /// When a worker configures `SOLDR_ATTEST_SNAPSHOT_STORE`, freeze the passing
 /// gate's `target/` directory keyed by the worker-derived `tree_id`.
 pub async fn maybe_freeze_worker_target(
@@ -381,11 +406,11 @@ pub async fn maybe_freeze_worker_target(
         return None;
     }
     let lockfile_hash = fs::read(source_dir.join("Cargo.lock"))
-        .map(|bytes| Sha256Hasher::digest(&bytes).to_hex())
-        .unwrap_or_else(|_| "no-lockfile".to_owned());
+        .map(|bytes| sha256_bytes(&bytes))
+        .unwrap_or_else(|_| sha256_bytes(b"no-lockfile"));
     let toolchain_hash = fs::read(source_dir.join("rust-toolchain.toml"))
-        .map(|bytes| Sha256Hasher::digest(&bytes).to_hex())
-        .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+        .map(|bytes| sha256_bytes(&bytes))
+        .unwrap_or_else(|_| sha256_bytes(env!("CARGO_PKG_VERSION").as_bytes()));
     let host = crate::platform::host::facts::triple().to_owned();
     let mut codegen_env = BTreeMap::new();
     codegen_env.insert(
@@ -414,8 +439,14 @@ pub async fn maybe_freeze_worker_target(
     };
     let store = SnapshotStore::open(PathBuf::from(store_path)).ok()?;
     store
-        .freeze(target_dir, &key, branch, SnapshotBackend::Auto, None)
+        .freeze(
+            target_dir,
+            &key,
+            branch,
+            RequestedSnapshotBackend::Auto,
+            None,
+        )
         .await
         .ok()
-        .map(|rec| rec.key_id)
+        .map(|rec| rec.key_id.into_string())
 }
