@@ -43,16 +43,49 @@ fn an_uncomputable_diff_fails_closed() {
 
 #[test]
 fn failing_audit_that_does_not_block_maps_to_success() {
-    assert_eq!(effective_exit_code(AUDIT_STAGE, 1, || false), 0);
-    assert_eq!(effective_exit_code(AUDIT_STAGE, 1, || true), 1);
+    let mut warnings = 0usize;
+    assert_eq!(
+        effective_exit_code(AUDIT_STAGE, 1, || false, || warnings += 1),
+        0
+    );
+    assert_eq!(warnings, 1);
+
+    assert_eq!(
+        effective_exit_code(AUDIT_STAGE, 1, || true, || warnings += 1),
+        1
+    );
+    assert_eq!(warnings, 1);
 }
 
 #[test]
 fn passing_audit_and_other_stages_never_consult_the_policy() {
     let never = || -> bool { panic!("policy consulted") };
-    assert_eq!(effective_exit_code(AUDIT_STAGE, 0, never), 0);
-    assert_eq!(effective_exit_code("cargo-deny-bans", 3, never), 3);
-    assert_eq!(effective_exit_code("cargo-machete", 0, never), 0);
+    let no_warn = || panic!("warning emitted");
+    assert_eq!(effective_exit_code(AUDIT_STAGE, 0, never, no_warn), 0);
+    assert_eq!(effective_exit_code("cargo-deny-bans", 3, never, no_warn), 3);
+    assert_eq!(effective_exit_code("cargo-machete", 0, never, no_warn), 0);
+}
+
+/// soldr#5798: `::warning::` workflow commands must only be rendered under
+/// GitHub Actions and must be deduplicated to a single emission per run.
+#[test]
+fn non_blocking_warning_gates_actions_prefix_and_deduplicates_per_run() {
+    let local = render_non_blocking_warning(false);
+    assert!(!local.starts_with("::warning::"), "{local}");
+    assert!(local.contains(NON_BLOCKING_WARNING_BODY), "{local}");
+
+    let actions = render_non_blocking_warning(true);
+    assert_eq!(actions, format!("::warning::{NON_BLOCKING_WARNING_BODY}"));
+
+    let emitted = std::sync::atomic::AtomicBool::new(false);
+    let mut lines = Vec::new();
+    assert!(emit_non_blocking_warning_once(&emitted, true, |line| {
+        lines.push(line.to_string())
+    }));
+    assert!(!emit_non_blocking_warning_once(&emitted, true, |line| {
+        lines.push(line.to_string())
+    }));
+    assert_eq!(lines, vec![actions]);
 }
 
 /// soldr#5201: `.github/scripts/test_audit_policy.py` runs the same table.

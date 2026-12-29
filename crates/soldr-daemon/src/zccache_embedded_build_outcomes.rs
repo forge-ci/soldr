@@ -32,13 +32,15 @@ impl BuildOutcomes {
             .or_insert_with(|| (lifecycle.started_at_ms, CompileStatsInfo::default()));
         *last_seen = (*last_seen).max(lifecycle.started_at_ms);
         stats.total_compilations += 1;
-        match outcome {
-            CacheOutcome::Hit => stats.cache_hits += 1,
-            CacheOutcome::Error => stats.compile_errors += 1,
-            CacheOutcome::Miss if admission == AdmissionDisposition::Skipped => {
-                stats.non_cacheable += 1
-            }
-            CacheOutcome::Miss => stats.cache_misses += 1,
+        match (outcome, admission) {
+            (CacheOutcome::Hit, _) => stats.cache_hits += 1,
+            // soldr#5798: match zccache-daemon-core's `request_prep.rs`
+            // accounting: skipped (non-cacheable) passthroughs record
+            // `non_cacheable`, never `compile_errors`, even on non-zero exit
+            // (e.g. expected autocfg/feature-probe exits).
+            (_, AdmissionDisposition::Skipped) => stats.non_cacheable += 1,
+            (CacheOutcome::Error, AdmissionDisposition::Admitted) => stats.compile_errors += 1,
+            (CacheOutcome::Miss, AdmissionDisposition::Admitted) => stats.cache_misses += 1,
         }
         // Mirror the event batcher's upper bound for abandoned sessions.
         if sessions.len() > crate::daemon::event_batcher::MAX_TRACKED_SESSIONS {
@@ -105,4 +107,30 @@ fn incomplete_session_is_distinct_from_empty_session() {
     let counts = BuildOutcomes::default();
     assert_eq!(counts.finish(101, 1), None);
     assert_eq!(counts.finish(202, 0), Some(CompileStatsInfo::default()));
+}
+
+/// soldr#5798: a skipped (non-cacheable) invocation that exits non-zero (such
+/// as a failing `autocfg` probe) must count as `non_cacheable` to match
+/// `zccache-daemon-core`, while an admitted failing compile still counts as a
+/// `compile_errors`.
+#[test]
+fn skipped_non_cacheable_nonzero_exit_counts_as_non_cacheable_not_compile_error() {
+    let counts = BuildOutcomes::default();
+    let unit = CompileLifecycle {
+        session_id: 303,
+        crate_name: "autocfg_probe".into(),
+        target_dir: "/target".into(),
+        started_at_ms: 0,
+    };
+    counts.record(&unit, CacheOutcome::Error, AdmissionDisposition::Skipped);
+    counts.record(&unit, CacheOutcome::Error, AdmissionDisposition::Admitted);
+    assert_eq!(
+        counts.finish(303, 2),
+        Some(CompileStatsInfo {
+            total_compilations: 2,
+            non_cacheable: 1,
+            compile_errors: 1,
+            ..CompileStatsInfo::default()
+        })
+    );
 }
