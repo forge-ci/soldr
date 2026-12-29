@@ -120,6 +120,30 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
 }
 
 #[test]
+fn outer_reentrancy_provenance_is_scrubbed_while_guard_mode_stays_inherited() {
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
+    let mut command = Command::new("true");
+    command.env_key(soldr_core::core::EnvKey::InSoldrPid, "46370");
+    command.env_key(soldr_core::core::EnvKey::InSoldrRole, "front-door");
+    apply(&mut command, base.path()).expect("apply");
+    for key in [EnvKey::InSoldrPid, EnvKey::InSoldrRole] {
+        assert!(
+            command
+                .get_envs()
+                .any(|(k, value)| key.matches(k) && value.is_none()),
+            "outer {} must be scrubbed so tests model fresh roots",
+            key.name()
+        );
+    }
+    assert!(
+        !command
+            .get_envs()
+            .any(|(k, _)| EnvKey::SoldrReentrancyGuard.matches(k)),
+        "SOLDR_REENTRANCY_GUARD must remain inherited so strict mode still catches real re-entrancy inside tests"
+    );
+}
+
+#[test]
 fn tests_never_delegate_to_a_global_soldr() {
     let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let mut command = Command::new("true");

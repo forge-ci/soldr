@@ -598,9 +598,15 @@ fn cargo_stream_no_false_success_credit_on_malformed_output_missing_program_or_n
 
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let missing_toml = tmp.path().join("MissingCargo.toml");
-        let exit_res = CargoStreamClient::new(tmp.path())
-            .metadata_summary(Some(&missing_toml), true)
-            .await;
+        let exit_res = CargoStreamClient::with_options(
+            tmp.path(),
+            CargoStreamOptions {
+                program: super::test_cargo_program(),
+                ..CargoStreamOptions::default()
+            },
+        )
+        .metadata_summary(Some(&missing_toml), true)
+        .await;
         assert!(matches!(exit_res, Err(CargoStreamError::Exit { .. })));
         verify_cargo_outcome_soundness("nonzero exit missing Cargo.toml", exit_res)
             .expect("nonzero exit must not succeed");

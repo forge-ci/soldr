@@ -323,3 +323,34 @@ fn build_unit_binary_command_removes_inherit_process_group_env() {
         "unit test binaries must have SOLDR_INTERNAL_INHERIT_PROCESS_GROUP explicitly removed"
     );
 }
+
+#[test]
+fn build_unit_binary_command_scrubs_reentrancy_provenance_and_keeps_guard_mode() {
+    let binary = fixture_binary(
+        UnitStageKind::LibBins,
+        "soldr_core",
+        PathBuf::from("soldr_core"),
+    );
+    let ctx = BinaryExecContext {
+        runner_prefix: Vec::new(),
+        admission_env: Vec::new(),
+        capacity_root: "/tmp/cap".into(),
+        per_binary_threads: 4,
+    };
+    let command = build_unit_binary_command(&binary, &ctx, &["--quiet".into()]);
+    for key in [EnvKey::InSoldrPid, EnvKey::InSoldrRole] {
+        let entry = command.get_envs().find(|(k, _)| key.matches(k));
+        assert_eq!(
+            entry,
+            Some((std::ffi::OsStr::new(key.name()), None)),
+            "unit test binaries must explicitly scrub outer {} provenance",
+            key.name()
+        );
+    }
+    assert!(
+        !command
+            .get_envs()
+            .any(|(k, _)| EnvKey::SoldrReentrancyGuard.matches(k)),
+        "SOLDR_REENTRANCY_GUARD enforcement mode must remain untouched for child tests"
+    );
+}

@@ -571,6 +571,14 @@ pub(super) fn build_unit_binary_command(
     // assert that `configure_cargo_child_for_timeout` places each child in its
     // own process group so cancellation reaps the sibling tree promptly.
     command.env_remove_key(EnvKey::SoldrInternalInheritProcessGroup);
+    // Unit & guard test binaries model fresh user sessions, not re-entries
+    // beneath the outer `soldr ci-test` driver. Scrub the outer driver's
+    // re-entrancy provenance so tests invoking `$CARGO` (which under the CI
+    // Cargo guard re-enters `soldr cargo`) or `soldr` directly are not rejected
+    // under `SOLDR_REENTRANCY_GUARD=strict`, while leaving
+    // `SOLDR_REENTRANCY_GUARD` itself live for any real re-entry inside a test.
+    command.env_remove_key(EnvKey::InSoldrPid);
+    command.env_remove_key(EnvKey::InSoldrRole);
     command
 }
 

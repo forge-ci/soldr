@@ -422,6 +422,15 @@ fn map_soldr_error(err: SoldrError) -> CargoStreamError {
 }
 
 #[cfg(test)]
+pub(super) fn test_cargo_program() -> CargoProgram {
+    crate::core::EnvKey::Cargo
+        .get_os()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map_or(CargoProgram::PathCargo, CargoProgram::Explicit)
+}
+
+#[cfg(test)]
 mod manifest_conformance_tests;
 
 #[cfg(test)]
@@ -496,15 +505,10 @@ mod tests {
             .unwrap();
             std::fs::write(src_dir.join("lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
 
-            let program = crate::core::EnvKey::Cargo
-                .get_os()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .map_or(CargoProgram::PathCargo, CargoProgram::Explicit);
             let client = CargoStreamClient::with_options(
                 tmp.path(),
                 CargoStreamOptions {
-                    program,
+                    program: test_cargo_program(),
                     resolution: CargoResolutionMode::Default,
                     ..CargoStreamOptions::default()
                 },
@@ -541,14 +545,32 @@ mod tests {
         block_on_single_thread(async {
             let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let missing = tmp.path().join("NoSuchCargo.toml");
-            let client = CargoStreamClient::new(tmp.path());
+            let client = CargoStreamClient::with_options(
+                tmp.path(),
+                CargoStreamOptions {
+                    program: test_cargo_program(),
+                    ..CargoStreamOptions::default()
+                },
+            );
             let err = client
                 .metadata_summary(Some(&missing), true)
                 .await
                 .unwrap_err();
+            let CargoStreamError::Exit {
+                status,
+                stderr_excerpt,
+            } = err
+            else {
+                panic!("expected Exit error for missing manifest, got {err:?}");
+            };
+            assert_ne!(
+                status.code(),
+                Some(86),
+                "must invoke $CARGO rather than tripping the CI bare-cargo trap: {stderr_excerpt}"
+            );
             assert!(
-                matches!(err, CargoStreamError::Exit { .. }),
-                "expected Exit error for missing manifest, got {err:?}"
+                !stderr_excerpt.contains("unsanctioned Soldr re-entrancy"),
+                "must fail on missing manifest rather than re-entrancy guard: {stderr_excerpt}"
             );
         });
     }
