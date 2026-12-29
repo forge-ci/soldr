@@ -40,11 +40,12 @@ const GC_TOUCH_MIN_POLLS: usize = 8;
 /// Named because it is a third of the per-poll cost in the soldr#2785 sighting
 /// (100ms of ~278ms), and a message reporting only "per poll" invites reading
 /// all of it as work.
-const GC_TOUCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const GC_TOUCH_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 fn soldr_command(soldr_bin: &Path) -> Command {
     let mut command = Command::new(soldr_bin);
     common::scrub_outer_soldr_env(&mut command);
+    command.current_dir(common::pin_free_working_dir());
     command
 }
 
@@ -449,7 +450,8 @@ fn gc_list_json_reports_built_project_target_dir() {
 
     fs::write(
         project_dir.join("Cargo.toml"),
-        "[package]\nname = \"gc_list_demo\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[workspace]\n",
+        "[package]\nname = \"gc_list_demo\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n[workspace]\n",
     )
     .expect("failed to write Cargo.toml");
     fs::create_dir_all(project_dir.join("src")).expect("failed to create src dir");
@@ -685,10 +687,19 @@ fn gc_list_json_reports_built_project_target_dir() {
 fn gc_list_json_entries_include_kind_and_purge_safety_defaults() {
     let cache_root = unique_temp_dir("gc-list-kind-defaults");
     let target = seed_gc_candidate(&cache_root, "kind-defaults-project");
+    // Sandbox Cargo/Rustup/Home roots so `gc list` does not walk the host's
+    // multi-GB ~/.cargo and ~/.rustup trees just to inspect one seeded target.
+    let sandbox_cargo_home = cache_root.join("sandbox-cargo-home");
+    let sandbox_rustup_home = cache_root.join("sandbox-rustup-home");
+    let sandbox_home = cache_root.join("sandbox-home");
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "list", "--json"])
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
+        .env_key(soldr_cli::core::EnvKey::Home, &sandbox_home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &sandbox_home)
         .output()
         .expect("failed to run soldr gc list --json");
     assert!(output.status.success());

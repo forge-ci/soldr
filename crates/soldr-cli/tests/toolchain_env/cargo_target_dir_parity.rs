@@ -208,43 +208,54 @@ fn cargo_target_directory(root: &Path, cwd: &Path, case: &Case) -> Result<PathBu
 
 #[test]
 fn the_shared_resolver_matches_cargo_metadata() {
-    let mut mismatches = Vec::new();
-    for case in CASES {
-        let root = fixture();
-        for (path, contents) in case.files {
-            write(&root.join(path), contents);
-        }
-        let cwd = if case.cwd.is_empty() {
-            root.clone()
-        } else {
-            root.join(case.cwd)
-        };
-        let cargo = match cargo_target_directory(&root, &cwd, case) {
-            Ok(cargo) => cargo,
-            Err(error) => {
-                mismatches.push(format!("{}: {error}", case.name));
-                continue;
-            }
-        };
-        let inputs = CargoTargetDirInputs {
-            cwd: cwd.clone(),
-            args: std::iter::once("metadata".to_string())
-                .chain(case.args.iter().map(|arg| (*arg).to_string()))
-                .collect(),
-            cargo_target_dir: case.target_dir_env.map(Into::into),
-            cargo_build_target_dir: case.build_target_dir_env.map(Into::into),
-            cargo_home: soldr_cli::core::resolve_cargo_home(),
-        };
-        let resolved = resolve_cargo_target_dir(&inputs);
-        if resolved.as_ref() != Some(&cargo) {
-            mismatches.push(format!(
-                "{}: cargo {} vs resolver {:?}",
-                case.name,
-                cargo.display(),
-                resolved
-            ));
-        }
-    }
+    let cargo_home = soldr_cli::core::resolve_cargo_home();
+    let mismatches: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = CASES
+            .iter()
+            .map(|case| {
+                let cargo_home = cargo_home.clone();
+                scope.spawn(move || -> Option<String> {
+                    let root = fixture();
+                    for (path, contents) in case.files {
+                        write(&root.join(path), contents);
+                    }
+                    let cwd = if case.cwd.is_empty() {
+                        root.clone()
+                    } else {
+                        root.join(case.cwd)
+                    };
+                    let cargo = match cargo_target_directory(&root, &cwd, case) {
+                        Ok(cargo) => cargo,
+                        Err(error) => return Some(format!("{}: {error}", case.name)),
+                    };
+                    let inputs = CargoTargetDirInputs {
+                        cwd,
+                        args: std::iter::once("metadata".to_string())
+                            .chain(case.args.iter().map(|arg| (*arg).to_string()))
+                            .collect(),
+                        cargo_target_dir: case.target_dir_env.map(Into::into),
+                        cargo_build_target_dir: case.build_target_dir_env.map(Into::into),
+                        cargo_home,
+                    };
+                    let resolved = resolve_cargo_target_dir(&inputs);
+                    if resolved.as_ref() != Some(&cargo) {
+                        Some(format!(
+                            "{}: cargo {} vs resolver {:?}",
+                            case.name,
+                            cargo.display(),
+                            resolved
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().expect("parity case panicked"))
+            .collect()
+    });
     assert!(
         mismatches.is_empty(),
         "resolve_cargo_target_dir disagrees with cargo metadata:\n{}",

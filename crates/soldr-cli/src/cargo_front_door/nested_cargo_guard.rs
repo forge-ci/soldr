@@ -1,24 +1,12 @@
-//! Fail-fast guard for direct nested Cargo invocations that would deadlock on
-//! the outer Cargo's build-directory lock (soldr#2924).
-//!
-//! Direct `$CARGO` calls from build scripts or compilers bypass Soldr (and
-//! thus [`crate::reentrancy_guard`]). Using the descendant observer shared
-//! with `--debug`, a descendant is a hazard when all three hold:
-//! 1. Its Cargo verb may take the build lock ([`super::nested_cargo::classify_cargo_descendant`];
-//!    unknown verbs/aliases fail closed).
-//! 2. Its ancestry reaches a lock-held phase (build script or compiler under
-//!    Cargo) with no intervening Soldr process — keeping `cargo clippy -> cargo check`,
-//!    nested Soldr fixtures, and test binaries (run after Cargo releases the lock)
-//!    out of scope.
-//! 3. Its argv lacks an explicit `--target-dir` distinct from every lock holder's
-//!    target dir (derived from the build script path or compiler `--out-dir`;
-//!    `CARGO_TARGET_DIR` and `--config` are not portably observable and never guessed safe).
-//!
-//! `SOLDR_NESTED_CARGO` selects action: unset/`enforce` kills the tree and
-//! exits 1; `report` warns; `allow` permits (stripped from child env so it
-//! never leaks into nested Soldr runs). Hazards write redacted records under
-//! `<soldr root>/logs/nested-cargo/`. Active on Linux/macOS only; Windows
-//! post-hoc Job Object attach provides no parent PIDs, so the guard is unarmed there.
+//! Fail-fast guard for direct nested Cargo invocations that deadlock on the
+//! outer Cargo's build lock (soldr#2924). Active on Linux/macOS (Windows
+//! post-hoc Job Object attach provides no parent PIDs). A descendant is a
+//! hazard when: (1) its Cargo verb may take the build lock, (2) its ancestry
+//! reaches a lock-held phase (build script or compiler under Cargo) with no
+//! intervening Soldr process, and (3) its argv lacks an explicit `--target-dir`
+//! distinct from every lock holder's target dir. `SOLDR_NESTED_CARGO` selects
+//! `enforce` (default), `report`, or `allow` (stripped from child env). Hazards
+//! write redacted records under `<soldr root>/logs/nested-cargo/`.
 
 use crate::core::CommandEnvExt as _;
 use crate::platform::sync::Mutex;
@@ -93,11 +81,8 @@ impl GuardMode {
 /// The raw [`NESTED_CARGO_ENV_VAR`] value this front door consumed.
 static CONSUMED_MODE_ENV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
-/// Read the outer invocation's mode and remove the variable from this
-/// process's environment before anything is spawned, so no Cargo — the build
-/// itself or a metadata probe — and no nested Soldr entry below it inherits
-/// the permit. Call once at front-door entry; later calls return the same
-/// mode. An unrecognized value warns and enforces.
+/// Read and strip `SOLDR_NESTED_CARGO` once at front-door entry so children
+/// never inherit the permit. Unrecognized values warn and enforce.
 pub(crate) fn consume_mode_env() -> GuardMode {
     let raw = CONSUMED_MODE_ENV.get_or_init(|| {
         let raw = crate::core::EnvKey::SoldrNestedCargo.var().ok();
@@ -124,19 +109,11 @@ pub(crate) fn forward_mode_to_front_door_retry(command: &mut std::process::Comma
 /// What an observed process is, as far as the guard is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// argv could not be read (yet).
     Unknown,
-    /// A Soldr process: its subtree belongs to its own front door and guards.
     Soldr,
-    /// Cargo. `None` when the command cannot take the build lock.
     Cargo(Option<LockingCargo>),
-    /// A build script; `evidence` is its absolute executable path, which
-    /// lies inside the running Cargo's build directory.
     BuildScript { evidence: Option<PathBuf> },
-    /// A compiler invocation (rustc, or a wrapper in front of it); `evidence`
-    /// is its absolute `--out-dir`, inside the running Cargo's target.
     Compiler { evidence: Option<PathBuf> },
-    /// Anything else.
     Other,
 }
 
@@ -316,16 +293,10 @@ pub(crate) struct Hazard {
 /// The guard's verdict on one observed process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Assessment {
-    /// Not a lock-taking Cargo invocation, or a Cargo that Cargo itself
-    /// spawned (a fork that has not exec'd yet).
     NotCandidate,
-    /// Ancestry is not fully observed yet; assess again on the next tick.
     Pending,
-    /// A Soldr process owns this subtree.
     SoldrBoundary,
-    /// No build script or compiler under a Cargo above it: no lock is held.
     NoLockHeld,
-    /// An explicit `--target-dir` distinct from every lock holder's target.
     DistinctTargetDir,
     Hazard(Hazard),
 }
@@ -366,11 +337,7 @@ impl ProcessTree {
         self.nodes.remove(&pid);
     }
 
-    /// Take the results of a refresh done on a copy of this tree. A walking
-    /// guard (`membership`) owns the node set outright -- observer events are
-    /// ignored there -- so the copy replaces it. Otherwise events may have
-    /// added or removed nodes since the copy was taken, so only the re-read
-    /// argv and role are taken, for nodes that are still the same process.
+    /// Take the results of a refresh done on a copy of this tree.
     fn adopt(&mut self, refreshed: ProcessTree, membership: bool) {
         if membership {
             self.nodes = refreshed.nodes;
@@ -386,10 +353,7 @@ impl ProcessTree {
         }
     }
 
-    /// Re-read argv where it can still change meaningfully: processes seen
-    /// within [`EXEC_SETTLE_WINDOW`] (a fork that has not exec'd shows its
-    /// parent's argv), and every process below a lock-held phase, where an
-    /// exec into Cargo is exactly the hazard.
+    /// Re-read argv for recently seen processes and descendants of lock-held phases.
     fn refresh(&mut self, now: Instant, read_argv: &dyn Fn(u32) -> Option<Vec<String>>) {
         let pids: Vec<u32> = self
             .nodes
@@ -414,13 +378,7 @@ impl ProcessTree {
         }
     }
 
-    /// Rebuild the tree from a direct child enumeration of the root's
-    /// descendants (the Linux feed, see [`NestedCargoGuard::walks_tree`]).
-    /// Compiler subtrees are not descended into: a compiler's children are
-    /// linkers, and only an exotic proc macro would launch Cargo there. Soldr
-    /// subtrees are not either: [`Self::assess`] stops at a Soldr boundary,
-    /// and that Soldr's own front door guards what is below it — which keeps
-    /// the walk small under suites that spawn many nested Soldr commands.
+    /// Rebuild the tree from child enumeration, skipping compiler/Soldr subtrees.
     fn walk(
         &mut self,
         children_of: &dyn Fn(u32) -> Option<Vec<u32>>,
@@ -609,6 +567,7 @@ impl ProcessTree {
 pub(crate) struct Violation {
     pub(crate) hazard: Hazard,
     nested_start_token: Option<u64>,
+    phase_start_token: Option<u64>,
     pub(crate) message: String,
 }
 
@@ -671,19 +630,9 @@ impl NestedCargoGuard {
         self.state.lock()
     }
 
-    /// Whether this guard feeds itself by enumerating children rather than
-    /// consuming observer events.
-    ///
-    /// running-process 4.10.14's Linux descendant monitor reads only
-    /// `/proc/<pid>/task/<pid>/children`, the main thread's list. Cargo
-    /// launches build scripts and compilers from job threads, so that monitor
-    /// never sees them or anything below them — the whole class this guard
-    /// exists for. Where the platform can enumerate a process's children
-    /// across all of its threads (Linux), the guard walks the tree itself,
-    /// bounded to the observed Cargo tree; elsewhere (macOS, whose monitor
-    /// diffs whole-system snapshots) it consumes the observer's events. The
-    /// walk should give way to the observer once the upstream monitor reads
-    /// every task (running-process#1221).
+    /// True when the guard walks children directly (Linux, across all threads
+    /// since running-process 4.10.14 only reads the main thread's children)
+    /// rather than consuming observer events (macOS).
     pub(crate) fn walks_tree(&self) -> bool {
         self.walk
     }
@@ -726,15 +675,8 @@ impl NestedCargoGuard {
         });
     }
 
-    /// [`Self::tick`] with injectable host probes.
-    ///
-    /// The state lock is a critical section (soldr#3836): its watchdog aborts
-    /// the process when a hold passes 15 s. Walking `/proc`, reading argv and
-    /// working directories, canonicalizing paths and writing the audit record
-    /// are all blocking work, and under a loaded host with many compiler
-    /// children they took longer than that (soldr#4198). So the lock is only
-    /// taken to copy the tree out and to merge and claim results back; every
-    /// probe and every write runs on the copy, with the lock released.
+    /// [`Self::tick`] with injectable host probes; blocking probes and audit
+    /// writes run with the state lock released (soldr#3836, soldr#4198).
     #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn tick_with(&self, probes: &Probes<'_>) {
         if self.tripped.load(Ordering::Acquire) {
@@ -783,10 +725,7 @@ impl NestedCargoGuard {
         Some((tree, refresh_due, state.handled.clone()))
     }
 
-    /// Under the lock: fold the refreshed copy back into the shared tree and
-    /// claim each hazard's pid, so a pid is handled once. In
-    /// [`GuardMode::Enforce`] only the first new hazard is claimed: it trips
-    /// the guard. Nothing is claimed if the root was rebound meanwhile.
+    /// Under the lock: merge refreshed copy and claim each hazard's pid once.
     fn merge_and_claim(
         &self,
         root_pid: u32,
@@ -826,6 +765,9 @@ impl NestedCargoGuard {
                     nested_start_token: crate::platform::process::inspect::process_start_token(
                         hazard.nested_pid,
                     ),
+                    phase_start_token: crate::platform::process::inspect::process_start_token(
+                        hazard.phase_pid,
+                    ),
                     hazard,
                     message,
                 };
@@ -854,22 +796,25 @@ impl NestedCargoGuard {
         self.state().violation.clone()
     }
 
+    fn kill_pid_if_matching(pid: u32, start_token: Option<u64>) {
+        use crate::platform::process::inspect::{is_alive, process_start_token};
+        let Some(expected) = start_token else {
+            return;
+        };
+        // Opened before the check, so the signal reaches what was checked.
+        let Ok(handle) = crate::platform::process::terminate::ProcessHandle::open(pid) else {
+            return;
+        };
+        if is_alive(pid) && process_start_token(pid) == Some(expected) {
+            let _ = handle.signal(true);
+        }
+    }
+
     /// After the Cargo tree was killed, make sure the nested Cargo is gone
     /// too — it may have left the process group. Identity-checked so a
     /// recycled pid is never signalled.
     pub(crate) fn kill_nested_if_alive(violation: &Violation) {
-        use crate::platform::process::inspect::{is_alive, process_start_token};
-        let pid = violation.hazard.nested_pid;
-        // Opened before the check, so the signal reaches what was checked.
-        let Ok(nested) = crate::platform::process::terminate::ProcessHandle::open(pid) else {
-            return;
-        };
-        if violation.nested_start_token.is_some()
-            && is_alive(pid)
-            && process_start_token(pid) == violation.nested_start_token
-        {
-            let _ = nested.signal(true);
-        }
+        Self::kill_pid_if_matching(violation.hazard.nested_pid, violation.nested_start_token);
     }
 
     fn write_audit(&self, root_pid: u32, hazard: &Hazard, after: Duration) -> Option<PathBuf> {
@@ -952,6 +897,50 @@ fn working_directory(pid: u32) -> Option<PathBuf> {
     crate::platform::process::inspect::working_directory(pid)
 }
 
+/// Kill a Cargo child that inherited the caller's process group (not a pgrp
+/// leader, so `kill(-pgid)` gets ESRCH). Snapshot descendant handles before
+/// killing `child` so reparenting cannot hide them, then SIGKILL all targets.
+fn kill_inherited_group_tree(
+    child: &mut std::process::Child,
+    violation: &Violation,
+) -> std::io::Result<&'static str> {
+    use crate::platform::process::inspect::child_pids;
+    use crate::platform::process::terminate::ProcessHandle;
+    let root_pid = child.id();
+    let (mut seen, mut stack, mut handles, mut walked) =
+        (HashSet::new(), vec![root_pid], Vec::new(), false);
+    while let Some(pid) = stack.pop() {
+        let Some(children) = child_pids(pid) else {
+            continue;
+        };
+        walked = true;
+        for desc in children {
+            if desc != root_pid && seen.insert(desc) {
+                if let Ok(handle) = ProcessHandle::open(desc) {
+                    handles.push(handle);
+                }
+                stack.push(desc);
+            }
+        }
+    }
+    let root_kill = child.kill();
+    for handle in handles {
+        let _ = handle.signal(true);
+    }
+    NestedCargoGuard::kill_nested_if_alive(violation);
+    NestedCargoGuard::kill_pid_if_matching(violation.hazard.phase_pid, violation.phase_start_token);
+    if let Err(err) = root_kill {
+        if err.kind() != std::io::ErrorKind::InvalidInput {
+            return Err(err);
+        }
+    }
+    Ok(if walked {
+        "killed child process tree"
+    } else {
+        "killed child process (descendants may have survived)"
+    })
+}
+
 /// Enforce a tripped guard against a std-spawned Cargo child: kill the tree,
 /// reap it, make sure the nested Cargo is gone, and return the diagnostic.
 pub(crate) fn teardown_std_child(
@@ -960,7 +949,26 @@ pub(crate) fn teardown_std_child(
     violation: &Violation,
 ) -> crate::core::SoldrError {
     let mut message = violation.message.clone();
-    match super::kill_cargo_process_tree(child) {
+    let inherited_group = crate::platform::host::facts::os()
+        != crate::platform::host::facts::HostOs::Windows
+        && crate::core::EnvKey::SoldrInternalInheritProcessGroup
+            .get_os()
+            .is_some();
+    let kill_result = if inherited_group {
+        kill_inherited_group_tree(child, violation)
+    } else {
+        let result = super::kill_cargo_process_tree(child);
+        NestedCargoGuard::kill_nested_if_alive(violation);
+        NestedCargoGuard::kill_pid_if_matching(
+            violation.hazard.phase_pid,
+            violation.phase_start_token,
+        );
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+        }
+        result
+    };
+    match kill_result {
         Ok(detail) => message.push_str(&format!("; {detail}")),
         Err(err) => message.push_str(&format!("; kill failed: {err}")),
     }

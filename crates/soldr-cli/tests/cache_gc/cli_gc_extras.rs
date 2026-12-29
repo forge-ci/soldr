@@ -3,7 +3,6 @@ use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
-use std::process::Command;
 
 // ---------------------------------------------------------------------------
 // Issue #323 — soldr gc cargo / gc locations / gc sweep coverage.
@@ -11,7 +10,7 @@ use std::process::Command;
 
 #[test]
 fn gc_cargo_help_lists_max_flags_and_dry_run() {
-    let output = Command::new(common::soldr_bin())
+    let output = common::isolated_soldr_command()
         .args(["gc", "cargo", "--help"])
         .output()
         .expect("failed to run soldr gc cargo --help");
@@ -41,7 +40,7 @@ fn gc_cargo_help_lists_max_flags_and_dry_run() {
 
 #[test]
 fn gc_cargo_rejects_unknown_flag() {
-    let output = Command::new(common::soldr_bin())
+    let output = common::isolated_soldr_command()
         .args(["gc", "cargo", "--bogus-flag"])
         .output()
         .expect("failed to run soldr gc cargo --bogus-flag");
@@ -56,9 +55,16 @@ fn gc_cargo_rejects_unknown_flag() {
 #[test]
 fn gc_locations_json_emits_valid_schema_even_without_caches() {
     let cache_root = unique_temp_dir("gc-locations-json");
-    let output = Command::new(common::soldr_bin())
+    let sandbox_cargo_home = cache_root.join("cargo-home");
+    let sandbox_rustup_home = cache_root.join("rustup-home");
+    let sandbox_home = cache_root.join("home");
+    let output = common::isolated_soldr_command()
         .args(["gc", "locations", "--json"])
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
+        .env_key(soldr_cli::core::EnvKey::Home, &sandbox_home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &sandbox_home)
         // Disable auto-GC so the test isn't affected by background work.
         .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .output()
@@ -136,10 +142,17 @@ fn gc_locations_json_emits_valid_schema_even_without_caches() {
 fn gc_sweep_no_cargo_dry_run_runs_end_to_end_without_changes() {
     let cache_root = unique_temp_dir("gc-sweep-dryrun");
     let target = seed_gc_candidate(&cache_root, "sweep-dryrun");
+    let sandbox_cargo_home = cache_root.join("cargo-home");
+    let sandbox_rustup_home = cache_root.join("rustup-home");
+    let sandbox_home = cache_root.join("home");
 
-    let output = Command::new(common::soldr_bin())
+    let output = common::isolated_soldr_command()
         .args(["gc", "sweep", "--no-cargo-gc", "--dry-run", "--json"])
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
+        .env_key(soldr_cli::core::EnvKey::Home, &sandbox_home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &sandbox_home)
         .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .output()
         .expect("failed to run soldr gc sweep --no-cargo-gc --dry-run --json");

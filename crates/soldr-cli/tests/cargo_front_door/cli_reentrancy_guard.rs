@@ -343,46 +343,122 @@ fn a_direct_cargo_child_is_outside_the_entry_guard_boundary() {
 
 #[test]
 fn lint_extra_edge_allows_rust_tools_from_front_door_only() {
-    for (role, args, allowed) in [
+    let cases = [
         ("front-door", ["cargo", "--version"], true),
         ("front-door", ["rustup", "--version"], true),
         ("front-door", ["lint", "--help"], false),
         ("broker", ["cargo", "--version"], false),
-    ] {
-        let output = guarded_soldr()
-            .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
-            .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
-            .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
-            .args(args)
-            .output()
-            .expect("spawn soldr");
-        assert_eq!(
-            output.status.success(),
-            allowed,
-            "{role} {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    ];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .into_iter()
+            .map(|(role, args, allowed)| {
+                scope.spawn(move || {
+                    let output = guarded_soldr()
+                        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+                        .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
+                        .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
+                        .args(args)
+                        .output()
+                        .expect("spawn soldr");
+                    assert_eq!(
+                        output.status.success(),
+                        allowed,
+                        "{role} {args:?}: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("reentrancy rust-tools case panicked");
+        }
+    });
 }
 
 #[test]
 fn lint_extra_edge_allows_dylint_from_front_door_only() {
     let empty = kernal_api::fs::TemporaryDirectory::new().expect("empty working directory");
-    for (role, args, allowed) in [
+    let empty_path = empty.path();
+    // Place a stub `cargo-dylint` matching the pinned version on PATH so an
+    // allowed `soldr dylint list` exercises the guard without downloading
+    // `cargo-dylint` from GitHub.
+    let bin_dir = empty_path.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let fake_dylint = common::fake_script_path(&bin_dir, "cargo-dylint");
+    let dylint_version = soldr_cli::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .expect("cargo-dylint must have a registry pin");
+    let fake_body = if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        format!(
+            "@echo off\n\
+             if \"%~1\"==\"--version\" (\n\
+               echo cargo-dylint {dylint_version}\n\
+               exit /b 0\n\
+             )\n\
+             if \"%~2\"==\"--version\" (\n\
+               echo cargo-dylint {dylint_version}\n\
+               exit /b 0\n\
+             )\n\
+             exit /b 0\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"${{1:-}}\" = \"--version\" ] || [ \"${{2:-}}\" = \"--version\" ]; then\n\
+               echo 'cargo-dylint {dylint_version}'\n\
+               exit 0\n\
+             fi\n\
+             exit 0\n"
+        )
+    };
+    common::write_fake_script(&fake_dylint, &fake_body);
+    let path_env = std::env::join_paths(
+        std::iter::once(bin_dir).chain(std::env::split_paths(&common::isolated_test_path())),
+    )
+    .expect("join PATH");
+    let cache_dir = empty_path.join("cache");
+    let home_dir = empty_path.join("home");
+
+    let cases = [
         ("front-door", ["dylint", "prepare"], true),
         ("front-door", ["dylint", "list"], true),
         ("broker", ["dylint", "prepare"], false),
-    ] {
-        let output = guarded_soldr()
-            .current_dir(empty.path())
-            .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
-            .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
-            .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
-            .args(args)
-            .output()
-            .expect("spawn soldr");
-        let rejected = String::from_utf8_lossy(&output.stderr)
-            .contains("rejected unsanctioned Soldr re-entrancy");
-        assert_ne!(rejected, allowed, "{role} {args:?}");
-    }
+    ];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .into_iter()
+            .map(|(role, args, allowed)| {
+                let path_env = path_env.clone();
+                let cache_dir = cache_dir.clone();
+                let home_dir = home_dir.clone();
+                scope.spawn(move || {
+                    let output = guarded_soldr()
+                        .current_dir(empty_path)
+                        .env_key(soldr_cli::core::EnvKey::Path, &path_env)
+                        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_dir)
+                        .env_key(soldr_cli::core::EnvKey::SoldrHome, &home_dir)
+                        .env_key(soldr_cli::core::EnvKey::Home, &home_dir)
+                        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_dir)
+                        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+                        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+                        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+                        .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
+                        .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
+                        .args(args)
+                        .output()
+                        .expect("spawn soldr");
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let rejected = stderr.contains("rejected unsanctioned Soldr re-entrancy");
+                    assert_ne!(rejected, allowed, "{role} {args:?}: {stderr}");
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("reentrancy dylint case panicked");
+        }
+    });
 }
