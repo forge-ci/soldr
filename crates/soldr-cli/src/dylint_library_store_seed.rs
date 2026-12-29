@@ -21,6 +21,55 @@ fn library_names(libraries: &[PathBuf]) -> BTreeSet<String> {
         .collect()
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta))
+}
+
+fn is_build_dir_fingerprint_dir(dir: &Path) -> bool {
+    dir.file_name() == Some(std::ffi::OsStr::new("fingerprint"))
+        && dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            == Some(std::ffi::OsStr::new("build"))
+}
+
+fn donor_cargo_lock_paths(
+    store: &Path,
+    toolchain: &str,
+    allow_modern_layout: bool,
+) -> Vec<PathBuf> {
+    let mut locks = BTreeSet::new();
+    let legacy_dir = store.join(toolchain);
+    if is_real_dir(&legacy_dir) {
+        let lock = legacy_dir.join("release/.cargo-lock");
+        if lock.is_file() {
+            locks.insert(lock);
+        }
+    }
+    if allow_modern_layout {
+        if let Ok(entries) = std::fs::read_dir(store) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                let subdir = entry.path();
+                if !is_real_dir(&subdir) {
+                    continue;
+                }
+                let lock = subdir.join("release/.cargo-lock");
+                if lock.is_file() {
+                    locks.insert(lock);
+                }
+            }
+        }
+    }
+    locks.into_iter().collect()
+}
+
 fn candidate_names(store: &Path, toolchain: &str) -> BTreeSet<String> {
     if let Ok(entries) = std::fs::read_dir(store.join(LIBRARIES)) {
         return entries
@@ -29,16 +78,32 @@ fn candidate_names(store: &Path, toolchain: &str) -> BTreeSet<String> {
             .collect();
     }
     // Existing stores predate the manifest. Their stamped cdylibs identify lints.
-    std::fs::read_dir(store.join(toolchain).join("release"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
+    let mut names = BTreeSet::new();
+    let mut release_dirs = vec![store.join(toolchain).join("release")];
+    if let Ok(entries) = std::fs::read_dir(store) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if is_real_dir(&path) {
+                release_dirs.push(path.join("release"));
+            }
+        }
+    }
+    for release_dir in release_dirs {
+        for entry in std::fs::read_dir(release_dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let (name, _) = name.split_once('@')?;
-            Some(name.strip_prefix("lib").unwrap_or(name).to_owned())
-        })
-        .collect()
+            if let Some((stem, _)) = name.split_once('@') {
+                names.insert(stem.strip_prefix("lib").unwrap_or(stem).to_owned());
+            }
+        }
+    }
+    names
 }
 
 pub(super) fn seed_store(
@@ -51,6 +116,7 @@ pub(super) fn seed_store(
     if store.exists() {
         return Ok(());
     }
+    let channel = super::normalize_store_channel(channel, triple);
     let toolchain = format!("{channel}-{triple}");
     let prefix = format!("{toolchain}-");
     let legacy_prefix = format!("{channel}-");
@@ -59,14 +125,16 @@ pub(super) fn seed_store(
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        let target_aware = name.starts_with(&prefix);
         let legacy = name
             .strip_prefix(&legacy_prefix)
             .is_some_and(|key| key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        if !entry.file_type()?.is_dir() || !(name.starts_with(&prefix) || legacy) {
+        if !entry.file_type()?.is_dir() || !(target_aware || legacy) {
             continue;
         }
         let path = entry.path();
-        if !path.join(&toolchain).is_dir() {
+        let lock_paths = donor_cargo_lock_paths(&path, &toolchain, target_aware);
+        if lock_paths.is_empty() {
             continue;
         }
         let shared = candidate_names(&path, &toolchain)
@@ -75,23 +143,36 @@ pub(super) fn seed_store(
         let modified = std::fs::metadata(path.join(".last-used"))
             .or_else(|_| path.metadata())?
             .modified()?;
-        candidates.push((shared, modified, path));
+        candidates.push((shared, modified, path, lock_paths));
     }
     candidates.sort_by(|a, b| b.cmp(a));
-    for (_, _, source) in candidates {
-        // Never snapshot a live build writer. This is deliberately nonblocking.
-        let release_dir = source.join(&toolchain).join("release");
-        if !crate::cache_lib::cargo_lock::dir_has_any_cargo_lock(&release_dir) {
+    for (_, _, source, lock_paths) in candidates {
+        // Never snapshot a live build writer. Lock every target dir inside the
+        // donor store non-blockingly before copying.
+        let mut lock_guards = Vec::with_capacity(lock_paths.len());
+        let mut all_locked = true;
+        for lock_path in &lock_paths {
+            let Ok(lock) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path)
+            else {
+                all_locked = false;
+                break;
+            };
+            let Ok(guard) = kernal_api::platform::fs::try_lock_exclusive_owned(lock) else {
+                all_locked = false;
+                break;
+            };
+            lock_guards.push(guard);
+        }
+        if !all_locked {
             continue;
         }
-        let Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_lock_guard)) =
-            crate::cache_lib::cargo_lock::probe_dir_shallow(&release_dir)
-        else {
-            continue;
-        };
         let staging = kernal_api::fs::TemporaryDirectory::in_directory(root, ".seed-")?;
         copy_tree(&source, staging.path(), &source, store)?;
         std::fs::rename(staging.path(), store)?;
+        drop(lock_guards);
         return Ok(());
     }
     Ok(())
@@ -109,21 +190,29 @@ fn copy_tree(
         // Script output can contain absolute donor paths (for example native
         // link-search directories). Reuse the executable, but rerun the script
         // so its output describes this store before dependent units are reused.
-        if source
+        // Scrub both legacy `.fingerprint/<pkg>/run-build-script-*` and Cargo
+        // `build-dir-new-layout` `build/<pkg>/<hash>/fingerprint/run-build-script-*`
+        // (LINT-05 / soldr#5767).
+        let in_fingerprint_dir = source
             .parent()
             .is_some_and(|parent| parent.file_name() == Some(std::ffi::OsStr::new(".fingerprint")))
+            || is_build_dir_fingerprint_dir(source);
+        if in_fingerprint_dir
             && name
                 .to_str()
                 .is_some_and(|name| name.starts_with("run-build-script-"))
         {
             continue;
         }
-        // Backlinks/recency belong to the new key; locks and incremental
-        // state cannot be reused. Links must stay inside the source store.
-        if matches!(
-            name.to_str(),
-            Some(".soldr-links" | ".soldr-libraries" | ".last-used" | "incremental")
-        ) || crate::cache_lib::cargo_lock::is_cargo_lock_file_name(&name).is_some()
+        // Backlinks/recency belong to the new key; locks, retiring variants,
+        // and incremental state cannot be reused. Links must stay inside the
+        // source store.
+        if name.to_str().is_some_and(|name| {
+            matches!(
+                name,
+                ".soldr-links" | ".soldr-libraries" | ".last-used" | "incremental"
+            ) || name.starts_with(crate::cache_lib::dylint_libraries_gc::RETIRING_VARIANT_PREFIX)
+        }) || crate::cache_lib::cargo_lock::is_cargo_lock_file_name(&name).is_some()
         {
             continue;
         }

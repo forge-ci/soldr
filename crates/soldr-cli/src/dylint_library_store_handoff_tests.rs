@@ -14,6 +14,7 @@ fn lease(store: &Path, libraries: usize) -> LibraryStoreKeyLease {
         libraries,
         exclusive: true,
         store: store.to_path_buf(),
+        pending_stamps: Vec::new(),
     }
 }
 
@@ -197,6 +198,7 @@ fn exclusive_handoff_advertises_parent_store_lock_until_released_and_shared_does
         libraries: 1,
         exclusive: false,
         store: store.clone(),
+        pending_stamps: Vec::new(),
     };
     let mut cmd_sh = Command::new("cargo");
     let handoff_sh = LeaseHandoff::start(shared_lease, &mut cmd_sh);

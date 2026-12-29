@@ -27,6 +27,7 @@ async fn ready_checks_run_while_another_targets_preparation_is_pending() {
         concurrency: 1,
         max_cross_targets: 2,
         max_dylint_steps: 2,
+        per_lane_cargo_build_jobs: None,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -136,6 +137,7 @@ fn a_full_dylint_allowance_holds_back_dylint_but_not_clippy() {
         concurrency: 3,
         max_cross_targets: 3,
         max_dylint_steps: 1,
+        per_lane_cargo_build_jobs: None,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -303,6 +305,7 @@ async fn attestation_runs_cross_target_steps_concurrently() {
         concurrency: 2,
         max_cross_targets: 2,
         max_dylint_steps: 2,
+        per_lane_cargo_build_jobs: None,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -447,6 +450,7 @@ async fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
             concurrency: 2,
             max_cross_targets: 2,
             max_dylint_steps: 2,
+            per_lane_cargo_build_jobs: None,
             prune_ephemeral_targets: prune_enabled,
             verbose_progress: false,
         };
@@ -565,6 +569,7 @@ async fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_s
         concurrency: 4,
         max_cross_targets: 2,
         max_dylint_steps: 2,
+        per_lane_cargo_build_jobs: None,
         prune_ephemeral_targets: true,
         verbose_progress: false,
     };
@@ -824,6 +829,7 @@ async fn batched_step_waits_for_all_prep_targets_before_launching() {
         concurrency: 2,
         max_cross_targets: 2,
         max_dylint_steps: 2,
+        per_lane_cargo_build_jobs: None,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -998,5 +1004,95 @@ fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_carg
     assert_eq!(outcome.results[0].evidence_key, derivation.key);
     assert!(
         String::from_utf8_lossy(&outcome.results[0].output).contains("inputs match a passing run")
+    );
+}
+
+/// LINT-02 (soldr#5767): concurrent lint lanes must bound per-lane
+/// `CARGO_BUILD_JOBS` to `max(2, compile_slots / active_lanes)` while
+/// preserving single-lane defaults and explicit `CARGO_BUILD_JOBS` / `-j`
+/// overrides, and local high-vCPU hosts must cap unbounded cross-target
+/// fan-out.
+#[test]
+fn lint_02_parallel_lanes_bound_per_lane_cargo_build_jobs_and_respect_overrides() {
+    let plain_args = vec!["clippy".to_string(), "--workspace".to_string()];
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(1, 64, None, &plain_args),
+        None,
+        "single-lane wave must not inject CARGO_BUILD_JOBS"
+    );
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(8, 64, None, &plain_args),
+        Some(8)
+    );
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(12, 64, None, &plain_args),
+        Some(5)
+    );
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(12, 16, None, &plain_args),
+        Some(2),
+        "per-lane jobs must keep a floor of 2"
+    );
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(8, 64, Some("16"), &plain_args),
+        None,
+        "explicit CARGO_BUILD_JOBS env must be preserved"
+    );
+    for explicit_args in [
+        vec!["clippy".into(), "-j".into(), "4".into()],
+        vec!["clippy".into(), "-j4".into()],
+        vec!["clippy".into(), "--jobs".into(), "4".into()],
+        vec!["clippy".into(), "--jobs=4".into()],
+        vec![
+            "dylint".into(),
+            "--all".into(),
+            "--".into(),
+            "-j".into(),
+            "4".into(),
+        ],
+    ] {
+        assert_eq!(
+            compute_per_lane_cargo_build_jobs(8, 64, None, &explicit_args),
+            None,
+            "explicit jobs flag must be preserved: {explicit_args:?}"
+        );
+    }
+
+    // Applying to a child command injects CARGO_BUILD_JOBS unless already set or explicit.
+    let mut cmd = Command::new("soldr");
+    apply_per_lane_cargo_build_jobs(&mut cmd, &plain_args, Some(5));
+    assert!(cmd.get_envs().any(|(k, v)| {
+        k == std::ffi::OsStr::new("CARGO_BUILD_JOBS") && v == Some(std::ffi::OsStr::new("5"))
+    }));
+
+    let mut preset = Command::new("soldr");
+    preset.env_key(crate::core::EnvKey::CargoBuildJobs, "11");
+    apply_per_lane_cargo_build_jobs(&mut preset, &plain_args, Some(5));
+    assert!(preset.get_envs().any(|(k, v)| {
+        k == std::ffi::OsStr::new("CARGO_BUILD_JOBS") && v == Some(std::ffi::OsStr::new("11"))
+    }));
+
+    // Unbounded local high-vCPU workstation caps cross-target fan-out at 8 while Forge Dell keeps concurrency.
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 12,
+            cpu_count: 64,
+            available_disk_bytes: Some(256 * GIB),
+            is_ci: false,
+            is_forge_dell: false,
+            explicit: None,
+        }),
+        DEFAULT_HIGH_VCPU_MAX_CROSS_TARGETS
+    );
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 12,
+            cpu_count: 64,
+            available_disk_bytes: Some(256 * GIB),
+            is_ci: false,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        12
     );
 }
