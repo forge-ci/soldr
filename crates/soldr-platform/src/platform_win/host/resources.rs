@@ -188,7 +188,7 @@ pub(crate) fn headroom_from_status(
     crate::host::pressure::MemoryHeadroom {
         available_bytes: Some(available),
         effective_memory_limit_bytes: effective_limit,
-        available_is_cgroup: false,
+        memory_boundary: crate::host::pressure::MemoryBoundary::UnboundedHost,
     }
 }
 

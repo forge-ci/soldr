@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::cache_lib::sqlite_open::WalReadWriteConn;
+use crate::cache_lib::sqlite_open::{into_io_error, WalBoundedConn, WalPolicy};
 
 use super::manifest::Manifest;
 use super::wire::Start;
@@ -30,24 +30,15 @@ pub(super) struct Lease {
     pub(super) workspace: PathBuf,
 }
 
-fn open_slots_db(db_path: &Path) -> io::Result<WalReadWriteConn> {
-    crate::cache_lib::sqlite_open::open_with_setup_or_recover(
+fn open_slots_db(db_path: &Path) -> io::Result<WalBoundedConn> {
+    crate::cache_lib::sqlite_open::open_wal_bounded_or_recover(
         db_path,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        WalPolicy::durable_default(),
         |db| {
-            db.execute_batch("PRAGMA synchronous=NORMAL;")?;
             let uv: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            let mode: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-            if uv == SLOTS_SCHEMA_VERSION && mode.eq_ignore_ascii_case("wal") {
+            if uv == SLOTS_SCHEMA_VERSION {
                 return Ok(());
-            }
-            let page_count: i64 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
-            if page_count == 0 {
-                db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
-            }
-            if !mode.eq_ignore_ascii_case("wal") {
-                let _switched: String =
-                    db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
             }
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS slots (
@@ -64,7 +55,7 @@ fn open_slots_db(db_path: &Path) -> io::Result<WalReadWriteConn> {
             Ok(())
         },
     )
-    .map_err(io::Error::other)
+    .map_err(into_io_error)
 }
 
 fn commit_slot_assignment(
@@ -121,34 +112,34 @@ impl Lease {
         let repo = manifest.repository();
         // Step 1 (soldr#5082): short write txn cleans interrupted builds and
         // commits immediately on affinity hit without any filesystem I/O.
-        let fast_hit: Option<(i64, String)> = crate::cache_lib::sqlite_open::retry_write_txn(
-            &db,
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |tx| {
-                tx.execute_batch(
-                    "DELETE FROM slots WHERE generation IN (
-                       SELECT slots.generation FROM slots JOIN builds ON builds.slot_id = slots.id
-                       WHERE builds.finished IS NULL
-                     );
-                     UPDATE builds SET finished = unixepoch() WHERE finished IS NULL;",
-                )?;
-                tx.execute("DELETE FROM slots WHERE id > ?1", [limit])?;
-                let affinity: Option<(i64, String)> = tx
-                    .query_row(
-                        "SELECT id, generation FROM slots WHERE user_id = ?1 AND repository = ?2",
-                        params![user, repo],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()?;
-                if let Some((slot, generation)) = affinity {
-                    commit_slot_assignment(tx, id, slot, &user, &repo, &generation)?;
-                    Ok(Some((slot, generation)))
-                } else {
-                    Ok(None)
-                }
-            },
-        )
-        .map_err(io::Error::other)?;
+        let fast_hit: Option<(i64, String)> = db
+            .write_txn(
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+                |tx| {
+                    tx.execute_batch(
+                        "DELETE FROM slots WHERE generation IN (
+                           SELECT slots.generation FROM slots JOIN builds ON builds.slot_id = slots.id
+                           WHERE builds.finished IS NULL
+                         );
+                         UPDATE builds SET finished = unixepoch() WHERE finished IS NULL;",
+                    )?;
+                    tx.execute("DELETE FROM slots WHERE id > ?1", [limit])?;
+                    let affinity: Option<(i64, String)> = tx
+                        .query_row(
+                            "SELECT id, generation FROM slots WHERE user_id = ?1 AND repository = ?2",
+                            params![user, repo],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((slot, generation)) = affinity {
+                        commit_slot_assignment(tx, id, slot, &user, &repo, &generation)?;
+                        Ok(Some((slot, generation)))
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )
+            .map_err(into_io_error)?;
 
         let (slot, generation) = if let Some(hit) = fast_hit {
             hit
@@ -158,8 +149,7 @@ impl Lease {
             check_space()?;
             let prepared_generation = create_generation(root, manifest)?;
             let mut slot_choice_err: Option<io::Error> = None;
-            let assigned = crate::cache_lib::sqlite_open::retry_write_txn(
-                &db,
+            let assigned = db.write_txn(
                 crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
                 |tx| {
                     let affinity: Option<(i64, String)> = tx
@@ -194,7 +184,7 @@ impl Lease {
                 }
                 Err(err) => {
                     let _ = fs::remove_dir(root.join(&prepared_generation));
-                    return Err(io::Error::other(err));
+                    return Err(into_io_error(err));
                 }
             };
             if !used_prepared {
@@ -235,7 +225,7 @@ impl Lease {
             }
             Ok(())
         })
-        .map_err(io::Error::other)
+        .map_err(into_io_error)
     }
 
     /// Consume this active lease and record its completion (soldr#5130).
@@ -301,7 +291,14 @@ fn create_generation(root: &Path, manifest: &Manifest) -> io::Result<String> {
 
 fn reserve_space(root: &Path, reserve: u64) -> io::Result<()> {
     // Reflinks make the seed cheap, but each compile can dirty private blocks.
-    let available = kernal_api::platform::resources::available_space(root)?;
+    // On Btrfs, apply a conservative 3/4 headroom factor for DUP metadata
+    // chunks so slot allocation stops before metadata ENOSPC (soldr#5833).
+    let raw_available = kernal_api::platform::resources::available_space(root)?;
+    let available = if soldr_platform::fs::page_cache::is_btrfs_path(root) {
+        raw_available.saturating_mul(3) / 4
+    } else {
+        raw_available
+    };
     if available < reserve {
         return Err(io::Error::other(format!(
             "remote slot allocation needs {reserve} bytes of free disk headroom; {available} available"

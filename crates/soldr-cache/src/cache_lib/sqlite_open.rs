@@ -14,10 +14,227 @@
 
 use kernal_api::log::tracing;
 use rusqlite::{Connection, OpenFlags, Params, Row, Statement, Transaction, TransactionBehavior};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+pub use soldr_platform::fs::page_cache::try_set_nocow_on_empty_dir_or_file;
+
+/// Bounded non-blocking PASSIVE auto-checkpoint threshold in WAL pages
+/// (~8 MiB at SQLite's 4 KiB default page size, soldr#5768 T6-1, soldr#5833).
+pub const WAL_AUTOCHECKPOINT_PAGES: u32 = 2_000;
+
+/// Upper bound on SQLite `-wal` file size retained after reset/truncation
+/// (16 MiB, soldr#5768 T6-2, soldr#5833).
+pub const WAL_JOURNAL_SIZE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Durability policy for a bounded WAL SQLite connection (soldr#5833, Adv-6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalDurability {
+    /// Safe WAL durability (`PRAGMA synchronous=NORMAL`). Required for
+    /// lease/catalog databases and whenever `DurabilityMode::Strict` is active.
+    Normal,
+    /// Disposable telemetry-only fast path (`PRAGMA synchronous=OFF` when
+    /// `DurabilityMode::current() != DurabilityMode::Strict`; automatically
+    /// promoted to `NORMAL` under `DurabilityMode::Strict`).
+    DisposableAsync,
+}
+
+/// Typed WAL pragma contract enforced by [`WalBoundedConn`] and centralized
+/// openers (soldr#5833, ST-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalPolicy {
+    pub durability: WalDurability,
+    pub autocheckpoint_pages: NonZeroU32,
+    pub journal_size_limit_bytes: NonZeroU64,
+    pub mmap_size_bytes: Option<i64>,
+}
+
+impl WalPolicy {
+    /// Default durable WAL policy (`synchronous=NORMAL`, `wal_autocheckpoint=2000`,
+    /// `journal_size_limit=16 MiB`, `NO_CKPT_ON_CLOSE=true`).
+    #[must_use]
+    pub const fn durable_default() -> Self {
+        Self {
+            durability: WalDurability::Normal,
+            autocheckpoint_pages: NonZeroU32::new(WAL_AUTOCHECKPOINT_PAGES).unwrap(),
+            journal_size_limit_bytes: NonZeroU64::new(WAL_JOURNAL_SIZE_LIMIT_BYTES).unwrap(),
+            mmap_size_bytes: None,
+        }
+    }
+
+    /// Disposable telemetry WAL policy (`synchronous=OFF` unless
+    /// `DurabilityMode::Strict`, `wal_autocheckpoint=2000`,
+    /// `journal_size_limit=16 MiB`, `NO_CKPT_ON_CLOSE=true`).
+    #[must_use]
+    pub const fn disposable_telemetry(mmap_size_bytes: Option<i64>) -> Self {
+        Self {
+            durability: WalDurability::DisposableAsync,
+            autocheckpoint_pages: NonZeroU32::new(WAL_AUTOCHECKPOINT_PAGES).unwrap(),
+            journal_size_limit_bytes: NonZeroU64::new(WAL_JOURNAL_SIZE_LIMIT_BYTES).unwrap(),
+            mmap_size_bytes,
+        }
+    }
+
+    /// Effective `PRAGMA synchronous` value for the current process durability
+    /// mode: never returns `OFF` under `DurabilityMode::Strict` or
+    /// [`WalDurability::Normal`].
+    #[must_use]
+    pub fn effective_synchronous_pragma(self) -> &'static str {
+        use soldr_platform::durability::DurabilityMode;
+        match self.durability {
+            WalDurability::Normal => "NORMAL",
+            WalDurability::DisposableAsync => {
+                if DurabilityMode::current() == DurabilityMode::Strict {
+                    "NORMAL"
+                } else {
+                    "OFF"
+                }
+            }
+        }
+    }
+}
+
+/// Apply bounded WAL connection-local pragmas and `NO_CKPT_ON_CLOSE` (including
+/// under `DurabilityMode::Strict`, soldr#5833 Adv-6.2 / Adv-6.5).
+pub fn apply_wal_bounds(conn: &Connection, policy: WalPolicy) -> rusqlite::Result<()> {
+    let sync = policy.effective_synchronous_pragma();
+    let autockpt = policy.autocheckpoint_pages.get();
+    let journal_limit = policy.journal_size_limit_bytes.get();
+    conn.execute_batch(&format!(
+        "PRAGMA synchronous={sync}; \
+         PRAGMA wal_autocheckpoint={autockpt}; \
+         PRAGMA journal_size_limit={journal_limit};"
+    ))?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    if let Some(mmap_bytes) = policy.mmap_size_bytes {
+        let _ = conn.execute_batch(&format!("PRAGMA mmap_size={mmap_bytes};"));
+    }
+    Ok(())
+}
+
+/// Best-effort Btrfs `FS_NOCOW_FL` preparation for a newly created SQLite
+/// database file (soldr#5833, Adv-6.1).
+///
+/// Only touches the database file itself (never a shared parent directory that
+/// may contain CoW-reflinkable subtrees), creating a 0-byte file on Btrfs when
+/// absent and applying `FS_NOCOW_FL` before SQLite writes page 1. No-op on
+/// ext4, non-Linux platforms, or already-populated files.
+pub fn prepare_nocow_sqlite_path(db_path: &Path) -> bool {
+    if !soldr_platform::fs::page_cache::is_btrfs_path(db_path) {
+        return false;
+    }
+    if !db_path.exists() {
+        if let Some(parent) = db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(db_path);
+    }
+    try_set_nocow_on_empty_dir_or_file(db_path)
+}
+
+/// Strong-typed bounded WAL SQLite connection (soldr#5833, ST-16).
+///
+/// Deliberately omits `Deref<Target = Connection>`, `DerefMut`, `execute`, and
+/// `execute_batch` so callers cannot bypass [`Self::write_txn`] (`BEGIN
+/// IMMEDIATE` + busy retry) or sabotage bounded WAL pragmas
+/// (`wal_autocheckpoint`, `journal_size_limit`, `NO_CKPT_ON_CLOSE`).
+/// Constructible only through [`open_wal_bounded`],
+/// [`open_wal_bounded_or_recover`], or [`open_wal_bounded_in_memory`].
+#[derive(Debug)]
+pub struct WalBoundedConn {
+    conn: Connection,
+    policy: WalPolicy,
+}
+
+impl WalBoundedConn {
+    /// Policy enforced on this connection.
+    #[must_use]
+    pub const fn policy(&self) -> WalPolicy {
+        self.policy
+    }
+
+    pub fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.conn.query_row(sql, params, f)
+    }
+
+    pub fn prepare(&self, sql: &str) -> rusqlite::Result<Statement<'_>> {
+        self.conn.prepare(sql)
+    }
+
+    pub fn prepare_cached(&self, sql: &str) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        self.conn.prepare_cached(sql)
+    }
+
+    /// Update this connection's `busy_timeout`.
+    pub fn set_busy_timeout(&self, timeout: Duration) -> rusqlite::Result<()> {
+        self.conn.busy_timeout(timeout)
+    }
+
+    /// Execute `op` inside a read-only `BEGIN DEFERRED` snapshot transaction,
+    /// releasing the snapshot via an RAII `ROLLBACK;` guard on normal return or
+    /// panic unwind.
+    pub fn with_read_snapshot<T>(
+        &self,
+        op: impl FnOnce(&Self) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        struct ReadSnapshotGuard<'a>(&'a Connection);
+        impl Drop for ReadSnapshotGuard<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.execute_batch("ROLLBACK;");
+            }
+        }
+        self.conn.execute_batch("BEGIN DEFERRED;")?;
+        let _guard = ReadSnapshotGuard(&self.conn);
+        op(self)
+    }
+
+    /// Run a `BEGIN IMMEDIATE` write transaction with bounded exponential
+    /// backoff and jitter on transient `SQLITE_BUSY` / `SQLITE_LOCKED`.
+    pub fn write_txn<T>(
+        &self,
+        budget: Duration,
+        op: impl FnMut(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        retry_write_txn_conn(&self.conn, budget, op)
+    }
+
+    /// Run an idle-only non-blocking `PRAGMA wal_checkpoint(PASSIVE)`,
+    /// yielding immediately if `should_yield()` returns `true`.
+    pub fn idle_wal_checkpoint_passive(
+        &self,
+        should_yield: &dyn Fn() -> bool,
+    ) -> rusqlite::Result<bool> {
+        if should_yield() {
+            return Ok(false);
+        }
+        let _busy: i32 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))?;
+        Ok(true)
+    }
+
+    pub(super) fn as_connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_raw_connection_for_test(&self) -> &Connection {
+        &self.conn
+    }
+}
 
 /// Strictly read-only SQLite connection returned by [`open_read_only`]
 /// (soldr#5130).
@@ -402,15 +619,40 @@ pub const IDLE_WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 /// never stalled behind a `TRUNCATE` checkpoint.
 const IDLE_WAL_TRUNCATE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 
+/// True when the on-disk SQLite file header (`bytes 18..=19`) declares WAL
+/// format version `(2, 2)`. Non-WAL rollback-journal databases (`(1, 1)`)
+/// return `false` even if an orphan `-wal` sidecar sits alongside them.
+fn db_header_is_wal(db_path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(db_path) else {
+        return false;
+    };
+    let mut header = [0_u8; 20];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    header.starts_with(b"SQLite format 3\0") && header[18] == 2 && header[19] == 2
+}
+
+/// Interpret the `(busy, log_frames, checkpointed)` triple returned by
+/// `PRAGMA wal_checkpoint(TRUNCATE)` (soldr#5833, Adv-6.3).
+///
+/// Non-WAL databases return `(0, -1, -1)`; require `busy == 0`,
+/// `log_frames >= 0`, and `checkpointed == log_frames`.
+fn wal_checkpoint_truncate_succeeded(busy: i32, log_frames: i32, checkpointed: i32) -> bool {
+    busy == 0 && log_frames >= 0 && checkpointed == log_frames
+}
+
 /// Confirmed-idle WAL truncation boundary (soldr#5768, T6-2).
 ///
 /// The ONLY production site permitted to execute `PRAGMA wal_checkpoint(TRUNCATE)`
 /// (enforced by `state_store_tests::no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_truncate`).
 ///
-/// Immediately yields (`Ok(false)`) when `should_yield()` is true or the `-wal`
-/// sidecar is missing / at or below `max_bytes`. Uses a short 50 ms busy
-/// timeout so concurrent readers/writers are never blocked; busy contention
-/// yields cleanly as `Ok(false)`.
+/// Immediately yields (`Ok(false)`) when `should_yield()` is true, the DB is
+/// not in WAL format, or the `-wal` sidecar is missing / at or below
+/// `max_bytes`. Uses a short 50 ms busy timeout with `NO_CKPT_ON_CLOSE` so
+/// concurrent readers/writers are never blocked; busy contention yields
+/// cleanly as `Ok(false)`.
 pub fn idle_wal_truncate_if_oversized(
     db_path: &Path,
     max_bytes: u64,
@@ -427,11 +669,22 @@ pub fn idle_wal_truncate_if_oversized(
     if wal_len <= max_bytes {
         return Ok(false);
     }
+    if !db_header_is_wal(db_path) {
+        return Ok(false);
+    }
     let conn = match open_read_write(db_path, IDLE_WAL_TRUNCATE_BUSY_TIMEOUT) {
         Ok(conn) => conn,
         Err(error) if is_busy(&error) => return Ok(false),
         Err(error) => return Err(error),
     };
+    // soldr#5833 (Adv-6.3): configure NO_CKPT_ON_CLOSE BEFORE any yield check
+    // so yielding or returning on SQLITE_BUSY never triggers an implicit
+    // close-checkpoint at default `synchronous=FULL` on drop.
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    let _ = conn.execute_batch("PRAGMA synchronous=NORMAL;");
     if should_yield() {
         return Ok(false);
     }
@@ -442,7 +695,11 @@ pub fn idle_wal_truncate_if_oversized(
             row.get::<_, i32>(2)?,
         ))
     }) {
-        Ok((busy, _log_frames, _checkpointed)) => Ok(busy == 0),
+        Ok((busy, log_frames, checkpointed)) => Ok(wal_checkpoint_truncate_succeeded(
+            busy,
+            log_frames,
+            checkpointed,
+        )),
         Err(error) if is_busy(&error) => Ok(false),
         Err(error) => Err(error),
     }
@@ -466,6 +723,7 @@ pub fn open_in_memory_with_setup(
 /// [`open_wal_with_setup`] or [`open_with_setup`] so initialization is retried
 /// on `SQLITE_BUSY`.
 pub fn open_read_write(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
+    let _ = prepare_nocow_sqlite_path(path);
     #[expect(
         clippy::disallowed_methods,
         reason = "centralized SQLite read-write open boundary (RUST-036, soldr#4694)"
@@ -474,6 +732,77 @@ pub fn open_read_write(path: &Path, busy_timeout: Duration) -> rusqlite::Result<
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     conn.busy_timeout(busy_timeout)?;
     Ok(conn)
+}
+
+/// Open a WAL-mode SQLite database enforcing [`WalPolicy`] (`journal_mode=WAL`,
+/// `wal_autocheckpoint`, `journal_size_limit`, `NO_CKPT_ON_CLOSE`,
+/// `auto_vacuum=INCREMENTAL` on fresh DBs, and Btrfs `FS_NOCOW_FL`) both before
+/// and after `setup`, returning a strong-typed [`WalBoundedConn`] (soldr#5833).
+pub fn open_wal_bounded(
+    path: &Path,
+    busy_timeout: Duration,
+    policy: WalPolicy,
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<WalBoundedConn> {
+    let conn = open_with_setup(path, busy_timeout, |conn| {
+        apply_wal_bounds(conn, policy)?;
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            if page_count == 0 {
+                conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+            }
+            let _switched: String =
+                conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        }
+        setup(conn)?;
+        // Re-enforce bounds after user setup so setup cannot accidentally
+        // disable autocheckpoint, journal_size_limit, or NO_CKPT_ON_CLOSE.
+        apply_wal_bounds(conn, policy)
+    })?;
+    Ok(WalBoundedConn { conn, policy })
+}
+
+/// Open an in-memory bounded WAL connection for tests.
+pub fn open_wal_bounded_in_memory(
+    policy: WalPolicy,
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<WalBoundedConn> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
+    apply_wal_bounds(&conn, policy)?;
+    setup(&mut conn)?;
+    apply_wal_bounds(&conn, policy)?;
+    Ok(WalBoundedConn { conn, policy })
+}
+
+/// Open a disposable bounded WAL SQLite database with one-shot locked
+/// corruption quarantine-and-recreate, returning a strong-typed
+/// [`WalBoundedConn`] (soldr#5084, soldr#5833).
+pub fn open_wal_bounded_or_recover(
+    path: &Path,
+    busy_timeout: Duration,
+    policy: WalPolicy,
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<WalBoundedConn> {
+    let wrapped = open_with_setup_or_recover(path, busy_timeout, |conn| {
+        apply_wal_bounds(conn, policy)?;
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            if page_count == 0 {
+                conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+            }
+            let _switched: String =
+                conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        }
+        setup(conn)?;
+        apply_wal_bounds(conn, policy)
+    })?;
+    Ok(WalBoundedConn {
+        conn: wrapped.0,
+        policy,
+    })
 }
 
 /// Open a SQLite database read-write with `busy_timeout` and
@@ -499,7 +828,7 @@ pub fn open_wal_with_setup(
 ) -> rusqlite::Result<WalReadWriteConn> {
     open_with_setup(path, busy_timeout, |conn| {
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        apply_wal_bounds(conn, WalPolicy::durable_default())?;
         setup(conn)
     })
     .map(WalReadWriteConn)
@@ -590,6 +919,11 @@ fn open_and_probe(
     setup: &mut impl FnMut(&mut Connection) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<Connection> {
     open_with_setup(path, busy_timeout, |conn| {
+        // Apply connection-local bounded WAL defaults (wal_autocheckpoint=2000,
+        // journal_size_limit=16 MiB, NO_CKPT_ON_CLOSE=true) before probing so
+        // every store using open_with_setup_or_recover inherits W7 bounds
+        // automatically (soldr#5833, Adv-6.5).
+        apply_wal_bounds(conn, WalPolicy::durable_default())?;
         // Lightweight header/schema probe so a corrupt page-1 or torn WAL is
         // surfaced right at open before setup runs (soldr#5084).
         let _tables: i64 =
@@ -655,7 +989,7 @@ pub fn open_wal_with_setup_or_recover(
             let _switched: String =
                 conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         }
-        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        apply_wal_bounds(conn, WalPolicy::durable_default())?;
         setup(conn)
     })
 }

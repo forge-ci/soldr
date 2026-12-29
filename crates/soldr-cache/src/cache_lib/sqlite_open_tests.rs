@@ -415,3 +415,154 @@ fn classify_sqlite_error_handles_busy_corrupt_duplicate_column_and_io_wrapper() 
     assert!(!is_busy_io(&untyped));
     assert_eq!(classify_io_error(&untyped), None);
 }
+
+/// RED -> GREEN for soldr#5833 (ST-16 / Adv-6.2 / Adv-6.5):
+/// `WalBoundedConn` enforces `journal_mode=WAL`, `wal_autocheckpoint=2000`,
+/// `journal_size_limit=16 MiB`, `synchronous=NORMAL`, and `NO_CKPT_ON_CLOSE`
+/// even if user `setup` attempts to disable `wal_autocheckpoint` or set
+/// `synchronous=OFF`.
+#[test]
+fn wal_bounded_conn_enforces_wal_bounds_and_no_ckpt_on_close_after_setup() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let db_path = dir.path().join("bounded.sqlite3");
+    let conn = open_wal_bounded_or_recover(
+        &db_path,
+        DEFAULT_BUSY_TIMEOUT,
+        WalPolicy::durable_default(),
+        |raw| {
+            // Adversarial setup attempting to weaken bounds.
+            raw.execute_batch(
+                "PRAGMA wal_autocheckpoint = 0; \
+                 PRAGMA journal_size_limit = -1; \
+                 PRAGMA synchronous = OFF; \
+                 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER);",
+            )?;
+            raw.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                false,
+            )?;
+            Ok(())
+        },
+    )
+    .expect("open bounded");
+
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    let autockpt: i64 = conn
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .expect("wal_autocheckpoint");
+    let journal_limit: i64 = conn
+        .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+        .expect("journal_size_limit");
+    let sync_level: i64 = conn
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .expect("synchronous");
+    let auto_vacuum: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .expect("auto_vacuum");
+    let no_ckpt_on_close = conn
+        .as_raw_connection_for_test()
+        .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+        .expect("db_config");
+
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    assert_eq!(autockpt, i64::from(WAL_AUTOCHECKPOINT_PAGES));
+    assert_eq!(journal_limit, WAL_JOURNAL_SIZE_LIMIT_BYTES as i64);
+    assert_eq!(
+        sync_level, 1,
+        "WalDurability::Normal must enforce synchronous=NORMAL (1)"
+    );
+    assert_eq!(
+        auto_vacuum, 2,
+        "fresh DB must enable auto_vacuum=INCREMENTAL (2)"
+    );
+    assert!(no_ckpt_on_close, "NO_CKPT_ON_CLOSE must be enabled");
+
+    conn.write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+        tx.execute("INSERT INTO kv(k, v) VALUES('a', 1)", [])?;
+        Ok(())
+    })
+    .expect("write_txn");
+    let v: i64 = conn
+        .query_row("SELECT v FROM kv WHERE k = 'a'", [], |r| r.get(0))
+        .expect("read back");
+    assert_eq!(v, 1);
+}
+
+/// RED -> GREEN for soldr#5833 (Adv-6.3):
+/// 1. On a non-WAL database with an orphan `-wal` file, SQLite returns
+///    `(0, -1, -1)` from `PRAGMA wal_checkpoint(TRUNCATE)`;
+///    `idle_wal_truncate_if_oversized` must return `Ok(false)`, not `Ok(true)`.
+/// 2. Yielding after open must NOT trigger an implicit close-checkpoint
+///    (`NO_CKPT_ON_CLOSE` is set before the yield check).
+#[test]
+fn idle_wal_truncate_rejects_non_wal_and_does_not_checkpoint_on_yield() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+
+    // Direct check for SQLite's `(0, -1, -1)` non-WAL checkpoint result.
+    assert!(!wal_checkpoint_truncate_succeeded(0, -1, -1));
+    assert!(!wal_checkpoint_truncate_succeeded(1, 10, 5));
+    assert!(!wal_checkpoint_truncate_succeeded(0, 10, 9));
+    assert!(wal_checkpoint_truncate_succeeded(0, 0, 0));
+    assert!(wal_checkpoint_truncate_succeeded(0, 10, 10));
+
+    // Case 1: rollback-journal (non-WAL) DB with oversized orphan `-wal`.
+    let non_wal_path = dir.path().join("rollback.sqlite3");
+    {
+        let conn = open_read_write(&non_wal_path, DEFAULT_BUSY_TIMEOUT).expect("open");
+        conn.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE t (x INTEGER);")
+            .expect("init rollback db");
+    }
+    std::fs::write(sidecar_path(&non_wal_path, "-wal"), vec![0u8; 4096]).expect("orphan wal");
+    let truncated = idle_wal_truncate_if_oversized(&non_wal_path, 1024, &|| false)
+        .expect("non-WAL truncate should not error");
+    assert!(
+        !truncated,
+        "non-WAL DB returning (0, -1, -1) must report Ok(false), not Ok(true)"
+    );
+
+    // Case 2: yielding right after open (second `should_yield()` call)
+    // must not run a close-checkpoint on drop.
+    let wal_db_path = dir.path().join("yield_no_ckpt.sqlite3");
+    let wal_path = sidecar_path(&wal_db_path, "-wal");
+    {
+        let writer = open_wal_with_setup(&wal_db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch(
+                "PRAGMA wal_autocheckpoint = 0; \
+                 CREATE TABLE blob_t (k INTEGER PRIMARY KEY, v BLOB);",
+            )
+        })
+        .expect("open writer");
+        let payload = vec![0xCD_u8; 4096];
+        writer
+            .write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+                for i in 0..32_i64 {
+                    tx.execute(
+                        "INSERT INTO blob_t(k, v) VALUES(?1, ?2)",
+                        rusqlite::params![i, payload.as_slice()],
+                    )?;
+                }
+                Ok(())
+            })
+            .expect("write wal");
+        // Drop writer (has NO_CKPT_ON_CLOSE) so WAL frames remain uncheckpointed.
+    }
+    let wal_len_before = std::fs::metadata(&wal_path).expect("wal exists").len();
+    assert!(wal_len_before > 1024);
+
+    // First call (before open) returns false; second call (after open,
+    // before PRAGMA wal_checkpoint(TRUNCATE)) returns true -> must yield
+    // without closing-checkpointing the WAL.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let yielded = idle_wal_truncate_if_oversized(&wal_db_path, 1024, &|| {
+        calls.fetch_add(1, Ordering::Relaxed) >= 1
+    })
+    .expect("yield ok");
+    assert!(!yielded);
+    let wal_len_after = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    assert_eq!(
+        wal_len_after, wal_len_before,
+        "yielding inside idle_wal_truncate_if_oversized must NOT implicitly checkpoint on close"
+    );
+}

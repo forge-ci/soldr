@@ -217,12 +217,17 @@ fn dag_gc_passively_checkpoints_wal_without_blocking_readers() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let dag_root = tmp.path().join("dag");
     let store = DagStore::open(&dag_root).expect("open dag");
-    // Disable auto-checkpoint on this handle so WAL frames stay uncheckpointed
-    // unless `delete_block_and_gc` explicitly runs `wal_checkpoint(PASSIVE)`.
-    store
+    // WalBoundedConn enforces wal_autocheckpoint=2000 (> the handful of pages
+    // written below), so WAL frames stay uncheckpointed unless
+    // `delete_block_and_gc` explicitly runs `wal_checkpoint(PASSIVE)`.
+    let autockpt: i64 = store
         .conn
-        .execute_batch("PRAGMA wal_autocheckpoint = 0;")
-        .expect("disable autocheckpoint");
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .expect("query wal_autocheckpoint");
+    assert_eq!(
+        autockpt,
+        i64::from(crate::cache_lib::sqlite_open::WAL_AUTOCHECKPOINT_PAGES)
+    );
 
     let m1 = store.chunks().ingest_bytes(b"dag-gc-block-1", 8).unwrap();
     let b1 = CacheBlock::seal(sample_header("main", "c1", vec![], "compat-a"), m1).unwrap();

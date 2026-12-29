@@ -1,6 +1,6 @@
 //! Cross-platform pressure and memory headroom policy for the daemon's weighted compiler budget.
 
-use crate::platform::host::pressure::HostPressure;
+use crate::platform::host::pressure::{HostPressure, MemoryBoundary};
 use soldr_core::core::jobs::{JobsSource, ResolvedJobs};
 use std::borrow::Cow;
 use std::time::Duration;
@@ -150,7 +150,7 @@ enum MemoryInput {
 impl MemoryInput {
     fn reason(self, signals: HostPressure) -> &'static str {
         match self {
-            Self::Headroom if signals.available_is_cgroup => "cgroup memory headroom",
+            Self::Headroom if signals.is_cgroup_capped() => "cgroup memory headroom",
             Self::Headroom => "host memory headroom",
             Self::EffectiveLimit => "effective memory limit",
             Self::ConfiguredBudget => "configured memory budget",
@@ -192,20 +192,36 @@ const MAX_INCREMENTAL_CODEGEN_WORKERS: usize = 16;
 
 /// Sustained `full` memory PSI percentage required to block growth or shrink
 /// when the host has no binding cgroup memory cap and abundant `MemAvailable`
-/// (>= 25% of effective memory limit, soldr#5768 T6-9).
-const ABUNDANT_MEMORY_PSI_FULL_THRESHOLD: f64 = 5.0;
+/// (>= 25% of effective memory limit, soldr#5768 T6-9, soldr#5833 Adv-6.11).
+pub(crate) const ABUNDANT_MEMORY_PSI_FULL_THRESHOLD: f64 = 5.0;
 
-fn abundant_unbounded_memory(signals: HostPressure) -> bool {
-    if signals.available_is_cgroup {
+/// Shared writeback-PSI filter predicate used by both `adaptive_admission` and
+/// `psi_memory_guard` (soldr#5833, Adv-6.11).
+///
+/// Returns `true` only when no binding cgroup memory limit applies AND
+/// effective available memory is at least 25% of the effective memory limit.
+pub(crate) fn abundant_unbounded_memory_for(
+    boundary: MemoryBoundary,
+    available_bytes: Option<u64>,
+    effective_limit_bytes: Option<u64>,
+) -> bool {
+    if boundary.is_cgroup_capped() {
         return false;
     }
-    let (Some(available), Some(limit)) = (
-        signals.available_bytes,
-        signals.effective_memory_limit_bytes.filter(|&b| b > 0),
-    ) else {
+    let (Some(available), Some(limit)) =
+        (available_bytes, effective_limit_bytes.filter(|&b| b > 0))
+    else {
         return false;
     };
     available >= limit / 4
+}
+
+fn abundant_unbounded_memory(signals: HostPressure) -> bool {
+    abundant_unbounded_memory_for(
+        signals.memory_boundary,
+        signals.available_bytes,
+        signals.effective_memory_limit_bytes,
+    )
 }
 
 fn memory_psi_blocks_growth(
@@ -236,16 +252,19 @@ fn growth_blocker(signals: HostPressure) -> Option<&'static str> {
         .is_some_and(|psi| memory_psi_blocks_growth(signals, psi))
     {
         Some("cgroup memory PSI")
-    } else if memory_psi_blocks_growth(signals, signals.memory) {
+    } else if signals
+        .memory
+        .is_some_and(|psi| memory_psi_blocks_growth(signals, psi))
+    {
         Some("host memory PSI")
-    } else if signals.io.at_least(5.0, 1.0) {
+    } else if signals.io.is_some_and(|psi| psi.at_least(5.0, 1.0)) {
         Some("I/O pressure")
     } else if signals
         .cpu_throttled
         .is_some_and(|share| share > CPU_THROTTLED_GROW)
     {
         Some("CPU quota throttling")
-    } else if signals.cpu_busy < 72.0 && !signals.cpu.at_least(15.0, 1.0) {
+    } else if signals.cpu_busy < 72.0 && !signals.cpu.is_some_and(|psi| psi.at_least(15.0, 1.0)) {
         None
     } else {
         Some("CPU pressure")
@@ -290,16 +309,19 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         .is_some_and(|psi| memory_psi_saturates(signals, psi));
     let saturation = if cgroup_memory_pressure {
         Some("cgroup memory PSI")
-    } else if memory_psi_saturates(signals, signals.memory) {
+    } else if signals
+        .memory
+        .is_some_and(|psi| memory_psi_saturates(signals, psi))
+    {
         Some("host memory PSI")
-    } else if signals.io.at_least(12.0, 3.0) {
+    } else if signals.io.is_some_and(|psi| psi.at_least(12.0, 3.0)) {
         Some("I/O pressure")
     } else if signals
         .cpu_throttled
         .is_some_and(|share| share >= CPU_THROTTLED_SHRINK)
     {
         Some("CPU quota throttling")
-    } else if signals.cpu.at_least(30.0, 3.0) || signals.cpu_busy >= 90.0 {
+    } else if signals.cpu.is_some_and(|psi| psi.at_least(30.0, 3.0)) || signals.cpu_busy >= 90.0 {
         Some("CPU saturation")
     } else {
         None

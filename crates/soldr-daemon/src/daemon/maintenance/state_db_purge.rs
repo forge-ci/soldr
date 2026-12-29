@@ -14,9 +14,10 @@ use crate::cache_lib::gc_policy::{
     DAEMON_EVENTS_PRESSURE_AGE,
 };
 use crate::cache_lib::state_store::{
-    idle_wal_checkpoint_passive_in, idle_wal_truncate_if_oversized, open_db,
-    reclaim_state_db_pages_in, BuildsDomain, CliStateDomain, CookDomain, DbDomain, DbPath,
-    EventsDomain, StateDbHandle, TargetsDomain, IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
+    idle_wal_checkpoint_passive_in, idle_wal_truncate_if_oversized, is_busy_io, open_db,
+    open_db_best_effort, reclaim_state_db_pages_in, BuildsDomain, CliStateDomain, CookDomain,
+    DbDomain, DbPath, EventsDomain, StateDbHandle, TargetsDomain,
+    IDLE_WAL_TRUNCATE_THRESHOLD_BYTES,
 };
 use crate::core::SoldrPaths;
 use crate::daemon::db_prune::{prune_builds_chunk_in, prune_events_chunk_in, PruneBudget};
@@ -29,7 +30,7 @@ fn unix_millis(now: SystemTime) -> i64 {
 }
 
 fn purge_one_telemetry_store<D: DbDomain>(
-    db: &StateDbHandle<D>,
+    db: StateDbHandle<D>,
     db_path: &DbPath<D>,
     label: &str,
     prune: impl FnOnce(&StateDbHandle<D>) -> Result<u64, String>,
@@ -37,12 +38,12 @@ fn purge_one_telemetry_store<D: DbDomain>(
     outcome: &mut ComponentOutcome,
     errors: &mut Vec<String>,
 ) {
-    match prune(db) {
+    match prune(&db) {
         Ok(removed) => outcome.items_removed = outcome.items_removed.saturating_add(removed),
         Err(error) => errors.push(format!("daemon_{label}: {error}")),
     }
     if !should_yield() {
-        match reclaim_state_db_pages_in(db, should_yield) {
+        match reclaim_state_db_pages_in(&db, should_yield) {
             Ok(reclaim) => {
                 outcome.bytes_reclaimed = outcome
                     .bytes_reclaimed
@@ -52,10 +53,13 @@ fn purge_one_telemetry_store<D: DbDomain>(
         }
     }
     if !should_yield() {
-        if let Err(error) = idle_wal_checkpoint_passive_in(db, should_yield) {
+        if let Err(error) = idle_wal_checkpoint_passive_in(&db, should_yield) {
             errors.push(format!("{label}_wal_checkpoint: {error}"));
         }
     }
+    // soldr#5833 (Adv-6.3): drop the open handle BEFORE truncating `-wal` so
+    // our own handle never races or pins the WAL read mark against `TRUNCATE`.
+    drop(db);
     if !should_yield() {
         // soldr#5768 (T6-2): confirmed-idle pass shrinks any dead high-water
         // `-wal` tail > 32 MiB via the single centralized truncate boundary.
@@ -116,7 +120,7 @@ pub(super) fn run_idle_state_db_purge(
     if events_db_path.exists() && !should_yield() {
         match open_db::<EventsDomain>(&events_db_path) {
             Ok(db) => purge_one_telemetry_store(
-                &db,
+                db,
                 &events_db_path,
                 "events",
                 |db| {
@@ -141,7 +145,7 @@ pub(super) fn run_idle_state_db_purge(
     if builds_db_path.exists() && !should_yield() {
         match open_db::<BuildsDomain>(builds_db_path) {
             Ok(db) => purge_one_telemetry_store(
-                &db,
+                db,
                 builds_db_path,
                 "builds",
                 |db| {
@@ -263,12 +267,18 @@ fn checkpoint_one_passive<D: DbDomain>(
     if !db_path.exists() || should_yield() {
         return;
     }
-    match open_db::<D>(db_path) {
+    // soldr#5833 (Adv-6.13): use short best-effort busy timeout (50 ms) during
+    // build-safe passive checkpoints and treat transient SQLITE_BUSY as a
+    // clean yield so active builds are never stalled for 5 seconds.
+    match open_db_best_effort::<D>(db_path) {
         Ok(db) => {
             if let Err(error) = idle_wal_checkpoint_passive_in(&db, should_yield) {
-                errors.push(format!("{label}_wal_checkpoint: {error}"));
+                if !crate::cache_lib::state_store::is_busy(&error) {
+                    errors.push(format!("{label}_wal_checkpoint: {error}"));
+                }
             }
         }
+        Err(error) if is_busy_io(&error) => {}
         Err(error) => errors.push(format!("{label}: {error}")),
     }
 }

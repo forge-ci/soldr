@@ -965,8 +965,18 @@ fn root_below_pressure_threshold(
     let Ok(config) = paths.load_config() else {
         return false;
     };
+    let is_btrfs = soldr_platform::fs::page_cache::is_btrfs_path(&paths.root);
+    let effective_free = free_bytes.map(|free| {
+        if is_btrfs {
+            // soldr#5833 (Adv-6.12): apply conservative 3/4 headroom on Btrfs
+            // so pressure GC triggers before DUP metadata chunk exhaustion.
+            free.saturating_mul(3) / 4
+        } else {
+            free
+        }
+    });
     config.auto_gc.enabled
-        && free_bytes.is_some_and(|free| {
+        && effective_free.is_some_and(|free| {
             free < crate::cache_lib::auto_gc::free_space_thresholds(&config.auto_gc, capacity_bytes)
                 .0
         })
