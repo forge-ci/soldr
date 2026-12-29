@@ -978,6 +978,33 @@ fn python_lint_steps_enable_basedpyright_threads_and_unified_uvx_ci_lint() {
 }
 
 #[test]
+fn python_lint_steps_reads_pyproject_with_deps_and_matches_default_tool_pins() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.soldr.lint.pyrighter]\nwith = [\"types-requests\", \"pytest>=8.0\"]\n",
+    )
+    .unwrap();
+    let steps = python_lint_steps(dir.path());
+    let (_, _, bp_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/pyrighter")
+        .expect("pyrighter step");
+    assert!(
+        bp_argv
+            .windows(2)
+            .any(|pair| pair == ["--with", "types-requests"]),
+        "python_lint_steps must read [tool.soldr.lint.pyrighter].with from pyproject.toml: {bp_argv:?}"
+    );
+    assert!(
+        bp_argv
+            .windows(2)
+            .any(|pair| pair == ["--with", "pytest>=8.0"]),
+        "python_lint_steps must include declared pytest dep: {bp_argv:?}"
+    );
+}
+
+#[test]
 fn local_steps_run_python_format_and_guard_concurrently_preserving_order() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;

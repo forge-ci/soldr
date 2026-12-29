@@ -124,7 +124,7 @@ Every new proposal and periodic audit (`ci/rule_health_audit.py --audit --json`)
 |---|---|---|
 | `BR-1` | False-positive rate `> 2%` of PRs or `>= 2` legitimate suppressions in 30d | **REJECT / DEMOTE / DELETE** |
 | `BR-2` | Latency `> 5.0s` in `./push` preflight, `> 15.0s` in `Lane.GUARDS`, `> 120s` full lint (target `~12s` warm), or `annual_dev_min > 2x incident_min_saved` | **REJECT** or optimize / move off PR critical path |
-| `BR-3` | Duplicates an upstream tool (`rustc`, Clippy, Ruff, `basedpyright`, `cargo-deny`, `cargo-machete`, or `ci-lint`) | **REJECT / DELETE** custom script |
+| `BR-3` | Duplicates an upstream tool (`rustc`, Clippy, Ruff, `pyrighter`, `cargo-deny`, `cargo-machete`, or `ci-lint`) | **REJECT / DELETE** custom script |
 | `BR-4` | Brittle regex over structured source/YAML/TOML where AST, YAML/TOML parser, or Dylint is required | **REJECT**; rewrite with structured parser |
 | `BR-5` | Missing an actionable 1-line fix diagnostic naming file, rule, and remediation | **REJECT** until diagnostic is clear |
 | `BR-6` | Zero-debt baseline JSON (`total == 0`), completed `max_total: 0` ratchet, or expired `promote_at` feature gate still checked in; non-zero baseline untouched `> 90d`; or `at_version` / `promote_at` deferred repeatedly | **Tier-1 DELETE / promote & GC** when `== 0` or expired; audit / Tier-2 escalation when stale `> 90d` or deferred |

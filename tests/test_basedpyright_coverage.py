@@ -269,24 +269,10 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
     attest_src = (
         REPO_ROOT / "crates" / "soldr-cli" / "src" / "lint_attest_steps.rs"
     ).read_text(encoding="utf-8")
-    match = re.search(
-        r"let\s+pyrighter_pkgs\s*=\s*\[(?P<body>.*?)\];",
-        attest_src,
-        re.DOTALL,
+    assert "pyrighter_with_deps_for_root(root)" in attest_src, (
+        "lint_attest_steps.rs must read [tool.soldr.lint.pyrighter].with dynamically "
+        "via lint_python::pyrighter_with_deps_for_root(root) (soldr#5815)"
     )
-    assert match is not None, "could not find pyrighter_pkgs in lint_attest_steps.rs"
-    pkg_re = re.compile(
-        r'PackageReq::MinVersion\s*\{\s*name:\s*"([^"]+)",\s*min:\s*"([^"]+)",?\s*\}'
-        r'|PackageReq::Bare\("([^"]+)"\)'
-    )
-    attest_with: list[str] = []
-    for pkg_match in pkg_re.finditer(match.group("body")):
-        min_name, min_ver, bare = pkg_match.groups()
-        if min_name is not None and min_ver is not None:
-            attest_with.append(f"{min_name}>={min_ver}")
-        elif bare is not None:
-            attest_with.append(bare)
-    assert pyproject_with == attest_with, (
-        f"pyproject.toml [tool.soldr.lint.basedpyright].with ({pyproject_with}) "
-        f"must match lint_attest_steps.rs basedpyright_pkgs ({attest_with})"
+    assert "pyrighter_default_wheel()" in attest_src, (
+        "lint_attest_steps.rs must share default pyrighter wheel with lint_python (soldr#5815)"
     )

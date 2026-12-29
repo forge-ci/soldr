@@ -1041,3 +1041,147 @@ fn manifest_scope_dir_uses_last_manifest_before_double_dash() {
         std::env::current_dir().unwrap()
     );
 }
+
+#[test]
+fn python_sort_alias_sets_isort_and_fix_conflicts_with_check() {
+    let plan = LintPlan::parse(&strings(&["python", "--black", "--sort"])).unwrap();
+    assert!(plan.python.black);
+    assert!(plan.python.isort);
+    assert_eq!(plan.python.fix_mode, PythonFixMode::CheckOnly);
+    assert!(plan.scope.is_empty());
+
+    let conflict = LintPlan::parse(&strings(&["python", "--fix", "--check"])).unwrap_err();
+    assert!(
+        matches!(conflict, SoldrError::InvalidConfiguration { .. }),
+        "expected InvalidConfiguration, got {conflict:?}"
+    );
+    assert!(
+        conflict
+            .to_string()
+            .contains("--fix conflicts with --check"),
+        "{conflict}"
+    );
+}
+
+#[test]
+fn local_autofix_enables_ruff_auto_format_without_forwarding_fix_args_to_declared_checks() {
+    // Local run (not --check, not CI, not worker): Rust fmt_fix + Python AutoFormat.
+    let mut local = LintPlan::parse(&[]).unwrap();
+    local.apply_local_autofix(false, false);
+    assert!(local.fmt_fix);
+    assert_eq!(local.python.fix_mode, PythonFixMode::AutoFormat);
+    assert!(local.python.fix_mode.fixes_ruff());
+    assert!(!local.python.fix_mode.fixes_declared_checks());
+
+    // --check, CI=1, and SOLDR_FORGE_WORKER_BUILD=1 stay strictly CheckOnly.
+    for (args, ci, worker) in [
+        (&["--check"][..], false, false),
+        (&[][..], true, false),
+        (&[][..], false, true),
+    ] {
+        let mut plan = LintPlan::parse(&strings(args)).unwrap();
+        plan.apply_local_autofix(ci, worker);
+        assert!(!plan.fmt_fix, "args={args:?} ci={ci} worker={worker}");
+        assert_eq!(
+            plan.python.fix_mode,
+            PythonFixMode::CheckOnly,
+            "args={args:?} ci={ci} worker={worker}"
+        );
+    }
+
+    // Explicit --fix stays ExplicitFix even when CI=1 and forwards fix_args.
+    let mut explicit = LintPlan::parse(&strings(&["--fix"])).unwrap();
+    explicit.apply_local_autofix(true, false);
+    assert!(!explicit.fmt_fix);
+    assert_eq!(explicit.python.fix_mode, PythonFixMode::ExplicitFix);
+    assert!(explicit.python.fix_mode.fixes_ruff());
+    assert!(explicit.python.fix_mode.fixes_declared_checks());
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn declared_check_fix_args_require_explicit_fix_and_attestation_stays_read_only() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let sh = lint_steps::resolve_tool("sh", dir.path())
+        .or_else(|| lint_steps::resolve_tool("cmd", dir.path()))
+        .expect("shell on PATH");
+    let sh_toml = toml::Value::String(sh.to_string_lossy().into_owned());
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = []\n\
+             [workspace.metadata.soldr.lint]\nsteps = [\"python\"]\n\
+             [[workspace.metadata.soldr.lint.check]]\n\
+             name = \"custom-guard\"\n\
+             run = [{sh_toml}, \"-c\", \"true\"]\n\
+             fix_args = [\"--mutate\"]\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.py"), "x: int = 1\n").unwrap();
+
+    // AutoFormat must NOT pass fix_args to declared checks.
+    let mut auto_plan = LintPlan::parse(&[]).unwrap();
+    auto_plan.apply_local_autofix(false, false);
+    let auto_steps = auto_plan
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    let auto_check = auto_steps
+        .iter()
+        .find_map(|s| match s {
+            PlannedStep::Check(c) => Some(c),
+            PlannedStep::Cargo { .. } | PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+        })
+        .expect("declared check");
+    assert!(
+        !auto_check.command.args.contains(&"--mutate".to_string()),
+        "AutoFormat must not pass fix_args to declared checks: {:?}",
+        auto_check.command.args
+    );
+
+    // ExplicitFix DOES pass fix_args to declared checks.
+    let explicit_plan = LintPlan::parse(&strings(&["--fix"])).unwrap();
+    let explicit_steps = explicit_plan
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    let explicit_check = explicit_steps
+        .iter()
+        .find_map(|s| match s {
+            PlannedStep::Check(c) => Some(c),
+            PlannedStep::Cargo { .. } | PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+        })
+        .expect("declared check");
+    assert!(
+        explicit_check
+            .command
+            .args
+            .contains(&"--mutate".to_string()),
+        "Explicit --fix must pass fix_args to declared checks: {:?}",
+        explicit_check.command.args
+    );
+
+    // attestation_plan() stays strictly read-only (`ruff format --check`, no `isort --fix`).
+    let attest_steps = attestation_plan(dir.path()).await.unwrap();
+    assert!(
+        attest_steps
+            .iter()
+            .all(|s| s.label() != "python: ruff isort --fix"),
+        "attestation_plan must never emit isort --fix: {attest_steps:?}"
+    );
+    let format_step = attest_steps
+        .iter()
+        .find_map(|s| match s {
+            PlannedStep::Python(cmd) if cmd.label == "python: ruff format" => Some(cmd),
+            PlannedStep::Cargo { .. }
+            | PlannedStep::Extra(_)
+            | PlannedStep::Python(_)
+            | PlannedStep::Check(_) => None,
+        })
+        .expect("ruff format step");
+    assert!(
+        format_step.args.contains(&"--check".to_string()),
+        "attestation_plan ruff format must pass --check: {:?}",
+        format_step.args
+    );
+}

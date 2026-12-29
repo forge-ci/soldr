@@ -712,7 +712,7 @@ def run_local_python_preflight(
     runner: Callable[[list[str]], int] = _default_run,
     git: Callable[..., str | None] = _git_out,
 ) -> int:
-    """Fail fast locally on Ruff, basedpyright 1.40.0, and PY-002/PY-003 before
+    """Fail fast locally on Ruff, pyrighter, and PY-002/PY-003 before
     offloading to Dell or pushing into CI."""
     if any(arg in BYPASS_FLAGS for arg in raw_argv):
         return 0

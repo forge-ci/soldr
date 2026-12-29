@@ -184,12 +184,28 @@ pub(crate) fn plan_checks(
     Ok(planned)
 }
 
-fn step_filter_key(step: &PlannedStep) -> &str {
+fn step_filter_keys(step: &PlannedStep) -> Vec<&str> {
     match step {
-        PlannedStep::Check(c) => &c.command.label,
-        PlannedStep::Extra(e) | PlannedStep::Python(e) => &e.label,
+        PlannedStep::Check(c) => vec![c.command.label.as_str()],
+        PlannedStep::Extra(e) => vec![e.label.as_str()],
+        PlannedStep::Python(e) => {
+            let label = e.label.as_str();
+            let mut keys = vec![label];
+            if label == "python: pyrighter" {
+                keys.extend(["pyrighter", "python"]);
+            } else if label == "python: basedpyright" {
+                keys.extend(["basedpyright", "python"]);
+            } else if label.starts_with("python: ruff") {
+                keys.extend(["ruff", "python"]);
+            } else if label.starts_with("python:") {
+                keys.push("python");
+            } else if label == "shell: shellcheck" {
+                keys.extend(["shellcheck", "shell"]);
+            }
+            keys
+        }
         PlannedStep::Cargo { label, .. } => {
-            if label == lint_steps::FMT_FIX_LABEL || label == "fmt" {
+            let key = if label == lint_steps::FMT_FIX_LABEL || label == "fmt" {
                 "fmt"
             } else if label.starts_with("clippy") {
                 "clippy"
@@ -197,7 +213,8 @@ fn step_filter_key(step: &PlannedStep) -> &str {
                 "dylint"
             } else {
                 label.as_str()
-            }
+            };
+            vec![label.as_str(), key]
         }
     }
 }
@@ -212,7 +229,7 @@ pub(crate) fn filter_steps(
     }
     let known: BTreeSet<String> = steps
         .iter()
-        .flat_map(|s| [s.label().to_string(), step_filter_key(s).to_string()])
+        .flat_map(|s| step_filter_keys(s).into_iter().map(str::to_owned))
         .collect();
     for name in &filter.only {
         if !known.contains(name) {
@@ -226,10 +243,9 @@ pub(crate) fn filter_steps(
     Ok(steps
         .into_iter()
         .filter(|step| {
-            let label = step.label();
-            let key = step_filter_key(step);
-            let included = only.is_empty() || only.contains(label) || only.contains(key);
-            let skipped = skip.contains(label) || skip.contains(key);
+            let keys = step_filter_keys(step);
+            let included = only.is_empty() || keys.iter().any(|key| only.contains(key));
+            let skipped = keys.iter().any(|key| skip.contains(key));
             included && !skipped
         })
         .collect())
@@ -666,5 +682,65 @@ mod tests {
             execute_checks_for_attest(&root, &attest_dir, "tree-2", &[&check], false).unwrap();
         assert_eq!(code3, 0);
         assert!(!rows3[0].cached, "mutated input must re-run check");
+    }
+
+    #[test]
+    fn filter_steps_matches_pyrighter_ruff_and_python_aliases() {
+        let py_step = |label: &str| {
+            PlannedStep::Python(ExtraCommand {
+                label: label.into(),
+                program: PathBuf::from("uv"),
+                args: Vec::new(),
+                cwd: PathBuf::from("."),
+            })
+        };
+        let steps = vec![
+            PlannedStep::Cargo {
+                label: "clippy".into(),
+                args: vec!["clippy".into()],
+            },
+            py_step("python: ruff format"),
+            py_step("python: ruff check"),
+            py_step("python: pyrighter"),
+            py_step("shell: shellcheck"),
+        ];
+
+        let only_pyrighter = filter_steps(
+            steps.clone(),
+            &CheckFilter {
+                only: vec!["pyrighter".into()],
+                skip: Vec::new(),
+                no_cache: false,
+            },
+        )
+        .expect("--only pyrighter");
+        assert_eq!(only_pyrighter.len(), 1);
+        assert_eq!(only_pyrighter[0].label(), "python: pyrighter");
+
+        let skip_pyrighter = filter_steps(
+            steps.clone(),
+            &CheckFilter {
+                only: Vec::new(),
+                skip: vec!["pyrighter".into()],
+                no_cache: false,
+            },
+        )
+        .expect("--skip pyrighter");
+        assert_eq!(skip_pyrighter.len(), 4);
+        assert!(skip_pyrighter
+            .iter()
+            .all(|s| s.label() != "python: pyrighter"));
+
+        let skip_python = filter_steps(
+            steps,
+            &CheckFilter {
+                only: Vec::new(),
+                skip: vec!["python".into()],
+                no_cache: false,
+            },
+        )
+        .expect("--skip python");
+        let labels: Vec<&str> = skip_python.iter().map(PlannedStep::label).collect();
+        assert_eq!(labels, vec!["clippy", "shell: shellcheck"]);
     }
 }

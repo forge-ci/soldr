@@ -60,10 +60,10 @@ Current release line:
 # 1. Install or upgrade (same command)
 uv tool install --upgrade soldr
 
-# 2. Put `soldr` in front of every Rust command
+# 2. Put `soldr` in front of every Rust command (and lint everything with `soldr lint`)
 soldr cargo build --release
 soldr cargo test
-soldr cargo clippy --workspace
+soldr lint
 
 # 3. See what the cache is doing
 soldr status
@@ -345,11 +345,9 @@ soldr nextest run              # == soldr cargo nextest run
 
 # Fetch and run any Rust tool instantly:
 soldr maturin build --release
-soldr cargo-dylint check
 soldr rustfmt src/main.rs
 soldr dylint cook --workspace --all-targets  # exact-nightly dependency warmup
 soldr dylint prepare --target x86_64-pc-windows-msvc  # install nightly rust-std for a cross-target check
-soldr dylint --all -- --workspace --all-targets --target x86_64-pc-windows-msvc
 soldr lint rust --cross-dylint --target win-x64 --target mac-x64
 ```
 

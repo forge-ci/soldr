@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use soldr_cli_build::tools::soldr::{SoldrOptions, SoldrRequest, SoldrTool};
 use soldr_cli_build::tools::uv::{
-    BaselineMode, PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
+    PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
 };
-use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion, WheelUrl};
+use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion};
 
 use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind, PY_DIRS};
 use crate::core::TargetTriple;
@@ -329,18 +329,17 @@ fn uv_python_script_argv(script: &str, script_args: &[String]) -> Vec<String> {
 pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str, Vec<String>)> {
     let uv = UvTool::new(UvOptions::default());
     let py_dirs: Vec<PathBuf> = PY_DIRS.iter().map(PathBuf::from).collect();
-    let ruff_pin = ExactPin::parse_version("ruff", "0.12.12").expect("static ruff pin");
-    let pyrighter_wheel = WheelUrl::for_pyrighter_release(&semver::Version::new(0, 3, 0));
+    let default_ruff = crate::cargo_metadata_soldr::RuffLintConfig::default();
+    let ruff_pin = ExactPin::parse_version("ruff", &default_ruff.version).expect("static ruff pin");
+    let pyrighter_wheel =
+        crate::lint_python::pyrighter_default_wheel().expect("static pyrighter wheel");
     let ruff_pkg = [PackageReq::Pinned(&ruff_pin)];
-    let pyrighter_pkgs = [
-        PackageReq::WheelUrl(&pyrighter_wheel),
-        PackageReq::MinVersion {
-            name: "pytest",
-            min: "8.0",
-        },
-        PackageReq::Bare("PyYAML"),
-        PackageReq::Bare("types-PyYAML"),
-    ];
+    let pyrighter_with = crate::lint_python::pyrighter_with_deps_for_root(root).unwrap_or_default();
+    let mut pyrighter_pkgs = Vec::with_capacity(1 + pyrighter_with.len());
+    pyrighter_pkgs.push(PackageReq::WheelUrl(&pyrighter_wheel));
+    for dep in &pyrighter_with {
+        pyrighter_pkgs.push(PackageReq::Bare(dep.as_str()));
+    }
     let ci_lint_pin = scope::ci_lint_pin_from(root).and_then(|pin| GitHubPin::parse(&pin).ok());
 
     let ruff_format_argv = uv
@@ -368,11 +367,7 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
         })
         .to_utf8_argv()
         .expect("static ruff check argv");
-    let baseline_mode = if root.join(".pyrighter/baseline.json").is_file() {
-        BaselineMode::Lock
-    } else {
-        BaselineMode::Discard
-    };
+    let baseline_mode = crate::lint_python::pyrighter_baseline_mode(root);
     let pyrighter_argv = uv
         .plan_argv(UvRequest::RunPinnedWithPython {
             python: PythonVersion::Py313,

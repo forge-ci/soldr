@@ -129,7 +129,7 @@ Global caps (`CARGO_BUILD_JOBS`, `SOLDR_JOBS`, `[jobs] max_parallel_compiles`) a
 
 ## Push attestation, local gate & nextest isolation (`GATE-003`, `GATE-014`, `GATE-019`)
 
-- **Use `./push` for PR heads:** runs Clippy + Dylint on declared targets, repo guards, `PY-002`/`PY-003`, and `basedpyright` + `ruff` when Python inputs changed; `prooft` records tree-bound `Ci-Attestation:` trailers before pushing.
+- **Use `./push` for PR heads:** runs Clippy + Dylint on declared targets, repo guards, `PY-002`/`PY-003`, and `pyrighter` + `ruff` when Python inputs changed; `prooft` records tree-bound `Ci-Attestation:` trailers before pushing.
 - **Standalone local gate:** `soldr lint gate run`. Add new Lint checks to `ci/local_gate.py`, never as ad-hoc steps in `ci.yml`'s `Lint` job. `ci.toml`'s `linter` is the single canonical `ci-lint` pin (#3616).
 - **Proven lane skips:** `ci/local_gate.py --lane wine` skips by proof (#3704) when changes lie outside `ci/wine_lane.py` `CRATES`; `ci/workspace_test.py --host` narrows to reverse-dependency closure + `soldr-cli` (#3731), sharing `ci/crate_graph.py`.
 - **Private soldr root per test (#3516):** `soldr-nextest-wrapper` (`src/isolate.rs`) isolates `HOME`, `SOLDR_CACHE_DIR`, `XDG_RUNTIME_DIR`, strips outer wrapper/route env vars, sets `SOLDR_TEST_ISOLATED=1`, and reaps leaked daemons afterward. Never bypass via plain `soldr cargo test` or export `SOLDR_TEST_ISOLATED=1` by hand.

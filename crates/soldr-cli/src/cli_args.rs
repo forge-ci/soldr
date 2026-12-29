@@ -458,9 +458,17 @@ pub(crate) enum Commands {
     /// suites. With `SOLDR_PORCELAIN=1`, `lint rust` prints one JSON summary
     /// line on success; a failing step's output is printed in full.
     ///
-    /// A root pyproject.toml enables Python lint with pinned Ruff and basedpyright.
-    /// Run only those checks with `lint python`. `--black` and `--isort` enable
-    /// Ruff formatting and import sorting. `--fix` applies both enabled modes.
+    /// Any repo containing Python files (or a root `pyproject.toml`) enables
+    /// Python lint with pinned Ruff and `pyrighter` by default, unless opted out
+    /// (`python = false`, `[workspace.metadata.soldr.lint.python] pyrighter = false`,
+    /// or `[tool.soldr.lint] pyrighter = false` in `pyproject.toml`).
+    /// Run only those checks with `lint python`, or filter with `--only pyrighter` /
+    /// `--skip pyrighter`. `--black` and `--isort` (alias `--sort`) enable Ruff
+    /// Black-compatible formatting and import sorting (both enabled by default).
+    /// Locally (without `--check` and outside `CI`), Ruff automatically sorts
+    /// imports and formats Python files in place before verification (matching
+    /// `cargo fmt` autofix). Pass `--check` to verify without modifying files,
+    /// or `--fix` to also pass `fix_args` to declared custom checks.
     ///
     /// Shell lint runs pinned shellcheck (`shellcheck-py`, `-S info`) over tracked
     /// `*.sh`/`*.bash` files and extensionless sh/bash scripts; repos without shell
