@@ -296,7 +296,20 @@ def test_signed_lint_requires_public_main_push() -> None:
 def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
     out = tmp_path / "ci_plan.out"
     event = tmp_path / "event.json"
-    event.write_text(json.dumps({"action": "synchronize"}), encoding="utf-8")
+    base_sha = "a" * 40
+    head_sha = "b" * 40
+    event.write_text(
+        json.dumps(
+            {
+                "action": "synchronize",
+                "pull_request": {
+                    "base": {"sha": base_sha},
+                    "head": {"sha": head_sha},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     rc = PLAN.main(
         [
             "--mode",
@@ -347,6 +360,13 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_full_e2e": False,
         "run_test_tier": False,
         "run_macos_recovery_replay": False,
+        "run_queue_cache_janitor": False,
+        "diff_base_sha": base_sha,
+        "signed_main_lint": False,
+        "rust_lint_scope": "full_cross",
+        "is_pull_request": True,
+        "expected_head_sha": head_sha,
+        "trusted_script_ref": base_sha,
     }
 
 
@@ -971,3 +991,249 @@ def test_planner_and_required_job_plan_agree_for_draft_pr_skip(
     assert {"python-tests", "lint", "build-linux-x64", "build-linux-x64-mq"} <= (
         req.intentionally_skipped_jobs
     )
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "mode", "event", "expected_scope"),
+    [
+        (
+            [".github/workflows/ci.yml", "docs/CI_MODES.md", "tests/test_ci_plan.py"],
+            "minimal",
+            "pull_request",
+            "skip_no_rust",
+        ),
+        (
+            ["docs/ARCHITECTURE.md", "ci.toml", "README.md"],
+            "test",
+            "push",
+            "skip_no_rust",
+        ),
+        (
+            ["crates/soldr-daemon/src/server.rs", "crates/soldr-cache/src/lib.rs"],
+            "test",
+            "push",
+            "host_only",
+        ),
+        (
+            ["crates/soldr-cli/src/main.rs", "tests/test_ci_plan.py"],
+            "minimal",
+            "pull_request",
+            "host_only",
+        ),
+        (
+            ["crates/soldr-platform/src/platform_linux/mod.rs"],
+            "minimal",
+            "pull_request",
+            "full_cross",
+        ),
+        (
+            ["crates/soldr-daemon/Cargo.toml"],
+            "test",
+            "push",
+            "full_cross",
+        ),
+        (
+            ["crates/soldr-cli/build.rs"],
+            "test",
+            "push",
+            "full_cross",
+        ),
+        (
+            ["dylints/soldr_dylints/src/lib.rs"],
+            "test",
+            "push",
+            "full_cross",
+        ),
+        (
+            ["tests/fixtures/sample.rs"],
+            "minimal",
+            "pull_request",
+            "full_cross",
+        ),
+        (
+            ["src/soldr/_env.py"],
+            "minimal",
+            "pull_request",
+            "full_cross",
+        ),
+        (
+            [".github/workflows/ci.yml"],
+            "full",
+            "pull_request",
+            "full_cross",
+        ),
+        (
+            ["crates/soldr-daemon/src/server.rs"],
+            "full",
+            "workflow_dispatch",
+            "full_cross",
+        ),
+        (None, "test", "push", "full_cross"),
+        ([], "minimal", "merge_group", "full_cross"),
+    ],
+)
+def test_classify_rust_lint_scope_matrix(
+    changed_paths: list[str] | None,
+    mode: str,
+    event: str,
+    expected_scope: str,
+) -> None:
+    """GEN-043g: RustLintScope classifies diffs once in ci-mode and fails closed."""
+    scope = PLAN.classify_rust_lint_scope(
+        changed_paths,
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.parse_ci_event(event),
+    )
+    assert PLAN.rust_lint_scope_wire(scope) == expected_scope
+
+
+def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GEN-043g: verify diff_base_sha, signed_main_lint, rust_lint_scope,
+    is_pull_request, expected_head_sha, trusted_script_ref, run_queue_cache_janitor."""
+    base_sha = "1" * 40
+    head_sha = "2" * 40
+    cand_sha = "3" * 40
+    parent_sha = "4" * 40
+
+    # 1. Push with valid `before` SHA and non-platform Rust edit -> host_only
+    push_event = tmp_path / "push.json"
+    push_event.write_text(
+        json.dumps({"before": base_sha, "after": head_sha}), encoding="utf-8"
+    )
+    push_out = tmp_path / "push.out"
+    monkeypatch.setattr(
+        PLAN,
+        "changed_paths_for_push",
+        lambda *_a, **_kw: ["crates/soldr-daemon/src/lib.rs"],
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "test",
+                "--event-name",
+                "push",
+                "--event-path",
+                str(push_event),
+                "--ref",
+                "refs/heads/main",
+                "--github-sha",
+                head_sha,
+                "--github-output",
+                str(push_out),
+            ]
+        )
+        == 0
+    )
+    push_plan = json.loads(
+        push_out.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert push_plan["diff_base_sha"] == base_sha
+    assert push_plan["signed_main_lint"] is True
+    assert push_plan["run_queue_cache_janitor"] is True
+    assert push_plan["is_pull_request"] is False
+    assert push_plan["rust_lint_scope"] == "host_only"
+    assert push_plan["expected_head_sha"] == head_sha
+    assert push_plan["trusted_script_ref"] == head_sha
+
+    # 2. Push with all-zeros `before` falls back to HEAD^ (never empty)
+    zero_push = tmp_path / "zero_push.json"
+    zero_push.write_text(
+        json.dumps({"before": "0" * 40, "after": head_sha}), encoding="utf-8"
+    )
+    zero_out = tmp_path / "zero_push.out"
+    monkeypatch.setitem(
+        PLAN.resolve_diff_base_sha.__globals__,
+        "resolve_head_parent_sha",
+        lambda: parent_sha,
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "test",
+                "--event-name",
+                "push",
+                "--event-path",
+                str(zero_push),
+                "--ref",
+                "refs/heads/main",
+                "--github-sha",
+                head_sha,
+                "--github-output",
+                str(zero_out),
+            ]
+        )
+        == 0
+    )
+    zero_plan = json.loads(
+        zero_out.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert zero_plan["diff_base_sha"] == parent_sha
+
+    # 3. merge_group with docs/tests diff -> skip_no_rust
+    mg_event = tmp_path / "mg.json"
+    mg_event.write_text(
+        json.dumps({"merge_group": {"base_sha": base_sha, "head_sha": head_sha}}),
+        encoding="utf-8",
+    )
+    mg_out = tmp_path / "mg.out"
+    monkeypatch.setattr(
+        PLAN,
+        "changed_paths_for_event",
+        lambda *_a: [".github/workflows/ci.yml", "tests/test_ci_plan.py"],
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--event-name",
+                "merge_group",
+                "--event-path",
+                str(mg_event),
+                "--github-sha",
+                head_sha,
+                "--github-output",
+                str(mg_out),
+            ]
+        )
+        == 0
+    )
+    mg_plan = json.loads(mg_out.read_text(encoding="utf-8").strip().split("=", 1)[1])
+    assert mg_plan["diff_base_sha"] == base_sha
+    assert mg_plan["signed_main_lint"] is False
+    assert mg_plan["run_queue_cache_janitor"] is False
+    assert mg_plan["is_pull_request"] is False
+    assert mg_plan["rust_lint_scope"] == "skip_no_rust"
+    assert mg_plan["expected_head_sha"] == head_sha
+    assert mg_plan["trusted_script_ref"] == head_sha
+
+    # 4. workflow_dispatch with CANDIDATE_SHA -> expected_head_sha=cand_sha, full_cross
+    wd_out = tmp_path / "wd.out"
+    monkeypatch.setenv("CANDIDATE_SHA", cand_sha)
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "full",
+                "--event-name",
+                "workflow_dispatch",
+                "--ref",
+                "refs/heads/main",
+                "--github-sha",
+                head_sha,
+                "--github-output",
+                str(wd_out),
+            ]
+        )
+        == 0
+    )
+    wd_plan = json.loads(wd_out.read_text(encoding="utf-8").strip().split("=", 1)[1])
+    assert wd_plan["expected_head_sha"] == cand_sha
+    assert wd_plan["trusted_script_ref"] == head_sha
+    assert wd_plan["rust_lint_scope"] == "full_cross"
+    assert wd_plan["signed_main_lint"] is False
+    assert wd_plan["is_pull_request"] is False

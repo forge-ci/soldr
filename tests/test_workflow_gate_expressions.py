@@ -644,3 +644,80 @@ def test_migrated_workflows_have_zero_gen043f_violations_and_zero_needs_review(
         f for f in workflow_gates.check_gen_043(REPO_ROOT) if f.path == wf_rel
     ]
     assert all_findings == [], [(f.status, f.line, f.message) for f in all_findings]
+
+
+_GEN043G_STAGE1_ROOT_JOBS: frozenset[str] = frozenset(
+    {"ci-pre", "cancel-superseded", "ci-mode"}
+)
+_GEN043G_SINGLE_EVENT_RE = re.compile(
+    r"\bgithub\.event\.(?:pull_request|merge_group|push|inputs|workflow_run|"
+    r"release|issue|comment|schedule|head_commit)\."
+)
+_GEN043G_EVENT_REF_PRED_RE = re.compile(
+    r"\bgithub\.(?:event_name|ref|ref_name)\s*(?:==|!=)"
+)
+
+
+def _audit_gen043g_expr_text(path: str, text: str) -> list[str]:
+    violations: list[str] = []
+    exprs = _EXPR_BLOCK_RE.findall(text)
+    if not exprs and path.endswith(".if"):
+        exprs = [text]
+    for expr in exprs:
+        if m := _GEN043G_SINGLE_EVENT_RE.search(expr):
+            violations.append(
+                f"GEN-043g {path}: raw single-event ref {m.group(0)!r} in {text!r}"
+            )
+        if m := _GEN043G_EVENT_REF_PRED_RE.search(expr):
+            violations.append(
+                f"GEN-043g {path}: raw event/ref predicate {m.group(0)!r} in {text!r}"
+            )
+    return violations
+
+
+def _walk_gen043g_node(node: object, path: str, violations: list[str]) -> None:
+    if isinstance(node, dict):
+        for k, v in cast(dict[object, object], node).items():
+            key = str(k)
+            if key != "runs-on":
+                _walk_gen043g_node(v, f"{path}.{key}", violations)
+    elif isinstance(node, list):
+        for idx, item in enumerate(cast(list[object], node)):
+            _walk_gen043g_node(item, f"{path}[{idx}]", violations)
+    elif isinstance(node, str):
+        violations.extend(_audit_gen043g_expr_text(path, node))
+
+
+def _audit_gen043g_downstream_job(job_id: str, job_obj: object) -> list[str]:
+    if job_id in _GEN043G_STAGE1_ROOT_JOBS or not isinstance(job_obj, dict):
+        return []
+    violations: list[str] = []
+    _walk_gen043g_node(job_obj, f"ci.yml:{job_id}", violations)
+    return violations
+
+
+def test_ci_yml_downstream_jobs_have_zero_gen043g_raw_event_refs() -> None:
+    """GEN-043g: every downstream job in ci.yml consumes CiPlan instead of raw
+    single-event payload refs or raw event/ref predicates."""
+    doc = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    jobs = cast(dict[str, object], doc.get("jobs") or {})
+    violations: list[str] = []
+    for job_id, raw_job in jobs.items():
+        violations.extend(_audit_gen043g_downstream_job(job_id, raw_job))
+    assert not violations, "\n".join(violations)
+
+    # RED check on synthetic downstream violation.
+    bad = _audit_gen043g_downstream_job(
+        "lint",
+        {
+            "steps": [
+                {
+                    "env": {
+                        "BASE_SHA": "${{ github.event.merge_group.base_sha }}",
+                        "SOLDR_SIGNED_MAIN_LINT": "${{ github.event_name == 'push' }}",
+                    }
+                }
+            ]
+        },
+    )
+    assert len(bad) == 2, bad

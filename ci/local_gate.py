@@ -71,7 +71,7 @@ import tempfile
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import assert_never, cast
@@ -1193,13 +1193,15 @@ def lint_base(
     signed_main: bool,
     event: GitHubEvent = GitHubEvent.NONE,
 ) -> str | None:
+    if base_ref is not None:
+        return base_ref
     if signed_main:
+        if env_base := _env.get(EnvKey.BASE_SHA, "").strip():
+            return env_base
         try:
             return GitClient(ROOT).rev_parse(Revision("HEAD^"))
         except GitError as exc:
             raise ValueError(exc.detail) from exc
-    if base_ref is not None:
-        return base_ref
     if event is GitHubEvent.MERGE_GROUP:
         # soldr#5554: never drop diff ratchets on merge_group; compare against
         # the merge-queue base SHA (or HEAD^ fallback) before landing on main.
@@ -1286,6 +1288,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--base-ref",
         default=None,
         help="git base ref or commit SHA for merge-base ratchets",
+    )
+    parser.add_argument(
+        "--rust-lint-scope",
+        default="",
+        choices=("", "skip_no_rust", "host_only", "full_cross"),
+        help="typed Rust lint scope from CiPlan (forwarded to ci/push_rust_lint.py)",
     )
     return parser
 
@@ -1397,6 +1405,14 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     effective_base_ref = base_ref if base_ref is not None else arg_base_ref
     base_ref = lint_base(effective_base_ref, signed_main=signed_main, event=event)
     available = checks(base_ref) if base_ref else checks()
+    rust_lint_scope = cast(str, args.rust_lint_scope).strip()
+    if rust_lint_scope:
+        available = [
+            replace(c, argv=(*c.argv, "--rust-lint-scope", rust_lint_scope))
+            if "ci/push_rust_lint.py" in c.argv
+            else c
+            for c in available
+        ]
     selected = _select_lane_checks(
         available, lane_selector, include_rust=(hosted_attestation or signed_main)
     )

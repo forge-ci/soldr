@@ -133,6 +133,41 @@ def test_ci_workflow_spec_catches_drift_red_to_green(tmp_path: Path) -> None:
     assert ci_spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
 
 
+def test_ci_workflow_spec_catches_gen043g_raw_event_bypass_red_to_green(
+    tmp_path: Path,
+) -> None:
+    """RED -> GREEN (GEN-043g): injecting raw event/ref predicates or single-event
+    payload refs into downstream ci.yml jobs fails ci_workflow_spec drift check."""
+    original = CI_WORKFLOW.read_text(encoding="utf-8")
+    drifted = tmp_path / "ci.yml"
+    broken = (
+        original.replace(
+            "SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}",
+            "SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}",
+        )
+        .replace(
+            "BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}",
+            "BASE_SHA: ${{ github.event.merge_group.base_sha }}",
+        )
+        .replace(
+            "- if: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').is_pull_request }}",
+            "- if: ${{ github.event_name == 'pull_request' }}",
+        )
+    )
+    drifted.write_text(broken, encoding="utf-8")
+    red = ci_spec_mod.check_workflow_drift(drifted)
+    assert not red.in_sync
+    joined = "\n".join(red.issues)
+    assert "GEN-043g jobs.lint" in joined
+    assert "github.event.merge_group." in joined
+    assert "github.event_name ==" in joined
+    assert "GEN-043g jobs.cancel-on-bootstrap-failure" in joined
+
+    drifted.write_text(original, encoding="utf-8")
+    green = ci_spec_mod.check_workflow_drift(drifted)
+    assert green.in_sync, green.issues
+
+
 def test_auto_release_workflow_spec_catches_drift_red_to_green(tmp_path: Path) -> None:
     original = AUTO_RELEASE_WORKFLOW.read_text(encoding="utf-8")
     drifted = tmp_path / "auto-release.yml"

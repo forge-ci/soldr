@@ -559,3 +559,20 @@ def test_merge_group_passes_resolved_base_ref_into_checks_and_runs_cleanly(
     assert len(seen_base_refs) == 1
     assert seen_base_refs[0] is not None and seen_base_refs[0] != ""
     assert "merge-group passing check" in out
+
+
+def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GEN-043g: --rust-lint-scope forwards to ci/push_rust_lint.py and signed
+    main lint prefers BASE_SHA (from CiPlan.diff_base_sha) before HEAD^."""
+    base_sha = "c" * 40
+    monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
+    monkeypatch.setenv("BASE_SHA", base_sha)
+    assert (
+        GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "ci/push_rust_lint.py --rust-lint-scope host_only" in out
+    assert f"loc_ratchet.py --base-ref {base_sha}" in out

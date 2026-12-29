@@ -428,6 +428,10 @@ jobs:
           PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
           AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
           FORGE_PR_IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || (github.event_name == 'schedule' && github.sha) || '' }}
+          PLAN_EXPECTED_HEAD_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+          PLAN_TRUSTED_SCRIPT_REF: ${{ github.event.pull_request.base.sha || github.sha }}
+          PLAN_DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
         run: |
           plan_out="$(mktemp)"
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
@@ -435,13 +439,26 @@ jobs:
           else
             python3 .github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
           fi
-          cat "$plan_out" >> "$GITHUB_OUTPUT"
-          if ! grep -q '^plan=' "$plan_out"; then
-            python3 - "$plan_out" >> "$GITHUB_OUTPUT" <<'PY'
+          if grep -q '"expected_head_sha"' "$plan_out"; then
+            cat "$plan_out" >> "$GITHUB_OUTPUT"
+          else
+            python3 - "$plan_out" "${GITHUB_EVENT_NAME:-}" "${PLAN_EXPECTED_HEAD_SHA:-}" "${PLAN_TRUSTED_SCRIPT_REF:-}" "${PLAN_DIFF_BASE_SHA:-}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
-          with open(sys.argv[1], encoding="utf-8") as fh:
-              kv = dict(line.split("=", 1) for line in fh.read().splitlines() if "=" in line)
-          payload = {k: (v == "true" if v in ("true", "false") else v) for k, v in kv.items()}
+          out_path, event_name, expected_head, trusted_ref, diff_base = sys.argv[1:6]
+          lines = open(out_path, encoding="utf-8").read().splitlines()
+          plan_line = next((ln for ln in lines if ln.startswith("plan=")), "")
+          if plan_line:
+              payload = json.loads(plan_line.split("=", 1)[1])
+          else:
+              kv = dict(ln.split("=", 1) for ln in lines if "=" in ln)
+              payload = {k: (v == "true" if v in ("true", "false") else v) for k, v in kv.items()}
+          payload.setdefault("diff_base_sha", diff_base)
+          payload.setdefault("signed_main_lint", event_name == "push")
+          payload.setdefault("rust_lint_scope", "full_cross")
+          payload.setdefault("is_pull_request", event_name == "pull_request")
+          payload.setdefault("expected_head_sha", expected_head)
+          payload.setdefault("trusted_script_ref", trusted_ref)
+          payload.setdefault("run_queue_cache_janitor", event_name == "push")
           print("plan=" + json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
           PY
           fi
@@ -661,10 +678,11 @@ jobs:
         env:
           # The preceding handoff runs in this job's dedicated runner home.
           SOLDR_BROKER_REPLACE_ON_SKEW: "1"
-          SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan).owner_unattested }}
-          SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
+          SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
+          SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}
+          BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}
+          RUST_LINT_SCOPE: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --rust-lint-scope "${RUST_LINT_SCOPE:-}"
 
       - name: Shut down hosted lint Soldr daemon
         if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
@@ -2007,13 +2025,13 @@ jobs:
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
-      EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+      EXPECTED_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').expected_head_sha }}
       SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           # Policy and contracts come from reviewed base code.
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').trusted_script_ref || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_full_coverage.py
@@ -2064,13 +2082,13 @@ jobs:
       DOCS_ONLY: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').effective_docs_only }}
       AUTHOR_PERMISSION: ${{ needs.ci-mode.outputs.author_permission }}
       GITHUB_TOKEN: ${{ github.token }}
-      EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+      EXPECTED_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').expected_head_sha }}
       SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Policy and contracts come from reviewed base code.
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').trusted_script_ref || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_summary.py
@@ -2129,7 +2147,7 @@ jobs:
 
   cancel-on-bootstrap-failure:
     name: Cancel run (bootstrap soldr failed)
-    needs: e2e-cross-bootstrap-soldr
+    needs: [ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ !cancelled() && needs.e2e-cross-bootstrap-soldr.result == 'failure' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -2139,7 +2157,7 @@ jobs:
       # No checkout, so `gh` has no git repo to infer the owner/name from;
       # GH_REPO supplies it (run 33899935849's sentinel died with "failed to
       # determine base repo" and the run kept going).
-      - if: ${{ github.event_name == 'pull_request' }}
+      - if: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').is_pull_request }}
         run: gh run cancel ${{ github.run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2147,7 +2165,7 @@ jobs:
 
   cancel-on-e2e-linux-x64-failure:
     name: Cancel run (e2e-linux-x64 build failed)
-    needs: e2e-linux-x64
+    needs: [ci-mode, e2e-linux-x64]
     if: ${{ !cancelled() && needs.e2e-linux-x64.result == 'failure' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -2157,7 +2175,7 @@ jobs:
       # No checkout, so `gh` has no git repo to infer the owner/name from;
       # GH_REPO supplies it (run 33899935849's sentinel died with "failed to
       # determine base repo" and the run kept going).
-      - if: ${{ github.event_name == 'pull_request' }}
+      - if: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').is_pull_request }}
         run: gh run cancel ${{ github.run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2178,7 +2196,7 @@ jobs:
   queue-cache-janitor:
     name: End-of-queue cache janitor
     needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
-    if: always() && github.event_name == 'push'
+    if: ${{ always() && needs.ci-mode.result == 'success' && fromJSON(needs.ci-mode.outputs.plan).run_queue_cache_janitor }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     concurrency:

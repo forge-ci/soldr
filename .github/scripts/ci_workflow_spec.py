@@ -89,6 +89,21 @@ _LEGACY_MODE_FULL_RE = re.compile(
     r"\bneeds\.ci-mode\.outputs\.mode\s*==\s*'full'",
     re.IGNORECASE,
 )
+_STAGE1_ROOT_JOBS: frozenset[str] = frozenset(
+    {
+        ci_job_wire(CiJobId.CI_PRE),
+        ci_job_wire(CiJobId.CANCEL_SUPERSEDED),
+        ci_job_wire(CiJobId.CI_MODE),
+    }
+)
+_RAW_SINGLE_EVENT_PAYLOAD_RE = re.compile(
+    r"\bgithub\.event\.(?:pull_request|merge_group|push|inputs|workflow_run|"
+    r"release|issue|comment|schedule|head_commit)\."
+)
+_RAW_EVENT_OR_REF_PREDICATE_RE = re.compile(
+    r"\bgithub\.(?:event_name|ref|ref_name)\s*(?:==|!=)"
+)
+_GHA_EXPR_BLOCK_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 
 
 # --- Typed `ci.yml` orchestration contract ------------------------------------
@@ -137,8 +152,14 @@ class CiWorkflowContract:
     with_inputs: tuple[WithInputExpectation, ...]
     lint_full_steps_expr: str
     lint_full_steps_always_expr: str
+    lint_signed_main_expr: str
+    lint_diff_base_expr: str
+    lint_rust_scope_expr: str
     python_tests_skip_expr: str
     python_tests_run_expr: str
+    cancel_is_pr_expr: str
+    expected_head_sha_expr: str
+    trusted_script_ref_expr: str
 
 
 def build_contract() -> CiWorkflowContract:
@@ -157,6 +178,13 @@ def build_contract() -> CiWorkflowContract:
     run_full_e2e = CI_PLAN.field(lambda p: p.run_full_e2e)
     run_test_tier = CI_PLAN.field(lambda p: p.run_test_tier)
     run_macos_replay = CI_PLAN.field(lambda p: p.run_macos_recovery_replay)
+    run_queue_janitor = CI_PLAN.field(lambda p: p.run_queue_cache_janitor)
+    signed_main_lint = CI_PLAN.field(lambda p: p.signed_main_lint)
+    diff_base_sha = CI_PLAN.field(lambda p: p.diff_base_sha)
+    rust_lint_scope = CI_PLAN.field(lambda p: p.rust_lint_scope)
+    is_pull_request = CI_PLAN.field(lambda p: p.is_pull_request)
+    expected_head_sha = CI_PLAN.field(lambda p: p.expected_head_sha)
+    trusted_script_ref = CI_PLAN.field(lambda p: p.trusted_script_ref)
     run_platform_e2e = WIN_E2E_PLAN.field(lambda p: p.run_platform_e2e)
     run_windows_e2e = WIN_E2E_PLAN.field(lambda p: p.run_windows_e2e)
 
@@ -267,6 +295,10 @@ def build_contract() -> CiWorkflowContract:
             JobGateExpectation(
                 ci_job_wire(CiJobId.FULL_COVERAGE), when_always_plan(run_full_e2e)
             ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.QUEUE_CACHE_JANITOR),
+                when_always_plan(run_queue_janitor),
+            ),
         ),
         with_inputs=(
             WithInputExpectation(
@@ -305,9 +337,60 @@ def build_contract() -> CiWorkflowContract:
         ),
         lint_full_steps_expr=run_lint_full_steps.as_gha(),
         lint_full_steps_always_expr=f"${{{{ always() && {run_lint_full_steps.raw} }}}}",
+        lint_signed_main_expr=(
+            "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{signed_main_lint.field_path[0]} }}}}"
+        ),
+        lint_diff_base_expr=(
+            "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{diff_base_sha.field_path[0]} }}}}"
+        ),
+        lint_rust_scope_expr=(
+            "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{rust_lint_scope.field_path[0]} }}}}"
+        ),
         python_tests_skip_expr=skip_python_tests.as_gha(),
         python_tests_run_expr=not_expr(skip_python_tests).as_gha(),
+        cancel_is_pr_expr=(
+            "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{is_pull_request.field_path[0]} }}}}"
+        ),
+        expected_head_sha_expr=(
+            "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{expected_head_sha.field_path[0]} }}}}"
+        ),
+        trusted_script_ref_expr=(
+            "fromJSON(needs.ci-mode.outputs.plan || '{}')."
+            f"{trusted_script_ref.field_path[0]}"
+        ),
     )
+
+
+def _check_lint_and_python_step_expressions(
+    issues: list[str],
+    jobs: dict[str, ParsedJob],
+    contract: CiWorkflowContract,
+) -> None:
+    lint_job = jobs.get(ci_job_wire(CiJobId.LINT))
+    if lint_job is not None:
+        required_lint = (
+            ("steps", contract.lint_full_steps_expr),
+            ("cleanup steps", contract.lint_full_steps_always_expr),
+            ("env.SOLDR_SIGNED_MAIN_LINT", contract.lint_signed_main_expr),
+            ("env.BASE_SHA", contract.lint_diff_base_expr),
+            ("env.RUST_LINT_SCOPE", contract.lint_rust_scope_expr),
+        )
+        for label, expected in required_lint:
+            if expected not in lint_job.raw_body:
+                issues.append(f"jobs.lint {label}: missing {expected!r}")
+    py_job = jobs.get(ci_job_wire(CiJobId.PYTHON_TESTS))
+    if py_job is not None:
+        for expected in (
+            contract.python_tests_skip_expr,
+            contract.python_tests_run_expr,
+        ):
+            if expected not in py_job.raw_body:
+                issues.append(f"jobs.python-tests steps: missing {expected!r}")
 
 
 def _check_step_expressions(
@@ -315,24 +398,59 @@ def _check_step_expressions(
     jobs: dict[str, ParsedJob],
     contract: CiWorkflowContract,
 ) -> None:
-    lint_job = jobs.get(ci_job_wire(CiJobId.LINT))
-    if lint_job is not None:
-        if contract.lint_full_steps_expr not in lint_job.raw_body:
-            issues.append(f"jobs.lint steps: missing {contract.lint_full_steps_expr!r}")
-        if contract.lint_full_steps_always_expr not in lint_job.raw_body:
+    _check_lint_and_python_step_expressions(issues, jobs, contract)
+    for job_id in (
+        ci_job_wire(CiJobId.FULL_COVERAGE),
+        ci_job_wire(CiJobId.CI_SUMMARY),
+    ):
+        job = jobs.get(job_id)
+        if job is None:
+            continue
+        for expected in (
+            contract.expected_head_sha_expr,
+            contract.trusted_script_ref_expr,
+        ):
+            if expected not in job.raw_body:
+                issues.append(f"jobs.{job_id}: missing {expected!r}")
+    for job_id in (
+        ci_job_wire(CiJobId.CANCEL_ON_BOOTSTRAP_FAILURE),
+        ci_job_wire(CiJobId.CANCEL_ON_E2E_LINUX_X64_FAILURE),
+    ):
+        job = jobs.get(job_id)
+        if job is not None and contract.cancel_is_pr_expr not in job.raw_body:
             issues.append(
-                f"jobs.lint cleanup steps: missing {contract.lint_full_steps_always_expr!r}"
+                f"jobs.{job_id} steps: missing {contract.cancel_is_pr_expr!r}"
             )
-    py_job = jobs.get(ci_job_wire(CiJobId.PYTHON_TESTS))
-    if py_job is not None:
-        if contract.python_tests_skip_expr not in py_job.raw_body:
-            issues.append(
-                f"jobs.python-tests steps: missing {contract.python_tests_skip_expr!r}"
-            )
-        if contract.python_tests_run_expr not in py_job.raw_body:
-            issues.append(
-                f"jobs.python-tests steps: missing {contract.python_tests_run_expr!r}"
-            )
+
+
+def _check_downstream_raw_event_refs(
+    issues: list[str],
+    jobs: dict[str, ParsedJob],
+) -> None:
+    """GEN-043g: ban raw single-event payload refs and raw event/ref predicates in downstream jobs."""
+    for job_id, job in jobs.items():
+        if job_id in _STAGE1_ROOT_JOBS:
+            continue
+        for raw_line in job.raw_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("runs-on:"):
+                continue
+            exprs = _GHA_EXPR_BLOCK_RE.findall(stripped)
+            if not exprs and stripped.startswith("if:"):
+                exprs = [stripped.split(":", 1)[1].strip()]
+            for expr in exprs:
+                if match := _RAW_SINGLE_EVENT_PAYLOAD_RE.search(expr):
+                    issues.append(
+                        f"GEN-043g jobs.{job_id}: raw single-event payload ref "
+                        f"{match.group(0)!r} in {stripped!r} (consume CiPlan field instead)"
+                    )
+                if match := _RAW_EVENT_OR_REF_PREDICATE_RE.search(expr):
+                    issues.append(
+                        f"GEN-043g jobs.{job_id}: raw event/ref predicate "
+                        f"{match.group(0)!r} in {stripped!r} (consume CiPlan field instead)"
+                    )
 
 
 def check_workflow_drift(
@@ -354,6 +472,7 @@ def check_workflow_drift(
     check_job_gates(issues, jobs, contract.job_gates)
     check_with_inputs(issues, jobs, contract.with_inputs)
     _check_step_expressions(issues, jobs, contract)
+    _check_downstream_raw_event_refs(issues, jobs)
     check_job_id_enum_parity(
         issues,
         "ci.yml",
