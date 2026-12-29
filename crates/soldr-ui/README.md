@@ -137,8 +137,7 @@ for fixture in crates/soldr-ui/fixtures/*.json; do
     --screenshot "crates/soldr-ui/screenshots/$name.png"
 done
 soldr cargo nextest run -p soldr-ui --locked
-soldr cargo clippy -p soldr-ui -p soldr-cli --locked --all-targets -- -D warnings
-soldr cargo fmt -p soldr-ui -p soldr-cli -- --check
+soldr lint rust --check --host-only -p soldr-ui -p soldr-cli --locked
 ```
 
 For deterministic headless rendering, set `WGPU_BACKEND=vulkan` and

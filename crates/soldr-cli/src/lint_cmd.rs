@@ -14,7 +14,7 @@ use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
 use crate::lint_ci::model::OutputFormat;
-use crate::lint_python::{self, PythonLintFlags};
+use crate::lint_python::{self, PythonFixMode, PythonLintFlags};
 use crate::lint_shell;
 use crate::lint_steps::{self, PlannedStep};
 use std::path::PathBuf;
@@ -114,16 +114,23 @@ impl LintPlan {
             LintSweepMode::Orthogonal
         };
         scope.retain(|arg| arg != "--full");
+        let explicit_fix = scope.iter().any(|arg| arg == "--fix");
         let python = PythonLintFlags {
             black: scope.iter().any(|arg| arg == "--black"),
-            isort: scope.iter().any(|arg| arg == "--isort"),
-            fix: scope.iter().any(|arg| arg == "--fix"),
+            isort: scope
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--isort" | "--sort")),
+            fix_mode: if explicit_fix {
+                PythonFixMode::ExplicitFix
+            } else {
+                PythonFixMode::CheckOnly
+            },
         };
-        scope.retain(|arg| !matches!(arg.as_str(), "--black" | "--isort" | "--fix"));
-        if python.fix && check_only {
-            return Err(SoldrError::Other(
-                "lint: --fix conflicts with --check".into(),
-            ));
+        scope.retain(|arg| !matches!(arg.as_str(), "--black" | "--isort" | "--sort" | "--fix"));
+        if explicit_fix && check_only {
+            return Err(SoldrError::InvalidConfiguration {
+                message: "lint: --fix conflicts with --check".into(),
+            });
         }
         if mode == LintMode::Deps && python != PythonLintFlags::default() {
             return Err(SoldrError::Other(
@@ -351,16 +358,16 @@ impl LintPlan {
                 root.as_ref().map(crate::core::WorkspaceRoot::as_path),
             )?
         };
-        // A repo with no Cargo manifest at all but shell scripts has no Rust steps
-        // to plan; a manifest without a lint table keeps its Rust built-ins.
-        let shell_only = !rust_only
-            && !python_only
-            && root.is_none()
+        // A repo with no Cargo manifest at all but Python or shell files has no
+        // Rust steps to plan; a manifest without a lint table keeps its Rust built-ins.
+        let has_no_cargo = root.is_none()
             && !start.is_file()
-            && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none()
-            && !lint_shell::shell_files(&python_root).await.is_empty();
+            && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none();
         let non_cargo_repo = !rust_only
-            && (shell_only || (root.is_none() && python_root.join("pyproject.toml").is_file()));
+            && has_no_cargo
+            && (python_root.join("pyproject.toml").is_file()
+                || lint_python::enabled(&python_root, &config)
+                || !lint_shell::shell_files(&python_root).await.is_empty());
         let ws_root = root
             .as_ref()
             .map(crate::core::WorkspaceRoot::as_path)
@@ -443,10 +450,21 @@ impl LintPlan {
             plan.extend(crate::lint_checks::plan_checks(
                 &config.checks,
                 extra_root,
-                self.python.fix,
+                self.python.fix_mode.fixes_declared_checks(),
             )?);
         }
         Ok(())
+    }
+
+    /// soldr#4006 / soldr#5816: locally (outside `--check`, `CI`, and Forge
+    /// workers), reformat Rust and auto-apply Ruff isort + Black formatting
+    /// before verification so style-only diffs never require a second run.
+    fn apply_local_autofix(&mut self, ci_env: bool, worker_env: bool) {
+        let local_autofix = !self.check_only && !ci_env && !worker_env;
+        self.fmt_fix = local_autofix;
+        if local_autofix && self.python.fix_mode == PythonFixMode::CheckOnly {
+            self.python.fix_mode = PythonFixMode::AutoFormat;
+        }
     }
 
     fn dependency_steps(&self) -> Result<Vec<Vec<String>>, SoldrError> {
@@ -649,8 +667,10 @@ pub(crate) async fn run_lint(
         eprintln!("{}", ci_deprecation_notice(args));
     }
     let mut plan = LintPlan::parse(args)?;
-    // soldr#4006: CI verifies formatting; it never rewrites the checkout.
-    plan.fmt_fix = !plan.check_only && !crate::core::flag("CI");
+    plan.apply_local_autofix(
+        crate::core::flag("CI"),
+        crate::core::flag(crate::remote_build::auto::WORKER_BUILD_ENV),
+    );
     match plan.mode {
         LintMode::Default | LintMode::Rust => {
             let cwd = std::env::current_dir().map_err(|e| {

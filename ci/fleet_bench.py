@@ -227,8 +227,10 @@ def scenario_argv(
         manifest = fixture or Path("first-compile-fixture") / "Cargo.toml"
         return [[soldr, "cargo", "check", "--manifest-path", str(manifest)]]
     if parsed in (BenchScenario.CLIPPY_COLD, BenchScenario.CLIPPY_WARM):
+        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
         return [[soldr, "cargo", "clippy", "-p", package]]
     if parsed is BenchScenario.DYLINT_AFTER_CLIPPY:
+        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
         return [[soldr, "cargo", "dylint", "--all", "--", "-p", package]]
     if parsed is BenchScenario.TEST_BUILD:
         return [[soldr, "cargo", "test", "-p", package, "--no-run"]]

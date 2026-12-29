@@ -923,46 +923,63 @@ validated before any step starts: an unknown or repeated step name, an unknown
 key, or an `extra` tool that cannot be found (the error names it) is a hard
 error. Applies to the `rust` and `all` suites. The first failing step stops the run.
 
-**Python lint (soldr#4486).** A `pyproject.toml` at the Git worktree root
-enables Python lint by default. Outside Git, Soldr uses the Cargo manifest
-directory or the current directory for a standalone Python project.
-Soldr skips Python lint silently when that file is absent and reports a
-notice when there are no Python sources. Python-only repositories can use
-`soldr lint` without a Cargo manifest. Run just the Python checks with
-`soldr lint python`.
+**Python lint (soldr#4486).** Any repository containing Python sources
+(`*.py`, `*.pyi`, `*.ipynb`) or a root `pyproject.toml` enables Python lint
+by default at the Git worktree root. Outside Git, Soldr uses the Cargo
+manifest directory or the current directory for a standalone Python project.
+Soldr skips Python lint silently when a repository has no Python files and no
+root `pyproject.toml`, and reports a notice when `pyproject.toml` exists with
+no Python sources. Python-only repositories can use `soldr lint` without a
+Cargo manifest or `pyproject.toml`. Run just the Python checks with
+`soldr lint python`, or select/skip tools with `--only pyrighter` /
+`--skip pyrighter`.
 
-Install `uv` on PATH. Soldr runs pinned versions of Ruff and basedpyright in
+Install `uv` on PATH. Soldr runs pinned versions of Ruff and `pyrighter` in
 isolated, cached uv tool environments. Ruff checks code and import order
-and verifies Black-compatible formatting. It honors `[tool.ruff]` and
-Git ignore rules. Basedpyright reads the project's `[tool.basedpyright]`
-settings, with `pyrightconfig.json` taking precedence when present.
-`--black` and `--isort` enable the corresponding modes when disabled in
-metadata. `--fix` applies enabled Ruff import sorting and formatting before
-verification. The lint and type checks still report errors.
+and applies Black-compatible formatting. It honors `[tool.ruff]` and
+Git ignore rules. `pyrighter` (default `v0.3.0` universal release wheel) reads
+`pyrightconfig.json`, `[tool.pyrighter]`, or `[tool.basedpyright]` when
+present, and checks the workspace directory directly when no config file
+exists. When `.pyrighter/baseline.json` exists, `pyrighter` runs in
+`--baselinemode lock` (otherwise `discard`). `--black` and `--isort` (alias
+`--sort`) enable the corresponding modes when disabled in metadata (both are
+enabled by default). Locally (without `--check` and outside `CI`), Soldr
+automatically applies Ruff import sorting and Black-compatible formatting in
+place before verification — matching Rust's automatic `cargo fmt` pass
+(`soldr#4006`). Under `--check`, `CI`, or `--attest`, Ruff stays strictly
+read-only (`ruff format --check` and `ruff check --no-fix`). Passing `--fix`
+explicitly also forwards `fix_args` to declared
+`[[workspace.metadata.soldr.lint.check]]` entries. The lint and type checks
+still report errors.
 
 ```toml
 [workspace.metadata.soldr.lint.python]
 paths = ["ci", "scripts", "python"] # default: the repo root
 ruff = { check = true, black = true, isort = true, version = "0.12.12" }
-basedpyright = { mode = "all", version = "1.40.2" }
+pyrighter = { mode = "all", version = "0.3.0" }
 ```
 
-Paths are relative to the repo root and explicit paths replace basedpyright's
-include scope. Set `basedpyright.mode = "off"` to disable the type check or
-`basedpyright.project` to select another config file. Set `python = false`
-in `[workspace.metadata.soldr.lint]` or omit `python` from an explicit
-`steps` list to disable the lane.
+Paths are relative to the repo root and explicit paths replace `pyrighter`'s
+include scope. Opt out of `pyrighter` with `pyrighter = false` or
+`pyrighter = { mode = "off" }` in `[workspace.metadata.soldr.lint.python]`
+(or `[tool.soldr.lint] pyrighter = false` / `[tool.soldr.lint.pyrighter] mode = "off"`
+in `pyproject.toml`), or set `pyrighter.project` to select another config file.
+Set `python = false` in `[workspace.metadata.soldr.lint]` (or `[tool.soldr.lint]`
+in `pyproject.toml`), or omit `python` from an explicit `steps` list, to
+disable the entire Python lane. Explicit
+`[workspace.metadata.soldr.lint.python.basedpyright]` settings remain supported
+as a legacy opt-in.
 
-If a configured `extra` directly invokes Ruff or basedpyright, including
-through `uv`, `uvx` or `python -m`, Soldr warns and leaves that tool to the
-extra command. Remove the old extra to use the built-in checks. For scripts
-that invoke a tool indirectly, remove the duplicate call or disable that
-tool in the Python settings.
+If a configured `extra` directly invokes Ruff, `pyrighter`, or `basedpyright`,
+including through `uv`, `uvx` or `python -m`, Soldr warns and leaves that tool
+to the extra command. Remove the old extra to use the built-in checks. For
+scripts that invoke a tool indirectly, remove the duplicate call or disable
+that tool in the Python settings.
 
 `soldr lint rust --attest` includes a `python` array of executed built-in
 Python checks with their exit codes and durations. The repository's
 `./push` records successful Python lint through its prooft Ruff and
-basedpyright gates, or records the unchanged-input decision when applicable.
+`pyrighter` gates, or records the unchanged-input decision when applicable.
 
 **Declarable named checks (soldr#4564, soldr#4565, soldr#4566).** Repositories
 can declare named checks directly in `Cargo.toml` under

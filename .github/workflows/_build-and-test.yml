@@ -888,7 +888,7 @@ jobs:
           unset CARGO_BUILD_JOBS SOLDR_JOBS
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           export SOLDR_RUSTC_WRAPPER="$source_soldr"
-          "$source_soldr" cargo dylint --all -- --workspace --lib --bins --tests
+          "$source_soldr" lint rust --check --host-only --only dylint --workspace --lib --bins --tests
 
       - name: Stop canonical host CI cache
         id: host_ci_cache_stop

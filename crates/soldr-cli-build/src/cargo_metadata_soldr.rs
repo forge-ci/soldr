@@ -198,7 +198,8 @@ impl DylintTarget {
     }
 }
 
-/// Python lint is enabled when a root pyproject exists, unless opted out.
+/// Python lint (Ruff + pyrighter) runs whenever the repo contains Python files
+/// (or a root `pyproject.toml`), unless opted out.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum PythonLintSetting {
@@ -244,13 +245,28 @@ impl Default for ShellLintConfig {
     }
 }
 
+/// Pyrighter type checking runs by default when Python lint is active, unless
+/// opted out (`pyrighter = false` or `pyrighter = { mode = "off" }`).
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PyrighterLintSetting {
+    Enabled(bool),
+    Overrides(Box<PyrighterLintConfig>),
+}
+
+impl Default for PyrighterLintSetting {
+    fn default() -> Self {
+        Self::Enabled(true)
+    }
+}
+
 #[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PythonLintConfig {
     pub paths: Vec<String>,
     pub ruff: RuffLintConfig,
-    pub basedpyright: BasedpyrightLintConfig,
-    pub pyrighter: Option<PyrighterLintConfig>,
+    pub pyrighter: Option<PyrighterLintSetting>,
+    pub basedpyright: Option<BasedpyrightLintConfig>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]

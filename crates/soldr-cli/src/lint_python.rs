@@ -1,8 +1,8 @@
 //! Plan the Python checks used by the regular lint and attestation runners.
 
 use crate::cargo_metadata_soldr::{
-    BasedpyrightMode, LintConfig, PyrighterLintConfig, PyrighterSource, PythonLintSetting,
-    RuffLintConfig,
+    BasedpyrightMode, LintConfig, PyrighterLintConfig, PyrighterLintSetting, PyrighterSource,
+    PythonLintSetting, RuffLintConfig,
 };
 use crate::core::{git::find_git_worktree_root, SoldrError};
 use crate::lint_steps::{resolve_tool, ExtraCommand, PlannedStep};
@@ -28,10 +28,33 @@ pub(crate) fn basedpyright_threads() -> usize {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PythonFixMode {
+    /// Read-only verification (`--check`, `CI`, `SOLDR_FORGE_WORKER_BUILD`, or `--attest`).
+    #[default]
+    CheckOnly,
+    /// Automatic local Ruff formatting & import sorting (parity with `cargo fmt`
+    /// autofix; does NOT forward `fix_args` to declared custom checks).
+    AutoFormat,
+    /// Explicit `--fix` CLI flag (applies Ruff formatting & import sorting AND
+    /// forwards `fix_args` to declared custom checks).
+    ExplicitFix,
+}
+
+impl PythonFixMode {
+    pub(crate) const fn fixes_ruff(self) -> bool {
+        matches!(self, Self::AutoFormat | Self::ExplicitFix)
+    }
+
+    pub(crate) const fn fixes_declared_checks(self) -> bool {
+        matches!(self, Self::ExplicitFix)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonLintFlags {
     pub black: bool,
     pub isort: bool,
-    pub fix: bool,
+    pub fix_mode: PythonFixMode,
 }
 
 pub(crate) fn root_from(start: &Path, manifest_root: Option<&Path>) -> Result<PathBuf, SoldrError> {
@@ -46,8 +69,57 @@ pub(crate) fn root_from(start: &Path, manifest_root: Option<&Path>) -> Result<Pa
         .unwrap_or_else(|| manifest_root.unwrap_or(directory).to_path_buf()))
 }
 
+/// Directories never searched when auto-detecting Python files.
+const SKIPPED_DIRS: [&str; 19] = [
+    ".git",
+    ".venv",
+    "venv",
+    ".tox",
+    ".nox",
+    "node_modules",
+    "target",
+    "vendor",
+    "_vender",
+    "__pycache__",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".eggs",
+    "build",
+    "dist",
+    ".cache",
+    ".act-cache",
+    ".act-artifacts",
+];
+
 pub(crate) fn enabled(root: &Path, config: &LintConfig) -> bool {
-    root.join("pyproject.toml").is_file() && config.python != PythonLintSetting::Enabled(false)
+    if config.python == PythonLintSetting::Enabled(false)
+        || pyproject_python_disabled(root).unwrap_or(false)
+    {
+        return false;
+    }
+    let has_explicit_paths = matches!(
+        &config.python,
+        PythonLintSetting::Overrides(settings) if !settings.paths.is_empty()
+    );
+    root.join("pyproject.toml").is_file() || has_explicit_paths || has_python_files(root, config)
+}
+
+pub(crate) fn has_python_files(root: &Path, config: &LintConfig) -> bool {
+    configured_paths(root, config)
+        .iter()
+        .any(|path| path.exists() && contains_python(path))
+}
+
+fn configured_paths(root: &Path, config: &LintConfig) -> Vec<PathBuf> {
+    match &config.python {
+        PythonLintSetting::Overrides(settings) if !settings.paths.is_empty() => {
+            settings.paths.iter().map(|path| root.join(path)).collect()
+        }
+        PythonLintSetting::Enabled(_) | PythonLintSetting::Overrides(_) => {
+            vec![root.to_path_buf()]
+        }
+    }
 }
 
 pub(crate) fn plan(
@@ -55,6 +127,9 @@ pub(crate) fn plan(
     config: &LintConfig,
     flags: PythonLintFlags,
 ) -> Result<Vec<PlannedStep>, SoldrError> {
+    if config.python == PythonLintSetting::Enabled(false) || pyproject_python_disabled(root)? {
+        return Ok(Vec::new());
+    }
     if !enabled(root, config) {
         return Ok(Vec::new());
     }
@@ -145,21 +220,11 @@ fn plan_typecheck_step(
     settings: &soldr_cli_build::cargo_metadata_soldr::PythonLintConfig,
     explicit_paths: &[PathBuf],
 ) -> Result<Option<(&'static str, Vec<String>)>, SoldrError> {
-    if let Some(pyrighter) = &settings.pyrighter {
-        if pyrighter.mode == BasedpyrightMode::All {
-            return Ok(Some((
-                "python: pyrighter",
-                plan_pyrighter_args(uv_planner, root, pyrighter, explicit_paths)?,
-            )));
-        }
-        return Ok(None);
-    }
-    if pyproject_prefers_pyrighter(root) {
-        let pyrighter = PyrighterLintConfig {
-            mode: settings.basedpyright.mode,
-            project: settings.basedpyright.project.clone(),
-            with: settings.basedpyright.with.clone(),
-            ..PyrighterLintConfig::default()
+    if let Some(pyrighter_setting) = &settings.pyrighter {
+        let pyrighter = match pyrighter_setting {
+            PyrighterLintSetting::Enabled(false) => return Ok(None),
+            PyrighterLintSetting::Enabled(true) => PyrighterLintConfig::default(),
+            PyrighterLintSetting::Overrides(cfg) => cfg.as_ref().clone(),
         };
         if pyrighter.mode == BasedpyrightMode::All {
             return Ok(Some((
@@ -169,27 +234,181 @@ fn plan_typecheck_step(
         }
         return Ok(None);
     }
-    let pyright = &settings.basedpyright;
-    if pyright.mode == BasedpyrightMode::All {
-        return Ok(Some((
-            "python: basedpyright",
-            plan_basedpyright_args(uv_planner, root, pyright, explicit_paths)?,
-        )));
+    if let Some(pyright) = &settings.basedpyright {
+        if pyright.mode == BasedpyrightMode::All {
+            return Ok(Some((
+                "python: basedpyright",
+                plan_basedpyright_args(uv_planner, root, pyright, explicit_paths)?,
+            )));
+        }
+        return Ok(None);
+    }
+    if pyproject_pyrighter_disabled(root)? {
+        return Ok(None);
+    }
+    let pyrighter = PyrighterLintConfig::default();
+    Ok(Some((
+        "python: pyrighter",
+        plan_pyrighter_args(uv_planner, root, &pyrighter, explicit_paths)?,
+    )))
+}
+
+fn pyproject_table(root: &Path) -> Option<toml::Table> {
+    let text = std::fs::read_to_string(root.join("pyproject.toml")).ok()?;
+    text.parse::<toml::Table>().ok()
+}
+
+fn pyproject_lint_table(document: &toml::Table) -> Option<&toml::Table> {
+    document
+        .get("tool")
+        .and_then(toml::Value::as_table)?
+        .get("soldr")
+        .and_then(toml::Value::as_table)?
+        .get("lint")
+        .and_then(toml::Value::as_table)
+}
+
+fn pyproject_python_disabled(root: &Path) -> Result<bool, SoldrError> {
+    let pyproject_path = root.join("pyproject.toml");
+    let Some(document) = pyproject_table(root) else {
+        return Ok(false);
+    };
+    let Some(lint) = pyproject_lint_table(&document) else {
+        return Ok(false);
+    };
+    let Some(python) = lint.get("python") else {
+        return Ok(false);
+    };
+    if let Some(enabled) = python.as_bool() {
+        return Ok(!enabled);
+    }
+    if let Some(table) = python.as_table() {
+        if let Some(enabled) = table.get("enabled") {
+            let Some(value) = enabled.as_bool() else {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "lint: python: [tool.soldr.lint.python].enabled in {} must be a boolean",
+                        pyproject_path.display()
+                    ),
+                });
+            };
+            return Ok(!value);
+        }
+        return Ok(false);
+    }
+    Err(SoldrError::InvalidConfiguration {
+        message: format!(
+            "lint: python: [tool.soldr.lint].python in {} must be a boolean or table",
+            pyproject_path.display()
+        ),
+    })
+}
+
+fn parse_pyproject_mode_off(
+    table: &toml::Table,
+    pyproject_path: &Path,
+    tool_section: &str,
+) -> Result<Option<bool>, SoldrError> {
+    if let Some(enabled) = table.get("enabled") {
+        let Some(value) = enabled.as_bool() else {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: [tool.soldr.lint.{tool_section}].enabled in {} must be a boolean",
+                    pyproject_path.display()
+                ),
+            });
+        };
+        if !value {
+            return Ok(Some(true));
+        }
+    }
+    if let Some(mode) = table.get("mode") {
+        let Some(value) = mode.as_str() else {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: [tool.soldr.lint.{tool_section}].mode in {} must be \"all\" or \"off\"",
+                    pyproject_path.display()
+                ),
+            });
+        };
+        return match value {
+            "off" => Ok(Some(true)),
+            "all" => Ok(Some(false)),
+            other => Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: [tool.soldr.lint.{tool_section}].mode in {} has invalid value {other:?}; expected \"all\" or \"off\"",
+                    pyproject_path.display()
+                ),
+            }),
+        };
     }
     Ok(None)
 }
 
-fn pyproject_prefers_pyrighter(root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(root.join("pyproject.toml")) else {
-        return false;
+fn pyproject_pyrighter_disabled(root: &Path) -> Result<bool, SoldrError> {
+    let pyproject_path = root.join("pyproject.toml");
+    let Some(document) = pyproject_table(root) else {
+        return Ok(false);
     };
-    let Ok(document) = text.parse::<toml::Table>() else {
-        return false;
+    let Some(lint) = pyproject_lint_table(&document) else {
+        return Ok(false);
     };
-    let Some(tool) = document.get("tool").and_then(toml::Value::as_table) else {
-        return false;
-    };
-    tool.contains_key("pyrighter") && !tool.contains_key("basedpyright")
+    if let Some(pyrighter) = lint.get("pyrighter") {
+        if let Some(enabled) = pyrighter.as_bool() {
+            return Ok(!enabled);
+        }
+        if let Some(table) = pyrighter.as_table() {
+            return Ok(
+                parse_pyproject_mode_off(table, &pyproject_path, "pyrighter")?.unwrap_or(false),
+            );
+        }
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "lint: python: [tool.soldr.lint].pyrighter in {} must be a boolean or table",
+                pyproject_path.display()
+            ),
+        });
+    }
+    if let Some(basedpyright) = lint.get("basedpyright").and_then(toml::Value::as_table) {
+        if let Some(off) = parse_pyproject_mode_off(basedpyright, &pyproject_path, "basedpyright")?
+        {
+            return Ok(off);
+        }
+    }
+    Ok(false)
+}
+
+fn resolve_project_file(root: &Path, configured: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        return Some(root.join(path));
+    }
+    let json = root.join("pyrightconfig.json");
+    if json.is_file() {
+        return Some(json);
+    }
+    let pyproject = root.join("pyproject.toml");
+    if pyproject.is_file() {
+        return Some(pyproject);
+    }
+    None
+}
+
+pub(crate) fn pyrighter_baseline_mode(root: &Path) -> BaselineMode {
+    if root.join(".pyrighter/baseline.json").is_file() {
+        BaselineMode::Lock
+    } else {
+        BaselineMode::Discard
+    }
+}
+
+pub(crate) fn pyrighter_default_wheel() -> Result<WheelUrl, SoldrError> {
+    let default_cfg = PyrighterLintConfig::default();
+    let pin = parse_exact_pin("pyrighter", &default_cfg.version)?;
+    Ok(WheelUrl::for_pyrighter_release(pin.version()))
+}
+
+pub(crate) fn pyrighter_with_deps_for_root(root: &Path) -> Result<Vec<String>, SoldrError> {
+    typechecker_with_deps(root, &[], "pyrighter")
 }
 
 fn plan_pyrighter_args(
@@ -213,22 +432,8 @@ fn plan_pyrighter_args(
         }
     };
     let with_deps = typechecker_with_deps(root, &pyrighter.with, "pyrighter")?;
-    let project = pyrighter.project.as_ref().map_or_else(
-        || {
-            let json = root.join("pyrightconfig.json");
-            if json.is_file() {
-                json
-            } else {
-                root.join("pyproject.toml")
-            }
-        },
-        |path| root.join(path),
-    );
-    let baseline_mode = if root.join(".pyrighter/baseline.json").is_file() {
-        BaselineMode::Lock
-    } else {
-        BaselineMode::Discard
-    };
+    let project = resolve_project_file(root, pyrighter.project.as_ref());
+    let baseline_mode = pyrighter_baseline_mode(root);
     uv_planner
         .plan_argv(UvRequest::PinnedToolSourceRun {
             source: &source,
@@ -237,7 +442,7 @@ fn plan_pyrighter_args(
             no_config: true,
             op: PinnedToolOp::Pyrighter {
                 threads: basedpyright_threads(),
-                project: Some(&project),
+                project: project.as_deref(),
                 baseline_mode,
                 paths: explicit_paths,
             },
@@ -256,30 +461,21 @@ fn plan_basedpyright_args(
 ) -> Result<Vec<String>, SoldrError> {
     let pin = parse_exact_pin("basedpyright", &pyright.version)?;
     let with_deps = basedpyright_with_deps(root, &pyright.with)?;
-    let project = pyright.project.as_ref().map_or_else(
-        || {
-            let json = root.join("pyrightconfig.json");
-            if json.is_file() {
-                json
-            } else {
-                root.join("pyproject.toml")
-            }
-        },
-        |path| root.join(path),
-    );
+    let project = resolve_project_file(root, pyright.project.as_ref());
     render_uv_args(
         uv_planner,
         &pin,
         &with_deps,
         PinnedToolOp::Basedpyright {
             threads: basedpyright_threads(),
-            project: Some(&project),
+            project: project.as_deref(),
             baseline_discard: true,
             paths: explicit_paths,
         },
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum RuffCheckKind {
     IsortFix,
     Format { check: bool },
@@ -292,13 +488,14 @@ fn ruff_checks(
 ) -> Vec<(&'static str, RuffCheckKind)> {
     let mut checks = Vec::new();
     let isort = ruff.isort || flags.isort;
-    if flags.fix && isort {
+    let fix_ruff = flags.fix_mode.fixes_ruff();
+    if fix_ruff && isort {
         checks.push(("python: ruff isort --fix", RuffCheckKind::IsortFix));
     }
     if ruff.black || flags.black {
         checks.push((
             "python: ruff format",
-            RuffCheckKind::Format { check: !flags.fix },
+            RuffCheckKind::Format { check: !fix_ruff },
         ));
     }
     if ruff.check || isort {
@@ -493,10 +690,9 @@ fn contains_python(path: &Path) -> bool {
     }
     kernal_api::fs::DirectoryWalk::new(path.to_path_buf())
         .prune_directories(|dir| {
-            !matches!(
-                dir.file_name().and_then(|name| name.to_str()),
-                Some(".git" | ".venv" | ".tox" | "node_modules" | "target")
-            )
+            !dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| SKIPPED_DIRS.contains(&name))
         })
         .walk()
         .filter_map(Result::ok)
@@ -544,168 +740,5 @@ fn basename(program: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn basedpyright_threads_clamps_between_one_and_eight() {
-        assert_eq!(basedpyright_threads_for_cpus(0), 1);
-        assert_eq!(basedpyright_threads_for_cpus(1), 1);
-        assert_eq!(basedpyright_threads_for_cpus(4), 4);
-        assert_eq!(basedpyright_threads_for_cpus(8), 8);
-        assert_eq!(basedpyright_threads_for_cpus(32), 8);
-    }
-
-    #[test]
-    fn tool_args_with_places_with_flags_before_executable() {
-        let uv = UvTool::new(UvOptions::default());
-        let pin = parse_exact_pin("basedpyright", "1.40.0").expect("valid pin");
-        let args = render_uv_args(
-            &uv,
-            &pin,
-            &["pytest>=8.0".into(), "types-PyYAML".into()],
-            PinnedToolOp::Basedpyright {
-                threads: 4,
-                project: None,
-                baseline_discard: true,
-                paths: &[],
-            },
-        )
-        .expect("valid tool args");
-        assert_eq!(
-            args,
-            vec![
-                "--no-config",
-                "tool",
-                "run",
-                "--isolated",
-                "--from",
-                "basedpyright==1.40.0",
-                "--with",
-                "pytest>=8.0",
-                "--with",
-                "types-PyYAML",
-                "basedpyright",
-                "--threads",
-                "4",
-                "--baselinemode",
-                "discard",
-            ]
-        );
-    }
-
-    #[test]
-    fn basedpyright_with_deps_reads_explicit_pyproject_and_rejects_invalid() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
-        std::fs::write(
-            root.path().join("pyproject.toml"),
-            "[dependency-groups]\ndev = [\"pytest>=8.0\", \"types-PyYAML\", \"matplotlib>=3.10\"]\n\
-             [tool.soldr.lint.basedpyright]\nwith = [\"types-requests\"]\n",
-        )
-        .expect("write pyproject");
-        let deps = basedpyright_with_deps(root.path(), &[]).expect("explicit deps");
-        assert_eq!(deps, vec!["types-requests"]);
-
-        let merged = basedpyright_with_deps(
-            root.path(),
-            &["pytest>=8.0".into(), "types-requests".into()],
-        )
-        .expect("merged deps");
-        assert_eq!(merged, vec!["pytest>=8.0", "types-requests"]);
-
-        std::fs::write(
-            root.path().join("pyproject.toml"),
-            "[tool.soldr.lint.basedpyright]\nwith = \"pytest\"\n",
-        )
-        .expect("write bad pyproject");
-        let err = basedpyright_with_deps(root.path(), &[]).expect_err("must reject string");
-        assert!(
-            matches!(err, SoldrError::InvalidConfiguration { .. }),
-            "expected InvalidConfiguration, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn basedpyright_with_deps_falls_back_to_safe_typing_deps_from_dependency_groups() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
-        std::fs::write(
-            root.path().join("pyproject.toml"),
-            "[dependency-groups]\ndev = [\n\
-             \"soldr-maturin==1.14.1.post1\",\n\
-             \"pillow==11.3.0\",\n\
-             \"pytest>=8.0\",\n\
-             \"pytest-xdist>=3.0\",\n\
-             \"PyYAML>=6.0,<7\",\n\
-             \"types-PyYAML>=6.0,<7\",\n\
-             \"django-stubs>=5.0\",\n\
-             \"ruff>=0.12,<0.13\",\n\
-             \"basedpyright==1.40.0\",\n\
-             \"matplotlib>=3.10,<4\",\n\
-             ]\n",
-        )
-        .expect("write pyproject");
-        let deps = basedpyright_with_deps(root.path(), &[]).expect("fallback deps");
-        assert_eq!(
-            deps,
-            vec!["pytest>=8.0", "types-PyYAML>=6.0,<7", "django-stubs>=5.0"]
-        );
-    }
-
-    #[test]
-    fn plan_selects_pyrighter_when_pyproject_declares_tool_pyrighter() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
-        std::fs::write(
-            root.path().join("pyproject.toml"),
-            "[tool.pyrighter]\ntypeCheckingMode = \"basic\"\n\
-             [tool.soldr.lint.pyrighter]\nwith = [\"types-PyYAML\"]\n",
-        )
-        .expect("write pyproject");
-        std::fs::write(root.path().join("app.py"), "x: int = 1\n").expect("write py");
-        let uv = UvTool::new(UvOptions::default());
-        let pyrighter = PyrighterLintConfig::default();
-        let args = plan_pyrighter_args(&uv, root.path(), &pyrighter, &[]).expect("pyrighter args");
-        assert!(pyproject_prefers_pyrighter(root.path()));
-        assert_eq!(
-            args,
-            vec![
-                "--no-config",
-                "tool",
-                "run",
-                "--isolated",
-                "--from",
-                "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
-                "--with",
-                "types-PyYAML",
-                "pyrighter",
-                "--threads",
-                &basedpyright_threads().to_string(),
-                "--project",
-                &root.path().join("pyproject.toml").to_string_lossy(),
-                "--baselinemode",
-                "discard",
-            ]
-        );
-    }
-
-    #[test]
-    fn plan_pyrighter_supports_pypi_source_and_custom_wheel_url() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
-        std::fs::write(root.path().join("pyproject.toml"), "[tool.pyrighter]\n")
-            .expect("write pyproject");
-        let uv = UvTool::new(UvOptions::default());
-
-        let pypi_cfg = PyrighterLintConfig {
-            version: "0.3.0".into(),
-            source: PyrighterSource::Pypi,
-            ..PyrighterLintConfig::default()
-        };
-        let pypi_args = plan_pyrighter_args(&uv, root.path(), &pypi_cfg, &[]).expect("pypi args");
-        assert!(pypi_args.contains(&"pyrighter==0.3.0".to_owned()));
-
-        let bad_url_cfg = PyrighterLintConfig {
-            url: Some("http://insecure.example/pyrighter.whl".into()),
-            ..PyrighterLintConfig::default()
-        };
-        assert!(plan_pyrighter_args(&uv, root.path(), &bad_url_cfg, &[]).is_err());
-    }
-}
+#[path = "lint_python_tests.rs"]
+mod tests;

@@ -497,3 +497,59 @@ extra = [["ruff", "check", "."]]
         Some(std::path::absolute(tmp.path()).expect("abs").as_path())
     );
 }
+
+#[test]
+fn python_pyrighter_settings_deserialize_bool_table_and_legacy_basedpyright() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+
+    // Shorthand opt-out: pyrighter = false
+    let p_bool_off = write_fixture(
+        tmp.path(),
+        "[workspace]\n[workspace.metadata.soldr.lint.python]\npyrighter = false\n",
+    );
+    let (cfg, _) = lint_config_from(&p_bool_off).expect("pyrighter = false");
+    assert_eq!(
+        cfg.python,
+        PythonLintSetting::Overrides(Box::new(PythonLintConfig {
+            pyrighter: Some(PyrighterLintSetting::Enabled(false)),
+            ..PythonLintConfig::default()
+        }))
+    );
+
+    // Table override with mode = "off"
+    let p_mode_off = write_fixture(
+        tmp.path(),
+        "[workspace]\n[workspace.metadata.soldr.lint.python.pyrighter]\nmode = \"off\"\n",
+    );
+    let (cfg, _) = lint_config_from(&p_mode_off).expect("pyrighter mode = off");
+    assert_eq!(
+        cfg.python,
+        PythonLintSetting::Overrides(Box::new(PythonLintConfig {
+            pyrighter: Some(PyrighterLintSetting::Overrides(Box::new(
+                PyrighterLintConfig {
+                    mode: BasedpyrightMode::Off,
+                    ..PyrighterLintConfig::default()
+                }
+            ))),
+            ..PythonLintConfig::default()
+        }))
+    );
+
+    // Explicit legacy basedpyright opt-in leaves pyrighter as None
+    let p_legacy = write_fixture(
+        tmp.path(),
+        "[workspace]\n[workspace.metadata.soldr.lint.python.basedpyright]\nversion = \"1.40.2\"\n",
+    );
+    let (cfg, _) = lint_config_from(&p_legacy).expect("legacy basedpyright");
+    assert_eq!(
+        cfg.python,
+        PythonLintSetting::Overrides(Box::new(PythonLintConfig {
+            pyrighter: None,
+            basedpyright: Some(BasedpyrightLintConfig {
+                version: "1.40.2".into(),
+                ..BasedpyrightLintConfig::default()
+            }),
+            ..PythonLintConfig::default()
+        }))
+    );
+}

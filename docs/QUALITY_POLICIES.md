@@ -69,7 +69,7 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `PY-003` | No capture-then-wait `subprocess.run(..., capture_output=True)`; use `soldr._process` / `running-process` | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `ENV-002` / Typed env | Read/write process env exclusively via `src/soldr/_env.py` + generated `EnvKey` (`src/soldr/_env_keys.py` from `docs/env.json`) | `.github/scripts/env_access_ratchet.py` |
 | Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (zero tolerance) |
-| Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `basedpyright` (strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format --check` | `soldr lint` / `./lint` |
+| Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `pyrighter` (default; strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format` (auto-fixed locally with `--isort`/`--sort` + `--black`; verify-only under `--check` / `CI`) | `soldr lint` / `./lint` |
 
 ### 3.3 Rust (`TargetTriple`, closed-set enums, `EnvKey`, `SoldrError` ratchet, Dylint)
 
@@ -92,7 +92,7 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 
 ### 4.0 Unified `soldr lint`-Only Mandate & Client-Side `zccache fp` Caching (`forge-ci/ci.yml#775`)
 
-- **Exclusive lint front door:** **all Rust and Python linting MUST run exclusively through `soldr lint`** (`soldr lint`, `soldr lint rust`, `soldr lint python`, or `./lint`) — **no other linting strategy** (no standalone `ruff`, `basedpyright`, `flake8`, `mypy`, `pylint`, `cargo clippy`, `cargo fmt`, or `cargo dylint` invocations in local wrappers or CI workflows).
+- **Exclusive lint front door:** **all Rust and Python linting MUST run exclusively through `soldr lint`** (`soldr lint`, `soldr lint rust`, `soldr lint python`, or `./lint`) — **no other linting strategy** (no standalone `ruff`, `pyrighter`, `basedpyright`, `flake8`, `mypy`, `pylint`, `cargo clippy`, `cargo fmt`, or `cargo dylint` invocations in local wrappers or CI workflows).
 - **Warm lint SLA:** warm `soldr lint` MUST complete in **`< 120s`** with a **`~12s` target**.
 - **Client-side fingerprint caching:** local wrappers (`./lint`) MUST cache clean lint results client-side via **`zccache fp`** (`zccache::fingerprint::TwoLayerCache`, `--cache-type two-layer`, `check` / `mark-success` / `mark-failure`) so unchanged trees short-circuit in milliseconds without re-running linters.
 
@@ -103,7 +103,7 @@ For the post-Wave-2 typed tool manifest qualification evidence bundle feeding `f
 Whenever **any** bug escapes local attestation or lint into CI, code review, or production — including during structural refactors (such as `#5511` typed tool objects) or cross-language Rust + Python changes — the agent MUST run a **Lint & Attestation Escape Post-Mortem** before closing the fix:
 
 1. **Fast Dylint (`dylints/soldr_dylints/`):** Could a Rust HIR/AST lint (compiled fast via precompiled nightly + `OrthogonalBatched` + `zccache`, proved via `ui_harness.rs`'s `compiletest_rs` `NeverColor` RED -> GREEN UI tests) have rejected this bug class at `soldr lint` / `./push` time?
-2. **Python AST / strict typing:** Could a Python AST/policy rule (`lint_stringly.py`, `env_access_ratchet.py`, `env_flag_boundary.py`), `# pyright: strict` (`basedpyright` / `pyrighter`), or `ci-lint py lint` have caught it locally?
+2. **Python AST / strict typing:** Could a Python AST/policy rule (`lint_stringly.py`, `env_access_ratchet.py`, `env_flag_boundary.py`), `# pyright: strict` (`pyrighter`), or `ci-lint py lint` have caught it locally?
 3. **Compile-time type/enum boundary:** Could parsing once at the edge into an exhaustive Rust enum/newtype/typed command object (`#5511`) or Python frozen `@dataclass` + plain `Enum` have made the invalid state unrepresentable?
 4. **Attestation domain-input closure:** Did an unverified file, transitive include, or stale base-SHA shortcut slip past `Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged` (`#5584`)? If so, close the domain digester gap before closing the issue.
 

@@ -748,17 +748,28 @@ fn python_lint_checks_and_repairs_real_fixtures() {
             .output()
             .expect("run Python lint")
     };
-    let source = root.path().join("fixture.py");
-    fs::write(&source, "value=1\n").expect("source");
     assert!(
         lint(&["python"]).status.success(),
-        "no pyproject should skip"
+        "empty repo without Python files should skip"
+    );
+    let source = root.path().join("fixture.py");
+    fs::write(&source, "value: int = \"wrong\"\n").expect("source");
+    let no_pyproject = lint(&[]);
+    let no_pyproject_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&no_pyproject.stdout),
+        String::from_utf8_lossy(&no_pyproject.stderr)
+    );
+    assert!(
+        !no_pyproject.status.success() && no_pyproject_log.contains("reportAssignmentType"),
+        "pyrighter should run by default on Python files even without pyproject.toml:\n{no_pyproject_log}"
     );
     fs::write(
         root.path().join("pyproject.toml"),
-        "[tool.ruff]\nline-length = 88\n[tool.basedpyright]\ntypeCheckingMode = \"basic\"\n",
+        "[tool.ruff]\nline-length = 88\n[tool.pyrighter]\ntypeCheckingMode = \"basic\"\n",
     )
     .expect("pyproject");
+    // `--check` and `CI=1` stay strictly read-only and report style + type errors without mutating.
     for (code, diagnostic) in [
         (
             "import sys\nimport os\n\nprint(os.name, sys.platform)\n",
@@ -768,7 +779,7 @@ fn python_lint_checks_and_repairs_real_fixtures() {
         ("value: int = \"wrong\"\n", "reportAssignmentType"),
     ] {
         fs::write(&source, code).expect("source");
-        let output = lint(&[]);
+        let output = lint(&["--check"]);
         let log = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -776,26 +787,59 @@ fn python_lint_checks_and_repairs_real_fixtures() {
         );
         assert!(
             !output.status.success() && log.contains(diagnostic),
-            "{log}"
+            "expected --check failure containing {diagnostic}:\n{log}"
+        );
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            code,
+            "--check must not mutate fixture.py"
         );
     }
 
-    fs::write(
-        &source,
-        "import sys\nimport os\n\nprint( os.name,sys.platform )\n",
-    )
-    .expect("source");
-    let fixed = lint(&["--fix"]);
-    assert!(fixed.status.success(), "{fixed:?}");
+    // `CI=1` without `--check` also stays strictly read-only.
+    let messy = "import sys\nimport os\n\nprint( os.name,sys.platform )\n";
+    fs::write(&source, messy).expect("source");
+    let ci_run = isolated_soldr_command()
+        .args(["--no-cache", "lint"])
+        .current_dir(root.path())
+        .env_key(soldr_cli::core::EnvKey::Ci, "1")
+        .output()
+        .expect("run Python lint in CI");
+    assert!(
+        !ci_run.status.success(),
+        "CI=1 must fail on unformatted code"
+    );
     assert_eq!(
-        fs::read_to_string(source).unwrap(),
+        fs::read_to_string(&source).unwrap(),
+        messy,
+        "CI=1 must not mutate fixture.py"
+    );
+
+    // Local `soldr lint` (no --check, CI unset) automatically sorts imports + Black-formats in place.
+    let auto_fixed = lint(&[]);
+    assert!(auto_fixed.status.success(), "{auto_fixed:?}");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
         "import os\nimport sys\n\nprint(os.name, sys.platform)\n",
     );
-    assert!(lint(&[]).status.success());
+    assert!(lint(&["--check"]).status.success());
+
+    // Unfixable lint errors and type errors STILL fail plain local `soldr lint` after formatting.
+    fs::write(&source, "value: int = \"wrong\"\n").expect("type error source");
+    let type_err = lint(&[]);
+    let type_err_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&type_err.stdout),
+        String::from_utf8_lossy(&type_err.stderr)
+    );
+    assert!(
+        !type_err.status.success() && type_err_log.contains("reportAssignmentType"),
+        "type errors must still fail local auto-fixing lint:\n{type_err_log}"
+    );
 }
 
 #[test]
-fn python_lint_passes_basedpyright_with_deps_from_pyproject() {
+fn python_lint_runs_pyrighter_by_default_and_passes_with_deps_from_pyproject() {
     let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
     fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
     fs::write(
@@ -821,10 +865,11 @@ fn python_lint_passes_basedpyright_with_deps_from_pyproject() {
     };
     write_fake_script(&uv, &script);
 
-    let run_python_lint = || {
+    let run_python_lint = |args: &[&str]| {
         let _ = fs::remove_file(&log_path);
         let output = isolated_soldr_command()
-            .args(["--no-cache", "lint", "python"])
+            .args(["--no-cache", "lint"])
+            .args(args)
             .current_dir(root.path())
             .env_remove_key(soldr_cli::core::EnvKey::Ci)
             .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(root.path()))
@@ -834,20 +879,34 @@ fn python_lint_passes_basedpyright_with_deps_from_pyproject() {
         fs::read_to_string(&log_path).expect("uv log")
     };
 
-    // Case 1: explicit `[tool.soldr.lint.basedpyright].with` propagates every `--with` dep.
+    // Case 0: no pyproject.toml and no Cargo.toml -> plain `soldr lint` runs pyrighter without --project.
+    let no_pyproject_log = run_python_lint(&[]);
+    assert!(
+        no_pyproject_log.contains(
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl pyrighter --threads"
+        ),
+        "expected default pyrighter without pyproject.toml in uv log:\n{no_pyproject_log}"
+    );
+    assert!(
+        !no_pyproject_log.contains("--project"),
+        "should omit --project when no pyproject.toml/pyrightconfig.json exists:\n{no_pyproject_log}"
+    );
+
+    // Case 1: explicit `[tool.soldr.lint.pyrighter].with` (and legacy `basedpyright.with`)
+    // propagates every `--with` dep to default `pyrighter`.
     fs::write(
         root.path().join("pyproject.toml"),
         "[tool.ruff]\nline-length = 88\n\
          [tool.basedpyright]\ntypeCheckingMode = \"basic\"\n\
          [tool.soldr.lint.basedpyright]\nwith = [\"pytest>=8.0\", \"PyYAML\", \"types-PyYAML\"]\n",
     )
-    .expect("pyproject with explicit basedpyright deps");
-    let explicit_log = run_python_lint();
+    .expect("pyproject with explicit legacy deps");
+    let explicit_log = run_python_lint(&["python"]);
     assert!(
         explicit_log.contains(
-            "tool run --isolated --from basedpyright==1.40.0 --with pytest>=8.0 --with PyYAML --with types-PyYAML basedpyright --threads"
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl --with pytest>=8.0 --with PyYAML --with types-PyYAML pyrighter --threads"
         ),
-        "expected explicit basedpyright --with deps in uv log:\n{explicit_log}"
+        "expected default pyrighter with explicit --with deps in uv log:\n{explicit_log}"
     );
 
     // Case 2: fallback extracts lightweight typing/test deps from `[dependency-groups]`
@@ -855,31 +914,38 @@ fn python_lint_passes_basedpyright_with_deps_from_pyproject() {
     fs::write(
         root.path().join("pyproject.toml"),
         "[dependency-groups]\ndev = [\"soldr-maturin==1.14.1.post1\", \"pytest>=8.0\", \"types-PyYAML>=6.0,<7\", \"matplotlib>=3.10\"]\n\
-         [tool.basedpyright]\ntypeCheckingMode = \"basic\"\n",
+         [tool.pyrighter]\ntypeCheckingMode = \"basic\"\n",
     )
     .expect("pyproject with dependency-groups fallback");
-    let fallback_log = run_python_lint();
+    let fallback_log = run_python_lint(&["python"]);
     assert!(
         fallback_log.contains(
-            "tool run --isolated --from basedpyright==1.40.0 --with pytest>=8.0 --with types-PyYAML>=6.0,<7 basedpyright --threads"
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl --with pytest>=8.0 --with types-PyYAML>=6.0,<7 pyrighter --threads"
         ),
-        "expected fallback basedpyright --with deps in uv log:\n{fallback_log}"
+        "expected fallback pyrighter --with deps in uv log:\n{fallback_log}"
     );
     assert!(
         !fallback_log.contains("matplotlib") && !fallback_log.contains("soldr-maturin"),
-        "heavy dev dependencies must not be passed to isolated basedpyright:\n{fallback_log}"
+        "heavy dev dependencies must not be passed to isolated pyrighter:\n{fallback_log}"
+    );
+
+    // Case 3: explicit `[workspace.metadata.soldr.lint.python.basedpyright]` still opts in to basedpyright.
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\n[workspace.metadata.soldr.lint.python.basedpyright]\nversion = \"1.40.0\"\n",
+    )
+    .expect("Cargo.toml opting into basedpyright");
+    let legacy_log = run_python_lint(&["python"]);
+    assert!(
+        legacy_log.contains(
+            "tool run --isolated --from basedpyright==1.40.0 --with pytest>=8.0 --with types-PyYAML>=6.0,<7 basedpyright --threads"
+        ),
+        "expected explicit legacy basedpyright opt-in in uv log:\n{legacy_log}"
     );
 }
 
-#[test]
-fn python_lint_detects_the_root_and_honors_opt_outs() {
-    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
-    let nested = root.path().join("python");
-    fs::create_dir_all(&nested).expect("nested directory");
-    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
-    fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
-    fs::write(nested.join("pyproject.toml"), "").expect("nested pyproject");
-    let uv = fake_script_path(root.path(), "uv");
+fn fake_uv_exit_27(tools: &Path) {
+    let uv = fake_script_path(tools, "uv");
     let script = if matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
@@ -889,39 +955,146 @@ fn python_lint_detects_the_root_and_honors_opt_outs() {
         "#!/bin/sh\nprintf '%s\\n' \"$*\"\nexit 27\n"
     };
     write_fake_script(&uv, script);
+}
+
+#[test]
+fn python_lint_autofixes_locally_and_stays_read_only_under_check_and_ci() {
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
+    let tools = kernal_api::fs::TemporaryDirectory::new().expect("fake tool bin dir");
+    let nested = root.path().join("python");
+    fs::create_dir_all(&nested).expect("nested directory");
+    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
+    fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
+    fake_uv_exit_27(tools.path());
+
+    // Under --check, CI=1, or SOLDR_FORGE_WORKER_BUILD=1, Ruff stays verify-only.
+    let checked = isolated_soldr_command()
+        .args(["--no-cache", "lint", "--check"])
+        .current_dir(&nested)
+        .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(tools.path()))
+        .output()
+        .expect("run Python lint --check");
+    assert_eq!(checked.status.code(), Some(27), "{checked:?}");
+    let checked_stdout = String::from_utf8_lossy(&checked.stdout);
+    assert!(
+        checked_stdout.contains(
+            "tool run --isolated --from ruff==0.12.12 ruff format --force-exclude --check"
+        ),
+        "{checked:?}"
+    );
+    assert!(
+        !checked_stdout.contains("--fix"),
+        "--check must stay read-only: {checked_stdout}"
+    );
+
+    for env_key in [
+        soldr_cli::core::EnvKey::Ci,
+        soldr_cli::core::EnvKey::SoldrForgeWorkerBuild,
+    ] {
+        let out = isolated_soldr_command()
+            .args(["--no-cache", "lint"])
+            .current_dir(&nested)
+            .env_remove_key(soldr_cli::core::EnvKey::Ci)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrForgeWorkerBuild)
+            .env_key(env_key, "1")
+            .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(tools.path()))
+            .output()
+            .expect("run Python lint read-only env");
+        assert_eq!(out.status.code(), Some(27), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(
+                "tool run --isolated --from ruff==0.12.12 ruff format --force-exclude --check"
+            ),
+            "{env_key:?}=1 must stay read-only: {out:?}"
+        );
+    }
+
+    // Locally (no --check, CI unset), plain `soldr lint` auto-applies Ruff isort + format fixes.
+    let local_autofix = isolated_soldr_command()
+        .args(["--no-cache", "lint"])
+        .current_dir(&nested)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrForgeWorkerBuild)
+        .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(tools.path()))
+        .output()
+        .expect("run local Python lint");
+    assert_eq!(local_autofix.status.code(), Some(27), "{local_autofix:?}");
+    assert!(
+        String::from_utf8_lossy(&local_autofix.stdout).contains(
+            "tool run --isolated --from ruff==0.12.12 ruff check --select I --fix --no-unsafe-fixes --force-exclude"
+        ),
+        "local `soldr lint` must auto-apply Ruff isort fix first: {local_autofix:?}"
+    );
+}
+
+#[test]
+fn python_lint_detects_python_files_by_default_and_honors_opt_outs() {
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
+    let tools = kernal_api::fs::TemporaryDirectory::new().expect("fake tool bin dir");
+    let nested = root.path().join("python");
+    fs::create_dir_all(&nested).expect("nested directory");
+    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
+    fake_uv_exit_27(tools.path());
     let lint = |args: &[&str]| {
         isolated_soldr_command()
             .args(["--no-cache", "lint"])
             .args(args)
             .current_dir(&nested)
-            .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(root.path()))
+            .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(tools.path()))
             .output()
             .expect("run Python lint")
     };
     assert!(
         lint(&["python"]).status.success(),
-        "nested pyproject is ignored"
+        "repo with no Python files skips Python lint"
     );
 
-    fs::write(root.path().join("pyproject.toml"), "").expect("root pyproject");
-    let output = lint(&[]);
-    assert_eq!(output.status.code(), Some(27), "{output:?}");
+    // Adding any Python file enables Ruff + pyrighter at the Git root even without pyproject.toml.
+    fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
+    let pyrighter_only = lint(&["--only", "pyrighter"]);
+    assert_eq!(pyrighter_only.status.code(), Some(27), "{pyrighter_only:?}");
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains(
-            "tool run --isolated --from ruff==0.12.12 ruff format --force-exclude --check"
-        ),
-        "{output:?}"
+        String::from_utf8_lossy(&pyrighter_only.stdout)
+            .contains("pyrighter-0.3.0-py3-none-any.whl"),
+        "{pyrighter_only:?}"
     );
 
+    // pyproject.toml opt-outs work without a Cargo.toml.
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[tool.soldr.lint]\npython = false\n",
+    )
+    .expect("root pyproject python=false");
+    assert!(lint(&[]).status.success(), "pyproject python=false");
+
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[tool.soldr.lint]\npyrighter = false\n",
+    )
+    .expect("root pyproject pyrighter=false");
+    assert!(
+        lint(&["python", "--skip", "ruff"]).status.success(),
+        "pyproject pyrighter=false should omit pyrighter"
+    );
+
+    fs::write(root.path().join("pyproject.toml"), "").expect("reset root pyproject");
     for opt_out in ["python = false\nsteps = [\"python\"]", "steps = []"] {
         fs::write(
             root.path().join("Cargo.toml"),
             format!("[workspace]\n[workspace.metadata.soldr.lint]\n{opt_out}\n"),
         )
         .expect("manifest");
-        let output = lint(&[]);
-        assert!(output.status.success(), "{opt_out}: {output:?}");
+        assert!(lint(&[]).status.success(), "{opt_out}");
     }
+
+    // Cargo.toml pyrighter-only opt-out disables pyrighter while keeping Ruff.
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"python\"]\n\
+         [workspace.metadata.soldr.lint.python]\npyrighter = false\n",
+    )
+    .expect("manifest pyrighter=false");
+    assert!(lint(&["--skip", "ruff"]).status.success());
 
     fs::write(
         nested.join("Cargo.toml"),

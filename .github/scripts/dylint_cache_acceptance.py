@@ -130,7 +130,7 @@ run_case() {
     CARGO_TARGET_DIR="$target" \
       SOLDR_VERDICTS="$verdicts" \
       SOLDR_DAEMON_TOKIO_CONSOLE_RECORD_PATH="/tmp/dylint-acceptance/diagnostics/$name.tokio" \
-      "$SOLDR" cargo dylint --all 2>&1 | tee -a "$live_log"
+      "$SOLDR" cargo dylint --all 2>&1 | tee -a "$live_log"  # ci-lint: allow GEN-039 acceptance harness validating dylint cache and watchdog recovery
   ) &
   command_pid="$!"
   (
