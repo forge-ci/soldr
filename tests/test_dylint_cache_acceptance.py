@@ -123,11 +123,79 @@ def test_second_identical_run_carries_the_a5_compile_bound() -> None:
     the second identical run's compiles under 20% of the cold run — the
     #2435 pathology was a warm run recompiling the world, and hit-count
     checks alone cannot see it."""
-    source = (
-        Path(__file__).parents[1] / ".github" / "scripts" / "dylint_cache_acceptance.py"
-    ).read_text(encoding="utf-8")
-    assert 'by_name["warm_same_target"]["misses"] * 5' in source
-    assert "second identical run must compile <20% of the cold run" in source
+    mode = dylint_acceptance.AcceptanceMode.FULL
+    bad_rows = [
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.COLD,
+            wall_ms=1000,
+            stats_present=True,
+            hits=0,
+            misses=10,
+            verdict_replayed=False,
+        ),
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.WARM_SAME_TARGET,
+            wall_ms=500,
+            stats_present=True,
+            hits=0,
+            misses=2,
+            verdict_replayed=False,
+        ),
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.WARM_CLEAN_TARGET,
+            wall_ms=400,
+            stats_present=True,
+            hits=10,
+            misses=0,
+            verdict_replayed=False,
+        ),
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.SIBLING_WORKTREE,
+            wall_ms=450,
+            stats_present=True,
+            hits=10,
+            misses=0,
+            verdict_replayed=False,
+        ),
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.CHANGED_SOURCE,
+            wall_ms=420,
+            stats_present=True,
+            hits=9,
+            misses=1,
+            verdict_replayed=False,
+        ),
+        dylint_acceptance.ScenarioRow(
+            name=dylint_acceptance.ScenarioName.VERDICT_REPLAY,
+            wall_ms=95,
+            stats_present=True,
+            hits=0,
+            misses=0,
+            verdict_replayed=True,
+        ),
+    ]
+    evaluation = dylint_acceptance.evaluate_acceptance_rows(bad_rows, mode)
+    assert not evaluation.ok
+    assert evaluation.exit_code == 3
+    assert evaluation.error is not None
+    assert "second identical run must compile <20% of the cold run" in evaluation.error
+
+    good_rows = [
+        row
+        if row.name is not dylint_acceptance.ScenarioName.WARM_SAME_TARGET
+        else dylint_acceptance.ScenarioRow(
+            name=row.name,
+            wall_ms=row.wall_ms,
+            stats_present=True,
+            hits=0,
+            misses=1,
+            verdict_replayed=False,
+        )
+        for row in bad_rows
+    ]
+    good_eval = dylint_acceptance.evaluate_acceptance_rows(good_rows, mode)
+    assert good_eval.ok
+    assert good_eval.exit_code == 0
 
 
 def test_killed_symbol_smoke_never_races_first_toolchain_acquisition() -> None:
@@ -156,3 +224,81 @@ def test_zccache_matrix_disables_verdict_short_circuit_and_incremental() -> None
         Path(__file__).parents[1] / ".github" / "scripts" / "dylint_cache_acceptance.py"
     ).read_text(encoding="utf-8")
     assert '"--no-default-features"' in source
+
+
+def test_verdict_replay_scenario_exercises_verdict_fast_path_separately() -> None:
+    """soldr#5798: zccache scenarios default to SOLDR_VERDICTS=off, while a
+    dedicated verdict_record -> clean target -> verdict_replay check verifies
+    the SOLDR_VERDICTS=on fast-path without short-circuiting sibling_worktree."""
+    script = dylint_acceptance.BASH
+    assert 'verdicts="${5:-off}"' in script
+    assert 'SOLDR_VERDICTS="$verdicts"' in script
+    assert (
+        "run_case verdict_record /tmp/dylint-acceptance/a "
+        "/tmp/dylint-acceptance/a/target 0 on" in script
+    )
+    assert (
+        "run_case verdict_replay /tmp/dylint-acceptance/a "
+        "/tmp/dylint-acceptance/a/target 1 on" in script
+    )
+    assert "test ! -e /tmp/dylint-acceptance/a/target" in script
+
+
+def test_parse_and_evaluate_rejects_verdict_short_circuit_on_sibling_worktree() -> None:
+    """Regression for soldr#5798 (run 52297791470): if sibling_worktree is
+    short-circuited by the verdict cache (hits=0, misses=0, verdict_replayed=True),
+    evaluation must fail loudly pointing at SOLDR_VERDICTS=off."""
+    lines = [
+        "noise line",
+        '{"name":"cold","wall_ms":380447,"stats_present":true,"hits":0,"misses":1,"verdict_replayed":false}',
+        '{"name":"sibling_worktree","wall_ms":98,"stats_present":true,"hits":0,"misses":0,"verdict_replayed":true}',
+    ]
+    rows = dylint_acceptance.parse_scenario_rows(lines)
+    assert [row.name for row in rows] == [
+        dylint_acceptance.ScenarioName.COLD,
+        dylint_acceptance.ScenarioName.SIBLING_WORKTREE,
+    ]
+    evaluation = dylint_acceptance.evaluate_acceptance_rows(
+        rows, dylint_acceptance.AcceptanceMode.SIBLING_DIAGNOSTIC
+    )
+    assert not evaluation.ok
+    assert evaluation.exit_code == 3
+    assert evaluation.error is not None
+    assert "SOLDR_VERDICTS=off" in evaluation.error
+
+
+def test_evaluate_verdict_replay_requires_verdict_skip_and_zero_compiles() -> None:
+    """The dedicated verdict_replay scenario must short-circuit via verdict
+    replay without triggering zccache hits or misses."""
+    base_lines = [
+        '{"name":"cold","wall_ms":380447,"stats_present":true,"hits":0,"misses":1,"verdict_replayed":false}',
+        '{"name":"warm_same_target","wall_ms":3032,"stats_present":true,"hits":0,"misses":0,"verdict_replayed":false}',
+        '{"name":"warm_clean_target","wall_ms":2595,"stats_present":true,"hits":1,"misses":0,"verdict_replayed":false}',
+        '{"name":"sibling_worktree","wall_ms":3365,"stats_present":true,"hits":1,"misses":0,"verdict_replayed":false}',
+        '{"name":"changed_source","wall_ms":2711,"stats_present":true,"hits":0,"misses":1,"verdict_replayed":false}',
+    ]
+    passing = dylint_acceptance.parse_scenario_rows(
+        [
+            *base_lines,
+            '{"name":"verdict_replay","wall_ms":98,"stats_present":true,"hits":0,"misses":0,"verdict_replayed":true}',
+        ]
+    )
+    ok_eval = dylint_acceptance.evaluate_acceptance_rows(
+        passing, dylint_acceptance.AcceptanceMode.FULL
+    )
+    assert ok_eval.ok
+    assert ok_eval.exit_code == 0
+
+    not_replayed = dylint_acceptance.parse_scenario_rows(
+        [
+            *base_lines,
+            '{"name":"verdict_replay","wall_ms":2500,"stats_present":true,"hits":1,"misses":0,"verdict_replayed":false}',
+        ]
+    )
+    bad_eval = dylint_acceptance.evaluate_acceptance_rows(
+        not_replayed, dylint_acceptance.AcceptanceMode.FULL
+    )
+    assert not bad_eval.ok
+    assert bad_eval.exit_code == 3
+    assert bad_eval.error is not None
+    assert "verdict replay" in bad_eval.error.lower()

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run the real cargo-dylint 6.0.3 cache acceptance matrix in Docker/Linux."""
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import io
@@ -10,9 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -25,8 +29,12 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     OptionalLocks,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
+    EnvKey,
+)
+from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
+    get as env_get,
+)
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -113,12 +121,14 @@ snapshot_soldr_daemon_logs() {
 run_case() {
   name="$1"; work="$2"; target="$3"
   emit_stats="${4:-1}"
+  verdicts="${5:-off}"
   live_log="/tmp/dylint-acceptance/diagnostics/$name-live.log"
   : >"$live_log"
   start="$(date +%s%3N)"
   (
     cd "$work"
     CARGO_TARGET_DIR="$target" \
+      SOLDR_VERDICTS="$verdicts" \
       SOLDR_DAEMON_TOKIO_CONSOLE_RECORD_PATH="/tmp/dylint-acceptance/diagnostics/$name.tokio" \
       "$SOLDR" cargo dylint --all 2>&1 | tee -a "$live_log"
   ) &
@@ -255,17 +265,23 @@ run_case() {
     return 0
   fi
   end="$(date +%s%3N)"
+  verdict_replayed=false
+  if grep -Fq "soldr: dylint skipped: inputs match a passing run (verdict " "$live_log"; then
+    verdict_replayed=true
+  fi
   # The Cargo front door finalizes session stats before returning. Its
   # command-lifetime daemon may already be stopped here, so an additional
   # `cache flush` would turn the valid NotRunning state into a harness error.
   (cd "$work" && "$SOLDR" cache report --json) > "/tmp/dylint-acceptance/$name.json"
   jq -cn --arg name "$name" --argjson wall_ms "$((end-start))" \
+    --argjson verdict_replayed "$verdict_replayed" \
     --slurpfile report "/tmp/dylint-acceptance/$name.json" \
     '{name:$name,wall_ms:$wall_ms,
       stats_present:($report[0].session_stats_present == true and
         ($report[0].last_session | type) == "object"),
       hits:($report[0].last_session.stats.hits // $report[0].last_session.hits // 0),
-      misses:($report[0].last_session.stats.misses // $report[0].last_session.misses // 0)}'
+      misses:($report[0].last_session.stats.misses // $report[0].last_session.misses // 0),
+      verdict_replayed:$verdict_replayed}'
 }
 
 meaningful_output_size() {
@@ -447,6 +463,14 @@ else
   printf '\npub fn changed_source() -> usize { 7 }\n' >> /tmp/dylint-acceptance/b/src/lib.rs
   run_case changed_source /tmp/dylint-acceptance/b /tmp/dylint-acceptance/b/target
 
+  # Explicitly verify the verdict-cache fast-path layer (SOLDR_VERDICTS=on)
+  # separately from the zccache object-cache scenarios above so both cache
+  # layers are proven without fighting each other (soldr#5798).
+  run_case verdict_record /tmp/dylint-acceptance/a /tmp/dylint-acceptance/a/target 0 on
+  rm -rf /tmp/dylint-acceptance/a/target
+  run_case verdict_replay /tmp/dylint-acceptance/a /tmp/dylint-acceptance/a/target 1 on
+  test ! -e /tmp/dylint-acceptance/a/target
+
   rm -rf /tmp/dylint-acceptance/target-diagnostic
   printf '\npub fn dylint_fixture_violation() {}\n' \
     >> /tmp/dylint-acceptance/a/src/lib.rs
@@ -462,23 +486,267 @@ fi
 """
 
 
-class _AcceptanceMode(Enum):
+class AcceptanceMode(Enum):
+    """Acceptance execution scope selected by SOLDR_DYLINT_ACCEPTANCE_MODE."""
+
     FULL = "full"
     SIBLING_DIAGNOSTIC = "sibling-diagnostic"
 
 
+class ScenarioName(Enum):
+    """Typed identifier for each acceptance scenario row."""
+
+    COLD = "cold"
+    WARM_SAME_TARGET = "warm_same_target"
+    WARM_CLEAN_TARGET = "warm_clean_target"
+    SIBLING_WORKTREE = "sibling_worktree"
+    CHANGED_SOURCE = "changed_source"
+    VERDICT_REPLAY = "verdict_replay"
+
+
+COMPILE_LAYER_SCENARIOS: frozenset[ScenarioName] = frozenset(
+    {
+        ScenarioName.COLD,
+        ScenarioName.WARM_SAME_TARGET,
+        ScenarioName.WARM_CLEAN_TARGET,
+        ScenarioName.SIBLING_WORKTREE,
+        ScenarioName.CHANGED_SOURCE,
+    }
+)
+
+
+@dataclass(frozen=True)
+class ScenarioRow:
+    """Parsed JSON telemetry emitted by one `run_case` invocation."""
+
+    name: ScenarioName
+    wall_ms: int
+    stats_present: bool
+    hits: int
+    misses: int
+    verdict_replayed: bool = False
+
+
+@dataclass(frozen=True)
+class AcceptanceEvaluation:
+    """Pure evaluation verdict for a sequence of acceptance scenario rows."""
+
+    ok: bool
+    exit_code: int
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _AcceptanceCheck:
+    """One boolean invariant and its diagnostic message."""
+
+    passed: bool
+    message: str
+
+
+class _PerfRunnerLike(Protocol):  # pylint: disable=too-few-public-methods
+    container: str
+
+
 # stringly: edge
-def _parse_acceptance_mode(raw: str) -> _AcceptanceMode | None:
-    if raw == "full":
-        return _AcceptanceMode.FULL
-    if raw == "sibling-diagnostic":
-        return _AcceptanceMode.SIBLING_DIAGNOSTIC
+def _scenario_label(name: ScenarioName) -> str:
+    return name.value
+
+
+# stringly: edge
+def parse_acceptance_mode(raw: str) -> AcceptanceMode | None:
+    for member in AcceptanceMode:
+        if member.value == raw:
+            return member
     return None
 
 
-def _acceptance() -> int:  # noqa: C901
-    mode_raw = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
-    mode = _parse_acceptance_mode(mode_raw)
+# stringly: edge
+def parse_scenario_name(raw: object) -> ScenarioName | None:
+    if not isinstance(raw, str):
+        return None
+    for member in ScenarioName:
+        if member.value == raw:
+            return member
+    return None
+
+
+def _is_strict_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+# stringly: edge
+def _parse_scenario_row(line: str) -> ScenarioRow | None:
+    try:
+        decoded: object = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(decoded, Mapping):
+        return None
+    mapping = cast(Mapping[str, object], decoded)
+    name = parse_scenario_name(mapping.get("name"))
+    wall_ms = mapping.get("wall_ms")
+    stats_present = mapping.get("stats_present")
+    hits = mapping.get("hits")
+    misses = mapping.get("misses")
+    verdict_raw = mapping.get("verdict_replayed", False)
+    if (
+        name is None
+        or not _is_strict_int(wall_ms)
+        or not isinstance(stats_present, bool)
+        or not _is_strict_int(hits)
+        or not _is_strict_int(misses)
+        or not isinstance(verdict_raw, bool)
+    ):
+        return None
+    return ScenarioRow(
+        name=name,
+        wall_ms=cast(int, wall_ms),
+        stats_present=stats_present,
+        hits=cast(int, hits),
+        misses=cast(int, misses),
+        verdict_replayed=verdict_raw,
+    )
+
+
+def parse_scenario_rows(output_lines: Sequence[str]) -> tuple[ScenarioRow, ...]:
+    """Extract typed ScenarioRow entries from raw acceptance stdout lines."""
+    rows: list[ScenarioRow] = []
+    for line in output_lines:
+        row = _parse_scenario_row(line)
+        if row is not None:
+            rows.append(row)
+    return tuple(rows)
+
+
+def expected_scenarios(mode: AcceptanceMode) -> tuple[ScenarioName, ...]:
+    """Return the ordered scenario names required for an acceptance mode."""
+    match mode:
+        case AcceptanceMode.SIBLING_DIAGNOSTIC:
+            return (ScenarioName.COLD, ScenarioName.SIBLING_WORKTREE)
+        case AcceptanceMode.FULL:
+            return (
+                ScenarioName.COLD,
+                ScenarioName.WARM_SAME_TARGET,
+                ScenarioName.WARM_CLEAN_TARGET,
+                ScenarioName.SIBLING_WORKTREE,
+                ScenarioName.CHANGED_SOURCE,
+                ScenarioName.VERDICT_REPLAY,
+            )
+
+
+def evaluate_acceptance_rows(
+    rows: Sequence[ScenarioRow],
+    mode: AcceptanceMode,
+) -> AcceptanceEvaluation:
+    """Validate zccache compile-layer and verdict-cache assertions."""
+    expected = expected_scenarios(mode)
+    if tuple(row.name for row in rows) != expected:
+        return AcceptanceEvaluation(
+            ok=False,
+            exit_code=2,
+            error=f"incomplete scenario output: {list(rows)}",
+        )
+    by_name: dict[ScenarioName, ScenarioRow] = {row.name: row for row in rows}
+    if not all(row.stats_present and row.hits >= 0 and row.misses >= 0 for row in rows):
+        return AcceptanceEvaluation(
+            ok=False,
+            exit_code=3,
+            error=f"every scenario must have integer session stats: {list(rows)}",
+        )
+    for row in rows:
+        if row.name in COMPILE_LAYER_SCENARIOS and row.verdict_replayed:
+            return AcceptanceEvaluation(
+                ok=False,
+                exit_code=3,
+                error=(
+                    f"{_scenario_label(row.name)} was short-circuited by verdict replay "
+                    "instead of exercising zccache; keep SOLDR_VERDICTS=off "
+                    f"for compile-layer scenarios: {list(rows)}"
+                ),
+            )
+    checks: list[_AcceptanceCheck] = [
+        _AcceptanceCheck(
+            by_name[ScenarioName.COLD].misses > 0, "cold run must report misses"
+        ),
+        _AcceptanceCheck(
+            by_name[ScenarioName.SIBLING_WORKTREE].hits > 0,
+            "sibling worktree must hit",
+        ),
+    ]
+    if mode is AcceptanceMode.FULL:
+        checks.extend(
+            [
+                _AcceptanceCheck(
+                    by_name[ScenarioName.WARM_CLEAN_TARGET].hits > 0,
+                    "clean-target rebuild must hit",
+                ),
+                _AcceptanceCheck(
+                    by_name[ScenarioName.CHANGED_SOURCE].misses > 0,
+                    "changed source must miss changed units",
+                ),
+                # A5 gate (soldr#2436 phase 6 / soldr#2645): a second
+                # identical run must compile under 20% of what the cold
+                # run compiled — the #2435 pathology was exactly a warm
+                # run recompiling the world. A fully-fresh second run
+                # (zero wrapper invocations) passes trivially, which is
+                # correct: no compiles is the best possible warm result;
+                # the warm-clean-target hits>0 check above is what
+                # proves the cache actually serves.
+                _AcceptanceCheck(
+                    by_name[ScenarioName.WARM_SAME_TARGET].misses * 5
+                    < by_name[ScenarioName.COLD].misses,
+                    "second identical run must compile <20% of the cold run",
+                ),
+                _AcceptanceCheck(
+                    by_name[ScenarioName.VERDICT_REPLAY].verdict_replayed,
+                    "verdict replay scenario must short-circuit via verdict cache",
+                ),
+                _AcceptanceCheck(
+                    by_name[ScenarioName.VERDICT_REPLAY].hits == 0
+                    and by_name[ScenarioName.VERDICT_REPLAY].misses == 0,
+                    "verdict replay must not invoke zccache compiles",
+                ),
+            ]
+        )
+    for check in checks:
+        if not check.passed:
+            return AcceptanceEvaluation(
+                ok=False,
+                exit_code=3,
+                error=f"{check.message}: {list(rows)}",
+            )
+    return AcceptanceEvaluation(ok=True, exit_code=0)
+
+
+# stringly: edge
+def _runner_for(source_root: Path) -> _PerfRunnerLike:
+    perf_local = runpy.run_path(str(ROOT / "ci" / "perf_local.py"))
+    runner_for = cast(Callable[[Path], _PerfRunnerLike], perf_local["runner_for"])
+    return runner_for(source_root)
+
+
+def _write_step_summary(rows: Sequence[ScenarioRow]) -> None:
+    summary = env_get(EnvKey.GITHUB_STEP_SUMMARY)
+    if not summary:
+        return
+    with open(summary, "a", encoding="utf-8") as output:
+        output.write("## Dylint 6.0.3 cache acceptance\n\n")
+        output.write(
+            "| Scenario | Wall ms | Hits | Misses | Verdict |\n"
+            "|---|---:|---:|---:|---|\n"
+        )
+        for row in rows:
+            verdict_cell = "replayed" if row.verdict_replayed else "-"
+            output.write(
+                f"| {_scenario_label(row.name)} | {row.wall_ms} | {row.hits} | "
+                f"{row.misses} | {verdict_cell} |\n"
+            )
+
+
+def _acceptance() -> int:
+    mode_raw = env_get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
+    mode = parse_acceptance_mode(mode_raw)
     if mode is None:
         print(f"error: unsupported Dylint acceptance mode: {mode_raw}", file=sys.stderr)
         return 5
@@ -488,8 +756,7 @@ def _acceptance() -> int:  # noqa: C901
     source_root = (
         common.parent if common is not None and common.name == ".git" else ROOT
     )
-    perf_local = runpy.run_path(str(ROOT / "ci" / "perf_local.py"))
-    runner = perf_local["runner_for"](source_root)
+    runner = _runner_for(source_root)
     runner_container = runner.container
     relative = ROOT.resolve().relative_to(source_root.resolve())
     workdir = "/repo" if relative == Path(".") else f"/repo/{relative.as_posix()}"
@@ -530,7 +797,7 @@ def _acceptance() -> int:  # noqa: C901
         "-s",
     ]
     diagnostics = (
-        Path(_env.get(EnvKey.RUNNER_TEMP, tempfile.gettempdir()))
+        Path(env_get(EnvKey.RUNNER_TEMP, tempfile.gettempdir()))
         / "soldr-dylint-diagnostics"
     )
     shutil.rmtree(diagnostics, ignore_errors=True)
@@ -560,93 +827,12 @@ def _acceptance() -> int:  # noqa: C901
             returncode = process.wait()
         if returncode != 0:
             return returncode
-        rows = []
-        for line in output_lines:
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if (
-                isinstance(row, dict)
-                and {
-                    "name",
-                    "wall_ms",
-                    "stats_present",
-                    "hits",
-                    "misses",
-                }
-                <= row.keys()
-            ):
-                rows.append(row)
-        expected = (
-            ["cold", "sibling_worktree"]
-            if mode is _AcceptanceMode.SIBLING_DIAGNOSTIC
-            else [
-                "cold",
-                "warm_same_target",
-                "warm_clean_target",
-                "sibling_worktree",
-                "changed_source",
-            ]
-        )
-        if [row["name"] for row in rows] != expected:
-            print(f"error: incomplete scenario output: {rows}", file=sys.stderr)
-            return 2
-        by_name = {row["name"]: row for row in rows}
-        checks = [
-            (
-                all(
-                    row["stats_present"]
-                    and isinstance(row["hits"], int)
-                    and isinstance(row["misses"], int)
-                    for row in rows
-                ),
-                "every scenario must have integer session stats",
-            ),
-            (by_name["cold"]["misses"] > 0, "cold run must report misses"),
-            (by_name["sibling_worktree"]["hits"] > 0, "sibling worktree must hit"),
-        ]
-        if mode is _AcceptanceMode.FULL:
-            checks.extend(
-                [
-                    (
-                        by_name["warm_clean_target"]["hits"] > 0,
-                        "clean-target rebuild must hit",
-                    ),
-                    (
-                        by_name["changed_source"]["misses"] > 0,
-                        "changed source must miss changed units",
-                    ),
-                    # A5 gate (soldr#2436 phase 6 / soldr#2645): a second
-                    # identical run must compile under 20% of what the cold
-                    # run compiled — the #2435 pathology was exactly a warm
-                    # run recompiling the world. A fully-fresh second run
-                    # (zero wrapper invocations) passes trivially, which is
-                    # correct: no compiles is the best possible warm result;
-                    # the warm-clean-target hits>0 check above is what
-                    # proves the cache actually serves.
-                    (
-                        by_name["warm_same_target"]["misses"] * 5
-                        < by_name["cold"]["misses"],
-                        "second identical run must compile <20% of the cold run",
-                    ),
-                ]
-            )
-        for passed, message in checks:
-            if not passed:
-                print(f"error: {message}: {rows}", file=sys.stderr)
-                return 3
-        summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
-        if summary:
-            with open(summary, "a", encoding="utf-8") as output:
-                output.write("## Dylint 6.0.3 cache acceptance\n\n")
-                output.write(
-                    "| Scenario | Wall ms | Hits | Misses |\n|---|---:|---:|---:|\n"
-                )
-                for row in rows:
-                    output.write(
-                        f"| {row['name']} | {row['wall_ms']} | {row['hits']} | {row['misses']} |\n"
-                    )
+        rows = parse_scenario_rows(output_lines)
+        evaluation = evaluate_acceptance_rows(rows, mode)
+        if not evaluation.ok:
+            print(f"error: {evaluation.error}", file=sys.stderr)
+            return evaluation.exit_code
+        _write_step_summary(rows)
         return 0
     except OSError as error:
         print(f"error: failed to execute Docker acceptance: {error}", file=sys.stderr)

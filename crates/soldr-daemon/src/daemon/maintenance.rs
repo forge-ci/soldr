@@ -403,6 +403,7 @@ async fn run_once_with_lease_state(
                 scheduled,
                 force_toolchain_backfill,
                 &shutdown,
+                None,
             )
         })
         .await;
@@ -731,6 +732,7 @@ fn run_local_components(
     scheduled: bool,
     force_toolchain_backfill: bool,
     shutdown: &ShutdownSignal,
+    lease_dir: Option<&crate::cache_lib::artifact_lease::LeaseDirectory>,
 ) -> LocalOutcomes {
     let mut out = LocalOutcomes::default();
     let config = paths.load_config();
@@ -804,7 +806,9 @@ fn run_local_components(
             Err(error) => out.trash.error = Some(error.to_string()),
         }
         // Trees a killed deleter renamed aside (soldr#5326).
-        if let Ok(books) = crate::cache_lib::artifact_lease::LeaseDirectory::host() {
+        if let Some(books) = lease_dir {
+            out.trash.items_removed += books.reap_pending() as u64;
+        } else if let Ok(books) = crate::cache_lib::artifact_lease::LeaseDirectory::host() {
             out.trash.items_removed += books.reap_pending() as u64;
         }
     }

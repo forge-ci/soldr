@@ -319,3 +319,28 @@ def test_verify_owner_attestation_under_remote_gate_minimal_staging(
         if "=" in line
     )
     assert out_map["verified"] == "true"
+
+
+def test_verify_owner_attestation_defers_network_imports_for_writer_rss() -> None:
+    """soldr#5798: importing `verify_owner_attestation.py` must not eagerly load
+    `urllib.request` or `ssl` so writer-PR verification stays lean inside
+    forge-quick's 256 MiB cgroup ceiling."""
+    script = REPO_ROOT / ".github" / "scripts" / "verify_owner_attestation.py"
+    probe = (
+        "import importlib.util, sys; "
+        f"spec = importlib.util.spec_from_file_location('_voa_rss', {str(script.resolve())!r}); "
+        "assert spec is not None and spec.loader is not None; "
+        "mod = importlib.util.module_from_spec(spec); "
+        "sys.modules['_voa_rss'] = mod; "
+        "spec.loader.exec_module(mod); "
+        "loaded = [m for m in ('urllib.request', 'ssl', 'http.client') if m in sys.modules]; "
+        "assert not loaded, f'eager network imports loaded: {loaded}'"
+    )
+    result = run_captured(
+        [sys.executable, "-I", "-c", probe],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

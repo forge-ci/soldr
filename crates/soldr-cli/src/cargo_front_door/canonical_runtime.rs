@@ -22,19 +22,38 @@ pub(super) struct CanonicalRun {
     pub refused: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanonicalPolicy {
+    /// Enforce `[workspace.metadata.soldr.cargo].enforce` and `SOLDR_CANONICAL`.
+    Enforce,
+    /// Managed `soldr lint` in-process probe: skip `#4195` drift diagnostics
+    /// and refusal (matching `SOLDR_CANONICAL=off` on the child) while still
+    /// resolving `-Zfeature-unification` (`soldr#5798`).
+    SilenceManaged,
+}
+
 pub(super) fn prepare(args: &[String], cache_enabled: bool) -> Result<CanonicalRun, SoldrError> {
-    prepare_in(args, &std::env::current_dir()?, cache_enabled)
+    prepare_in(
+        args,
+        &std::env::current_dir()?,
+        cache_enabled,
+        CanonicalPolicy::Enforce,
+    )
 }
 
 /// Resolve the canonical cargo argv for an in-process verdict probe (`soldr#5559`).
-/// Returns `None` when canonical enforcement would refuse or cannot be evaluated,
-/// so the caller falls through to the normal child `soldr cargo` invocation.
+///
+/// Called by `WaveVerdictProber::probe_replay` on `soldr lint`'s managed Cargo
+/// steps, which execute with `SOLDR_CANONICAL=off` (`soldr#5798`). Uses
+/// [`CanonicalPolicy::SilenceManaged`] so in-process probing never emits
+/// self-inflicted `#4195` diagnostics while preserving `-Zfeature-unification`
+/// parity with the child front door.
 pub(crate) fn verdict_args_for(
     args: &[String],
     cwd: &Path,
     cache_enabled: bool,
 ) -> Option<Vec<String>> {
-    let run = prepare_in(args, cwd, cache_enabled).ok()?;
+    let run = prepare_in(args, cwd, cache_enabled, CanonicalPolicy::SilenceManaged).ok()?;
     (!run.refused).then_some(run.args)
 }
 
@@ -42,6 +61,7 @@ fn prepare_in(
     args: &[String],
     cwd: &Path,
     cache_enabled: bool,
+    policy: CanonicalPolicy,
 ) -> Result<CanonicalRun, SoldrError> {
     let mut run = CanonicalRun {
         args: args.to_vec(),
@@ -68,9 +88,11 @@ fn prepare_in(
     } else {
         CanonicalUnify::Off
     };
-    // Uncached investigations bypass diagnostics, but the resolver mode remains
-    // uniform across the repo's compiling invocations (design section 4.5).
-    let enforce = if !cache_enabled
+    // Uncached investigations and managed `soldr lint` verdict probes bypass
+    // diagnostics, while the resolver mode remains uniform across the repo's
+    // compiling invocations (design section 4.5, soldr#5798).
+    let enforce = if policy == CanonicalPolicy::SilenceManaged
+        || !cache_enabled
         || crate::core::EnvKey::RustcWrapper
             .get_os()
             .is_some_and(|s| s.is_empty())
@@ -404,6 +426,63 @@ mod tests {
                 key.name()
             );
         }
+    }
+
+    #[test]
+    fn verdict_args_for_silences_managed_lint_drift_and_keeps_feature_unification() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\
+             [workspace.metadata.soldr.cargo]\n\
+             enforce = \"refuse\"\n\
+             packages = \"workspace\"\n\
+             dev-targets = true\n\
+             target = \"explicit-host\"\n\
+             unify = \"workspace\"\n",
+        )
+        .unwrap();
+        let orthogonal_args: Vec<String> = [
+            "clippy",
+            "-p",
+            "soldr-platform",
+            "--lib",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "--",
+            "-D",
+            "warnings",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let resolved = verdict_args_for(&orthogonal_args, dir.path(), true)
+            .expect("managed lint verdict probe must not refuse orthogonal scope");
+        assert_eq!(
+            resolved.first().map(String::as_str),
+            Some("-Zfeature-unification"),
+            "managed lint verdict probe must preserve -Zfeature-unification parity: {resolved:?}"
+        );
+        assert_eq!(&resolved[1..], orthogonal_args.as_slice());
+
+        let implicit_host_args: Vec<String> = [
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let resolved_host = verdict_args_for(&implicit_host_args, dir.path(), true)
+            .expect("managed lint verdict probe must not refuse implicit host clippy");
+        assert_eq!(
+            resolved_host.first().map(String::as_str),
+            Some("-Zfeature-unification"),
+            "{resolved_host:?}"
+        );
     }
 }
 

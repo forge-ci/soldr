@@ -47,6 +47,9 @@ SETUP_SOLDR_PRE_502_SHA = "5f1f68dcb8377818413c28ce52214261ae8ff771"
 SETUP_SOLDR_PRE_504_SHA = "850244f88d111f6cc5dfe9c1018c20fdd9493ecb"
 # The v0.9.80 pin, before setup-soldr#539/#541 made Dylint save its caches.
 SETUP_SOLDR_V0_9_80_SHA = "4df8db93438594f50505574d9dc8117505d33362"
+# Pre-0.9.70 pin that forced 0.9.67+patch.16ff74832166, causing [plugin_sha_drift]
+# and ~0.5% zccache hit rates against Forge v0.2.3 pins (soldr#5798).
+SETUP_SOLDR_PATCHED_0_9_67_SHA = "e8afda6905e71b904237ee6e71befdc4ee178e7e"
 SETUP_SOLDR_USE_RE = re.compile(
     r"\buses:\s*(zackees/setup-soldr(?:/[A-Za-z0-9_.-]+)?)@([^\s#]+)"
 )
@@ -119,6 +122,7 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
         SETUP_SOLDR_PRE_502_SHA,
         SETUP_SOLDR_PRE_504_SHA,
         SETUP_SOLDR_V0_9_80_SHA,
+        SETUP_SOLDR_PATCHED_0_9_67_SHA,
     ]:
         if old_sha in text:
             errors.append(f"stale setup-soldr SHA remains in workflows: {old_sha}")

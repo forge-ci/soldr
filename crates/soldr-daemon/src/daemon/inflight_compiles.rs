@@ -14,10 +14,11 @@
 //! watchdog and the service are independent tasks that only share the
 //! process.
 //!
-//! The broker runs the exact same watchdog and never calls [`register`], so
-//! [`snapshot`] returning an empty list from a broker process is correct,
-//! not a bug -- `BreachSummary::role` is what disambiguates "empty because
-//! broker" from "empty because idle daemon" for a dump reader.
+//! The broker runs the exact same watchdog and never calls
+//! [`register_for_root`], so [`snapshot`] returning an empty list from a
+//! broker process is correct, not a bug -- `BreachSummary::role` is what
+//! disambiguates "empty because broker" from "empty because idle daemon" for
+//! a dump reader.
 //!
 //! Deliberately records only unit *identity* -- crate name and the
 //! `<crate>/<metadata>` unit key -- never argv or env. A breach dump is
@@ -26,6 +27,7 @@
 
 use crate::platform::sync::Mutex;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,6 +48,7 @@ pub(crate) struct InflightCompile {
 /// [`snapshot()`] time from `started_at_ms` so the registry never needs a
 /// background updater.
 struct Entry {
+    owning_root: Option<PathBuf>,
     unit_key: Option<String>,
     crate_name: Option<String>,
     started_at_ms: i64,
@@ -78,13 +81,32 @@ impl Drop for InflightGuard {
     }
 }
 
-/// Register a compile as in-flight and return a guard that un-registers it
-/// on drop. Call this for the full lifetime of the compile -- hold the
-/// guard, do not drop it early -- so a breach mid-compile still finds the
-/// entry.
+/// Register a compile as in-flight without scoping it to a `SoldrPaths::root`
+/// (test helper for process-wide breach-dump / registry tests).
+#[cfg(test)]
 pub(crate) fn register(unit_key: Option<String>, crate_name: Option<String>) -> InflightGuard {
+    register_inner(None, unit_key, crate_name)
+}
+
+/// Register a compile scoped to a specific `SoldrPaths::root` so root-local
+/// maintenance (`state_db_purge`) yields only for compiles running against
+/// its own root rather than unrelated in-process roots (soldr#5798).
+pub(crate) fn register_for_root(
+    owning_root: PathBuf,
+    unit_key: Option<String>,
+    crate_name: Option<String>,
+) -> InflightGuard {
+    register_inner(Some(owning_root), unit_key, crate_name)
+}
+
+fn register_inner(
+    owning_root: Option<PathBuf>,
+    unit_key: Option<String>,
+    crate_name: Option<String>,
+) -> InflightGuard {
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let entry = Entry {
+        owning_root,
         unit_key,
         crate_name,
         started_at_ms: unix_millis(),
@@ -103,6 +125,15 @@ pub(crate) fn register(unit_key: Option<String>, crate_name: Option<String>) -> 
 /// (soldr#3377).
 pub(crate) fn count() -> usize {
     REGISTRY.lock().len()
+}
+
+/// How many compiles are currently registered for `owning_root` (soldr#5798).
+pub(crate) fn count_for_root(owning_root: &Path) -> usize {
+    REGISTRY
+        .lock()
+        .values()
+        .filter(|entry| entry.owning_root.as_deref() == Some(owning_root))
+        .count()
 }
 
 /// Snapshot every compile currently registered, oldest first. Never holds
@@ -273,5 +304,21 @@ mod tests {
                 .any(|c| c.unit_key.as_deref() == Some("t1-poison/ddd444")),
             "a poisoned registry must still deregister on drop"
         );
+    }
+
+    #[test]
+    fn count_for_root_isolates_compiles_by_owning_root() {
+        let root_a = PathBuf::from("/soldr-test-inflight-isolation/root-a");
+        let root_b = PathBuf::from("/soldr-test-inflight-isolation/root-b");
+        assert_eq!(count_for_root(&root_a), 0);
+        assert_eq!(count_for_root(&root_b), 0);
+
+        let _unscoped = register(Some("t-root-unscoped/1".to_string()), None);
+        let guard_a = register_for_root(root_a.clone(), Some("t-root-a/1".to_string()), None);
+        assert_eq!(count_for_root(&root_a), 1);
+        assert_eq!(count_for_root(&root_b), 0);
+
+        drop(guard_a);
+        assert_eq!(count_for_root(&root_a), 0);
     }
 }

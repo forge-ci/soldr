@@ -286,7 +286,7 @@ jobs:
       # lane's target-specific compiler/SDK setup and passes the real
       # target/profile shape.
       - name: Setup soldr build cache (Rust toolchain only)
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -579,7 +579,7 @@ jobs:
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
-        uses: zackees/setup-soldr/cook@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr/cook@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           cache: ${{ steps.target_plan.outputs.cook_enabled }}
           # soldr#3019: fatal on `main`, a warning on pull requests.
@@ -1099,6 +1099,7 @@ jobs:
             --root "$HOME/.soldr" \
             --root "$HOME/.soldr-dev" \
             --root "$RUNNER_TEMP" \
+            --prune-stale \
             --artifact-name "build-logs-cross-${{ inputs.artifact_name }}"
 
       # soldr#4548: upload diagnostic build logs only when the lane fails or is

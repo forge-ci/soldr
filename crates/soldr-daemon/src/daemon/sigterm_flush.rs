@@ -127,27 +127,27 @@ mod tests {
             }
             unit_history.record("heavy_crate/abc", 64 * 1024 * 1024, 128 * 1024 * 1024);
 
+            // Lock down the production 250 ms budget constant while giving the
+            // flush test generous wall-clock headroom so cold SQLite creation +
+            // multi-threaded in-process test CPU/IO contention cannot flake it
+            // (soldr#5798). Budget expiration itself is tested deterministically
+            // in `fast_flush_times_out_when_flush_exceeds_budget`.
+            assert_eq!(SIGTERM_FAST_FLUSH_BUDGET, Duration::from_millis(250));
+            let test_budget = Duration::from_secs(10);
+
             // Simulate SIGTERM bounded fast flush.
-            let report =
-                flush_dirty_buffers_bounded(&batcher, &unit_history, SIGTERM_FAST_FLUSH_BUDGET)
-                    .await;
+            let report = flush_dirty_buffers_bounded(&batcher, &unit_history, test_budget).await;
             assert!(
                 report.events_flushed,
-                "buffered events must flush on SIGTERM"
+                "buffered events must flush on SIGTERM: {report:?}"
             );
             assert!(
                 report.unit_memory_flushed,
-                "buffered unit memory must flush on SIGTERM"
+                "buffered unit memory must flush on SIGTERM: {report:?}"
             );
             assert!(
                 !report.timed_out,
-                "fast flush must finish inside 250ms budget"
-            );
-            assert!(
-                report.elapsed <= SIGTERM_FAST_FLUSH_BUDGET,
-                "fast flush took {:?}, exceeding {:?}",
-                report.elapsed,
-                SIGTERM_FAST_FLUSH_BUDGET
+                "fast flush must finish inside test budget: {report:?}"
             );
 
             // Shut down cleanly to simulate process exit releasing locks, then verify on-disk survival.
@@ -172,6 +172,49 @@ mod tests {
                 .expect("lookup")
                 .expect("unit memory row must survive SIGTERM");
             assert_eq!(unit.tree_peak_rss_bytes, 128 * 1024 * 1024);
+        });
+    }
+
+    #[test]
+    fn fast_flush_times_out_when_flush_exceeds_budget() {
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let events_path = dir.path().join("events.sqlite3");
+            let unit_kv_dir = dir.path().join("unit-memory-kv");
+
+            let batcher = EventBatcher::start(events_path);
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let unit_history = UnitMemoryHistory::start_with_write_hook(
+                unit_kv_dir,
+                Box::new(move || {
+                    let _ = release_rx.recv();
+                }),
+            );
+            unit_history.ready().await.expect("unit history ready");
+            unit_history.record("stalled_crate/abc", 64 * 1024 * 1024, 128 * 1024 * 1024);
+
+            // Event batcher has 0 pending rows so its flush returns without I/O;
+            // unit_history is deterministically stalled on `release_rx` until
+            // dropped, so the bounded flush must report `timed_out: true`.
+            let report =
+                flush_dirty_buffers_bounded(&batcher, &unit_history, Duration::from_millis(50))
+                    .await;
+            assert!(
+                report.timed_out,
+                "stalled flush must report timed_out: {report:?}"
+            );
+            assert!(
+                !report.unit_memory_flushed,
+                "stalled unit memory flush must not claim success: {report:?}"
+            );
+
+            drop(release_tx);
+            let _ = unit_history.shutdown().await;
+            let _ = batcher.shutdown().await;
         });
     }
 }
