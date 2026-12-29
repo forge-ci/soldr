@@ -383,7 +383,7 @@ pub fn classify_target(triple: &str) -> Result<TargetAttrs, SoldrError> {
     let lower = triple.to_ascii_lowercase();
     if let Ok(parsed) = TargetTriple::from_triple(&lower) {
         if parsed == TargetTriple::AARCH64_PC_WINDOWS_GNU {
-            return Err(SoldrError::Other(format!(
+            return Err(SoldrError::UnsupportedPlatform(format!(
                 "soldr prepare: unsupported Windows GNU target `{triple}` \
                  (first-class MinGW provisioning currently supports only x86_64-pc-windows-gnu)"
             )));

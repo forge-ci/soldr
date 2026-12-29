@@ -48,9 +48,10 @@ fn parse_targets(args: &[String], strict: bool) -> Result<Vec<String>, SoldrErro
                     "Dylint --target requires a target triple".into(),
                 ));
             }
-            let spec = TargetSpec::parse(target).map_err(|error| {
-                SoldrError::Other(format!("invalid Dylint --target `{target}`: {error}"))
-            })?;
+            let spec =
+                TargetSpec::parse(target).map_err(|error| SoldrError::InvalidConfiguration {
+                    message: format!("invalid Dylint --target `{target}`: {error}"),
+                })?;
             if !targets.iter().any(|existing| existing == spec.as_str()) {
                 targets.push(spec.triple());
             }
@@ -97,8 +98,8 @@ where
     let mut missing: Vec<TargetSpec> = Vec::new();
     let ready_dir = ready_toolchain_dir(home, channel, None).ok();
     for raw in targets {
-        let spec = TargetSpec::parse(raw).map_err(|error| {
-            SoldrError::Other(format!("invalid Dylint target `{raw}`: {error}"))
+        let spec = TargetSpec::parse(raw).map_err(|error| SoldrError::InvalidConfiguration {
+            message: format!("invalid Dylint target `{raw}`: {error}"),
         })?;
         if target_matches_host(&spec, host_triple, host_raw)
             || missing.iter().any(|existing| existing == &spec)
