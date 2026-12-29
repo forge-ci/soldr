@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -101,6 +101,136 @@ def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_V3,
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC,
     )
+
+
+_ATTESTATION_PREFIX = "Ci-Attestation:"
+
+
+@dataclass(frozen=True)
+class _ParsedAttestationTrailer:
+    """Typed header fields parsed from one `Ci-Attestation:` JSON trailer."""
+
+    gate: str
+    tree: str | None
+    parents: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class PrunedTrailersResult:
+    """Result of removing stale `Ci-Attestation:` trailers from a commit message."""
+
+    message: str
+    pruned: int
+
+
+# stringly: edge
+def parse_attestation_trailer(line: str) -> _ParsedAttestationTrailer | None:
+    """Parse one `Ci-Attestation:` trailer line into typed fields at the JSON edge."""
+    raw = line[len(_ATTESTATION_PREFIX) :].strip()
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, Mapping):
+        return None
+    record = cast(Mapping[str, object], parsed)
+    gate = record.get("gate")
+    if not isinstance(gate, str) or not gate:
+        return None
+    raw_tree = record.get("tree")
+    tree = raw_tree if isinstance(raw_tree, str) else None
+    raw_parents = record.get("parents")
+    parents: tuple[str, ...] | None = None
+    if isinstance(raw_parents, list):
+        parent_list = cast(list[object], raw_parents)
+        if all(isinstance(item, str) for item in parent_list):
+            parents = tuple(item for item in parent_list if isinstance(item, str))
+    return _ParsedAttestationTrailer(gate=gate, tree=tree, parents=parents)
+
+
+def _is_stale_attestation_trailer(
+    line: str,
+    *,
+    tree: str,
+    parents: Sequence[str],
+    valid_gates: set[str],
+    declared_gates: set[str] | None,
+) -> bool:
+    trailer = parse_attestation_trailer(line)
+    if trailer is None:
+        return True
+    if trailer.gate in valid_gates:
+        return False
+    if declared_gates is not None and trailer.gate not in declared_gates:
+        return True
+    return trailer.tree != tree or trailer.parents != tuple(parents)
+
+
+def prune_stale_attestation_trailers(
+    message: str,
+    *,
+    tree: str,
+    parents: Sequence[str],
+    valid_gates: set[str],
+    declared_gates: set[str] | None = None,
+) -> PrunedTrailersResult:
+    """Remove stale, malformed, or retired `Ci-Attestation:` trailers left by amends."""
+    kept: list[str] = []
+    pruned = 0
+    for line in message.splitlines():
+        if line.startswith(_ATTESTATION_PREFIX) and _is_stale_attestation_trailer(
+            line,
+            tree=tree,
+            parents=parents,
+            valid_gates=valid_gates,
+            declared_gates=declared_gates,
+        ):
+            pruned += 1
+            continue
+        kept.append(line)
+    if pruned == 0:
+        return PrunedTrailersResult(message=message, pruned=0)
+    return PrunedTrailersResult(message="\n".join(kept).rstrip() + "\n", pruned=pruned)
+
+
+def _prune_stale_trailers_on_head(repo: Any, policy: Any) -> int:
+    head = repo.commit()
+    message = getattr(head, "message", None)
+    tree = getattr(head, "tree", None)
+    parents = getattr(head, "parents", None)
+    amend_message = getattr(getattr(repo, "git", None), "amend_message", None)
+    if (
+        not isinstance(message, str)
+        or not isinstance(tree, str)
+        or not isinstance(parents, (list, tuple))
+        or not callable(amend_message)
+    ):
+        return 0
+    parent_shas = tuple(
+        item for item in cast(Sequence[object], parents) if isinstance(item, str)
+    )
+    valid = emitted_gates(repo.emit(head.sha))
+    raw_gates: object = getattr(policy, "gates", None)
+    declared = (
+        {k for k in cast(Mapping[object, object], raw_gates) if isinstance(k, str)}
+        if isinstance(raw_gates, Mapping)
+        else None
+    )
+    result = prune_stale_attestation_trailers(
+        message,
+        tree=tree,
+        parents=parent_shas,
+        valid_gates=valid,
+        declared_gates=declared,
+    )
+    if result.pruned > 0:
+        amend_message(result.message)
+        print(
+            f"prooft: pruned {result.pruned} stale Ci-Attestation trailer(s) "
+            "from amended commit",
+            flush=True,
+        )
+    return result.pruned
 
 
 def emit_v3_proof_after_lanes(
@@ -562,6 +692,7 @@ def main(argv: list[str]) -> int:
             python_tests_unchanged=python_tests_unchanged,
             secs=int(lane_secs),
         )
+        _prune_stale_trailers_on_head(repo, policy)
     head = repo.commit()
     if (
         not repo.git.is_clean()

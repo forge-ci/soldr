@@ -16,6 +16,7 @@ the branch diff (or working tree) touches `crates/**/tests/**` or
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import time
@@ -42,6 +43,19 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 PY_RUN = ("uv", "run", "--no-project", "--python", "3.13")
 OWNERSHIP_TEST_REL = ".github/scripts/test_target_run_ownership.py"
 OWNERSHIP_MANIFEST_REL = "ci/target-run-ownership.json"
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def format_base_ref(remote: str, base: str) -> str:
+    """Resolve `base` into a Git revision without mangling full SHAs or qualified refs."""
+    cleaned = base.strip()
+    if (
+        _COMMIT_SHA_RE.fullmatch(cleaned)
+        or cleaned.startswith("refs/")
+        or cleaned.startswith(f"{remote}/")
+    ):
+        return cleaned
+    return f"{remote}/{cleaned}"
 
 
 @dataclass(frozen=True)
@@ -69,9 +83,10 @@ def changed_paths(
     remote: str,
     git: Callable[..., str | None] | None = None,
 ) -> tuple[str, ...] | None:
-    """Return changed repo-relative paths vs `<remote>/<base>...HEAD` + working tree."""
+    """Return changed repo-relative paths vs `<base_ref>...HEAD` + working tree."""
+    base_ref = format_base_ref(remote, base)
     if git is not None:
-        diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
+        diff = git(root, "diff", "--name-only", f"{base_ref}...HEAD")
         if diff is None:
             return None
         status = git(root, "status", "--porcelain") or ""
@@ -83,7 +98,7 @@ def changed_paths(
     client = GitClient(root)
     try:
         diff_items = client.diff_paths(
-            Revision(f"{remote}/{base}"),
+            Revision(base_ref),
             DiffHead(),
             triple_dot=True,
             nul_terminated=True,
@@ -121,7 +136,7 @@ def build_fast_guards(
     include_ownership: bool = False,
 ) -> tuple[PreflightGuard, ...]:
     """Return the fast local preflight guards present in `root`."""
-    base_ref = f"{remote}/{base}"
+    base_ref = format_base_ref(remote, base)
     candidates: list[PreflightGuard] = [
         PreflightGuard(
             name="env_access_ratchet",

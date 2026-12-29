@@ -414,8 +414,94 @@ class AttestPlanProbeOutcome(Enum):
     INVALID_JSON = "invalid-json"
     INVALID_SCHEMA = "invalid-schema"
     MISSING_REQUIRED_GATES = "missing-required-gates"
+    MISSING_PYRIGHTER = "missing-pyrighter"
     MISSING_PROGRAM = "missing-program"
     MISSING_FORMAT_REENTRANCY_SANCTION = "missing-format-reentrancy-sanction"
+
+
+class PyTypeChecker(Enum):
+    """Typed Python type-checker selection parsed at the repo config edge."""
+
+    PYRIGHTER = "pyrighter"
+    BASEDPYRIGHT = "basedpyright"
+
+
+# stringly: edge
+def parse_pyproject_typechecker(root: Path) -> PyTypeChecker | None:
+    pyproject_path = root / "pyproject.toml"
+    if not pyproject_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    tool = data.get("tool")
+    if not isinstance(tool, Mapping):
+        return None
+    tool_map = cast(Mapping[str, object], tool)
+    if PyTypeChecker.PYRIGHTER.value in tool_map:
+        return PyTypeChecker.PYRIGHTER
+    soldr_cfg = tool_map.get("soldr")
+    if isinstance(soldr_cfg, Mapping):
+        lint_cfg = cast(Mapping[str, object], soldr_cfg).get("lint")
+        if isinstance(lint_cfg, Mapping):
+            lint_map = cast(Mapping[str, object], lint_cfg)
+            if PyTypeChecker.PYRIGHTER.value in lint_map:
+                return PyTypeChecker.PYRIGHTER
+            if PyTypeChecker.BASEDPYRIGHT.value in lint_map:
+                return PyTypeChecker.BASEDPYRIGHT
+    if PyTypeChecker.BASEDPYRIGHT.value in tool_map:
+        return PyTypeChecker.BASEDPYRIGHT
+    return None
+
+
+# stringly: edge
+def parse_repo_typechecker(root: Path) -> PyTypeChecker:
+    """Parse which Python type-checker `root` configures (defaults to `pyrighter`)."""
+    pref = parse_pyproject_typechecker(root)
+    if pref is not None:
+        return pref
+    attestations = root / "ci-attestations.yml"
+    if attestations.is_file():
+        if PYTHON_PYRIGHTER_GATE.wire() in attestations.read_text(encoding="utf-8"):
+            return PyTypeChecker.PYRIGHTER
+    for rel in ("local-gate.toml", "ci.toml"):
+        cfg_path = root / rel
+        if cfg_path.is_file() and PyTypeChecker.PYRIGHTER.value in cfg_path.read_text(
+            encoding="utf-8"
+        ):
+            return PyTypeChecker.PYRIGHTER
+    return PyTypeChecker.PYRIGHTER
+
+
+def repo_requires_pyrighter(root: Path) -> bool:
+    """Return True when `root` configures `pyrighter` (default True fail-closed)."""
+    return parse_repo_typechecker(root) is PyTypeChecker.PYRIGHTER
+
+
+def _check_probed_plan_gates(
+    required_gates: frozenset[str],
+    *,
+    require_python_tests: bool,
+    require_pyrighter: bool,
+) -> AttestPlanProbeOutcome | None:
+    expected_policy_gates = {
+        PYTHON_PY_POLICY_GATE.wire(),
+        PYTHON_LINT_STRINGLY_GATE.wire(),
+    }
+    if require_python_tests:
+        expected_policy_gates.add(PYTHON_TESTS_GATE.wire())
+    expected_rust_marker = {
+        RUST_CI_STATIC_GATE.wire(),
+        RUST_UNCHANGED_GATE.wire(),
+    }
+    if not (expected_policy_gates <= required_gates) or not (
+        expected_rust_marker & required_gates
+    ):
+        return AttestPlanProbeOutcome.MISSING_REQUIRED_GATES
+    if require_pyrighter and PYTHON_PYRIGHTER_GATE.wire() not in required_gates:
+        return AttestPlanProbeOutcome.MISSING_PYRIGHTER
+    return None
 
 
 def evaluate_attest_plan_probe(
@@ -424,6 +510,7 @@ def evaluate_attest_plan_probe(
     *,
     which: Callable[[str], str | None] = shutil.which,
     require_python_tests: bool = False,
+    require_pyrighter: bool = True,
 ) -> AttestPlanProbeOutcome:
     """Pure fail-closed evaluation of `soldr lint attest-plan --explain-plan --format json`."""
     if returncode != 0:
@@ -435,20 +522,13 @@ def evaluate_attest_plan_probe(
     parsed = _parse_probed_plan(plan_raw)
     if parsed is None or parsed.required_gates is None:
         return AttestPlanProbeOutcome.INVALID_SCHEMA
-    expected_policy_gates = {
-        PYTHON_PY_POLICY_GATE.wire(),
-        PYTHON_LINT_STRINGLY_GATE.wire(),
-    }
-    if require_python_tests:
-        expected_policy_gates.add(PYTHON_TESTS_GATE.wire())
-    expected_rust_marker = {
-        RUST_CI_STATIC_GATE.wire(),
-        RUST_UNCHANGED_GATE.wire(),
-    }
-    if not (expected_policy_gates <= parsed.required_gates) or not (
-        expected_rust_marker & parsed.required_gates
-    ):
-        return AttestPlanProbeOutcome.MISSING_REQUIRED_GATES
+    gate_error = _check_probed_plan_gates(
+        parsed.required_gates,
+        require_python_tests=require_python_tests,
+        require_pyrighter=require_pyrighter,
+    )
+    if gate_error is not None:
+        return gate_error
     if (
         parsed.has_format_step
         and PlanCapability.FORMAT_REENTRANCY_SANCTIONED not in parsed.capabilities
@@ -459,9 +539,53 @@ def evaluate_attest_plan_probe(
     return AttestPlanProbeOutcome.SUPPORTED
 
 
-def soldr_supports_attest_plan(root: Path, *, with_python_tests: bool = False) -> bool:
+# stringly: edge
+def _probe_outcome_label(outcome: AttestPlanProbeOutcome) -> str:
+    match outcome:
+        case AttestPlanProbeOutcome.SUPPORTED:
+            return "supported"
+        case AttestPlanProbeOutcome.EXECUTION_FAILED:
+            return "execution-failed"
+        case AttestPlanProbeOutcome.INVALID_JSON:
+            return "invalid-json"
+        case AttestPlanProbeOutcome.INVALID_SCHEMA:
+            return "invalid-schema"
+        case AttestPlanProbeOutcome.MISSING_REQUIRED_GATES:
+            return "missing-required-gates"
+        case AttestPlanProbeOutcome.MISSING_PYRIGHTER:
+            return "missing-pyrighter"
+        case AttestPlanProbeOutcome.MISSING_PROGRAM:
+            return "missing-program"
+        case AttestPlanProbeOutcome.MISSING_FORMAT_REENTRANCY_SANCTION:
+            return "missing-format-reentrancy-sanction"
+
+
+def _format_probe_fallback_note(
+    outcome: AttestPlanProbeOutcome,
+    soldr_bin: str,
+    returncode: int,
+) -> str:
+    if outcome is AttestPlanProbeOutcome.MISSING_PYRIGHTER:
+        return (
+            f"push_lint: host soldr ({soldr_bin}) lacks {PYTHON_PYRIGHTER_GATE.wire()}; "
+            "auto-falling back to legacy ci/local_gate.py fan-out"
+        )
+    return (
+        f"push_lint: attest-plan probe returned {_probe_outcome_label(outcome)} "
+        f"for {soldr_bin} (exit={returncode}); "
+        "auto-falling back to legacy ci/local_gate.py fan-out"
+    )
+
+
+def soldr_supports_attest_plan(
+    root: Path,
+    *,
+    with_python_tests: bool = False,
+    python_changed: bool = True,
+) -> bool:
     """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
-    with current policy/Rust gates and every planned command is on PATH (soldr#5556).
+    with current policy/Rust/pyrighter gates and every planned command is on PATH
+    (soldr#5556, soldr#5798).
 
     Captures stdout and stderr separately via temp files (PY-003) so stderr notices
     (such as global-binary delegation banners) never corrupt JSON parsing, and
@@ -478,6 +602,7 @@ def soldr_supports_attest_plan(root: Path, *, with_python_tests: bool = False) -
     ]
     if with_python_tests:
         argv.append("--with-python-tests")
+    soldr_bin = shutil.which("soldr") or "soldr"
     try:
         probe = run_captured(
             argv,
@@ -489,17 +614,22 @@ def soldr_supports_attest_plan(root: Path, *, with_python_tests: bool = False) -
             timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
+        print(
+            f"push_lint: attest-plan probe failed to run {soldr_bin}; "
+            "auto-falling back to legacy ci/local_gate.py fan-out",
+            flush=True,
+        )
         return False
+    require_pyrighter = python_changed and repo_requires_pyrighter(root)
     outcome = evaluate_attest_plan_probe(
         probe.returncode,
         probe.stdout,
         require_python_tests=with_python_tests,
+        require_pyrighter=require_pyrighter,
     )
     if outcome is not AttestPlanProbeOutcome.SUPPORTED:
-        soldr_bin = shutil.which("soldr") or "soldr"
         print(
-            f"push_lint: attest-plan capability probe returned {outcome.value} "
-            f"for {soldr_bin} (exit={probe.returncode})",
+            _format_probe_fallback_note(outcome, soldr_bin, probe.returncode),
             flush=True,
         )
     return outcome is AttestPlanProbeOutcome.SUPPORTED
@@ -603,13 +733,10 @@ def run_lint(
 
     require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
     if not require_plan and not soldr_supports_attest_plan(
-        repo_root, with_python_tests=run_py_tests
+        repo_root,
+        with_python_tests=run_py_tests,
+        python_changed=python_changed,
     ):
-        print(
-            "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
-            "falling back to legacy fan-out",
-            flush=True,
-        )
         return _run_legacy_fanout(
             base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
         )
