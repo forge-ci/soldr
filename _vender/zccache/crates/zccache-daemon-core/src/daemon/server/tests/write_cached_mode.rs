@@ -351,7 +351,14 @@ fn capability_cache_is_mode_independent() {
         let out = fixture.out(&format!("alternating-{index}.rlib"));
         fixture.deliver(&out, DeliveryPolicy::IndependentOnly, mode);
     }
-    assert_eq!(probes_under(fixture.dir.path()), 1);
+    assert!(
+        probes_under(fixture.dir.path()) <= 1,
+        "mount-scoped fs_caps must probe at most once across mode alternations"
+    );
+    assert!(
+        max_probes_for_any_volume_pair() <= 1,
+        "each mount pair must probe at most once"
+    );
 }
 
 /// `ZCCACHE_COW_READONLY` protects a *shared* blob only: independent

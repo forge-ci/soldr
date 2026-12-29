@@ -694,6 +694,7 @@ struct MaintenancePass<'a> {
     artifact_dir: &'a Path,
     artifacts: &'a DashMap<String, CachedArtifact>,
     artifact_store: &'a ArtifactStore,
+    fast_hit_cache: &'a DashMap<ContextKey, FastHitEntry>,
     index_writer_tx: Option<&'a kernal_api::async_engine::UnboundedSender<IndexWriterCommand>>,
     dep_graph: &'a DepGraph,
     pending_write_bytes: u64,

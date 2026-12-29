@@ -600,3 +600,157 @@ async fn stop_persistence_failed_staged_rust_is_reported_after_provisional_remov
         .unwrap()
         .unwrap();
 }
+
+/// T6-8: when a staged publication hits `StagedPublishFailure::Conflict`,
+/// the on-disk `.current` pointer is removed. All four stores (`artifact_store`,
+/// `dep_graph`, `artifacts`, `fast_hit_cache`) must be synchronously
+/// invalidated so subsequent lookups never observe a stale hit that fails with
+/// `cache_blob_missing` / `no_artifact_for_key`.
+#[tokio::test]
+async fn staged_publish_conflict_invalidates_all_four_stores() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = crate::daemon::server::tests::bind_isolated_server(temp.path());
+    let state = Arc::clone(&server.state);
+    let work = tempfile::tempdir().unwrap();
+
+    // Register a warm dep_graph context and populate all four stores for its artifact key.
+    let source_path: NormalizedPath = work.path().join("lib.rs").into();
+    std::fs::write(&source_path, b"fn main() {}\n").unwrap();
+    let source_hash = crate::hash::hash_bytes(b"fn main() {}\n");
+    let ctx = CompileContext {
+        source_file: source_path.clone(),
+        include_search: crate::depgraph::IncludeSearchPaths::default(),
+        defines: Vec::new(),
+        undefines: Vec::new(),
+        flags: Vec::new(),
+        force_includes: Vec::new(),
+        unknown_flags: Vec::new(),
+        compiler_hash: crate::hash::hash_bytes(b"rustc-1.80"),
+    };
+    let context_key = state.dep_graph.load().register(ctx);
+    let artifact_key = state
+        .dep_graph
+        .load()
+        .update(
+            &context_key,
+            crate::depgraph::ScanResult {
+                resolved: Vec::new(),
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            |_| Some(source_hash),
+        )
+        .expect("depgraph update must produce artifact key");
+    let key_hex = artifact_key.hash().to_hex();
+
+    // Publish generation v1 on disk so a conflicting v2 publish triggers Conflict.
+    let v1_src = work.path().join("v1.rlib");
+    std::fs::write(&v1_src, b"version-one-bytes").unwrap();
+    persist_staged_artifact_paths(&state.artifact_dir, &key_hex, &[v1_src.into()]).unwrap();
+
+    let meta = ArtifactIndex::new(
+        vec!["libdemo.rlib".to_string()],
+        vec![17],
+        Arc::new(Vec::new()),
+        Arc::new(Vec::new()),
+        0,
+    );
+    state.artifact_store.insert(&key_hex, &meta);
+    state
+        .artifacts
+        .insert(key_hex.clone(), CachedArtifact::from_index(meta));
+    state.fast_hit_cache.insert(
+        context_key,
+        FastHitEntry {
+            clock: Clock::ZERO,
+            artifact_key_hex: key_hex.clone(),
+            cached_at: Instant::now(),
+        },
+    );
+    // Keep an unrelated fast_hit_cache entry to verify surgical invalidation.
+    let other_ctx = ContextKey::from_raw(*crate::hash::hash_bytes(b"other-ctx").as_bytes());
+    state.fast_hit_cache.insert(
+        other_ctx,
+        FastHitEntry {
+            clock: Clock::ZERO,
+            artifact_key_hex: "f".repeat(64),
+            cached_at: Instant::now(),
+        },
+    );
+
+    assert!(state.artifact_store.get(&key_hex).is_some());
+    assert!(state.dep_graph.load().references_artifact_key(&key_hex));
+    assert!(state.artifacts.contains_key(&key_hex));
+    assert!(state.fast_hit_cache.contains_key(&context_key));
+
+    // Publish conflicting v2 bytes under the same key via detached rustc store.
+    let private_root: NormalizedPath = work.path().join("private-conflict").into();
+    std::fs::create_dir_all(&private_root).unwrap();
+    let v2_staged: NormalizedPath = private_root.join("libdemo.rlib");
+    std::fs::write(&v2_staged, b"version-two-CONFLICT-bytes").unwrap();
+    let plan = StagedCompilePlan::for_test(
+        private_root,
+        vec![StagedOutputPlan {
+            requested: work.path().join("libdemo.rlib").into(),
+            staged: v2_staged.clone(),
+            role: StagedOutputRole::Regular,
+        }],
+    );
+    let outputs = vec![RustcOutputFile {
+        name: "libdemo.rlib".to_string(),
+        path: v2_staged,
+        size: 26,
+    }];
+    let sid = crate::depgraph::SessionId::new();
+    let mut stats = MissArtifactStoreStats::default();
+    let publication_guard = begin_artifact_publication(&state).await.unwrap();
+    let resource_gate = CompileResourceGate::default();
+    let resource_admission = resource_gate.acquire(false).await;
+
+    store_rustc_outputs(
+        &state,
+        &sid,
+        &source_path,
+        &outputs,
+        &key_hex,
+        crate::depgraph::RustcVerdictContract {
+            dylint_input_hash: None,
+            args: &crate::depgraph::parse_rustc_args(&[], work.path()),
+        },
+        &Arc::new(Vec::new()),
+        &Arc::new(Vec::new()),
+        0,
+        Instant::now(),
+        &mut stats,
+        Instant::now(),
+        false,
+        Some(plan),
+        publication_guard,
+        resource_admission,
+        MaterializationMode::Auto,
+        None,
+    );
+
+    assert!(pending_writes::await_all(&state.pending_cache_writes, crate::core::wait::PROBE).await);
+
+    assert!(
+        state.artifact_store.get(&key_hex).is_none(),
+        "artifact_store must not retain conflicted key"
+    );
+    assert!(
+        !state.dep_graph.load().references_artifact_key(&key_hex),
+        "dep_graph must invalidate conflicted artifact key"
+    );
+    assert!(
+        !state.artifacts.contains_key(&key_hex),
+        "in-memory artifacts map must not retain conflicted key"
+    );
+    assert!(
+        !state.fast_hit_cache.contains_key(&context_key),
+        "fast_hit_cache must evict entries pointing to conflicted key"
+    );
+    assert!(
+        state.fast_hit_cache.contains_key(&other_ctx),
+        "unrelated fast_hit_cache entries must survive conflict invalidation"
+    );
+}

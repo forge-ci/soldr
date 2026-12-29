@@ -6,8 +6,8 @@
 //! durable journal environment values are secret-filtered.
 //!
 //! Architecture: a lock-free channel feeding a background `std::thread`.
-//! Serialization happens on the caller's async task; the background thread
-//! does file I/O only. Zero contention on the hot path.
+//! Both JSON serialization and file I/O run on the background thread so hot
+//! async workers never serialize large compile entries inline (T6-4).
 //!
 //! Module layout (originally a single 2K-LOC file; split per `README.md`):
 //! - this `mod.rs` — public types and the [`CompileJournal`] handle
@@ -227,12 +227,127 @@ fn daemon_generation() -> &'static str {
     DAEMON_GENERATION.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
+/// Environment variable opting into full `args` and `env` serialization on
+/// `outcome == "hit"` journal rows (T6-4). By default cache hits write compact
+/// identity rows (`args_digest` + minimal `--crate-name`/`--crate-type`/
+/// `--out-dir` args, omitting full `--extern` lists and `env`).
+pub const JOURNAL_FULL_ENV: &str = "ZCCACHE_JOURNAL_FULL";
+
+/// Whether full cache-hit journal serialization is enabled via
+/// [`JOURNAL_FULL_ENV`].
+#[must_use]
+pub fn journal_full_enabled() -> bool {
+    parse_journal_full_flag(std::env::var(JOURNAL_FULL_ENV).ok().as_deref())
+}
+
+fn parse_journal_full_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        let trimmed = raw.trim();
+        !trimmed.is_empty()
+            && !matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+    })
+}
+
+fn compute_args_digest(args: &[String]) -> Option<String> {
+    if args.is_empty() {
+        return None;
+    }
+    let mut hasher = crate::hash::StreamHasher::new();
+    for arg in args {
+        hasher.update(arg.as_bytes());
+        hasher.update(&[0]);
+    }
+    let hex = hasher.finalize().to_hex();
+    Some(hex[..16].to_string())
+}
+
+/// Retain only minimal rustc unit-identity flags (`--crate-name`,
+/// `--crate-type`, `--out-dir`) on compact cache-hit journal entries so
+/// downstream readers (`soldr[cache]` tail, `soldr logs timings`,
+/// `analyze_compile_journal.py`, `--profile`) keep working while dropping
+/// multi-kilobyte `--extern` / `-L` / `--cfg` / `-I` / `-D` lists (T6-4).
+fn compact_hit_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(6);
+    let mut saw_crate_name = false;
+    let mut saw_crate_type = false;
+    let mut saw_out_dir = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !saw_crate_name {
+            if let Some(val) = arg.strip_prefix("--crate-name=") {
+                if !val.is_empty() {
+                    out.push("--crate-name".to_string());
+                    out.push(val.to_string());
+                    saw_crate_name = true;
+                    i += 1;
+                    continue;
+                }
+            } else if arg == "--crate-name" {
+                if let Some(next) = args.get(i + 1) {
+                    out.push("--crate-name".to_string());
+                    out.push(next.clone());
+                    saw_crate_name = true;
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if !saw_crate_type {
+            if let Some(val) = arg.strip_prefix("--crate-type=") {
+                if !val.is_empty() {
+                    out.push("--crate-type".to_string());
+                    out.push(val.to_string());
+                    saw_crate_type = true;
+                    i += 1;
+                    continue;
+                }
+            } else if arg == "--crate-type" {
+                if let Some(next) = args.get(i + 1) {
+                    out.push("--crate-type".to_string());
+                    out.push(next.clone());
+                    saw_crate_type = true;
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if !saw_out_dir {
+            if let Some(val) = arg.strip_prefix("--out-dir=") {
+                if !val.is_empty() {
+                    out.push("--out-dir".to_string());
+                    out.push(val.to_string());
+                    saw_out_dir = true;
+                    i += 1;
+                    continue;
+                }
+            } else if arg == "--out-dir" {
+                if let Some(next) = args.get(i + 1) {
+                    out.push("--out-dir".to_string());
+                    out.push(next.clone());
+                    saw_out_dir = true;
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if saw_crate_name && saw_crate_type && saw_out_dir {
+            break;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// A single journal entry serialized as one JSON line.
 ///
 /// The fields below the legacy block are populated only when `--profile`
 /// mode is wired up (see issue #256, Wave 2). All extended fields skip
 /// serialization when absent so legacy journal lines remain unchanged.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct JournalEntry {
     /// Embedded executor placement; absent in older persisted rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,8 +358,13 @@ pub struct JournalEntry {
     pub outcome: &'static str,
     /// Full path to compiler/tool.
     pub compiler: String,
-    /// Full argument list (for replay).
+    /// Full argument list on misses/errors/passthroughs (or when
+    /// `ZCCACHE_JOURNAL_FULL=1`), or compact identity flags on cache hits.
     pub args: Vec<String>,
+    /// 16-hex-char blake3 digest of the full argument list on compact cache
+    /// hits where full `args` were elided (T6-4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_digest: Option<String>,
     /// Working directory.
     pub cwd: String,
     /// Sanitized build-diagnostic environment variables as `[key, value]`
@@ -388,12 +508,39 @@ impl JournalEntry {
         latency_ns: u128,
         miss_reason: Option<&'static str>,
     ) -> Self {
-        Self {
+        Self::new_with_full_hits(
+            ctx,
+            outcome,
+            exit_code,
+            latency_ns,
+            miss_reason,
+            journal_full_enabled(),
+        )
+    }
+
+    /// Build a journal entry with explicit control over compact vs full
+    /// cache-hit serialization (T6-4).
+    pub fn new_with_full_hits(
+        ctx: JournalContext,
+        outcome: &'static str,
+        exit_code: i32,
+        latency_ns: u128,
+        miss_reason: Option<&'static str>,
+        full_hits: bool,
+    ) -> Self {
+        let compact_hit = outcome == "hit" && !full_hits;
+        let (args, args_digest) = if compact_hit {
+            (compact_hit_args(&ctx.args), compute_args_digest(&ctx.args))
+        } else {
+            (ctx.args, None)
+        };
+        let mut entry = Self {
             execution: None,
             ts: format_timestamp(SystemTime::now()),
             outcome,
             compiler: ctx.compiler,
-            args: ctx.args,
+            args,
+            args_digest,
             cwd: ctx.cwd,
             env: ctx.env,
             exit_code,
@@ -412,7 +559,11 @@ impl JournalEntry {
             passthrough_reason: None,
             miss_diff: None,
             self_profile_ns: None,
+        };
+        if compact_hit {
+            entry.env = None;
         }
+        entry
     }
 
     #[must_use]
@@ -571,26 +722,19 @@ impl CompileJournal {
         Self { sender: None }
     }
 
-    /// Log a journal entry. Serialization happens on the caller; file I/O
-    /// happens on the background thread. Never blocks.
+    /// Log a journal entry. Both JSON serialization and file I/O happen on the
+    /// background writer thread so hot async workers stay off the CPU (T6-4).
+    /// Never blocks.
     ///
     /// If `session_path` is provided, the entry is also written to that
     /// per-session JSONL file.
     pub fn log(&self, entry: &JournalEntry, session_path: Option<&Path>) {
         if let Some(tx) = &self.sender {
-            // Serialize on the caller's thread (async task).
-            match serde_json::to_string(entry) {
-                Ok(line) => {
-                    if let Ok(tx) = tx.lock_for(zccache_core::sync::STATE_TIMEOUT) {
-                        let _ = tx.send(JournalMessage::Entry {
-                            line,
-                            session_path: session_path.map(Into::into),
-                        });
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!("journal serialize error: {e}");
-                }
+            if let Ok(tx) = tx.lock_for(zccache_core::sync::STATE_TIMEOUT) {
+                let _ = tx.send(JournalMessage::Entry {
+                    entry: Box::new(entry.clone()),
+                    session_path: session_path.map(Into::into),
+                });
             }
         }
     }

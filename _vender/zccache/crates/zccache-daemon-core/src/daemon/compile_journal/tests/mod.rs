@@ -55,6 +55,7 @@ pub(super) fn legacy_entry(
         outcome,
         compiler: compiler.to_string(),
         args,
+        args_digest: None,
         cwd: cwd.to_string(),
         env: sanitize_journal_env(env),
         exit_code,

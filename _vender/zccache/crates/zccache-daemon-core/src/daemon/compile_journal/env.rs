@@ -5,7 +5,27 @@
 //! then reject secret-looking names and values even when they otherwise match
 //! the allowlist.
 
+use dashmap::DashSet;
 use serde::Serialize;
+use std::sync::OnceLock;
+
+/// Bounded memo of blake3 digests of proven-SAFE (allowlisted, non-secret)
+/// `(name, value)` pairs (T6-4). Stores only 32-byte digests — never plaintext
+/// values — and never caches rejected/secret pairs.
+const SAFE_ENV_DIGEST_CACHE_LIMIT: usize = 4096;
+static SAFE_ENV_DIGESTS: OnceLock<DashSet<[u8; 32]>> = OnceLock::new();
+
+fn safe_env_digest_cache() -> &'static DashSet<[u8; 32]> {
+    SAFE_ENV_DIGESTS.get_or_init(DashSet::new)
+}
+
+fn env_pair_digest(name: &str, value: &str) -> [u8; 32] {
+    let mut hasher = crate::hash::StreamHasher::new();
+    hasher.update(name.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(value.as_bytes());
+    *hasher.finalize().as_bytes()
+}
 
 const ALLOWED_EXACT: &[&str] = &[
     "AR",
@@ -95,17 +115,25 @@ pub fn sanitize_journal_env(env: Option<Vec<(String, String)>>) -> Option<Saniti
 }
 
 fn journal_env_pair_is_safe(name: &str, value: &str) -> bool {
-    allowlisted_name(name) && !secret_name(name) && !secret_value(value)
+    if !allowlisted_name(name) {
+        return false;
+    }
+    let digest = env_pair_digest(name, value);
+    let cache = safe_env_digest_cache();
+    if cache.contains(&digest) {
+        return true;
+    }
+    if secret_name(name) || secret_value(value) {
+        return false;
+    }
+    if cache.len() >= SAFE_ENV_DIGEST_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(digest);
+    true
 }
 
 fn allowlisted_name(name: &str) -> bool {
-    if ALLOWED_EXACT.contains(&name)
-        || ALLOWED_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-    {
-        return true;
-    }
     ALLOWED_EXACT
         .iter()
         .any(|allowed| name.eq_ignore_ascii_case(allowed))
@@ -115,12 +143,6 @@ fn allowlisted_name(name: &str) -> bool {
 }
 
 fn secret_name(name: &str) -> bool {
-    if SECRET_NAME_FRAGMENTS
-        .iter()
-        .any(|fragment| name.contains(fragment))
-    {
-        return true;
-    }
     if SECRET_NAME_FRAGMENTS
         .iter()
         .any(|fragment| contains_ascii_case_insensitive(name, fragment))

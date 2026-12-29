@@ -127,7 +127,25 @@ impl MaterializationMode {
         source: &std::path::Path,
         destination: &std::path::Path,
     ) -> std::io::Result<u64> {
-        if self != Self::Copy {
+        self.copy_file_with_reflink_capability(source, destination, true)
+    }
+
+    /// The copy tier when the caller already knows whether the volume supports
+    /// reflinks (MAT-07).
+    ///
+    /// When `volume_supports_reflink` is `false` (e.g. ext4, tmpfs, or a
+    /// cross-volume copy), `std::fs::copy` (`copy_file_range`) cannot silently
+    /// turn `COPY` into a CoW reflink, so `COPY` uses the kernel fast path
+    /// instead of the 256 KiB userspace `byte_copy` loop. On reflink-capable
+    /// (or unknown) volumes, `COPY` keeps `byte_copy` so the destination is
+    /// guaranteed to own its blocks.
+    pub fn copy_file_with_reflink_capability(
+        self,
+        source: &std::path::Path,
+        destination: &std::path::Path,
+        volume_supports_reflink: bool,
+    ) -> std::io::Result<u64> {
+        if self != Self::Copy || !volume_supports_reflink {
             return std::fs::copy(source, destination);
         }
         byte_copy(source, destination)

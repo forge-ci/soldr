@@ -445,3 +445,136 @@ fn test_journal_gc_keeps_max_files() {
         remaining.len()
     );
 }
+
+// ─── T6-4: Compact cache-hit journal entries ──────────────────────────────
+
+#[test]
+fn compact_cache_hits_shrink_1000_heavy_rustc_hits_under_500kb_and_preserve_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = CompileJournal::new(dir.path().to_path_buf().into());
+
+    // Build a realistic heavy rustc invocation (~10 KB args + ~2.5 KB env).
+    let mut heavy_args = vec![
+        "--crate-name".to_string(),
+        "soldr_daemon".to_string(),
+        "--crate-type".to_string(),
+        "lib".to_string(),
+        "--out-dir".to_string(),
+        "/work/target/debug/deps".to_string(),
+    ];
+    for dep in 0..90 {
+        heavy_args.push("--extern".to_string());
+        heavy_args.push(format!(
+            "dep_crate_{dep:02}=/home/builder/.clud/worktrees/lane-3/target/debug/deps/libdep_crate_{dep:02}-0123456789abcdef.rlib"
+        ));
+    }
+    let heavy_env: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            (
+                format!("CARGO_PKG_DEP_DIR_{i:02}"),
+                format!("/home/builder/.clud/worktrees/lane-3/target/debug/build/dep_{i:02}/out"),
+            )
+        })
+        .collect();
+    let expected_ctx_key = "ab".repeat(32);
+
+    // Measure full hit size once for contrast (>10 KB/hit -> >10 MB for 1,000 hits).
+    let full_sample = JournalEntry::new_with_full_hits(
+        JournalContext::new(
+            "/usr/bin/rustc".to_string(),
+            heavy_args.clone(),
+            "/work/crates/soldr-daemon".to_string(),
+            Some(heavy_env.clone()),
+            Some("sess-full".to_string()),
+        ),
+        "hit",
+        0,
+        1_250_000,
+        None,
+        true,
+    )
+    .with_context_key(Some(expected_ctx_key.clone()));
+    let full_line_bytes = serde_json::to_string(&full_sample).unwrap().len();
+    assert!(
+        full_line_bytes * 1_000 > 10_000_000,
+        "sanity check: full hits must exceed 10 MB for 1,000 entries (single={full_line_bytes} B)"
+    );
+    assert!(full_sample.env.is_some());
+    assert!(full_sample.args_digest.is_none());
+    assert_eq!(full_sample.args.len(), heavy_args.len());
+
+    // Log 1,000 compact cache hits.
+    for i in 0..1_000_u128 {
+        let ctx = JournalContext::new(
+            "/usr/bin/rustc".to_string(),
+            heavy_args.clone(),
+            "/work/crates/soldr-daemon".to_string(),
+            Some(heavy_env.clone()),
+            Some("sess-compact".to_string()),
+        );
+        let entry = JournalEntry::new_with_full_hits(ctx, "hit", 0, 1_000_000 + i, None, false)
+            .with_context_key(Some(expected_ctx_key.clone()));
+        journal.log(&entry, None);
+    }
+
+    let path = dir.path().join("compile_journal.jsonl");
+    wait_for_lines(&path, 1_000);
+    let content = fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 1_000);
+    assert!(
+        content.len() < 500_000,
+        "T6-4: 1,000 compact cache hits must stay < 500 KB, got {} bytes",
+        content.len()
+    );
+
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["outcome"], "hit");
+    assert_eq!(first["compiler"], "/usr/bin/rustc");
+    assert_eq!(first["cwd"], "/work/crates/soldr-daemon");
+    assert_eq!(first["session_id"], "sess-compact");
+    assert_eq!(first["context_key"], expected_ctx_key);
+    assert!(first["latency_ns"].as_u64().is_some());
+    assert!(first["ts"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(first["args_digest"]
+        .as_str()
+        .is_some_and(|s| s.len() == 16));
+    assert!(first.get("env").is_none(), "compact hit must omit env");
+    let compact_args: Vec<&str> = first["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        compact_args,
+        vec![
+            "--crate-name",
+            "soldr_daemon",
+            "--crate-type",
+            "lib",
+            "--out-dir",
+            "/work/target/debug/deps",
+        ],
+        "compact hit must retain only minimal identity args and drop --extern flags"
+    );
+
+    // Misses must continue to record full args and sanitized env even in default mode.
+    let miss_entry = JournalEntry::new_with_full_hits(
+        JournalContext::new(
+            "/usr/bin/rustc".to_string(),
+            heavy_args.clone(),
+            "/work/crates/soldr-daemon".to_string(),
+            Some(heavy_env),
+            Some("sess-miss".to_string()),
+        ),
+        "miss",
+        0,
+        5_000_000,
+        Some(miss_reason::CONTEXT_NOT_FOUND),
+        false,
+    );
+    assert_eq!(miss_entry.args.len(), heavy_args.len());
+    assert!(miss_entry.args_digest.is_none());
+    assert!(miss_entry.env.is_some());
+}
