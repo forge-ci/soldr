@@ -1013,6 +1013,8 @@ jobs:
         run: |
           python3 .github/scripts/index_build_logs.py \
             --root "$SOLDR_CACHE_DIR" \
+            --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
+            --prune-stale \
             --artifact-name "build-logs-${{ inputs.target }}"
 
       # soldr#3040: this is the measuring stick every #3039 phase's

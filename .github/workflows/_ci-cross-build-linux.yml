@@ -1099,6 +1099,7 @@ jobs:
             --root "$HOME/.soldr" \
             --root "$HOME/.soldr-dev" \
             --root "$RUNNER_TEMP" \
+            --prune-stale \
             --artifact-name "build-logs-cross-${{ inputs.artifact_name }}"
 
       # soldr#4548: upload diagnostic build logs only when the lane fails or is
