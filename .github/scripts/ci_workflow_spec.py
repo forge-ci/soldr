@@ -143,6 +143,7 @@ class CiWorkflowContract:
 
 def build_contract() -> CiWorkflowContract:
     """Construct the `# pyright: strict` typed contract for `ci.yml`."""
+    draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
     run_lint = CI_PLAN.field(lambda p: p.run_lint)
     run_lint_docs = CI_PLAN.field(lambda p: p.run_lint_docs)
     run_lint_full_steps = CI_PLAN.field(lambda p: p.run_lint_full_steps)
@@ -191,6 +192,9 @@ def build_contract() -> CiWorkflowContract:
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.PR_ATTEST), when_plan(run_pr_attest)
+            ),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.PYTHON_TESTS), when_plan(not_expr(draft_skip))
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64), when_plan(run_build_serial)

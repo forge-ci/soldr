@@ -27,8 +27,10 @@ on:
   # and windows_e2e_policy.py explicitly requires the Windows pairs on
   # every non-PR event.
   # Label changes recompute the mode against the same PR head SHA.
+  # ready_for_review triggers full required CI when a Draft PR becomes Ready;
+  # converted_to_draft cancels in-progress heavy runs via concurrency above (soldr#5798).
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled, closed]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, closed]
   # GEN-022 (forge-ci/ci.yml#405/#432): main merges through a merge queue,
   # which validates the exact merge commit. ci_mode.py already selects the
   # queue head for this event.
@@ -724,6 +726,7 @@ jobs:
   python-tests:
     name: Python tests
     needs: [ci-mode]
+    if: ${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
