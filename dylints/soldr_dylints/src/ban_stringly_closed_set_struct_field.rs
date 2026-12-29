@@ -99,8 +99,6 @@ const LEGACY_BARE_FIELD_ALLOWLIST: &[(&str, &str, &str)] = &[
         "TargetAttrs",
         "triple",
     ),
-    ("crates/soldr-cli/src/wheel_cmd.rs", "WheelHost", "triple"),
-    ("crates/soldr-cli/src/wheel_cmd.rs", "WheelPlan", "triple"),
     (
         "crates/soldr-fetch/src/fetch/forge_dispatch.rs",
         "ActionsRun",
@@ -369,6 +367,7 @@ fn legacy_bare_field_allowlist_has_no_stale_or_duplicate_entries() {
         "crates/soldr-cli/src/gc/status.rs",
         "crates/soldr-cli/src/logs_cmd.rs",
         "crates/soldr-cli/src/remote_build/server/test_outputs.rs",
+        "crates/soldr-cli/src/wheel_cmd.rs",
     ] {
         assert!(
             !LEGACY_BARE_FIELD_ALLOWLIST

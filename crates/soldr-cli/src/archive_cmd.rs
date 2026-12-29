@@ -62,7 +62,7 @@ pub struct ArchiveSources {
     pub required: Vec<ArchiveEntry>,
     /// Optional bundled tools: missing → silently skipped.
     pub optional: Vec<ArchiveEntry>,
-    pub target_triple: crate::core::TargetSpec,
+    pub target_triple: TargetTriple,
     pub soldr_version: String,
 }
 
@@ -144,14 +144,22 @@ pub fn resolve_sources(
     paths: &SoldrPaths,
     target: &TargetTriple,
 ) -> Result<ArchiveSources, SoldrError> {
-    let triple = target.triple();
+    resolve_sources_with_host(paths, *target, TargetTriple::host().ok())
+}
+
+fn resolve_sources_with_host(
+    paths: &SoldrPaths,
+    target: TargetTriple,
+    host: Option<TargetTriple>,
+) -> Result<ArchiveSources, SoldrError> {
+    let triple = target.as_str();
     let exe_suffix = target.binary_ext();
     let soldr_name = format!("soldr{exe_suffix}");
 
     let cwd = std::env::current_dir().map_err(SoldrError::Io)?;
     let soldr_binary = cwd
         .join("target")
-        .join(&triple)
+        .join(triple)
         .join("release")
         .join(&soldr_name);
     if !soldr_binary.is_file() {
@@ -162,7 +170,7 @@ pub fn resolve_sources(
         )));
     }
 
-    let release_dir = cwd.join("target").join(&triple).join("release");
+    let release_dir = cwd.join("target").join(triple).join("release");
     let mut required = Vec::new();
     for stem in SOLDR_REQUIRED_ARCHIVE_BINARIES {
         let binary_name = format!("{stem}{exe_suffix}");
@@ -176,14 +184,15 @@ pub fn resolve_sources(
     }
 
     // Optional bundled tools: crgx + cargo-chef are looked up under the
-    // same managed-cache layout (`<bin>/<crate>-<version>/<binary>`).
-    // The exact version dirs are discovered by globbing the cache root
-    // since soldr-cli doesn't expose a "find newest cached binary"
-    // helper. Missing → just omit, matches the "optional" contract.
+    // target-scoped source-build layout (`<bin>/<crate>-from-source/<ver>/<triple>/<bin>`)
+    // and (when packaging for the host or under target-qualified dirs) the
+    // managed-cache layout (`<bin>/<crate>-<ver>[<-triple>]/<bin>`).
+    // Missing → just omit, matches the "optional" contract.
     let mut optional = Vec::new();
     for stem in ["crgx", "cargo-chef"] {
         let binary_name = format!("{stem}{exe_suffix}");
-        if let Some(source) = find_latest_cached_tool(&paths.bin, stem, &binary_name) {
+        if let Some(source) = find_latest_cached_tool(&paths.bin, stem, &binary_name, target, host)
+        {
             optional.push(ArchiveEntry {
                 archive_name: binary_name,
                 source,
@@ -196,30 +205,92 @@ pub fn resolve_sources(
         soldr_binary,
         required,
         optional,
-        target_triple: crate::core::TargetSpec::from_stored(&triple),
+        target_triple: target,
         soldr_version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
 
-/// Walk `<bin>/<stem>-*` directories and return the path to the
-/// matching binary in the alphabetically-largest dir name. `cargo-chef`
-/// uses `<bin>/cargo-chef-<version>/cargo-chef[.exe]`; same for crgx.
-/// Returns `None` when no matching cached version exists.
-fn find_latest_cached_tool(bin_root: &Path, stem: &str, binary_name: &str) -> Option<PathBuf> {
-    let prefix = format!("{stem}-");
-    let read = std::fs::read_dir(bin_root).ok()?;
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&prefix) {
-            let candidate = entry.path().join(binary_name);
+fn parse_semver_version(raw: &str) -> Option<semver::Version> {
+    let trimmed = raw.strip_prefix('v').unwrap_or(raw);
+    semver::Version::parse(trimmed).ok()
+}
+
+/// Split `<version>` or `<version>-<target-triple>` suffix after `<stem>-`.
+fn split_version_and_target(suffix: &str) -> Option<(semver::Version, Option<TargetTriple>)> {
+    for &known in crate::core::CANONICAL_TARGET_TRIPLES
+        .iter()
+        .chain(std::iter::once(&TargetTriple::AARCH64_PC_WINDOWS_GNU))
+    {
+        if let Some(ver_part) = suffix
+            .strip_suffix(known.as_str())
+            .and_then(|prefix| prefix.strip_suffix('-'))
+        {
+            return parse_semver_version(ver_part).map(|ver| (ver, Some(known)));
+        }
+    }
+    parse_semver_version(suffix).map(|ver| (ver, None))
+}
+
+/// Walk `<bin>/<stem>-from-source/<ver>/<target>/<bin>` and `<bin>/<stem>-<ver>[<-target>]/<bin>`,
+/// returning the matching binary for `target` with the highest semver version.
+/// Host-unqualified `<bin>/<stem>-<ver>/<bin>` entries are only eligible when
+/// `host == Some(target)`, preventing cross-target archives from packing host binaries.
+fn find_latest_cached_tool(
+    bin_root: &Path,
+    stem: &str,
+    binary_name: &str,
+    target: TargetTriple,
+    host: Option<TargetTriple>,
+) -> Option<PathBuf> {
+    // (semver version, explicit_target_match, path)
+    let mut candidates: Vec<(semver::Version, bool, PathBuf)> = Vec::new();
+
+    // 1) Target-scoped source builds: `<bin>/<stem>-from-source/<ver>/<triple>/<binary>`.
+    let from_source_root = bin_root.join(format!(
+        "{stem}{}",
+        crate::build_from_source_cmd::FROM_SOURCE_SUBDIR_SUFFIX
+    ));
+    if let Ok(read) = std::fs::read_dir(&from_source_root) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(version) = parse_semver_version(&name) else {
+                continue;
+            };
+            let candidate = entry.path().join(target.as_str()).join(binary_name);
             if candidate.is_file() {
-                candidates.push(candidate);
+                candidates.push((version, true, candidate));
             }
         }
     }
+
+    // 2) Flat cache dirs: `<bin>/<stem>-<ver>/<binary>` (host-only) or
+    //    `<bin>/<stem>-<ver>-<triple>/<binary>` (target-matched).
+    let prefix = format!("{stem}-");
+    if let Ok(read) = std::fs::read_dir(bin_root) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(suffix) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some((version, dir_target)) = split_version_and_target(suffix) else {
+                continue;
+            };
+            let eligible = match dir_target {
+                Some(explicit) => explicit == target,
+                None => host == Some(target),
+            };
+            if !eligible {
+                continue;
+            }
+            let candidate = entry.path().join(binary_name);
+            if candidate.is_file() {
+                candidates.push((version, dir_target.is_some(), candidate));
+            }
+        }
+    }
+
     candidates.sort();
-    candidates.pop()
+    candidates.pop().map(|(_, _, path)| path)
 }
 
 /// Hash + copy every input into a `tar.zst` at `output`. The tar
@@ -245,8 +316,7 @@ pub fn build_archive_with_level(
 
     // Build the entry list. soldr binary always goes first so consumers
     // streaming the archive see the marquee bit immediately.
-    let exe_suffix = crate::core::TargetTriple::from_triple(&sources.target_triple)
-        .map_or("", crate::core::TargetTriple::exe_suffix);
+    let exe_suffix = sources.target_triple.exe_suffix();
     let soldr_entry_name = format!("soldr{exe_suffix}");
     let mut entries: Vec<ArchiveEntry> = Vec::new();
     entries.push(ArchiveEntry {
@@ -522,7 +592,7 @@ fn render_manifest(sources: &ArchiveSources, entries: &[ArchiveEntry]) -> String
     ));
     json.push_str(&format!(
         "  \"target\": \"{}\",\n",
-        json_escape(&sources.target_triple),
+        json_escape(sources.target_triple.as_str()),
     ));
     json.push_str(&format!(
         "  \"zccache_version\": \"{}\",\n",
@@ -569,302 +639,5 @@ fn sha256_of_file(path: &Path) -> Result<String, SoldrError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Read as _;
-
-    fn write_fake(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
-        let p = dir.join(name);
-        std::fs::write(&p, body).unwrap();
-        p
-    }
-
-    fn synthesize_sources(stage: &Path, target: &str) -> ArchiveSources {
-        let soldr = write_fake(stage, "soldr", b"fake-soldr-bin");
-        let daemon = write_fake(stage, "soldr-daemon", b"fake-soldr-bin");
-        let crgx = write_fake(stage, "crgx", b"fake-crgx");
-        let chef = write_fake(stage, "cargo-chef", b"fake-cargo-chef");
-        ArchiveSources {
-            soldr_binary: soldr,
-            required: vec![ArchiveEntry {
-                archive_name: "soldr-daemon".into(),
-                source: daemon,
-                sha256: None,
-            }],
-            optional: vec![
-                ArchiveEntry {
-                    archive_name: "crgx".into(),
-                    source: crgx,
-                    sha256: None,
-                },
-                ArchiveEntry {
-                    archive_name: "cargo-chef".into(),
-                    source: chef,
-                    sha256: None,
-                },
-            ],
-            target_triple: crate::core::TargetSpec::from_stored(target),
-            soldr_version: "0.0.0-test".into(),
-        }
-    }
-
-    fn list_archive_entries(path: &Path) -> Vec<String> {
-        let file = File::open(path).expect("open archive");
-        let dec = streaming::ZstdDecoder::new(file).expect("zstd decoder");
-        let mut archive = streaming::TarArchive::new(dec);
-        let mut names = Vec::new();
-        for entry in archive.entries().expect("entries") {
-            let entry = entry.expect("entry");
-            let path = entry.path().expect("path").into_owned();
-            names.push(path.to_string_lossy().into_owned());
-        }
-        names.sort();
-        names
-    }
-
-    fn read_archive_file(path: &Path, name: &str) -> Option<Vec<u8>> {
-        let file = File::open(path).expect("open archive");
-        let dec = streaming::ZstdDecoder::new(file).expect("zstd decoder");
-        let mut archive = streaming::TarArchive::new(dec);
-        for entry in archive.entries().expect("entries") {
-            let mut entry = entry.expect("entry");
-            let entry_path = entry.path().expect("path").into_owned();
-            if entry_path.to_string_lossy() == name {
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf).expect("read entry");
-                return Some(buf);
-            }
-        }
-        None
-    }
-
-    #[test]
-    fn archive_writes_to_output_path() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        let sources = synthesize_sources(&stage, "x86_64-unknown-linux-gnu");
-        let out = tmp.path().join("out.tar.zst");
-        let report = build_archive(&sources, &out).expect("build_archive");
-        assert!(out.is_file(), "archive must exist at {}", out.display());
-        let meta = std::fs::metadata(&out).expect("metadata");
-        assert!(meta.len() > 0, "archive must be non-empty");
-        assert_eq!(report.bytes, meta.len());
-        assert!(
-            report
-                .entries
-                .iter()
-                .all(|e| e.sha256.as_deref().is_some_and(|s| s.len() == 64)),
-            "every entry must carry a 64-char sha256"
-        );
-    }
-
-    #[test]
-    fn archive_errors_when_binary_missing() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        // SoldrPaths::with_root is the test-construction path used by
-        // integration tests — it produces a synthetic-root layout
-        // that doesn't touch the real ~/.soldr.
-        let root = tmp.path().join("soldr-home");
-        std::fs::create_dir_all(&root).unwrap();
-        let paths = SoldrPaths::with_root(root);
-        std::fs::create_dir_all(&paths.bin).unwrap();
-        // chdir into a fresh empty dir so the `target/<triple>/release/soldr`
-        // path resolve_sources computes is guaranteed to not exist.
-        let workdir = tmp.path().join("workdir");
-        std::fs::create_dir_all(&workdir).unwrap();
-        // The cwd is process-global and unit tests share a process, so this
-        // must be serialised against every other test that reads or writes it
-        // -- `env_cmd::build_env_block` resolves its workspace from the cwd.
-        // The guard restores it even if `resolve_sources` panics; the previous
-        // inline restore did not, and would have stranded the cwd for every
-        // later test in the binary.
-        let _env = crate::TEST_PROCESS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _cwd = crate::CwdGuard::enter(&workdir);
-        let target = TargetTriple::from_triple("x86_64-unknown-linux-gnu").expect("triple");
-        let result = resolve_sources(&paths, &target);
-        let err = result.expect_err("must error when binary missing");
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("soldr cargo build --release --target"),
-            "error must name the directive command, got: {msg}",
-        );
-    }
-
-    #[test]
-    fn archive_includes_expected_runtime_entries_without_shim_sidecars() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        let sources = synthesize_sources(&stage, "x86_64-unknown-linux-gnu");
-        let out = tmp.path().join("out.tar.zst");
-        build_archive(&sources, &out).expect("build_archive");
-        let entries = list_archive_entries(&out);
-        for expected in [
-            "soldr",
-            "soldr-daemon",
-            "crgx",
-            "cargo-chef",
-            "manifest.json",
-        ] {
-            assert!(
-                entries.iter().any(|e| e == expected),
-                "archive must contain `{expected}`, got: {entries:?}",
-            );
-        }
-        for removed in ["soldr-shim", "soldr-clang-shim", "zccache-soldr"] {
-            assert!(
-                !entries.iter().any(|e| e == removed),
-                "archive must not contain removed shim sidecar `{removed}`, got: {entries:?}",
-            );
-        }
-        let manifest = read_archive_file(&out, "manifest.json").expect("manifest in archive");
-        let manifest = String::from_utf8(manifest).expect("manifest is utf8");
-        assert!(
-            manifest.contains("\"schema_version\": 1"),
-            "manifest: {manifest}"
-        );
-        assert!(
-            manifest.contains("x86_64-unknown-linux-gnu"),
-            "manifest: {manifest}"
-        );
-        assert!(
-            manifest.contains("\"zccache_version\""),
-            "manifest: {manifest}"
-        );
-    }
-
-    #[test]
-    fn archive_windows_target_uses_exe_suffix() {
-        // When the target triple is windows-msvc the soldr entry name
-        // in the archive gets `.exe`. Required/optional entries already
-        // include their own suffix in ArchiveEntry::archive_name; the
-        // synthesis helper used here mirrors the non-suffix case for
-        // simplicity, so we only assert the soldr entry was renamed.
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        let mut sources = synthesize_sources(&stage, "x86_64-pc-windows-msvc");
-        // Simulate Windows binary layout: rename bundled binaries + soldr to
-        // include the `.exe` suffix so the staging is realistic.
-        let new_soldr = stage.join("soldr.exe");
-        std::fs::rename(&sources.soldr_binary, &new_soldr).unwrap();
-        sources.soldr_binary = new_soldr;
-        for entry in sources
-            .required
-            .iter_mut()
-            .chain(sources.optional.iter_mut())
-        {
-            let new_name = format!("{}.exe", entry.archive_name);
-            let new_source = stage.join(&new_name);
-            std::fs::rename(&entry.source, &new_source).unwrap();
-            entry.source = new_source;
-            entry.archive_name = new_name;
-        }
-        let out = tmp.path().join("out.tar.zst");
-        build_archive(&sources, &out).expect("build_archive");
-        let entries = list_archive_entries(&out);
-        assert!(
-            entries.iter().any(|e| e == "soldr.exe"),
-            "windows archive must contain soldr.exe, got: {entries:?}",
-        );
-    }
-
-    #[test]
-    fn stage_dir_archive_preserves_existing_manifest() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        write_fake(&stage, "soldr", b"fake-soldr-bin");
-        write_fake(&stage, "manifest.json", br#"{"schema_version":3}"#);
-        let out = tmp.path().join("stage.tar.zst");
-
-        let report = build_stage_dir_archive(&stage, &out).expect("stage archive");
-        assert_eq!(report.entries.len(), 2);
-        let entries = list_archive_entries(&out);
-        assert_eq!(
-            entries,
-            vec!["manifest.json".to_string(), "soldr".to_string()]
-        );
-        let manifest = read_archive_file(&out, "manifest.json").expect("manifest");
-        assert_eq!(manifest, br#"{"schema_version":3}"#);
-    }
-
-    #[test]
-    fn stage_dir_archive_includes_nested_sidecar_files() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        let nested = stage
-            .join("soldr.dSYM")
-            .join("Contents")
-            .join("Resources")
-            .join("DWARF");
-        std::fs::create_dir_all(&nested).unwrap();
-        write_fake(&stage, "soldr", b"fake-soldr-bin");
-        write_fake(&nested, "soldr", b"fake-dsym");
-        let out = tmp.path().join("stage.tar.zst");
-
-        build_stage_dir_archive(&stage, &out).expect("stage archive");
-        let entries = list_archive_entries(&out);
-        assert!(
-            entries
-                .iter()
-                .any(|e| e == "soldr.dSYM/Contents/Resources/DWARF/soldr"),
-            "archive must contain nested dSYM payload, got: {entries:?}",
-        );
-    }
-
-    #[test]
-    fn extract_archive_round_trips_stage_dir_archive() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        write_fake(&stage, "soldr", b"fake-soldr-bin");
-        write_fake(&stage, "manifest.json", br#"{"schema_version":3}"#);
-        let out = tmp.path().join("stage.tar.zst");
-        build_stage_dir_archive(&stage, &out).expect("stage archive");
-
-        let extract = tmp.path().join("extract");
-        let count = extract_archive(&out, &extract).expect("extract");
-        assert_eq!(count, 2);
-        assert_eq!(
-            std::fs::read(extract.join("soldr")).expect("soldr"),
-            b"fake-soldr-bin",
-        );
-        assert_eq!(
-            std::fs::read(extract.join("manifest.json")).expect("manifest"),
-            br#"{"schema_version":3}"#,
-        );
-    }
-
-    #[test]
-    fn stage_dir_archive_with_level_9_round_trips() {
-        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let stage = tmp.path().join("stage");
-        let nested = stage.join("tools");
-        std::fs::create_dir_all(&nested).unwrap();
-        let payload = vec![0x42u8; 64 * 1024];
-        write_fake(&stage, "soldr", &payload);
-        write_fake(&nested, "cargo-nextest", b"fake-nextest");
-        let out = tmp.path().join("package.tar.zst");
-
-        let report =
-            build_stage_dir_archive_with_level(&stage, &out, 9).expect("stage archive level 9");
-        assert_eq!(report.entries.len(), 2);
-        assert!(report.bytes < payload.len() as u64);
-
-        let extract = tmp.path().join("extract");
-        let count = extract_archive(&out, &extract).expect("extract level 9");
-        assert_eq!(count, 2);
-        assert_eq!(
-            std::fs::read(extract.join("soldr")).expect("soldr"),
-            payload
-        );
-        assert_eq!(
-            std::fs::read(extract.join("tools").join("cargo-nextest")).expect("nextest"),
-            b"fake-nextest",
-        );
-    }
-}
+#[path = "archive_cmd_tests.rs"]
+mod tests;
