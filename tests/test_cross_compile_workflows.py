@@ -1210,12 +1210,23 @@ def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
     assert (
         "fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm" in publish_npm
     )
-    assert "inputs.npm_release_ref != ''" in publish_npm
     assert (
-        "ref: ${{ inputs.npm_release_ref != '' && "
-        "format('refs/tags/{0}', inputs.npm_release_ref) || "
-        "needs.prepare.outputs.commit_sha }}" in publish_npm
+        "if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').is_npm_recovery }}"
+        in publish_npm
     )
+    assert (
+        "if: ${{ fromJSON(needs.prepare.outputs.plan || '{}').use_explicit_npm_release_ref }}"
+        in publish_npm
+    )
+    assert (
+        "ref: ${{ fromJSON(needs.prepare.outputs.plan || '{}').npm_checkout_ref }}"
+        in publish_npm
+    )
+    assert (
+        "--release-ref \"${{ fromJSON(needs.prepare.outputs.plan || '{}').npm_release_ref }}\""
+        in publish_npm
+    )
+    assert "github.event_name ==" not in publish_npm
     assert "name: Checkout release controls" in publish_npm
     assert "path: release-control" in publish_npm
     assert "path: release-source" in publish_npm

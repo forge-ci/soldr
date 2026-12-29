@@ -569,6 +569,7 @@ def test_signed_main_lint_forwards_base_ref_to_push_rust_lint(
     """forge-ci/soldr#5798 Item #13: on push to main (SOLDR_SIGNED_MAIN_LINT=true),
     local_gate forwards the resolved base ref (push.before or HEAD^) to
     ci/push_rust_lint.py so cross-target Dylint skips on non-platform commits."""
+    monkeypatch.delenv("BASE_SHA", raising=False)
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
 
@@ -631,3 +632,22 @@ def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
     assert "clippy x86_64-unknown-linux-gnu: exit 0 in 18.40s" in printed
     assert "dylint x86_64-unknown-linux-gnu: exit 0 in 31.20s" in printed
     assert "Compiling noisy-crate" not in printed
+
+
+def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GEN-043g: --rust-lint-scope forwards to ci/push_rust_lint.py and signed
+    main lint prefers BASE_SHA (from CiPlan.diff_base_sha) before HEAD^."""
+    base_sha = "c" * 40
+    monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
+    monkeypatch.setenv("BASE_SHA", base_sha)
+    assert (
+        GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert (
+        f"ci/push_rust_lint.py --base-ref {base_sha} --rust-lint-scope host_only" in out
+    )
+    assert f"loc_ratchet.py --base-ref {base_sha}" in out

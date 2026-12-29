@@ -22,6 +22,8 @@ class CacheBudgetExpected:
     run_janitor: bool
     run_budget: bool
     run_queue_sweep: bool
+    run_closed_pr_cleanup: bool = False
+    closed_pr_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,8 @@ def _ctx(
     workflow_run_event: str = "",
     workflow_run_conclusion: str = "",
     is_fork_pr: bool = False,
+    pr_number: int | None = None,
+    default_branch: str = "main",
 ) -> object:
     return PLAN.EventContext(
         event_kind=PLAN.parse_event_kind(event),
@@ -50,6 +54,8 @@ def _ctx(
         workflow_run_conclusion=PLAN.parse_workflow_run_conclusion(
             workflow_run_conclusion
         ),
+        pr_number=pr_number,
+        default_branch=default_branch,
     )
 
 
@@ -89,7 +95,7 @@ def _ctx(
             "closed",
             "",
             False,
-            CacheBudgetExpected(False, False, False, False),
+            CacheBudgetExpected(False, False, False, False, True, "refs/pull/42/merge"),
         ),
         (
             "pr-fork-closed",
@@ -98,7 +104,7 @@ def _ctx(
             "closed",
             "",
             True,
-            CacheBudgetExpected(False, False, False, False),
+            CacheBudgetExpected(False, False, False, False, True, "refs/pull/42/merge"),
         ),
         (
             "push-main",
@@ -197,6 +203,8 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
         run_janitor=decision.run_janitor,
         run_budget=decision.run_budget,
         run_queue_sweep=decision.run_queue_sweep,
+        run_closed_pr_cleanup=decision.run_closed_pr_cleanup,
+        closed_pr_ref=decision.closed_pr_ref,
     )
     assert actual == expected, label
     assert decision.janitor_holders() <= 1, (label, decision)
@@ -395,6 +403,9 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
         "run_budget": True,
         "run_queue_sweep": True,
         "summary": "workflow-dispatch",
+        "run_closed_pr_cleanup": False,
+        "closed_pr_ref": "",
+        "default_branch": "main",
     }
 
     event_file = tmp_path / "closed-pr.json"
@@ -402,7 +413,7 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
         json.dumps(
             {
                 "action": "closed",
-                "repository": {"full_name": "forge-ci/soldr"},
+                "repository": {"full_name": "forge-ci/soldr", "default_branch": "main"},
                 "pull_request": {
                     "number": 99,
                     "head": {"repo": {"full_name": "outsider/soldr"}},
@@ -427,6 +438,9 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
         "run_budget": False,
         "run_queue_sweep": False,
         "summary": "pull-request-closed",
+        "run_closed_pr_cleanup": True,
+        "closed_pr_ref": "refs/pull/99/merge",
+        "default_branch": "main",
     }
 
     cancelled_file = tmp_path / "cancelled-wf-run.json"
@@ -458,7 +472,33 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
         "run_budget": False,
         "run_queue_sweep": False,
         "summary": "workflow-run-cancelled",
+        "run_closed_pr_cleanup": False,
+        "closed_pr_ref": "",
+        "default_branch": "main",
     }
+
+
+def test_closed_pr_without_valid_number_fails_closed_and_propagates_default_branch() -> (
+    None
+):
+    missing = PLAN.decide_cache_budget(
+        _ctx("pull_request", ref="refs/heads/main", action="closed", pr_number=None)
+    )
+    assert missing.run_closed_pr_cleanup is False
+    assert missing.closed_pr_ref == ""
+
+    custom = PLAN.decide_cache_budget(
+        _ctx(
+            "pull_request",
+            ref="refs/heads/main",
+            action="closed",
+            pr_number=777,
+            default_branch="trunk",
+        )
+    )
+    assert custom.run_closed_pr_cleanup is True
+    assert custom.closed_pr_ref == "refs/pull/777/merge"
+    assert custom.default_branch == "trunk"
 
 
 def test_cache_budget_plan_script_is_stdlib_only() -> None:

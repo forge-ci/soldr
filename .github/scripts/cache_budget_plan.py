@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -135,6 +136,10 @@ def _json_get(obj: object, key: str) -> object:
     return cast(dict[str, object], obj).get(key)
 
 
+DEFAULT_BRANCH = "main"
+_PR_MERGE_REF_RE = re.compile(r"^refs/pull/[1-9][0-9]*/merge$")
+
+
 @dataclass(frozen=True)
 class EventContext:
     """Normalized event inputs parsed from the GitHub webhook payload + env."""
@@ -145,6 +150,8 @@ class EventContext:
     workflow_run_event: EventKind
     is_fork_pr: bool
     workflow_run_conclusion: WorkflowRunConclusion = WorkflowRunConclusion.OTHER
+    pr_number: int | None = None
+    default_branch: str = DEFAULT_BRANCH
 
 
 @dataclass(frozen=True)
@@ -221,6 +228,9 @@ class CacheBudgetPlan:
     run_budget: bool
     run_queue_sweep: bool
     summary: str
+    run_closed_pr_cleanup: bool = False
+    closed_pr_ref: str = ""
+    default_branch: str = DEFAULT_BRANCH
 
     def janitor_holders(self) -> int:
         return int(self.run_ci_pre and self.run_janitor) + int(self.run_queue_sweep)
@@ -254,7 +264,21 @@ class CiPrePlan:
         )
 
 
+def _resolve_closed_pr_ref(ctx: EventContext) -> str:
+    if ctx.pr_number is not None and ctx.pr_number > 0:
+        return f"refs/pull/{ctx.pr_number}/merge"
+    cleaned_ref = ctx.ref.strip()
+    if _PR_MERGE_REF_RE.fullmatch(cleaned_ref):
+        return cleaned_ref
+    return ""
+
+
+def _resolve_default_branch(ctx: EventContext) -> str:
+    return ctx.default_branch.strip() or DEFAULT_BRANCH
+
+
 def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
+    default_branch = _resolve_default_branch(ctx)
     if ctx.workflow_run_conclusion is WorkflowRunConclusion.CANCELLED:
         return CacheBudgetPlan(
             run_ci_pre=False,
@@ -262,6 +286,7 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
             run_budget=False,
             run_queue_sweep=False,
             summary="workflow-run-cancelled",
+            default_branch=default_branch,
         )
     if ctx.workflow_run_event is EventKind.MERGE_GROUP:
         return CacheBudgetPlan(
@@ -270,6 +295,7 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
             run_budget=False,
             run_queue_sweep=True,
             summary="workflow-run-merge-group",
+            default_branch=default_branch,
         )
     return CacheBudgetPlan(
         run_ci_pre=True,
@@ -277,23 +303,39 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
         run_budget=False,
         run_queue_sweep=False,
         summary="workflow-run-post-ci",
+        default_branch=default_branch,
     )
 
 
 def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
     """Decide which `cache-budget.yml` jobs run with at most one janitor holder."""
+    default_branch = _resolve_default_branch(ctx)
     match ctx.event_kind:
         case EventKind.PULL_REQUEST:
-            # soldr#5601: closed-pr-cleanup runs directly as a 1-hop root job on
-            # `pull_request` (`closed`); `plan` never schedules downstream jobs.
+            # GEN-043g (soldr#5798): route closed-pr-cleanup decisions and refs
+            # through CacheBudgetPlan so downstream jobs carry zero raw
+            # github.event.* / github.event_name bypasses.
+            if ctx.pr_action is PullRequestAction.CLOSED:
+                pr_ref = _resolve_closed_pr_ref(ctx)
+                return CacheBudgetPlan(
+                    run_ci_pre=False,
+                    run_janitor=False,
+                    run_budget=False,
+                    run_queue_sweep=False,
+                    summary="pull-request-closed",
+                    run_closed_pr_cleanup=bool(pr_ref),
+                    closed_pr_ref=pr_ref,
+                    default_branch=default_branch,
+                )
             return CacheBudgetPlan(
                 run_ci_pre=False,
                 run_janitor=False,
                 run_budget=False,
                 run_queue_sweep=False,
-                summary="pull-request-closed"
-                if ctx.pr_action is PullRequestAction.CLOSED
-                else "pull-request-non-closed",
+                summary="pull-request-non-closed",
+                run_closed_pr_cleanup=False,
+                closed_pr_ref="",
+                default_branch=default_branch,
             )
         case EventKind.PUSH:
             # soldr#5628: cache-budget.yml no longer triggers on `push`
@@ -307,6 +349,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_budget=False,
                 run_queue_sweep=False,
                 summary="push-disabled",
+                default_branch=default_branch,
             )
         case EventKind.WORKFLOW_RUN:
             return _decide_workflow_run(ctx)
@@ -317,6 +360,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_budget=True,
                 run_queue_sweep=False,
                 summary="schedule",
+                default_branch=default_branch,
             )
         case EventKind.WORKFLOW_DISPATCH:
             # soldr#5391: exercise queue-cache-sweep without racing ci-pre's
@@ -327,6 +371,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_budget=True,
                 run_queue_sweep=True,
                 summary="workflow-dispatch",
+                default_branch=default_branch,
             )
         case EventKind.MERGE_GROUP | EventKind.PULL_REQUEST_TARGET | EventKind.OTHER:
             return CacheBudgetPlan(
@@ -335,6 +380,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_budget=False,
                 run_queue_sweep=False,
                 summary="unsupported-event",
+                default_branch=default_branch,
             )
         case _:
             _assert_never(ctx.event_kind)
@@ -392,6 +438,22 @@ def _fork_from_payload(payload: object, repository: str) -> bool:
     return head_full.strip().casefold() != base_full.strip().casefold()
 
 
+def _pr_number_from_payload(payload: object) -> int | None:
+    pr = _json_get(payload, "pull_request")
+    raw_num = _json_get(pr, "number")
+    if type(raw_num) is int and raw_num > 0:
+        return raw_num
+    return None
+
+
+def _default_branch_from_payload(payload: object) -> str:
+    repo = _json_get(payload, "repository")
+    raw_branch = _json_get(repo, "default_branch")
+    if isinstance(raw_branch, str) and raw_branch.strip():
+        return raw_branch.strip()
+    return DEFAULT_BRANCH
+
+
 def event_context_from_env(env: Mapping[str, str]) -> EventContext:
     """Build an `EventContext` from GitHub Actions environment variables."""
     event_kind = parse_event_kind(env.get(EnvKey.GITHUB_EVENT_NAME.value, ""))
@@ -436,6 +498,8 @@ def event_context_from_env(env: Mapping[str, str]) -> EventContext:
         workflow_run_event=wf_event,
         is_fork_pr=is_fork,
         workflow_run_conclusion=wf_conclusion,
+        pr_number=_pr_number_from_payload(payload),
+        default_branch=_default_branch_from_payload(payload),
     )
 
 

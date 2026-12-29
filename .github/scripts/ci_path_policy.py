@@ -9,6 +9,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -45,6 +46,9 @@ class PathEventKind(Enum):
     PULL_REQUEST = "pull_request"
     MERGE_GROUP = "merge_group"
     OTHER = "other"
+
+
+ZERO_SHA = "0" * 40
 
 
 # stringly: edge
@@ -184,6 +188,45 @@ def is_non_rust_only_path(path: str) -> bool:
     return norm in NON_RUST_ROOT_FILES
 
 
+# Paths that cannot affect any Rust compile/Clippy/Dylint pass (mirrors
+# ci/cross_dylint.py; `tests/fixtures/` is excluded because Rust tests read it).
+NON_RUST_COMPILE_PREFIXES: tuple[str, ...] = (
+    ".github/",
+    "docs/",
+    "tests/",
+    ".claude/",
+    ".codex/",
+    ".agents/",
+)
+NON_RUST_COMPILE_ROOT_FILES: frozenset[str] = frozenset({"ci.toml"})
+TARGET_SENSITIVE_FILENAMES: frozenset[str] = frozenset({"cargo.toml", "build.rs"})
+
+
+def is_non_rust_compile_path(path: str) -> bool:
+    """Return True iff *path* cannot reach any Rust compile pass."""
+    norm_lower = normalized(path).lower()
+    if not norm_lower or norm_lower.startswith("tests/fixtures/"):
+        return False
+    if norm_lower.startswith(NON_RUST_COMPILE_PREFIXES):
+        return True
+    return "/" not in norm_lower and (
+        norm_lower.endswith(".md") or norm_lower in NON_RUST_COMPILE_ROOT_FILES
+    )
+
+
+def is_target_independent_crate_path(path: str) -> bool:
+    """Return True iff *path* lives in a non-platform crate without target-sensitive manifests."""
+    norm_lower = normalized(path).lower()
+    if not norm_lower.startswith("crates/") or norm_lower.startswith(
+        "crates/soldr-platform/"
+    ):
+        return False
+    parts = norm_lower.split("/")
+    if len(parts) < 3:
+        return False
+    return parts[-1] not in TARGET_SENSITIVE_FILENAMES
+
+
 def is_ui_coupled_path(path: str) -> bool:
     """Return True iff *path* can affect `soldr-ui` or `soldr-cli`'s `ui` feature."""
 
@@ -234,6 +277,114 @@ def _nonempty_sha(value: object) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+def _non_zero_sha(value: object) -> str | None:
+    sha = _nonempty_sha(value)
+    if sha is None or sha == ZERO_SHA:
+        return None
+    return sha
+
+
+@dataclass(frozen=True)
+class EventShas:
+    """Typed commit SHAs parsed eagerly once from a GitHub webhook payload."""
+
+    pr_base: str | None = None
+    pr_head: str | None = None
+    merge_group_base: str | None = None
+    merge_group_head: str | None = None
+    push_before: str | None = None
+    push_after: str | None = None
+
+
+def _read_nested_sha(parent: object, outer_key: str, inner_key: str) -> str | None:
+    if not isinstance(parent, Mapping):
+        return None
+    outer = cast(Mapping[str, object], parent).get(outer_key)
+    if not isinstance(outer, Mapping):
+        return None
+    return _non_zero_sha(cast(Mapping[str, object], outer).get(inner_key))
+
+
+def parse_event_shas(event_text: str) -> EventShas:
+    """Parse all relevant base/head/before/after commit SHAs once at the edge."""
+    if not event_text:
+        return EventShas()
+    try:
+        parsed: object = json.loads(event_text)
+    except ValueError:
+        return EventShas()
+    if not isinstance(parsed, Mapping):
+        return EventShas()
+    event_map = cast(Mapping[str, object], parsed)
+    pr_raw = event_map.get("pull_request")
+    return EventShas(
+        pr_base=_read_nested_sha(pr_raw, "base", "sha"),
+        pr_head=_read_nested_sha(pr_raw, "head", "sha"),
+        merge_group_base=_read_nested_sha(event_map, "merge_group", "base_sha"),
+        merge_group_head=_read_nested_sha(event_map, "merge_group", "head_sha"),
+        push_before=_non_zero_sha(event_map.get("before")),
+        push_after=_non_zero_sha(event_map.get("after")),
+    )
+
+
+def parse_pull_request_base_sha(event_text: str) -> str | None:
+    """Read `pull_request.base.sha` from a webhook payload, or None."""
+    return parse_event_shas(event_text).pr_base
+
+
+def parse_pull_request_head_sha(event_text: str) -> str | None:
+    """Read `pull_request.head.sha` from a webhook payload, or None."""
+    return parse_event_shas(event_text).pr_head
+
+
+def parse_merge_group_base_sha(event_text: str) -> str | None:
+    """Read `merge_group.base_sha` from a webhook payload, or None."""
+    return parse_event_shas(event_text).merge_group_base
+
+
+def parse_merge_group_head_sha(event_text: str) -> str | None:
+    """Read `merge_group.head_sha` from a webhook payload, or None."""
+    return parse_event_shas(event_text).merge_group_head
+
+
+def parse_push_before_sha(event_text: str) -> str | None:
+    """Read `before` from a `push` payload, ignoring all-zeros SHAs."""
+    return parse_event_shas(event_text).push_before
+
+
+def parse_push_after_sha(event_text: str) -> str | None:
+    """Read `after` from a `push` payload, ignoring all-zeros SHAs."""
+    return parse_event_shas(event_text).push_after
+
+
+def resolve_head_parent_sha() -> str:
+    """Resolve `HEAD^` to a full commit SHA, or empty string if unavailable."""
+    try:
+        return _git_client().rev_parse(Revision("HEAD^")).strip()
+    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+        return ""
+
+
+# stringly: edge
+def resolve_diff_base_sha(event_name: str, event_text: str) -> str:
+    """Resolve the authoritative diff base SHA once across all CI events (GEN-043g).
+
+    Order: `pull_request.base.sha` | `merge_group.base_sha` | `push.before`
+    (excluding all-zeros) | `HEAD^`.
+    """
+    cleaned = event_name.strip().lower()
+    if cleaned == "pull_request":
+        if pr_base := parse_pull_request_base_sha(event_text):
+            return pr_base
+    elif cleaned == "merge_group":
+        if mg_base := parse_merge_group_base_sha(event_text):
+            return mg_base
+    elif cleaned == "push":
+        if push_before := parse_push_before_sha(event_text):
+            return push_before
+    return resolve_head_parent_sha()
 
 
 def parse_pull_request_range(event_text: str) -> PullRequestRange | None:
@@ -343,6 +494,44 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
             )
         except (GitError, ValueError, OSError, subprocess.CalledProcessError):
             return None
+    return None
+
+
+def changed_paths_for_push(
+    event_text: str, *, diff_base_sha: str = ""
+) -> list[str] | None:
+    """Resolve changed paths for a `push` event against `diff_base_sha`..`HEAD`."""
+    base = diff_base_sha.strip() or resolve_diff_base_sha("push", event_text)
+    if not base or base == ZERO_SHA:
+        return None
+    try:
+        return list(
+            _git_client().diff_paths(
+                Revision(base),
+                DiffHead(),
+                triple_dot=False,
+                nul_terminated=False,
+                no_renames=False,
+                diff_filter=DiffFilter.ALL_CHANGES,
+            )
+        )
+    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+        return None
+
+
+# stringly: edge
+def changed_paths_for_diff(
+    event_name: str, event_text: str, *, diff_base_sha: str = ""
+) -> list[str] | None:
+    """Resolve changed paths across `pull_request`, `merge_group`, and `push` (GEN-043g).
+
+    Returns `None` when the diff cannot be determined (callers fail closed).
+    """
+    cleaned = event_name.strip().lower()
+    if cleaned in ("pull_request", "merge_group"):
+        return changed_paths_for_event(event_name, event_text)
+    if cleaned == "push":
+        return changed_paths_for_push(event_text, diff_base_sha=diff_base_sha)
     return None
 
 

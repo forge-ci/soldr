@@ -498,7 +498,7 @@ def _iter_job_steps(lines: Sequence[str]) -> list[_JobSteps]:
 def _classify_checkout_ref(ref_expr: str | None) -> CheckoutRefKind:
     if not ref_expr:
         return CheckoutRefKind.OTHER
-    if "base.sha" in ref_expr:
+    if "base.sha" in ref_expr or "trusted_script_ref" in ref_expr:
         return CheckoutRefKind.BASE_SHA
     if "default_branch" in ref_expr:
         return CheckoutRefKind.DEFAULT_BRANCH

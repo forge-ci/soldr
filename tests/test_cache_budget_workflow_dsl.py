@@ -222,6 +222,52 @@ def test_dsl_expressions_match_ci_lint_workflow_dsl_byte_for_byte() -> None:
         contract.queue_sweep_gate.expression
         == dsl.when_plan(upstream_plan.field(lambda p: p.run_queue_sweep)).expression
     )
+    assert (
+        contract.closed_pr_cleanup_gate.expression
+        == dsl.when_plan(
+            upstream_plan.field(lambda p: p.run_closed_pr_cleanup)
+        ).expression
+    )
+    assert contract.closed_pr_cleanup_runs_on == dsl.routed_quick_runs_on("plan")
+
+
+def test_cache_budget_workflow_spec_catches_gen043g_raw_event_bypass_red_to_green(
+    tmp_path: Path,
+) -> None:
+    """RED -> GREEN (GEN-043g, soldr#5798): re-introducing raw `github.event_name ==`
+    or `github.event.pull_request.number` in `closed-pr-cleanup` fails drift check."""
+    original = WORKFLOW_PATH.read_text(encoding="utf-8")
+    drifted = tmp_path / "cache-budget.yml"
+
+    reverted = (
+        original.replace(
+            "if: ${{ fromJSON(needs.plan.outputs.plan).run_closed_pr_cleanup }}",
+            "if: ${{ github.event_name == 'pull_request' }}",
+        )
+        .replace(
+            "ref: ${{ fromJSON(needs.plan.outputs.plan || '{}').default_branch }}",
+            "ref: ${{ github.event.repository.default_branch }}",
+        )
+        .replace(
+            "PR_REF: ${{ fromJSON(needs.plan.outputs.plan || '{}').closed_pr_ref }}",
+            "PR_REF: refs/pull/${{ github.event.pull_request.number }}/merge",
+        )
+    )
+    assert reverted != original
+    drifted.write_text(reverted, encoding="utf-8")
+    red = spec_mod.check_workflow_drift(drifted)
+    assert not red.in_sync
+    joined = "\n".join(red.issues)
+    assert "GEN-043g" in joined
+    assert "closed-pr-cleanup" in joined
+    assert "github.event.pull_request.number" in joined
+    assert "github.event.repository.default_branch" in joined
+    assert spec_mod.main(["--check", "--workflow", str(drifted)]) == 1
+
+    drifted.write_text(original, encoding="utf-8")
+    green = spec_mod.check_workflow_drift(drifted)
+    assert green.in_sync, green.issues
+    assert spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
 
 
 @dataclass(frozen=True)

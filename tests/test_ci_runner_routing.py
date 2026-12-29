@@ -106,7 +106,7 @@ EXPECTED = {
     "cache-budget.yml": {
         "plan": QUICK,
         "queue-cache-sweep": PLAN_ROUTED_QUICK,
-        "closed-pr-cleanup": QUICK,
+        "closed-pr-cleanup": PLAN_ROUTED_QUICK,
     },
     "cross-compile-stress.yml": {
         "resolve-matrix": QUICK,
@@ -437,12 +437,13 @@ def test_cancel_run_sentinels_scope_failure_to_direct_dependency() -> None:
     assert cancel_jobs == set(expected)
     for job_id, direct_dep in expected.items():
         job = jobs[job_id]
-        assert _needs(job) == [direct_dep], job_id
+        assert _needs(job) == ["ci-mode", direct_dep], job_id
         assert job.get("if") == (
             f"${{{{ !cancelled() && needs.{direct_dep}.result == 'failure' }}}}"
         ), job_id
         assert (
-            job["steps"][0].get("if") == "${{ github.event_name == 'pull_request' }}"
+            job["steps"][0].get("if")
+            == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').is_pull_request }}"
         ), job_id
 
 

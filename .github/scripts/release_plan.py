@@ -29,7 +29,7 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, TypeAlias, cast
+from typing import NoReturn, TypeAlias, TypedDict, cast
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -690,6 +690,8 @@ class ReleasePlanInput:
     ref: str
     macos_arm64_runner: str
     run_advisory_macos_replay: bool = False
+    commit_sha: str = ""
+    event: DispatchEvent = DispatchEvent.WORKFLOW_DISPATCH
 
 
 @dataclass(frozen=True)
@@ -712,6 +714,11 @@ class ReleasePlan:
     run_smoke: bool
     run_execution_contract: bool
     run_advisory_macos_replay: bool = False
+    run_pypi_preflight: bool = False
+    run_promotion_gate: bool = False
+    npm_release_ref: str = ""
+    npm_checkout_ref: str = ""
+    use_explicit_npm_release_ref: bool = False
 
     def to_plan_json(self) -> str:
         return serialize_typed_plan(self)
@@ -734,7 +741,12 @@ def _is_main_ref(ref: str) -> bool:
 def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
     """Compute flat release execution flags from candidate detection + inputs."""
     promote = inp.promote_run_id.strip()
-    is_npm_recovery = bool(inp.npm_release_ref.strip())
+    npm_ref = inp.npm_release_ref.strip()
+    is_npm_recovery = bool(npm_ref)
+    use_explicit_npm_ref = (
+        inp.event is DispatchEvent.WORKFLOW_DISPATCH and is_npm_recovery
+    )
+    commit_sha = inp.commit_sha.strip()
     ref = inp.ref.strip()
     # Azure Artifact Signing OIDC federated identity trusts refs/heads/main
     # only; any non-main ref (feature-branch dispatches, PR refs, tags) fails
@@ -762,6 +774,11 @@ def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
             run_build_sdist=False,
             run_smoke=False,
             run_execution_contract=False,
+            run_pypi_preflight=False,
+            run_promotion_gate=False,
+            npm_release_ref=npm_ref,
+            npm_checkout_ref=f"refs/tags/{npm_ref}",
+            use_explicit_npm_release_ref=use_explicit_npm_ref,
         )
 
     run_build = inp.should_release and not bool(promote)
@@ -790,6 +807,11 @@ def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
         run_smoke=inp.should_release,
         run_execution_contract=run_execution_contract,
         run_advisory_macos_replay=inp.should_release and inp.run_advisory_macos_replay,
+        run_pypi_preflight=inp.should_publish_pypi and not inp.dry_run,
+        run_promotion_gate=bool(promote),
+        npm_release_ref="",
+        npm_checkout_ref=commit_sha,
+        use_explicit_npm_release_ref=False,
     )
 
 
@@ -963,11 +985,30 @@ class GateInputs:
         return self.cancelled or self.needs.any_cancelled()
 
 
+class _RawReleasePlanPayload(TypedDict, total=False):
+    dry_run: bool | str
+    should_release: bool | str
+    should_publish_github_release: bool | str
+    should_publish_pypi: bool | str
+    should_publish_npm: bool | str
+    github_release_immutable: bool | str
+    promote_run_id: str | None
+    is_npm_recovery: bool | str
+    should_sign_windows: bool | str
+    allow_unsigned_windows_smoke: bool | str
+    macos_arm64_runner: str | None
+    run_pypi_preflight: bool | str
+    run_promotion_gate: bool | str
+    npm_release_ref: str | None
+    npm_checkout_ref: str | None
+    use_explicit_npm_release_ref: bool | str
+
+
 def _plan_from_json(raw: str) -> ReleasePlan:
     data: object = json.loads(raw) if raw.strip() else {}
     if not isinstance(data, dict):
         data = {}
-    obj = cast(dict[str, object], data)
+    obj = cast(_RawReleasePlanPayload, data)
     return ReleasePlan(
         dry_run=parse_bool(obj.get("dry_run", False)),
         should_release=parse_bool(obj.get("should_release", False)),
@@ -997,6 +1038,13 @@ def _plan_from_json(raw: str) -> ReleasePlan:
         run_build_sdist=False,
         run_smoke=False,
         run_execution_contract=False,
+        run_pypi_preflight=parse_bool(obj.get("run_pypi_preflight", False)),
+        run_promotion_gate=parse_bool(obj.get("run_promotion_gate", False)),
+        npm_release_ref=str(obj.get("npm_release_ref") or "").strip(),
+        npm_checkout_ref=str(obj.get("npm_checkout_ref") or "").strip(),
+        use_explicit_npm_release_ref=parse_bool(
+            obj.get("use_explicit_npm_release_ref", False)
+        ),
     )
 
 
@@ -1988,6 +2036,9 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     ).strip()
     matrix_rows = parse_raw_matrix_json(raw_matrix_str)
 
+    raw_event = (
+        args.event_name.strip() or env.get(EnvKey.GITHUB_EVENT_NAME.value, "").strip()
+    )
     plan = compute_plan(
         ReleasePlanInput(
             dry_run=parse_bool(args.dry_run),
@@ -2003,6 +2054,8 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
             ref=args.ref or env.get(EnvKey.GITHUB_REF.value, ""),
             macos_arm64_runner=args.macos_arm64_runner,
             run_advisory_macos_replay=parse_bool(args.run_advisory_macos_replay),
+            commit_sha=args.commit_sha,
+            event=parse_dispatch_event(raw_event),
         )
     )
     enriched = enrich_build_matrix(
@@ -2119,6 +2172,8 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--promote-run-id", default="")
     p_plan.add_argument("--npm-release-ref", default="")
     p_plan.add_argument("--ref", default="")
+    p_plan.add_argument("--commit-sha", default="")
+    p_plan.add_argument("--event-name", default="")
     p_plan.add_argument("--macos-arm64-runner", default=DEFAULT_MACOS_ARM64_RUNNER)
     p_plan.add_argument("--run-advisory-macos-replay", default="false")
     p_plan.add_argument("--build-matrix-json", default="")
