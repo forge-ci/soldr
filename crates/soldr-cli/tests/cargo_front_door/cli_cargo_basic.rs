@@ -803,6 +803,45 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
     );
 }
 
+fn assert_timeout_abort_record(cache_root: &Path) {
+    let abort_log_path = cache_root.join("logs").join("cargo-aborts.jsonl");
+    let abort_log = fs::read_to_string(&abort_log_path).unwrap_or_else(|err| {
+        panic!(
+            "first timeout should persist cargo abort log at {}: {err}",
+            abort_log_path.display()
+        )
+    });
+    let abort_record: Value = serde_json::from_str(
+        abort_log
+            .lines()
+            .next()
+            .expect("cargo abort log should have one record"),
+    )
+    .expect("cargo abort log should be JSON");
+    assert_eq!(abort_record["event"], Value::from("cargo_abort"));
+    assert_eq!(abort_record["timeout"], Value::from(true));
+    assert_eq!(abort_record["auto_retry_planned"], Value::from(false));
+    assert_eq!(
+        abort_record["cleanup"]["incremental_dirs_removed"],
+        Value::from(1)
+    );
+    assert!(
+        abort_record["recovery"]["retry_with_zccache_disabled"].is_null(),
+        "abort recovery must not emit retry_with_zccache_disabled: {}",
+        abort_record["recovery"]
+    );
+    assert_eq!(
+        abort_record["recovery"]["daemon_status"],
+        serde_json::json!(["soldr", "daemon", "status"])
+    );
+    assert_eq!(
+        abort_record["recovery"]["daemon_restart"],
+        serde_json::json!(["soldr", "daemon", "restart"])
+    );
+    assert!(!abort_record.to_string().contains("ZCCACHE_DISABLE"));
+    assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
+}
+
 #[test]
 fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let root = unique_temp_dir("cargo-timeout-cleanup");
@@ -850,42 +889,7 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
         !workspace.join("target/debug/incremental").exists(),
         "aborted-build cleanup should remove target/debug/incremental"
     );
-    let abort_log_path = cache_root.join("logs").join("cargo-aborts.jsonl");
-    let abort_log = fs::read_to_string(&abort_log_path).unwrap_or_else(|err| {
-        panic!(
-            "first timeout should persist cargo abort log at {}: {err}",
-            abort_log_path.display()
-        )
-    });
-    let abort_record: Value = serde_json::from_str(
-        abort_log
-            .lines()
-            .next()
-            .expect("cargo abort log should have one record"),
-    )
-    .expect("cargo abort log should be JSON");
-    assert_eq!(abort_record["event"], Value::from("cargo_abort"));
-    assert_eq!(abort_record["timeout"], Value::from(true));
-    assert_eq!(abort_record["auto_retry_planned"], Value::from(false));
-    assert_eq!(
-        abort_record["cleanup"]["incremental_dirs_removed"],
-        Value::from(1)
-    );
-    assert!(
-        abort_record["recovery"]["retry_with_zccache_disabled"].is_null(),
-        "abort recovery must not emit retry_with_zccache_disabled: {}",
-        abort_record["recovery"]
-    );
-    assert_eq!(
-        abort_record["recovery"]["daemon_status"],
-        serde_json::json!(["soldr", "daemon", "status"])
-    );
-    assert_eq!(
-        abort_record["recovery"]["daemon_restart"],
-        serde_json::json!(["soldr", "daemon", "restart"])
-    );
-    assert!(!abort_record.to_string().contains("ZCCACHE_DISABLE"));
-    assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
+    assert_timeout_abort_record(&cache_root);
 
     // Ensure the marker exists before `second` even if `first` was killed
     // before its shell reached `: > "$marker"` (soldr#4991). `second` tests

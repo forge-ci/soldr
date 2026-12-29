@@ -49,6 +49,12 @@ from lint_bootstrap_retention import (  # noqa: E402  # pylint: disable=wrong-im
 from local_gate import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
+from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CanonicalHostTarget,
+)
+from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    canonical_host_target_mode as _canonical_host_target_mode,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -143,46 +149,8 @@ class TargetSelection(Enum):
     LIB_ONLY = "lib"
 
 
-class CanonicalHostTarget(Enum):
-    """Host `--target` policy from `[workspace.metadata.soldr.cargo]` (soldr#5766)."""
-
-    IMPLICIT = "implicit"
-    EXPLICIT_HOST = "explicit-host"
-
-
-def _toml_table(table: Mapping[str, object], key: str) -> Mapping[str, object] | None:
-    value = table.get(key)
-    if isinstance(value, Mapping):
-        return cast(Mapping[str, object], value)
-    return None
-
-
 def canonical_host_target_mode(root: Path = ROOT) -> CanonicalHostTarget:
-    manifest = root / "Cargo.toml"
-    if not manifest.is_file():
-        return CanonicalHostTarget.IMPLICIT
-    data = cast(
-        Mapping[str, object], tomllib.loads(manifest.read_text(encoding="utf-8"))
-    )
-    workspace = _toml_table(data, "workspace")
-    if workspace is None:
-        return CanonicalHostTarget.IMPLICIT
-    metadata = _toml_table(workspace, "metadata")
-    if metadata is None:
-        return CanonicalHostTarget.IMPLICIT
-    soldr_meta = _toml_table(metadata, "soldr")
-    if soldr_meta is None:
-        return CanonicalHostTarget.IMPLICIT
-    cargo_meta = _toml_table(soldr_meta, "cargo")
-    if cargo_meta is None:
-        return CanonicalHostTarget.IMPLICIT
-    raw = cargo_meta.get("target")
-    if not isinstance(raw, str):
-        return CanonicalHostTarget.IMPLICIT
-    try:
-        return CanonicalHostTarget(raw)
-    except ValueError:
-        return CanonicalHostTarget.IMPLICIT
+    return _canonical_host_target_mode(root)
 
 
 @dataclass(frozen=True)

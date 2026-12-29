@@ -755,7 +755,7 @@ fn state_store_connections_configure_bounded_wal_autocheckpoint_and_journal_limi
                     row.get(0)
                 })
                 .expect("concurrent reader must never hit SQLITE_BUSY");
-            assert!(count >= i + 1);
+            assert!(count > i);
         }
     }
 

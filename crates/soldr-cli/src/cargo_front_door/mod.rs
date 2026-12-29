@@ -171,6 +171,7 @@ type CargoRunResult = Result<
 >;
 
 include!("history_and_timeout.rs");
+include!("journal_archive.rs");
 include!("environment_and_cleanup.rs");
 include!("run.rs");
 include!("run_prepare.rs");
