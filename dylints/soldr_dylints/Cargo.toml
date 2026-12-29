@@ -1,6 +1,6 @@
 [package]
 name = "soldr_dylints"
-version = "0.1.0"
+version = "0.1.1"
 description = "Soldr workspace policy lints"
 edition = "2021"
 publish = false

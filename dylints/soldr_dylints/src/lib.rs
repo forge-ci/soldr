@@ -29,6 +29,7 @@ mod ban_raw_sync_primitive;
 mod ban_raw_target_triple_string_ops;
 mod ban_result_err_string;
 mod ban_sqlite_open_in_loop;
+mod ban_std_pathbuf;
 mod ban_stringly_closed_set_struct_field;
 mod ban_swallowed_child_stdio;
 mod ban_tool_argv_outside_manifest;
@@ -91,6 +92,7 @@ fn test_ui(lint: &str) {
         "ban_raw_target_triple_string_ops",
         "ban_raw_std_env_consts_cmp",
         "ban_result_err_string",
+        "ban_std_pathbuf",
         "ban_stringly_closed_set_struct_field",
         "ban_tool_argv_outside_manifest",
         "ban_unleased_remove_dir_all",

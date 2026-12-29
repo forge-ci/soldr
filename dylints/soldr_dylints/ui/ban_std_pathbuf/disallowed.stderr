@@ -1,0 +1,334 @@
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:9:11
+   |
+LL |     bare: PathBuf,
+   |           ^^^^^^^
+   |
+   = note: `#[deny(ban_std_pathbuf)]` on by default
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:10:17
+   |
+LL |     opt: Option<PathBuf>,
+   |                 ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:11:15
+   |
+LL |     list: Vec<PathBuf>,
+   |               ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:12:18
+   |
+LL |     map: HashMap<PathBuf, u32>,
+   |                  ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:16:12
+   |
+LL |     Direct(PathBuf),
+   |            ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:17:21
+   |
+LL |     Resulted(Result<PathBuf, std::io::Error>),
+   |                     ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:20:19
+   |
+LL | fn explicit_fn(p: PathBuf) -> Result<PathBuf, std::io::Error> {
+   |                   ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:20:38
+   |
+LL | fn explicit_fn(p: PathBuf) -> Result<PathBuf, std::io::Error> {
+   |                                      ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:25:13
+   |
+LL | type RawP = PathBuf;
+   |             ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:26:20
+   |
+LL | type ChainedRawP = RawP;
+   |                    ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:27:23
+   |
+LL | type AssocOwnedPath = <Path as ToOwned>::Owned;
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:30:12
+   |
+LL |     field: RawP,
+   |            ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:31:12
+   |
+LL |     assoc: AssocOwnedPath,
+   |            ^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:34:18
+   |
+LL | fn aliased_fn(p: RawP) -> ChainedRawP {
+   |                  ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:34:27
+   |
+LL | fn aliased_fn(p: RawP) -> ChainedRawP {
+   |                           ^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:38:16
+   |
+LL | fn assoc_fn(p: <Path as ToOwned>::Owned) -> <Path as ToOwned>::Owned {
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:38:45
+   |
+LL | fn assoc_fn(p: <Path as ToOwned>::Owned) -> <Path as ToOwned>::Owned {
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:42:32
+   |
+LL | async fn async_aliased_fn() -> RawP {
+   |                                ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:43:5
+   |
+LL |     std::env::temp_dir()
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:46:33
+   |
+LL | async fn async_explicit_fn() -> PathBuf {
+   |                                 ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:47:5
+   |
+LL |     std::env::temp_dir()
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:52:9
+   |
+LL |     let _a = PathBuf::new();
+   |         ^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:52:14
+   |
+LL |     let _a = PathBuf::new();
+   |              ^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:52:14
+   |
+LL |     let _a = PathBuf::new();
+   |              ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:53:9
+   |
+LL |     let _b = PathBuf::from("a");
+   |         ^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:53:14
+   |
+LL |     let _b = PathBuf::from("a");
+   |              ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:54:9
+   |
+LL |     let _c = PathBuf::with_capacity(8);
+   |         ^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:54:14
+   |
+LL |     let _c = PathBuf::with_capacity(8);
+   |              ^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:54:14
+   |
+LL |     let _c = PathBuf::with_capacity(8);
+   |              ^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:55:9
+   |
+LL |     let _d = RawP::new();
+   |         ^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:55:14
+   |
+LL |     let _d = RawP::new();
+   |              ^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:60:9
+   |
+LL |     let owned = p.to_path_buf();
+   |         ^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:60:17
+   |
+LL |     let owned = p.to_path_buf();
+   |                 ^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:63:9
+   |
+LL |     let joined = p.join("x");
+   |         ^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:63:18
+   |
+LL |     let joined = p.join("x");
+   |                  ^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:66:9
+   |
+LL |     let entry_path = entry.path();
+   |         ^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:66:22
+   |
+LL |     let entry_path = entry.path();
+   |                      ^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:69:9
+   |
+LL |     let _canon = std::fs::canonicalize(p)?;
+   |         ^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:69:18
+   |
+LL |     let _canon = std::fs::canonicalize(p)?;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:70:9
+   |
+LL |     let _cwd = std::env::current_dir()?;
+   |         ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:70:16
+   |
+LL |     let _cwd = std::env::current_dir()?;
+   |                ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:71:9
+   |
+LL |     let _exe = std::env::current_exe()?;
+   |         ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:71:16
+   |
+LL |     let _exe = std::env::current_exe()?;
+   |                ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:72:9
+   |
+LL |     let _tmp = std::env::temp_dir();
+   |         ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:72:16
+   |
+LL |     let _tmp = std::env::temp_dir();
+   |                ^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:73:9
+   |
+LL |     let _ext = p.with_extension("rs");
+   |         ^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:73:16
+   |
+LL |     let _ext = p.with_extension("rs");
+   |                ^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:74:9
+   |
+LL |     let _name = p.with_file_name("a");
+   |         ^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:74:17
+   |
+LL |     let _name = p.with_file_name("a");
+   |                 ^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:75:9
+   |
+LL |     let _link = std::fs::read_link(p)?;
+   |         ^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:75:17
+   |
+LL |     let _link = std::fs::read_link(p)?;
+   |                 ^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:77:9
+   |
+LL |     let Ok(cwd2) = std::env::current_dir() else {
+   |         ^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:77:20
+   |
+LL |     let Ok(cwd2) = std::env::current_dir() else {
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:82:9
+   |
+LL |     let _via_into: RawP = "foo".into();
+   |         ^^^^^^^^^
+
+error: use `NormalizedPath` (or a validated domain path type) instead of `std::path::PathBuf` (soldr#5839)
+  --> $DIR/disallowed.rs:82:27
+   |
+LL |     let _via_into: RawP = "foo".into();
+   |                           ^^^^^^^^^^^^
+
+error: aborting due to 55 previous errors
+
