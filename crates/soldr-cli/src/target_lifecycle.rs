@@ -281,12 +281,9 @@ async fn prepare_target_with_scope(
                 .to_owned(),
             sysroot_flags.to_whitespace_lossy(),
         ));
-        // soldr#3771: the conda glibc 2.17 sysroot has no libuuid. Layer the
-        // catalogue bundle onto it; a miss is logged, never fatal.
-        match crate::fetch::libuuid_sysroot::ensure_libuuid_sysroot(paths, base).await {
-            Ok(root) => crate::fetch::libuuid_sysroot::overlay_env(&mut env, base, &root),
-            Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
-        }
+        // soldr#3771 + ALSA/XCB overlays: layer glibc-2.17 companion syslibs
+        // onto the conda sysroot (non-fatal on miss).
+        gnu_bundle::apply_gnu_sysroot_overlays(paths, target_triple, &mut env, &mut prep).await;
         if batch {
             clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }

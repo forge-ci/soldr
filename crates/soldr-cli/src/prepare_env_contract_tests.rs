@@ -727,6 +727,150 @@ fn seed_fake_libuuid_bundle(paths: &crate::core::SoldrPaths, slug: &str) -> std:
     root
 }
 
+fn seed_fake_gnu_pkg_bundle(
+    paths: &crate::core::SoldrPaths,
+    lib: &str,
+    version: &str,
+    slug: &str,
+    pc_name: &str,
+) -> std::path::PathBuf {
+    let bundle = paths.bin.join("syslib").join(lib).join(version).join(slug);
+    let root = bundle.join("package");
+    std::fs::create_dir_all(root.join("include")).expect("create include");
+    std::fs::create_dir_all(root.join("lib/pkgconfig")).expect("create lib/pkgconfig");
+    std::fs::write(root.join("lib/pkgconfig").join(pc_name), "").expect("write pc");
+    std::fs::write(bundle.join(".complete"), "test bundle").expect("stamp bundle");
+    root
+}
+
+fn assert_gnu_pkg_overlay(
+    prep: &BlessedPrep,
+    target: &str,
+    target_u: &str,
+    root: &std::path::Path,
+) {
+    let value = |key: &str| {
+        prep.env
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{key} missing from {:?}", prep.env))
+    };
+    let encoded = crate::target_lifecycle::encoded_rustflags_for_prep(prep)
+        .expect("prepared target rustflags are encoded");
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    let include = format!("-isystem {}", root.join("include").display());
+    let lib_dir = root.join("lib");
+    let link_arg = format!("link-arg=-L{}", lib_dir.display());
+    let rpath_link = format!("link-arg=-Wl,-rpath-link,{}", lib_dir.display());
+    let pc_dir = lib_dir.join("pkgconfig").to_string_lossy().into_owned();
+    for key in [format!("CFLAGS_{target_u}"), format!("CXXFLAGS_{target_u}")] {
+        assert!(value(&key).contains(&include), "{key} lacks {include}");
+    }
+    assert!(
+        tokens
+            .windows(2)
+            .any(|pair| pair == ["-C", link_arg.as_str()]),
+        "encoded rustflags lack {link_arg}: {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|pair| pair == ["-C", rpath_link.as_str()]),
+        "encoded rustflags lack {rpath_link}: {tokens:?}"
+    );
+    let pc_libdir = value("PKG_CONFIG_LIBDIR");
+    assert!(
+        pc_libdir.contains(&pc_dir),
+        "PKG_CONFIG_LIBDIR lacks {pc_dir}: {pc_libdir}"
+    );
+    let pc_path_key = format!("PKG_CONFIG_PATH_{target}");
+    let pc_path = value(&pc_path_key);
+    assert!(
+        pc_path.contains(&pc_dir),
+        "{pc_path_key} lacks {pc_dir}: {pc_path}"
+    );
+}
+
+/// Managed GNU sysroot must layer ALSA and XCB bundles (include, link search,
+/// rpath-link, PKG_CONFIG_LIBDIR, and target-scoped PKG_CONFIG_PATH_<triple>)
+/// onto the glibc 2.17 toolchain so GUI/audio crates build cleanly.
+#[test]
+fn managed_gnu_target_layers_alsa_and_xcb_onto_the_sysroot() {
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
+        return;
+    }
+    let _lock = TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
+        == crate::platform::host::facts::HostArch::Aarch64
+    {
+        (
+            "x86_64-unknown-linux-gnu",
+            "x86_64-conda-linux-gnu",
+            "linux-x64-gnu",
+        )
+    } else {
+        (
+            "aarch64-unknown-linux-gnu",
+            "aarch64-conda-linux-gnu",
+            "linux-arm64-gnu",
+        )
+    };
+    let target_u = target.replace('-', "_");
+    let rustflags_key = format!("CARGO_TARGET_{}_RUSTFLAGS", target_u.to_ascii_uppercase());
+    let pc_path_key = format!("PKG_CONFIG_PATH_{target}");
+
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let fake_rustup = dir.path().join("rustup");
+    write_executable(&fake_rustup, "#!/bin/sh\nexit 0\n");
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
+    let _cross_guard = EnvVarGuard::set(crate::core::EnvKey::SoldrWindowsLinuxCrossGuard, "off");
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
+    let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
+    let _ambient_flags: Vec<_> = [
+        "RUSTFLAGS".to_string(),
+        "CARGO_ENCODED_RUSTFLAGS".to_string(),
+        rustflags_key,
+        pc_path_key,
+    ]
+    .into_iter()
+    .map(|key| EnvVarGuard::remove(prepared_key(&key)))
+    .collect();
+
+    let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
+    seed_fake_gnu_bundle(&paths, slug, target_prefix);
+    let alsa_root = seed_fake_gnu_pkg_bundle(
+        &paths,
+        "alsa",
+        crate::fetch::alsa_sysroot::MANAGED_ALSA_VERSION,
+        slug,
+        "alsa.pc",
+    );
+    let xcb_root = seed_fake_gnu_pkg_bundle(
+        &paths,
+        "xcb",
+        crate::fetch::xcb_sysroot::MANAGED_XCB_VERSION,
+        slug,
+        "xcb.pc",
+    );
+
+    let prep = kernal_api::rt::tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(crate::target_lifecycle::prepare_target(&paths, target, &[]))
+        .expect("prepare managed GNU target");
+    assert_gnu_pkg_overlay(&prep, target, &target_u, &alsa_root);
+    assert_gnu_pkg_overlay(&prep, target, &target_u, &xcb_root);
+}
+
 /// soldr#3771: the catalogue glibc 2.17 sysroot ships no libuuid, so a
 /// `cc` build that includes `<uuid/uuid.h>` and emits
 /// `cargo:rustc-link-lib=uuid` (obs-rust/obs-studio#516) failed for

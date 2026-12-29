@@ -126,11 +126,13 @@ fn set_table_keys_on_missing_config_produces_valid_toml_and_covers_prune() {
     let (_d, path) = temp_config();
     config_set(&path, "prune.enabled", "false").unwrap();
     config_set(&path, "prune.idle_secs", "7200").unwrap();
+    config_set(&path, "pins.zccache", "1.0").unwrap();
     config_set(&path, "gc.allowlist_roots", r#"["~/dev", "/work"]"#).unwrap();
     config_set(&path, "zccache.mode", "copy").unwrap();
     let cfg = crate::core::SoldrConfig::load(&path).unwrap();
     assert!(!cfg.prune.enabled);
     assert_eq!(cfg.prune.idle_secs, 7200);
+    assert_eq!(cfg.pins.pin_for("zccache"), Some("1.0"));
     assert_eq!(
         cfg.gc.allowlist_roots.as_deref(),
         Some(&["~/dev".to_string(), "/work".to_string()][..])

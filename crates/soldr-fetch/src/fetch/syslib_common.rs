@@ -199,6 +199,8 @@ pub enum SyslibKind {
     OpenSsl,
     Sqlite,
     Libuuid,
+    Alsa,
+    Xcb,
     Python,
     Nodelib,
     Cmake,
@@ -219,7 +221,7 @@ pub enum SyslibKind {
 
 impl SyslibKind {
     /// Every registered [`SyslibKind`].
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Bzip2,
         Self::Mimalloc,
         Self::Lzma,
@@ -228,6 +230,8 @@ impl SyslibKind {
         Self::OpenSsl,
         Self::Sqlite,
         Self::Libuuid,
+        Self::Alsa,
+        Self::Xcb,
         Self::Python,
         Self::Nodelib,
         Self::Cmake,
@@ -258,6 +262,8 @@ impl SyslibKind {
             Self::OpenSsl => "openssl",
             Self::Sqlite => "sqlite",
             Self::Libuuid => "libuuid",
+            Self::Alsa => "alsa",
+            Self::Xcb => "xcb",
             Self::Python => "python",
             Self::Nodelib => "nodelib",
             Self::Cmake => "cmake",
@@ -289,6 +295,8 @@ impl SyslibKind {
             "openssl" => Some(Self::OpenSsl),
             "sqlite" => Some(Self::Sqlite),
             "libuuid" => Some(Self::Libuuid),
+            "alsa" => Some(Self::Alsa),
+            "xcb" => Some(Self::Xcb),
             "python" => Some(Self::Python),
             "nodelib" => Some(Self::Nodelib),
             "cmake" => Some(Self::Cmake),
@@ -330,7 +338,11 @@ impl SyslibKind {
             | Self::Uv => ALL_NINE_TARGETS,
             Self::Python => PYTHON_EIGHT_TARGETS,
             Self::Cmake | Self::Ninja => GLIBC_AND_NATIVE_SIX_HOSTS,
-            Self::Libuuid | Self::LlvmHostLibs | Self::GnuLinuxToolchain => LINUX_GNU_TWO_TARGETS,
+            Self::Libuuid
+            | Self::Alsa
+            | Self::Xcb
+            | Self::LlvmHostLibs
+            | Self::GnuLinuxToolchain => LINUX_GNU_TWO_TARGETS,
             Self::MuslLinuxToolchain => LINUX_MUSL_TWO_TARGETS,
             Self::Nodelib => WINDOWS_MSVC_TWO_TARGETS,
             Self::Msvc | Self::CompilerRt => WINDOWS_X64_MSVC_ONLY,

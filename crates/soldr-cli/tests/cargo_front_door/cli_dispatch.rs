@@ -124,8 +124,18 @@ fn non_compiling_cli_commands_never_stage_or_spawn_broker() {
         (&["gc", "--json"], &home),
         (&["status", "--json"], &home),
         (&["toolchain", "homes", "--json"], &home),
+        // Pass `--skip-attested-lint` so planning does not try to resolve the
+        // Dylint nightly via `rust-nightly-versions.v1.json` when running in
+        // environments without the Dylint nightly installed (e.g. `Setup soldr
+        // action smoke`) while `scrub_outer_soldr_env` sets `SOLDR_MANIFEST_DISABLE=1`.
         (
-            &["ci-test", "--explain-plan", "--format", "json"],
+            &[
+                "ci-test",
+                "--explain-plan",
+                "--skip-attested-lint",
+                "--format",
+                "json",
+            ],
             workspace.as_path(),
         ),
         (&["cargo", "--version"], tiny_crate.as_path()),

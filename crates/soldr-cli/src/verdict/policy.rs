@@ -554,4 +554,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn pkg_config_env_changes_invalidate_verdict_key() {
+        let clippy = crate::verdict::profiles::builtin()
+            .into_iter()
+            .find(|p| p.name == "clippy")
+            .unwrap();
+        assert_eq!(
+            classify_env("PKG_CONFIG_LIBDIR", &clippy),
+            Some(KeyClass::Path)
+        );
+        assert_eq!(
+            classify_env("PKG_CONFIG_PATH_x86_64-unknown-linux-gnu", &clippy),
+            Some(KeyClass::Path)
+        );
+        assert_eq!(
+            classify_env("PKG_CONFIG_ALLOW_CROSS_x86_64-unknown-linux-gnu", &clippy),
+            Some(KeyClass::Semantic)
+        );
+
+        let roots = PathRoots {
+            soldr_root: Some(PathBuf::from("/home/alice/.soldr")),
+            ..PathRoots::default()
+        };
+        let a = select_env(
+            &clippy,
+            vec![(
+                "PKG_CONFIG_LIBDIR".to_string(),
+                "/home/alice/.soldr/bin/syslib/alsa/lib/pkgconfig".to_string(),
+            )],
+            &roots,
+        );
+        let b = select_env(
+            &clippy,
+            vec![(
+                "PKG_CONFIG_LIBDIR".to_string(),
+                "/usr/lib/x86_64-linux-gnu/pkgconfig".to_string(),
+            )],
+            &roots,
+        );
+        assert_eq!(
+            a.values.get("PKG_CONFIG_LIBDIR").map(String::as_str),
+            Some("<soldr>/bin/syslib/alsa/lib/pkgconfig")
+        );
+        assert_ne!(a.values, b.values);
+    }
 }
