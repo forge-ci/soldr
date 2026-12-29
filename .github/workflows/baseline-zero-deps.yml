@@ -28,8 +28,6 @@ on:
 permissions:
   contents: read
 
-# `fast-build` PR label suppression (from #863). The label is a no-op on
-# push events because the pull_request payload is null there.
 # soldr#1985 - stop superseded runs from holding runner slots.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
@@ -57,7 +55,6 @@ jobs:
   bootstrap-soldr:
     needs: route
     name: bootstrap soldr for the baseline images
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 30
     env:
@@ -114,7 +111,6 @@ jobs:
   build-soldr:
     name: Build soldr for ${{ matrix.target }}
     needs: [route, bootstrap-soldr]
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 45
@@ -291,7 +287,6 @@ jobs:
   docker-baseline:
     name: Bootstrap test (${{ matrix.libc }})
     needs: [route, build-soldr]
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 60

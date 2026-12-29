@@ -48,12 +48,15 @@ def test_owner_attestation_controls_lint_and_is_required() -> None:
     assert "--gate-skip-lint" in job
 
 
-def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
+def test_full_mode_wires_skip_lint_env_and_plan_output() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     assert jobs["ci-mode"]["outputs"]["plan"] == "${{ steps.plan.outputs.plan }}"
-    assert "CI_SKIP_LINT" not in jobs["full-coverage"]["env"]
+    assert (
+        jobs["full-coverage"]["env"]["CI_SKIP_LINT"]
+        == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').skip_lint }}"
+    )
 
 
 def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
@@ -149,18 +152,31 @@ def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> 
         == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
     # Test-tier descendants depend on build-linux-x64 / e2e-cross-bootstrap-soldr
-    # via GitHub's implicit success() plus the typed run_test_tier flag.
-    for name, upstream in (
-        ("e2e-linux-x64", "build-linux-x64"),
-        ("e2e-cross-bootstrap-soldr", "build-linux-x64"),
-        ("e2e-macos-arm64-build", "e2e-cross-bootstrap-soldr"),
-        ("reld-dogfood-proof-linux", "build-linux-x64"),
+    # via GitHub's implicit success() plus the typed plan flags.
+    for name, upstream, expected_expr in (
+        (
+            "e2e-linux-x64",
+            "build-linux-x64",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+        ),
+        (
+            "e2e-cross-bootstrap-soldr",
+            "build-linux-x64",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+        ),
+        (
+            "e2e-macos-arm64-build",
+            "e2e-cross-bootstrap-soldr",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+        ),
+        (
+            "reld-dogfood-proof-linux",
+            "build-linux-x64",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+        ),
     ):
         assert upstream in jobs[name]["needs"], name
-        assert (
-            jobs[name]["if"]
-            == "${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}"
-        ), name
+        assert jobs[name]["if"] == expected_expr, name
 
 
 def test_mode_is_decided_once_and_dispatch_requires_candidate_sha() -> None:
@@ -196,38 +212,35 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq" in _job(
         "build-linux-x64-mq"
     )
-    full_jobs = (
-        "pep517-daemon-smoke",
-        "windows-e2e-policy",
-        "e2e-cross-bootstrap-soldr",
-        "e2e-linux-x64-gnu-build",
-        "e2e-linux-arm64-build",
-        "e2e-linux-arm64",
-        "e2e-linux-x64-musl-build",
-        "e2e-linux-x64-musl",
-        "e2e-linux-arm64-musl-build",
-        "e2e-linux-arm64-musl",
-        "e2e-macos-x64-build",
-        "e2e-macos-x64",
-        "e2e-macos-arm64-build",
-        "e2e-macos-arm64",
-        "e2e-windows-x64-build",
-        "e2e-windows-x64",
-        "e2e-windows-x64-gnu-build",
-        "e2e-windows-x64-gnu",
-        "e2e-windows-arm64-build",
-        "e2e-windows-arm64",
-        "wheel-cross-policy",
-        "wheel-cross-verify",
-    )
+    expected_family_flag = {
+        "pep517-daemon-smoke": "run_pep517_smoke",
+        "windows-e2e-policy": "run_e2e_bootstrap",
+        "e2e-cross-bootstrap-soldr": "run_e2e_bootstrap",
+        "e2e-linux-x64-gnu-build": "run_linux_gnu_e2e",
+        "e2e-linux-arm64-build": "run_linux_gnu_e2e",
+        "e2e-linux-arm64": "run_linux_gnu_e2e",
+        "e2e-linux-x64-musl-build": "run_linux_musl_e2e",
+        "e2e-linux-x64-musl": "run_linux_musl_e2e",
+        "e2e-linux-arm64-musl-build": "run_linux_musl_e2e",
+        "e2e-linux-arm64-musl": "run_linux_musl_e2e",
+        "e2e-macos-x64-build": "run_macos_e2e",
+        "e2e-macos-x64": "run_macos_e2e",
+        "e2e-macos-arm64-build": "run_macos_e2e",
+        "e2e-macos-arm64": "run_macos_e2e",
+        "e2e-windows-x64-build": "run_windows_msvc_e2e",
+        "e2e-windows-x64": "run_windows_msvc_e2e",
+        "e2e-windows-x64-gnu-build": "run_windows_gnu_e2e",
+        "e2e-windows-x64-gnu": "run_windows_gnu_e2e",
+        "e2e-windows-arm64-build": "run_windows_msvc_e2e",
+        "e2e-windows-arm64": "run_windows_msvc_e2e",
+        "wheel-cross-policy": "run_wheel_cross",
+        "wheel-cross-verify": "run_wheel_cross",
+    }
+    full_jobs = tuple(expected_family_flag)
     for name in full_jobs:
         job = _job(name)
         assert "ci-mode" in job, name
-        expected = (
-            "fromJSON(needs.ci-mode.outputs.plan).run_test_tier"
-            if name in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build"}
-            else "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e"
-        )
+        expected = f"fromJSON(needs.ci-mode.outputs.plan).{expected_family_flag[name]}"
         assert expected in job, name
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
     # soldr#4395, #5669 (F2-02): hosted macOS never runs in the test tier, and
@@ -361,14 +374,20 @@ def test_manual_run_passes_candidate_sha_to_every_checkout_surface() -> None:
 
 
 def test_full_mode_overrides_old_fast_build_policy() -> None:
-    assert "--full" in _job("windows-e2e-policy")
-    assert "--full" in _job("wheel-cross-policy")
+    win_policy = _job("windows-e2e-policy")
+    wheel_policy = _job("wheel-cross-policy")
+    assert "PLAN_FULL_E2E" in win_policy
+    assert "--full" in win_policy
+    assert "windows_e2e_policy.py --full" not in win_policy
+    assert "PLAN_FULL_E2E" in wheel_policy
+    assert "--full" in wheel_policy
+    assert "wheel_lane_policy.py --full" not in wheel_policy
     assert "contains(github.event.pull_request.labels" not in _job(
         "pep517-daemon-smoke"
     )
 
 
-def test_label_changes_recompute_mode_on_same_head_sha() -> None:
+def test_label_changes_recompute_mode_and_ban_ci_full_on_pr() -> None:
     labels = [{"name": "fast-build"}]
     event = {"pull_request": {"head": {"sha": SHA}, "labels": labels}}
     assert MODE.select_mode(
@@ -379,9 +398,8 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
         "pull_request", event, "", author_permission="write"
     ) == MODE.ModeSelection(MODE.CiMode.TEST, SHA)
     labels.append({"name": "ci-full"})
-    assert MODE.select_mode(
-        "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
+    with pytest.raises(MODE.BannedPrLabelError, match="ci-full"):
+        MODE.select_mode("pull_request", event, "", author_permission="write")
     labels.pop()
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
@@ -392,9 +410,69 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
     ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
 
 
+@pytest.mark.parametrize("raw_label", ["ci-full", "CI-FULL", "Ci-Full", " ci-full "])
+@pytest.mark.parametrize("permission", ["write", "maintain", "admin", "read", None])
+def test_banned_ci_full_label_fails_closed_regardless_of_permission_or_case(
+    raw_label: str, permission: str | None
+) -> None:
+    event = {
+        "pull_request": {
+            "head": {"sha": SHA},
+            "labels": [{"name": "ci-test"}, {"name": raw_label}],
+        }
+    }
+    assert "ci-full" in MODE.BANNED_PR_LABELS
+    with pytest.raises(MODE.BannedPrLabelError) as exc_info:
+        MODE.select_mode("pull_request", event, "", author_permission=permission)
+    msg = str(exc_info.value)
+    assert "ci-full" in msg
+    assert "./push" in msg
+    assert "target-replay.yml" in msg
+    assert "workflow_dispatch" in msg
+
+
+def test_cli_exits_nonzero_with_clear_stderr_on_banned_ci_full_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event_path = tmp_path / "event.json"
+    out_path = tmp_path / "github_output.txt"
+    event_path.write_text(
+        json.dumps(
+            {
+                "pull_request": {
+                    "head": {"sha": SHA},
+                    "labels": [{"name": "ci-full"}],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(MODE, "lookup_author_permission", lambda *_, **__: "write")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "ci_mode.py",
+            "--event-name",
+            "pull_request",
+            "--event-path",
+            str(event_path),
+            "--checked-out-sha",
+            SHA,
+            "--github-output",
+            str(out_path),
+        ],
+    )
+    rc = MODE.main()
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "ci-full" in captured.err
+    assert "target-replay.yml" in captured.err
+    assert not out_path.exists()
+
+
 def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e" in _job(
         "e2e-linux-arm64-build"
     )
 
@@ -515,11 +593,11 @@ def test_macos_runner_modes_are_opt_in_and_architecture_matched() -> None:
         assert f"runs_on: {ci['runner']}" in run
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in run
         assert (
-            "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in run
+            "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in run
             or "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in run
         )
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job("e2e-macos-x64")
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in _job("e2e-macos-x64")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in _job(
         "e2e-macos-arm64"
     )
 
@@ -557,10 +635,13 @@ def test_full_overrides_platform_and_wheel_path_policies() -> None:
     ).run
 
 
-def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
+def test_expensive_smokes_run_only_on_smoke_gates_or_full_mode_on_candidate_sha() -> (
+    None
+):
     for name in ("setup-soldr-action", "cook-size-gate"):
         job = _job(name)
         assert "needs: [ci-mode, build-linux-x64]" in job
+        assert "fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates" in job
         assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in job
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
         workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
@@ -614,9 +695,8 @@ def test_effective_writer_keeps_minimal_even_from_a_fork(permission) -> None:
 def test_external_label_removal_and_revoked_permission_cannot_downgrade() -> None:
     labels = [{"name": "ci-full"}]
     event = {"pull_request": {"head": {"sha": SHA}, "labels": labels}}
-    assert MODE.select_mode(
-        "pull_request", event, "", author_permission="read"
-    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
+    with pytest.raises(MODE.BannedPrLabelError):
+        MODE.select_mode("pull_request", event, "", author_permission="read")
     labels.clear()
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="read"
@@ -805,7 +885,7 @@ def test_merge_queue_runs_linux_lane_on_exact_group_identity():
 
 @pytest.mark.parametrize(
     "alias, canonical, mode",
-    [("ci:full", "ci-full", "full"), ("ci-windows", "ci-test", "test")],
+    [("ci-windows", "ci-test", "test")],
 )
 def test_reviewed_adapter_aliases_use_common_selection(alias, canonical, mode):
     event = {"pull_request": {"head": {"sha": SHA}, "labels": [{"name": alias}]}}
@@ -825,6 +905,11 @@ def test_reviewed_adapter_aliases_use_common_selection(alias, canonical, mode):
     ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
 
 
+def test_label_alias_rejects_ci_full_target() -> None:
+    with pytest.raises(ValueError, match="ci-test"):
+        MODE.LabelAlias("ci:full", "ci-full")
+
+
 @pytest.mark.parametrize(
     "adapter",
     [
@@ -832,6 +917,7 @@ def test_reviewed_adapter_aliases_use_common_selection(alias, canonical, mode):
         {"schema_version": True, "label_aliases": {}},
         {"schema_version": 1.0, "label_aliases": {}},
         {"schema_version": 1, "label_aliases": {"ci-full": "ci-test"}},
+        {"schema_version": 1, "label_aliases": {"ci:full": "ci-full"}},
         {"schema_version": 1, "label_aliases": {"legacy": "minimal"}},
         {"schema_version": 1, "label_aliases": {"": "ci-full"}},
     ],
@@ -842,7 +928,16 @@ def test_invalid_selector_adapter_cannot_override_literal_contract(adapter):
 
 
 @pytest.mark.parametrize(
-    "mutation", ["valid", "stale", "wrong-base", "wrong-number", "bad-labels", "closed"]
+    "mutation",
+    [
+        "valid",
+        "valid-banned-label",
+        "stale",
+        "wrong-base",
+        "wrong-number",
+        "bad-labels",
+        "closed",
+    ],
 )
 def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
     monkeypatch, mutation
@@ -853,7 +948,9 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
         "state": "open",
         "head": {"sha": SHA},
         "base": {"repo": {"full_name": "o/r"}},
-        "labels": [{"name": "ci-full"}],
+        "labels": [
+            {"name": "ci-full" if mutation == "valid-banned-label" else "ci-test"}
+        ],
     }
     if mutation == "wrong-base":
         data["base"]["repo"]["full_name"] = "other/repo"
@@ -876,8 +973,17 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
     result = MODE.lookup_current_pull_request(original, "o/r", "test-token")
     assert requests == ["https://api.github.com/repos/o/r/pulls/12"]
     assert result == (
-        {"number": 12, "pull_request": data} if mutation == "valid" else None
+        {"number": 12, "pull_request": data}
+        if mutation in ("valid", "valid-banned-label")
+        else None
     )
+
+
+def test_baseline_zero_deps_has_no_dead_fast_build_label_guards() -> None:
+    baseline = (ROOT / ".github" / "workflows" / "baseline-zero-deps.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "fast-build" not in baseline
 
 
 def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() -> None:

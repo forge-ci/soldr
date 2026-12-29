@@ -32,7 +32,12 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 SELECTOR_SCHEMA = "fleet-ci-mode/v1"
 
 
-_ALIAS_TARGETS = frozenset({"ci-test", "ci-full"})
+_ALIAS_TARGETS = frozenset({"ci-test"})
+BANNED_PR_LABELS = frozenset({"ci-full"})
+
+
+class BannedPrLabelError(ValueError):
+    """Raised when a pull request carries a banned CI label such as `ci-full`."""
 
 
 @dataclass(frozen=True)
@@ -43,15 +48,20 @@ class LabelAlias:
     target: str
 
     def __post_init__(self) -> None:
+        legacy_folded = (
+            self.legacy.strip().casefold() if isinstance(self.legacy, str) else ""
+        )
         if (
             not isinstance(self.legacy, str)
             or not self.legacy.strip()
-            or self.legacy in _ALIAS_TARGETS
+            or legacy_folded in _ALIAS_TARGETS
+            or legacy_folded in BANNED_PR_LABELS
             or not isinstance(self.target, str)
             or self.target not in _ALIAS_TARGETS
         ):
             raise ValueError(
-                "label aliases must map legacy names to ci-test or ci-full"
+                "label aliases must map legacy names to ci-test "
+                "(ci-full is banned on pull requests)"
             )
 
 
@@ -136,7 +146,6 @@ class _AuthorPermission(Enum):
 
 
 class _PrLabel(Enum):
-    CI_FULL = "ci-full"
     CI_TEST = "ci-test"
 
 
@@ -181,9 +190,79 @@ def parse_pr_labels(names: set[str]) -> set[_PrLabel]:
     return found
 
 
+def _find_banned_pr_labels(raw_names: list[str], aliases: LabelAliases) -> list[str]:
+    banned: set[str] = set()
+    for raw in raw_names:
+        folded = raw.strip().casefold()
+        if folded in BANNED_PR_LABELS:
+            banned.add(folded)
+        resolved = aliases.resolve(raw).strip().casefold()
+        if resolved in BANNED_PR_LABELS:
+            banned.add(resolved)
+    return sorted(banned)
+
+
 # stringly: edge
 def _pr_is_open(data: dict) -> bool:
     return data.get("state") == "open"
+
+
+@dataclass(frozen=True)
+class _ParsedPullRequest:
+    """Typed boundary projection of a GitHub `pull_request` webhook payload."""
+
+    head_sha: str
+    label_names: tuple[str, ...]
+
+
+def _parse_pull_request_event(event: object) -> _ParsedPullRequest:
+    event_map = event if isinstance(event, Mapping) else {}
+    pr = event_map.get("pull_request")
+    if not isinstance(pr, dict):
+        raise ValueError("pull_request payload is missing")
+    head = pr.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        raise ValueError("pull_request head SHA is missing or invalid")
+    raw_labels = pr.get("labels")
+    names: list[str] = []
+    if isinstance(raw_labels, list):
+        for label in raw_labels:
+            if isinstance(label, dict):
+                raw_name = label.get("name")
+                if isinstance(raw_name, str):
+                    names.append(raw_name)
+    return _ParsedPullRequest(head_sha=sha.lower(), label_names=tuple(names))
+
+
+def _select_pull_request_mode(
+    event: object,
+    aliases: LabelAliases,
+    author_permission: str | None,
+) -> ModeSelection:
+    pr = _parse_pull_request_event(event)
+    banned = _find_banned_pr_labels(list(pr.label_names), aliases)
+    if banned:
+        joined = ", ".join(banned)
+        raise BannedPrLabelError(
+            f"banned PR label(s) [{joined}]: `ci-full` is retired and banned on "
+            "pull requests (soldr#5819/#5821). Remove the `ci-full` label and "
+            "use local proofing (`./push`), deterministic path-scoped target "
+            "lanes, `.github/workflows/target-replay.yml` for single-target "
+            "ad-hoc replay, or `CI` `workflow_dispatch` (`CI full <sha>`) / "
+            "`ci/release.py` for exact-SHA release validation."
+        )
+    names = {aliases.resolve(name) for name in pr.label_names}
+    parsed_labels = parse_pr_labels(names)
+    parsed_perm = parse_author_permission(author_permission)
+    mode = (
+        CiMode.FULL
+        if parsed_perm not in _WRITER_PERMISSIONS
+        else CiMode.TEST
+        if _PrLabel.CI_TEST in parsed_labels
+        else CiMode.MINIMAL
+    )
+    return ModeSelection(mode, pr.head_sha)
 
 
 def select_mode(
@@ -210,37 +289,10 @@ def select_mode(
             raise ValueError("merge_group head SHA is missing or invalid")
         # Fast queue: the merge group validates the linux x64 host lane only
         # (lint + build-linux-x64). The full matrix is deferred to the nightly
-        # schedule, candidate dispatch and `ci-full`, never deleted.
+        # schedule and exact-SHA candidate dispatch, never deleted.
         return ModeSelection(CiMode.MINIMAL, sha.lower())
     if parsed_event is _GitHubEvent.PULL_REQUEST:
-        pr = event_map.get("pull_request")
-        if not isinstance(pr, dict):
-            raise ValueError("pull_request payload is missing")
-        head = pr.get("head")
-        sha = head.get("sha") if isinstance(head, dict) else None
-        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
-            raise ValueError("pull_request head SHA is missing or invalid")
-        labels = pr.get("labels")
-        names = (
-            {
-                aliases.resolve(label["name"])
-                for label in labels
-                if isinstance(label, dict) and isinstance(label.get("name"), str)
-            }
-            if isinstance(labels, list)
-            else set()
-        )
-        parsed_labels = parse_pr_labels(names)
-        parsed_perm = parse_author_permission(author_permission)
-        mode = (
-            CiMode.FULL
-            if parsed_perm not in _WRITER_PERMISSIONS
-            or _PrLabel.CI_FULL in parsed_labels
-            else CiMode.TEST
-            if _PrLabel.CI_TEST in parsed_labels
-            else CiMode.MINIMAL
-        )
-        return ModeSelection(mode, sha.lower())
+        return _select_pull_request_mode(event, aliases, author_permission)
     if parsed_event is _GitHubEvent.PUSH:
         sha = event_map.get("after")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
@@ -248,8 +300,8 @@ def select_mode(
         # Post-merge Linux-only test tier. A full matrix per merge queued the
         # org's scarce hosted macOS/windows-11-arm runners (other repos'
         # release smoke jobs waited behind it). The full matrix runs on the
-        # nightly schedule, an exact-SHA candidate dispatch (the only run
-        # release_full_ci_gate.py accepts) and any `ci-full` PR.
+        # nightly schedule and exact-SHA candidate dispatch (the only run
+        # release_full_ci_gate.py accepts).
         return ModeSelection(CiMode.TEST, sha.lower())
     raise ValueError(f"unsupported CI event: {event_name}")
 
@@ -382,7 +434,10 @@ def lookup_current_pull_request(
             ):
                 return None
             current_event = JsonPayload({"number": number, "pull_request": data})
-            select_mode("pull_request", current_event, "")
+            try:
+                select_mode("pull_request", current_event, "")
+            except BannedPrLabelError:
+                return current_event
             return current_event
     except (urllib.error.URLError, OSError, ValueError, TypeError, OverflowError):
         return None
@@ -417,15 +472,19 @@ def main() -> int:
     )
     if args.adapter and not isinstance(adapter, dict):
         raise ValueError("selector adapter must be an object")
-    selection = select_mode(
-        args.event_name,
-        event,
-        args.candidate_sha,
-        author_permission=permission,
-        label_aliases=(
-            label_aliases_from_adapter(adapter) if adapter is not None else None
-        ),
-    )
+    try:
+        selection = select_mode(
+            args.event_name,
+            event,
+            args.candidate_sha,
+            author_permission=permission,
+            label_aliases=(
+                label_aliases_from_adapter(adapter) if adapter is not None else None
+            ),
+        )
+    except BannedPrLabelError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
     mode, sha = selection.mode.value, selection.checkout_sha
     verify_checkout(sha, args.checked_out_sha)
     if not args.github_output:

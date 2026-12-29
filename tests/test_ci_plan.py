@@ -32,6 +32,7 @@ def _inp(
     is_external_pr: bool = False,
     is_draft_pr: bool = False,
     pr_labels: tuple[str, ...] = (),
+    target_scope: object | None = None,
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
@@ -49,6 +50,7 @@ def _inp(
         is_external_pr=is_external_pr,
         is_draft_pr=is_draft_pr,
         pr_labels=pr_labels,
+        target_scope=target_scope,
     )
 
 
@@ -362,6 +364,16 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_signed_lint": False,
         "run_full_e2e": False,
         "run_test_tier": False,
+        "run_e2e_bootstrap": False,
+        "run_linux_gnu_e2e": False,
+        "run_linux_musl_e2e": False,
+        "run_windows_msvc_e2e": False,
+        "run_windows_gnu_e2e": False,
+        "run_macos_e2e": False,
+        "run_wheel_cross": False,
+        "run_pep517_smoke": False,
+        "run_smoke_gates": False,
+        "selector_domains": "",
         "run_macos_recovery_replay": False,
         "run_queue_cache_janitor": False,
         "diff_base_sha": base_sha,
@@ -690,15 +702,27 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         assert "build-linux-x64" in req.required_jobs
         assert "e2e-linux-x64" in req.required_jobs
         assert sched.skip_lint is False
-        assert sched.skip_python_tests is False
+        if mode == "full" or event != "pull_request" or owner_verified != "true":
+            assert sched.skip_python_tests is False
+        else:
+            assert sched.skip_python_tests is True
 
 
-def test_skip_python_tests_only_on_minimal_non_external_attested_pr_or_mq() -> None:
-    """soldr#5634: skip_python_tests requires minimal mode + verified owner/MQ trust,
-    and is ALWAYS False on main push, ci-test, ci-full, external/fork PRs, and unattested PRs."""
+def test_skip_python_tests_decoupled_for_attested_writer_prs_and_closed_elsewhere() -> (
+    None
+):
+    """soldr#5634, #5821: attested writer PRs keep skip_python_tests=True on both
+    minimal and test/target-scoped runs; main push, full mode, schedule, dispatch,
+    external/fork PRs, and unattested PRs ALWAYS keep skip_python_tests=False."""
     assert (
         PLAN.compute_ci_plan(
             _inp(mode="minimal", event="pull_request", owner_verified="true")
+        ).skip_python_tests
+        is True
+    )
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="test", event="pull_request", owner_verified="true")
         ).skip_python_tests
         is True
     )
@@ -717,10 +741,15 @@ def test_skip_python_tests_only_on_minimal_non_external_attested_pr_or_mq() -> N
             owner_verified="true",
             is_external_pr=True,
         ),
+        _inp(
+            mode="test",
+            event="pull_request",
+            owner_verified="true",
+            is_external_pr=True,
+        ),
         _inp(mode="minimal", event="merge_group", gate_skip_lint=False),
         _inp(mode="test", event="push", ref="refs/heads/main", owner_verified="true"),
         _inp(mode="full", event="pull_request", owner_verified="true"),
-        _inp(mode="test", event="pull_request", owner_verified="true"),
         _inp(mode="full", event="schedule", ref="refs/heads/main"),
         _inp(mode="full", event="workflow_dispatch", ref="refs/heads/main"),
         _inp(
@@ -771,7 +800,6 @@ def test_draft_pr_without_opt_in_label_skips_heavy_ci_lanes(
 @pytest.mark.parametrize(
     ("opt_in_label", "mode", "expected_full", "expected_test_tier"),
     [
-        ("ci-full", "full", True, True),
         ("ci-test", "test", False, True),
         ("ci-run-draft", "minimal", False, False),
     ],
@@ -914,25 +942,25 @@ def test_cli_reads_pull_request_draft_and_opt_in_labels_from_event_json(
     assert draft_plan["run_build_linux_x64_mq"] is False
     assert draft_plan["skip_python_tests"] is True
 
-    opt_in_event = tmp_path / "draft_ci_full.json"
+    opt_in_event = tmp_path / "draft_ci_test.json"
     opt_in_event.write_text(
         json.dumps(
             {
                 "action": "labeled",
-                "label": {"name": "ci-full"},
-                "pull_request": {"draft": True, "labels": [{"name": "ci-full"}]},
+                "label": {"name": "ci-test"},
+                "pull_request": {"draft": True, "labels": [{"name": "ci-test"}]},
             }
         ),
         encoding="utf-8",
     )
-    opt_in_out = tmp_path / "draft_ci_full.out"
+    opt_in_out = tmp_path / "draft_ci_test.out"
     assert (
         PLAN.main(
             [
                 "--mode",
-                "full",
+                "test",
                 "--owner-verified",
-                "true",
+                "false",
                 "--docs-only",
                 "false",
                 "--event-name",
@@ -952,7 +980,7 @@ def test_cli_reads_pull_request_draft_and_opt_in_labels_from_event_json(
     )
     assert opt_in_plan["draft_skip"] is False
     assert opt_in_plan["run_build_linux_x64"] is True
-    assert opt_in_plan["run_full_e2e"] is True
+    assert opt_in_plan["run_test_tier"] is True
     assert opt_in_plan["skip_python_tests"] is False
 
 
@@ -1357,3 +1385,276 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
         out_none.read_text(encoding="utf-8").strip().split("=", 1)[1]
     )
     assert none_plan["cache_invalidation_expected"] is False
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_true", "expect_bootstrap", "expected_domains"),
+    [
+        (
+            PLAN.TargetScopePlan(linux_gnu=True, selector_domains=("sysroot",)),
+            {"run_linux_gnu_e2e"},
+            True,
+            "sysroot",
+        ),
+        (
+            PLAN.TargetScopePlan(linux_musl=True, selector_domains=("toolchain",)),
+            {"run_linux_musl_e2e"},
+            True,
+            "toolchain",
+        ),
+        (
+            PLAN.TargetScopePlan(windows_msvc=True, selector_domains=("platform",)),
+            {"run_windows_msvc_e2e"},
+            True,
+            "platform",
+        ),
+        (
+            PLAN.TargetScopePlan(windows_gnu=True, selector_domains=("toolchain",)),
+            {"run_windows_gnu_e2e"},
+            True,
+            "toolchain",
+        ),
+        (
+            PLAN.TargetScopePlan(macos=True, selector_domains=("platform", "sysroot")),
+            {"run_macos_e2e"},
+            True,
+            "platform,sysroot",
+        ),
+        (
+            PLAN.TargetScopePlan(packaging_wheels=True, selector_domains=("wheel",)),
+            {"run_wheel_cross"},
+            True,
+            "wheel",
+        ),
+        (
+            PLAN.TargetScopePlan(pep517=True, selector_domains=("wheel",)),
+            {"run_pep517_smoke"},
+            False,
+            "wheel",
+        ),
+        (
+            PLAN.TargetScopePlan(smoke_gates=True),
+            {"run_smoke_gates"},
+            False,
+            "",
+        ),
+        (
+            PLAN.TargetScopePlan(
+                cross_shared=True, selector_domains=("core", "sysroot")
+            ),
+            {
+                "run_linux_gnu_e2e",
+                "run_linux_musl_e2e",
+                "run_windows_msvc_e2e",
+                "run_windows_gnu_e2e",
+                "run_macos_e2e",
+            },
+            True,
+            "core,sysroot",
+        ),
+    ],
+)
+def test_target_family_routing_schedules_only_affected_family_and_preserves_attestation(
+    scope: object,
+    expected_true: set[str],
+    expect_bootstrap: bool,
+    expected_domains: str,
+) -> None:
+    """soldr#5821: target-scoped attested writer PRs schedule only the affected
+    family, route through serial build-linux-x64 with skip_lint=False (GHA DAG
+    safety, Choice A), and preserve skip_python_tests=True, skip_attested_lint=True,
+    and run_lint_full_steps=False."""
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            owner_verified="true",
+            docs_only=False,
+            rust_changed=False,
+            target_scope=scope,
+        )
+    )
+    all_family_flags = (
+        "run_linux_gnu_e2e",
+        "run_linux_musl_e2e",
+        "run_windows_msvc_e2e",
+        "run_windows_gnu_e2e",
+        "run_macos_e2e",
+        "run_wheel_cross",
+        "run_pep517_smoke",
+        "run_smoke_gates",
+    )
+    for flag in all_family_flags:
+        assert getattr(plan, flag) is (flag in expected_true), flag
+    assert plan.run_e2e_bootstrap is expect_bootstrap
+    assert plan.run_full_e2e is False
+    assert plan.run_build_linux_x64 is True
+    assert plan.run_build_linux_x64_serial is True
+    assert plan.run_build_linux_x64_mq is False
+    # Choice A: preserve DAG safety (lint -> build-linux-x64 -> e2e-*) while
+    # decoupling python-tests + attested Rust lint reuse.
+    assert plan.skip_lint is False
+    assert plan.run_lint is True
+    assert plan.run_lint_full_steps is False
+    assert plan.skip_python_tests is True
+    assert plan.skip_attested_lint is True
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.SUCCESS
+    assert plan.selector_domains == expected_domains
+
+
+@pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
+def test_full_mode_clean_room_enables_all_target_flags_and_disables_all_skips(
+    event: str,
+) -> None:
+    scope = PLAN.TargetScopePlan(linux_gnu=True, selector_domains=("sysroot",))
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode="full",
+            event=event,
+            ref="refs/heads/main",
+            owner_verified="true",
+            target_scope=scope,
+        )
+    )
+    assert plan.run_full_e2e is True
+    assert plan.run_e2e_bootstrap is True
+    assert plan.run_linux_gnu_e2e is True
+    assert plan.run_linux_musl_e2e is True
+    assert plan.run_windows_msvc_e2e is True
+    assert plan.run_windows_gnu_e2e is True
+    assert plan.run_macos_e2e is True
+    assert plan.run_wheel_cross is True
+    assert plan.run_pep517_smoke is True
+    assert plan.run_smoke_gates is True
+    assert plan.selector_domains == ""
+    assert plan.skip_lint is False
+    assert plan.skip_python_tests is False
+    assert plan.skip_attested_lint is False
+
+
+def test_compute_required_job_plan_includes_active_target_family_jobs() -> None:
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset(),
+        mode=PLAN.CiModeKind.MINIMAL,
+        event=PLAN.CiEventKind.PULL_REQUEST,
+        docs_only=False,
+        skip_lint=False,
+        run_build_linux_x64=True,
+        run_e2e_bootstrap=True,
+        run_linux_gnu_e2e=True,
+    )
+    assert req.divergences == ()
+    assert req.host_build_job == "build-linux-x64"
+    assert {
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+        "e2e-linux-x64-gnu-build",
+        "e2e-linux-arm64-build",
+        "e2e-linux-arm64",
+    } <= req.required_jobs
+    assert "e2e-macos-arm64" not in req.required_jobs
+    assert "e2e-windows-x64" not in req.required_jobs
+
+
+def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "action": "synchronize",
+                "pull_request": {
+                    "base": {"sha": "a" * 40},
+                    "head": {"sha": "b" * 40},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        PLAN,
+        "changed_paths_for_event",
+        lambda *_args: ["crates/soldr-cli/src/alsa_sysroot.rs"],
+    )
+
+    out_with = tmp_path / "with_classifier.out"
+    monkeypatch.setattr(
+        PLAN.ci_path_policy,
+        "classify_target_scope",
+        lambda _paths: PLAN.TargetScopePlan(
+            linux_gnu=True, selector_domains=("sysroot",)
+        ),
+        raising=False,
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--owner-verified",
+                "true",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(event),
+                "--github-output",
+                str(out_with),
+            ]
+        )
+        == 0
+    )
+    plan_with = json.loads(
+        dict(
+            line.split("=", 1)
+            for line in out_with.read_text(encoding="utf-8").splitlines()
+        )["plan"]
+    )
+    assert plan_with["run_linux_gnu_e2e"] is True
+    assert plan_with["run_e2e_bootstrap"] is True
+    assert plan_with["run_macos_e2e"] is False
+    assert plan_with["selector_domains"] == "sysroot"
+    assert plan_with["skip_python_tests"] is True
+    assert plan_with["skip_attested_lint"] is True
+    assert plan_with["skip_lint"] is False
+
+    out_without = tmp_path / "without_classifier.out"
+    monkeypatch.delattr(PLAN.ci_path_policy, "classify_target_scope", raising=False)
+    monkeypatch.setattr(
+        PLAN,
+        "select_paths",
+        lambda *_args: PLAN.ci_path_policy.PathSelection(
+            docs_only=False, rust_changed=True, ui_changed=False
+        ),
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--owner-verified",
+                "true",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(event),
+                "--github-output",
+                str(out_without),
+            ]
+        )
+        == 0
+    )
+    plan_without = json.loads(
+        dict(
+            line.split("=", 1)
+            for line in out_without.read_text(encoding="utf-8").splitlines()
+        )["plan"]
+    )
+    assert plan_without["run_linux_gnu_e2e"] is False
+    assert plan_without["run_e2e_bootstrap"] is False
+    assert plan_without["skip_lint"] is True

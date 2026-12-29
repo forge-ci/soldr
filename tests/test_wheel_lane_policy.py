@@ -198,6 +198,15 @@ def test_release_wheel_changes_select_canary(path: str) -> None:
     assert policy.decide_wheel_lane(event_name="pull_request", changed_paths=[path]).run
 
 
+def test_full_mode_explanation_never_references_retired_ci_full_label() -> None:
+    decision = policy.decide_wheel_lane(
+        event_name="pull_request", changed_paths=["README.md"], full=True
+    )
+    assert decision.run is True
+    assert "full mode" in decision.explanation
+    assert "ci-full" not in decision.explanation
+
+
 def test_policy_script_emits_a_json_matrix(tmp_path: Path) -> None:
     # The workflow feeds this straight into fromJSON; a non-JSON value would
     # fail at schedule time, not at test time.
