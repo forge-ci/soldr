@@ -868,7 +868,10 @@ jobs:
       dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
       skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
       headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
-      cache_invalidation_expected: ${{ fromJSON(needs.ci-mode.outputs.plan).cache_invalidation_expected }}
+      # base.sha fallback (`|| false`): PR ci-mode executes ci_plan.py from base.sha,
+      # which may not emit `cache_invalidation_expected` yet; null would fail GHA
+      # boolean workflow_call input validation (soldr#5748).
+      cache_invalidation_expected: ${{ fromJSON(needs.ci-mode.outputs.plan).cache_invalidation_expected || false }}
       # No `source_driver_artifact_name`: under the serial gate the bootstrap
       # producer (e2e-cross-bootstrap-soldr) runs AFTER this job, so its
       # artifact can never exist yet and the opportunistic download only
@@ -894,7 +897,7 @@ jobs:
       dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
       skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
       headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
-      cache_invalidation_expected: ${{ fromJSON(needs.ci-mode.outputs.plan).cache_invalidation_expected }}
+      cache_invalidation_expected: ${{ fromJSON(needs.ci-mode.outputs.plan).cache_invalidation_expected || false }}
 
   pep517-daemon-smoke:
     needs: [ci-mode, build-linux-x64]

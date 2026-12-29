@@ -629,6 +629,10 @@ def test_infra_errors_vs_compiler_probe_errors_and_warmth_exemptions(
     assert snap.cache_invalidation_expected is True
     assert evaluate_compile_cache_budget(snap, cli.policy).exit_code == 1
 
+    # Empty string (e.g. unset/base.sha workflow fallback) parses safely as False.
+    cli_empty = parse_cli_args(["--cache-invalidation-expected", ""])
+    assert cli_empty.cache_invalidation_expected is False
+
 
 def test_derive_cache_warmth_never_depends_on_forge_cache_warm() -> None:
     """soldr#5748: warmth derives strictly from FORGE_CACHE_MODE, FORGE_SEED_ZCCACHE, cache-matched-key."""

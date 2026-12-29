@@ -320,7 +320,7 @@ def build_contract() -> CiWorkflowContract:
             WithInputExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64),
                 "cache_invalidation_expected",
-                cache_invalidation_expected.as_gha(),
+                f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
             ),
             WithInputExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
@@ -340,7 +340,7 @@ def build_contract() -> CiWorkflowContract:
             WithInputExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
                 "cache_invalidation_expected",
-                cache_invalidation_expected.as_gha(),
+                f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
             ),
             WithInputExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64), "run_reld_live_fetch", "true"
