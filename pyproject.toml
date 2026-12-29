@@ -51,9 +51,10 @@ dev = [
     "PyYAML>=6.0,<7",
     "types-PyYAML>=6.0,<7",
     "ruff>=0.12,<0.13",
-    # pyrighter 0.3.0+ fixes the upstream pyright 1.1.414 dot-dir include regression
-    # (forge-ci/pyrighter#9) and enforces anti-hazard typing rules natively.
-    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+    # pyrighter 0.4.0+ enforces opt-out-only anti-hazard rules (KeyboardInterrupt,
+    # subprocess encoding, CLI space-join, test reload, 1.5k/2.0k LOC) and fixes
+    # the --threads worker deadlock on malformed baselines (forge-ci/pyrighter#17).
+    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
     "matplotlib>=3.10,<4",
 ]
 

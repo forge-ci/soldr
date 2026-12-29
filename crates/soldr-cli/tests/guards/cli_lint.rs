@@ -883,7 +883,7 @@ fn python_lint_runs_pyrighter_by_default_and_passes_with_deps_from_pyproject() {
     let no_pyproject_log = run_python_lint(&[]);
     assert!(
         no_pyproject_log.contains(
-            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl pyrighter --threads"
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl pyrighter --threads"
         ),
         "expected default pyrighter without pyproject.toml in uv log:\n{no_pyproject_log}"
     );
@@ -904,7 +904,7 @@ fn python_lint_runs_pyrighter_by_default_and_passes_with_deps_from_pyproject() {
     let explicit_log = run_python_lint(&["python"]);
     assert!(
         explicit_log.contains(
-            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl --with pytest>=8.0 --with PyYAML --with types-PyYAML pyrighter --threads"
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl --with pytest>=8.0 --with PyYAML --with types-PyYAML pyrighter --threads"
         ),
         "expected default pyrighter with explicit --with deps in uv log:\n{explicit_log}"
     );
@@ -920,7 +920,7 @@ fn python_lint_runs_pyrighter_by_default_and_passes_with_deps_from_pyproject() {
     let fallback_log = run_python_lint(&["python"]);
     assert!(
         fallback_log.contains(
-            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl --with pytest>=8.0 --with types-PyYAML>=6.0,<7 pyrighter --threads"
+            "tool run --isolated --from https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl --with pytest>=8.0 --with types-PyYAML>=6.0,<7 pyrighter --threads"
         ),
         "expected fallback pyrighter --with deps in uv log:\n{fallback_log}"
     );
@@ -1055,7 +1055,7 @@ fn python_lint_detects_python_files_by_default_and_honors_opt_outs() {
     assert_eq!(pyrighter_only.status.code(), Some(27), "{pyrighter_only:?}");
     assert!(
         String::from_utf8_lossy(&pyrighter_only.stdout)
-            .contains("pyrighter-0.3.0-py3-none-any.whl"),
+            .contains("pyrighter-0.4.0-py3-none-any.whl"),
         "{pyrighter_only:?}"
     );
 

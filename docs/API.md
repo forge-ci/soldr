@@ -937,7 +937,7 @@ Cargo manifest or `pyproject.toml`. Run just the Python checks with
 Install `uv` on PATH. Soldr runs pinned versions of Ruff and `pyrighter` in
 isolated, cached uv tool environments. Ruff checks code and import order
 and applies Black-compatible formatting. It honors `[tool.ruff]` and
-Git ignore rules. `pyrighter` (default `v0.3.0` universal release wheel) reads
+Git ignore rules. `pyrighter` (default `v0.4.0` universal release wheel) reads
 `pyrightconfig.json`, `[tool.pyrighter]`, or `[tool.basedpyright]` when
 present, and checks the workspace directory directly when no config file
 exists. When `.pyrighter/baseline.json` exists, `pyrighter` runs in
@@ -956,7 +956,7 @@ still report errors.
 [workspace.metadata.soldr.lint.python]
 paths = ["ci", "scripts", "python"] # default: the repo root
 ruff = { check = true, black = true, isort = true, version = "0.12.12" }
-pyrighter = { mode = "all", version = "0.3.0" }
+pyrighter = { mode = "all", version = "0.4.0" }
 ```
 
 Paths are relative to the repo root and explicit paths replace `pyrighter`'s
