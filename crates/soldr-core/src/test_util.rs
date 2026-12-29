@@ -427,8 +427,8 @@ pub fn retry_while_text_file_busy<T>(
     retry_while_text_file_busy_with(ETXTBSY_RETRY_BUDGET, ETXTBSY_RETRY_INTERVAL, attempt)
 }
 
-/// Run `command.output()` for a program that was just materialized by a test
-/// run, retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
+/// Run `command` with captured output for a program that was just materialized
+/// by a test run, retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
 ///
 /// Between another test thread's `fork()` and `exec()` (before `CLOEXEC`
 /// closes descriptors), the child transiently inherits any open write FD held
@@ -437,8 +437,13 @@ pub fn retry_while_text_file_busy<T>(
 /// because rename republishes the same inode still referenced by that write
 /// FD; bounded retry eliminates it. Only `ETXTBSY` is retried — all other
 /// spawn errors return immediately.
+///
+/// Routes through [`crate::platform::wait::output_for`] with a bounded timeout
+/// so no blocking wait is unbounded (soldr#3836).
 pub fn output_staged(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
-    retry_while_text_file_busy(|| command.output())
+    retry_while_text_file_busy(|| {
+        crate::platform::wait::output_for(command, crate::platform::wait::NETWORK_PROBE)
+    })
 }
 
 /// `status()` form of [`output_staged`], for tests that only check the exit
@@ -446,7 +451,9 @@ pub fn output_staged(command: &mut std::process::Command) -> std::io::Result<std
 pub fn status_staged(
     command: &mut std::process::Command,
 ) -> std::io::Result<std::process::ExitStatus> {
-    retry_while_text_file_busy(|| command.status())
+    retry_while_text_file_busy(|| {
+        crate::platform::wait::status_for(command, crate::platform::wait::NETWORK_PROBE)
+    })
 }
 
 #[cfg(test)]
