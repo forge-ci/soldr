@@ -2,12 +2,45 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Protocol
 from unittest.mock import Mock
 
 import pytest
 from conftest import load_script_module
+
+_REPO_ROOT = Path(__file__).parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandOutcome,
+    AsyncDockerClient,
+    AsyncInvocationPlan,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+
+
+def _ok_outcome(
+    returncode: int = 0, stdout: bytes = b"", stderr: bytes = b""
+) -> AsyncCommandOutcome:
+    return AsyncCommandOutcome(
+        reason=TerminationReason.COMPLETED,
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        partial=PartialOutputStatus(
+            stdout=PipeDrainState.COMPLETE,
+            stderr=PipeDrainState.COMPLETE,
+            cleanup=CleanupState.NOT_NEEDED,
+        ),
+        elapsed_secs=0.01,
+    )
 
 
 def load_module():
@@ -563,16 +596,19 @@ def test_debug_trace_retention_uses_explicit_host_copy(
     output_dir = perf_local.debug_trace_output_dir(runner)
     calls: list[list[str]] = []
 
-    def fake_run(
-        argv: list[str], **_kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        argv = list(plan.argv)
         calls.append(argv)
         if argv[:2] == ["docker", "cp"]:
             output_dir.mkdir(parents=True, exist_ok=True)
             (output_dir / "trace.jsonl").write_text("{}\n", encoding="utf-8")
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return _ok_outcome(0)
 
-    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        perf_local,
+        "_make_docker_client",
+        lambda: AsyncDockerClient(transport=fake_transport),
+    )
     perf_local.retain_debug_trace(runner)
 
     assert (output_dir / "trace.jsonl").is_file()
@@ -656,12 +692,18 @@ def test_job_end_removes_runner_volumes_builder_and_image(monkeypatch) -> None:
     runner = perf_local.runner_for(Path("/work/soldr"))
     calls: list[list[str]] = []
 
-    def fake_run(argv, **_kwargs):
-        calls.append(list(argv))
-        return subprocess.CompletedProcess(argv, 0, "", "")
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        argv = list(plan.argv)
+        calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            return _ok_outcome(0, stdout=b"present\n")
+        return _ok_outcome(0)
 
-    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
-    monkeypatch.setattr(perf_local, "docker_output", lambda _args: "present")
+    monkeypatch.setattr(
+        perf_local,
+        "_make_docker_client",
+        lambda: AsyncDockerClient(transport=fake_transport),
+    )
 
     assert perf_local.job_end(runner) == 0
 
@@ -676,12 +718,18 @@ def test_job_end_keeps_going_when_a_step_fails(monkeypatch) -> None:
     runner = perf_local.runner_for(Path("/work/soldr"))
     calls: list[list[str]] = []
 
-    def fake_run(argv, **_kwargs):
-        calls.append(list(argv))
-        return subprocess.CompletedProcess(argv, 1 if "buildx" in argv else 0, "", "")
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        argv = list(plan.argv)
+        calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            return _ok_outcome(0, stdout=b"present\n")
+        return _ok_outcome(1 if "buildx" in argv else 0)
 
-    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
-    monkeypatch.setattr(perf_local, "docker_output", lambda _args: "present")
+    monkeypatch.setattr(
+        perf_local,
+        "_make_docker_client",
+        lambda: AsyncDockerClient(transport=fake_transport),
+    )
 
     assert perf_local.job_end(runner) == 0
     assert ["docker", "image", "rm", "--force", perf_local.IMAGE] in calls

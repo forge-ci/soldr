@@ -29,10 +29,12 @@ from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import
     AsyncCommandStream,
     CancellationToken,
     CleanupState,
+    EnvOverride,
     OutputLimits,
     OutputStream,
     PartialOutputStatus,
     PipeDrainState,
+    StdioMode,
     StreamChunk,
     TerminationReason,
     execute_async,
@@ -50,8 +52,8 @@ _SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(
-        r"\b(?:token|secret|password|private_key|api_key|access_key|id_token)"
-        r"\s*[:=]\s*['\"]?[^\s,'\";}]{4,}['\"]?",
+        r"\b(?:[A-Za-z0-9_]*?(?:token|secret|password|private_key|api_key|access_key|id_token))"
+        r"\s*[:=]\s*['\"]?[^\s,'\";}]{1,}['\"]?",
         re.IGNORECASE,
     ),
 )
@@ -63,6 +65,12 @@ class AsyncToolId(Enum):
     GIT = "git"
     GH = "gh"
     CARGO = "cargo"
+    HOST_PROBE = "host-probe"
+    SOLDR = "soldr"
+    DOCKER = "docker"
+    DOCKER_CLI = "docker-cli"
+    LLVM_NM = "llvm-nm"
+    LLVM_SYMBOLIZER = "llvm-symbolizer"
 
 
 @dataclass(frozen=True)
@@ -76,6 +84,11 @@ class AsyncInvocationPlan:
     policy: AsyncCommandPolicy = field(default_factory=AsyncCommandPolicy)
     deferred_trust_root: Path | None = None
     trust_arg_index: int | None = None
+    stdin_bytes: bytes | None = None
+    stdio_mode: StdioMode = StdioMode.CAPTURE
+    stdout_path: Path | None = None
+    stderr_path: Path | None = None
+    extra_secrets: tuple[str, ...] = ()
 
 
 AsyncCommandTransport = Callable[[AsyncInvocationPlan], Awaitable[AsyncCommandOutcome]]
@@ -170,8 +183,17 @@ async def default_async_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutc
         output_limits=plan.policy.output_limits,
         cancellation=plan.policy.cancellation,
         env_overrides=plan.policy.env_overrides,
+        stdin_data=plan.policy.stdin_data,
     )
-    return await execute_async(resolved.argv, cwd=plan.cwd, policy=adjusted_policy)
+    return await execute_async(
+        resolved.argv,
+        cwd=plan.cwd,
+        policy=adjusted_policy,
+        stdin_bytes=plan.stdin_bytes,
+        stdio_mode=plan.stdio_mode,
+        stdout_path=plan.stdout_path,
+        stderr_path=plan.stderr_path,
+    )
 
 
 async def default_async_stream_transport(
@@ -197,7 +219,11 @@ async def default_async_stream_transport(
         env_overrides=plan.policy.env_overrides,
     )
     return await AsyncCommandStream.spawn(
-        resolved.argv, cwd=plan.cwd, policy=adjusted_policy
+        resolved.argv,
+        cwd=plan.cwd,
+        policy=adjusted_policy,
+        stdin_bytes=plan.stdin_bytes,
+        stdio_mode=plan.stdio_mode,
     )
 
 
@@ -211,10 +237,12 @@ __all__ = [
     "AsyncToolId",
     "CancellationToken",
     "CleanupState",
+    "EnvOverride",
     "OutputLimits",
     "OutputStream",
     "PartialOutputStatus",
     "PipeDrainState",
+    "StdioMode",
     "StreamChunk",
     "TerminationReason",
     "default_async_stream_transport",

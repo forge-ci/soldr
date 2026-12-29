@@ -40,6 +40,7 @@ Results land in `target/winvm-lane/` (JUnit, the nextest log, timings).
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -56,21 +57,28 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- script-relative import
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerErrorKind,
+    AsyncDockerOptions,
+    ContainerName,
     GitClient,
     GitError,
     GitOptions,
     OptionalLocks,
     ProbeDeadline,
     Revision,
+    StdioMode,
 )
 
 # pylint: disable-next=wrong-import-position
 from crate_graph import changed_paths  # noqa: E402 -- script-relative import
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -187,34 +195,41 @@ def _kvm_usable() -> bool:
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
-def find_vm(container: str) -> Vm | None:
-    """The VM's shared folder, SSH port and key, from `docker inspect`."""
-    if shutil.which("docker") is None:
-        return None
+async def find_vm_async(
+    container: str, *, client: AsyncDockerClient | None = None
+) -> Vm | None:
+    """The VM's shared folder, SSH port and key, from `docker container inspect`."""
+    docker = client or AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     log = OUT / "docker-inspect.json"
-    if _run_to_file(["docker", "container", "inspect", container], log) != 0:
+    try:
+        info = await docker.inspect_container(
+            ContainerName(container),
+            explicit_container_subcommand=True,
+            stdout_path=log,
+            stdio_mode=StdioMode.MERGE_STDERR,
+            deadline_secs=30.0,
+        )
+    except AsyncDockerError as exc:
+        if exc.kind is AsyncDockerErrorKind.UNAVAILABLE:
+            return None
+        raise LaneError(str(exc)) from exc
+    if info is None:
         return None
-    info = json.loads(log.read_text(encoding="utf-8"))[0]
-    shared = next(
-        (
-            Path(m["Source"])
-            for m in info.get("Mounts", [])
-            if m.get("Destination") == "/shared"
-        ),
-        None,
-    )
-    bindings = (info.get("HostConfig") or {}).get("PortBindings") or {}
-    ports = bindings.get("22/tcp") or []
-    if shared is None or not ports:
+    shared_raw = info.mount_source("/shared")
+    shared = Path(shared_raw) if shared_raw is not None else None
+    host_port = info.first_host_port("22/tcp")
+    if shared is None or not host_port:
         raise LaneError(
             f"container {container} has no /shared mount or no published 22/tcp"
         )
     key = Path(_env.get(EnvKey.SOLDR_WINVM_SSH_KEY) or shared.parent / "vm_key")
     if not key.is_file():
         raise LaneError(f"SSH key {key} is missing (set SOLDR_WINVM_SSH_KEY)")
-    return Vm(
-        container, shared, key, ports[0]["HostPort"], bool(info["State"]["Running"])
-    )
+    return Vm(container, shared, key, host_port, info.running)
+
+
+def find_vm(container: str) -> Vm | None:
+    return asyncio.run(find_vm_async(container))
 
 
 def ssh_argv(vm: Vm, command: str) -> list[str]:
@@ -510,32 +525,43 @@ def main() -> int:
             flush=True,
         )
         return NOT_APPLICABLE
+    docker = AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     timings = [Timings()]
     started = False
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             boot: Future[float] | None = None
             if not vm.running:
-                if (
-                    _run_to_file(
-                        ["docker", "start", vm.container], OUT / "docker-start.log"
+                start_res = asyncio.run(
+                    docker.start(
+                        ContainerName(vm.container),
+                        stdout_path=OUT / "docker-start.log",
+                        stdio_mode=StdioMode.MERGE_STDERR,
+                        deadline_secs=120.0,
+                        check=False,
                     )
-                    != 0
-                ):
+                )
+                if start_res.returncode != 0:
                     raise LaneError(
                         f"docker start {vm.container} failed: {_tail(OUT / 'docker-start.log', 400)}"
                     )
                 started = True
                 boot = pool.submit(wait_for_ssh, vm)
             return lane(vm, boot, timings)
-    except LaneError as exc:
+    except (LaneError, AsyncDockerError) as exc:
         print(f"winvm lane: {exc}", flush=True)
         return 1
     finally:
         if started:
-            _run_to_file(
-                ["docker", "stop", "--timeout", "120", vm.container],
-                OUT / "docker-stop.log",
+            asyncio.run(
+                docker.stop(
+                    ContainerName(vm.container),
+                    timeout_secs=120,
+                    stdout_path=OUT / "docker-stop.log",
+                    stdio_mode=StdioMode.MERGE_STDERR,
+                    deadline_secs=180.0,
+                    check=False,
+                )
             )
         (OUT / "timings.json").write_text(
             json.dumps(asdict(timings[0]), indent=2) + "\n", encoding="utf-8"

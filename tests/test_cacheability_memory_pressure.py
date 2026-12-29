@@ -229,7 +229,12 @@ def test_the_summary_reads_the_frozen_phase_not_the_open_one(
         tracker.feed("## failure memory pressure\n")
         tracker.feed("## soldr daemon diagnostics\n")
         tracker.feed("## retained diagnostic files\n")
-        return (1, None, None, None)
+        return cacheability.HarnessOutcome(
+            returncode=1,
+            result=None,
+            warm_miss_units=None,
+            first_party=None,
+        )
 
     monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
 
@@ -264,7 +269,12 @@ def test_the_summary_falls_back_to_open_phase_without_diagnostics_sentinel(
         tracker: _PhaseFeedable,
     ) -> Any:
         tracker.feed("## ensure soldr daemon\n")
-        return (1, None, None, None)
+        return cacheability.HarnessOutcome(
+            returncode=1,
+            result=None,
+            warm_miss_units=None,
+            first_party=None,
+        )
 
     monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
 

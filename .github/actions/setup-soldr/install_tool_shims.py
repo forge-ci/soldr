@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import stat
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+from _bootstrap_tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBootstrapToolsClient,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -59,19 +63,20 @@ def parse_requested_tools(value: str) -> list[str]:
     return tools
 
 
-def resolve_tool(tool: str) -> str:
+async def resolve_tool_async(
+    tool: str,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str:
     rustup = shutil.which("rustup")
     if rustup:
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as captured:
-            result = subprocess.run(
-                [rustup, "which", tool],
-                check=False,
-                stdout=captured,
-                timeout=RUSTUP_WHICH_TIMEOUT_SECS,
-            )
-            captured.seek(0)
-            resolved = captured.read().strip()
-        if result.returncode == 0 and resolved:
+        active_client = client or AsyncBootstrapToolsClient()
+        resolved = await active_client.rustup_which(
+            rustup,
+            tool,
+            deadline_secs=float(RUSTUP_WHICH_TIMEOUT_SECS),
+        )
+        if resolved:
             return resolved
 
     path = shutil.which(tool)
@@ -81,6 +86,14 @@ def resolve_tool(tool: str) -> str:
     raise RuntimeError(
         f"setup-soldr could not resolve requested tool shim target: {tool}"
     )
+
+
+def resolve_tool(
+    tool: str,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str:
+    return asyncio.run(resolve_tool_async(tool, client=client))
 
 
 def write_unix_shim(path: Path, soldr_path: str, tool: str) -> None:
@@ -107,10 +120,16 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def install_shims(shim_dir: Path, soldr_path: str, tools: list[str]) -> None:
+async def install_shims_async(
+    shim_dir: Path,
+    soldr_path: str,
+    tools: list[str],
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> None:
     shim_dir.mkdir(parents=True, exist_ok=True)
     for tool in tools:
-        real_tool = resolve_tool(tool)
+        real_tool = await resolve_tool_async(tool, client=client)
         _write_env(tool_env_name(tool), real_tool)
 
         if _is_windows():
@@ -122,14 +141,28 @@ def install_shims(shim_dir: Path, soldr_path: str, tools: list[str]) -> None:
         _write_path(str(shim_dir))
 
 
-def main() -> None:
+def install_shims(
+    shim_dir: Path,
+    soldr_path: str,
+    tools: list[str],
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> None:
+    asyncio.run(install_shims_async(shim_dir, soldr_path, tools, client=client))
+
+
+async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
     tools = parse_requested_tools(_env.get(EnvKey.SETUP_SOLDR_TOOL_SHIMS, "false"))
     if not tools:
         return
 
     soldr_path = _env.require(EnvKey.SETUP_SOLDR_PATH)
     shim_dir = Path(_env.require(EnvKey.SETUP_SOLDR_SHIM_DIR))
-    install_shims(shim_dir, soldr_path, tools)
+    await install_shims_async(shim_dir, soldr_path, tools, client=client)
+
+
+def main(client: AsyncBootstrapToolsClient | None = None) -> None:
+    asyncio.run(main_async(client=client))
 
 
 if __name__ == "__main__":

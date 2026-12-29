@@ -57,10 +57,17 @@ class DiffFilter(Enum):
 
 
 class GitConfigKey(Enum):
-    """Typed Git config keys permitted for automated CI commits."""
+    """Typed Git config keys permitted for automated CI commits & low-mem tuning."""
 
     USER_NAME = "user.name"
     USER_EMAIL = "user.email"
+    CORE_PACKED_GIT_WINDOW_SIZE = "core.packedGitWindowSize"
+    CORE_PACKED_GIT_LIMIT = "core.packedGitLimit"
+    PACK_WINDOW_MEMORY = "pack.windowMemory"
+    CORE_DELTA_BASE_CACHE_LIMIT = "core.deltaBaseCacheLimit"
+    GREP_THREADS = "grep.threads"
+    GC_AUTO = "gc.auto"
+    MAINTENANCE_AUTO = "maintenance.auto"
 
 
 class LsFilesScope(Enum):

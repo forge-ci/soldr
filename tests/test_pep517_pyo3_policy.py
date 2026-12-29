@@ -205,12 +205,21 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertIsNot(child, environment)
 
     def test_wheel_build_prints_default_cache_summary(self) -> None:
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
         calls = []
         build_calls = []
 
-        def fake_run(command, **kwargs):
-            calls.append((command, kwargs))
-            if command[1] == "session-start":
+        async def fake_transport(plan) -> AsyncCommandOutcome:
+            calls.append((list(plan.argv), plan.policy.env))
+            if plan.argv[1] == "session-start":
                 payload = {"command": "session-start", "session_id": "pep517-1"}
             else:
                 payload = {
@@ -222,11 +231,25 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         "time_saved_ms": 1500,
                     },
                 }
-            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=0,
+                stdout=json.dumps(payload).encode("utf-8"),
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
 
+        client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
         with mock.patch.object(self.backend, "_prep_env", return_value={}):
-            with mock.patch.object(self.backend, "run_captured", side_effect=fake_run):
+            with mock.patch.object(
+                self.backend, "_make_soldr_client", return_value=client
+            ):
                 with mock.patch.object(
                     self.backend,
                     "_run_pep517_streaming",
@@ -254,6 +277,15 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         )
 
     def test_verbose_build_prints_full_session_stats(self) -> None:
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
         self.assertEqual(
             self.backend._stats_mode({"PIP_VERBOSE": "1"}),
             self.backend._StatsMode.FULL,
@@ -269,10 +301,10 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             self.backend._StatsMode.SHORT,
         )
 
-        def fake_run(command, **kwargs):
+        async def fake_transport(plan) -> AsyncCommandOutcome:
             payload = (
                 {"command": "session-start", "session_id": "pep517-2"}
-                if command[1] == "session-start"
+                if plan.argv[1] == "session-start"
                 else {
                     "command": "session-end",
                     "stats": {
@@ -282,13 +314,27 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     },
                 }
             )
-            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=0,
+                stdout=json.dumps(payload).encode("utf-8"),
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
 
+        client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
         with mock.patch.object(
             self.backend, "_prep_env", return_value={"SOLDR_PEP517_STATS": "full"}
         ):
-            with mock.patch.object(self.backend, "run_captured", side_effect=fake_run):
+            with mock.patch.object(
+                self.backend, "_make_soldr_client", return_value=client
+            ):
                 with mock.patch.object(self.backend, "_run_pep517_streaming"):
                     with mock.patch.object(
                         self.backend.time, "perf_counter", side_effect=[1.0, 2.0]
@@ -304,21 +350,44 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_failed_wheel_build_ends_session_without_success_summary(
         self,
     ) -> None:
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
         calls = []
         stream = io.StringIO()
 
-        def fake_run(command, **kwargs):
-            calls.append(command)
+        async def fake_transport(plan) -> AsyncCommandOutcome:
+            calls.append(list(plan.argv))
             payload = (
                 {"command": "session-start", "session_id": "pep517-fail"}
-                if command[1] == "session-start"
+                if plan.argv[1] == "session-start"
                 else {"command": "session-end", "stats": {"hits": 0, "misses": 1}}
             )
-            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=0,
+                stdout=json.dumps(payload).encode("utf-8"),
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
 
+        client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
         with mock.patch.object(self.backend, "_prep_env", return_value={}):
-            with mock.patch.object(self.backend, "run_captured", side_effect=fake_run):
+            with mock.patch.object(
+                self.backend, "_make_soldr_client", return_value=client
+            ):
                 with mock.patch.object(
                     self.backend,
                     "_run_pep517_streaming",
@@ -401,19 +470,39 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     self.assertNotIn(".soldr", target.relative_to(selected).parts)
 
     def test_unset_root_follows_selected_official_or_dev_binary(self) -> None:
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
             for name in (".soldr", ".soldr-dev"):
                 selected = base / name
-                completed = subprocess.CompletedProcess(
-                    ["soldr", "version", "--json"],
-                    0,
-                    json.dumps({"root_dir": str(selected)}),
-                    "",
+                outcome = AsyncCommandOutcome(
+                    reason=TerminationReason.COMPLETED,
+                    returncode=0,
+                    stdout=json.dumps({"root_dir": str(selected)}).encode("utf-8"),
+                    stderr=b"",
+                    partial=PartialOutputStatus(
+                        stdout=PipeDrainState.COMPLETE,
+                        stderr=PipeDrainState.COMPLETE,
+                        cleanup=CleanupState.NOT_NEEDED,
+                    ),
+                    elapsed_secs=0.01,
                 )
+
+                async def fake_transport(_plan, _out=outcome) -> AsyncCommandOutcome:
+                    return _out
+
+                client = AsyncSoldrClient(transport=fake_transport)
                 with self.subTest(name=name):
                     with mock.patch.object(
-                        self.backend, "run_captured", return_value=completed
+                        self.backend, "_make_soldr_client", return_value=client
                     ):
                         resolved = self.original_query_soldr_root({"PATH": name})
                     self.assertEqual(resolved, selected)
@@ -430,52 +519,93 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     )
 
     def test_selected_soldr_root_is_probed_once_per_backend_process(self) -> None:
-        selected = Path.cwd() / "selected-soldr"
-        completed = subprocess.CompletedProcess(
-            ["soldr", "version", "--json"],
-            0,
-            json.dumps({"root_dir": str(selected)}),
-            "",
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
         )
+        from soldr._soldr_client import AsyncSoldrClient
+
+        selected = Path.cwd() / "selected-soldr"
+        calls = 0
+
+        async def fake_transport(_plan) -> AsyncCommandOutcome:
+            nonlocal calls
+            calls += 1
+            return AsyncCommandOutcome(
+                reason=TerminationReason.COMPLETED,
+                returncode=0,
+                stdout=json.dumps({"root_dir": str(selected)}).encode("utf-8"),
+                stderr=b"",
+                partial=PartialOutputStatus(
+                    stdout=PipeDrainState.COMPLETE,
+                    stderr=PipeDrainState.COMPLETE,
+                    cleanup=CleanupState.NOT_NEEDED,
+                ),
+                elapsed_secs=0.01,
+            )
+
         environment = {
             "PATH": _env.get(EnvKey.PATH, ""),
             "PATHEXT": _env.get(EnvKey.PATHEXT, ""),
             "HOME": "/same/home",
             "USERPROFILE": "C:/same/home",
         }
-        with mock.patch.object(
-            self.backend, "run_captured", return_value=completed
-        ) as run:
+        client = AsyncSoldrClient(transport=fake_transport)
+        with mock.patch.object(self.backend, "_make_soldr_client", return_value=client):
             first = self.original_query_soldr_root(environment)
             second = self.original_query_soldr_root(dict(environment))
 
         self.assertEqual(first, selected)
         self.assertEqual(second, selected)
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual(calls, 1)
 
     def test_older_dev_binary_root_uses_status_compatibility_payload(self) -> None:
+        from soldr._async_process import (
+            AsyncCommandOutcome,
+            CleanupState,
+            PartialOutputStatus,
+            PipeDrainState,
+            TerminationReason,
+        )
+        from soldr._soldr_client import AsyncSoldrClient
+
         with tempfile.TemporaryDirectory() as raw:
             selected = Path(raw) / ".soldr-dev"
-            responses = [
-                subprocess.CompletedProcess(
-                    ["soldr", "version", "--json"],
-                    0,
-                    json.dumps({"soldr_version": "old"}),
-                    "",
-                ),
-                subprocess.CompletedProcess(
-                    ["soldr", "status", "--json"],
-                    0,
-                    json.dumps({"root_dir": str(selected)}),
-                    "",
-                ),
+            seen_argv: list[tuple[str, ...]] = []
+            payloads = [
+                {"soldr_version": "old"},
+                {"root_dir": str(selected)},
             ]
+
+            async def fake_transport(plan) -> AsyncCommandOutcome:
+                seen_argv.append(plan.argv)
+                payload = payloads[len(seen_argv) - 1]
+                return AsyncCommandOutcome(
+                    reason=TerminationReason.COMPLETED,
+                    returncode=0,
+                    stdout=json.dumps(payload).encode("utf-8"),
+                    stderr=b"",
+                    partial=PartialOutputStatus(
+                        stdout=PipeDrainState.COMPLETE,
+                        stderr=PipeDrainState.COMPLETE,
+                        cleanup=CleanupState.NOT_NEEDED,
+                    ),
+                    elapsed_secs=0.01,
+                )
+
+            client = AsyncSoldrClient(transport=fake_transport)
             with mock.patch.object(
-                self.backend, "run_captured", side_effect=responses
-            ) as run:
+                self.backend, "_make_soldr_client", return_value=client
+            ):
                 resolved = self.original_query_soldr_root({})
         self.assertEqual(resolved, selected)
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(
+            seen_argv,
+            [("soldr", "version", "--json"), ("soldr", "status", "--json")],
+        )
 
     def test_project_maturin_profile_is_not_overridden(self) -> None:
         with mock.patch.object(
@@ -917,34 +1047,34 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertEqual(events[1:], ["hook", "lease-exit"])
 
     def test_build_lease_helper_uses_pipe_lifetime(self) -> None:
-        class FakeProcess:
-            def __init__(self):
-                self.stdin = io.BytesIO()
-                self.stdout = io.BytesIO(b"ready\n")
-                self.stderr = io.BytesIO()
-                self.wait_timeouts = []
-                self.killed = False
+        from soldr._soldr_client import AsyncSoldrClient
 
-            def wait(self, timeout=None):
-                self.wait_timeouts.append(timeout)
-                return 0
+        class FakeLease:
+            def __init__(self) -> None:
+                self.closed = False
+                self.close_timeouts: list[float] = []
 
-            def kill(self):
-                self.killed = True
+            async def close(self, timeout_secs: float = 10.0) -> None:
+                self.closed = True
+                self.close_timeouts.append(timeout_secs)
 
-        process = FakeProcess()
+        lease = FakeLease()
+        captured_plans = []
+
+        async def fake_lease_transport(plan):
+            captured_plans.append(plan)
+            return lease
+
+        client = AsyncSoldrClient(lease_transport=fake_lease_transport)
         environment = {"SOLDR_CACHE_DIR": "/selected/root"}
-        with mock.patch.object(
-            self.backend.subprocess, "Popen", return_value=process
-        ) as popen:
+        with mock.patch.object(self.backend, "_make_soldr_client", return_value=client):
             with self.original_hold_build_lease(environment):
-                self.assertFalse(process.stdin.closed)
-        self.assertTrue(process.stdin.closed)
-        self.assertEqual(process.wait_timeouts, [10])
-        self.assertFalse(process.killed)
-        args, kwargs = popen.call_args
-        self.assertEqual(args[0], ["soldr", "gc", "hold-build-lease"])
-        self.assertEqual(kwargs["env"], environment)
+                self.assertFalse(lease.closed)
+        self.assertTrue(lease.closed)
+        self.assertEqual(lease.close_timeouts, [10.0])
+        self.assertEqual(len(captured_plans), 1)
+        self.assertEqual(captured_plans[0].argv, ("soldr", "gc", "hold-build-lease"))
+        self.assertEqual(captured_plans[0].policy.env, environment)
 
     def test_delegate_profile_setting_overrides_environment_temporarily(self) -> None:
         observed = {}

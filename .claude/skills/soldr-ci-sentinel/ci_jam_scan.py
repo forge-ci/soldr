@@ -20,9 +20,9 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -31,11 +31,26 @@ from enum import Enum
 from pathlib import Path
 from typing import TypeAlias, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
 # pylint: disable=wrong-import-position
-from soldr._process import (
-    run_captured,
-)  # noqa: E402 -- source-relative bootstrap precedes this import
+from _tools import (  # noqa: E402
+    ApiGetJobRequest,
+    ApiListCheckRunAnnotationsRequest,
+    AsyncCommandPolicy,
+    AsyncGhOptions,
+    AsyncGitHubManifest,
+    CheckRunId,
+    ListOpenPrsJsonRequest,
+    ListWorkflowRunsJsonRequest,
+    RepoSlug,
+    TerminationReason,
+)
+
+from soldr._async_process import execute_async  # noqa: E402
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -422,27 +437,31 @@ def verdict_exit_code(verdict: JamVerdict) -> int:
 
 
 def default_runner(args: Sequence[str], timeout: float) -> CommandOutput:
-    """Execute a CLI command with regular-file capture and explicit timeout."""
-    try:
-        proc = run_captured(
-            list(args),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+    """Execute a typed CLI command asynchronously with bounded output and timeout."""
+    outcome = asyncio.run(
+        execute_async(
+            args,
+            policy=AsyncCommandPolicy(deadline_secs=timeout),
         )
-    except subprocess.TimeoutExpired:
+    )
+    stdout = outcome.stdout.decode("utf-8", errors="replace")
+    stderr = outcome.stderr.decode("utf-8", errors="replace")
+    if outcome.reason is TerminationReason.TIMED_OUT:
         return CommandOutput(
             returncode=124,
-            stdout="",
+            stdout=stdout,
             stderr=f"command timed out after {timeout:.1f}s",
         )
-    except OSError as exc:
-        return CommandOutput(returncode=127, stdout="", stderr=str(exc))
+    if outcome.reason is TerminationReason.SPAWN_FAILED:
+        return CommandOutput(
+            returncode=127,
+            stdout=stdout,
+            stderr=outcome.spawn_error or "failed to spawn command",
+        )
     return CommandOutput(
-        returncode=proc.returncode,
-        stdout=proc.stdout or "",
-        stderr=proc.stderr or "",
+        returncode=outcome.returncode if outcome.returncode is not None else 1,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -932,14 +951,16 @@ def _inspect_single_job(
             annotations=(),
             error="missing numeric job_id in check detailsUrl",
         )
-    ann_proc = runner(
-        ["gh", "api", f"repos/{repo}/check-runs/{job.job_id}/annotations"],
-        timeout,
+    manifest = AsyncGitHubManifest(
+        AsyncGhOptions(repo=RepoSlug.parse(repo), deadline_secs=timeout)
     )
-    job_proc = runner(
-        ["gh", "api", f"repos/{repo}/actions/jobs/{job.job_id}"],
-        timeout,
+    job_ref = CheckRunId(job.job_id)
+    ann_plan = manifest.render_read(
+        ApiListCheckRunAnnotationsRequest(check_run_id=job_ref)
     )
+    job_plan = manifest.render_read(ApiGetJobRequest(job_id=job_ref))
+    ann_proc = runner(ann_plan.argv, timeout)
+    job_proc = runner(job_plan.argv, timeout)
     errors: list[str] = []
     annotations: tuple[JobAnnotation, ...] = ()
     failed_steps: tuple[str, ...] = ()
@@ -1007,23 +1028,26 @@ def scan_live(
     prs: tuple[PullRequestSnapshot, ...] = ()
     runs: tuple[WorkflowRunSnapshot, ...] = ()
 
-    pr_proc = runner(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--repo",
-            repo,
-            "--state",
-            "open",
-            "--limit",
-            str(pr_limit),
-            "--json",
-            "number,title,isDraft,headRefName,headRefOid,baseRefName,updatedAt,"
-            "statusCheckRollup,autoMergeRequest",
-        ],
-        timeout,
+    manifest = AsyncGitHubManifest(
+        AsyncGhOptions(repo=RepoSlug.parse(repo), deadline_secs=timeout)
     )
+    pr_plan = manifest.render_read(
+        ListOpenPrsJsonRequest(
+            limit=pr_limit,
+            fields=(
+                "number",
+                "title",
+                "isDraft",
+                "headRefName",
+                "headRefOid",
+                "baseRefName",
+                "updatedAt",
+                "statusCheckRollup",
+                "autoMergeRequest",
+            ),
+        )
+    )
+    pr_proc = runner(pr_plan.argv, timeout)
     if pr_proc.returncode == 0:
         try:
             prs = parse_pr_list_json(pr_proc.stdout)
@@ -1032,22 +1056,22 @@ def scan_live(
     else:
         probe_errors.append(f"gh pr list failed: {pr_proc.stderr.strip()}")
 
-    run_proc = runner(
-        [
-            "gh",
-            "run",
-            "list",
-            "--repo",
-            repo,
-            "--workflow",
-            "CI",
-            "--limit",
-            str(run_limit),
-            "--json",
-            "databaseId,event,headSha,status,conclusion,createdAt,displayTitle",
-        ],
-        timeout,
+    run_plan = manifest.render_read(
+        ListWorkflowRunsJsonRequest(
+            workflow="CI",
+            limit=run_limit,
+            fields=(
+                "databaseId",
+                "event",
+                "headSha",
+                "status",
+                "conclusion",
+                "createdAt",
+                "displayTitle",
+            ),
+        )
     )
+    run_proc = runner(run_plan.argv, timeout)
     if run_proc.returncode == 0:
         try:
             runs = parse_run_list_json(run_proc.stdout)

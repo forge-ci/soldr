@@ -19,7 +19,9 @@ const MANDATORY_RUST_COMPILE_INPUTS: &[&str] = &[
     "contracts/cache-runtime-paths.v1.json",
     "contracts/soldr-cli-json.v1.json",
     "src/soldr/_bundle_bins.py",
-    "src/soldr/_process.py",
+    "src/soldr/_async_process.py",
+    "src/soldr/_soldr_manifest.py",
+    "src/soldr/_soldr_client.py",
     "src/soldr/_env.py",
     "src/soldr/_env_keys.py",
 ];
@@ -154,7 +156,7 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
 }
 
 /// Fail-closed Rust input predicate matching `local-gate.toml` `[gate.lanes.rust]`
-/// and all 4 `wheel_bundle.rs` `include_str!` Python files.
+/// and all 6 `wheel_bundle.rs` `include_str!` Python files.
 pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
     let trimmed = path.trim();
     let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);

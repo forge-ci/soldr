@@ -212,6 +212,7 @@ jobs:
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/prefetch_proof_blobs.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -353,54 +354,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-            python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
+            head_sha="$(python3 .github/scripts/prefetch_proof_blobs.py resolve-head)"
+            python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$head_sha"
           else
-            python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
+            python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA"
           fi
-      # soldr#5609, #5798, #5809: cap git pack/grep memory + disable auto-maintenance,
-      # and batch-prefetch missing `HEAD_SHA` `*.rs` blobs plus base/head
-      # attestation manifests and workflow YAMLs in one promisor pack so
-      # `ci_lint.proof_v3`'s `git grep` and `load_workflows_at` do not trigger
-      # serial HTTPS promisor fetches (>60-200s / OOM) on PR or merge_group.
+      # soldr#5609, #5719, #5798, #5809: reclaim `.ci-head` tmpfs (~11 MiB) once
+      # PY-002/PY-003 has finished, cap git pack/grep memory + disable
+      # auto-maintenance, and batch-prefetch missing `*.rs` blobs plus base/head
+      # attestation manifests and workflow YAMLs in one promisor pack via typed
+      # AsyncGitClient so `ci_lint.proof_v3`'s `git grep` and `load_workflows_at`
+      # do not trigger serial HTTPS promisor fetches (>60-200s / OOM) on PR or
+      # merge_group.
       - name: Reclaim tmpfs and prefetch Rust blobs for proof verification
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-        run: |
-          git config --local core.packedGitWindowSize 1m
-          git config --local core.packedGitLimit 4m
-          git config --local pack.windowMemory 1m
-          git config --local core.deltaBaseCacheLimit 1m
-          git config --local grep.threads 1
-          git config --local gc.auto 0
-          git config --local maintenance.auto false
-          missing="$(
-            {
-              git ls-tree -r "$HEAD_SHA" \
-                | awk '$2 == "blob" && $4 ~ /\.rs$/ {print $3}'
-              git ls-tree -r "$HEAD_SHA" .github/workflows \
-                | awk '$2 == "blob" {print $3}'
-              git ls-tree "$HEAD_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
-                | awk '$2 == "blob" {print $3}'
-              if [ -n "${BASE_SHA:-}" ]; then
-                git ls-tree -r "$BASE_SHA" .github/workflows \
-                  | awk '$2 == "blob" {print $3}'
-                git ls-tree "$BASE_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
-                  | awk '$2 == "blob" {print $3}'
-              fi
-            } \
-              | sort -u \
-              | git --no-lazy-fetch cat-file --batch-check='%(objectname) %(objecttype)' \
-              | awk '$2 == "missing" {print $1}'
-          )"
-          if [ -n "$missing" ]; then
-            printf '%s\n' "$missing" \
-              | git -c fetch.negotiationAlgorithm=noop fetch origin \
-                  --quiet --no-tags --no-write-fetch-head \
-                  --recurse-submodules=no --no-auto-maintenance \
-                  --filter=blob:none --stdin
-          fi
+        run: >-
+          python3 .github/scripts/prefetch_proof_blobs.py prefetch
+          --base-sha "$BASE_SHA"
+          --head-sha "$HEAD_SHA"
+          --reclaim-dir .ci-head
       # Verify PR lint receipts under unified GATE-008 contributor-permission
       # policy (soldr#5579 Phase 3B): same-repo writers may present local
       # stamps; external/fork contributors strictly verify 2-stage OIDC

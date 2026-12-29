@@ -1379,8 +1379,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
       - name: Enable Windows long paths
-        shell: pwsh
-        run: New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -PropertyType DWord -Value 1 -Force | Out-Null; git config --global core.longpaths true
+        uses: ./.github/actions/windows-long-paths
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"

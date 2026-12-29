@@ -48,7 +48,7 @@ def test_watchdog_collects_native_and_async_diagnostics() -> None:
     assert "SOLDR_DAEMON_TOKIO_CONSOLE_PUBLISH_INTERVAL_MS=20" in source
     assert "dylint-cook-diagnostics" in source
     assert "dylint-cook-diagnostics" in workflow
-    assert source.index('"docker",\n            "cp"') < source.index("if returncode:")
+    assert source.index("await docker.cp(") < source.index("if returncode:")
 
 
 def test_acceptance_uses_the_per_checkout_perf_runner_identity() -> None:

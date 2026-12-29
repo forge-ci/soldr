@@ -31,15 +31,25 @@ any binary fails to run inside it.
 from __future__ import annotations
 
 import argparse
-import shutil
+import asyncio
+import shlex
 import sys
 from pathlib import Path
 
-# Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncDockerClient,
+    AsyncDockerError,
+    AsyncDockerErrorKind,
+    BindMount,
+    ContainerPath,
+    DockerPlatform,
+    DockerRunRequest,
+    ImageRef,
 )
 
 # CentOS 7 based, glibc 2.17 -- the exact floor soldr#1060 targets and the
@@ -49,25 +59,46 @@ from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes
 DEFAULT_IMAGE = "quay.io/pypa/manylinux2014_x86_64"
 
 
-def run_smoke(binary: Path, image: str) -> None:
+def _make_client() -> AsyncDockerClient:
+    return AsyncDockerClient()
+
+
+def _smoke_request(binary: Path, image: str) -> DockerRunRequest:
+    mount_target = ContainerPath("/soldr-under-test")
+    return DockerRunRequest(
+        image=ImageRef(image),
+        command=(mount_target.value, "--version"),
+        remove=True,
+        platform=DockerPlatform("linux/amd64"),
+        bind_mounts=(
+            BindMount(
+                source=str(binary.resolve()),
+                target=mount_target,
+                read_only=True,
+            ),
+        ),
+    )
+
+
+async def run_smoke_async(
+    binary: Path,
+    image: str,
+    *,
+    client: AsyncDockerClient | None = None,
+) -> None:
     if not binary.is_file():
         raise SystemExit(f"glibc_container_smoke: no such file: {binary}")
 
-    mount_target = "/soldr-under-test"
-    command = [
-        "docker",
-        "run",
-        "--rm",
-        "--platform",
-        "linux/amd64",
-        "-v",
-        f"{binary.resolve()}:{mount_target}:ro",
-        image,
-        mount_target,
-        "--version",
-    ]
-    print(f"glibc_container_smoke: $ {' '.join(command)}", flush=True)
-    result = run_captured(command, capture_output=True, text=True, check=False)
+    docker = client or _make_client()
+    request = _smoke_request(binary, image)
+    plan = docker.manifest.render(request)
+    print(f"glibc_container_smoke: $ {shlex.join(plan.argv)}", flush=True)
+    try:
+        result = await docker.run(request, deadline_secs=300.0, check=False)
+    except AsyncDockerError as exc:
+        if exc.kind is AsyncDockerErrorKind.UNAVAILABLE:
+            raise SystemExit("glibc_container_smoke: docker is not on PATH") from exc
+        raise SystemExit(f"glibc_container_smoke: {exc}") from exc
     print(result.stdout, end="")
     print(result.stderr, end="", file=sys.stderr)
     if result.returncode != 0:
@@ -91,7 +122,29 @@ def run_smoke(binary: Path, image: str) -> None:
     )
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def run_smoke(
+    binary: Path, image: str, *, client: AsyncDockerClient | None = None
+) -> None:
+    asyncio.run(run_smoke_async(binary, image, client=client))
+
+
+async def _main_async(
+    binaries: list[Path],
+    image: str,
+    *,
+    client: AsyncDockerClient | None = None,
+) -> int:
+    docker = client or _make_client()
+    try:
+        for binary in binaries:
+            await run_smoke_async(binary, image, client=docker)
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--image",
@@ -100,18 +153,7 @@ def main(argv: "list[str] | None" = None) -> int:
     )
     parser.add_argument("binaries", nargs="+", type=Path)
     args = parser.parse_args(argv)
-
-    if shutil.which("docker") is None:
-        print("glibc_container_smoke: docker is not on PATH", file=sys.stderr)
-        return 1
-
-    try:
-        for binary in args.binaries:
-            run_smoke(binary, args.image)
-    except SystemExit as error:
-        print(error, file=sys.stderr)
-        return 1
-    return 0
+    return asyncio.run(_main_async(args.binaries, args.image))
 
 
 if __name__ == "__main__":

@@ -96,6 +96,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
+        ".github/scripts/prefetch_proof_blobs.py",
         *ENV_ADAPTER_FILES,
         *TOOLS_ADAPTER_FILES,
     }
@@ -183,13 +184,26 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
         == "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
     )
     body = str(prep.get("run") or "")
-    assert "core.packedGitLimit 4m" in body
-    assert "maintenance.auto false" in body
-    assert "gc.auto 0" in body
-    assert "--no-lazy-fetch cat-file --batch-check" in body
-    assert "--filter=blob:none --stdin" in body
-    assert ".github/workflows" in body
-    assert "Cargo.toml local-gate.toml ci-attestations.yml" in body
+    assert "python3 .github/scripts/prefetch_proof_blobs.py prefetch" in body
+    assert "--base-sha" in body
+    assert "--head-sha" in body
+    assert "--reclaim-dir .ci-head" in body
+    helper = (REPO_ROOT / ".github" / "scripts" / "prefetch_proof_blobs.py").read_text(
+        encoding="utf-8"
+    )
+    manifest = (REPO_ROOT / "ci" / "_tools" / "async_git_manifest.py").read_text(
+        encoding="utf-8"
+    )
+    assert "CORE_PACKED_GIT_LIMIT" in helper
+    assert "MAINTENANCE_AUTO" in helper
+    assert "GC_AUTO" in helper
+    assert ".github/workflows/" in helper
+    assert "Cargo.toml" in helper
+    assert "local-gate.toml" in helper
+    assert "ci-attestations.yml" in helper
+    assert "--no-lazy-fetch" in manifest
+    assert "--filter=blob:none" in manifest
+    assert "--stdin" in manifest
 
 
 def test_path_selection_script_runs_from_declared_sparse_checkout(

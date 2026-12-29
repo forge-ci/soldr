@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import platform
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -14,6 +14,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -24,7 +25,13 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 # before the import, and the import genuinely cannot move to the top.
 # pylint: disable-next=wrong-import-position
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from zccache_contract import (
+from _bootstrap_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    TarZstdMode,
+)
+from _bootstrap_tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBootstrapToolsClient,
+)
+from zccache_contract import (  # noqa: E402  # pylint: disable=wrong-import-position
     ARCHIVE_EXT,
     CARGO_CHEF_BUNDLED_BINARY,
     CARGO_CHEF_LOCAL_DIR_ENV,
@@ -207,23 +214,25 @@ def _fetch_release(repo: str, version: str) -> Release:
         return _parse_release(json.load(response))
 
 
-def _installed_version(binary_path: Path) -> str | None:
+async def _installed_version_async(
+    binary_path: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str | None:
     if not binary_path.exists():
         return None
-
-    # A daemon inheriting a pipe can keep check_output waiting for EOF.
-    # A regular file has no EOF dependency on descendants.
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as captured:
-        subprocess.run(
-            [str(binary_path), "version", "--json"],
-            stdout=captured,
-            check=True,
-            timeout=30,
-        )
-        captured.seek(0)
-        output = captured.read()
+    active_client = client or AsyncBootstrapToolsClient()
+    output = await active_client.soldr_version_json(binary_path, deadline_secs=30.0)
     payload = json.loads(output)
     return str(payload["soldr_version"])
+
+
+def _installed_version(
+    binary_path: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> str | None:
+    return asyncio.run(_installed_version_async(binary_path, client=client))
 
 
 def _select_asset(release: Release, target: str) -> ReleaseAsset:
@@ -238,7 +247,12 @@ def _select_asset(release: Release, target: str) -> ReleaseAsset:
     )
 
 
-def _extract_archive(archive_path: Path, out_dir: Path) -> None:
+async def _extract_archive_async(
+    archive_path: Path,
+    out_dir: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> None:
     """Extract a .tar.zst archive using the system tar's --zstd flag.
 
     Both GNU tar 1.31+ (Linux) and bsdtar (default on macOS / Windows)
@@ -247,38 +261,34 @@ def _extract_archive(archive_path: Path, out_dir: Path) -> None:
     runners. Last-resort fallback decompresses with the zstd CLI to a
     sibling .tar then untars that.
     """
-
+    active_client = client or AsyncBootstrapToolsClient()
     out_dir.mkdir(parents=True, exist_ok=True)
-    attempts = (
-        ["tar", "--zstd", "-xf", str(archive_path), "-C", str(out_dir)],
-        [
-            "tar",
-            "--use-compress-program=unzstd",
-            "-xf",
-            str(archive_path),
-            "-C",
-            str(out_dir),
-        ],
-    )
-    for cmd in attempts:
-        result = subprocess.run(cmd, check=False, timeout=120)
-        if result.returncode == 0:
+    for mode in (TarZstdMode.FLAG_ZSTD, TarZstdMode.UNZSTD_PROGRAM):
+        outcome = await active_client.extract_tar_zstd(
+            archive_path,
+            out_dir,
+            mode=mode,
+            deadline_secs=120.0,
+            check=False,
+        )
+        if outcome.returncode == 0:
             return
     intermediate = archive_path.with_suffix(archive_path.suffix + ".tar")
-    subprocess.run(
-        ["zstd", "-d", "-o", str(intermediate), str(archive_path)],
-        check=True,
-        timeout=120,
-    )
-    subprocess.run(
-        ["tar", "-xf", str(intermediate), "-C", str(out_dir)],
-        check=True,
-        timeout=120,
-    )
+    await active_client.decompress_zstd(archive_path, intermediate, deadline_secs=120.0)
+    await active_client.extract_tar(intermediate, out_dir, deadline_secs=120.0)
     try:
         intermediate.unlink()
     except OSError:
         pass
+
+
+def _extract_archive(
+    archive_path: Path,
+    out_dir: Path,
+    *,
+    client: AsyncBootstrapToolsClient | None = None,
+) -> None:
+    asyncio.run(_extract_archive_async(archive_path, out_dir, client=client))
 
 
 def _download_file(url: str, destination: Path) -> None:
@@ -315,14 +325,80 @@ def _export_bundle_env(install_dir: Path) -> None:
             fh.write(f"{CARGO_CHEF_LOCAL_DIR_ENV}={install_dir}\n")
 
 
-def main() -> None:  # noqa: C901
+def _mark_executable(path: Path) -> None:
+    if not _is_windows():
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+class _ReleaseManifestDoc(TypedDict, total=False):
+    schema_version: int
+    version: str
+    target: str
+    binaries: list[object]
+    debug_info: list[object]
+
+
+# pyrighter: edge
+def parse_manifest_file(path: Path) -> _ReleaseManifestDoc:
+    loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise RuntimeError(f"release manifest {path} must be a JSON object")
+    return cast(_ReleaseManifestDoc, loaded)
+
+
+def _stage_extracted_bundle(
+    extract_dir: Path,
+    install_dir: Path,
+    *,
+    target: str,
+    binary_name: str,
+    binary_path: Path,
+) -> None:
+    windows = _is_windows()
+    binary_ext = ".exe" if windows else ""
+    manifest_path = _locate_binary(extract_dir, MANIFEST_NAME)
+    manifest = parse_manifest_file(manifest_path)
+    validate_release_manifest(
+        manifest,
+        soldr_target=target,
+        windows=windows,
+        extract_dir=extract_dir,
+    )
+
+    # Stage soldr.
+    source = _locate_binary(extract_dir, binary_name)
+    shutil.copy2(source, binary_path)
+    _mark_executable(binary_path)
+    for entry in soldr_debug_info_entries(manifest):
+        debug_src = _locate_binary(extract_dir, entry.name)
+        shutil.copy2(debug_src, install_dir / entry.name)
+
+    # Stage soldr-owned companion binaries plus bundled crgx and cargo-chef
+    # next to soldr. zccache itself is embedded.
+    soldr_base = "soldr"
+    for base in RELEASE_BUNDLED_BINARIES:
+        if base == soldr_base:
+            continue
+        file_name = f"{base}{binary_ext}"
+        src = _locate_binary(extract_dir, file_name)
+        dst = install_dir / file_name
+        shutil.copy2(src, dst)
+        _mark_executable(dst)
+
+    shutil.copy2(manifest_path, install_dir / MANIFEST_NAME)
+
+
+async def main_async(
+    client: AsyncBootstrapToolsClient | None = None,
+) -> None:
+    active_client = client or AsyncBootstrapToolsClient()
     install_dir = Path(_env.require(EnvKey.SOLDR_INSTALL_DIR))
     install_dir.mkdir(parents=True, exist_ok=True)
-    binary_name = "soldr.exe" if os.name == "nt" else "soldr"
+    binary_name = "soldr.exe" if _is_windows() else "soldr"
     binary_path = install_dir / binary_name
     requested_version = _env.get(EnvKey.SETUP_SOLDR_VERSION, "").strip()
 
-    current = _installed_version(binary_path)
+    current = await _installed_version_async(binary_path, client=active_client)
     if current is not None:
         if not requested_version or _normalize_version(current) == _normalize_version(
             requested_version
@@ -341,81 +417,20 @@ def main() -> None:  # noqa: C901
     asset = _select_asset(release, target)
     asset_name, download_url = asset.name, str(asset.download_url)
     tag_name = release.tag_name
-    binary_ext = ".exe" if os.name == "nt" else ""
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         archive_path = tmp_dir / asset_name
         extract_dir = tmp_dir / "extract"
         _download_file(download_url, archive_path)
-        _extract_archive(archive_path, extract_dir)
-
-        manifest_path = _locate_binary(extract_dir, MANIFEST_NAME)
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        validate_release_manifest(
-            manifest,
-            soldr_target=target,
-            windows=os.name == "nt",
-            extract_dir=extract_dir,
+        await _extract_archive_async(archive_path, extract_dir, client=active_client)
+        _stage_extracted_bundle(
+            extract_dir,
+            install_dir,
+            target=target,
+            binary_name=binary_name,
+            binary_path=binary_path,
         )
-
-        # Stage soldr.
-        source = _locate_binary(extract_dir, binary_name)
-        shutil.copy2(source, binary_path)
-        if os.name != "nt":
-            binary_path.chmod(
-                binary_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-            )
-        for entry in soldr_debug_info_entries(manifest):
-            debug_src = _locate_binary(extract_dir, entry.name)
-            shutil.copy2(debug_src, install_dir / entry.name)
-
-        # Stage soldr-owned companion binaries next to soldr. zccache
-        # itself is embedded; there is no standalone zccache binary to copy.
-        companion_bases = (
-            base
-            for base in RELEASE_BUNDLED_BINARIES
-            if base not in {"soldr", CRGX_BUNDLED_BINARY, CARGO_CHEF_BUNDLED_BINARY}
-        )
-        for base in companion_bases:
-            file_name = f"{base}{binary_ext}"
-            companion_src = _locate_binary(extract_dir, file_name)
-            companion_dst = install_dir / file_name
-            shutil.copy2(companion_src, companion_dst)
-            if os.name != "nt":
-                companion_dst.chmod(
-                    companion_dst.stat().st_mode
-                    | stat.S_IXUSR
-                    | stat.S_IXGRP
-                    | stat.S_IXOTH,
-                )
-
-        # Stage the bundled crgx next to soldr so the install dir
-        # also doubles as SOLDR_CRGX_LOCAL_DIR for `soldr crgx ...`.
-        crgx_file_name = f"{CRGX_BUNDLED_BINARY}{binary_ext}"
-        crgx_src = _locate_binary(extract_dir, crgx_file_name)
-        crgx_dst = install_dir / crgx_file_name
-        shutil.copy2(crgx_src, crgx_dst)
-        if os.name != "nt":
-            crgx_dst.chmod(
-                crgx_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH,
-            )
-
-        # Stage bundled cargo-chef next to soldr so the install dir also
-        # doubles as SOLDR_CARGO_CHEF_LOCAL_DIR for `soldr cook`.
-        cargo_chef_file_name = f"{CARGO_CHEF_BUNDLED_BINARY}{binary_ext}"
-        cargo_chef_src = _locate_binary(extract_dir, cargo_chef_file_name)
-        cargo_chef_dst = install_dir / cargo_chef_file_name
-        shutil.copy2(cargo_chef_src, cargo_chef_dst)
-        if os.name != "nt":
-            cargo_chef_dst.chmod(
-                cargo_chef_dst.stat().st_mode
-                | stat.S_IXUSR
-                | stat.S_IXGRP
-                | stat.S_IXOTH,
-            )
-
-        shutil.copy2(manifest_path, install_dir / MANIFEST_NAME)
 
     _export_bundle_env(install_dir)
 
@@ -425,8 +440,12 @@ def main() -> None:  # noqa: C901
             fh.write(f"installed_version={tag_name}\n")
 
 
+def main(client: AsyncBootstrapToolsClient | None = None) -> None:
+    asyncio.run(main_async(client=client))
+
+
 if __name__ == "__main__":
     try:
         main()
-    except (RuntimeError, urllib.error.URLError, subprocess.CalledProcessError) as exc:
+    except (RuntimeError, urllib.error.URLError) as exc:
         sys.exit(str(exc))

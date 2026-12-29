@@ -82,6 +82,12 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = _SCRIPT_DIR.parents[1]
 DEFAULT_BASELINE = REPO_ROOT / "ci" / "no-cache-baseline.json"
 SELF_REL = ".github/scripts/no_cache_ratchet.py"
+THIRD_PARTY_MANIFEST_RELS: frozenset[str] = frozenset(
+    {
+        # Sealed Docker CLI manifest: renders `docker build --no-cache`, never soldr.
+        "ci/_tools/async_docker_manifest.py",
+    }
+)
 
 EXCLUDED_DIRS: frozenset[str] = frozenset({"_vender", "target", ".venv", "__pycache__"})
 TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "fixtures"})
@@ -489,6 +495,8 @@ def _scan_line(rel_posix: str, lineno: int, raw_line: str) -> list[Hit]:
 
 def scan_source(rel_posix: str, source: str, kind: FileKind) -> tuple[Hit, ...]:
     """Scan one file's text for disallowed `--no-cache` / `SOLDR_CACHE_ENABLED=0` hits."""
+    if rel_posix in THIRD_PARTY_MANIFEST_RELS:
+        return ()
     if "--no-cache" not in source and "SOLDR_CACHE_ENABLED" not in source:
         return ()
 

@@ -1,4 +1,4 @@
-"""Guard bench/dylint_perf.py's import of ci/perf_local.py.
+"""Guard bench/dylint_perf.py's import of ci/perf_local.py and direct Docker argv.
 
 dylint_perf.py loads perf_local by path. A module loaded that way must be
 registered in sys.modules *before* exec_module, because @dataclass resolves
@@ -9,19 +9,55 @@ annotations through sys.modules[cls.__module__]. perf_local grew a frozen
 
 and broke the benchmark harness on main. The unit tests for perf_local were
 updated at the time; this loader was missed, so pin it separately.
+
+Also verifies soldr#5720: DockerRunner invokes `/target/debug/soldr` directly
+via `AsyncBenchClient` with zero inline `sh -c` wrapper.
 """
 
 from __future__ import annotations
 
-import subprocess
+import asyncio
+import sys
 from pathlib import Path
 
 from conftest import load_script_module
 
+ROOT = Path(__file__).parents[1]
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBenchClient,
+    AsyncCommandOutcome,
+    AsyncInvocationPlan,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+
 
 def load_dylint_perf():
-    path = Path(__file__).parents[1] / "bench" / "dylint_perf.py"
+    path = ROOT / "bench" / "dylint_perf.py"
     return load_script_module(path, "dylint_perf_under_test")
+
+
+def _ok_outcome(
+    stdout: bytes = b"", stderr: bytes = b"", *, returncode: int = 0
+) -> AsyncCommandOutcome:
+    return AsyncCommandOutcome(
+        reason=TerminationReason.COMPLETED,
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        partial=PartialOutputStatus(
+            stdout=PipeDrainState.COMPLETE,
+            stderr=PipeDrainState.COMPLETE,
+            cleanup=CleanupState.NOT_NEEDED,
+        ),
+        elapsed_secs=0.01,
+    )
 
 
 def test_load_perf_local_survives_dataclass_annotation_resolution() -> None:
@@ -34,77 +70,69 @@ def test_load_perf_local_survives_dataclass_annotation_resolution() -> None:
     assert runner.container.startswith(perf_local.CONTAINER_PREFIX)
 
 
-def test_docker_runner_targets_the_per_root_container(monkeypatch) -> None:
-    """DockerRunner must resolve the container the way perf_local names it.
-
-    #1835 made runners per-checkout-root and dropped the module-level
-    `CONTAINER` constant, but dylint_perf.py kept reading `perf_local.CONTAINER`
-    -- an AttributeError the moment any command ran. Intercept subprocess.run
-    so the argv `_exec` really builds is asserted, and a rename on either side
-    fails here instead of at benchmark time.
-    """
+def test_docker_runner_targets_the_per_root_container_without_shell() -> None:
+    """DockerRunner resolves the per-root container and executes `/target/debug/soldr`
+    directly via `docker exec` (no `sh -c` shell wrapper)."""
     dylint_perf = load_dylint_perf()
     perf_local = dylint_perf.load_perf_local()
 
-    # The real repo root, because container_workdir() resolves the fixture
-    # directory relative to it.
     source_root = Path(dylint_perf.REPO_ROOT)
-    runner = dylint_perf.DockerRunner(perf_local, source_root)
     expected = perf_local.runner_for(source_root).container
 
-    seen: list[list[str]] = []
+    seen: list[tuple[str, ...]] = []
 
-    def fake_run(command, **kwargs):
-        seen.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        seen.append(plan.argv)
+        return _ok_outcome()
 
-    monkeypatch.setattr(dylint_perf.subprocess, "run", fake_run)
-    runner.run(["soldr", "cargo", "dylint"])
+    runner = dylint_perf.DockerRunner(
+        perf_local, source_root, client=AsyncBenchClient(transport=fake_transport)
+    )
+    asyncio.run(runner.run_dylint())
 
     assert len(seen) == 1
     command = seen[0]
-    assert command[:2] == ["docker", "exec"]
+    assert command[:2] == ("docker", "exec")
+    assert "sh" not in command
+    assert "-c" not in command
     assert expected in command, f"container {expected!r} missing from {command!r}"
-    # `docker exec ... -w <workdir> <container> sh -c '<path prefix>' sh <argv...>`
     at = command.index(expected)
     assert command[at - 1] == runner.container_fixture_dir
-    # The argv survives the PATH wrapper unmodified, at the tail.
-    assert command[-3:] == ["soldr", "cargo", "dylint"]
-    # ...and the wrapper is what puts the container-built soldr on PATH,
-    # which is the whole reason `soldr cargo dylint` resolves at all.
-    assert any(dylint_perf.SOLDR_BIN_DIR in part for part in command[at:])
+    assert command[at + 1 :] == (
+        f"{dylint_perf.SOLDR_BIN_DIR}/soldr",
+        "cargo",
+        "dylint",
+        "--all",
+        "--workspace",
+    )
 
 
 def test_main_drives_a_full_docker_bench_without_api_drift(monkeypatch) -> None:
-    """Run main() with only the subprocess layer faked.
-
-    The two call-site regressions above were each found by *running* the
-    benchmark, not by a test -- and a third (`ensure_runner` taking a `Runner`
-    rather than a source-root `Path` since #1835) survived the first repair
-    because the tests only poked at individual helpers.
-
-    So exercise the real wiring: everything in perf_local runs for real, and
-    only `subprocess.run` and `ensure_image` are stubbed. Any future signature
-    drift across the dylint_perf <-> perf_local boundary fails here.
-    """
+    """Run main() with perf_local AsyncDockerClient and AsyncCommandTransport stubbed."""
     dylint_perf = load_dylint_perf()
     perf_local = dylint_perf.load_perf_local()
 
-    def fake_run(command, **kwargs):
-        # `docker inspect <container>` with no --format is the existence probe;
-        # a non-zero exit means "absent", which sends ensure_runner down the
-        # create-volumes-and-container path. Returning 0 with empty stdout
-        # instead would make it json.loads("").
-        if "inspect" in command and "--format" not in command:
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+    async def fake_docker_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if plan.operation == "inspect" and "--format" not in plan.argv:
+            return _ok_outcome(returncode=1)
+        return _ok_outcome()
+
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        assert "sh" not in plan.argv and "-c" not in plan.argv
+        if plan.operation == "docker_soldr_status":
+            return _ok_outcome(stdout=b"root dir: /root/.soldr\n")
+        return _ok_outcome()
+
+    from _tools import AsyncDockerClient
 
     monkeypatch.setattr(dylint_perf.shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(perf_local, "shared_source_root", lambda root: root)
     monkeypatch.setattr(perf_local, "ensure_image", lambda _root: "sha256:test-image")
-    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
-    monkeypatch.setattr(dylint_perf.subprocess, "run", fake_run)
-    # load_perf_local() is called inside main(); hand back the instance we
-    # already patched rather than a pristine second import.
+    monkeypatch.setattr(
+        perf_local,
+        "_make_docker_client",
+        lambda: AsyncDockerClient(transport=fake_docker_transport),
+    )
     monkeypatch.setattr(dylint_perf, "load_perf_local", lambda: perf_local)
 
-    assert dylint_perf.main([]) == 0
+    assert dylint_perf.main([], transport=fake_transport) == 0

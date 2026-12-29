@@ -28,7 +28,6 @@
     ".github/workflows/setup-soldr-action.yml": 1,
     "ci/cli_partition.py": 2,
     "ci/cxx_stdlib_pin_acceptance.sh": 1,
-    "ci/win_wheel_local.py": 1,
     "crates/soldr-cli-build/src/tools/soldr/manifest.rs": 2,
     "crates/soldr-cli/src/broker_spawn_allowlist.rs": 1,
     "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs": 1,

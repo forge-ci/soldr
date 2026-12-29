@@ -210,6 +210,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: universal2-payload
@@ -229,10 +232,10 @@ jobs:
           du -h share/workspace.tar.gz
           # cargo-nextest ships as a universal Mach-O, so the same file runs on
           # either slice; the guest is x86_64.
-          curl -fsSL -o nextest.tar.gz \
-            https://get.nexte.st/latest/mac
-          tar -xzf nextest.tar.gz -C share cargo-nextest
-          chmod +x share/cargo-nextest
+          python3 .github/scripts/fetch_catalogued_nextest.py \
+            --target x86_64-apple-darwin \
+            --version latest \
+            --output-dir share
           ls -lh share/
 
       - name: Boot macOS x86_64 and exercise the universal2 binary

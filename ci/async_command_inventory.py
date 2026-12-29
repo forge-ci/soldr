@@ -174,6 +174,8 @@ def _classify_rust(rel: str) -> SurfaceCategory:
 def _classify_python(rel: str) -> SurfaceCategory:
     if rel.startswith("src/"):
         return SurfaceCategory.PYTHON_PACKAGE
+    if rel.startswith("bench/"):
+        return SurfaceCategory.PYTHON_CI_SCRIPTS
     if rel.startswith("tests/") or "/test_" in rel:
         return SurfaceCategory.PYTHON_TESTS
     if rel.startswith(("ci/", ".github/", "tools/", ".claude/")):
@@ -244,7 +246,16 @@ def collect_inventory(root: Path = ROOT) -> list[InventoryFinding]:
         for path in sorted(crates_dir.rglob("*.rs")):
             findings.extend(_scan_rust_file(root, path))
 
-    for sub in ("src", "ci", ".github/scripts", ".github/actions", "tests", "tools"):
+    for sub in (
+        "src",
+        "ci",
+        ".github/scripts",
+        ".github/actions",
+        "tests",
+        "tools",
+        "bench",
+        ".claude",
+    ):
         base = root / sub
         if not base.is_dir():
             continue

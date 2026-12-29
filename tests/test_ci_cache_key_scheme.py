@@ -67,7 +67,7 @@ def test_perf_cold_warm_key_stays_purgeable() -> None:
     suffix = re.search(r"^\s*DEMO_CACHE_SUFFIX:\s*(\S+)\s*$", text, re.MULTILINE)
     assert suffix, "perf-cold-warm.yml no longer defines DEMO_CACHE_SUFFIX"
     marker = suffix.group(1)
-    assert 'contains(\\"${DEMO_CACHE_SUFFIX}\\")' in text, (
+    assert 'purge_actions_caches.py --key-contains "${DEMO_CACHE_SUFFIX}"' in text, (
         "the purge job no longer selects caches by DEMO_CACHE_SUFFIX; "
         "re-check that the rust-cache key below is still reachable by it"
     )

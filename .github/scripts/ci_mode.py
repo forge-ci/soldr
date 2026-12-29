@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import sys
@@ -25,7 +26,15 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 # Resolve the adapter from the same reviewed checkout as this policy.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -454,9 +463,14 @@ def main() -> int:
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--candidate-sha", default="")
     parser.add_argument("--adapter", type=Path)
-    parser.add_argument("--checked-out-sha", required=True)
+    parser.add_argument("--checked-out-sha", default="")
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     args = parser.parse_args()
+    checked_out_sha = args.checked_out_sha
+    if not checked_out_sha:
+        checked_out_sha = asyncio.run(
+            AsyncGitClient(Path.cwd()).resolve_commit(Revision("HEAD"))
+        ).value
     event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     permission = (
         lookup_author_permission(
@@ -486,7 +500,7 @@ def main() -> int:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
     mode, sha = selection.mode.value, selection.checkout_sha
-    verify_checkout(sha, args.checked_out_sha)
+    verify_checkout(sha, checked_out_sha)
     if not args.github_output:
         raise ValueError("GITHUB_OUTPUT is required")
     with Path(args.github_output).open("a", encoding="utf-8") as output:

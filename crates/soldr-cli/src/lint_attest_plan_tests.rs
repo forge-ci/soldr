@@ -439,7 +439,9 @@ fn red_modifying_any_wheel_bundle_embedded_python_or_rust_never_hits_unchanged()
     let host = "x86_64-unknown-linux-gnu";
     for sensitive in [
         "src/soldr/_bundle_bins.py",
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
         "crates/soldr-cli/src/lib.rs",
@@ -928,7 +930,9 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
     for sensitive in [
         "crates/soldr-cli/src/lib.rs",
         "src/soldr/_bundle_bins.py",
-        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_soldr_manifest.py",
+        "src/soldr/_soldr_client.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ] {

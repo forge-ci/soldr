@@ -165,60 +165,24 @@ jobs:
     if: ${{ fromJSON(needs.plan.outputs.plan || '{}').run_cold }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/purge_actions_caches.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+            src/soldr/_async_process.py
+            ci/_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Delete prior perf-cold-warm cache entries
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          # Enumerate every cache entry on this repo whose key
-          # carries our suffix; delete them one by one. Listing is
-          # paginated so the loop survives large runners' cache
-          # histories.
-          mapfile -t cache_keys < <(
-            gh api -H "Accept: application/vnd.github+json" \
-              "/repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100" \
-              --paginate \
-              --jq ".actions_caches[] | select(.key | contains(\"${DEMO_CACHE_SUFFIX}\")) | .key" \
-              | sort -u
-          )
-
-          if [ "${#cache_keys[@]}" -eq 0 ]; then
-            echo "No ${DEMO_CACHE_SUFFIX} caches found (clean slate)."
-            exit 0
-          fi
-
-          {
-            echo "### Purged demo caches"
-            echo
-            echo "| Cache ID | Ref | Key |"
-            echo "| --- | --- | --- |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          deleted=0
-          for key in "${cache_keys[@]}"; do
-            while read -r row; do
-              [ -z "$row" ] && continue
-              id="${row%%$'\t'*}"
-              rest="${row#*$'\t'}"
-              ref="${rest%%$'\t'*}"
-              k="${rest#*$'\t'}"
-              echo "Deleting cache ${id} (ref=${ref}): ${k}"
-              if gh api --method DELETE \
-                   -H "Accept: application/vnd.github+json" \
-                   "/repos/${GITHUB_REPOSITORY}/actions/caches/${id}"; then
-                echo "| ${id} | \`${ref}\` | \`${k}\` |" >> "$GITHUB_STEP_SUMMARY"
-                deleted=$((deleted + 1))
-              fi
-            done < <(
-              gh api -H "Accept: application/vnd.github+json" \
-                "/repos/${GITHUB_REPOSITORY}/actions/caches?key=${key}&per_page=50" \
-                --jq '.actions_caches[] | "\(.id)\t\(.ref)\t\(.key)"' || true
-            )
-          done
-
-          echo "Deleted ${deleted} cache entries across ${#cache_keys[@]} unique keys."
+        run: python3 .github/scripts/purge_actions_caches.py --key-contains "${DEMO_CACHE_SUFFIX}"
 
   cold-build:
     # Cold build of the demo fixture, uncached by construction, so it is the

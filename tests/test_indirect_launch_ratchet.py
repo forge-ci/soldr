@@ -157,7 +157,55 @@ def test_bidirectional_ratchet_enforces_both_directions() -> None:
     assert len(shrunk.stale) == 2
 
 
+def test_blindspot_surfaces_red_to_green_in_indirect_launch_ratchet(
+    tmp_path: Path,
+) -> None:
+    """soldr#5720: extensionless `push`, `bench/` (incl. `test_darwin_symbols.py`),
+    and `.claude/skills/` are scanned and fail RED on indirect launches / os.execvpe."""
+    assert GUARD.is_python_production_file("bench/test_darwin_symbols.py") is True
+    assert GUARD.is_python_production_file(".github/scripts/test_demo.py") is False
+
+    push_file = tmp_path / "push"
+    push_file.write_text(
+        'import os\nos.execvpe("uv", ["uv", "--version"], {})\n',
+        encoding="utf-8",
+    )
+    bench_dir = tmp_path / "bench"
+    bench_dir.mkdir()
+    bench_parent = bench_dir / "parent_cache_bench.py"
+    bench_parent.write_text(
+        'run_captured(["powershell", "-NoProfile", "-Command", "Get-Date"])\n',
+        encoding="utf-8",
+    )
+    bench_darwin = bench_dir / "test_darwin_symbols.py"
+    bench_darwin.write_text(
+        'run_streaming("probe", ["sh", "-c", "echo hi"])\n',
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    skill_file = skill_dir / "helper.py"
+    skill_file.write_text(
+        'import subprocess\nsubprocess.run(["bash", "-c", "true"])\n',
+        encoding="utf-8",
+    )
+
+    findings = GUARD.collect_repo_findings(tmp_path)
+    by_path = {item.path: item.kind for item in findings}
+    assert by_path["push"] is GUARD.FindingKind.PY_OS_INDIRECT
+    assert by_path["bench/parent_cache_bench.py"] is GUARD.FindingKind.PY_INDIRECT_ARGV
+    assert by_path["bench/test_darwin_symbols.py"] is GUARD.FindingKind.PY_INDIRECT_ARGV
+    assert (
+        by_path[".claude/skills/demo/helper.py"] is GUARD.FindingKind.PY_INDIRECT_ARGV
+    )
+
+    for clean_path in (push_file, bench_parent, bench_darwin, skill_file):
+        clean_path.write_text("# migrated to typed async client\n", encoding="utf-8")
+    assert GUARD.collect_repo_findings(tmp_path) == []
+
+
 def test_live_repo_passes_indirect_launch_and_manifest_guard() -> None:
+    assert ".github/actions/setup-soldr" in GUARD.PY_PRODUCTION_DIRS
     assert GUARD.PY_INDIRECT_BASELINE == {}
     assert GUARD.RUST_INDIRECT_BASELINE == {}
     assert GUARD.RUST_RAW_GIT_BASELINE == {}

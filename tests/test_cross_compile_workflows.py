@@ -575,24 +575,28 @@ def test_cross_workflow_bootstraps_toolchain_dependencies_through_soldr() -> Non
 def test_catalogue_download_consumers_require_sha256_metadata() -> None:
     cross = (WORKFLOWS / "cross-compile-all-targets.yml").read_text(encoding="utf-8")
     baseline = (WORKFLOWS / "baseline-zero-deps.yml").read_text(encoding="utf-8")
-    fetch = (REPO_ROOT / ".github" / "scripts" / "fetch_or_build_tool.sh").read_text(
+    zigbuild = (
+        REPO_ROOT / ".github" / "scripts" / "prefetch_zigbuild_toolchain.py"
+    ).read_text(encoding="utf-8")
+    fetch = (REPO_ROOT / ".github" / "scripts" / "fetch_or_build_tool.py").read_text(
         encoding="utf-8"
     )
     downloader = (
         REPO_ROOT / ".github" / "scripts" / "download_catalogued_asset.py"
     ).read_text(encoding="utf-8")
 
-    assert "--json cargo-zigbuild" in baseline
+    assert "prefetch_zigbuild_toolchain.py" in baseline
+    assert "download_catalogued_asset.download_verified" in zigbuild
+    assert 'tool="cargo-zigbuild"' in zigbuild
     helper_invocations = [
         line
         for line in cross.splitlines()
-        if line.strip().startswith(".github/scripts/fetch_or_build_tool.sh")
+        if "fetch_or_build_tool.py" in line
+        and line.strip().startswith("python3 .github/scripts/fetch_or_build_tool.py")
     ]
     assert len(helper_invocations) == 4
-    assert "download_catalogued_asset.py" in baseline
-    assert "download_catalogued_asset.py" in fetch
-    assert 'asset_url="verified"' in fetch
-    assert "-> $asset_url" not in fetch
+    assert "download_catalogued_asset.download_verified" in fetch
+    assert "sha256 verified" in fetch
     assert "sha256 mismatch" in downloader
     assert 'metadata.get("parts")' in downloader
 
@@ -840,7 +844,7 @@ def test_production_cross_workflows_do_not_select_legacy_backends() -> None:
         WORKFLOWS / "cross-compile-all-targets.yml",
         WORKFLOWS / "_ci-cross-build-linux.yml",
     ]
-    helper = REPO_ROOT / ".github" / "scripts" / "fetch_or_build_tool.sh"
+    helper = REPO_ROOT / ".github" / "scripts" / "fetch_or_build_tool.py"
     forbidden = [
         "matrix.tool",
         "make_zig_cc_wrappers.sh",
@@ -865,7 +869,7 @@ def test_production_cross_workflows_do_not_select_legacy_backends() -> None:
         if not line.lstrip().startswith("#")
     )
     helper_selectors = re.findall(
-        r"fetch_or_build_tool\.sh\s*\\\s*\n"
+        r"fetch_or_build_tool\.py\s*\\\s*\n"
         r"\s*\S+\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+(\S+)",
         cross_all_executable,
     )
