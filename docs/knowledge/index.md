@@ -14,6 +14,7 @@ Durable engineering traps, architectural precedents, and the automated checks th
 ## Concepts
 
 <!-- concepts: generated, `ci-lint agent-docs --fix` writes this list -->
+- [CI Jam Retrospective & Proactive Sentinel Skill](ci-jam-sentinel-retrospective.md) — Why 28/31 PRs jammed behind repeating failures, three prevention strategies, and the soldr-ci-sentinel watchdog.
 - [Concurrency-Group Collisions Across Workflows](concurrency-group-collisions-across-workflows.md) — Why shared concurrency groups, inherited workflow_call names, and ref-only main keys silently cancel live CI runs with 0 log lines
 - [Decentralized Agent Docs & OKF Knowledge Bundle (GEN-044)](decentralized-agent-docs.md) — Keep root AGENTS.md under 16 KiB / 300 lines so critical rules never fall below harness truncation folds
 - [Dylint Driver Eviction & Nightly Concurrency Traps](dylint-driver-eviction-and-nightly-concurrency.md) — Why Dylint nightlies come only from lint libraries, why target/dylint/tests is never cached, and how driver pins stay race-free
