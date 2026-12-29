@@ -158,11 +158,13 @@ one blessed build surface:
 
 `x86_64-apple-darwin` is supported for local, CI, and release cross-builds.
 Official Intel and Apple Silicon macOS archives and PyPI wheels are built on
-Linux through this blessed path. Opt-in `ci-full` and exact-SHA release
-validation replay them on hosted `macos-15-intel` and `macos-15` runners,
-including installation and import of the shipped wheels. Ordinary PR/main
-validation does not allocate hosted macOS runners. The separate Intel macOS
-Recovery-guest replay remains available as an advisory diagnostic lane.
+Linux through this blessed path. Nightly `schedule` sweeps, exact-SHA release
+validation (`workflow_dispatch`), and ad-hoc `target-replay.yml` dispatches
+replay them on hosted `macos-15-intel` and `macos-15` runners, including
+installation and import of the shipped wheels. Trusted PRs and `merge_group`
+validation do not allocate hosted macOS runners (`ci-full` is banned on PRs).
+The separate Intel macOS Recovery-guest replay remains available as an advisory
+diagnostic lane.
 
 PyPI wheels cross-built this way must be `abi3-py310` PyO3 extensions — the
 fleet-wide policy, and the only ABI `soldr wheel` supports without a

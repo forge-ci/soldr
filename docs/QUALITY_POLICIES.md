@@ -14,7 +14,7 @@ Red `main`, a wedged merge queue, or a red `Auto Release` is **never** backgroun
 2. **Halt feature PRs when the pipeline is red:** when `main` CI or `Auto Release` is red, stop feature work and fix the pipeline first. Never normalize a failing `main` lane as *"rerun before blaming the PR."*
 3. **Inspect annotations on silent failures:** on any 0-line, `cancelled`, or `startup_failure` job, read `/repos/forge-ci/soldr/check-runs/<id>/annotations` before speculating or retrying — GitHub Actions puts YAML/expression/concurrency errors in annotations rather than step logs.
 4. **Sibling-sweep before merging:** whenever a bug class surfaces (concurrency-group race, YAML expression bug, missing `EnvKey`, SQLite open-in-loop, path-length failure), grep every workflow/crate for sibling occurrences and fix them in the same sweep.
-5. **Break flake loops early (`GEN-041`/`GEN-042`):** do not serially rerun slow workflows on expired Signal leases; query recent runs via `ghd`/`gh`, diagnose root cause, prove RED -> GREEN locally, and ship a focused unblocker on routine CI (never `ci-full` unless required by platform/release scope).
+5. **Break flake loops early (`GEN-041`/`GEN-042`):** do not serially rerun slow workflows on expired Signal leases; query recent runs via `ghd`/`gh`, diagnose root cause, prove RED -> GREEN locally, and ship a focused unblocker on routine CI (never apply `ci-full` — it is banned on PRs; use deterministic path/target-scoped routing or `target-replay.yml` for ad-hoc single-target checks).
 
 See [`docs/knowledge/self-hosting-stop-the-line.md`](knowledge/self-hosting-stop-the-line.md).
 

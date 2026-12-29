@@ -23,9 +23,17 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
 
 - **`ci.yml`** — The single pull-request and `merge_group` entry point, plus
   `push` to `main`, nightly full matrix (`schedule`), and exact-SHA release
-  validation (`workflow_dispatch` with `candidate_sha`). Calls `ci-pre.yml`
-  with `run-janitor: false`, evaluates `ci_mode.py` + `ci_plan.py`, and emits
-  the required `CI summary` check. See [`docs/CI_MODES.md`](../../docs/CI_MODES.md).
+  validation (`workflow_dispatch` with `candidate_sha`). Trusted PRs and
+  `merge_group` run minimal (`Lint` + Linux x64 `soldr ci-test`) plus
+  deterministic path/target-scoped cells (`ci-full` is banned/rejected fail-closed
+  on PRs); the full matrix runs only on `push` to `main`, nightly `schedule`,
+  untrusted external-author PRs, and exact-SHA release `workflow_dispatch`.
+  Calls `ci-pre.yml` with `run-janitor: false`, evaluates `ci_mode.py` +
+  `ci_plan.py`, and emits the required `CI summary` check. See
+  [`docs/CI_MODES.md`](../../docs/CI_MODES.md).
+- **`target-replay.yml`** — Manual `workflow_dispatch` workflow for ad-hoc
+  single-target cross-build and native replay on a branch or commit (replaces
+  the banned `ci-full` PR label for targeted platform verification).
 - **`auto-release.yml`** — Dispatch-only release workflow (`workflow_dispatch`,
   driven by `ci/release.py`). Enforces `full_ci_gate` (`CI full <sha>`), builds
   or promotes all targets + sdist, runs native macOS/Windows smokes, publishes
@@ -47,11 +55,12 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
   smoke and cook-size gate workflows called from `ci.yml` in full mode and
   available via manual dispatch.
 
-## Scheduled Workflows (12)
+## Scheduled Workflows (13)
 
 | Workflow | Cron (UTC) | Purpose |
 |---|---|---|
 | `cache-budget.yml` | `17 1,7,13,19 * * *` | Six-hourly Actions cache janitor & budget enforcement |
+| `release-watchdog.yml` | `0 */6 * * *`, `0 6 * * 0` | Six-hourly CB-6 release blackout / 48h patch-lease watchdog & weekly dry-run release-planner canary |
 | `benchmark-stats.yml` | `17 3 * * *` | Nightly benchmark metrics rollup |
 | `macos-recovery-replay.yml` | `23 3 * * *` | Nightly macOS x64 Recovery guest replay (also PR label `macos-replay`) |
 | `perf-matrix.yml` | `23 4 * * *` | Nightly cold/warm performance matrix (see `PERF.md`) |

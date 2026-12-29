@@ -19,23 +19,32 @@ succeeded on their candidate. Live external-PR proof and shared fleet adoption
 are tracked in [setup-soldr#523](https://github.com/zackees/setup-soldr/issues/523).
 External full runs are reported separately from the trusted routine compute budget.
 
-Add the `ci-test` label to run the extended Linux x64 target E2E cell and
-the macOS ARM64 archive replay on a hosted `macos-15` runner. Remove it to
+Add the `ci-test` label to run the extended Linux x64 target E2E cell
+(Linux-only; it does not allocate hosted macOS runners). Remove it to
 return to minimal coverage on the same PR head SHA. This does not run the
 complete platform matrix.
 
-Add the `ci-full` label to a pull request when it changes platform-sensitive
-code, cross-target behavior, the toolchain, sysroots, wheels, target execution,
-or release packaging. Label add/remove and new commits recompute the mode for
-the PR head SHA. `ci-full` takes precedence over the older `fast-build` label
-and `ci-test` and path-based Windows/wheel policies. Full mode runs every CI
-target in `ci/canonical-targets.json` and the platform smoke jobs. `Full
-coverage` fails when a required job is skipped, failed, cancelled, or missing.
-It also rejects a supported target with no execution job. Full mode replays
-the macOS x64 archive on hosted `macos-15-intel` and the ARM64 archive on
-hosted `macos-15`. These runner allocations occur for explicit labels, external-author full
-validation, or exact-SHA release validation. Trusted unlabeled PRs and `merge_group`
-runs remain Mac-free.
+### `ci-full` PR Ban Policy
+
+The `ci-full` PR label is **banned and rejected (fail closed)** on pull
+requests. Applying `ci-full` to a PR does not opt into the full matrix;
+instead, `ci_mode.py` / `ci_plan.py` fails the PR until the label is removed.
+Trusted PRs and `merge_group` entries rely on local/remote proofing
+(`./push` / `Ci-Proof:`) plus deterministic path/target-scoped routing
+(running `Lint` + Linux x64 `soldr ci-test` and only the target-scoped cells
+implicated by changed paths). For ad-hoc single-target verification on a
+branch or commit, dispatch `.github/workflows/target-replay.yml`
+(`workflow_dispatch`).
+
+Full mode runs every CI target in `ci/canonical-targets.json` and the platform
+smoke jobs, including replaying the macOS x64 archive on hosted
+`macos-15-intel` and the ARM64 archive on hosted `macos-15`. `Full coverage`
+fails when a required job is skipped, failed, cancelled, or missing, and
+rejects any supported target with no execution job. Full-matrix and hosted
+macOS runner allocations occur only for nightly `schedule` sweeps, `push` to
+`main`, untrusted external-author PR validation, or exact-SHA release
+`workflow_dispatch` (`candidate_sha`). Trusted PRs and `merge_group` runs
+remain Mac-free.
 
 For a release candidate, dispatch `CI` with `candidate_sha` set to its full
 40-character commit SHA (normally through `ci/release.py start`). The mode job
@@ -120,10 +129,11 @@ permission observations. The summary uploads an attempt-specific
 `fleet-ci-summary/v1` diagnostic report with both contract digests, identity,
 permission class, outcomes, and failures.
 
-Both `ci-test` and `ci-full` override documentation-only host/lint skips, so the
-extended tier can actually execute its declared extra tests. Minimal docs-only
-PRs require the documentation lint and a successful path-selection decision.
-Informational reld probes remain advisory and are not declared merge gates.
+The `ci-test` label overrides documentation-only host/lint skips on trusted PRs
+so the extended Linux tier can execute its declared extra tests (`ci-full` is
+banned on PRs and fails closed). Minimal docs-only PRs require the
+documentation lint and a successful path-selection decision. Informational
+reld probes remain advisory and are not declared merge gates.
 
 Active repository ruleset `25877035` on `forge-ci/soldr` requires pull requests
 to land through the **merge queue** with `CI summary` green.
@@ -165,13 +175,16 @@ See [`QUALITY_POLICIES.md`](QUALITY_POLICIES.md) and
 
 ## Fast merge queue: deferred full matrix
 
-`pull_request` (without `ci-full`) and `merge_group` runs select `minimal`:
-`Lint` plus `Linux x64` (the host `soldr ci-test` suite). The merge queue
-(ruleset `25877035`) builds and merges up to five entries per group. The full
-matrix — every cross-build and target-run, wine, wheels, PEP 517 daemon smoke,
-cook size, setup-soldr smoke, reld live fetches and `Full coverage` — runs on
-every push to `main`, nightly (`schedule`), candidate `workflow_dispatch`, and
-on any PR labelled `ci-full`.
+Trusted `pull_request` and `merge_group` runs select `minimal` (with
+deterministic path/target-scoped cells when relevant paths change): `Lint`
+plus `Linux x64` (the host `soldr ci-test` suite); applying `ci-full` on a PR
+is banned and fails closed. The merge queue (ruleset `25877035`) builds and
+merges up to five entries per group. The full matrix — every cross-build and
+target-run, wine, wheels, PEP 517 daemon smoke, cook size, setup-soldr smoke,
+reld live fetches and `Full coverage` — runs on every push to `main`, nightly
+(`schedule`), exact-SHA candidate `workflow_dispatch`, and untrusted
+external-author PRs. For ad-hoc single-target validation, dispatch
+`target-replay.yml`.
 
 The single required context is `CI summary`. Besides the tier contract it
 lists every job of its own run attempt through the Actions API and fails on any
