@@ -286,7 +286,10 @@ mod imp {
             io::ErrorKind::Unsupported
                 | io::ErrorKind::CrossesDevices
                 | io::ErrorKind::InvalidInput
-        )
+        ) || err
+            .raw_os_error()
+            .and_then(soldr_platform::fs::contention::classify_reflink_raw_os_error)
+            .is_some()
     }
 
     /// Structured extent-sharing stamp persisted under `<store>/seen/`.

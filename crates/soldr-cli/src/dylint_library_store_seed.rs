@@ -76,12 +76,13 @@ pub(super) fn classify_reflink_error(error: &std::io::Error) -> ReflinkErrorClas
     if error.kind() == std::io::ErrorKind::InvalidInput {
         return ReflinkErrorClass::IneligibleFile;
     }
-    // Belt-and-suspenders POSIX errno classification without platform `#[cfg]`:
-    // Linux EOPNOTSUPP=95, macOS ENOTSUP=45, POSIX EXDEV=18, POSIX EINVAL=22.
-    match error.raw_os_error() {
-        Some(95 | 45 | 18) => ReflinkErrorClass::UnsupportedOnVolume,
-        Some(22) => ReflinkErrorClass::IneligibleFile,
-        _ => ReflinkErrorClass::Transient,
+    use soldr_platform::fs::contention::{classify_reflink_raw_os_error, ReflinkRawError};
+    match error.raw_os_error().and_then(classify_reflink_raw_os_error) {
+        Some(ReflinkRawError::UnsupportedFilesystem | ReflinkRawError::CrossFilesystem) => {
+            ReflinkErrorClass::UnsupportedOnVolume
+        }
+        Some(ReflinkRawError::NocowMismatch) => ReflinkErrorClass::IneligibleFile,
+        None => ReflinkErrorClass::Transient,
     }
 }
 
