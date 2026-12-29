@@ -7,7 +7,7 @@
 /// Native commands own route registration; true callbacks never enter here.
 pub(crate) fn run_native_compiler(raw_args: &[String]) -> Result<i32, crate::core::SoldrError> {
     if crate::cache_lib::cache_enabled_in_current_process()
-        && !crate::wrapper::is_non_cacheable_rustc(raw_args)
+        && !crate::wrapper::is_non_cacheable_rustc_for_current_env(raw_args)
     {
         crate::soldr_main::start_daemon_route(crate::soldr_main::DAEMON_START_ROUTE_BUDGET)?;
     }

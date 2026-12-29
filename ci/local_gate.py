@@ -60,7 +60,6 @@ fails -- as a bounded tail, with the complete output persisted under
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import secrets
@@ -87,6 +86,10 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RefSpec,
     RemoteName,
     Revision,
+)
+from crate_graph import (  # noqa: E402  # pylint: disable=wrong-import-position
+    resolve_merge_group_base_sha,
+    resolve_push_before_sha,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -314,6 +317,7 @@ def script(name: str, *extra: str) -> tuple[str, ...]:
 
 
 def checks(base: str | None = None) -> list[Check]:
+    explicit_base = base
     base = base or _base_ref()
     lint = [
         # Must compare against the MERGE BASE, not the base tip. A branch
@@ -657,7 +661,11 @@ def checks(base: str | None = None) -> list[Check]:
         ),
         Check(
             "Clippy and Dylint for all declared targets",
-            (*PY, "python", "ci/push_rust_lint.py"),
+            (
+                (*PY, "python", "ci/push_rust_lint.py", "--base-ref", explicit_base)
+                if explicit_base is not None
+                else (*PY, "python", "ci/push_rust_lint.py")
+            ),
             Lane.RUST,
             exclusive=True,
         ),
@@ -1161,32 +1169,6 @@ def report_results(
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
-def _merge_group_base_sha() -> str | None:
-    """Resolve the merge-queue base SHA from BASE_SHA or GITHUB_EVENT_PATH (soldr#5554)."""
-    env_base = _env.get(EnvKey.BASE_SHA, "").strip()
-    if env_base:
-        return env_base
-    event_path = _env.get(EnvKey.GITHUB_EVENT_PATH, "").strip()
-    if not event_path:
-        return None
-    path = Path(event_path)
-    if not path.is_file():
-        return None
-    try:
-        payload: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    merge_group = cast(dict[str, object], payload).get("merge_group")
-    if not isinstance(merge_group, dict):
-        return None
-    base_sha = cast(dict[str, object], merge_group).get("base_sha")
-    if isinstance(base_sha, str) and base_sha.strip():
-        return base_sha.strip()
-    return None
-
-
 def lint_base(
     base_ref: str | None,
     *,
@@ -1194,6 +1176,8 @@ def lint_base(
     event: GitHubEvent = GitHubEvent.NONE,
 ) -> str | None:
     if signed_main:
+        if before := resolve_push_before_sha(ROOT):
+            return before
         try:
             return GitClient(ROOT).rev_parse(Revision("HEAD^"))
         except GitError as exc:
@@ -1203,13 +1187,27 @@ def lint_base(
     if event is GitHubEvent.MERGE_GROUP:
         # soldr#5554: never drop diff ratchets on merge_group; compare against
         # the merge-queue base SHA (or HEAD^ fallback) before landing on main.
-        if merge_base := _merge_group_base_sha():
+        if merge_base := resolve_merge_group_base_sha():
             return merge_base
         try:
             return GitClient(ROOT).rev_parse(Revision("HEAD^"))
         except GitError:
             return "HEAD~1"
     return None
+
+
+_EXCLUSIVE_SUMMARY_PREFIXES = ("push_rust_lint:", "cross dylint:", "rust lint:")
+
+
+def _print_exclusive_pass_summary(output: str) -> None:
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(_EXCLUSIVE_SUMMARY_PREFIXES) or (
+            line.startswith(("clippy ", "dylint ")) and ": exit " in line
+        ):
+            print(f"  {line}", flush=True)
 
 
 def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None:
@@ -1233,6 +1231,8 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
             else "FAIL"
         )
         print(f"{status} {result.seconds:6.1f}s  {check.name}", flush=True)
+        if result.code == 0:
+            _print_exclusive_pass_summary(result.output)
         if _not_applicable(result):
             print(
                 f"      {result.output.strip().splitlines()[-1] if result.output.strip() else ''}"

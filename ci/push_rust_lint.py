@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import re
@@ -27,9 +28,15 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from _tools import GitClient  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    Revision,
+)
 from crate_graph import (  # noqa: E402  # pylint: disable=wrong-import-position
+    BaseRefConfig,
     changed_paths,
+    resolve_push_before_sha,
 )
 from cross_dylint import (  # noqa: E402  # pylint: disable=wrong-import-position
     dylint_target_flags,
@@ -490,18 +497,130 @@ def select_checks(
     )
 
 
-def _available_memory_bytes() -> int | None:
-    """Read Linux MemAvailable when available so `resolve_parallelism` applies
-    the same 4 GiB-per-worker floor as `lint_steps_parallel.rs` (soldr#4778)."""
-    meminfo = Path("/proc/meminfo")
-    if not meminfo.is_file():
-        return None
-    for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-        if line.startswith("MemAvailable:"):
-            parts = line.split()
-            if len(parts) >= 2 and parts[1].isdigit():
-                return int(parts[1]) * 1024
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
+_PROC_SELF_CGROUP = Path("/proc/self/cgroup")
+_PROC_SELF_MOUNTINFO = Path("/proc/self/mountinfo")
+_DYLINT_BASE_MEMORY_BYTES = 6 * 1024**3
+_DYLINT_STEP_MEMORY_BYTES = 5 * 1024**3
+
+
+# stringly: edge
+def _parse_cgroup_v2_rel_path(membership: str) -> str | None:
+    for line in membership.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
+            return parts[2].strip()
     return None
+
+
+def _controlling_cgroup_v2_dir() -> Path | None:
+    """Resolve this process's controlling cgroup-v2 directory on Linux."""
+    try:
+        membership = _PROC_SELF_CGROUP.read_text(encoding="utf-8", errors="ignore")
+        mountinfo = _PROC_SELF_MOUNTINFO.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return _CGROUP_ROOT if _CGROUP_ROOT.is_dir() else None
+    rel_path = _parse_cgroup_v2_rel_path(membership)
+    mount_point: Path | None = None
+    mount_root = "/"
+    for line in mountinfo.splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            continue
+        after_parts = after.split()
+        before_parts = before.split()
+        if after_parts[:1] == ["cgroup2"] and len(before_parts) >= 5:
+            mount_root = before_parts[3]
+            mount_point = Path(before_parts[4])
+            break
+    if mount_point is None:
+        return _CGROUP_ROOT if _CGROUP_ROOT.is_dir() else None
+    if not rel_path or rel_path == "/":
+        return mount_point
+    trimmed = rel_path
+    if mount_root != "/" and trimmed.startswith(mount_root):
+        trimmed = trimmed[len(mount_root) :]
+    candidate = mount_point / trimmed.lstrip("/")
+    return candidate if candidate.is_dir() else mount_point
+
+
+# stringly: edge
+def _parse_cgroup_cpu_max(raw: str) -> int | None:
+    """Parse Linux cgroup v2 `cpu.max` (`<quota> <period>`) into whole CPUs."""
+    parts = raw.strip().split()
+    if len(parts) < 2 or parts[0] == "max":
+        return None
+    if not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    quota = int(parts[0])
+    period = int(parts[1])
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
+def _cgroup_cpu_quota_cpus(cgroup_dir: Path | None = None) -> int | None:
+    root = cgroup_dir if cgroup_dir is not None else _controlling_cgroup_v2_dir()
+    if root is None:
+        return None
+    cpu_max = root / "cpu.max"
+    try:
+        return _parse_cgroup_cpu_max(cpu_max.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+# stringly: edge
+def _parse_cgroup_limit_bytes(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned or cleaned == "max" or not cleaned.isdigit():
+        return None
+    return int(cleaned)
+
+
+def _cgroup_available_memory_bytes(cgroup_dir: Path | None = None) -> int | None:
+    """Return remaining cgroup v2 memory headroom, or None when unbounded."""
+    root = cgroup_dir if cgroup_dir is not None else _controlling_cgroup_v2_dir()
+    if root is None:
+        return None
+    try:
+        limit = _parse_cgroup_limit_bytes(
+            (root / "memory.max").read_text(encoding="utf-8")
+        )
+        if limit is None:
+            return None
+        raw_cur = (root / "memory.current").read_text(encoding="utf-8").strip()
+        if not raw_cur.isdigit():
+            return None
+        return max(0, limit - int(raw_cur))
+    except OSError:
+        return None
+
+
+def _effective_cpu_count() -> int:
+    """Host CPU count clamped by Linux cgroup v2 CPU quota when present."""
+    raw = os.cpu_count() or 4
+    quota = _cgroup_cpu_quota_cpus()
+    if quota is not None:
+        return max(1, min(raw, quota))
+    return raw
+
+
+def _available_memory_bytes() -> int | None:
+    """Read Linux MemAvailable clamped by cgroup v2 memory headroom (soldr#4778, #5798)."""
+    host_avail: int | None = None
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    host_avail = int(parts[1]) * 1024
+                    break
+    cgroup_avail = _cgroup_available_memory_bytes()
+    if host_avail is not None and cgroup_avail is not None:
+        return min(host_avail, cgroup_avail)
+    return cgroup_avail if cgroup_avail is not None else host_avail
 
 
 def resolve_parallelism(check_count: int) -> int:
@@ -510,15 +629,34 @@ def resolve_parallelism(check_count: int) -> int:
     raw = _env.get(EnvKey.SOLDR_LINT_PARALLELISM, "").strip()
     if raw.isdigit() and int(raw) > 0:
         return min(int(raw), check_count)
-    cpus = os.cpu_count() or 4
+    cpus = _effective_cpu_count()
     if cpus < 4:
         return 1
-    # soldr#4778: drop the static `min(6, (cpus + 1) // 3)` cap; match
-    # `lint_steps_parallel::compute_lint_parallelism` by bounding only on
-    # available memory (4 GiB/worker) while daemon IPC admission governs CPU.
+    # soldr#4778, #5798: bound concurrent Cargo processes by available memory
+    # (4 GiB/worker) and effective cgroup CPU quota (4 CPUs/Cargo) so 16-vCPU
+    # CI containers do not launch 16 concurrent Cargo stampedes (67% CFS
+    # throttling), while 64-vCPU hosts keep full fan-out.
     available = _available_memory_bytes()
     mem_cap = max(1, available // (4 * 1024**3)) if available is not None else 2
-    return max(1, min(check_count, mem_cap))
+    cpu_cap = max(2, cpus // 4)
+    return max(1, min(check_count, mem_cap, cpu_cap))
+
+
+def resolve_dylint_concurrency(
+    *,
+    workers: int,
+    cpus: int,
+    available_memory_bytes: int | None,
+) -> int:
+    """Bound simultaneous Dylint checks (mirroring `lint_memory.rs`, soldr#5798)."""
+    workers = max(1, workers)
+    cpu_cap = max(1, cpus // 8)
+    if available_memory_bytes is None:
+        mem_cap = 1
+    else:
+        usable = max(0, available_memory_bytes - _DYLINT_BASE_MEMORY_BYTES)
+        mem_cap = max(1, usable // _DYLINT_STEP_MEMORY_BYTES)
+    return max(1, min(workers, cpu_cap, mem_cap))
 
 
 def check_env_overrides(
@@ -601,7 +739,7 @@ class CrossTargetConcurrencyInput:
         )
         return cls(
             workers=workers,
-            cpu_count=os.cpu_count() or 4,
+            cpu_count=_effective_cpu_count(),
             available_disk_bytes=_available_disk_bytes(base_target_dir),
             is_ci=_is_ci_env(env),
             is_forge_dell=is_forge_dell,
@@ -797,6 +935,7 @@ def _run_one(
     cancel: threading.Event,
     print_lock: threading.Lock,
     cross_target_sem: threading.BoundedSemaphore | None = None,
+    dylint_sem: threading.BoundedSemaphore | None = None,
 ) -> RustLintResult:
     if cancel.is_set():
         return RustLintResult(check, 0, 0.0, "")
@@ -813,11 +952,15 @@ def _run_one(
         else None
     )
     prune_targets = ephemeral_dir is not None and prune_lint_targets_enabled(base_env)
+    acquired_dylint = False
     acquired_sem = False
-    if ephemeral_dir is not None and cross_target_sem is not None:
-        cross_target_sem.acquire()
-        acquired_sem = True
+    if check.tool is LintTool.DYLINT and dylint_sem is not None:
+        dylint_sem.acquire()
+        acquired_dylint = True
     try:
+        if ephemeral_dir is not None and cross_target_sem is not None:
+            cross_target_sem.acquire()
+            acquired_sem = True
         if cancel.is_set():
             return RustLintResult(check, 0, 0.0, "")
         return _execute_check(check, overrides, base_env, cancel, print_lock)
@@ -828,6 +971,8 @@ def _run_one(
             _prune_ephemeral_target_dir(base_target_dir, ephemeral_dir, print_lock)
         if acquired_sem and cross_target_sem is not None:
             cross_target_sem.release()
+        if acquired_dylint and dylint_sem is not None:
+            dylint_sem.release()
 
 
 _PREPARE_SOLDR_BIN = "soldr"
@@ -900,8 +1045,14 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     max_cross_targets = resolve_cross_target_concurrency(
         workers, base_target_dir, base_env
     )
+    max_dylint = resolve_dylint_concurrency(
+        workers=workers,
+        cpus=_effective_cpu_count(),
+        available_memory_bytes=_available_memory_bytes(),
+    )
     prune_targets = prune_lint_targets_enabled(base_env)
     cross_target_sem = threading.BoundedSemaphore(max_cross_targets)
+    dylint_sem = threading.BoundedSemaphore(max_dylint)
     cancel = threading.Event()
     print_lock = threading.Lock()
     offline = _env.flag(EnvKey.CARGO_NET_OFFLINE, base_env)
@@ -912,7 +1063,8 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     )
     print(
         f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}, "
-        f"max_cross_targets={max_cross_targets}, prune_targets={prune_targets}",
+        f"max_cross_targets={max_cross_targets}, max_dylint={max_dylint}, "
+        f"prune_targets={prune_targets}",
         flush=True,
     )
     first_failure = 0
@@ -932,6 +1084,7 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
                 cancel,
                 print_lock,
                 cross_target_sem,
+                dylint_sem,
             )
 
         if offline or not prep_targets:
@@ -1135,7 +1288,43 @@ def _declared_targets(manifest_path: Path) -> list[str]:
     return targets
 
 
-def run_rust_lint() -> int:
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help="git base ref or commit SHA used to compute changed paths (soldr#5798)",
+    )
+    return parser
+
+
+def _resolve_effective_base_ref(explicit: str | None) -> str | None:
+    cleaned = explicit.strip() if explicit else ""
+    if cleaned:
+        return cleaned
+    if (
+        _env.flag(EnvKey.SOLDR_SIGNED_MAIN_LINT)
+        and not _env.get(EnvKey.BASE_SHA, "").strip()
+    ):
+        if before := resolve_push_before_sha(ROOT):
+            return before
+        try:
+            return GitClient.for_attestation(ROOT).rev_parse(Revision("HEAD^"))
+        except (GitError, OSError):
+            return None
+    return None
+
+
+def _resolve_changed_paths(root: Path, base_ref: str | None) -> list[str] | None:
+    if base_ref is not None:
+        cfg = replace(BaseRefConfig.from_env(), explicit_base=base_ref)
+        return changed_paths(root, config=cfg)
+    return changed_paths(root)
+
+
+def run_rust_lint(argv: list[str] | None = None) -> int:
+    parsed = _build_parser().parse_args(argv if argv is not None else [])
+    base_ref = _resolve_effective_base_ref(cast(str | None, parsed.base_ref))
     targets = _declared_targets(Path("Cargo.toml"))
     host_info = run_captured(["soldr", "rustc", "-vV"])
     if host_info.returncode:
@@ -1150,7 +1339,13 @@ def run_rust_lint() -> int:
     )
     if not host:
         raise ValueError("Soldr rustc did not report a host target")
-    changed = changed_paths(ROOT)
+    changed = _resolve_changed_paths(ROOT, base_ref)
+    if base_ref is not None:
+        changed_count = "unknown" if changed is None else str(len(changed))
+        print(
+            f"push_rust_lint: base_ref={base_ref[:12]} changed={changed_count}",
+            flush=True,
+        )
     plan = select_checks(targets, host, ROOT, changed)
     if plan.skip_note is not None and plan.skipped_count:
         print(
@@ -1192,4 +1387,4 @@ def run_rust_lint() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(run_rust_lint())
+    raise SystemExit(run_rust_lint(sys.argv[1:]))

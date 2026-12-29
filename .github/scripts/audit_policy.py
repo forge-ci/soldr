@@ -99,6 +99,24 @@ def finding_blocks(event: str | None, changed: Sequence[str] | None) -> bool:
     return any(is_dependency_manifest(path) for path in changed)
 
 
+NON_BLOCKING_WARNING_BODY = (
+    "cargo audit reported advisories, but this change touches no "
+    "Cargo.lock/Cargo.toml, so it does not block (soldr#3785). It blocks on "
+    "main, on release candidates, and on any PR that changes dependencies."
+)
+
+
+def render_non_blocking_warning(*, github_actions: bool) -> str:
+    """Format the non-blocking advisory warning (soldr#5798).
+
+    Only emit a GitHub Actions ``::warning::`` workflow command when running
+    under GitHub Actions so local runs and tests never leak PR annotations.
+    """
+    if github_actions:
+        return f"::warning::{NON_BLOCKING_WARNING_BODY}"
+    return f"audit policy: warning: {NON_BLOCKING_WARNING_BODY}"
+
+
 def run_audit() -> int:
     return subprocess.run(AUDIT_COMMAND, check=False).returncode
 
@@ -121,9 +139,9 @@ def main(
     if finding_blocks(event, changed):
         return code
     print(
-        "::warning::cargo audit reported advisories, but this change touches no "
-        "Cargo.lock/Cargo.toml, so it does not block (soldr#3785). It blocks on "
-        "main, on release candidates, and on any PR that changes dependencies.",
+        render_non_blocking_warning(
+            github_actions=_env.foreign_flag(EnvKey.GITHUB_ACTIONS)
+        ),
         file=sys.stderr,
     )
     return 0

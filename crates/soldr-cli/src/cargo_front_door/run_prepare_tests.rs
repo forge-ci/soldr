@@ -139,6 +139,62 @@ fn forge_cargo_mirror_config_joins_post_subcommand_configs_to_prevent_cargo_drop
 }
 
 #[test]
+fn forge_cargo_mirror_config_deduplicates_when_already_passed_after_subcommand() {
+    // Regression for soldr#5798: `_build-and-test.yml` forwards
+    // `--config "$FORGE_CARGO_MIRROR_CONFIG"` after `build` so pre-0.9.71
+    // bootstrap binaries cannot lose it to Cargo's global `--config` drop.
+    // On >= 0.9.71, `append_child_cargo_args_with_mirror` must not duplicate
+    // the identical mirror `--config` entry.
+    assert_eq!(
+        child_args(
+            &[
+                "build",
+                "--profile",
+                "dev",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--config",
+                "/tmp/forge mirror.toml",
+                "--config",
+                "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+            ],
+            Some("/tmp/forge mirror.toml"),
+        ),
+        vec![
+            "build",
+            "--profile",
+            "dev",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--config",
+            "/tmp/forge mirror.toml",
+            "--config",
+            "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]",
+        ]
+    );
+
+    assert_eq!(
+        child_args(
+            &[
+                "--config",
+                "net.retry=0",
+                "build",
+                "--config=/tmp/forge mirror.toml",
+                "--workspace",
+            ],
+            Some("/tmp/forge mirror.toml"),
+        ),
+        vec![
+            "build",
+            "--config",
+            "net.retry=0",
+            "--config=/tmp/forge mirror.toml",
+            "--workspace",
+        ]
+    );
+}
+
+#[test]
 fn prepared_dylint_nightly_only_reuses_covered_library_manifests() {
     use crate::core::RustToolchainManifest;
 
