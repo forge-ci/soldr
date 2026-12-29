@@ -210,6 +210,8 @@ THE ANSWER THIS TOOL PRODUCED (run 33536940076, step 0's deliverable)
     in-flight one.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -463,6 +465,10 @@ class ClassificationCount:
     count: int
 
 
+class JsonWire(dict[str, object]):
+    """JSON-ready wire dictionary boundary (PY-002)."""
+
+
 @dataclass(frozen=True)
 class Identity:
     """One duplicated `context_key` group."""
@@ -486,9 +492,9 @@ class Identity:
     tree_peak_rss_bytes: RssStats
     coalescable_wall_seconds: float
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> JsonWire:
         """JSON-ready dict; `classification_counts` is keyed by class name."""
-        wire = asdict(self)
+        wire = JsonWire(asdict(self))
         wire["classification_counts"] = {
             row.name: row.count for row in self.classification_counts
         }
@@ -526,12 +532,14 @@ class Summary:
     totals: Totals
     identities: list[Identity]
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> JsonWire:
         """JSON-ready dict, identical to the pre-dataclass schema."""
-        return {
-            "totals": asdict(self.totals),
-            "identities": [identity.to_dict() for identity in self.identities],
-        }
+        return JsonWire(
+            {
+                "totals": asdict(self.totals),
+                "identities": [identity.to_dict() for identity in self.identities],
+            }
+        )
 
 
 @dataclass(frozen=True)

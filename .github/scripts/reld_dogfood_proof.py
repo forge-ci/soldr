@@ -27,6 +27,8 @@ narrow, single-purpose script per soldr repo convention: complex CI logic
 belongs in `ci/*.py` / `.github/scripts/*.py`, not inline workflow YAML.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -166,7 +168,7 @@ def final_link_invocations(build_log: str, package_bin_crate: str) -> list[str]:
     # Either cuts the invocation before its tail, where the project's own
     # rustflags (`--cfg tokio_unstable`) sit, so a line-based check reported
     # them lost although the full text was in `build_log`.
-    invocations = []
+    invocations: list[str] = []
     for match in RUNNING_SPAN_RE.finditer(strip_ansi(build_log)):
         invocation = match.group(1)
         if "--crate-type bin" not in invocation:

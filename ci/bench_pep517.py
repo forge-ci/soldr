@@ -12,6 +12,8 @@ Use ``--repetitions 1`` for a quick smoke run; the default is three samples
 per scenario so reported medians are meaningful.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -30,7 +32,7 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,

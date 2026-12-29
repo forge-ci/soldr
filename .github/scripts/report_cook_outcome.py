@@ -29,6 +29,8 @@ Exits 0 always. A reporter that can fail the build it is reporting on is
 worse than no reporter.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -39,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

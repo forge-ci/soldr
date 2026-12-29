@@ -90,6 +90,8 @@ prints the whole current inventory with a per-language count, for burn-down
 tracking -- it never fails the build.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -490,7 +492,7 @@ def file_hits(lang: SourceLang | str, source: str) -> list[Hit]:
 def file_violations(path: str, lang: str, source: str) -> list[Violation]:
     hits = sorted(file_hits(lang, source), key=lambda item: item.line)
     counts: dict[str, int] = {}
-    violations = []
+    violations: list[Violation] = []
     for hit in hits:
         lineno, text = hit.line, hit.text
         normalized = "".join(text.split())

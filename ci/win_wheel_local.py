@@ -33,6 +33,8 @@ Options, all optional::
     --wipe           remove the warm volumes (the only destructive action)
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -43,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # --- baked-in configuration -------------------------------------------------
@@ -212,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.wipe:
         return run(["docker", "volume", "rm", "--force", *volume_names().all()])
 
-    before = (
+    before: set[str] = (
         {path.name for path in OUT_DIR.glob("*.whl")} if OUT_DIR.is_dir() else set()
     )
 

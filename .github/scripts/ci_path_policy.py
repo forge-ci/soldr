@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Classify path-scoped PR and merge_group diffs for canonical CI (soldr#5440)."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -35,7 +37,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     Revision,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

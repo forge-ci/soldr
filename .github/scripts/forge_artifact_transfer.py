@@ -10,6 +10,8 @@ Zero third-party dependencies (Python 3 stdlib only) so it runs identically on:
   or joining the live cut-through stalled HTTP stream, verifying SHA-256, and extracting).
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -32,11 +34,13 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+JsonDict = dict[str, Any]
 
 CHUNK_SIZE = 64 * 1024
 VALID_PRIORITIES = ("high", "normal", "low")
@@ -587,8 +591,9 @@ def _optional_int(value: object) -> int | None:
 def _first_int(mapping: object, *keys: str) -> int:
     if not isinstance(mapping, dict):
         return 0
+    mapping_dict = cast(JsonDict, mapping)
     for key in keys:
-        val = _optional_int(mapping.get(key))
+        val = _optional_int(mapping_dict.get(key))
         if val is not None:
             return val
     return 0
@@ -601,7 +606,7 @@ def _extract_json_str_field(body_text: str, field: str, context: str) -> str:
         raise RuntimeError(f"{context} returned invalid JSON") from exc
     if not isinstance(parsed, dict):
         raise RuntimeError(f"{context} returned non-object JSON")
-    value = _optional_str(parsed.get(field))
+    value = _optional_str(cast(JsonDict, parsed).get(field))
     if value is None:
         raise RuntimeError(f"{context} missing '{field}'")
     return value
@@ -712,10 +717,11 @@ def _stream_put_file(
 def _parse_direct_r2_part(item: object, file_size: int) -> DirectR2Part:
     if not isinstance(item, dict):
         raise RuntimeError("direct-r2/init part entry must be a JSON object")
-    part_number = _optional_int(item.get("part_number"))
-    offset = _optional_int(item.get("offset"))
-    size = _optional_int(item.get("size"))
-    url = _optional_str(item.get("url"))
+    item_map = cast(JsonDict, item)
+    part_number = _optional_int(item_map.get("part_number"))
+    offset = _optional_int(item_map.get("offset"))
+    size = _optional_int(item_map.get("size"))
+    url = _optional_str(item_map.get("url"))
     if (
         part_number is None
         or part_number < 1
@@ -758,12 +764,13 @@ def _init_direct_r2_session(
     parsed: object = json.loads(resp.body_text) if resp.body_text.strip() else {}
     if not isinstance(parsed, dict):
         raise RuntimeError(f"invalid direct-r2/init JSON: {resp.body_text}")
-    mode = _optional_str(parsed.get("mode"))
+    parsed_map = cast(JsonDict, parsed)
+    mode = _optional_str(parsed_map.get("mode"))
     if _parse_direct_r2_mode(mode) is not _DirectR2Mode.DIRECT_R2:
         return None
-    upload_id = _optional_str(parsed.get("upload_id"))
-    r2_upload_id = _optional_str(parsed.get("r2_upload_id"))
-    raw_parts = parsed.get("parts")
+    upload_id = _optional_str(parsed_map.get("upload_id"))
+    r2_upload_id = _optional_str(parsed_map.get("r2_upload_id"))
+    raw_parts: object = parsed_map.get("parts")
     if (
         not upload_id
         or not r2_upload_id
@@ -772,7 +779,8 @@ def _init_direct_r2_session(
     ):
         raise RuntimeError(f"invalid direct-r2/init response: {resp.body_text}")
     parts = tuple(
-        _parse_direct_r2_part(item, file_digest.size_bytes) for item in raw_parts
+        _parse_direct_r2_part(item, file_digest.size_bytes)
+        for item in cast(list[object], raw_parts)
     )
     return DirectR2Session(
         upload_id=upload_id,
@@ -914,7 +922,7 @@ def _complete_direct_r2_upload(
         raise RuntimeError(f"direct-r2/complete HTTP {resp.status}: {resp.body_text}")
     parsed_body: object = json.loads(resp.body_text) if resp.body_text.strip() else {}
     if isinstance(parsed_body, dict):
-        remote_sha = _optional_str(parsed_body.get("sha256"))
+        remote_sha = _optional_str(cast(JsonDict, parsed_body).get("sha256"))
         if remote_sha and remote_sha.lower() != file_digest.sha256.lower():
             raise RuntimeError(
                 f"upload SHA-256 mismatch: expected {file_digest.sha256}, "
@@ -994,7 +1002,7 @@ def upload_direct_streaming(
         raise RuntimeError(f"direct upload HTTP {resp.status}: {resp.body_text}")
     parsed_body: object = json.loads(resp.body_text) if resp.body_text.strip() else {}
     if isinstance(parsed_body, dict):
-        remote_sha = _optional_str(parsed_body.get("sha256"))
+        remote_sha = _optional_str(cast(JsonDict, parsed_body).get("sha256"))
         if remote_sha and remote_sha.lower() != file_digest.sha256.lower():
             raise RuntimeError(
                 f"upload SHA-256 mismatch: expected {file_digest.sha256}, "
@@ -1161,10 +1169,11 @@ def _parse_native_handoff_telemetry(
     fallback = parse_transfer_mode(default_mode)
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
-        via = _optional_str(parsed.get("via"))
-        raw_mode = _optional_str(parsed.get("mode"))
+        parsed_map = cast(JsonDict, parsed)
+        via = _optional_str(parsed_map.get("via"))
+        raw_mode = _optional_str(parsed_map.get("mode"))
         mode = _normalize_handoff_mode(via, raw_mode, fallback)
-        size_bytes = _optional_int(parsed.get("size_bytes")) or 0
+        size_bytes = _optional_int(parsed_map.get("size_bytes")) or 0
         return NativeTelemetry(mode=mode, size_bytes=size_bytes)
     return NativeTelemetry(mode=fallback, size_bytes=0)
 
@@ -1173,7 +1182,8 @@ def _parse_native_handoff_telemetry(
 def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
-        raw_mode = _optional_str(parsed.get("mode"))
+        parsed_map = cast(JsonDict, parsed)
+        raw_mode = _optional_str(parsed_map.get("mode"))
         if raw_mode in ("r2_direct", "redirect_r2", "redirect-r2"):
             mode = TransferMode.REDIRECT_R2
         elif raw_mode in ("stream_lease", "stream_spool", "stream-spool"):
@@ -1184,10 +1194,10 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
             mode = (
                 parse_transfer_mode(raw_mode) if raw_mode else TransferMode.REDIRECT_R2
             )
-        size_bytes = _optional_int(parsed.get("size_bytes")) or 0
-        raw_status = _optional_str(parsed.get("sha256_status"))
-        sha256_ok_raw = parsed.get("sha256_ok")
-        has_sha = _optional_str(parsed.get("sha256")) is not None
+        size_bytes = _optional_int(parsed_map.get("size_bytes")) or 0
+        raw_status = _optional_str(parsed_map.get("sha256_status"))
+        sha256_ok_raw: object = parsed_map.get("sha256_ok")
+        has_sha = _optional_str(parsed_map.get("sha256")) is not None
         if (
             raw_status == "unavailable_metadata"
             or sha256_ok_raw is False
@@ -1261,10 +1271,11 @@ def _try_daemon_handoff(
                 except json.JSONDecodeError:
                     parsed = None
                 if isinstance(parsed, dict):
-                    reported_size = _optional_int(parsed.get("size_bytes"))
+                    parsed_map = cast(JsonDict, parsed)
+                    reported_size = _optional_int(parsed_map.get("size_bytes"))
                     if reported_size is not None:
                         size_bytes = reported_size
-                    remote_sha = _optional_str(parsed.get("sha256"))
+                    remote_sha = _optional_str(parsed_map.get("sha256"))
                     if remote_sha and remote_sha.lower() != digest.sha256.lower():
                         raise RuntimeError(
                             f"daemon SHA-256 mismatch: expected {digest.sha256}, "
@@ -1710,14 +1721,15 @@ def _acquire_lease(
             ) from exc
         if not isinstance(parsed, dict):
             raise RuntimeError(f"lease failed HTTP {resp.status}: {resp.body_text}")
-        mode = _optional_str(parsed.get("mode"))
+        parsed_map = cast(JsonDict, parsed)
+        mode = _optional_str(parsed_map.get("mode"))
         if mode is None:
             raise RuntimeError(f"lease missing mode: {resp.body_text}")
         return LeaseResponse(
             mode=parse_transfer_mode(mode),
-            url=_optional_str(parsed.get("url")),
-            stream_url=_optional_str(parsed.get("stream_url")),
-            sha256=_optional_str(parsed.get("sha256")),
+            url=_optional_str(parsed_map.get("url")),
+            stream_url=_optional_str(parsed_map.get("stream_url")),
+            sha256=_optional_str(parsed_map.get("sha256")),
         )
 
 
@@ -1765,10 +1777,6 @@ def _lookup_head_sha256(
                 f"{type(exc).__name__}: {_sanitize_diagnostic_detail(str(exc))}"
             ),
         )
-
-
-def _head_sha256(base: str, key: str, token: str | None) -> str | None:
-    return _lookup_head_sha256(base, key, token).expected_sha256
 
 
 def _resolve_fetch_daemon_url(args: argparse.Namespace) -> str | None:
@@ -2021,15 +2029,16 @@ def purge_prefix(
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, dict):
+            parsed_map = cast(JsonDict, parsed)
             deleted = _first_int(
-                parsed,
+                parsed_map,
                 "deleted",
                 "deleted_r2_objects",
                 "deleted_entries",
                 "deleted_count",
             )
             bytes_reclaimed = _first_int(
-                parsed, "bytes_reclaimed", "reclaimed_bytes", "freed_bytes"
+                parsed_map, "bytes_reclaimed", "reclaimed_bytes", "freed_bytes"
             )
     return PurgePrefixResult(deleted=deleted, bytes_reclaimed=bytes_reclaimed)
 

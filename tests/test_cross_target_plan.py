@@ -186,6 +186,7 @@ def test_cross_target_plan_is_stdlib_only() -> None:
     non_stdlib = {
         name
         for name in imported
-        if name not in {"__future__", "soldr"} and name not in sys.stdlib_module_names
+        if name not in {"__future__", "soldr", "_tools"}
+        and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib

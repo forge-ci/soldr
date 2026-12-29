@@ -78,6 +78,7 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this im
     ReleaseProbeClient,
     ReleaseProbeError,
     from_completed_process_runner,
+    try_parse_target_triple,
 )
 
 # pylint: disable-next=wrong-import-position
@@ -138,7 +139,10 @@ MACOS_X64_PYTHON_SHA256 = (
 
 
 def exe_suffix(target: str) -> str:
-    return ".exe" if target.endswith("-pc-windows-msvc") else ""
+    parsed = try_parse_target_triple(target)
+    if parsed is not None:
+        return parsed.exe_suffix
+    return ".exe" if "-pc-windows-" in target else ""
 
 
 def required_members(target: str) -> list[str]:
@@ -153,10 +157,6 @@ def required_members(target: str) -> list[str]:
     ]
 
 
-_MACHO_TARGET_ARCHES = {
-    "aarch64-apple-darwin": "arm64",
-    "x86_64-apple-darwin": "x86_64",
-}
 _SOLDR_BIN_NAME = "soldr"
 _HELP_CHECK = "help"
 _ZERO_EXIT_CODE = "0"
@@ -164,7 +164,10 @@ _ZERO_EXIT_CODE = "0"
 
 def macho_arch(target: str) -> str | None:
     """Expected Mach-O `cputype` label for darwin targets, else None."""
-    return _MACHO_TARGET_ARCHES.get(target)
+    parsed = try_parse_target_triple(target)
+    if parsed is None or not parsed.is_darwin:
+        return None
+    return "arm64" if parsed.is_aarch64 else "x86_64"
 
 
 def check_macho_architecture(binary: Path, expected_arch: str) -> None:

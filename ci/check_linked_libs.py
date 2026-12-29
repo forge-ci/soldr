@@ -30,6 +30,8 @@ Exit code is 0 when every binary is either compliant or skipped (unsupported
 format), 1 when any binary links a disallowed library or does not exist.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -151,7 +153,7 @@ def read_elf_needed(f: BinaryIO) -> list[str] | None:  # noqa: C901
     if strtab_file_off is None:
         return []
 
-    names = []
+    names: list[str] = []
     for rel_off in needed_offsets:
         f.seek(strtab_file_off + rel_off)
         chunk = bytearray()

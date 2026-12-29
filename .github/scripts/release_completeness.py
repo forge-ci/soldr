@@ -22,6 +22,8 @@ Usage (CI):
     python3 .github/scripts/release_completeness.py --version v0.9.1
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -34,11 +36,20 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, NoReturn
+from typing import Any, Callable, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+_SRC_DIR = _BOOT_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON object boundary (PY-002)."""
+
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -58,6 +69,8 @@ GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
 # Wheel platform tag per canonical triple. Parity with the contract's
 # included targets is unit-tested; a new target must extend this table
 # explicitly (the same reviewed-decision property as soldr#2469 step 2.1).
+# Keep this script independent of ci/_tools so auto-release.yml's sparse
+# checkouts (release-completeness / release_execution_contract) import cleanly.
 WHEEL_TAGS: dict[str, str] = {
     "x86_64-pc-windows-msvc": "win_amd64",
     "aarch64-pc-windows-msvc": "win_arm64",
@@ -84,6 +97,10 @@ class _ExecutionStatus(Enum):
 class _ArtifactKind(Enum):
     ARCHIVE = "archive"
     WHEEL = "wheel"
+
+
+class _ArtifactStatuses(dict[_ArtifactKind, object]):
+    """Artifact kind -> raw status map (PY-002)."""
 
 
 class DistributionSurface(Enum):
@@ -156,10 +173,6 @@ class ReleaseCompletenessReport:
             outcome.status in (SurfaceStatus.COMPLETE, SurfaceStatus.SKIPPED)
             for outcome in self.outcomes
         )
-
-
-def _assert_never(value: NoReturn) -> NoReturn:
-    raise AssertionError(f"unexpected value: {value!r}")
 
 
 # stringly: edge
@@ -291,31 +304,40 @@ def release_execution_failures(  # noqa: C901
 ) -> list[str]:
     """Return release-blocking canonical targets that still lack execution."""
 
-    data = json.loads(contract_path.read_text(encoding="utf-8"))
-    failures = []
-    for entry in data["targets"]:
-        release = entry["release"]
-        gate = release.get("execution_gate")
+    data = cast(JsonDict, json.loads(contract_path.read_text(encoding="utf-8")))
+    failures: list[str] = []
+    for entry in cast(list[JsonDict], data["targets"]):
+        release = cast(JsonDict, entry["release"])
+        gate_obj: object = release.get("execution_gate")
         if parse_release_status(
             release["status"]
-        ) is not _ReleaseStatus.INCLUDED or not isinstance(gate, dict):
+        ) is not _ReleaseStatus.INCLUDED or not isinstance(gate_obj, dict):
             continue
+        gate = cast(JsonDict, gate_obj)
         if gate.get("required") is not True:
             continue
-        run_job = entry["ci"].get("run_job")
-        provenance = release.get("artifact_provenance")
-        execution = (
-            provenance.get("execution") if isinstance(provenance, dict) else None
+        run_job: object = cast(JsonDict, entry["ci"]).get("run_job")
+        provenance_obj: object = release.get("artifact_provenance")
+        execution_obj: object = (
+            cast(JsonDict, provenance_obj).get("execution")
+            if isinstance(provenance_obj, dict)
+            else None
         )
-        statuses = {
-            artifact: (
-                execution.get(_artifact_wire(artifact), {}).get("status")
-                if isinstance(execution, dict)
-                and isinstance(execution.get(_artifact_wire(artifact)), dict)
+        execution = (
+            cast(JsonDict, execution_obj) if isinstance(execution_obj, dict) else None
+        )
+        statuses = _ArtifactStatuses()
+        for artifact in (_ArtifactKind.ARCHIVE, _ArtifactKind.WHEEL):
+            art_val: object = (
+                execution.get(_artifact_wire(artifact))
+                if execution is not None
                 else None
             )
-            for artifact in (_ArtifactKind.ARCHIVE, _ArtifactKind.WHEEL)
-        }
+            statuses[artifact] = (
+                cast(JsonDict, art_val).get("status")
+                if isinstance(art_val, dict)
+                else None
+            )
         prefix = f"{entry['triple']}: release execution required by soldr#{gate.get('issue')}"
         if not isinstance(run_job, str) or not run_job.strip():
             failures.append(f"{prefix} but ci.run_job is missing")
@@ -357,10 +379,14 @@ def release_execution_failures(  # noqa: C901
                     f"still records {artifact_label} as 'not-executed'"
                 )
                 continue
-            record = (
-                execution.get(artifact_label) if isinstance(execution, dict) else None
+            record_obj: object = (
+                execution.get(artifact_label) if execution is not None else None
             )
-            release_gate = record.get("gate_job") if isinstance(record, dict) else None
+            release_gate: object = (
+                cast(JsonDict, record_obj).get("gate_job")
+                if isinstance(record_obj, dict)
+                else None
+            )
             gate_job = (
                 _workflow_job(release_workflow, release_gate)
                 if isinstance(release_gate, str) and release_gate
@@ -508,7 +534,7 @@ def verify_surfaces(
     npm_versions: list[str],
 ) -> list[str]:
     """Pure completeness check. Returns one failure line per gap."""
-    failures = []
+    failures: list[str] = []
     github_present = set(github_assets)
     for asset in expected_github_assets(tag, triples):
         if asset not in github_present:
@@ -531,7 +557,7 @@ def publishable_crates(root: Path = REPO_ROOT) -> list[str]:
     a crate that drops `publish = false` immediately joins the release gate.
     """
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    names = []
+    names: list[str] = []
     for member in workspace.get("workspace", {}).get("members", []):
         manifest = tomllib.loads(
             (root / member / "Cargo.toml").read_text(encoding="utf-8")
@@ -539,7 +565,7 @@ def publishable_crates(root: Path = REPO_ROOT) -> list[str]:
         package = manifest.get("package", {})
         if package.get("publish", True) in (False, []):
             continue
-        names.append(package["name"])
+        names.append(str(package["name"]))
     return sorted(names)
 
 
@@ -565,30 +591,35 @@ def fetch_crate_versions(crate: str) -> list[str]:
         url,
         {"User-Agent": f"{GITHUB_REPO} release-completeness"},
     )
-    versions = data.get("versions")
-    if not isinstance(versions, list):
+    versions_obj: object = data.get("versions")
+    if not isinstance(versions_obj, list):
         raise MalformedRegistryPayloadError(
             f"crates.io payload from {url} is missing a list 'versions' field"
         )
     result: list[str] = []
-    for index, entry in enumerate(versions):
-        if not isinstance(entry, dict) or not isinstance(entry.get("num"), str):
+    for index, entry_obj in enumerate(cast(list[object], versions_obj)):
+        if not isinstance(entry_obj, dict):
             raise MalformedRegistryPayloadError(
                 f"crates.io payload from {url} has malformed versions[{index}] entry"
             )
-        result.append(entry["num"])
+        num = cast(JsonDict, entry_obj).get("num")
+        if not isinstance(num, str):
+            raise MalformedRegistryPayloadError(
+                f"crates.io payload from {url} has malformed versions[{index}] entry"
+            )
+        result.append(num)
     return result
 
 
-def fetch_json(url: str, headers: dict[str, str] | None = None) -> dict:
+def fetch_json(url: str, headers: dict[str, str] | None = None) -> JsonDict:
     request = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(request, timeout=30) as response:
-        decoded = json.loads(response.read().decode("utf-8"))
+        decoded: object = json.loads(response.read().decode("utf-8"))
     if not isinstance(decoded, dict):
         raise MalformedRegistryPayloadError(
             f"registry response from {url} is not a JSON object"
         )
-    return decoded
+    return cast(JsonDict, decoded)
 
 
 def fetch_github_assets(tag: str) -> list[str]:
@@ -598,36 +629,46 @@ def fetch_github_assets(tag: str) -> list[str]:
         headers["Authorization"] = f"Bearer {token}"
     url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"
     data = fetch_json(url, headers)
-    assets = data.get("assets")
-    if not isinstance(assets, list):
+    assets_obj: object = data.get("assets")
+    if not isinstance(assets_obj, list):
         raise MalformedRegistryPayloadError(
             f"GitHub Release payload from {url} is missing a list 'assets' field"
         )
     result: list[str] = []
-    for index, asset in enumerate(assets):
-        if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+    for index, asset_obj in enumerate(cast(list[object], assets_obj)):
+        if not isinstance(asset_obj, dict):
             raise MalformedRegistryPayloadError(
                 f"GitHub Release payload from {url} has malformed assets[{index}] entry"
             )
-        result.append(asset["name"])
+        name = cast(JsonDict, asset_obj).get("name")
+        if not isinstance(name, str):
+            raise MalformedRegistryPayloadError(
+                f"GitHub Release payload from {url} has malformed assets[{index}] entry"
+            )
+        result.append(name)
     return result
 
 
 def fetch_pypi_files(version: str) -> list[str]:
     url = f"https://pypi.org/pypi/{PYPI_PROJECT}/{version}/json"
     data = fetch_json(url)
-    urls = data.get("urls")
-    if not isinstance(urls, list):
+    urls_obj: object = data.get("urls")
+    if not isinstance(urls_obj, list):
         raise MalformedRegistryPayloadError(
             f"PyPI payload from {url} is missing a list 'urls' field"
         )
     result: list[str] = []
-    for index, entry in enumerate(urls):
-        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+    for index, entry_obj in enumerate(cast(list[object], urls_obj)):
+        if not isinstance(entry_obj, dict):
             raise MalformedRegistryPayloadError(
                 f"PyPI payload from {url} has malformed urls[{index}] entry"
             )
-        result.append(entry["filename"])
+        filename = cast(JsonDict, entry_obj).get("filename")
+        if not isinstance(filename, str):
+            raise MalformedRegistryPayloadError(
+                f"PyPI payload from {url} has malformed urls[{index}] entry"
+            )
+        result.append(filename)
     return result
 
 
@@ -635,12 +676,12 @@ def fetch_npm_versions() -> list[str]:
     quoted = NPM_PACKAGE.replace("/", "%2F")
     url = f"https://registry.npmjs.org/{quoted}"
     data = fetch_json(url)
-    versions = data.get("versions")
-    if not isinstance(versions, dict):
+    versions_obj: object = data.get("versions")
+    if not isinstance(versions_obj, dict):
         raise MalformedRegistryPayloadError(
             f"npm payload from {url} is missing an object 'versions' field"
         )
-    return [str(key) for key in versions]
+    return [str(key) for key in cast(dict[object, object], versions_obj)]
 
 
 def _classify_fetch_error(exc: Exception, subject: str = "") -> FetchError:
@@ -720,8 +761,6 @@ def _error_kind_label(error: FetchError) -> str:
             return "malformed JSON payload"
         case RegistryErrorKind.UNEXPECTED_ERROR:
             return "unexpected error"
-        case _ as unreachable:
-            _assert_never(unreachable)
 
 
 def _guidance_for_surface_error(
@@ -764,8 +803,6 @@ def _guidance_for_surface_error(
                 f"verification for version {version}. Do not republish to crates.io "
                 "based on an unavailable probe."
             )
-        case _ as unreachable:
-            _assert_never(unreachable)
 
 
 def evaluate_github_surface(

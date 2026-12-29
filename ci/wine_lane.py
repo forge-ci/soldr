@@ -13,6 +13,8 @@ prefix) are not claimed here; native Windows runners keep covering them,
 and a release always runs them natively.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import hashlib
@@ -25,6 +27,7 @@ import tomllib
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
@@ -145,7 +148,11 @@ def build(out_dir: Path) -> list[TestExe]:
             msg.get("reason")
         ) is not _CargoMessageReason.COMPILER_ARTIFACT or not msg.get("executable"):
             continue
-        if not (msg.get("profile") or {}).get("test"):
+        profile_obj: object = msg.get("profile")
+        if not (
+            isinstance(profile_obj, dict)
+            and cast(dict[str, object], profile_obj).get("test")
+        ):
             continue
         name = Path(msg.get("manifest_path", "")).parent.name
         if name in CRATES:

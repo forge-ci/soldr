@@ -33,6 +33,8 @@ Usage:
         --results-dir results --output "$GITHUB_STEP_SUMMARY"
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -41,9 +43,10 @@ import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -494,25 +497,28 @@ def load_results(results_dir: Path) -> list[CellResult]:
     """Load every `*.json` result row beneath *results_dir*."""
     rows: list[CellResult] = []
     for path in sorted(results_dir.rglob("*.json")):
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(payload, dict):
+        raw_payload: object = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw_payload, dict):
+            payload = cast(dict[str, object], raw_payload)
             rows.append(
                 CellResult(
-                    schema_version=payload["schema_version"],
-                    host_os=payload["host_os"],
-                    host_arch=payload["host_arch"],
-                    target=payload["target"],
-                    target_os=payload["target_os"],
-                    target_arch=payload["target_arch"],
-                    abi=payload["abi"],
-                    alias=payload["alias"],
-                    known_gap=payload["known_gap"],
-                    gap_note=payload["gap_reason"],
-                    build_outcome=parse_build_outcome(payload["build_outcome"]),
-                    expected_format=payload["expected_format"],
-                    detected_format=payload["detected_format"],
-                    format_ok=payload["format_ok"],
-                    status=parse_cell_status(payload["status"]),
+                    schema_version=cast(int, payload["schema_version"]),
+                    host_os=cast(str, payload["host_os"]),
+                    host_arch=cast(str, payload["host_arch"]),
+                    target=cast(str, payload["target"]),
+                    target_os=cast(str, payload["target_os"]),
+                    target_arch=cast(str, payload["target_arch"]),
+                    abi=cast(str, payload["abi"]),
+                    alias=cast(str, payload["alias"]),
+                    known_gap=cast(bool, payload["known_gap"]),
+                    gap_note=cast(str, payload["gap_reason"]),
+                    build_outcome=parse_build_outcome(
+                        cast(str, payload["build_outcome"])
+                    ),
+                    expected_format=cast(str, payload["expected_format"]),
+                    detected_format=cast(str, payload["detected_format"]),
+                    format_ok=cast(bool, payload["format_ok"]),
+                    status=parse_cell_status(cast(str, payload["status"])),
                 )
             )
     return rows
