@@ -121,10 +121,7 @@ fn mount_root_for(path: &Path, volume: u128) -> NormalizedPath {
 /// might silently reflink on this volume, without running any filesystem write
 /// probes (so `ZCCACHE_MODE=COPY` honors its zero-probe contract while still
 /// using kernel `copy_file_range` on ext4/tmpfs/cross-volume copies, MAT-07).
-pub(in crate::daemon::server) fn copy_may_reflink_without_probing(
-    src: &Path,
-    dst: &Path,
-) -> bool {
+pub(in crate::daemon::server) fn copy_may_reflink_without_probing(src: &Path, dst: &Path) -> bool {
     let Some(src_volume) = crate::platform::fs::volume::volume_identity_u128(src) else {
         return true;
     };

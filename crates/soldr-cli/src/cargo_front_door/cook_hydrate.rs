@@ -23,7 +23,7 @@ use crate::core::git::{branch_lineage, origin_url};
 use crate::core::tool_output;
 use crate::core::{
     read_rust_toolchain_manifest, CookConfig, RustcVersionLine, SoldrConfig, SoldrPaths,
-    TargetTriple, ToolchainChannel,
+    TargetSpec, TargetTriple, ToolchainChannel,
 };
 use crate::daemon::client::{self, CookLookupOutcome};
 use kernal_api::log::tracing;
@@ -178,7 +178,7 @@ fn cook_cache_dir_has_archives(cook_dir: &Path) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HydrateScope {
-    lookup_triple: String,
+    lookup_triple: TargetSpec,
     extract_dir: PathBuf,
 }
 
@@ -189,35 +189,34 @@ struct HydrateScope {
 ///   then each unique requested `--target <triple>` into `target_root/<triple>`.
 fn build_hydrate_plan(
     target_root: &Path,
-    host_triple: Option<&str>,
+    host_triple: Option<TargetTriple>,
     args: &[String],
     env_hydrate_target: Option<&str>,
 ) -> Vec<HydrateScope> {
-    let mut explicit_targets: Vec<String> = Vec::new();
+    let mut explicit_targets: Vec<TargetSpec> = Vec::new();
     for raw in super::subcommand::cargo_args_targets(args) {
-        if !explicit_targets.iter().any(|existing| existing == raw) {
-            explicit_targets.push(raw.to_owned());
+        if let Ok(spec) = TargetSpec::parse(raw) {
+            if !explicit_targets.contains(&spec) {
+                explicit_targets.push(spec);
+            }
         }
     }
     if explicit_targets.is_empty() {
-        if let Some(env_target) = env_hydrate_target
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            explicit_targets.push(env_target.to_owned());
+        if let Some(spec) = env_hydrate_target.and_then(|value| TargetSpec::parse(value).ok()) {
+            explicit_targets.push(spec);
         }
     }
 
     let mut plan = Vec::new();
     if let Some(host) = host_triple {
         plan.push(HydrateScope {
-            lookup_triple: host.to_owned(),
+            lookup_triple: TargetSpec::Known(host),
             extract_dir: target_root.to_path_buf(),
         });
     }
     for triple in explicit_targets {
         plan.push(HydrateScope {
-            extract_dir: target_root.join(&triple),
+            extract_dir: target_root.join(triple.as_str()),
             lookup_triple: triple,
         });
     }
@@ -255,7 +254,7 @@ fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) ->
     let Ok(outcome) = client::cook_lookup_with_branch_lineage(
         ctx.sock,
         ctx.recipe_hash,
-        scope.lookup_triple.clone(),
+        scope.lookup_triple.triple(),
         ctx.cook_profile.to_string(),
         ctx.channel.to_string(),
         ctx.rustc_version.to_string(),
@@ -378,13 +377,11 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
     let profile_dir = profile.target_dir_name();
     let cwd = std::env::current_dir().unwrap_or_else(|_| manifest_dir.clone());
     let target_root = resolve_target_root_in(&cwd, &manifest_dir, args);
-    let host_triple = TargetTriple::detect_in_dir(&manifest_dir)
-        .ok()
-        .map(|t| t.to_string());
+    let host_triple = TargetTriple::detect_in_dir(&manifest_dir).ok();
     let env_hydrate_target = crate::core::EnvKey::SoldrCookHydrateTarget.var().ok();
     let pending_scopes: Vec<HydrateScope> = build_hydrate_plan(
         &target_root,
-        host_triple.as_deref(),
+        host_triple,
         args,
         env_hydrate_target.as_deref(),
     )

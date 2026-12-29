@@ -90,7 +90,13 @@ async fn wedged_owner_times_out_bounded() {
         leader_context_key: test_ctx_key(b"ctx"),
     });
     map.insert("k".to_string(), Arc::clone(&slot));
-    let outcome = guarded(coalesce_wait_slot(&map, "k", slot, Duration::from_millis(50))).await;
+    let outcome = guarded(coalesce_wait_slot(
+        &map,
+        "k",
+        slot,
+        Duration::from_millis(50),
+    ))
+    .await;
     assert_eq!(outcome, CoalesceWaitOutcome::TimedOut);
 }
 
@@ -325,7 +331,10 @@ async fn four_concurrent_identical_cc_compiles_across_worktrees_coalesce_to_one_
         .unwrap_or_default()
         .lines()
         .count();
-    assert_eq!(spawns, 1, "expected exactly 1 C compiler spawn across 4 concurrent identical compiles, got {spawns}");
+    assert_eq!(
+        spawns, 1,
+        "expected exactly 1 C compiler spawn across 4 concurrent identical compiles, got {spawns}"
+    );
     assert_eq!(misses, 1, "expected 1 leader miss");
     assert_eq!(hits, 3, "expected 3 coalesced cache hits");
     for (i, bytes) in &outputs[1..] {
@@ -428,7 +437,10 @@ async fn four_concurrent_identical_rustc_compiles_across_worktrees_coalesce_to_o
                 } else {
                     misses += 1;
                 }
-                outputs.push((i, std::fs::read(&out).expect("build_script_build must exist")));
+                outputs.push((
+                    i,
+                    std::fs::read(&out).expect("build_script_build must exist"),
+                ));
             }
             other => panic!("worktree {i} rustc compile failed: {other:?}"),
         }
@@ -438,7 +450,10 @@ async fn four_concurrent_identical_rustc_compiles_across_worktrees_coalesce_to_o
         .unwrap_or_default()
         .lines()
         .count();
-    assert_eq!(spawns, 1, "expected exactly 1 rustc spawn across 4 concurrent identical compiles, got {spawns}");
+    assert_eq!(
+        spawns, 1,
+        "expected exactly 1 rustc spawn across 4 concurrent identical compiles, got {spawns}"
+    );
     assert_eq!(misses, 1, "expected 1 leader miss");
     assert_eq!(hits, 3, "expected 3 coalesced cache hits");
     for (i, bytes) in &outputs[1..] {

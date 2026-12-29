@@ -372,7 +372,11 @@ fn materialize_verified_cached_file_tiers(
     }
     #[cfg(test)]
     inject_staged_fault(out_path, StagedFaultPoint::MaterializeCopy)?;
-    let may_reflink = if mode == MaterializationMode::Copy { copy_may_reflink_without_probing(cache_file, out_path) } else { caps.reflink };
+    let may_reflink = if mode == MaterializationMode::Copy {
+        copy_may_reflink_without_probing(cache_file, out_path)
+    } else {
+        caps.reflink
+    };
     let copied_bytes = mode.copy_file_with_reflink_capability(cache_file, out_path, may_reflink)?;
     crate::platform::fs::permissions::make_writable(out_path)?;
     stamp_mtime(out_path, hit.mtime)?;
@@ -441,7 +445,11 @@ fn detach_with_floored_mtime(
     let registration = prepare_registered_detach(out_path);
     crate::platform::fs::permissions::make_writable(out_path)?;
     remove_output_file_scoped(destination)?;
-    mode.copy_file_with_reflink_capability(cache_file, out_path, copy_may_reflink_without_probing(cache_file, out_path))?;
+    mode.copy_file_with_reflink_capability(
+        cache_file,
+        out_path,
+        copy_may_reflink_without_probing(cache_file, out_path),
+    )?;
     crate::platform::fs::permissions::make_writable(out_path)?;
     let result = set_materialized_mtime(out_path, floor);
     crate::platform::fs::permissions::set_cache_blob_sealed(cache_file, readonly_enabled())?;

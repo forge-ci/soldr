@@ -782,8 +782,8 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     state.fast_hit_cache.remove(&context_key);
 
     // BS-04: singleflight compile coalescing for concurrent identical misses.
-    let _coalesce_guard = match super::coalesce::enter_compile_coalesce(
-        super::coalesce::CompileCoalesceInput {
+    let _coalesce_guard =
+        match super::coalesce::enter_compile_coalesce(super::coalesce::CompileCoalesceInput {
             state,
             sid: &sid,
             context_key: &mut context_key,
@@ -806,13 +806,12 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             snap_clock,
             parse_args_ns,
             build_context_ns,
-        },
-    )
-    .await
-    {
-        super::coalesce::CompileCoalesceOutcome::Proceed(guard) => guard,
-        super::coalesce::CompileCoalesceOutcome::Hit(response) => return *response,
-    };
+        })
+        .await
+        {
+            super::coalesce::CompileCoalesceOutcome::Proceed(guard) => guard,
+            super::coalesce::CompileCoalesceOutcome::Hit(response) => return *response,
+        };
 
     // Cache miss — run the compiler
     write_session_log(

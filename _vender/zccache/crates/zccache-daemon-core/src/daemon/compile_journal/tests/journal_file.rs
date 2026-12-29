@@ -536,9 +536,7 @@ fn compact_cache_hits_shrink_1000_heavy_rustc_hits_under_500kb_and_preserve_iden
     assert_eq!(first["context_key"], expected_ctx_key);
     assert!(first["latency_ns"].as_u64().is_some());
     assert!(first["ts"].as_str().is_some_and(|s| !s.is_empty()));
-    assert!(first["args_digest"]
-        .as_str()
-        .is_some_and(|s| s.len() == 16));
+    assert!(first["args_digest"].as_str().is_some_and(|s| s.len() == 16));
     assert!(first.get("env").is_none(), "compact hit must omit env");
     let compact_args: Vec<&str> = first["args"]
         .as_array()

@@ -879,12 +879,9 @@ pub(super) fn invalidate_conflicting_artifact(state: &SharedState, artifact_key_
     state
         .fast_hit_cache
         .retain(|_, entry| entry.artifact_key_hex != artifact_key_hex);
-    if let Err(error) = state
-        .index_writer_tx
-        .send(IndexWriterCommand::Remove(vec![
-            artifact_key_hex.to_string(),
-        ]))
-    {
+    if let Err(error) = state.index_writer_tx.send(IndexWriterCommand::Remove(vec![
+        artifact_key_hex.to_string(),
+    ])) {
         tracing::warn!(
             %error,
             key = %artifact_key_hex,

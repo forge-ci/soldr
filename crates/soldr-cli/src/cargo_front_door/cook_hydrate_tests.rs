@@ -519,14 +519,15 @@ fn mat08_cook_cache_dir_has_archives_fast_skips_empty_or_missing_dir() {
 #[test]
 fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() {
     let root = Path::new("/ws/target");
-    let host = "x86_64-unknown-linux-gnu";
+    let host = TargetTriple::X86_64_UNKNOWN_LINUX_GNU;
+    let host_spec = TargetSpec::Known(host);
 
     // Plain host build: single host scope.
     let plain = build_hydrate_plan(root, Some(host), &["build".into()], None);
     assert_eq!(
         plain,
         vec![HydrateScope {
-            lookup_triple: host.into(),
+            lookup_triple: host_spec.clone(),
             extract_dir: root.to_path_buf(),
         }]
     );
@@ -546,11 +547,11 @@ fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() 
         single,
         vec![
             HydrateScope {
-                lookup_triple: host.into(),
+                lookup_triple: host_spec.clone(),
                 extract_dir: root.to_path_buf(),
             },
             HydrateScope {
-                lookup_triple: "aarch64-apple-darwin".into(),
+                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_APPLE_DARWIN),
                 extract_dir: root.join("aarch64-apple-darwin"),
             },
         ]
@@ -574,15 +575,15 @@ fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() 
         multi,
         vec![
             HydrateScope {
-                lookup_triple: host.into(),
+                lookup_triple: host_spec,
                 extract_dir: root.to_path_buf(),
             },
             HydrateScope {
-                lookup_triple: "aarch64-unknown-linux-gnu".into(),
+                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU),
                 extract_dir: root.join("aarch64-unknown-linux-gnu"),
             },
             HydrateScope {
-                lookup_triple: "x86_64-unknown-linux-musl".into(),
+                lookup_triple: TargetSpec::Known(TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
                 extract_dir: root.join("x86_64-unknown-linux-musl"),
             },
         ]
