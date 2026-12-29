@@ -742,6 +742,30 @@ def _parse_graphql_pr_nodes(payload: str, label: str) -> _GraphqlNodesResult:
     )
 
 
+class MergeQueueRemovalReason(Enum):
+    """Typed classification of GitHub RemovedFromMergeQueueEvent.reason."""
+
+    MERGED = "merged"
+    FAILED_CHECKS = "failed_checks"
+    MERGE_CONFLICT = "merge_conflict"
+    MANUAL = "manual"
+    OTHER = "other"
+
+
+# stringly: edge
+def parse_merge_queue_removal_reason(raw: str) -> MergeQueueRemovalReason:
+    cleaned = raw.strip().lower()
+    if cleaned == MergeQueueRemovalReason.MERGED.value:
+        return MergeQueueRemovalReason.MERGED
+    if cleaned in (MergeQueueRemovalReason.FAILED_CHECKS.value, "checks_failed"):
+        return MergeQueueRemovalReason.FAILED_CHECKS
+    if cleaned == MergeQueueRemovalReason.MERGE_CONFLICT.value:
+        return MergeQueueRemovalReason.MERGE_CONFLICT
+    if cleaned == MergeQueueRemovalReason.MANUAL.value:
+        return MergeQueueRemovalReason.MANUAL
+    return MergeQueueRemovalReason.OTHER
+
+
 # stringly: edge
 def _ejections_from_pr_nodes(
     pr_nodes: Sequence[object],
@@ -754,7 +778,13 @@ def _ejections_from_pr_nodes(
             created_at = _json_str(node, "createdAt")
             if not created_at:
                 continue
-            detail = _json_str(node, "reason") or "RemovedFromMergeQueueEvent"
+            raw_reason = _json_str(node, "reason")
+            if (
+                parse_merge_queue_removal_reason(raw_reason)
+                is MergeQueueRemovalReason.MERGED
+            ):
+                continue
+            detail = raw_reason or "RemovedFromMergeQueueEvent"
             ejections.append(
                 MergeQueueEjection(
                     pr_number=pr_number,
@@ -1166,10 +1196,43 @@ def _recent_ejections(
     cutoff = now - timedelta(hours=MERGE_QUEUE_WINDOW_HOURS)
     recent: list[MergeQueueEjection] = []
     for ejection in ejections:
+        if (
+            parse_merge_queue_removal_reason(ejection.detail)
+            is MergeQueueRemovalReason.MERGED
+        ):
+            continue
         when = parse_timestamp(ejection.created_at)
         if when is not None and when >= cutoff:
             recent.append(ejection)
     return tuple(recent)
+
+
+@dataclass(frozen=True)
+class _PartitionedEjections:
+    """24h merge-queue ejections split by whether a newer merge_group run passed."""
+
+    active: tuple[MergeQueueEjection, ...]
+    recovered: tuple[MergeQueueEjection, ...]
+
+
+def _partition_ejections_by_recovery(
+    recent: Sequence[MergeQueueEjection],
+    latest: WorkflowRun | None,
+) -> _PartitionedEjections:
+    if latest is None or latest.conclusion is not RunConclusion.SUCCESS:
+        return _PartitionedEjections(active=tuple(recent), recovered=())
+    latest_ts = parse_timestamp(latest.created_at)
+    if latest_ts is None:
+        return _PartitionedEjections(active=tuple(recent), recovered=())
+    active: list[MergeQueueEjection] = []
+    recovered: list[MergeQueueEjection] = []
+    for ejection in recent:
+        when = parse_timestamp(ejection.created_at)
+        if when is not None and when <= latest_ts:
+            recovered.append(ejection)
+        else:
+            active.append(ejection)
+    return _PartitionedEjections(active=tuple(active), recovered=tuple(recovered))
 
 
 def evaluate_cb2_merge_queue(
@@ -1181,29 +1244,71 @@ def evaluate_cb2_merge_queue(
     recent = _recent_ejections(ejections, now)
     latest = latest_completed(runs)
     urls = (latest.html_url,) if latest is not None and latest.html_url else ()
-    if len(recent) >= 2:
-        prs = ", ".join(f"#{e.pr_number}" for e in recent[:5])
+    partitioned = _partition_ejections_by_recovery(recent, latest)
+    active = partitioned.active
+    recovered = partitioned.recovered
+
+    if len(active) >= 2:
+        prs = ", ".join(f"#{e.pr_number}" for e in active[:5])
+        suffix = (
+            f"; latest merge_group run #{latest.run_id} failed"
+            if latest is not None and latest.conclusion in ALARM_CONCLUSIONS
+            else ""
+        )
         return SignalReport(
             code=SignalCode.CB2_MERGE_QUEUE,
             title="Merge Queue",
             level=SignalLevel.RED,
-            summary=f"{len(recent)} merge-queue ejections in 24h ({prs})",
+            summary=f"{len(active)} merge-queue ejections in 24h ({prs}){suffix}",
             urls=urls,
         )
     if latest is not None and latest.conclusion in ALARM_CONCLUSIONS:
+        if len(active) == 1:
+            return SignalReport(
+                code=SignalCode.CB2_MERGE_QUEUE,
+                title="Merge Queue",
+                level=SignalLevel.RED,
+                summary=(
+                    f"latest merge_group run #{latest.run_id} failed with active "
+                    f"ejection in 24h (#{active[0].pr_number})"
+                ),
+                urls=urls,
+            )
         return SignalReport(
             code=SignalCode.CB2_MERGE_QUEUE,
             title="Merge Queue",
             level=SignalLevel.DEGRADED,
-            summary=f"latest merge_group run #{latest.run_id} failed; {len(recent)} ejection(s) in 24h",
+            summary=(
+                f"latest merge_group run #{latest.run_id} failed; "
+                f"{len(active)} ejection(s) in 24h"
+            ),
             urls=urls,
         )
-    if len(recent) == 1:
+    if len(active) == 1:
+        recovery_note = (
+            f" ({len(recovered)} prior recovered by run #{latest.run_id})"
+            if recovered and latest is not None
+            else ""
+        )
         return SignalReport(
             code=SignalCode.CB2_MERGE_QUEUE,
             title="Merge Queue",
             level=SignalLevel.DEGRADED,
-            summary=f"1 merge-queue ejection in 24h (#{recent[0].pr_number})",
+            summary=(
+                f"1 merge-queue ejection in 24h (#{active[0].pr_number}){recovery_note}"
+            ),
+            urls=urls,
+        )
+    if recovered and latest is not None:
+        prs = ", ".join(f"#{e.pr_number}" for e in recovered[:5])
+        return SignalReport(
+            code=SignalCode.CB2_MERGE_QUEUE,
+            title="Merge Queue",
+            level=SignalLevel.DEGRADED,
+            summary=(
+                f"recovered: latest merge_group run #{latest.run_id} passed; "
+                f"{len(recovered)} prior merge-queue ejection(s) in 24h ({prs})"
+            ),
             urls=urls,
         )
     return SignalReport(
