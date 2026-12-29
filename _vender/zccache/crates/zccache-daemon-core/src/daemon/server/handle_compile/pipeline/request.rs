@@ -7,7 +7,7 @@ use super::{
     maybe_store_rustc_error_artifact, miss_reason_for_verdict, parse_single_compile_request,
     prepare_request_arguments, record_context_key, record_dylint_input_hash, record_miss_reason,
     record_native_cpu_family, record_session_stat, request_cache_input_paths, run_compile_exec,
-    run_compiler_direct, rust_remap_gate, rustc_env_dep_value, rustc_expected_output_paths,
+    run_compiler_direct, rust_remap_gate, rustc_env_dep_value, rustc_expected_outputs,
     rustc_passthrough_args, store_successful_compile, try_depgraph_cached_hit, try_fast_hit,
     try_request_cache_hit, wait_for_startup_depgraph_load, write_session_log, Arc,
     BuildContextResult, CachedHitFailure, CachedHitPhases, CompileExecOutcome, CompileExecRequest,
@@ -683,7 +683,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 );
                 if let crate::depgraph::CacheVerdict::Hit { artifact_key } = compat_verdict {
                     let artifact_key_hex = artifact_key.hash().to_hex();
-                    let requested_outputs = rustc_expected_output_paths(
+                    let requested_outputs = rustc_expected_outputs(
                         rustc_args,
                         output_path.as_path(),
                         cwd,

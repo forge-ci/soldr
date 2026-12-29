@@ -217,19 +217,19 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
 
     let expected_outputs = if let Some(rustc_args) = rustc_args_opt {
         let mut outputs =
-            rustc_expected_output_paths(rustc_args, output_path, cwd_path, client_env.as_deref());
+            rustc_expected_outputs(rustc_args, output_path, cwd_path, client_env.as_deref());
         for extra in crate::daemon::server::persist::rustc_extra_link_output_paths(
             rustc_args,
             output_path.as_path(),
             cwd_path.as_path(),
         ) {
-            if !outputs.contains(&extra) {
-                outputs.push(extra);
+            if !outputs.iter().any(|existing| existing.path == extra) {
+                outputs.push(ExpectedRustcOutput::required(extra));
             }
         }
         outputs
     } else {
-        vec![output_path.clone()]
+        vec![ExpectedRustcOutput::required(output_path.clone())]
     };
     use crate::daemon::staged_stats::{StagedCounter, StagedTiming};
     let planning_started = std::time::Instant::now();
@@ -329,9 +329,15 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
         .as_ref()
         .map_or(rsp_args, |guard| guard.args());
 
-    let output_paths = staged_plan
-        .as_ref()
-        .map_or(expected_outputs, StagedCompilePlan::output_paths);
+    let output_paths = staged_plan.as_ref().map_or_else(
+        || {
+            expected_outputs
+                .into_iter()
+                .map(|output| output.path)
+                .collect()
+        },
+        StagedCompilePlan::output_paths,
+    );
     let t_break_outputs = std::time::Instant::now();
     for path in &output_paths {
         if let Err(e) = break_output_hardlink_before_compile(path) {
