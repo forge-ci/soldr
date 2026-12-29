@@ -15,29 +15,42 @@ use std::path::Path;
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const DEFAULT_LINT_MEMORY_BYTES: u64 = 16 * GIB;
+/// Multi-worktree-safe default ceiling on hosts without a visible cgroup limit
+/// so one worktree on a 128–256 GiB workstation does not claim 50% of host RAM
+/// while sibling worktrees run concurrently (LINT-02 / soldr#5767).
+const DEFAULT_UNBOUNDED_MEMORY_CEILING_BYTES: u64 = 32 * GIB;
 const STEP_MEMORY_BYTES: u64 = 4 * GIB;
 /// Peaks of 9.5, 14.2, 22.0 and 26.9 GiB with 1, 2, 3 and 5 overlapping Dylint
 /// checks of a large workspace: about 6 GiB plus 4 to 5 GiB each.
 const DYLINT_BASE_MEMORY_BYTES: u64 = 6 * GIB;
 const DYLINT_STEP_MEMORY_BYTES: u64 = 5 * GIB;
 
-/// Unbounded-host default memory budget policy (soldr#5373, soldr#5558).
+/// Unbounded-host default memory budget policy (soldr#5373, soldr#5558,
+/// LINT-02 / soldr#5767).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UnboundedMemoryPolicy {
     pub(crate) floor_bytes: u64,
+    pub(crate) ceiling_bytes: u64,
     pub(crate) free_share_numerator: u64,
     pub(crate) free_share_denominator: u64,
 }
 
 pub(crate) const DEFAULT_UNBOUNDED_MEMORY_POLICY: UnboundedMemoryPolicy = UnboundedMemoryPolicy {
     floor_bytes: DEFAULT_LINT_MEMORY_BYTES,
+    ceiling_bytes: DEFAULT_UNBOUNDED_MEMORY_CEILING_BYTES,
     free_share_numerator: 1,
     free_share_denominator: 2,
 };
 
 impl UnboundedMemoryPolicy {
     pub(crate) const fn default_budget_for_free(self, free: u64) -> (u64, &'static str) {
-        let scaled = (free / self.free_share_denominator).saturating_mul(self.free_share_numerator);
+        let raw_scaled =
+            (free / self.free_share_denominator).saturating_mul(self.free_share_numerator);
+        let scaled = if raw_scaled > self.ceiling_bytes {
+            self.ceiling_bytes
+        } else {
+            raw_scaled
+        };
         if scaled > self.floor_bytes {
             (scaled, "scaled default without a visible memory limit")
         } else {
@@ -141,7 +154,7 @@ pub(crate) fn compute_lanes(
         }
         None => 2,
     };
-    fitting.min(wave_len).max(1)
+    fitting.min(wave_len).min(cpus).max(1)
 }
 
 /// Bound Dylint checks separately: each loads the whole workspace into a

@@ -276,7 +276,7 @@ struct StoreCli {
 enum StoreCommand {
     /// Keep the newest keys and all keys linked by live target directories
     Gc {
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = super::DEFAULT_STORE_KEEP)]
         keep: usize,
         #[arg(long)]
         dry_run: bool,
