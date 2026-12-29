@@ -497,14 +497,9 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
 
 #[test]
 fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
-    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let _lease_env = soldr_core::test_util::ScopedEnv::set(
-        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
-        temp.path().join("books"),
-    );
+    let books =
+        crate::cache_lib::artifact_lease::LeaseDirectory::at(temp.path().join("books")).unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let workspace = temp.path().join("workspace");
     let target = workspace.join("target");
@@ -534,6 +529,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         false,
         false,
         &shutdown,
+        Some(&books),
     );
     assert_eq!(outcomes.workspace_targets, ComponentOutcome::default());
     assert!(target.join("artifact").is_file());
@@ -543,14 +539,9 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
 
 #[test]
 fn invalid_config_does_not_disable_independent_collectors() {
-    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let _lease_env = soldr_core::test_util::ScopedEnv::set(
-        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
-        temp.path().join("books"),
-    );
+    let books =
+        crate::cache_lib::artifact_lease::LeaseDirectory::at(temp.path().join("books")).unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     std::fs::create_dir_all(paths.root.join("trash-C/item")).unwrap();
     std::fs::write(paths.root.join("trash-C/item/stale"), b"delete").unwrap();
@@ -570,6 +561,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
         false,
         false,
         &shutdown,
+        Some(&books),
     );
     assert!(outcomes
         .cook
@@ -593,20 +585,14 @@ fn invalid_config_does_not_disable_independent_collectors() {
 
 #[test]
 fn maintenance_reaps_a_dead_deleters_renamed_tree() {
-    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let books = temp.path().join("books");
-    let _env = soldr_core::test_util::ScopedEnv::set(
-        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
-        &books,
-    );
+    let books_root = temp.path().join("books");
+    let books = crate::cache_lib::artifact_lease::LeaseDirectory::at(&books_root).unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let leftover = temp.path().join("checkout").join(".soldr-deleting-1-0-0");
     std::fs::create_dir_all(leftover.join("debug")).unwrap();
     // What a deleter records before it renames.
-    let pending = books.join("v1").join("pending");
+    let pending = books_root.join("v1").join("pending");
     std::fs::create_dir_all(&pending).unwrap();
     std::fs::write(
         pending.join(".soldr-deleting-1-0-0"),
@@ -627,6 +613,7 @@ fn maintenance_reaps_a_dead_deleters_renamed_tree() {
         false,
         false,
         &ShutdownSignal::default(),
+        Some(&books),
     );
 
     assert!(!leftover.exists());

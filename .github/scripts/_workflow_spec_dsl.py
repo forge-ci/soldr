@@ -54,6 +54,14 @@ _DOWNLOAD_ARTIFACT_PREFIX = "actions/download-artifact@"
 _TARGET_EXEC_STRINGLY_RE = re.compile(
     r"\binputs\.target_execution\s*(?:==|!=)\s*'[^']+'"
 )
+_FROMJSON_CALL_RE = re.compile(r"\bfromJSON\(([^()]*)\)")
+_STEPS_OUT_RE = re.compile(
+    r"\bsteps\.(?P<target>[A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+"
+)
+_NEEDS_OUT_RE = re.compile(
+    r"\bneeds\.(?P<target>[A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+"
+)
+_ALWAYS_LIKE_RE = re.compile(r"\b(?:always|failure|cancelled)\s*\(\s*\)")
 _EXPR_PROBE_TOKEN = "__GHA_EXPR__"
 
 
@@ -1267,12 +1275,74 @@ def _verify_downloads_against_uploads(
             )
 
 
+def _check_job_outputs_fromjson(
+    issues: list[str], workflow_name: str, job: ParsedJob
+) -> None:
+    for out in job.outputs:
+        for call in _FROMJSON_CALL_RE.finditer(out.value):
+            arg = call.group(1)
+            has_ref = (
+                _STEPS_OUT_RE.search(arg) is not None
+                or _NEEDS_OUT_RE.search(arg) is not None
+            )
+            if has_ref and arg.find("||") == -1:
+                issues.append(
+                    f"{workflow_name}:{job.job_id}.outputs.{out.key}: "
+                    f"unguarded fromJSON({arg.strip()}) lacks empty-string "
+                    f"fallback (use `|| '{{}}'`)"
+                )
+
+
+def _check_always_if_fromjson(
+    issues: list[str], workflow_name: str, job: ParsedJob
+) -> None:
+    job_if = job.scalar("if")
+    if not job_if or not _ALWAYS_LIKE_RE.search(job_if):
+        return
+    for call in _FROMJSON_CALL_RE.finditer(job_if):
+        arg = call.group(1)
+        if arg.find("||") != -1:
+            continue
+        needs_ref = _NEEDS_OUT_RE.search(arg)
+        if needs_ref is None and _STEPS_OUT_RE.search(arg) is None:
+            continue
+        if needs_ref is not None:
+            guard_pat = re.compile(
+                rf"\bneeds\.{re.escape(needs_ref.group('target'))}\.result\s*==\s*'success'\s*&&"
+            )
+            if guard_pat.search(job_if[: call.start()]):
+                continue
+        issues.append(
+            f"{workflow_name}:{job.job_id}.if: unguarded fromJSON({arg.strip()}) "
+            f"under always()/failure()/cancelled() lacks `|| '{{}}'` fallback or "
+            "preceding `needs.<job>.result == 'success'` guard"
+        )
+
+
+def check_job_output_fromjson_guards(
+    issues: list[str],
+    workflow_name: str,
+    jobs: Mapping[str, ParsedJob],
+) -> None:
+    """Reject unguarded `fromJSON(steps/needs.*.outputs.*)` in job `outputs:` and
+    `always()`/`failure()`/`cancelled()` job `if:` gates (soldr#5798).
+
+    GitHub Actions evaluates `jobs.<id>.outputs` even after a step fails or is
+    OOM-killed; an unguarded `fromJSON(steps.plan.outputs.plan)` crashes output
+    evaluation on empty `""` (`Error reading JToken from JsonReader`).
+    """
+    for job in jobs.values():
+        _check_job_outputs_fromjson(issues, workflow_name, job)
+        _check_always_if_fromjson(issues, workflow_name, job)
+
+
 def check_workflow_artifacts_and_calls(
     workflow_path: Path,
     *,
     workflows_dir: Path | None = None,
 ) -> DriftReport:
-    """Verify `upload-artifact` <-> `download-artifact` pairs and reusable calls."""
+    """Verify `upload-artifact` <-> `download-artifact` pairs, reusable calls,
+    and `fromJSON` empty-string guards."""
     if not workflow_path.is_file():
         return DriftReport(
             False, str(workflow_path), (f"workflow not found: {workflow_path}",)
@@ -1283,6 +1353,7 @@ def check_workflow_artifacts_and_calls(
     jobs = extract_jobs(workflow_path.read_text(encoding="utf-8"))
 
     issues: list[str] = []
+    check_job_output_fromjson_guards(issues, wf_name, jobs)
     uploads: list[ArtifactTransfer] = []
     downloads: list[ArtifactTransfer] = []
 

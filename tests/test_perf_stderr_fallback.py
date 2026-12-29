@@ -121,6 +121,30 @@ def test_perf_local_gc_failure_warns_with_stderr(monkeypatch, tmp_path, capsys):
     assert "MARKER_GC_3386" in err
 
 
+def test_perf_local_builder_exists_silences_expected_missing_builder(
+    monkeypatch, tmp_path, capsys
+):
+    """soldr#5798: probing a not-yet-created builder must not spam ERROR lines."""
+    fake_docker(
+        monkeypatch,
+        tmp_path,
+        1,
+        f'ERROR: no builder "{PERF_LOCAL.BUILDER_NAME}" found',
+    )
+    assert PERF_LOCAL._builder_exists() is False  # pylint: disable=protected-access
+    assert capsys.readouterr().err == ""
+
+
+def test_perf_local_builder_exists_forwards_unexpected_docker_stderr(
+    monkeypatch, tmp_path, capsys
+):
+    """soldr#3386: unexpected docker buildx inspect failures still surface stderr."""
+    fake_docker(monkeypatch, tmp_path, 1, "Cannot connect to the Docker daemon")
+    assert PERF_LOCAL._builder_exists() is False  # pylint: disable=protected-access
+    err = capsys.readouterr().err
+    assert "docker buildx inspect: Cannot connect to the Docker daemon" in err
+
+
 def test_teardown_work_dir_shuts_down_each_registered_root_once(tmp_path):
     """soldr#3607: daemons are stopped (once per root) before the dir is removed."""
     bin_dir = tmp_path / "bin"

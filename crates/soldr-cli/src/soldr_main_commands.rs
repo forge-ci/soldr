@@ -79,7 +79,12 @@ fn run_separate_clippy_targets(
             }
         }
         eprintln!("soldr: running separate Clippy SDK group starting with {target}");
-        let mut command = crate::lint_steps::cargo_step_command(&soldr, &filtered, flags);
+        let mut command = crate::lint_steps::cargo_step_command_with_canonical(
+            &soldr,
+            &filtered,
+            flags,
+            crate::lint_steps::CanonicalEnforcement::Inherit,
+        );
         let mut child = crate::lint_steps::spawn_guarded(&mut command)?;
         let status = crate::platform::wait::wait_for(
             &mut child,

@@ -1076,7 +1076,7 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # assertion follows the logic rather than being dropped.
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e" in release
+        "uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
@@ -1152,7 +1152,7 @@ def test_release_wheels_use_the_staged_binary_for_every_platform() -> None:
 
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e" in release
+        "uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release

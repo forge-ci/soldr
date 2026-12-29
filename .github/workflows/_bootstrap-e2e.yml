@@ -157,7 +157,7 @@ jobs:
       # install only.
       # The setup action prepares the requested toolchain through Soldr.
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
         with:
@@ -253,7 +253,7 @@ jobs:
           & "${{ steps.soldr_binary.outputs.path }}" --version
 
       - name: Stop setup-soldr builder cache before bootstrap test
-        uses: zackees/setup-soldr/cleanup@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr/cleanup@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
 
       - name: Hand off bootstrap broker to source revision
         shell: pwsh
@@ -335,10 +335,13 @@ jobs:
             --root "$HOME/.soldr" `
             --root "$HOME/.soldr-dev" `
             --root "${{ runner.temp }}/bootstrap-e2e-${{ inputs.target }}" `
+            --prune-stale `
             --artifact-name "build-logs-bootstrap-${{ inputs.target }}"
 
+      # soldr#4548 / #5798: upload diagnostic build logs only when the lane fails
+      # or is cancelled; green runs do not push unread log zips over WAN.
       - name: Upload build log artifacts
-        if: always()
+        if: failure() || cancelled()
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

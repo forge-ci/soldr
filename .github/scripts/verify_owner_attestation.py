@@ -13,8 +13,6 @@ import shutil
 import sys
 import tempfile
 import tomllib
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -968,21 +966,19 @@ def verify(
     external_receipts: Sequence[object] = (),
     now: float | None = None,
 ) -> list[str]:
-    attest = importlib.import_module("ci_lint.attestations")
-    python = importlib.import_module("ci_lint.python_attestation")
-    python_gates = (
-        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
-        if python.python_changed(repo, base, head)
-        else (python.PYTHON_UNCHANGED,)
-    )
-    sorted_targets = _declared_rust_targets(repo, base, head)
-    rust_attest = load_rust_attestation(repo, base).module
-    python_test_attest = load_python_test_attestation(repo, base).module
+    # soldr#5798: defer legacy `python_attestation` / `python_test_attestation`
+    # imports (and `rust_attestation` when base_anchor is supplied or external)
+    # until v3 actually falls back to legacy, trimming peak RSS on forge-quick.
+    sorted_targets: tuple[str, ...] | None = None
+    rust_attest: _RustAttestationModule | None = None
+    if allow_stamp and base_anchor is None:
+        sorted_targets = _declared_rust_targets(repo, base, head)
+        rust_attest = load_rust_attestation(repo, base).module
     v3_outcome = _try_verify_v3_dual(
         repo,
         base,
         head,
-        sorted_targets,
+        sorted_targets or (),
         rust_attest,
         allow_stamp=allow_stamp,
         expected_scope=expected_scope,
@@ -994,6 +990,20 @@ def verify(
         return []
     if v3_outcome.state is _V3DualState.FAIL_CLOSED:
         return list(v3_outcome.failures)
+    attest = importlib.import_module("ci_lint.attestations")
+    python = importlib.import_module("ci_lint.python_attestation")
+    python_gates = (
+        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
+        if python.python_changed(repo, base, head)
+        else (python.PYTHON_UNCHANGED,)
+    )
+    if sorted_targets is None:
+        sorted_targets = _declared_rust_targets(repo, base, head)
+    if rust_attest is None:
+        rust_attest = load_rust_attestation(repo, base).module
+    python_test_attest = (
+        load_python_test_attestation(repo, base).module if allow_stamp else None
+    )
     rust_gates = _select_legacy_rust_gates(
         repo, base, head, sorted_targets, rust_attest
     )
@@ -1064,6 +1074,9 @@ def github_api_fetch(
     url: str, token: str, *, timeout: float = _API_FETCH_TIMEOUT_SECS
 ) -> object:
     """Stdlib GitHub REST GET helper matching `ci_lint.github_api.FetchStatusFn`."""
+    import urllib.error
+    import urllib.request
+
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",

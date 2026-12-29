@@ -357,3 +357,279 @@ fn runner_mirror_config_reaches_nextest_build_command() {
     let explicit = log.find("net.retry=0").unwrap();
     assert!(nextest < runner && runner < explicit, "{log}");
 }
+
+struct ManagedLintCanonicalFixture {
+    root: PathBuf,
+    _broker: crate::common::BrokerHomeGuard,
+    cargo: PathBuf,
+    rustc: PathBuf,
+    rustup: PathBuf,
+    rustup_home: PathBuf,
+    metadata_path: PathBuf,
+    log: PathBuf,
+    path: std::ffi::OsString,
+}
+
+impl ManagedLintCanonicalFixture {
+    fn manifest_body(enforce: &str, target: &str) -> String {
+        format!(
+            "[workspace]\n\
+             members = [\"crates/soldr-platform\", \"crates/soldr-cli\"]\n\
+             resolver = \"2\"\n\
+             [workspace.metadata.soldr]\n\
+             targets = [\n\
+               \"x86_64-unknown-linux-gnu\",\n\
+               \"aarch64-unknown-linux-gnu\",\n\
+               \"x86_64-unknown-linux-musl\",\n\
+             ]\n\
+             [workspace.metadata.soldr.lint]\n\
+             steps = [\"clippy\"]\n\
+             [workspace.metadata.soldr.cargo]\n\
+             enforce = \"{enforce}\"\n\
+             packages = \"workspace\"\n\
+             features = []\n\
+             default-features = true\n\
+             dev-targets = true\n\
+             target = \"{target}\"\n\
+             clippy-args = [\"-D\", \"warnings\"]\n\
+             unify = \"off\"\n"
+        )
+    }
+
+    fn new() -> Self {
+        let root = unique_temp_dir("canonical-lint-managed");
+        let broker =
+            crate::common::BrokerHomeGuard::new(&root.join("soldr-cache"), &root.join("home"));
+        for member in ["soldr-platform", "soldr-cli"] {
+            let dir = root.join("crates").join(member);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{member}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                ),
+            )
+            .unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            Self::manifest_body("warn", "explicit-host"),
+        )
+        .unwrap();
+
+        let log = root.join("cargo.log");
+        let metadata_path = root.join("metadata.json");
+        let root_text = root.to_string_lossy().replace('\\', "/");
+        let packages = ["soldr-platform", "soldr-cli"]
+            .iter()
+            .map(|name| {
+                serde_json::json!({
+                    "name": name,
+                    "id": name,
+                    "version": "0.1.0",
+                    "features": {},
+                    "targets": [],
+                    "dependencies": [],
+                    "manifest_path": root.join("crates").join(name).join("Cargo.toml"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let metadata = serde_json::json!({
+            "packages": packages,
+            "workspace_members": ["soldr-platform", "soldr-cli"],
+            "workspace_default_members": ["soldr-platform", "soldr-cli"],
+            "resolve": null,
+            "target_directory": format!("{root_text}/target"),
+            "version": 1,
+            "workspace_root": root_text,
+            "metadata": null,
+        });
+        fs::write(&metadata_path, metadata.to_string()).unwrap();
+
+        let tools = root.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let cargo = fake_script_path(&tools, "cargo");
+        let windows = matches!(
+            soldr_platform::host::facts::os(),
+            soldr_platform::host::facts::HostOs::Windows
+        );
+        let body = if windows {
+            "@echo off\nif \"%1\"==\"metadata\" (\n  type \"%CANONICAL_METADATA%\"\n  exit /b 0\n)\necho %*>>\"%CANONICAL_LOG%\"\nexit /b 0\n"
+        } else {
+            "#!/bin/sh\nif [ \"$1\" = metadata ]; then cat \"$CANONICAL_METADATA\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"$CANONICAL_LOG\"\nexit 0\n"
+        };
+        write_fake_script(&cargo, body);
+        let (_, rustc, _) = install_fake_toolchain(&root.join("rustc.log"));
+        let rustup_home = root.join("rustup-home");
+        let host = soldr_cli::core::TargetTriple::host().unwrap().triple();
+        let toolchain_dir = rustup_home
+            .join("toolchains")
+            .join(format!("1.98.1-{host}"));
+        seed_fake_toolchain_dir(&toolchain_dir, b"fake-rustc", b"rustc-test-host\n");
+        seed_rust_toolchain_toml(
+            &root,
+            "[toolchain]\nchannel = \"1.98.1\"\nprofile = \"minimal\"\n",
+        );
+        let rustup = install_logging_fake_rustup(&root.join("rustup.log"));
+        let path = std::env::join_paths(
+            std::iter::once(tools).chain(std::env::split_paths(&isolated_test_path())),
+        )
+        .unwrap();
+        Self {
+            root,
+            _broker: broker,
+            cargo,
+            rustc,
+            rustup,
+            rustup_home,
+            metadata_path,
+            log,
+            path,
+        }
+    }
+
+    fn set_policy(&self, enforce: &str, target: &str) {
+        fs::write(
+            self.root.join("Cargo.toml"),
+            Self::manifest_body(enforce, target),
+        )
+        .unwrap();
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = isolated_soldr_command();
+        cmd.current_dir(&self.root)
+            .env_key(soldr_cli::core::EnvKey::Home, self.root.join("home"))
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrHome,
+                self.root.join("soldr-home"),
+            )
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrCacheDir,
+                self.root.join("soldr-cache"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &self.cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &self.rustc)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &self.rustup)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &self.rustup_home)
+            .env_key(
+                soldr_cli::core::EnvKey::CanonicalMetadata,
+                &self.metadata_path,
+            )
+            .env_key(soldr_cli::core::EnvKey::CanonicalLog, &self.log)
+            .env_key(
+                soldr_cli::core::EnvKey::CargoTargetDir,
+                self.root.join("target"),
+            )
+            .env_key(soldr_cli::core::EnvKey::CargoNetOffline, "1")
+            .env_key(soldr_cli::core::EnvKey::Path, &self.path)
+            .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
+            .env_key(soldr_cli::core::EnvKey::NoColor, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrTargetBlockFreeGb, "0")
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrRoot)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrCanonical)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+            .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTarget);
+        cmd
+    }
+}
+
+/// forge-ci/soldr#5798 (Item #6): `soldr lint` internally constructs
+/// orthogonal cross-target (`-p soldr-platform --lib`) and implicit-host
+/// Clippy/Dylint commands. Those managed steps must produce zero `#4195`
+/// off-profile warnings (and must not fail under `enforce = "refuse"`),
+/// while genuine user off-profile `soldr cargo` invocations in the same
+/// workspace still warn/refuse as designed.
+#[test]
+fn lint_managed_steps_silence_canonical_drift_while_user_cargo_still_enforces() {
+    let fixture = ManagedLintCanonicalFixture::new();
+
+    // 1. Under `enforce = "warn"`, `soldr lint rust --check` (both implicit-host
+    // OrthogonalBatched clippy against `target = "explicit-host"` and narrowed
+    // `-p soldr-platform --lib` clippy) must emit ZERO `#4195` warnings.
+    for (target_mode, lint_args) in [
+        (
+            "explicit-host",
+            vec!["lint", "rust", "--check", "--host-only"],
+        ),
+        (
+            "implicit",
+            vec![
+                "lint",
+                "rust",
+                "--check",
+                "--host-only",
+                "-p",
+                "soldr-platform",
+                "--lib",
+            ],
+        ),
+    ] {
+        fixture.set_policy("warn", target_mode);
+        let lint_warn = fixture.command().args(&lint_args).output().unwrap();
+        let lint_warn_stderr = String::from_utf8_lossy(&lint_warn.stderr);
+        assert!(
+            lint_warn.status.success(),
+            "soldr {lint_args:?} (target={target_mode}) failed under enforce=warn:\nstderr:\n{lint_warn_stderr}"
+        );
+        assert!(
+            !lint_warn_stderr.contains("off-profile cargo invocation")
+                && !lint_warn_stderr.contains("soldr#4195"),
+            "soldr {lint_args:?} (target={target_mode}) emitted self-inflicted #4195 warning:\n{lint_warn_stderr}"
+        );
+    }
+
+    // 2. Under `enforce = "refuse"` (and even with SOLDR_CANONICAL=refuse),
+    // `soldr lint rust --check` must still succeed with zero `#4195` diagnostics.
+    fixture.set_policy("refuse", "explicit-host");
+    let lint_refuse = fixture
+        .command()
+        .env_key(soldr_cli::core::EnvKey::SoldrCanonical, "refuse")
+        .args(["lint", "rust", "--check", "--host-only"])
+        .output()
+        .unwrap();
+    let lint_refuse_stderr = String::from_utf8_lossy(&lint_refuse.stderr);
+    assert!(
+        lint_refuse.status.success(),
+        "soldr lint rust --check must not refuse its own managed steps:\nstderr:\n{lint_refuse_stderr}"
+    );
+    assert!(
+        !lint_refuse_stderr.contains("off-profile cargo invocation")
+            && !lint_refuse_stderr.contains("soldr#4195"),
+        "soldr lint emitted #4195 diagnostic under refuse:\n{lint_refuse_stderr}"
+    );
+
+    // 3. Genuine user off-profile invocation in the SAME workspace must still refuse (exit 2).
+    let user_refuse = fixture
+        .command()
+        .args(["cargo", "clippy", "-p", "soldr-platform", "--lib"])
+        .output()
+        .unwrap();
+    let user_refuse_stderr = String::from_utf8_lossy(&user_refuse.stderr);
+    assert_eq!(
+        user_refuse.status.code(),
+        Some(2),
+        "user off-profile clippy must still be refused:\n{user_refuse_stderr}"
+    );
+    assert!(
+        user_refuse_stderr
+            .contains("soldr: error: off-profile cargo invocation refused (soldr#4195)"),
+        "{user_refuse_stderr}"
+    );
+
+    // 4. Under `enforce = "warn"`, genuine user off-profile invocation must still warn.
+    fixture.set_policy("warn", "explicit-host");
+    let user_warn = fixture
+        .command()
+        .args(["cargo", "clippy", "-p", "soldr-platform", "--lib"])
+        .output()
+        .unwrap();
+    let user_warn_stderr = String::from_utf8_lossy(&user_warn.stderr);
+    assert!(user_warn.status.success(), "{user_warn_stderr}");
+    assert!(
+        user_warn_stderr.contains("soldr: warning: off-profile cargo invocation (soldr#4195)"),
+        "user off-profile clippy must still warn:\n{user_warn_stderr}"
+    );
+}

@@ -60,6 +60,14 @@ _TARGET_TRIPLE_RE = re.compile(
     r"\b(?:x86_64|aarch64|i686|armv7)-"
     r"(?:unknown-linux-(?:gnu|musl)|apple-darwin|pc-windows-(?:msvc|gnu))\b"
 )
+_FROMJSON_CALL_RE = re.compile(r"\bfromJSON\(([^()]*)\)")
+_STEPS_OUT_RE = re.compile(
+    r"\bsteps\.(?P<target>[A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+"
+)
+_NEEDS_OUT_RE = re.compile(
+    r"\bneeds\.(?P<target>[A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+"
+)
+_ALWAYS_LIKE_RE = re.compile(r"\b(?:always|failure|cancelled)\s*\(\s*\)")
 
 _PLANNER_EXACT: frozenset[str] = frozenset(
     {
@@ -487,6 +495,129 @@ def test_stage2_gate_consumers_carry_canonical_gen043e_guard(
                 f"needs.<gate>.outputs.<flag> == 'true'`: {spec.cond!r}"
             )
     assert not violations, "\n".join(violations)
+
+
+def _audit_fromjson_empty_guards(spec: _JobSpec) -> list[str]:
+    """EXPR-008 (soldr#5798): ban unguarded `fromJSON(steps/needs.*.outputs.*)` in
+    job `outputs:` (always evaluated even after step failure/OOM) and in
+    `always()`/`failure()`/`cancelled()` job `if:` expressions."""
+    violations: list[str] = []
+    for out in spec.outputs:
+        for call in _FROMJSON_CALL_RE.finditer(out.value):
+            arg = call.group(1)
+            has_ref = (
+                _STEPS_OUT_RE.search(arg) is not None
+                or _NEEDS_OUT_RE.search(arg) is not None
+            )
+            if has_ref and arg.find("||") == -1:
+                violations.append(
+                    f"EXPR-008 {spec.workflow_name}:{spec.job_id}.outputs.{out.key}: "
+                    f"unguarded fromJSON({arg.strip()}) lacks empty-string fallback "
+                    f"(use `|| '{{}}'`): {out.value!r}"
+                )
+    if spec.cond is not None and _ALWAYS_LIKE_RE.search(spec.cond):
+        for call in _FROMJSON_CALL_RE.finditer(spec.cond):
+            arg = call.group(1)
+            if arg.find("||") != -1:
+                continue
+            needs_ref = _NEEDS_OUT_RE.search(arg)
+            steps_ref = _STEPS_OUT_RE.search(arg)
+            if needs_ref is None and steps_ref is None:
+                continue
+            if needs_ref is not None:
+                target = needs_ref.group("target")
+                guard_pat = re.compile(
+                    rf"\bneeds\.{re.escape(target)}\.result\s*==\s*'success'\s*&&"
+                )
+                if guard_pat.search(spec.cond[: call.start()]):
+                    continue
+            violations.append(
+                f"EXPR-008 {spec.workflow_name}:{spec.job_id}.if: "
+                f"unguarded fromJSON({arg.strip()}) under always()/failure()/cancelled() "
+                f"lacks `|| '{{}}'` fallback or preceding `needs.<job>.result == 'success'`: "
+                f"{spec.cond!r}"
+            )
+    return violations
+
+
+@pytest.mark.parametrize("workflow_name", ALL_WORKFLOWS)
+def test_job_outputs_and_always_gates_guard_fromjson_empty_strings(
+    workflow_name: str,
+) -> None:
+    """EXPR-008 (soldr#5798): every `fromJSON(steps/needs.*.outputs.*)` in job
+    `outputs:` or `always()`/`failure()`/`cancelled()` job `if:` must guard
+    against empty strings so step OOM/failure cannot crash output evaluation."""
+    doc = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+    jobs = doc.get("jobs") or {}
+    violations: list[str] = []
+    for job_id, raw_job in jobs.items():
+        spec = _parse_job_spec(workflow_name, str(job_id), raw_job)
+        if spec is None:
+            continue
+        violations.extend(_audit_fromjson_empty_guards(spec))
+    assert not violations, "\n".join(violations)
+
+
+def test_expr008_rejects_unguarded_fromjson_and_accepts_guarded() -> None:
+    bad_out = _JobSpec(
+        workflow_name="synthetic.yml",
+        job_id="ci-mode",
+        cond=None,
+        needs=(),
+        uses_needs_json=False,
+        timeout_minutes=None,
+        outputs=(
+            _OutputSpec(
+                "skip_lint", "${{ fromJSON(steps.plan.outputs.plan).skip_lint }}"
+            ),
+        ),
+        steps=(),
+    )
+    assert _audit_fromjson_empty_guards(bad_out)
+
+    good_out = _JobSpec(
+        workflow_name="synthetic.yml",
+        job_id="ci-mode",
+        cond=None,
+        needs=(),
+        uses_needs_json=False,
+        timeout_minutes=None,
+        outputs=(
+            _OutputSpec(
+                "skip_lint",
+                "${{ fromJSON(steps.plan.outputs.plan || '{}').skip_lint }}",
+            ),
+        ),
+        steps=(),
+    )
+    assert _audit_fromjson_empty_guards(good_out) == []
+
+    bad_always = _JobSpec(
+        workflow_name="synthetic.yml",
+        job_id="after",
+        cond="${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}",
+        needs=("ci-mode",),
+        uses_needs_json=False,
+        timeout_minutes=None,
+        outputs=(),
+        steps=(),
+    )
+    assert _audit_fromjson_empty_guards(bad_always)
+
+    good_always_result = _JobSpec(
+        workflow_name="synthetic.yml",
+        job_id="after",
+        cond=(
+            "${{ always() && needs.ci-mode.result == 'success' "
+            "&& fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}"
+        ),
+        needs=("ci-mode",),
+        uses_needs_json=False,
+        timeout_minutes=None,
+        outputs=(),
+        steps=(),
+    )
+    assert _audit_fromjson_empty_guards(good_always_result) == []
 
 
 @pytest.mark.parametrize("workflow_name", ["ci.yml", "auto-release.yml"])

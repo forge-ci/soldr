@@ -217,7 +217,10 @@ fn a_sub_phase_may_exceed_the_phase_it_belongs_to() {
     let mut recorder = BringupRecorder::new();
     recorder.attach_log(dir.path());
 
-    recorder.sub_phase(phase::COMPILE_SERVICE_ZCCACHE_START, 58);
+    // Use a synthetic sub-phase far above any CI scheduling jitter so thread
+    // preemption before `recorder.phase(...)` cannot invert `sub > aggregate`
+    // (soldr#5798).
+    recorder.sub_phase(phase::COMPILE_SERVICE_ZCCACHE_START, 60_000);
     recorder.phase(phase::COMPILE_SERVICE);
 
     let body = std::fs::read_to_string(dir.path().join("daemon-bringup.jsonl")).expect("log");

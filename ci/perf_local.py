@@ -328,7 +328,27 @@ def _run_small(args: list[str]) -> subprocess.CompletedProcess:
 
 
 def _builder_exists() -> bool:
-    return _run_small(["docker", "buildx", "inspect", BUILDER_NAME]).returncode == 0
+    """Return True when the dedicated BuildKit builder already exists.
+
+    A missing builder (`no builder "..." found`) is the normal first-run state
+    before `_ensure_builder()` creates it, so suppress only that expected
+    negative-probe stderr line while still forwarding real docker errors
+    (soldr#3386, soldr#5798).
+    """
+    result = run_captured(
+        ["docker", "buildx", "inspect", BUILDER_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    expected_absent = f'no builder "{BUILDER_NAME}" found'
+    for line in (result.stderr or "").splitlines():
+        stripped = line.strip()
+        if stripped and expected_absent not in stripped:
+            print(f"docker buildx inspect: {stripped}", file=sys.stderr)
+    return False
 
 
 def _ensure_builder() -> bool:
