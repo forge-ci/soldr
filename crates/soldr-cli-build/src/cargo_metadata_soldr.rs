@@ -203,7 +203,7 @@ impl DylintTarget {
 #[serde(untagged)]
 pub enum PythonLintSetting {
     Enabled(bool),
-    Overrides(PythonLintConfig),
+    Overrides(Box<PythonLintConfig>),
 }
 
 impl Default for PythonLintSetting {

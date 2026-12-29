@@ -371,6 +371,30 @@ impl Manifest {
             managed.arg("--exclude").arg(exclude);
         }
     }
+
+    fn append_pinned_tool_run(
+        &self,
+        managed: &mut ManagedCommand,
+        from_spec: &str,
+        with_deps: &[String],
+        isolated: bool,
+        no_config: bool,
+        op: PinnedToolOp<'_>,
+    ) {
+        self.append_offline(managed);
+        if no_config {
+            managed.arg("--no-config");
+        }
+        managed.args(["tool", "run"]);
+        if isolated {
+            managed.arg("--isolated");
+        }
+        managed.arg("--from").arg(from_spec);
+        for dep in with_deps {
+            managed.arg("--with").arg(dep);
+        }
+        op.append_args(managed);
+    }
 }
 
 impl ToolManifest for Manifest {
@@ -412,42 +436,28 @@ impl ToolManifest for Manifest {
                 isolated,
                 no_config,
                 op,
-            } => {
-                self.append_offline(&mut managed);
-                if no_config {
-                    managed.arg("--no-config");
-                }
-                managed.args(["tool", "run"]);
-                if isolated {
-                    managed.arg("--isolated");
-                }
-                managed.arg("--from").arg(pin.requirement_spec());
-                for dep in with_deps {
-                    managed.arg("--with").arg(dep);
-                }
-                op.append_args(&mut managed);
-            }
+            } => self.append_pinned_tool_run(
+                &mut managed,
+                &pin.requirement_spec(),
+                with_deps,
+                isolated,
+                no_config,
+                op,
+            ),
             UvRequest::PinnedToolSourceRun {
                 source,
                 with_deps,
                 isolated,
                 no_config,
                 op,
-            } => {
-                self.append_offline(&mut managed);
-                if no_config {
-                    managed.arg("--no-config");
-                }
-                managed.args(["tool", "run"]);
-                if isolated {
-                    managed.arg("--isolated");
-                }
-                managed.arg("--from").arg(source.requirement_spec());
-                for dep in with_deps {
-                    managed.arg("--with").arg(dep);
-                }
-                op.append_args(&mut managed);
-            }
+            } => self.append_pinned_tool_run(
+                &mut managed,
+                &source.requirement_spec(),
+                with_deps,
+                isolated,
+                no_config,
+                op,
+            ),
             UvRequest::RunPythonScript {
                 python,
                 with_packages,

@@ -61,7 +61,7 @@ pub(crate) fn plan(
     let settings = match &config.python {
         PythonLintSetting::Enabled(false) => return Ok(Vec::new()),
         PythonLintSetting::Enabled(true) => Default::default(),
-        PythonLintSetting::Overrides(settings) => settings.clone(),
+        PythonLintSetting::Overrides(settings) => settings.as_ref().clone(),
     };
     let paths = if settings.paths.is_empty() {
         vec![root.to_path_buf()]
@@ -116,34 +116,8 @@ pub(crate) fn plan(
         &paths
     };
     if !has_typecheck_extra {
-        if let Some(pyrighter) = &settings.pyrighter {
-            if pyrighter.mode == BasedpyrightMode::All {
-                commands.push((
-                    "python: pyrighter",
-                    plan_pyrighter_args(&uv_planner, root, pyrighter, explicit_paths)?,
-                ));
-            }
-        } else if pyproject_prefers_pyrighter(root) {
-            let pyrighter = PyrighterLintConfig {
-                mode: settings.basedpyright.mode,
-                project: settings.basedpyright.project.clone(),
-                with: settings.basedpyright.with.clone(),
-                ..PyrighterLintConfig::default()
-            };
-            if pyrighter.mode == BasedpyrightMode::All {
-                commands.push((
-                    "python: pyrighter",
-                    plan_pyrighter_args(&uv_planner, root, &pyrighter, explicit_paths)?,
-                ));
-            }
-        } else {
-            let pyright = &settings.basedpyright;
-            if pyright.mode == BasedpyrightMode::All {
-                commands.push((
-                    "python: basedpyright",
-                    plan_basedpyright_args(&uv_planner, root, pyright, explicit_paths)?,
-                ));
-            }
+        if let Some(step) = plan_typecheck_step(&uv_planner, root, &settings, explicit_paths)? {
+            commands.push(step);
         }
     }
     if commands.is_empty() {
@@ -163,6 +137,46 @@ pub(crate) fn plan(
             })
         })
         .collect())
+}
+
+fn plan_typecheck_step(
+    uv_planner: &UvTool,
+    root: &Path,
+    settings: &soldr_cli_build::cargo_metadata_soldr::PythonLintConfig,
+    explicit_paths: &[PathBuf],
+) -> Result<Option<(&'static str, Vec<String>)>, SoldrError> {
+    if let Some(pyrighter) = &settings.pyrighter {
+        if pyrighter.mode == BasedpyrightMode::All {
+            return Ok(Some((
+                "python: pyrighter",
+                plan_pyrighter_args(uv_planner, root, pyrighter, explicit_paths)?,
+            )));
+        }
+        return Ok(None);
+    }
+    if pyproject_prefers_pyrighter(root) {
+        let pyrighter = PyrighterLintConfig {
+            mode: settings.basedpyright.mode,
+            project: settings.basedpyright.project.clone(),
+            with: settings.basedpyright.with.clone(),
+            ..PyrighterLintConfig::default()
+        };
+        if pyrighter.mode == BasedpyrightMode::All {
+            return Ok(Some((
+                "python: pyrighter",
+                plan_pyrighter_args(uv_planner, root, &pyrighter, explicit_paths)?,
+            )));
+        }
+        return Ok(None);
+    }
+    let pyright = &settings.basedpyright;
+    if pyright.mode == BasedpyrightMode::All {
+        return Ok(Some((
+            "python: basedpyright",
+            plan_basedpyright_args(uv_planner, root, pyright, explicit_paths)?,
+        )));
+    }
+    Ok(None)
 }
 
 fn pyproject_prefers_pyrighter(root: &Path) -> bool {
