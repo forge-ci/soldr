@@ -355,6 +355,10 @@ def test_dsl_expressions_match_ci_lint_workflow_dsl_byte_for_byte() -> None:
         == dsl.when_plan(up_ci.field(lambda p: p.run_lint_docs)).expression
     )
     assert (
+        ci_gates["lint-pool"]
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}"
+    )
+    assert (
         ci_gates["lint"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}"
     )

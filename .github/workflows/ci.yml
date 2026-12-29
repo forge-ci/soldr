@@ -477,7 +477,7 @@ jobs:
   lint-pool:
     name: Select Lint runner
     needs: [ci-mode]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     continue-on-error: true
@@ -837,11 +837,16 @@ jobs:
     # soldr#1676/#1703: x86_64 GNU is the canonical native exception: run the
     # complete workspace suite directly on its native runner. The other seven
     # canonical targets independently replay their complete archives.
-    # soldr#5560: attested minimal PRs (`skip_lint == true`) and minimal
-    # `merge_group` runs route onto `build-linux-x64-mq` (`needs: [ci-mode]`),
-    # so `build-linux-x64` runs only when `lint` runs and succeeds — zero
-    # `!cancelled()` bridge and zero GEN-043e transitive-skip hazards.
-    needs: [ci-mode, lint]
+    # soldr#5560, #5821: `build-linux-x64` depends only on `[ci-mode]` (never
+    # `lint`), so ALL attested non-full writer PRs — including target-scoped
+    # Stage-3 and `ci-test` PRs — skip hosted `lint-pool` + `lint` completely
+    # while `build-linux-x64` and every Stage-3 descendant run cleanly under
+    # plain implicit `success()` with zero `!cancelled()` bridges and zero
+    # GEN-043e transitive-skip hazards. `build-linux-x64` still gates every
+    # Stage-3 cross-build/E2E/wheel/smoke lane, `signed-lint` keeps
+    # `needs: [ci-mode, lint]`, and `ci-summary` still strictly requires `lint`
+    # on every non-attested run (`lint-docs` on attested/docs runs).
+    needs: [ci-mode]
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}
     permissions:
       contents: read

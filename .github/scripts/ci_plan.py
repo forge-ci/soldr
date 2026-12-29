@@ -961,10 +961,7 @@ def compute_required_job_plan(
         has_stage3_e2e=has_stage3_e2e,
     )
     effective_skip_lint = (
-        (not effective_draft_skip)
-        and skip_lint
-        and (mode is CiModeKind.MINIMAL)
-        and (not has_stage3_e2e)
+        (not effective_draft_skip) and skip_lint and (mode is not CiModeKind.FULL)
     )
     expected_build = expected_build_linux_x64_result(
         mode=mode,
@@ -1171,20 +1168,20 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
     )
     queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
-    # Attested lint skip is strictly limited to runs with no Stage-3 jobs behind
-    # serial `build-linux-x64` (`needs: [ci-mode, lint]`) so downstream target /
-    # test / full lanes never inherit a skipped lint ancestor (soldr#5446, #5447,
-    # #5522, #5821 Choice A). When an attested writer PR runs target-scoped or
-    # `ci-test` lanes, `lint` runs only lightweight ~20s hosted checks
-    # (`run_lint_full_steps=False`) while `skip_python_tests` and
-    # `skip_attested_lint` remain True.
+    # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
+    # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
+    # completely and satisfy Lint via `lint-docs`. `build-linux-x64` depends
+    # only on `[ci-mode]` (never `lint`) so Stage-3 target / test lanes run
+    # cleanly with plain implicit `success()` and zero `!cancelled()` bridges
+    # or GEN-043e transitive-skip hazards.
     skip_lint = (
         (not is_closed)
         and (not draft_skip)
-        and (inp.mode is CiModeKind.MINIMAL)
-        and (not has_stage3_e2e)
+        and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
-        and (pr_attested_skip or queue_attested_skip)
+        and (
+            pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
+        )
     )
     # soldr#5634, #5821: decouple Python test attestation reuse from target
     # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) and
@@ -1256,8 +1253,11 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 
-    run_lint_full_steps = (not draft_skip) and (
-        (inp.event is CiEventKind.PUSH) or owner_unattested
+    run_lint_full_steps = (
+        (not is_closed)
+        and (not draft_skip)
+        and (not skip_lint)
+        and ((inp.event is CiEventKind.PUSH) or owner_unattested)
     )
     # soldr#5579 Phase 3B: external/fork PRs without a verified OIDC receipt run
     # Stage 1 sandboxed `pr-attest` on ephemeral GitHub-hosted ubuntu-24.04.

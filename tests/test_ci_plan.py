@@ -701,10 +701,18 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         assert req.effective_docs_only is False
         assert "build-linux-x64" in req.required_jobs
         assert "e2e-linux-x64" in req.required_jobs
-        assert sched.skip_lint is False
         if mode == "full" or event != "pull_request" or owner_verified != "true":
+            assert sched.skip_lint is False
             assert sched.skip_python_tests is False
         else:
+            assert sched.skip_lint is True
+            assert sched.run_lint is False
+            assert sched.run_lint_docs is True
+            assert sched.run_lint_full_steps is False
+            assert sched.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+            assert "lint" not in req.required_jobs
+            assert "lint-docs" in req.required_jobs
+            assert "lint" in req.intentionally_skipped_jobs
             assert sched.skip_python_tests is True
 
 
@@ -1460,10 +1468,12 @@ def test_target_family_routing_schedules_only_affected_family_and_preserves_atte
     expect_bootstrap: bool,
     expected_domains: str,
 ) -> None:
-    """soldr#5821: target-scoped attested writer PRs schedule only the affected
-    family, route through serial build-linux-x64 with skip_lint=False (GHA DAG
-    safety, Choice A), and preserve skip_python_tests=True, skip_attested_lint=True,
-    and run_lint_full_steps=False."""
+    """ATTEST-NO-HOSTED-LINT: target-scoped attested writer PRs schedule only
+    the affected family, route through `build-linux-x64` (`needs: [ci-mode]`),
+    and skip hosted `lint-pool` + `lint` completely (`skip_lint=True`,
+    `run_lint=False`, `run_lint_docs=True`, `run_lint_full_steps=False`,
+    `expected_lint_result=SKIPPED`) while preserving `skip_python_tests=True`
+    and `skip_attested_lint=True`."""
     plan = PLAN.compute_ci_plan(
         _inp(
             mode="minimal",
@@ -1491,14 +1501,13 @@ def test_target_family_routing_schedules_only_affected_family_and_preserves_atte
     assert plan.run_build_linux_x64 is True
     assert plan.run_build_linux_x64_serial is True
     assert plan.run_build_linux_x64_mq is False
-    # Choice A: preserve DAG safety (lint -> build-linux-x64 -> e2e-*) while
-    # decoupling python-tests + attested Rust lint reuse.
-    assert plan.skip_lint is False
-    assert plan.run_lint is True
+    assert plan.skip_lint is True
+    assert plan.run_lint is False
+    assert plan.run_lint_docs is True
     assert plan.run_lint_full_steps is False
     assert plan.skip_python_tests is True
     assert plan.skip_attested_lint is True
-    assert plan.expected_lint_result is PLAN.ExpectedJobResult.SUCCESS
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
     assert plan.selector_domains == expected_domains
 
 
@@ -1621,7 +1630,10 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_with["selector_domains"] == "sysroot"
     assert plan_with["skip_python_tests"] is True
     assert plan_with["skip_attested_lint"] is True
-    assert plan_with["skip_lint"] is False
+    assert plan_with["skip_lint"] is True
+    assert plan_with["run_lint"] is False
+    assert plan_with["run_lint_docs"] is True
+    assert plan_with["expected_lint_result"] == "skipped"
 
     out_without = tmp_path / "without_classifier.out"
     monkeypatch.delattr(PLAN.ci_path_policy, "classify_target_scope", raising=False)
@@ -1658,3 +1670,190 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_without["run_linux_gnu_e2e"] is False
     assert plan_without["run_e2e_bootstrap"] is False
     assert plan_without["skip_lint"] is True
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test"])
+@pytest.mark.parametrize(
+    ("family_name", "scope", "expected_stage3_jobs"),
+    [
+        ("none", PLAN.TargetScopePlan(), frozenset()),
+        (
+            "cross_shared",
+            PLAN.TargetScopePlan(cross_shared=True),
+            PLAN.LINUX_GNU_E2E_JOBS
+            | PLAN.LINUX_MUSL_E2E_JOBS
+            | PLAN.WINDOWS_MSVC_E2E_JOBS
+            | PLAN.WINDOWS_GNU_E2E_JOBS
+            | PLAN.MACOS_E2E_JOBS
+            | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "linux_gnu",
+            PLAN.TargetScopePlan(linux_gnu=True),
+            PLAN.LINUX_GNU_E2E_JOBS | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "linux_musl",
+            PLAN.TargetScopePlan(linux_musl=True),
+            PLAN.LINUX_MUSL_E2E_JOBS | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "windows_msvc",
+            PLAN.TargetScopePlan(windows_msvc=True),
+            PLAN.WINDOWS_MSVC_E2E_JOBS | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "windows_gnu",
+            PLAN.TargetScopePlan(windows_gnu=True),
+            PLAN.WINDOWS_GNU_E2E_JOBS | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "macos",
+            PLAN.TargetScopePlan(macos=True),
+            PLAN.MACOS_E2E_JOBS | PLAN.E2E_PLATFORM_POLICY_JOBS,
+        ),
+        (
+            "packaging_wheels",
+            PLAN.TargetScopePlan(packaging_wheels=True),
+            PLAN.WHEEL_CROSS_JOBS | {"e2e-cross-bootstrap-soldr"},
+        ),
+        (
+            "pep517",
+            PLAN.TargetScopePlan(pep517=True),
+            PLAN.PEP517_SMOKE_JOBS,
+        ),
+        (
+            "smoke_gates",
+            PLAN.TargetScopePlan(smoke_gates=True),
+            PLAN.SMOKE_GATE_JOBS,
+        ),
+    ],
+)
+def test_attest_no_hosted_lint_matrix_across_modes_and_target_families(
+    mode: str,
+    family_name: str,
+    scope: object,
+    expected_stage3_jobs: frozenset[str],
+) -> None:
+    """ATTEST-NO-HOSTED-LINT: every attested non-full writer PR skips hosted
+    `lint-pool` + `lint` across `minimal` and `test` and EVERY TargetScopePlan
+    family, while scheduling `build-linux-x64` + planned Stage-3 jobs cleanly."""
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="pull_request",
+            owner_verified="true",
+            is_external_pr=False,
+            is_draft_pr=False,
+            docs_only=False,
+            rust_changed=True,
+            target_scope=scope,
+        )
+    )
+    assert plan.skip_lint is True, (mode, family_name)
+    assert plan.run_lint is False, (mode, family_name)
+    assert plan.run_lint_docs is True, (mode, family_name)
+    assert plan.run_lint_full_steps is False, (mode, family_name)
+
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset(),
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.CiEventKind.PULL_REQUEST,
+        docs_only=plan.effective_docs_only,
+        raw_docs_only=plan.docs_only,
+        skip_lint=plan.skip_lint,
+        run_build_linux_x64=plan.run_build_linux_x64,
+        owner_unattested=plan.owner_unattested,
+        draft_skip=plan.draft_skip,
+        run_e2e_bootstrap=plan.run_e2e_bootstrap,
+        run_linux_gnu_e2e=plan.run_linux_gnu_e2e,
+        run_linux_musl_e2e=plan.run_linux_musl_e2e,
+        run_windows_msvc_e2e=plan.run_windows_msvc_e2e,
+        run_windows_gnu_e2e=plan.run_windows_gnu_e2e,
+        run_macos_e2e=plan.run_macos_e2e,
+        run_wheel_cross=plan.run_wheel_cross,
+        run_pep517_smoke=plan.run_pep517_smoke,
+        run_smoke_gates=plan.run_smoke_gates,
+    )
+    assert req.divergences == (), req.divergences
+    assert req.skip_lint is True
+    assert "lint" not in req.required_jobs
+    assert "lint-docs" in req.required_jobs
+    assert "lint" in req.intentionally_skipped_jobs
+    assert req.expected_lint_result is plan.expected_lint_result
+
+    has_stage3 = bool(expected_stage3_jobs) or mode == "test"
+    if has_stage3:
+        assert plan.run_build_linux_x64_serial is True
+        assert plan.run_build_linux_x64_mq is False
+        assert plan.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+        assert "build-linux-x64" in req.required_jobs
+        assert "build-linux-x64-mq" not in req.required_jobs
+        assert expected_stage3_jobs <= req.required_jobs
+        if mode == "test":
+            assert adapter.test_jobs <= req.required_jobs
+    else:
+        assert plan.run_build_linux_x64_mq is True
+        assert plan.run_build_linux_x64_serial is False
+        assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+        assert "build-linux-x64-mq" in req.required_jobs
+        assert "build-linux-x64" not in req.required_jobs
+
+
+def test_attest_no_hosted_lint_ci_yml_dag_never_skips_stage3_when_lint_skipped() -> (
+    None
+):
+    """ATTEST-NO-HOSTED-LINT: prove in `.github/workflows/ci.yml` that
+    `lint-pool` and `lint` both gate on `run_lint && !skip_lint`, and that
+    `lint` is NOT a transitive ancestor of `build-linux-x64` or any Stage-3
+    job so `lint.result == 'skipped'` never poisons Stage-3 scheduling."""
+    import yaml
+
+    doc = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    jobs = doc["jobs"]
+    expected_lint_gate = (
+        "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint "
+        "&& !fromJSON(needs.ci-mode.outputs.skip_lint) }}"
+    )
+    assert jobs["lint-pool"]["if"] == expected_lint_gate
+    assert jobs["lint"]["if"] == expected_lint_gate
+
+    def _ancestors(job_id: str) -> set[str]:
+        seen: set[str] = set()
+        raw_needs = jobs[job_id].get("needs", [])
+        stack = [raw_needs] if isinstance(raw_needs, str) else list(raw_needs)
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            nxt = jobs[cur].get("needs", [])
+            stack.extend([nxt] if isinstance(nxt, str) else list(nxt))
+        return seen
+
+    stage3_and_host = (
+        {"build-linux-x64", "build-linux-x64-mq"}
+        | PLAN.LINUX_GNU_E2E_JOBS
+        | PLAN.LINUX_MUSL_E2E_JOBS
+        | PLAN.WINDOWS_MSVC_E2E_JOBS
+        | PLAN.WINDOWS_GNU_E2E_JOBS
+        | PLAN.MACOS_E2E_JOBS
+        | PLAN.WHEEL_CROSS_JOBS
+        | PLAN.PEP517_SMOKE_JOBS
+        | PLAN.SMOKE_GATE_JOBS
+        | PLAN.E2E_PLATFORM_POLICY_JOBS
+        | {"e2e-linux-x64", "reld-dogfood-proof-linux", "reld-live-fetch-windows-x64"}
+    )
+    for jid in sorted(stage3_and_host):
+        anc = _ancestors(jid)
+        assert "lint" not in anc, f"{jid} must not transitively need lint: {anc}"
+        assert "lint-pool" not in anc, (
+            f"{jid} must not transitively need lint-pool: {anc}"
+        )

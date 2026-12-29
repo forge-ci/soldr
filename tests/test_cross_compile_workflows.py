@@ -672,9 +672,10 @@ def test_linux_zig_cross_lanes_use_current_checkout_soldr_bootstrap() -> None:
 def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     block = _job_block(ci, "build-linux-x64", "build-linux-x64-mq")
-    # The serial gate stays behind the real Lint job and CI mode. A docs-only
-    # PR reports a cheap Lint context, so the host lane skips only that case.
-    assert "\n    needs: [ci-mode, lint]\n" in block
+    # `build-linux-x64` depends directly on `ci-mode` (never `lint`) so
+    # attested writer PRs with Stage-3 lanes can skip hosted `lint` without
+    # transitive-skip poisoning.
+    assert "\n    needs: [ci-mode]\n" in block
     assert (
         "\n    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}\n"
         in block
@@ -699,7 +700,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # path. The producer runs for opt-in ci-test and full modes.
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in producer_header
     assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
-    assert re.search(r"(?m)^    needs: \[ci-mode, lint\]$", host)
+    assert re.search(r"(?m)^    needs: \[ci-mode\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
     # no longer asks for it; the template skips the download on an empty name.

@@ -736,6 +736,7 @@ def build_required_job_plan(
         return base_plan
     required = set(base_plan.required_jobs) | set(extra_planned)
     host_build_job = base_plan.host_build_job
+    expected_lint_result = base_plan.expected_lint_result
     intentionally_skipped = set(base_plan.intentionally_skipped_jobs)
     if host_build_job == _HOST_JOB_MQ and _HOST_JOB_MQ in required:
         required.remove(_HOST_JOB_MQ)
@@ -743,10 +744,16 @@ def build_required_job_plan(
         host_build_job = _HOST_JOB_SERIAL
         intentionally_skipped.discard(_HOST_JOB_SERIAL)
         intentionally_skipped.add(_HOST_JOB_MQ)
+        expected_lint_result = (
+            ci_plan.ExpectedJobResult.SKIPPED
+            if base_plan.skip_lint
+            else ci_plan.ExpectedJobResult.SUCCESS
+        )
     intentionally_skipped -= required
     return replace(
         base_plan,
         host_build_job=host_build_job,
+        expected_lint_result=expected_lint_result,
         required_jobs=frozenset(required),
         intentionally_skipped_jobs=frozenset(intentionally_skipped),
     )

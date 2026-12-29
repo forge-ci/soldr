@@ -243,7 +243,10 @@ def build_contract() -> CiWorkflowContract:
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT_DOCS), when_plan(run_lint_docs)
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.LINT_POOL), when_plan(run_lint)),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.LINT_POOL),
+                when_plan(and_expr(run_lint, not_expr(GATE_SKIP_LINT))),
+            ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT),
                 when_plan(and_expr(run_lint, not_expr(GATE_SKIP_LINT))),

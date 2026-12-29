@@ -2639,13 +2639,87 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
 def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_room() -> (
     None
 ):
-    """soldr#5821/#5827: attested writer ci-test PRs keep lightweight lint
-    (`skip_lint=False`, `trusted=True`) while clean-room / external events reject
-    attested skip."""
+    """ATTEST-NO-HOSTED-LINT (#5821/#5827): attested writer `ci-test` PRs skip
+    hosted `lint` (`skip_lint=True`, `lint=skipped`, `lint-docs=success`),
+    unattested `ci-test` PRs require `lint=success`, and clean-room / external
+    events reject attested skip."""
     contract = _real_contract_adapter()
     full_doc = json.loads(
         (ROOT / "ci/canonical-targets.json").read_text(encoding="utf-8")
     )
+    attested_ci_test_needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "plan": json.dumps(
+                    {
+                        "run_build_linux_x64": True,
+                        "skip_lint": True,
+                        "skip_python_tests": True,
+                        "expected_lint_result": "skipped",
+                    }
+                )
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+        "e2e-linux-x64": {"result": "success"},
+        "e2e-cross-bootstrap-soldr": {"result": "success"},
+        "e2e-macos-arm64-build": {"result": "success"},
+    }
+    attested_plan = SUMMARY.build_required_job_plan(
+        doc(contract),
+        doc(full_doc),
+        mode="test",
+        docs_only=False,
+        skip_lint=True,
+        run_build_linux_x64=True,
+        event_name="pull_request",
+    )
+    assert attested_plan.divergences == ()
+    assert attested_plan.skip_lint is True
+    assert (
+        attested_plan.expected_lint_result is SUMMARY.ci_plan.ExpectedJobResult.SKIPPED
+    )
+    assert "lint" not in attested_plan.required_jobs
+    assert "lint-docs" in attested_plan.required_jobs
+    assert "lint" in attested_plan.intentionally_skipped_jobs
+    assert "build-linux-x64" in attested_plan.required_jobs
+    assert (
+        SUMMARY.summary_failures(
+            doc(contract),
+            doc(full_doc),
+            doc(attested_ci_test_needs),
+            mode="test",
+            docs_only=False,
+            event_name="pull_request",
+            author_permission="write",
+            expected_sha=SHA,
+            selected_sha=SHA,
+            trusted=True,
+            skip_lint=True,
+        )
+        == []
+    )
+    # Skipping lint-docs on an attested ci-test PR must fail closed.
+    bad_docs_failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_doc),
+        doc({**attested_ci_test_needs, "lint-docs": {"result": "skipped"}}),
+        mode="test",
+        docs_only=False,
+        event_name="pull_request",
+        author_permission="write",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        trusted=True,
+        skip_lint=True,
+    )
+    assert any("lint-docs" in f for f in bad_docs_failures), bad_docs_failures
+
+    # Unattested writer ci-test PR (`skip_lint=False`) still requires `lint=success`.
     ci_test_needs = {
         "ci-mode": {
             "result": "success",
