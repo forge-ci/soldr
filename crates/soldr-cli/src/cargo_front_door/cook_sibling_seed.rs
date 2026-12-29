@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use kernal_api::log::tracing;
@@ -45,14 +45,14 @@ pub(crate) use super::cook_sibling_seed_auto::{
 };
 
 use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
+use super::cook_sibling_seed_stage::stage_and_commit_unit;
+#[cfg(test)]
+use super::cook_sibling_seed_stage::{contains_non_target_workspace_bytes, contains_subslice};
 use io_ops::{
     all_dep_info_targets_exist, is_completed_fingerprint_dir, parse_dep_info_full,
     referenced_legacy_build_dirs,
 };
 use types::{normalize_path, PathLeakMatcher, TargetRewrite, VolumeReflinkLatch};
-use super::cook_sibling_seed_stage::stage_and_commit_unit;
-#[cfg(test)]
-use super::cook_sibling_seed_stage::{contains_non_target_workspace_bytes, contains_subslice};
 
 /// Strong-typed options for seeding a destination worktree target dir from a
 /// sibling (`ST-11`, `ADV3-17`).

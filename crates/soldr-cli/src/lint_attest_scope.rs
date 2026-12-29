@@ -35,8 +35,7 @@ pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 4] = [
 #[path = "lint_attest_scope_rules.rs"]
 mod rules;
 pub(crate) use rules::{
-    classify_rust_input, is_rust_compile_input, is_rust_input, RustInputClassification,
-    RustLaneRules,
+    classify_rust_input, is_rust_input, RustInputClassification, RustLaneRules,
 };
 
 /// Sweep mode controlling whether cross-target Dylint skips may be proved

@@ -178,14 +178,10 @@ pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
     if rules.keep.iter().any(|pat| matches_glob(normalized, pat)) {
         return true;
     }
-    if rules
+    !rules
         .exclude
         .iter()
         .any(|pat| matches_glob(normalized, pat))
-    {
-        return false;
-    }
-    true
 }
 
 fn is_cross_dylint_non_compile(normalized: &str) -> bool {
@@ -236,14 +232,10 @@ pub(crate) fn is_rust_compile_input(path: &str, rules: Option<&RustLaneRules>) -
     let Some(rules) = rules else {
         return true;
     };
-    if rules
+    !rules
         .exclude
         .iter()
         .any(|pat| matches_glob(normalized, pat))
-    {
-        return false;
-    }
-    true
 }
 
 fn crate_custom_build_script(root: &Path, crate_name: &str) -> Option<String> {

@@ -681,14 +681,17 @@ fn adv3_13_cook_cache_dir_has_archives_recognizes_unpacked_bases_and_symlinked_t
     assert!(cook_cache_dir_has_archives(&cook_dir));
 
     // Symlinked `.tar.zst` archive ALSO counts.
-    #[cfg(unix)]
+    let cook_symlink_dir = tmp.path().join("cook-symlink");
+    std::fs::create_dir_all(&cook_symlink_dir).unwrap();
+    let real_archive = tmp.path().join("shared.tar.zst");
+    std::fs::write(&real_archive, b"zstd").unwrap();
+    if crate::platform::fs::links::create(
+        &real_archive.to_string_lossy(),
+        &cook_symlink_dir.join("deadbeef.tar.zst"),
+        false,
+    )
+    .is_ok()
     {
-        let cook_symlink_dir = tmp.path().join("cook-symlink");
-        std::fs::create_dir_all(&cook_symlink_dir).unwrap();
-        let real_archive = tmp.path().join("shared.tar.zst");
-        std::fs::write(&real_archive, b"zstd").unwrap();
-        std::os::unix::fs::symlink(&real_archive, cook_symlink_dir.join("deadbeef.tar.zst"))
-            .unwrap();
         assert!(cook_cache_dir_has_archives(&cook_symlink_dir));
     }
 }

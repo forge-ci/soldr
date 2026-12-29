@@ -350,14 +350,10 @@ fn materialize_one_base_entry(
 
     match &entry.kind {
         BaseEntryKind::SafeRelSymlink(link_target) => {
-            #[cfg(unix)]
-            {
-                std::os::unix::fs::symlink(link_target, &dst)?;
-                report.files_written = report.files_written.saturating_add(1);
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = link_target;
+            if let Some(target_str) = link_target.to_str() {
+                if soldr_platform::fs::links::create(target_str, &dst, false).is_ok() {
+                    report.files_written = report.files_written.saturating_add(1);
+                }
             }
             Ok(())
         }
@@ -459,15 +455,15 @@ fn is_permanent_reflink_unsupported(err: &io::Error) -> bool {
     ) {
         return true;
     }
-    #[cfg(target_os = "linux")]
-    if matches!(err.raw_os_error(), Some(95 | 18 | 38)) {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    if matches!(err.raw_os_error(), Some(45 | 18 | 78)) {
-        return true;
-    }
-    false
+    err.raw_os_error()
+        .and_then(soldr_platform::fs::contention::classify_reflink_raw_os_error)
+        .is_some_and(|raw| {
+            matches!(
+                raw,
+                soldr_platform::fs::contention::ReflinkRawError::UnsupportedFilesystem
+                    | soldr_platform::fs::contention::ReflinkRawError::CrossFilesystem
+            )
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,7 +805,6 @@ mod adversarial_tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn adv3_10_extract_skip_existing_never_follows_dangling_symlink_outside_dest() {
         let tmp = TempDir::new().unwrap();
@@ -822,7 +817,15 @@ mod adversarial_tests {
         let outside = tmp.path().join("outside-secret.txt");
         let dest = tmp.path().join("dest");
         fs::create_dir_all(dest.join("debug")).unwrap();
-        std::os::unix::fs::symlink(&outside, dest.join("debug/payload.txt")).unwrap();
+        if soldr_platform::fs::links::create(
+            &outside.to_string_lossy(),
+            &dest.join("debug/payload.txt"),
+            false,
+        )
+        .is_err()
+        {
+            return; // host cannot create symlinks (unprivileged Windows)
+        }
 
         let report = extract_skip_existing(&packed.path, &dest).unwrap();
         assert_eq!(report.files_written, 1);

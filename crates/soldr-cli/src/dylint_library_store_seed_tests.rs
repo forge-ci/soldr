@@ -278,6 +278,14 @@ fn seed_preserves_internal_output_links_and_rejects_external_links() {
     assert!(copy_tree_with_context(&ctx, &lease).is_err());
 }
 
+fn stamp_donor_libraries(donor: &Path, libs: &[&str]) {
+    let paths: Vec<PathBuf> = libs.iter().map(PathBuf::from).collect();
+    let donor_lock = gc::lock_key(donor).unwrap();
+    record_libraries(donor, &paths, &donor_lock).unwrap();
+    drop(donor_lock);
+    std::fs::write(donor.join(".last-used"), []).unwrap();
+}
+
 /// LINT-05 (soldr#5767): `seed_store` must seed modern `cargo-dylint 6.6`
 /// per-crate and `<store>/shared` layouts (no legacy `<channel>-<triple>/`
 /// dir) and scrub `build-dir-new-layout` build-script run fingerprints while
@@ -308,20 +316,11 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     )
     .unwrap();
     std::fs::write(legacy_fp.join("lib-dep"), "warm-legacy").unwrap();
-    let donor_lock = gc::lock_key(&donor).unwrap();
-    record_libraries(
-        &donor,
-        &[PathBuf::from("dylints/soldr_dylints")],
-        &donor_lock,
-    )
-    .unwrap();
-    drop(donor_lock);
-    std::fs::write(donor.join(".last-used"), []).unwrap();
+    stamp_donor_libraries(&donor, &["dylints/soldr_dylints"]);
 
     let new = tmp
         .path()
         .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-2222222222222222");
-    // Pass a host-qualified channel to also verify LINT-03 canonicalization in seed_store.
     seed_for_test(
         tmp.path(),
         &new,
@@ -360,18 +359,10 @@ fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_finger
     let shared_release = busy_donor.join("shared/release");
     std::fs::create_dir_all(&shared_release).unwrap();
     std::fs::write(shared_release.join(".cargo-lock"), []).unwrap();
-    let busy_donor_lock = gc::lock_key(&busy_donor).unwrap();
-    record_libraries(
+    stamp_donor_libraries(
         &busy_donor,
-        &[
-            PathBuf::from("dylints/soldr_dylints"),
-            PathBuf::from("dylints/extra_lint"),
-        ],
-        &busy_donor_lock,
-    )
-    .unwrap();
-    drop(busy_donor_lock);
-    std::fs::write(busy_donor.join(".last-used"), []).unwrap();
+        &["dylints/soldr_dylints", "dylints/extra_lint"],
+    );
     let busy_lock = File::options()
         .read(true)
         .write(true)

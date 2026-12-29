@@ -245,7 +245,7 @@ fn create_variant_alias(
     Some(resolved_canonical.to_string_lossy().into_owned())
 }
 
-fn migrate_real_variant_dir(
+pub(super) fn migrate_real_variant_dir(
     canonical_parent: &Path,
     variant_path: &Path,
     canonical_dir: &Path,

@@ -438,16 +438,8 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn ok_exit_status() -> ExitStatus {
-        use std::os::unix::process::ExitStatusExt as _;
-        ExitStatus::from_raw(0)
-    }
-
-    #[cfg(windows)]
-    fn ok_exit_status() -> ExitStatus {
-        use std::os::windows::process::ExitStatusExt as _;
-        ExitStatus::from_raw(0)
+        soldr_platform::process::exit::exit_status_from_code(0)
     }
 
     impl BtrfsRunner for FakeBtrfsRunner {

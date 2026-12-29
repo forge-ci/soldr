@@ -1,3 +1,5 @@
+use super::io_ops::{scan_and_stage_file, FileTransferPolicy, StageFileOutcome};
+use super::types::LeakScanPolicy;
 use super::*;
 use std::time::{Duration, UNIX_EPOCH};
 

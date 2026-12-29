@@ -1485,4 +1485,3 @@ fn closure_fingerprint_tracks_pkg_config_and_soldr_sysroot_env() {
         );
     }
 }
-

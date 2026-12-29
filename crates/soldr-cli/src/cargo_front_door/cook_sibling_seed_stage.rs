@@ -294,8 +294,7 @@ fn stage_legacy_fingerprint_dir(
 
 #[cfg(test)]
 pub(super) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    super::cook_sibling_seed::types::OwnedSubsliceFinder::new(needle.to_vec())
-        .contains_in(haystack)
+    super::cook_sibling_seed::types::OwnedSubsliceFinder::new(needle.to_vec()).contains_in(haystack)
 }
 
 #[cfg(test)]

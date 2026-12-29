@@ -731,35 +731,14 @@ pub(crate) fn share_library_build(
             eprintln!("soldr: could not prune the Dylint library store ({error})");
         }
         let skip_build = dylint_args_skip_library_build(args);
-        let mode = if skip_build {
-            // ADV5-04: atomically downgrade exclusive lock -> shared lock with
-            // zero unlocked window, then verify the store directory still exists.
-            let shared = key_lock.downgrade_shared()?;
-            if !store.is_dir() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!(
-                        "shared Dylint library store {} disappeared during lock downgrade",
-                        store.display()
-                    ),
-                )
-                .into());
-            }
-            KeyLeaseMode::Reader { _lock: shared }
-        } else {
-            let stamps = freshness::reconcile_store_libraries(
-                &store,
-                &inputs.libraries,
-                &abi.channel_segment,
-                host_triple,
-                &abi,
-                freshness::StoreWriteProof::Exclusive(&key_lock),
-            );
-            KeyLeaseMode::Publisher {
-                lock: key_lock,
-                pending_stamps: stamps,
-            }
-        };
+        let mode = finalize_key_lease_mode(
+            skip_build,
+            key_lock,
+            &store,
+            &inputs.libraries,
+            &abi,
+            host_triple,
+        )?;
         Ok(Some(LibraryStoreKeyLease {
             mode,
             libraries: inputs.libraries.len(),
@@ -779,6 +758,44 @@ pub(crate) fn share_library_build(
         remove_dangling_library_links(workspace_root, target_dir, args);
     }
     lease
+}
+
+fn finalize_key_lease_mode(
+    skip_build: bool,
+    key_lock: gc::ExclusiveKeyLock,
+    store: &Path,
+    libraries: &[PathBuf],
+    abi: &CompilerAbiIdentity,
+    host_triple: &str,
+) -> std::io::Result<KeyLeaseMode> {
+    if skip_build {
+        // ADV5-04: atomically downgrade exclusive lock -> shared lock with
+        // zero unlocked window, then verify the store directory still exists.
+        let shared = key_lock.downgrade_shared()?;
+        if !store.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "shared Dylint library store {} disappeared during lock downgrade",
+                    store.display()
+                ),
+            ));
+        }
+        Ok(KeyLeaseMode::Reader { _lock: shared })
+    } else {
+        let stamps = freshness::reconcile_store_libraries(
+            store,
+            libraries,
+            &abi.channel_segment,
+            host_triple,
+            abi,
+            freshness::StoreWriteProof::Exclusive(&key_lock),
+        );
+        Ok(KeyLeaseMode::Publisher {
+            lock: key_lock,
+            pending_stamps: stamps,
+        })
+    }
 }
 
 /// soldr#5296: the local build cannot create `dylint/libraries` over a link to
@@ -873,19 +890,19 @@ mod seed;
 mod swap;
 #[path = "dylint_library_store_types.rs"]
 mod types;
-#[cfg(test)]
-use alias::sanitize_canonical_dir;
 use alias::{alias_variant_target_dir, reconcile_non_aliased_store_target_dir};
+#[cfg(test)]
+use alias::{migrate_real_variant_dir, sanitize_canonical_dir};
 pub(crate) use freshness::NestedLibraryBuildGuard;
 pub(crate) use gc::run;
 pub(crate) use handoff::{take_over, LeaseHandoff, PublishedLibraries};
 
 #[cfg(test)]
-#[path = "dylint_library_store_shared_tests.rs"]
-mod shared_tests;
-#[cfg(test)]
 #[path = "dylint_library_store_hardening_tests.rs"]
 mod hardening_tests;
+#[cfg(test)]
+#[path = "dylint_library_store_shared_tests.rs"]
+mod shared_tests;
 #[cfg(test)]
 #[path = "dylint_library_store_tests.rs"]
 mod tests;

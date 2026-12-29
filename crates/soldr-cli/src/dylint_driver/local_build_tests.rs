@@ -281,7 +281,10 @@ fn adv5_08_concurrent_shared_driver_cache_publish_and_probe_never_tear() {
                 publish_shared_driver_cache(&dir, &m, &src).expect("locked publish must succeed");
                 match probe_shared_driver_cache(&dir, &m) {
                     SharedDriverCacheOutcome::Hit { .. } => {}
-                    other => panic!("ADV5-08: concurrent probe observed torn state: {other:?}"),
+                    other @ SharedDriverCacheOutcome::Miss
+                    | other @ SharedDriverCacheOutcome::Corrupt { .. } => {
+                        panic!("ADV5-08: concurrent probe observed torn state: {other:?}")
+                    }
                 }
             }
         }));

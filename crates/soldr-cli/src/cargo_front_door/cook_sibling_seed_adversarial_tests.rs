@@ -368,7 +368,6 @@ fn adv3_08_prefix_boundary_dot_d_continuation_external_target_and_symlink_escape
     ));
 
     // 4. Symlink inside CARGO_HOME pointing into sibling_workspace MUST fail registry check!
-    #[cfg(unix)]
     {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let ws = tmp.path().join("ws");
@@ -378,35 +377,37 @@ fn adv3_08_prefix_boundary_dot_d_continuation_external_target_and_symlink_escape
         write_at(&ws_src, b"fn secret() {}", 1_700_000_001, 0);
         let sneaky_link = ch.join("registry/src/idx/sneaky-1.0/src/lib.rs");
         fs::create_dir_all(sneaky_link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&ws_src, &sneaky_link).unwrap();
-
-        let ch_norm = types::normalize_path(&ch);
-        let tgt_norm = types::normalize_path(&target);
-        let ws_norm = types::normalize_path(&ws);
-        assert!(
-            !all_sources_are_registry_or_git(&[sneaky_link], &ch_norm, &tgt_norm, &ws_norm),
-            "symlink inside CARGO_HOME pointing to workspace must be rejected"
-        );
+        if crate::platform::fs::links::create(&ws_src.to_string_lossy(), &sneaky_link, false)
+            .is_ok()
+        {
+            let ch_norm = types::normalize_path(&ch);
+            let tgt_norm = types::normalize_path(&target);
+            let ws_norm = types::normalize_path(&ws);
+            assert!(
+                !all_sources_are_registry_or_git(&[sneaky_link], &ch_norm, &tgt_norm, &ws_norm),
+                "symlink inside CARGO_HOME pointing to workspace must be rejected"
+            );
+        }
     }
 
     // 5. Raw symlinked sibling_workspace spelling embedded in binary MUST be caught!
-    #[cfg(unix)]
     {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let real_ws = tmp.path().join("real-ws");
         let link_ws = tmp.path().join("link-ws");
         fs::create_dir_all(&real_ws).unwrap();
-        std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
-        let ws_aliases = WorktreeRoot::new(&link_ws).aliases();
-        let tgt_aliases = SiblingTargetDir::new(link_ws.join("target")).aliases();
-        let matcher = PathLeakMatcher::new(&ws_aliases, &tgt_aliases);
-        assert!(
-            matcher.contains_leak_in_bytes(
-                format!("PATH={}/src/lib.rs", link_ws.display()).as_bytes(),
-                LeakScanPolicy::ForbidAll
-            ),
-            "raw symlinked workspace spelling must be detected as a path leak"
-        );
+        if crate::platform::fs::links::create(&real_ws.to_string_lossy(), &link_ws, true).is_ok() {
+            let ws_aliases = WorktreeRoot::new(&link_ws).aliases();
+            let tgt_aliases = SiblingTargetDir::new(link_ws.join("target")).aliases();
+            let matcher = PathLeakMatcher::new(&ws_aliases, &tgt_aliases);
+            assert!(
+                matcher.contains_leak_in_bytes(
+                    format!("PATH={}/src/lib.rs", link_ws.display()).as_bytes(),
+                    LeakScanPolicy::ForbidAll
+                ),
+                "raw symlinked workspace spelling must be detected as a path leak"
+            );
+        }
     }
 }
 
@@ -445,7 +446,6 @@ fn adv3_09_target_rewrite_single_pass_no_double_rewrite_and_json_escaping() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn adv3_10_dangling_symlink_cannot_escape_and_out_dir_relative_symlink_preserved() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
@@ -465,7 +465,11 @@ fn adv3_10_dangling_symlink_cannot_escape_and_out_dir_relative_symlink_preserved
         1_700_000_100,
         0,
     );
-    std::os::unix::fs::symlink("libfoo.so.1", run_unit.join("out/libfoo.so")).unwrap();
+    if crate::platform::fs::links::create("libfoo.so.1", &run_unit.join("out/libfoo.so"), false)
+        .is_err()
+    {
+        return; // host cannot create symlinks (unprivileged Windows)
+    }
     write_at(
         &run_unit.join("run/root-output"),
         format!("{}\n", run_unit.join("out").display()).as_bytes(),
@@ -500,7 +504,8 @@ fn adv3_10_dangling_symlink_cannot_escape_and_out_dir_relative_symlink_preserved
     let outside_secret = tmp.path().join("outside-target.txt");
     let dst_rmeta = dst_target.join("debug/build/native_sys/lib222/out/libnative_sys-lib222.rmeta");
     fs::create_dir_all(dst_rmeta.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&outside_secret, &dst_rmeta).unwrap();
+    crate::platform::fs::links::create(&outside_secret.to_string_lossy(), &dst_rmeta, false)
+        .unwrap();
 
     let report = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
         sibling_workspace: WorktreeRoot::new(&sib_ws),

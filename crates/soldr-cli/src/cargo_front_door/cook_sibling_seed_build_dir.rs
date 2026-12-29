@@ -9,16 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kernal_api::log::tracing;
 use rayon::prelude::*;
-use soldr_core::cargo_args::CargoInvocation;
 
 use crate::core::SoldrError;
 
-pub(crate) use super::cook_sibling_seed_auto::{
-    cli_manifest_path, resolve_workspace_root_from_manifest,
-};
 #[cfg(test)]
 pub(super) use super::cook_sibling_seed_auto::{
     classify_auto_seed_lane, resolve_dest_target_root_with_inputs, SiblingLanePolicy,
+};
+pub(crate) use super::cook_sibling_seed_auto::{
+    cli_manifest_path, resolve_workspace_root_from_manifest,
 };
 
 use super::cook_sibling_seed::io_ops::{
@@ -27,8 +26,8 @@ use super::cook_sibling_seed::io_ops::{
     StageFileOutcome, WalkedEntry,
 };
 use super::cook_sibling_seed::types::{
-    normalize_path, LeakScanPolicy, PathLeakMatcher, RewriteSyntax, SeedProfileLockGuard,
-    TargetRewrite, UnitCommitResult, VolumeReflinkLatch,
+    normalize_path, CargoHomeDir, LeakScanPolicy, PathLeakMatcher, RewriteSyntax,
+    SeedProfileLockGuard, TargetRewrite, UnitCommitResult, VolumeReflinkLatch,
 };
 use super::cook_sibling_seed::{
     all_sources_are_registry_or_git_cached, infer_cargo_home_raw, is_not_found_err, is_real_dir,
@@ -338,7 +337,7 @@ where
                     Ok(())
                 }
                 Ok(UnitCommitOutcome::AlreadyExists) => {
-                    let _ = fs::remove_dir_all(&unit_stage);
+                    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&unit_stage);
                     ctx.counters
                         .units_skipped_existing
                         .fetch_add(1, Ordering::Relaxed);
@@ -734,4 +733,3 @@ fn collect_pkg_build_dir_units(
     }
     Ok(())
 }
-

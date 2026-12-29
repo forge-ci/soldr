@@ -523,7 +523,9 @@ mod tests {
                 assert!(trash_path.join("artifact.o").is_file());
                 assert!(!target.exists());
             }
-            other => panic!("expected MovedToTrash after EXDEV fallback, got {other:?}"),
+            other @ ReleaseOutcome::Removed { .. } | other @ ReleaseOutcome::Failed { .. } => {
+                panic!("expected MovedToTrash after EXDEV fallback, got {other:?}")
+            }
         }
     }
 

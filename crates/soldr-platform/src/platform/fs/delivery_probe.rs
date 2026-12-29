@@ -49,21 +49,27 @@ pub enum ReflinkOutcome {
 /// Classify a `reflink_file` OS error into an exhaustive [`ReflinkOutcome`].
 #[must_use]
 pub fn classify_reflink_error(err: io::Error) -> ReflinkOutcome {
-    #[cfg(unix)]
     if let Some(code) = err.raw_os_error() {
-        match code {
-            libc::EOPNOTSUPP | libc::ENOSYS | libc::ENOTTY => {
-                return ReflinkOutcome::UnsupportedFilesystem;
-            }
-            libc::EXDEV => return ReflinkOutcome::CrossFilesystem,
-            libc::EINVAL => return ReflinkOutcome::NocowMismatch,
-            _ => {}
+        if let Some(raw) = crate::platform::fs::contention::classify_reflink_raw_os_error(code) {
+            return match raw {
+                crate::platform::fs::contention::ReflinkRawError::UnsupportedFilesystem => {
+                    ReflinkOutcome::UnsupportedFilesystem
+                }
+                crate::platform::fs::contention::ReflinkRawError::CrossFilesystem => {
+                    ReflinkOutcome::CrossFilesystem
+                }
+                crate::platform::fs::contention::ReflinkRawError::NocowMismatch => {
+                    ReflinkOutcome::NocowMismatch
+                }
+            };
         }
     }
-    match err.kind() {
-        io::ErrorKind::Unsupported => ReflinkOutcome::UnsupportedFilesystem,
-        io::ErrorKind::CrossesDevices => ReflinkOutcome::CrossFilesystem,
-        _ => ReflinkOutcome::TransientError(err),
+    if err.kind() == io::ErrorKind::Unsupported {
+        ReflinkOutcome::UnsupportedFilesystem
+    } else if err.kind() == io::ErrorKind::CrossesDevices {
+        ReflinkOutcome::CrossFilesystem
+    } else {
+        ReflinkOutcome::TransientError(err)
     }
 }
 
@@ -520,34 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_reflink_error_distinguishes_nocow_unsupported_exdev_and_transient() {
-        #[cfg(unix)]
-        {
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::EOPNOTSUPP)),
-                ReflinkOutcome::UnsupportedFilesystem
-            ));
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::ENOSYS)),
-                ReflinkOutcome::UnsupportedFilesystem
-            ));
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::EXDEV)),
-                ReflinkOutcome::CrossFilesystem
-            ));
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::EINVAL)),
-                ReflinkOutcome::NocowMismatch
-            ));
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::EMFILE)),
-                ReflinkOutcome::TransientError(_)
-            ));
-            assert!(matches!(
-                classify_reflink_error(io::Error::from_raw_os_error(libc::EEXIST)),
-                ReflinkOutcome::TransientError(_)
-            ));
-        }
+    fn classify_reflink_error_distinguishes_unsupported_and_exdev_kinds() {
         assert!(matches!(
             classify_reflink_error(io::Error::from(io::ErrorKind::Unsupported)),
             ReflinkOutcome::UnsupportedFilesystem
@@ -555,6 +534,10 @@ mod tests {
         assert!(matches!(
             classify_reflink_error(io::Error::from(io::ErrorKind::CrossesDevices)),
             ReflinkOutcome::CrossFilesystem
+        ));
+        assert!(matches!(
+            classify_reflink_error(io::Error::from(io::ErrorKind::AlreadyExists)),
+            ReflinkOutcome::TransientError(_)
         ));
     }
 

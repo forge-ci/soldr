@@ -188,13 +188,7 @@ fn target_dedupe_uses_typed_mode_and_forbids_st_dev_and_dry_run_bypass() {
 fn docs_filesystems_documents_btrfs_subvolumes_nocow_hardlink_seal_and_zccache_ban() {
     let doc_path = common::workspace_root().join("docs/FILESYSTEMS.md");
     let doc = fs::read_to_string(&doc_path).expect("read docs/FILESYSTEMS.md");
-    for required in [
-        "f_fsid",
-        "FS_NOCOW_FL",
-        "#4382",
-        "#5769",
-        "subvolume",
-    ] {
+    for required in ["f_fsid", "FS_NOCOW_FL", "#4382", "#5769", "subvolume"] {
         assert!(
             doc.contains(required),
             "docs/FILESYSTEMS.md must document `{required}` (soldr#5835)"

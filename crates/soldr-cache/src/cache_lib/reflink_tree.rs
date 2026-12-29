@@ -416,6 +416,43 @@ fn ensure_no_symlink_dir_escape(dst_root: &Path, rel_dir: &Path) -> io::Result<(
     Ok(())
 }
 
+type SourceTreeEntries = (
+    Vec<PathBuf>,
+    Vec<(PathBuf, PathBuf)>,
+    Vec<(PathBuf, PathBuf)>,
+);
+
+fn collect_source_tree_entries(src: &Path) -> io::Result<SourceTreeEntries> {
+    let mut rel_dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut symlinks = Vec::new();
+    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf())
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
+        .walk()
+    {
+        let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
+        let path = entry.into_path();
+        let Ok(rel) = path.strip_prefix(src).map(Path::to_path_buf) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        // Inspect with symlink_metadata so symlinks never dereference outside `src`.
+        let ft = std::fs::symlink_metadata(&path)?.file_type();
+        if ft.is_symlink() {
+            let link_target = std::fs::read_link(&path)?;
+            validate_intra_tree_symlink(&rel, &link_target)?;
+            symlinks.push((rel, link_target));
+        } else if ft.is_dir() {
+            rel_dirs.push(rel);
+        } else if ft.is_file() {
+            files.push((path, rel));
+        }
+    }
+    Ok((rel_dirs, files, symlinks))
+}
+
 fn materialize_tree_with_hooks<R, C>(
     src: &Path,
     dst: &Path,
@@ -435,36 +472,7 @@ where
         ));
     }
 
-    let mut rel_dirs: Vec<PathBuf> = Vec::new();
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
-
-    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf())
-        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
-        .walk()
-    {
-        let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
-        let path = entry.into_path();
-        let Ok(rel) = path.strip_prefix(src).map(Path::to_path_buf) else {
-            continue;
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        // Always inspect with symlink_metadata so symlinks are never silently
-        // dereferenced into regular files or directories outside `src`.
-        let sym_meta = std::fs::symlink_metadata(&path)?;
-        let ft = sym_meta.file_type();
-        if ft.is_symlink() {
-            let link_target = std::fs::read_link(&path)?;
-            validate_intra_tree_symlink(&rel, &link_target)?;
-            symlinks.push((rel, link_target));
-        } else if ft.is_dir() {
-            rel_dirs.push(rel);
-        } else if ft.is_file() {
-            files.push((path, rel));
-        }
-    }
+    let (mut rel_dirs, files, symlinks) = collect_source_tree_entries(src)?;
 
     let mut dirs_created: u64 = 0;
     if !dst.is_dir() {
@@ -502,9 +510,6 @@ where
                 .modified()
                 .ok()
                 .map(zccache::core::mtime::FileTime::from_system_time);
-
-            // Stage into a unique sibling temp file so a failed reflink or
-            // interrupted copy NEVER leaves a truncated file at `target`.
             let mut staged = TempFileGuard::new(sibling_temp_path(&target)?);
 
             let did_reflink = if reflink_state.should_attempt() {
@@ -514,10 +519,11 @@ where
                         files_reflinked.fetch_add(1, Ordering::Relaxed);
                         true
                     }
-                    other => {
+                    other @ (ReflinkOutcome::UnsupportedFilesystem
+                    | ReflinkOutcome::CrossFilesystem
+                    | ReflinkOutcome::NocowMismatch
+                    | ReflinkOutcome::TransientError(_)) => {
                         reflink_state.record_outcome(&other);
-                        // Unlink any empty/partial file created by a failed
-                        // reflink before falling back to byte copy.
                         let _ = std::fs::remove_file(staged.path());
                         false
                     }
@@ -538,13 +544,10 @@ where
             }
 
             if skip_existing && target.symlink_metadata().is_ok() {
-                // Concurrent sibling published first; drop our temp file.
                 files_skipped.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
 
-            // Atomic rename replaces `target` (including if `target` is a
-            // symlink, without following it) and never exposes partial writes.
             std::fs::rename(staged.path(), &target)?;
             staged.disarm();
             files_materialized.fetch_add(1, Ordering::Relaxed);
@@ -884,7 +887,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlinks_escaping_source_are_rejected_and_intra_tree_symlinks_are_preserved() {
         let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
@@ -895,7 +897,15 @@ mod tests {
         let bad_src = root.path().join("bad-src");
         let bad_dst = root.path().join("bad-dst");
         std::fs::create_dir_all(&bad_src).unwrap();
-        std::os::unix::fs::symlink(&outside, bad_src.join("escape")).unwrap();
+        if soldr_platform::fs::links::create(
+            &outside.to_string_lossy(),
+            &bad_src.join("escape"),
+            false,
+        )
+        .is_err()
+        {
+            return; // host cannot create symlinks (unprivileged Windows)
+        }
         let err = materialize_tree_reflink_or_copy(
             &bad_src,
             &bad_dst,
@@ -912,7 +922,8 @@ mod tests {
         let good_dst = root.path().join("good-dst");
         std::fs::create_dir_all(good_src.join("sub")).unwrap();
         std::fs::write(good_src.join("real.txt"), b"hello").unwrap();
-        std::os::unix::fs::symlink("../real.txt", good_src.join("sub/link.txt")).unwrap();
+        soldr_platform::fs::links::create("../real.txt", &good_src.join("sub/link.txt"), false)
+            .unwrap();
         let report = materialize_tree_reflink_or_copy(
             &good_src,
             &good_dst,

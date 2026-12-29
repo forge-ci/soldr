@@ -197,14 +197,12 @@ impl HydrateTargetScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HydrateScope {
     scope: HydrateTargetScope,
-    lookup_triple: String,
     extract_dir: PathBuf,
 }
 
 impl HydrateScope {
     fn unscoped_host(host: String, target_root: &Path) -> Self {
         Self {
-            lookup_triple: host.clone(),
             scope: HydrateTargetScope::UnscopedHost(host),
             extract_dir: target_root.to_path_buf(),
         }
@@ -213,7 +211,6 @@ impl HydrateScope {
     fn explicit_target(triple: String, target_root: &Path) -> Self {
         Self {
             extract_dir: target_root.join(&triple),
-            lookup_triple: triple.clone(),
             scope: HydrateTargetScope::ExplicitTarget(triple),
         }
     }

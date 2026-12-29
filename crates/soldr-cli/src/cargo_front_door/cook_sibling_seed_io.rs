@@ -318,16 +318,15 @@ pub(crate) fn stage_relative_symlink(
         fs::create_dir_all(parent)?;
     }
     remove_dangling_or_reject_symlink(dst)?;
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(link_target, dst)?;
-        counters.files_materialized.fetch_add(1, Ordering::Relaxed);
-        Ok(true)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (link_target, counters);
-        Ok(false)
+    let Some(target_str) = link_target.to_str() else {
+        return Ok(false);
+    };
+    match crate::platform::fs::links::create(target_str, dst, false) {
+        Ok(()) => {
+            counters.files_materialized.fetch_add(1, Ordering::Relaxed);
+            Ok(true)
+        }
+        Err(_) => Ok(false),
     }
 }
 
