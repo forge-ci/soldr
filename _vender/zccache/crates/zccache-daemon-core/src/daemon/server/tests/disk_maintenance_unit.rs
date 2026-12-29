@@ -176,11 +176,31 @@ fn issue_1148_eviction_updates_files_live_map_index_and_only_owned_root() {
     artifacts.insert("key".to_string(), CachedArtifact::from_index(meta.clone()));
     let store = ArtifactStore::open_empty(&root.path().join("index.bin"));
     store.insert("key", &meta);
+    let fast_hit_cache = DashMap::new();
+    let evicted_ctx = ContextKey::from_raw(*crate::hash::hash_bytes(b"evicted-ctx").as_bytes());
+    let survivor_ctx = ContextKey::from_raw(*crate::hash::hash_bytes(b"survivor-ctx").as_bytes());
+    fast_hit_cache.insert(
+        evicted_ctx,
+        FastHitEntry {
+            clock: Clock::ZERO,
+            artifact_key_hex: "key".to_string(),
+            cached_at: Instant::now(),
+        },
+    );
+    fast_hit_cache.insert(
+        survivor_ctx,
+        FastHitEntry {
+            clock: Clock::ZERO,
+            artifact_key_hex: "other-key".to_string(),
+            cached_at: Instant::now(),
+        },
+    );
     let dep_graph = DepGraph::new();
     let report = maintain_disk_artifacts(MaintenancePass {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &fast_hit_cache,
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -205,6 +225,14 @@ fn issue_1148_eviction_updates_files_live_map_index_and_only_owned_root() {
     assert!(!artifact_dir.join("key_0").exists());
     assert!(!artifacts.contains_key("key"));
     assert!(store.get("key").is_none());
+    assert!(
+        !fast_hit_cache.contains_key(&evicted_ctx),
+        "T6-8: disk eviction must invalidate evicted keys from fast_hit_cache"
+    );
+    assert!(
+        fast_hit_cache.contains_key(&survivor_ctx),
+        "T6-8: disk eviction must retain non-evicted fast_hit_cache entries"
+    );
     assert_eq!(
         std::fs::read(sibling.join("sentinel")).unwrap(),
         b"owned by another product"
@@ -235,6 +263,7 @@ fn read_only_maintenance_scan_does_not_exclude_cache_hit_leases() {
                     artifact_dir: &artifact_dir,
                     artifacts: &artifacts,
                     artifact_store: &store,
+                    fast_hit_cache: &DashMap::new(),
                     index_writer_tx: None,
                     dep_graph: &dep_graph,
                     pending_write_bytes: 0,
@@ -300,6 +329,7 @@ fn issue_1148_live_and_persisted_access_control_full_expiry() {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -328,6 +358,7 @@ fn issue_1148_live_and_persisted_access_control_full_expiry() {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -550,6 +581,7 @@ fn issue_1148_cross_artifact_hardlink_replans_until_target_is_real() {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -601,6 +633,7 @@ fn issue_1148_mixed_legacy_pack_and_staged_layouts_are_reclaimed() {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -640,6 +673,7 @@ fn issue_1148_linked_artifact_root_cannot_escape_product_ownership() {
         artifact_dir: &linked,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,
@@ -685,6 +719,7 @@ fn issue_1148_linked_staged_root_cannot_escape_product_ownership() {
         artifact_dir: &artifact_dir,
         artifacts: &artifacts,
         artifact_store: &store,
+        fast_hit_cache: &DashMap::new(),
         index_writer_tx: None,
         dep_graph: &dep_graph,
         pending_write_bytes: 0,

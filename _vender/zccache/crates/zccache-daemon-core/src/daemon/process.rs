@@ -62,38 +62,76 @@ fn is_truthy(value: &str) -> bool {
     )
 }
 
-/// Run a CPU/IO-heavy **synchronous** section without stalling the async
-/// runtime (issue #955 — daemon-side root cause).
+const CPU_BLOCKING_POOL_MIN_THREADS: usize = 4;
+const CPU_BLOCKING_POOL_MAX_THREADS: usize = 16;
+
+/// Bounded worker count for [`cpu_blocking_pool`] (`available.clamp(4, 16)`).
+pub(crate) fn cpu_blocking_pool_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(CPU_BLOCKING_POOL_MIN_THREADS)
+        .clamp(CPU_BLOCKING_POOL_MIN_THREADS, CPU_BLOCKING_POOL_MAX_THREADS)
+}
+
+/// Dedicated, bounded Rayon thread pool for daemon CPU/hashing work (T6-10).
 ///
-/// The miss-store tail of a full-codegen compile does two size-scaling
-/// synchronous things on the tokio worker thread: a rayon parallel hash of
-/// the source + the whole extern set, and the artifact persist (a large
-/// `.rlib` copy when it can't be hardlinked cross-volume). For the
-/// consolidated `zccache` crate the extern set is the entire workspace, so
-/// each miss parks a worker for a long time. Under several concurrent
-/// `cargo test` invocations this can park *every* worker at once — the
-/// runtime then can't drive the reply I/O for any in-flight compile, so
-/// the daemon "never responds" (0 rustc alive, since rustc already exited)
-/// and the client wedges. That is the #955 wedge.
+/// Replacing `tokio::task::block_in_place` with this pool prevents Tokio from
+/// converting active workers into permanent replacement `tokio-rt-worker`
+/// threads outside `max_blocking_threads` (which leaked 222+ permanent threads
+/// under `thread_keep_alive(u32::MAX)`), and caps Rayon `par_iter()` fan-out
+/// to `4..=16` threads instead of Rayon's uncapped global pool.
+pub(crate) fn cpu_blocking_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = cpu_blocking_pool_threads();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|idx| format!("zccache-cpu-{idx}"))
+            .build()
+            .expect("failed to build bounded zccache CPU/hash rayon thread pool")
+    })
+}
+
+/// Run a CPU/hashing-heavy closure synchronously inside the dedicated bounded
+/// Rayon pool instead of `tokio::task::block_in_place` (T6-10).
 ///
-/// On the multi-thread daemon runtime, [`tokio::task::block_in_place`] tells
-/// tokio to spin up a replacement worker for the duration of `f`, so the
-/// runtime keeps servicing other compiles' I/O (including sending their
-/// replies) while this section runs. On a current-thread runtime (the
-/// embedded host path) `block_in_place` would panic, so `f` runs inline —
-/// the pre-#955 status quo, no worse than before.
+/// Never triggers Tokio's replacement worker thread spawn outside
+/// `max_blocking_threads`, and keeps nested Rayon `par_iter()` calls inside
+/// the bounded `4..=16` thread pool. Enters the caller's Tokio runtime handle
+/// (when present) so closures that enqueue detached async tasks (e.g.
+/// `store_miss_artifact`) retain runtime context without converting a Tokio
+/// worker thread via `block_in_place`.
 pub(crate) fn run_cpu_blocking<F, R>(f: F) -> R
 where
-    F: FnOnce() -> R,
+    F: FnOnce() -> R + Send,
+    R: Send,
 {
-    let is_multi_thread = matches!(
-        tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()),
-        Ok(tokio::runtime::RuntimeFlavor::MultiThread)
-    );
-    if is_multi_thread {
-        tokio::task::block_in_place(f)
-    } else {
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
+    cpu_blocking_pool().install(move || {
+        let _enter = rt_handle.as_ref().map(tokio::runtime::Handle::enter);
         f()
+    })
+}
+
+/// Async counterpart to [`run_cpu_blocking`]: runs `f` on [`cpu_blocking_pool`]
+/// and bridges the result back to async via `tokio::sync::oneshot` without
+/// blocking a Tokio worker or calling `tokio::task::block_in_place` (T6-10).
+pub(crate) async fn run_cpu_blocking_async<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    cpu_blocking_pool().spawn(move || {
+        let _enter = rt_handle.as_ref().map(tokio::runtime::Handle::enter);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = tx.send(result);
+    });
+    match rx.await {
+        Ok(Ok(value)) => value,
+        Ok(Err(payload)) => std::panic::resume_unwind(payload),
+        Err(_) => panic!("zccache CPU blocking worker exited without sending result"),
     }
 }
 

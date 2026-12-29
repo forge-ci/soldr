@@ -128,28 +128,139 @@ fn owner_death_test_child_builder(pid_file_env: &str) -> kernal_api::SpawnSpec {
     }
 }
 
-// ── run_cpu_blocking (#955) ──
+// ── run_cpu_blocking (#955, T6-10) ──
 
 #[test]
-fn run_cpu_blocking_no_runtime_runs_inline() {
-    // Outside any tokio runtime the section runs inline and returns
-    // the closure's value.
+fn run_cpu_blocking_no_runtime_runs_on_bounded_pool() {
     assert_eq!(run_cpu_blocking(|| 40 + 2), 42);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn run_cpu_blocking_multi_thread_ok() {
-    // On the daemon's real (multi-thread) runtime this takes the
-    // block_in_place branch and must still return the value.
     assert_eq!(run_cpu_blocking(|| "ok"), "ok");
+    assert_eq!(run_cpu_blocking_async(|| "async-ok").await, "async-ok");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn run_cpu_blocking_current_thread_does_not_panic() {
-    // Regression guard: block_in_place panics on a current-thread
-    // runtime (the embedded-host path), so run_cpu_blocking MUST fall
-    // back to running inline there rather than aborting the compile.
+    // Runs on the bounded CPU pool without panicking on a current-thread runtime.
     assert_eq!(run_cpu_blocking(|| 123), 123);
+    assert_eq!(run_cpu_blocking_async(|| 456).await, 456);
+}
+
+#[test]
+fn run_cpu_blocking_200_concurrent_calls_stay_strictly_bounded() {
+    // T6-10: under thread_keep_alive(u32::MAX) (matching soldr-daemon),
+    // tokio::task::block_in_place leaked permanent replacement tokio worker
+    // threads beyond worker_threads + max_blocking_threads. With the bounded
+    // dedicated Rayon CPU/hash pool + oneshot, 200 concurrent calls (both sync
+    // and async) must never spawn replacement tokio workers and must keep
+    // Rayon par_iter() inside the bounded pool (4..=16 threads).
+    use rayon::prelude::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const WORKER_THREADS: usize = 4;
+    const MAX_BLOCKING_THREADS: usize = 8;
+    const UNIQUE_WORKER_NAME: &str = "t610-rt-wkr";
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKER_THREADS)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .thread_keep_alive(Duration::from_secs(u64::from(u32::MAX)))
+        .thread_name(UNIQUE_WORKER_NAME)
+        .enable_all()
+        .build()
+        .expect("build bounded test runtime");
+
+    let seen_cpu_threads: Arc<Mutex<HashSet<std::thread::ThreadId>>> =
+        Arc::new(Mutex::new(HashSet::new()));
+
+    let total: usize = rt.block_on(async {
+        let mut handles = Vec::with_capacity(200);
+        for i in 0..200_usize {
+            let seen = Arc::clone(&seen_cpu_threads);
+            handles.push(tokio::spawn(async move {
+                if i % 2 == 0 {
+                    run_cpu_blocking_async(move || {
+                        std::thread::sleep(Duration::from_millis(5));
+                        (0..16_usize)
+                            .into_par_iter()
+                            .map(|j| {
+                                seen.lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(std::thread::current().id());
+                                i + j
+                            })
+                            .sum::<usize>()
+                    })
+                    .await
+                } else {
+                    run_cpu_blocking(move || {
+                        std::thread::sleep(Duration::from_millis(2));
+                        (0..16_usize)
+                            .into_par_iter()
+                            .map(|j| {
+                                seen.lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(std::thread::current().id());
+                                i + j
+                            })
+                            .sum::<usize>()
+                    })
+                }
+            }));
+        }
+        let mut acc = 0_usize;
+        for handle in handles {
+            acc += handle.await.expect("task join");
+        }
+        acc
+    });
+
+    assert!(total > 0);
+    let pool_cap = cpu_blocking_pool_threads();
+    assert!(
+        (4..=16).contains(&pool_cap),
+        "CPU pool size must be clamped to 4..=16, got {pool_cap}"
+    );
+    let observed_cpu_threads = seen_cpu_threads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert!(
+        observed_cpu_threads <= pool_cap,
+        "Rayon par_iter inside run_cpu_blocking escaped bounded pool: observed {observed_cpu_threads} threads > cap {pool_cap}"
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut rt_workers = 0_usize;
+        let mut cpu_workers = 0_usize;
+        if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
+            for entry in entries.flatten() {
+                if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                    let name = comm.trim();
+                    if name == UNIQUE_WORKER_NAME {
+                        rt_workers += 1;
+                    } else if name.starts_with("zccache-cpu-") {
+                        cpu_workers += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            rt_workers <= WORKER_THREADS,
+            "tokio runtime leaked replacement worker threads: {rt_workers} > {WORKER_THREADS}"
+        );
+        assert!(
+            cpu_workers <= pool_cap,
+            "zccache-cpu pool exceeded bounded thread cap: {cpu_workers} > {pool_cap}"
+        );
+    }
+
+    rt.shutdown_timeout(Duration::from_secs(5));
 }
 
 #[test]

@@ -255,6 +255,41 @@ fn production_sources() -> Vec<(String, String)> {
 }
 
 #[test]
+fn copy_mode_uses_fast_copy_when_volume_cannot_reflink_and_byte_copy_when_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.bin");
+    let bytes: Vec<u8> = (0..128 * 1024_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&source, &bytes).unwrap();
+
+    // Non-reflink volume: COPY uses std::fs::copy (kernel copy_file_range),
+    // which overwrites an existing destination and matches source bytes.
+    let fast_dst = dir.path().join("fast-copy.bin");
+    std::fs::write(&fast_dst, b"stale").unwrap();
+    let written = MaterializationMode::Copy
+        .copy_file_with_reflink_capability(&source, &fast_dst, false)
+        .unwrap();
+    assert_eq!(written, bytes.len() as u64);
+    assert_eq!(std::fs::read(&fast_dst).unwrap(), bytes);
+
+    // Reflink-capable volume: COPY keeps userspace byte_copy (exclusive create
+    // refuses existing destination so it never silently reflinks or truncates).
+    let safe_dst = dir.path().join("safe-copy.bin");
+    std::fs::write(&safe_dst, b"existing").unwrap();
+    let err = MaterializationMode::Copy
+        .copy_file_with_reflink_capability(&source, &safe_dst, true)
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&safe_dst).unwrap(), b"existing");
+
+    let fresh_safe_dst = dir.path().join("fresh-safe-copy.bin");
+    let written = MaterializationMode::Copy
+        .copy_file_with_reflink_capability(&source, &fresh_safe_dst, true)
+        .unwrap();
+    assert_eq!(written, bytes.len() as u64);
+    assert_eq!(std::fs::read(&fresh_safe_dst).unwrap(), bytes);
+}
+
+#[test]
 fn reflink_or_link_or_copy_parses_in_any_case() {
     for raw in [
         "REFLINK_OR_LINK_OR_COPY",

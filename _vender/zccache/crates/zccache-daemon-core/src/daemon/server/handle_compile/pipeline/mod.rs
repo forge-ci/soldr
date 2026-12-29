@@ -14,6 +14,7 @@
 //! This module is the orchestrator: it threads local timings + per-phase
 //! results through the early-return tree and finally returns the `Response`.
 
+mod coalesce;
 mod compile_exec;
 mod hash_verify;
 mod out_dir_defines;

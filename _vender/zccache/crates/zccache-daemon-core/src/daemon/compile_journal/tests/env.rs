@@ -131,16 +131,44 @@ fn journal_context_and_entry_builder_store_only_sanitized_env() {
     );
 
     // The env field's opaque type makes direct raw insertion impossible.
-    let direct_ctx = JournalContext {
+    // Miss entries retain the sanitized env; compact hit entries omit env
+    // unless ZCCACHE_JOURNAL_FULL=1 is set (T6-4).
+    let miss_ctx = JournalContext {
+        compiler: "rustc".into(),
+        args: vec![],
+        cwd: "/project".into(),
+        env: sanitize_journal_env(raw.clone()),
+        session_id: None,
+    };
+    let miss_entry = JournalEntry::new(miss_ctx, "miss", 0, 1, None);
+    assert_eq!(
+        miss_entry.env.as_ref().unwrap().as_slice(),
+        &[("CC".into(), "clang".into())]
+    );
+
+    let compact_hit_ctx = JournalContext {
+        compiler: "rustc".into(),
+        args: vec![],
+        cwd: "/project".into(),
+        env: sanitize_journal_env(raw.clone()),
+        session_id: None,
+    };
+    let compact_hit = JournalEntry::new_with_full_hits(compact_hit_ctx, "hit", 0, 1, None, false);
+    assert!(
+        compact_hit.env.is_none(),
+        "compact cache-hit entry must omit env by default"
+    );
+
+    let full_hit_ctx = JournalContext {
         compiler: "rustc".into(),
         args: vec![],
         cwd: "/project".into(),
         env: sanitize_journal_env(raw),
         session_id: None,
     };
-    let entry = JournalEntry::new(direct_ctx, "hit", 0, 1, None);
+    let full_hit = JournalEntry::new_with_full_hits(full_hit_ctx, "hit", 0, 1, None, true);
     assert_eq!(
-        entry.env.as_ref().unwrap().as_slice(),
+        full_hit.env.as_ref().unwrap().as_slice(),
         &[("CC".into(), "clang".into())]
     );
 }

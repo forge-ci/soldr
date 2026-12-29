@@ -45,9 +45,10 @@ const JOURNAL_BATCH_CAP: usize = 64;
 
 /// Message sent to the background journal writer thread.
 pub(super) enum JournalMessage {
-    /// Write a line to the global journal and optionally to a session journal.
+    /// Serialize and write an entry to the global journal and optionally to a
+    /// session journal.
     Entry {
-        line: String,
+        entry: Box<super::JournalEntry>,
         session_path: Option<NormalizedPath>,
     },
     /// Close a session journal file handle.
@@ -94,7 +95,17 @@ pub(super) fn journal_thread(
 
         for msg in batch.drain(..) {
             match msg {
-                JournalMessage::Entry { line, session_path } => {
+                JournalMessage::Entry {
+                    entry,
+                    session_path,
+                } => {
+                    let line = match serde_json::to_string(entry.as_ref()) {
+                        Ok(line) => line,
+                        Err(e) => {
+                            tracing::debug!("journal serialize error: {e}");
+                            continue;
+                        }
+                    };
                     // Rotate if over size limit. Flush any buffered data so it
                     // lands in the file we're about to rename, not the new one.
                     if current_size > JOURNAL_MAX_SIZE {
