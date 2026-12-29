@@ -135,8 +135,18 @@ fn target_dir_probe_detects_new_artifact_mtime() {
     let mut probe = TargetDirProbe::new(dir.path().to_path_buf());
     let before = probe.sample();
 
-    std::thread::sleep(Duration::from_millis(1100));
-    std::fs::write(deps.join("libfoo.rlib"), b"stub").expect("write artifact");
+    let artifact = deps.join("libfoo.rlib");
+    std::fs::write(&artifact, b"stub").expect("write artifact");
+    let future_mtime = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix epoch")
+        .as_secs() as i64
+        + 5;
+    kernal_api::fs::set_file_mtime(
+        &artifact,
+        kernal_api::fs::FileTime::from_unix_time(future_mtime, 0),
+    )
+    .expect("advance artifact mtime");
 
     let after = probe.sample();
     assert!(

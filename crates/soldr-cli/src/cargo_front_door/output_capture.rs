@@ -604,7 +604,15 @@ fn drain_capture_pipe_after_child_exit(
     rx: &std::sync::mpsc::Receiver<CapturePipeMessage>,
     context: &str,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + CAPTURE_PIPE_EOF_GRACE;
+    drain_capture_pipe_after_child_exit_with_grace(rx, context, CAPTURE_PIPE_EOF_GRACE)
+}
+
+fn drain_capture_pipe_after_child_exit_with_grace(
+    rx: &std::sync::mpsc::Receiver<CapturePipeMessage>,
+    context: &str,
+    grace: Duration,
+) -> Vec<u8> {
+    let deadline = Instant::now() + grace;
     let mut buf = Vec::new();
     loop {
         match rx.try_recv() {
@@ -622,7 +630,7 @@ fn drain_capture_pipe_after_child_exit(
             eprintln!(
                 "soldr: {context} pipe did not close within {}ms after cargo exited; \
                  continuing with captured output",
-                CAPTURE_PIPE_EOF_GRACE.as_millis()
+                grace.as_millis()
             );
             return buf;
         };
@@ -635,7 +643,7 @@ fn drain_capture_pipe_after_child_exit(
                 eprintln!(
                     "soldr: {context} pipe did not close within {}ms after cargo exited; \
                      continuing with captured output",
-                    CAPTURE_PIPE_EOF_GRACE.as_millis()
+                    grace.as_millis()
                 );
                 return buf;
             }

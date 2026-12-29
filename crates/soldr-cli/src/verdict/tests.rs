@@ -388,7 +388,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 struct FixtureRepo {
-    _env_lock: std::sync::MutexGuard<'static, ()>,
+    _cargo_home_config: super::key::TestCargoHomeConfigGuard,
     dir: kernal_api::fs::TemporaryDirectory,
 }
 
@@ -412,9 +412,7 @@ fn write_file(root: &Path, rel: &str, contents: &str) {
 }
 
 fn fixture_repo() -> FixtureRepo {
-    let _env_lock = crate::TEST_PROCESS_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cargo_home_config = super::key::TestCargoHomeConfigGuard::set("test-fixture");
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     for (rel, content) in [
@@ -430,13 +428,17 @@ fn fixture_repo() -> FixtureRepo {
     }
     git(root, &["init", "-q"]);
     git_commit_all(root, "init");
-    FixtureRepo { _env_lock, dir }
+    FixtureRepo {
+        _cargo_home_config,
+        dir,
+    }
 }
 
 fn key_in(root: &Path, args: &str) -> Result<String, String> {
+    let empty_env = BTreeMap::new();
     crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)
         .expect("discover runtime")
-        .and_then(|ctx| ctx.derive(&argv(args), root))
+        .and_then(|ctx| ctx.derive_with_env(&argv(args), root, Some(&empty_env)))
         .map(|d| d.key)
 }
 
@@ -768,13 +770,14 @@ mod per_crate {
         let config = profiles::WorkspaceConfig::default();
         let keys = |args: &str| {
             let args = argv(args);
+            let empty_env = BTreeMap::new();
             derive_crates(
                 &KeyRequest {
                     profile: &profile,
                     config: &config,
                     args: &args,
                     cwd: root,
-                    env: None,
+                    env: Some(&empty_env),
                 },
                 &crate::cli_runtime::drive_sync(
                     Snapshot::discover(root),
@@ -975,48 +978,37 @@ mod per_crate {
         }
 
         fn unit_crates(&self) -> BTreeMap<String, String> {
-            derive_crates(
-                &KeyRequest {
-                    profile: &self.unit_profile,
-                    config: &self.config,
-                    args: &self.unit_args,
-                    cwd: self.repo.path(),
-                    env: None,
-                },
-                &self.snapshot(),
-                &self.lib_members,
-            )
-            .unwrap()
+            self.unit_crates_with(&self.snapshot())
         }
 
-        fn unit_ws(&self) -> String {
-            derive(
-                &KeyRequest {
-                    profile: &self.unit_profile,
-                    config: &self.config,
-                    args: &self.unit_args,
-                    cwd: self.repo.path(),
-                    env: None,
-                },
-                &self.snapshot(),
-            )
-            .unwrap()
-            .key
+        fn unit_crates_with(&self, snap: &Snapshot) -> BTreeMap<String, String> {
+            let env = BTreeMap::new();
+            let req = KeyRequest {
+                profile: &self.unit_profile,
+                config: &self.config,
+                args: &self.unit_args,
+                cwd: self.repo.path(),
+                env: Some(&env),
+            };
+            derive_crates(&req, snap, &self.lib_members).unwrap()
         }
 
-        fn full_ws(&self) -> String {
-            derive(
-                &KeyRequest {
-                    profile: &self.full_profile,
+        fn ws_keys(&self, snap: &Snapshot) -> (String, String) {
+            let env = BTreeMap::new();
+            let run = |profile, args| {
+                let req = KeyRequest {
+                    profile,
                     config: &self.config,
-                    args: &self.full_args,
+                    args,
                     cwd: self.repo.path(),
-                    env: None,
-                },
-                &self.snapshot(),
+                    env: Some(&env),
+                };
+                derive(&req, snap).unwrap().key
+            };
+            (
+                run(&self.unit_profile, &self.unit_args),
+                run(&self.full_profile, &self.full_args),
             )
-            .unwrap()
-            .key
         }
     }
 
@@ -1072,20 +1064,22 @@ mod per_crate {
     #[test]
     fn nextest_tight_input_globs_ignore_unrelated_files_and_invalidate_real_inputs() {
         let fx = NextestFixture::new();
-        let base_crates = fx.unit_crates();
-        let base_unit_ws = fx.unit_ws();
-        let base_full_ws = fx.full_ws();
+        let base_snap = fx.snapshot();
+        let base_crates = fx.unit_crates_with(&base_snap);
+        let (base_unit_ws, base_full_ws) = fx.ws_keys(&base_snap);
 
         // 1. Unrelated README / Python tests do not bust Rust verdicts.
         fx.write("README.md", "# updated readme\n");
         fx.write("tests/test_foo.py", "def test_ok(): assert True\n");
-        assert_eq!(fx.unit_ws(), base_unit_ws, "README/py keeps unit ws key");
-        assert_eq!(fx.unit_crates(), base_crates, "README/py keeps crate keys");
+        let s = fx.snapshot();
+        let (u, f) = fx.ws_keys(&s);
+        assert_eq!(u, base_unit_ws, "README/py keeps unit ws key");
         assert_eq!(
-            fx.full_ws(),
-            base_full_ws,
-            "README/py keeps full nextest key"
+            fx.unit_crates_with(&s),
+            base_crates,
+            "README/py keeps crate keys"
         );
+        assert_eq!(f, base_full_ws, "README/py keeps full nextest key");
 
         // 2. Guard/integration-only repo files keep `--lib` unit verdicts intact
         //    but invalidate full `nextest` so `guards` & `integration` stay sound.
@@ -1099,8 +1093,9 @@ mod per_crate {
             ),
         ] {
             fx.write(rel, modified);
-            assert_eq!(fx.unit_ws(), base_unit_ws, "{rel} does not bust unit ws");
-            assert_ne!(fx.full_ws(), base_full_ws, "{rel} invalidates full nextest");
+            let (u, f) = fx.ws_keys(&fx.snapshot());
+            assert_eq!(u, base_unit_ws, "{rel} does not bust unit ws");
+            assert_ne!(f, base_full_ws, "{rel} invalidates full nextest");
             fx.write(rel, orig);
         }
 
@@ -1126,14 +1121,19 @@ mod per_crate {
             ),
         ] {
             fx.write(rel, modified);
-            let invalidated = fx.unit_crates();
+            let snap = fx.snapshot();
+            let invalidated = fx.unit_crates_with(&snap);
             for (name, before) in &base_crates {
                 assert_ne!(
                     &invalidated[name], before,
-                    "editing shared input {rel} must invalidate unit crate {name}"
+                    "shared input {rel} must invalidate {name}"
                 );
             }
-            assert_ne!(fx.full_ws(), base_full_ws, "{rel} invalidates full nextest");
+            assert_ne!(
+                fx.ws_keys(&snap).1,
+                base_full_ws,
+                "{rel} invalidates full nextest"
+            );
             fx.write(rel, orig);
         }
     }

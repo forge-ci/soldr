@@ -616,7 +616,17 @@ mod place_file_order {
         println!("HYPHEN={:?}", env.get("CARGO_BIN_EXE_my-bin"));
         println!("ARGS={args:?}");
         match mode.as_str() {
-            "probe-abort" => std::process::abort(),
+            "probe-abort" => {
+                // Terminate via SIGKILL rather than SIGABRT (`std::process::abort`)
+                // so the 7-tool shim loop does not trigger 7 ~200 MB core dumps
+                // on Linux/macOS CI runners while still proving the child died
+                // by signal (`status.code() == None`, not translated by `/bin/sh`).
+                crate::platform::process::test_child::signal_process(
+                    std::process::id(),
+                    crate::platform::process::test_child::TestSignal::Kill,
+                );
+                std::process::abort()
+            }
             _ => std::process::exit(7),
         }
     }

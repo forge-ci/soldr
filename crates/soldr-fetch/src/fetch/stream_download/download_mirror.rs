@@ -411,7 +411,7 @@ mod tests {
         let client = asset_http_client("mirror fallback test").unwrap();
         let request =
             get_request(&client, &format!("{base}/origin")).mirror_sha256(&"a".repeat(64));
-        let budget = Duration::from_secs(1);
+        let budget = Duration::from_millis(250);
         let target = format!("{base}/mirror");
         let strict = scenario == Scenario::Strict;
         let send = request.send_via_mirror(&target, &[], strict, Some(budget));

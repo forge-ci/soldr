@@ -262,6 +262,7 @@ pub(crate) struct SocketPool {
     /// switches"): no bookkeeping, no scheduler tick, [`SocketPool::acquire`]
     /// returns a detached permit immediately every time.
     capacity: Option<usize>,
+    preempt_grace: Duration,
     inner: Mutex<PoolInner>,
     wake: Notify,
     next_id: AtomicU64,
@@ -269,27 +270,28 @@ pub(crate) struct SocketPool {
 
 impl SocketPool {
     pub(crate) fn new(capacity: usize) -> Arc<Self> {
-        Self::with_capacity(Some(capacity.max(1)))
+        Self::with_capacity_and_grace(Some(capacity.max(1)), PREEMPT_GRACE)
     }
 
-    /// Fully unconditional -- the literal pre-branch, no-pool-at-all
-    /// behavior, not merely a very large capacity. See
-    /// `docs/STREAM_DOWNLOAD.md` ("Three switches: slicing / capping / QoS").
+    #[cfg(test)]
+    pub(crate) fn with_preempt_grace(capacity: usize, preempt_grace: Duration) -> Arc<Self> {
+        Self::with_capacity_and_grace(Some(capacity.max(1)), preempt_grace)
+    }
+
+    /// Fully unconditional (`docs/STREAM_DOWNLOAD.md`, "Three switches").
     pub(crate) fn unbounded() -> Arc<Self> {
-        Self::with_capacity(None)
+        Self::with_capacity_and_grace(None, PREEMPT_GRACE)
     }
 
-    fn with_capacity(capacity: Option<usize>) -> Arc<Self> {
+    fn with_capacity_and_grace(capacity: Option<usize>, preempt_grace: Duration) -> Arc<Self> {
         let pool = Arc::new(Self {
             capacity,
+            preempt_grace,
             inner: Mutex::new(PoolInner::default()),
             wake: Notify::new(),
             next_id: AtomicU64::new(0),
         });
-        // No scheduler tick for an unconditional pool: nothing is ever
-        // PENDING (acquire short-circuits before touching `inner`), so a
-        // tick would only ever find `waiting == 0` and return -- pure
-        // overhead for a pool whose entire point is "no bookkeeping".
+        // Skip the scheduler tick for unconditional pools (no PENDING state).
         if pool.capacity.is_some() {
             let scheduler_pool = Arc::clone(&pool);
             kernal_api::rt::tokio::spawn(async move {
@@ -302,13 +304,8 @@ impl SocketPool {
         pool
     }
 
-    /// One scheduler tick: if a FIFO waiter exists, steal the oldest
-    /// PENDING slot that has cleared the grace period and has not already
-    /// been preempted [`MAX_PREEMPTIONS`] times. Freeing the slot itself
-    /// happens when the victim's own `fetch_segment_once` observes the
-    /// preempt signal and drops its [`PoolPermit`] -- this only decides
-    /// *who*, then wakes it up. A pool with no PENDING holders (e.g.
-    /// Quick, which never has any) is a no-op every tick.
+    /// Steal the oldest PENDING slot past `preempt_grace` (< `MAX_PREEMPTIONS`)
+    /// when a FIFO waiter is queued, then wake the victim to drop its permit.
     fn maybe_preempt(&self) {
         let mut inner = self.inner.lock();
         if inner.waiting == 0 {
@@ -319,7 +316,7 @@ impl SocketPool {
             .pending
             .iter()
             .filter(|(_, e)| {
-                now.saturating_duration_since(e.since) >= PREEMPT_GRACE
+                now.saturating_duration_since(e.since) >= self.preempt_grace
                     && e.preemptions < MAX_PREEMPTIONS
             })
             .min_by_key(|(_, e)| e.since)

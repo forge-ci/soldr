@@ -146,6 +146,40 @@ pub(crate) fn probe_deadline() -> Duration {
         .map_or(DEFAULT_PROBE_DEADLINE, Duration::from_secs)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_PROBE_WAIT_DEADLINE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestProbeWaitDeadlineGuard {
+    previous: Option<Duration>,
+}
+
+#[cfg(test)]
+impl TestProbeWaitDeadlineGuard {
+    pub(crate) fn set(duration: Duration) -> Self {
+        let previous = TEST_PROBE_WAIT_DEADLINE.with(|slot| slot.replace(Some(duration)));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestProbeWaitDeadlineGuard {
+    fn drop(&mut self) {
+        TEST_PROBE_WAIT_DEADLINE.with(|slot| slot.set(self.previous));
+    }
+}
+
+fn effective_probe_wait_deadline(reported_deadline: Duration) -> Duration {
+    #[cfg(test)]
+    if let Some(override_wait) = TEST_PROBE_WAIT_DEADLINE.with(std::cell::Cell::get) {
+        return override_wait;
+    }
+    reported_deadline
+}
+
 /// Refuse to launch cargo-dylint unless its exact toolchain driver already
 /// exists and answers the bounded version probe. Upstream cargo-dylint builds
 /// this driver automatically when it is absent or stale; preflighting the same
@@ -295,7 +329,8 @@ fn run_version_probe(
 ) -> Result<(std::process::Child, std::process::ExitStatus), (DriverProbeVerdict, SoldrError)> {
     let unusable = |error: SoldrError| (DriverProbeVerdict::NoUsableDriver, error);
     let deadline = probe_deadline();
-    let mut attempt_deadline = deadline;
+    let mut reported_attempt_deadline = deadline;
+    let mut attempt_deadline = effective_probe_wait_deadline(deadline);
     let mut attempt = 1;
     loop {
         // soldr#3098: spawns share, staged writes exclude.
@@ -343,11 +378,12 @@ fn run_version_probe(
                     eprintln!(
                         "soldr: Dylint driver version probe exceeded {}s (cold page cache?); \
                          retrying with {}s",
-                        attempt_deadline.as_secs(),
-                        (attempt_deadline * 2).as_secs()
+                        reported_attempt_deadline.as_secs(),
+                        (reported_attempt_deadline * 2).as_secs()
                     );
                     attempt += 1;
                     attempt_deadline *= 2;
+                    reported_attempt_deadline *= 2;
                     continue;
                 }
                 return Err((
@@ -359,7 +395,7 @@ fn run_version_probe(
                             "version probe exceeded the {}-second deadline and the {}-second \
                              retry (set {DYLINT_PROBE_TIMEOUT_ENV_VAR} to raise it on slow hosts)",
                             deadline.as_secs(),
-                            attempt_deadline.as_secs()
+                            reported_attempt_deadline.as_secs()
                         ),
                     ),
                 ));

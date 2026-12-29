@@ -369,9 +369,6 @@ fn invalidation_never_follows_symlinks_into_external_dirs() {
 /// Cargo reuses A's `.so`; with reconciliation, Cargo recompiles B's `.so`.
 #[test]
 fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
-    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
-    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
-
     let Ok(cargo) = crate::binaries::resolve_toolchain_binary("cargo") else {
         return;
     };
@@ -424,8 +421,16 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
     };
 
     // 1. Worktree A builds first and stamps freshness post-build.
+    // Hold `TEST_PROCESS_ENV_LOCK` only while `prepare_nested_library_build`
+    // inspects `DylintBuildingLibraries`, not across the multi-second real
+    // `cargo build` subprocesses.
     let args_a = nested_build_args(&lint_a, &target_a, "tiny_lint-1111111111111111");
-    let (rewritten_a, guard_a) = prepare_nested_library_build(&paths, &args_a, true).unwrap();
+    let (rewritten_a, guard_a) = {
+        let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+        let _clear_marker =
+            crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+        prepare_nested_library_build(&paths, &args_a, true).unwrap()
+    };
     run_cargo(&lint_a.join("Cargo.toml"), &rewritten_a[5]);
     assert_eq!(guard_a.commit_freshness_stamps(), 1);
     drop(guard_a);
@@ -445,7 +450,12 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
 
     // 2. Worktree B (older mtime!) builds into the same aliased canonical dir.
     let args_b = nested_build_args(&lint_b, &target_b, "tiny_lint-2222222222222222");
-    let (rewritten_b, guard_b) = prepare_nested_library_build(&paths, &args_b, true).unwrap();
+    let (rewritten_b, guard_b) = {
+        let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+        let _clear_marker =
+            crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+        prepare_nested_library_build(&paths, &args_b, true).unwrap()
+    };
     assert_eq!(rewritten_b[5], rewritten_a[5]);
     run_cargo(&lint_b.join("Cargo.toml"), &rewritten_b[5]);
     assert_eq!(guard_b.commit_freshness_stamps(), 1);
@@ -587,7 +597,7 @@ fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
     });
 
     ready_rx.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(
         !waiter.is_finished(),
         "concurrent nested build must wait for per-store lock while guard_a is held"
@@ -602,7 +612,7 @@ fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
 
     let waited = waiter.join().unwrap();
     assert!(
-        waited >= std::time::Duration::from_millis(150),
+        waited >= std::time::Duration::from_millis(60),
         "contender waited only {waited:?}"
     );
     // Once worktree B acquired the lock after A dropped it, B invalidated A's

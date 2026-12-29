@@ -63,6 +63,11 @@ static FILLS: [kernal_api::rt::tokio::sync::Semaphore; 64] =
 static ACTIVE: kernal_api::rt::tokio::sync::Semaphore =
     kernal_api::rt::tokio::sync::Semaphore::const_new(2);
 
+#[cfg(not(test))]
+const READTHROUGH_MIN_BYTES: u64 = 128 << 20;
+#[cfg(test)]
+const READTHROUGH_MIN_BYTES: u64 = 24 << 20;
+
 pub(super) async fn replace_url(
     inner: &Inner,
     job: &Job,
@@ -128,7 +133,7 @@ pub(super) async fn replace_url(
             }
         }
 
-        if size >= 128 << 20 {
+        if size >= READTHROUGH_MIN_BYTES {
             return issue_pending(inner, job, id, &key, (size, etag, download_url), lookup).await;
         }
         let stripe = usize::from(u8::from_str_radix(&key[..2], 16).ok()?) % FILLS.len();

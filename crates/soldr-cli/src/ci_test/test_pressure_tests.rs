@@ -147,18 +147,21 @@ fn stage_env_names_the_directory_the_ceiling_and_the_summary() {
 fn the_monitor_drives_the_paused_flag_and_cleans_up() {
     let base = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let admission = NextestAdmission::new(base.path(), fixture_admission());
-    // Scripted memory: pressure for the first samples, then recovery. The
-    // dwell (2 s) separates the pause from the resume.
+    // Scripted memory: pressure for the first samples, then recovery. A short
+    // dwell separates the pause from the resume (the exact `MIN_DWELL`
+    // controller boundary is verified deterministically above).
     let script = Arc::new(Mutex::new(
-        std::iter::repeat_n(GIB / 2, 30)
+        std::iter::repeat_n(GIB / 2, 5)
             .chain(std::iter::repeat(4 * GIB))
             .map(reading),
     ));
     let probe_script = Arc::clone(&script);
     let monitor = admission
-        .start_with(Duration::from_millis(10), move || {
-            probe_script.lock().unwrap().next().unwrap()
-        })
+        .start_with_dwell(
+            Duration::from_millis(10),
+            Duration::from_millis(50),
+            move || probe_script.lock().unwrap().next().unwrap(),
+        )
         .expect("start monitor");
     let flag = admission.dir().join(PAUSED_FLAG);
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -169,7 +169,7 @@ fn channel_scoped_lookup_uses_the_installer_watchdog_not_generic_silence() {
     std::fs::write(
         &manager,
         format!(
-            "#!/bin/sh\nsleep 2\nprintf '%s\\n' '{}'\n",
+            "#!/bin/sh\nsleep 1.25\nprintf '%s\\n' '{}'\n",
             resolved.display()
         ),
     )

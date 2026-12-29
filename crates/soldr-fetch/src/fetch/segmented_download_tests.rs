@@ -551,23 +551,38 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
     (format!("http://{address}/asset"), seen_ranges)
 }
 
+fn fast_segmented_config(
+    stall_timeout: Duration,
+    segment_retries: u32,
+    global_timeout: Option<Duration>,
+) -> SegmentedDownloadConfig {
+    SegmentedDownloadConfig {
+        enabled: true,
+        segment_count: 2,
+        connect_timeout: Duration::from_secs(5),
+        stall_timeout,
+        segment_retries,
+        global_timeout,
+    }
+}
+
 #[test]
 fn stalling_segment_trips_watchdog_recovers_and_resumes_from_offset() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _environment = clear_segmented_env();
-    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
-    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
-    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("1");
-    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("2");
-
+    let config = fast_segmented_config(Duration::from_millis(150), 2, None);
     runtime().block_on(async {
         let body: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
         let (url, seen_ranges) = serve_stalling_then_recovering(body.clone()).await;
 
         let response = test_client().get(&url).await.expect("GET");
-        let asset = stream_response_to_temp_file(response, &url, Duration::from_secs(5))
-            .await
-            .expect("stalled segment must recover via retry, not fail the download");
+        let asset = stream_response_to_temp_file_with_config(
+            response,
+            &url,
+            Duration::from_secs(5),
+            ASSET_SAFETY_TIMEOUT,
+            config,
+        )
+        .await
+        .expect("stalled segment must recover via retry, not fail the download");
 
         let expected_sha = super::super::trust::sha256_of(&body);
         assert_eq!(
@@ -783,37 +798,23 @@ fn range_ignoring_server_returning_200_aborts_segmented_without_retrying() {
 
 #[test]
 fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _environment = clear_segmented_env();
-    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
-    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
-    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("30");
-    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("0");
     // Smaller than MEANINGFUL_FALLBACK_MIN (5s), so expiry must
     // surface the hard timeout error, not attempt a fallback.
-    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("1");
-
+    let config =
+        fast_segmented_config(Duration::from_secs(30), 0, Some(Duration::from_millis(150)));
     runtime().block_on(async {
-                // Every segment stalls forever (server never responds to
-                // Range requests at all -- just accepts and hangs), so the
-                // 1s global timeout is what ends the attempt.
                 let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
                 let address = listener.local_addr().expect("addr");
                 let body = vec![7u8; 1024];
                 let body_for_task = body.clone();
                 kernal_api::rt::tokio::spawn(async move {
                     loop {
-                        let Ok((mut socket, _)) = listener.accept().await else {
-                            return;
-                        };
+                        let Ok((mut socket, _)) = listener.accept().await else { return; };
                         let body = body_for_task.clone();
                         kernal_api::rt::tokio::spawn(async move {
                             let mut buf = vec![0u8; 4096];
                             let n = socket.read(&mut buf).await.unwrap_or(0);
-                            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-                            if parse_range_header(&request).is_some() {
-                                // Accept the connection but never respond --
-                                // simulates a fully stalled segment.
+                            if parse_range_header(&String::from_utf8_lossy(&buf[..n])).is_some() {
                                 kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
                                 return;
                             }
@@ -828,11 +829,12 @@ fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
                     }
                 });
                 let url = format!("http://{address}/asset");
-
                 let response = test_client().get(&url).await.expect("GET");
-                let error = stream_response_to_temp_file(response, &url, Duration::from_secs(30))
-                    .await
-                    .expect_err("global timeout with no remaining budget must be a hard error");
+                let error = stream_response_to_temp_file_with_config(
+                    response, &url, Duration::from_secs(30), ASSET_SAFETY_TIMEOUT, config,
+                )
+                .await
+                .expect_err("global timeout with no remaining budget must be a hard error");
                 let message = error.to_string();
                 assert!(
                     message.contains(GLOBAL_TIMEOUT_ENV_VAR),
@@ -1112,8 +1114,8 @@ fn stalled_segment_retry_does_not_leak_pool_permits() {
                     SegmentedDownloadConfig {
                         enabled: true,
                         segment_count: 1,
-                        connect_timeout: Duration::from_millis(300),
-                        stall_timeout: Duration::from_millis(300),
+                        connect_timeout: Duration::from_millis(100),
+                        stall_timeout: Duration::from_millis(100),
                         segment_retries: 2,
                         global_timeout: None,
                     },
@@ -1182,7 +1184,7 @@ fn slow_header_fast_body_succeeds() {
                 let (mut socket, _) = listener.accept().await.expect("accept");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                kernal_api::rt::tokio::time::sleep(Duration::from_millis(400)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(120)).await;
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-63/64\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body_for_task.len()
@@ -1224,7 +1226,7 @@ fn redirect_hop_resets_connect_clock() {
                 let (mut socket, _) = listener2.accept().await.expect("accept hop2");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                kernal_api::rt::tokio::time::sleep(Duration::from_millis(1200)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(250)).await;
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-31/32\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body_for_task.len()
@@ -1241,7 +1243,7 @@ fn redirect_hop_resets_connect_clock() {
                 let (mut socket, _) = listener1.accept().await.expect("accept hop1");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                kernal_api::rt::tokio::time::sleep(Duration::from_millis(1200)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(250)).await;
                 let header = format!(
                     "HTTP/1.1 302 Found\r\nLocation: {hop2_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
@@ -1260,7 +1262,7 @@ fn redirect_hop_resets_connect_clock() {
                 31,
                 &kernal_api::fs::temporary_file().expect("tempfile"),
                 Duration::from_secs(5),
-                Duration::from_secs(2),
+                Duration::from_millis(400),
                 &pool,
             )
             .await;
@@ -1354,7 +1356,7 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
         let body_b = vec![3u8; 16];
         let (url_b, _hw_b) = serve_range_tracking_concurrency(body_b.clone()).await;
 
-        let pool = SocketPool::new(1);
+        let pool = SocketPool::with_preempt_grace(1, Duration::from_millis(150));
         let client = test_client();
         let url_a = format!("http://{address_a}/asset");
 

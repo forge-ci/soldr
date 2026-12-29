@@ -10,7 +10,8 @@ const PR_TWO: &str = "refs/pull/2/merge";
 const MAIN: &str = "refs/heads/main";
 const BASE: &str = "refs/heads/base";
 const VERSION: &str = "v1";
-const LARGE_ARCHIVE: usize = 129 << 20;
+const LARGE_ARCHIVE: usize = 25 << 20;
+const LARGE_BLOCKS: u64 = (LARGE_ARCHIVE as u64).div_ceil(8 << 20);
 
 struct Fixture {
     store: kernal_api::fs::TemporaryDirectory,
@@ -611,7 +612,7 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
     assert_eq!(status, 206);
     assert_eq!(data.len(), split);
     assert!(data.iter().all(|byte| *byte == 7));
-    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 17);
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), LARGE_BLOCKS);
     assert_eq!(
         fixture.stats.route_bytes(origin::ROUTE).upstream,
         LARGE_ARCHIVE as u64
@@ -622,19 +623,19 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
     assert!(url.contains("/get/"));
     let (status, bytes) = fixture.http("GET", url, "Range: bytes=0-3\r\n", b"").await;
     assert_eq!((status, bytes.as_slice()), (206, &[7; 4][..]));
-    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 17);
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), LARGE_BLOCKS);
     assert_eq!(
         fixture
             .stats
             .actions_archive_upstream_gets
             .load(Ordering::Relaxed),
-        17
+        LARGE_BLOCKS
     );
     fixture.stats.persist(fixture.store.path()).unwrap();
     let snapshot: Value =
         serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap())
             .unwrap();
-    assert_eq!(snapshot["actions_archive_upstream_gets"], 17);
+    assert_eq!(snapshot["actions_archive_upstream_gets"], LARGE_BLOCKS);
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
@@ -667,8 +668,11 @@ async fn cache_v2_large_archive_retries_transient_503_and_truncated_block_mid_st
     assert!(data.iter().all(|byte| *byte == 7));
     drop(data);
 
-    // 17 blocks + 1 retry for HTTP 503 on block 1 + 1 retry for truncated body on block 2.
-    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 19);
+    // LARGE_BLOCKS + 1 retry for HTTP 503 on block 1 + 1 retry for truncated body on block 2.
+    assert_eq!(
+        fixture.archive_gets.load(Ordering::Relaxed),
+        LARGE_BLOCKS + 2
+    );
     assert_eq!(
         fixture
             .stats
@@ -698,7 +702,10 @@ async fn cache_v2_large_archive_retries_transient_503_and_truncated_block_mid_st
         .http("GET", warm_url, "Range: bytes=0-3\r\n", b"")
         .await;
     assert_eq!((status, bytes.as_slice()), (206, &[7; 4][..]));
-    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 19);
+    assert_eq!(
+        fixture.archive_gets.load(Ordering::Relaxed),
+        LARGE_BLOCKS + 2
+    );
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]

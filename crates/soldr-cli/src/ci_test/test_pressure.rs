@@ -145,6 +145,15 @@ impl NextestAdmission {
     pub(crate) fn start_with(
         &self,
         interval: Duration,
+        probe: impl FnMut() -> MemoryReading + Send + 'static,
+    ) -> Result<PressureMonitor, SoldrError> {
+        self.start_with_dwell(interval, MIN_DWELL, probe)
+    }
+
+    pub(crate) fn start_with_dwell(
+        &self,
+        interval: Duration,
+        min_dwell: Duration,
         mut probe: impl FnMut() -> MemoryReading + Send + 'static,
     ) -> Result<PressureMonitor, SoldrError> {
         std::fs::create_dir_all(self.dir.join(ACTIVE_DIR)).map_err(|error| {
@@ -167,7 +176,7 @@ impl NextestAdmission {
         let mut controller = PressureController::new(
             self.admission.pause_below_available_bytes,
             self.admission.resume_at_available_bytes,
-            MIN_DWELL,
+            min_dwell,
         );
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::Builder::new()

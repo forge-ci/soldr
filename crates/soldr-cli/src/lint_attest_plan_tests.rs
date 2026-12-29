@@ -437,23 +437,28 @@ fn non_platform_rust_diff_skips_cross_dylint_and_requires_host_dylint_proof() {
 #[test]
 fn red_modifying_any_wheel_bundle_embedded_python_or_rust_never_hits_unchanged() {
     let host = "x86_64-unknown-linux-gnu";
-    for sensitive in [
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let base = seed_git_repo(dir.path(), true);
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let git = Fixture(dir.path());
+    for (idx, sensitive) in [
         "src/soldr/_bundle_bins.py",
         "src/soldr/_process.py",
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
         "crates/soldr-cli/src/lib.rs",
         "Cargo.toml",
-    ] {
-        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let base = seed_git_repo(dir.path(), true);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        git.branch_from(&format!("edit-{idx}"), &base);
         let full_path = dir.path().join(sensitive);
         let mut contents = fs::read_to_string(&full_path).unwrap();
         contents.push_str("\n# modified\n");
         fs::write(&full_path, contents).unwrap();
-        Fixture(dir.path()).commit(&format!("edit {sensitive}"));
+        git.commit(&format!("edit {sensitive}"));
 
-        let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
         let decision = scope::decide_rust_plan(
             dir.path(),
             Some(&base),
@@ -915,9 +920,8 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
         "src/soldr/_env.py",
         "src/soldr/_env_keys.py",
     ] {
-        git.detach(&squash_head);
         let branch = format!("edit-{}", sensitive.replace(['/', '.'], "-"));
-        git.branch(&branch);
+        git.branch_from(&branch, &squash_head);
         let full = dir.path().join(sensitive);
         let mut content = fs::read_to_string(&full).unwrap();
         content.push_str("\n// modified\n");

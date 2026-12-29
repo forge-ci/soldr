@@ -947,6 +947,7 @@ fn hanging_driver_probes_as_timed_out_and_stays_bounded() {
     }
     let _g = ENV_LOCK.lock();
     let _deadline = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
+    let _wait = TestProbeWaitDeadlineGuard::set(std::time::Duration::from_millis(150));
     let fixture = probe_fixture("#!/bin/sh\nsleep 60\n");
 
     let started = std::time::Instant::now();
@@ -965,9 +966,9 @@ fn hanging_driver_probes_as_timed_out_and_stays_bounded() {
             .contains("version probe exceeded the 1-second deadline and the 2-second retry"),
         "unexpected probe error: {error}"
     );
-    // 1 s, then the 2 s retry: the hung verdict waits out both attempts...
+    // 150 ms, then the 300 ms 2x retry: the hung verdict waits out both attempts...
     assert!(
-        elapsed >= std::time::Duration::from_secs(3),
+        elapsed >= std::time::Duration::from_millis(400),
         "a timed-out probe must be retried before it counts as hung, took {elapsed:?}"
     );
     // ...and 30 s leaves a wide scheduler margin while still proving the
@@ -987,6 +988,7 @@ fn slow_first_probe_is_retried_and_the_driver_is_usable() {
     }
     let _g = ENV_LOCK.lock();
     let _deadline = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
+    let _wait = TestProbeWaitDeadlineGuard::set(std::time::Duration::from_millis(150));
     let version = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
         .and_then(|spec| spec.pinned_version)
         .expect("cargo-dylint registry pin");

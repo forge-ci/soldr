@@ -303,25 +303,16 @@ fn cargo_wait_timeout_rejects_invalid_values() {
 
 #[test]
 fn diagnostic_capture_returns_when_a_leaked_handle_holds_the_pipe_open() {
-    // The regression this guards (#422 / the bounded drain): when a cargo
-    // grandchild inherits the stderr write handle, the pipe never reaches
-    // EOF, and the drain must give up after CAPTURE_PIPE_EOF_GRACE rather
-    // than block forever.
-    //
-    // Driven through the channel rather than a real `cmd /C ... start /B
-    // ping` fixture. The old version asserted `elapsed >= 1750ms`, which
-    // asserted that the *fixture* had worked — that `ping` really did leak
-    // the handle — not anything about the code. On a fast host the leak did
-    // not materialise, the drain returned in 466ms, and the test failed
-    // while the actual contract was being honoured. Holding the sender open
-    // reproduces "nobody will ever close this pipe" exactly and
-    // deterministically, on every platform.
+    // Regression guard (#422): when a grandchild inherits the stderr write
+    // handle, the pipe never hits EOF and the drain must stop after grace.
     let (tx, rx) = std::sync::mpsc::channel();
     tx.send(CapturePipeMessage::Chunk(b"leaked diagnostic".to_vec()))
         .expect("send chunk");
 
+    assert_eq!(CAPTURE_PIPE_EOF_GRACE, Duration::from_secs(2));
+    let grace = Duration::from_millis(50);
     let start = Instant::now();
-    let drained = drain_capture_pipe_after_child_exit(&rx, "test capture");
+    let drained = drain_capture_pipe_after_child_exit_with_grace(&rx, "test capture", grace);
     let elapsed = start.elapsed();
 
     // Sender still alive => no Eof, no Disconnected: the grace bounds it.
@@ -333,7 +324,11 @@ fn diagnostic_capture_returns_when_a_leaked_handle_holds_the_pipe_open() {
         "bytes already in the pipe must survive the bounded drain"
     );
     assert!(
-        elapsed < CAPTURE_PIPE_EOF_GRACE + Duration::from_secs(2),
+        elapsed >= Duration::from_millis(40),
+        "drain must wait out grace while sender is alive; elapsed={elapsed:?}"
+    );
+    assert!(
+        elapsed < grace + Duration::from_secs(2),
         "drain must be bounded by the grace window; elapsed={elapsed:?}"
     );
 }

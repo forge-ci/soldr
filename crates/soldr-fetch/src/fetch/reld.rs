@@ -141,6 +141,15 @@ pub(crate) async fn ensure_reld_from(
     base_url: &str,
     asset: &ReleaseAsset,
 ) -> Result<PathBuf, SoldrError> {
+    ensure_reld_from_with_backoff(paths, base_url, asset, super::retry::FETCH_INITIAL_BACKOFF).await
+}
+
+async fn ensure_reld_from_with_backoff(
+    paths: &SoldrPaths,
+    base_url: &str,
+    asset: &ReleaseAsset,
+    initial_backoff: std::time::Duration,
+) -> Result<PathBuf, SoldrError> {
     let host = TargetTriple::host()?;
     let binary = managed_binary_path(paths, asset);
     // Reuse only a complete install: one from an older soldr kept only
@@ -168,17 +177,23 @@ pub(crate) async fn ensure_reld_from(
     let url = format!("{base_url}/v{MANAGED_RELD_VERSION}/{asset_name}");
     eprintln!("soldr: fetching reld v{MANAGED_RELD_VERSION} ({asset_name})...");
     // This bootstrap bypasses the repository-fetch retry loop.
-    let resolved = super::retry::with_backoff("reld", || {
-        super::archive::download_and_extract_with_pin(
-            paths,
-            asset.cache_name,
-            MANAGED_RELD_VERSION,
-            &url,
-            &host,
-            asset.files,
-            Some((&asset_name, asset.sha256)),
-        )
-    })
+    let resolved = super::retry::with_backoff_params(
+        "reld",
+        super::retry::FETCH_ATTEMPTS,
+        initial_backoff,
+        super::retry::FETCH_TOTAL_BUDGET,
+        || {
+            super::archive::download_and_extract_with_pin(
+                paths,
+                asset.cache_name,
+                MANAGED_RELD_VERSION,
+                &url,
+                &host,
+                asset.files,
+                Some((&asset_name, asset.sha256)),
+            )
+        },
+    )
     .await?;
     if !resolved.is_file() {
         return Err(SoldrError::Archive(format!(
@@ -408,7 +423,12 @@ mod tests {
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let rt = runtime();
         let (base_url, hits) = rt.block_on(serve_with_initial_status(body, status));
-        let result = rt.block_on(ensure_reld_from(&paths, &base_url, &asset));
+        let result = rt.block_on(ensure_reld_from_with_backoff(
+            &paths,
+            &base_url,
+            &asset,
+            std::time::Duration::from_millis(10),
+        ));
         if let Ok(path) = &result {
             assert_eq!(
                 std::fs::read(path).expect("installed reld"),

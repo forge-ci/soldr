@@ -293,7 +293,12 @@ async fn delegated_lookup(
         .as_ref()
         .expect("Actions client configured");
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let result = kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    #[cfg(not(test))]
+    const DELEGATED_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    #[cfg(test)]
+    const DELEGATED_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
+
+    let result = kernal_api::rt::tokio::time::timeout(DELEGATED_LOOKUP_TIMEOUT, async {
         let mut response = post_request(client, &url)
             .header(
                 "authorization",

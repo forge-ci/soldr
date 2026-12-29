@@ -494,6 +494,29 @@ pub(crate) async fn stream_response_to_temp_file_with_pool(
     .await
 }
 
+/// Test-only entry point that injects an explicit [`SegmentedDownloadConfig`]
+/// so stall and global-timeout tests can use sub-second durations without
+/// mutating process env vars or serializing on `TEST_PROCESS_ENV_LOCK`.
+#[cfg(test)]
+pub(crate) async fn stream_response_to_temp_file_with_config(
+    response: Response,
+    url: &str,
+    idle_timeout: Duration,
+    safety_timeout: Duration,
+    config: SegmentedDownloadConfig,
+) -> Result<DownloadedAsset, SoldrError> {
+    stream_response_to_temp_file_inner_with_config(
+        response,
+        url,
+        idle_timeout,
+        safety_timeout,
+        (bulk_pool(), quick_pool()),
+        config,
+        0,
+    )
+    .await
+}
+
 async fn stream_response_to_temp_file_inner(
     response: Response,
     url: &str,
@@ -501,6 +524,29 @@ async fn stream_response_to_temp_file_inner(
     safety_timeout: Duration,
     bulk: Arc<SocketPool>,
     quick: Arc<SocketPool>,
+) -> Result<DownloadedAsset, SoldrError> {
+    let threshold = parse_quick_threshold();
+    let config = SegmentedDownloadConfig::from_env();
+    stream_response_to_temp_file_inner_with_config(
+        response,
+        url,
+        idle_timeout,
+        safety_timeout,
+        (bulk, quick),
+        config,
+        threshold,
+    )
+    .await
+}
+
+async fn stream_response_to_temp_file_inner_with_config(
+    response: Response,
+    url: &str,
+    idle_timeout: Duration,
+    safety_timeout: Duration,
+    (bulk, quick): (Arc<SocketPool>, Arc<SocketPool>),
+    config: SegmentedDownloadConfig,
+    threshold: u64,
 ) -> Result<DownloadedAsset, SoldrError> {
     let safe_url = safe_asset_url(url);
     if !(200..300).contains(&response.status()) {
@@ -510,9 +556,7 @@ async fn stream_response_to_temp_file_inner(
         )));
     }
 
-    let threshold = parse_quick_threshold();
     let mut effective_safety_timeout = safety_timeout;
-    let config = SegmentedDownloadConfig::from_env();
     if config.enabled {
         if let Some(total) = segmentable_total_len(&response, threshold) {
             match try_segmented_download(&response, url, total, config, Arc::clone(&bulk)).await {

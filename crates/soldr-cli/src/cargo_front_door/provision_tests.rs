@@ -32,6 +32,19 @@ fn fake_llvm_bin() -> kernal_api::fs::TemporaryDirectory {
     dir
 }
 
+/// A fake `reld` executable. `SOLDR_RELD_BIN` makes `ensure_reld` return it
+/// without downloading a release archive from GitHub over the network while
+/// holding `TEST_PROCESS_ENV_LOCK`.
+fn fake_reld_bin() -> (kernal_api::fs::TemporaryDirectory, std::path::PathBuf) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("reld dir");
+    let reld = dir
+        .path()
+        .join(format!("reld{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&reld, "#!/bin/sh\nexit 0\n").expect("write reld");
+    crate::platform::fs::permissions::make_executable(&reld).expect("chmod");
+    (dir, reld)
+}
+
 /// Remove the per-target linker/rustflags variables an outer `soldr cargo`
 /// (CI, bosn) exports to the test process: the front door leaves an existing
 /// non-empty value alone, which would hide the injection under test.
@@ -67,6 +80,8 @@ fn prepare_then_front_door_agree_and_the_build_adds_nothing() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let llvm = fake_llvm_bin();
     let _llvm = EnvVarGuard::set(crate::core::EnvKey::SoldrLlvmDir, llvm.path());
+    let (_reld_dir, reld_bin) = fake_reld_bin();
+    let _reld = EnvVarGuard::set(crate::core::EnvKey::SoldrReldBin, &reld_bin);
     let _cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
     let _linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
     let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);

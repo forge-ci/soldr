@@ -486,8 +486,38 @@ pub(super) fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_CARGO_HOME_CONFIG: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct TestCargoHomeConfigGuard {
+    previous: Option<&'static str>,
+}
+
+#[cfg(test)]
+impl TestCargoHomeConfigGuard {
+    pub(super) fn set(value: &'static str) -> Self {
+        let previous = TEST_CARGO_HOME_CONFIG.with(|slot| slot.replace(Some(value)));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCargoHomeConfigGuard {
+    fn drop(&mut self) {
+        TEST_CARGO_HOME_CONFIG.with(|slot| slot.set(self.previous));
+    }
+}
+
 /// User-level cargo configuration also feeds every build.
 fn cargo_home_config() -> String {
+    #[cfg(test)]
+    if let Some(fixed) = TEST_CARGO_HOME_CONFIG.with(std::cell::Cell::get) {
+        return fixed.to_string();
+    }
     let home = crate::core::toolchain_homes::ToolchainEnv::from_process()
         .cargo_home
         .map(PathBuf::from)
