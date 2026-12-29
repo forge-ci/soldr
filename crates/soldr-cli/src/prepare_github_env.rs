@@ -120,7 +120,16 @@ pub(crate) fn exported_env_pairs(
     prep: &crate::blessed_build::BlessedPrep,
     scope: &TargetScope,
 ) -> Result<Vec<(String, String)>, SoldrError> {
-    let mut pairs = crate::target_lifecycle::resolved_env(prep);
+    let cwd = std::env::current_dir().ok();
+    exported_env_pairs_in(prep, scope, cwd.as_deref())
+}
+
+pub(crate) fn exported_env_pairs_in(
+    prep: &crate::blessed_build::BlessedPrep,
+    scope: &TargetScope,
+    workspace_dir: Option<&Path>,
+) -> Result<Vec<(String, String)>, SoldrError> {
+    let mut pairs = crate::target_lifecycle::resolved_env_for_workspace(prep, workspace_dir);
     // Cross-target exports must stay strictly target-scoped: Cargo also builds
     // host-only build scripts and proc-macros, so global CC/CXX/AR/RANLIB and
     // global CARGO_ENCODED_RUSTFLAGS may ONLY be emitted for Native targets
@@ -129,6 +138,15 @@ pub(crate) fn exported_env_pairs(
     if matches!(scope, TargetScope::Cross { .. }) {
         pairs.retain(|(key, _)| !HOST_GLOBAL_EXPORT_KEYS.contains(&key.as_str()));
     }
+    // Compute encoded rustflags BEFORE `apply_plan_env` mutates process env,
+    // using the exact same workspace `.cargo/config.toml` + ambient pipeline
+    // (`ADV-7-09`) so `soldr prepare --github-env` matches `soldr cargo build`.
+    let native_encoded = match scope {
+        TargetScope::Native(_) => {
+            crate::target_lifecycle::encoded_rustflags_for_prep_in(prep, workspace_dir)
+        }
+        TargetScope::Cross { .. } => None,
+    };
     crate::target_lifecycle::apply_plan_env(&pairs)?;
     match scope {
         TargetScope::Native(_) => {
@@ -142,7 +160,7 @@ pub(crate) fn exported_env_pairs(
                     pairs.push((alias.to_string(), value.clone()));
                 }
             }
-            if let Some(encoded) = crate::target_lifecycle::encoded_rustflags_for_prep(prep) {
+            if let Some(encoded) = native_encoded {
                 pairs.push(("CARGO_ENCODED_RUSTFLAGS".to_string(), encoded));
             }
         }
@@ -320,6 +338,57 @@ mod tests {
         assert!(
             matches!(cross, TargetScope::Cross { .. }),
             "different arch with glibc floor must resolve as Cross, got {cross:?}"
+        );
+    }
+
+    #[test]
+    fn adv_7_09_exported_env_pairs_merges_workspace_cargo_config_rustflags() {
+        let _lock = ENV_LOCK.lock();
+        let target_env =
+            crate::core::EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu");
+        let _g_target = crate::EnvVarGuard::remove(&target_env);
+        let _g_global = crate::EnvVarGuard::remove(crate::core::EnvKey::Rustflags);
+        let _g_encoded = crate::EnvVarGuard::remove(crate::core::EnvKey::CargoEncodedRustflags);
+
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        std::fs::create_dir_all(tmp.path().join(".cargo")).expect("mkdir .cargo");
+        std::fs::write(
+            tmp.path().join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n",
+        )
+        .expect("write config.toml");
+
+        let prep = crate::blessed_build::BlessedPrep {
+            env: vec![(
+                target_env.name().to_string(),
+                "-C link-arg=--sysroot=/catalogue/sysroot".to_string(),
+            )],
+            ..Default::default()
+        };
+        let pairs = exported_env_pairs_in(
+            &prep,
+            &TargetScope::native("x86_64-unknown-linux-gnu"),
+            Some(tmp.path()),
+        )
+        .expect("exported pairs");
+        let target_val = pairs
+            .iter()
+            .find(|(k, _)| k == target_env.name())
+            .map(|(_, v)| v.as_str())
+            .expect("target rustflags exported");
+        assert!(
+            target_val.contains("--cfg tokio_unstable"),
+            "ADV-7-09: workspace .cargo/config.toml rustflags missing from target key: {target_val}"
+        );
+        let encoded_val = pairs
+            .iter()
+            .find(|(k, _)| k == "CARGO_ENCODED_RUSTFLAGS")
+            .map(|(_, v)| v.as_str())
+            .expect("native encoded rustflags exported");
+        let tokens: Vec<_> = encoded_val.split('\u{1f}').collect();
+        assert!(
+            tokens.windows(2).any(|p| p == ["--cfg", "tokio_unstable"]),
+            "ADV-7-09: workspace .cargo/config.toml rustflags missing from encoded flags: {tokens:?}"
         );
     }
 }

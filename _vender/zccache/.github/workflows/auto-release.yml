@@ -217,7 +217,6 @@ jobs:
       - name: Build bootstrap zccache without a compiler wrapper
         env:
           # soldr owns the toolchain, but must not wrap its own bootstrap.
-          ZCCACHE_DISABLE: "1"
           RUSTC_WRAPPER: ""
           RUSTC_WORKSPACE_WRAPPER: ""
         shell: bash

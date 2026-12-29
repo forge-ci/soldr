@@ -92,8 +92,32 @@ pub fn is_fast_wrapper_entry() -> bool {
     crate::wrapper_role::explicit_callback(first)
 }
 
+/// Zero-sized proof witness that the current process environment passed
+/// banned-environment validation (`ADV-7-02`, forge-ci/soldr#5769, #5834).
+///
+/// Constructed once at the top of `soldr_cli::run()` before multicall shim
+/// dispatch or `RUSTC_WRAPPER` callback routing so no entry point can bypass
+/// `ZCCACHE_DISABLE` rejection.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValidatedProcessEnv(());
+
+impl ValidatedProcessEnv {
+    pub(crate) fn capture() -> Result<Self, SoldrError> {
+        cargo_front_door::reject_banned_zccache_disable()?;
+        Ok(Self(()))
+    }
+}
+
 /// Full soldr CLI entry invoked by the `crates/soldr-cli/src/main.rs` shim.
 pub fn run() -> std::process::ExitCode {
+    let validated_env = match ValidatedProcessEnv::capture() {
+        Ok(validated) => validated,
+        Err(error) => {
+            eprintln!("soldr: {error}");
+            exit_guard::mark_spoke();
+            return std::process::ExitCode::from(1);
+        }
+    };
     let raw_args = match collect_utf8_args(std::env::args_os()) {
         Ok(args) => args,
         Err(message) => {
@@ -130,7 +154,7 @@ pub fn run() -> std::process::ExitCode {
     startup_trace::phase(startup_trace::phase::REENTRANCY_GUARD);
 
     if !multicall::toolchain_shim_should_defer_to_rustc_wrapper(&raw_args) {
-        match multicall::maybe_dispatch(&raw_args) {
+        match multicall::maybe_dispatch_validated(&raw_args, &validated_env) {
             Some(multicall::MulticallDispatch::Exit(code)) => guarded_exit(code),
             Some(multicall::MulticallDispatch::SoldrArgs(args)) => {
                 // soldr#3855: a shim-dispatched command (e.g. the `rustfmt`
@@ -142,6 +166,7 @@ pub fn run() -> std::process::ExitCode {
                     "soldr",
                     &args,
                     &inherited_provenance,
+                    &validated_env,
                 ));
             }
             None => {}
@@ -160,13 +185,19 @@ pub fn run() -> std::process::ExitCode {
         exit_guard::mark_spoke();
         guarded_exit(code);
     }
-    guarded_exit(run_main(raw_args, &inherited_provenance, compiler_callback));
+    guarded_exit(run_main(
+        raw_args,
+        &inherited_provenance,
+        compiler_callback,
+        &validated_env,
+    ));
 }
 
 fn run_main(
     raw_args: Vec<String>,
     inherited_provenance: &crate::replay_nextest::InheritedProvenance,
     compiler_callback: bool,
+    validated_env: &ValidatedProcessEnv,
 ) -> i32 {
     // RUSTC_WRAPPER mode: cargo passes `soldr /path/to/rustc <args...>`
     // Must be checked before clap parsing.
@@ -231,7 +262,8 @@ fn run_main(
             }
         }
         profile.mark("pin_check_done");
-        return wrapper::run_rustc_wrapper(&raw_args, profile).unwrap_or_else(report_and_exit);
+        return wrapper::run_rustc_wrapper_validated(&raw_args, profile, validated_env)
+            .unwrap_or_else(report_and_exit);
     }
 
     // `--as <version>` trampoline. Peeled off before clap so the fetched
@@ -253,10 +285,11 @@ fn run_main(
         if let Some(version) = pinned_version.as_ref().filter(|v| should_trampoline(v)) {
             return block_on_exit_code(version_trampoline::run(version, &trampoline_args));
         }
-        return block_on_exit_code(run_with_args(
+        return block_on_exit_code(run_with_args_validated(
             &raw_args[0],
             &trampoline_args,
             inherited_provenance,
+            validated_env,
         ));
     }
 
@@ -306,11 +339,21 @@ fn run_main(
         }
         // Short-circuit: requested version == current. Continue with args
         // that have `--as <ver>` stripped.
-        return run_with_args_sync_first(&raw_args[0], &trampoline_args, inherited_provenance);
+        return run_with_args_sync_first(
+            &raw_args[0],
+            &trampoline_args,
+            inherited_provenance,
+            validated_env,
+        );
     }
     startup_trace::phase(startup_trace::phase::VERSION_PIN);
 
-    run_with_args_sync_first(&raw_args[0], &raw_args[1..], inherited_provenance)
+    run_with_args_sync_first(
+        &raw_args[0],
+        &raw_args[1..],
+        inherited_provenance,
+        validated_env,
+    )
 }
 
 // Process-lifetime runtime: this drives the whole CLI command (soldr#3836).
@@ -360,6 +403,7 @@ fn run_with_args_sync_first(
     prog: &str,
     args: &[String],
     inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+    _validated_env: &ValidatedProcessEnv,
 ) -> i32 {
     let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
     argv.push(prog.to_string());
@@ -389,6 +433,16 @@ async fn run_with_args(
     prog: &str,
     args: &[String],
     inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+) -> Result<i32, SoldrError> {
+    let validated_env = ValidatedProcessEnv::capture()?;
+    run_with_args_validated(prog, args, inherited_provenance, &validated_env).await
+}
+
+async fn run_with_args_validated(
+    prog: &str,
+    args: &[String],
+    inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+    _validated_env: &ValidatedProcessEnv,
 ) -> Result<i32, SoldrError> {
     let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
     argv.push(prog.to_string());

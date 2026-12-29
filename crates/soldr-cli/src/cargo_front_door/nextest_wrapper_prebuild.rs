@@ -23,15 +23,67 @@ const WRAPPER_PACKAGE: &str = "soldr-nextest-wrapper";
 const NEXTEST_CONFIG_REL: &str = ".config/nextest.toml";
 const WRAPPER_SHIM_MARKER: &str = "nextest_wrapper.sh";
 
+/// Lockfile / offline enforcement mode forwarded from the outer `nextest run`
+/// invocation onto the wrapper prebuild (`ADV-7-12`, forge-ci/soldr#5834).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CargoLockMode {
+    #[default]
+    Default,
+    Locked,
+    Frozen,
+    Offline,
+}
+
+impl CargoLockMode {
+    fn from_cargo_args(args: &[String]) -> Self {
+        let mut frozen = false;
+        let mut locked = false;
+        let mut offline = false;
+        for arg in args {
+            if arg == "--" {
+                break;
+            }
+            match arg.as_str() {
+                "--frozen" => frozen = true,
+                "--locked" => locked = true,
+                "--offline" => offline = true,
+                _ => {}
+            }
+        }
+        if frozen {
+            Self::Frozen
+        } else if locked && offline {
+            Self::Frozen
+        } else if locked {
+            Self::Locked
+        } else if offline {
+            Self::Offline
+        } else {
+            Self::Default
+        }
+    }
+
+    fn as_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &[],
+            Self::Locked => &["--locked"],
+            Self::Frozen => &["--frozen"],
+            Self::Offline => &["--offline"],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PrebuildPlan {
     pub(super) wrapper_path: PathBuf,
     pub(super) profile_dir: PathBuf,
     pub(super) build_args: Vec<String>,
+    workspace_root: PathBuf,
     profile_name: String,
     target: Option<String>,
     target_dir: PathBuf,
     manifest_path: Option<PathBuf>,
+    lock_mode: CargoLockMode,
     config_args: Vec<String>,
 }
 
@@ -60,9 +112,76 @@ impl PrebuildPlan {
                 ..crate::core::tools::cargo::BuildRequest::default()
             },
         ));
+        command.args(self.lock_mode.as_args());
         command.args(&self.config_args);
         command
     }
+
+    /// True when the prebuilt wrapper is missing or older than any source/manifest
+    /// file in `crates/soldr-nextest-wrapper/` (`ADV-7-12`).
+    pub(super) fn needs_rebuild(&self) -> bool {
+        if !self.wrapper_path.is_file() {
+            return true;
+        }
+        let Ok(binary_mtime) = std::fs::metadata(&self.wrapper_path).and_then(|m| m.modified())
+        else {
+            return true;
+        };
+        let pkg_root = self.workspace_root.join("crates").join(WRAPPER_PACKAGE);
+        newest_mtime_in_wrapper_package(&pkg_root).is_some_and(|src_mtime| src_mtime > binary_mtime)
+    }
+}
+
+fn newest_mtime_in_wrapper_package(pkg_root: &Path) -> Option<std::time::SystemTime> {
+    let mut newest: Option<std::time::SystemTime> = None;
+    let mut visit = |path: &Path| {
+        if let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            if newest.is_none_or(|current| mtime > current) {
+                newest = Some(mtime);
+            }
+        }
+    };
+    visit(&pkg_root.join("Cargo.toml"));
+    let mut stack = vec![pkg_root.join("src")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                visit(&path);
+            }
+        }
+    }
+    newest
+}
+
+/// Canonicalize `path` by resolving its deepest existing ancestor so a
+/// symlinked worktree root produces the same `--target-dir` Cargo resolves
+/// even before `target/` exists on disk (`ADV-7-12`).
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut out = canon_parent;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
 }
 
 /// Build `soldr-nextest-wrapper` ahead of `cargo nextest run` when this
@@ -94,7 +213,7 @@ pub(super) fn ensure_prebuilt_if_needed(
     ) else {
         return Ok(());
     };
-    if !plan.wrapper_path.is_file() {
+    if plan.needs_rebuild() {
         eprintln!(
             "soldr: prebuilding {WRAPPER_PACKAGE} into {} (soldr#4211)",
             plan.profile_dir.display()
@@ -181,7 +300,8 @@ fn plan_prebuild_with_mirror(
             }
         })
         .unwrap_or_else(|| cwd.to_path_buf());
-    let workspace_root = find_nextest_wrapper_workspace(&search_start)?;
+    let workspace_root = canonicalize_existing_prefix(&find_nextest_wrapper_workspace(&search_start)?);
+    let canonical_cwd = canonicalize_existing_prefix(cwd);
 
     let target_dir_raw = parsed
         .target_dir
@@ -189,12 +309,20 @@ fn plan_prebuild_with_mirror(
         .or(env_target_dir)
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("target"));
-    let target_dir = if target_dir_raw.is_absolute() {
+    let target_dir = canonicalize_existing_prefix(&if target_dir_raw.is_absolute() {
         target_dir_raw
     } else {
-        cwd.join(target_dir_raw)
-    };
-    let triple = parsed.first_target().or(env_target);
+        canonical_cwd.join(target_dir_raw)
+    });
+    // ADV-7-12: resolve target consistently across CLI `--target`,
+    // `CARGO_BUILD_TARGET`, and `.cargo/config.toml` `[build].target`.
+    let resolved_target = crate::target_lifecycle::resolve_cargo_build_target(
+        parsed.first_target(),
+        env_target,
+        Some(&workspace_root),
+    );
+    let triple = resolved_target.as_ref().map(|r| r.target.as_str());
+    let lock_mode = CargoLockMode::from_cargo_args(args);
     let cargo_profile = parsed.effective_profile().unwrap_or(CargoProfile::Test);
     let profile_dir_name = cargo_profile.target_dir_name();
 
@@ -247,16 +375,19 @@ fn plan_prebuild_with_mirror(
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    build_args.extend(lock_mode.as_args().iter().map(|s| (*s).to_string()));
     build_args.extend(config_args.iter().cloned());
 
     Some(PrebuildPlan {
         wrapper_path,
         profile_dir,
         build_args,
+        workspace_root,
         profile_name,
         target: triple.map(str::to_owned),
         target_dir,
         manifest_path,
+        lock_mode,
         config_args,
     })
 }
@@ -500,6 +631,73 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--config", lzma_cfg]),
             "META-06: render_command dropped --config override: {rendered_args:?}"
+        );
+    }
+
+    #[test]
+    fn adv_7_12_reads_cargo_config_target_canonicalizes_symlink_and_forwards_lock_flags() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        let real_ws = tmp.path().join("real-ws");
+        std::fs::create_dir_all(real_ws.join(".cargo")).expect("mkdir .cargo");
+        seed_workspace(&real_ws);
+        std::fs::write(
+            real_ws.join(".cargo/config.toml"),
+            "[build]\ntarget = \"x86_64-unknown-linux-gnu\"\n",
+        )
+        .expect("write config.toml");
+
+        let link_ws = tmp.path().join("link-ws");
+        let ws_under_test = if crate::platform::fs::links::create(
+            &real_ws.to_string_lossy(),
+            &link_ws,
+            true,
+        )
+        .is_ok()
+        {
+            link_ws
+        } else {
+            real_ws.clone()
+        };
+
+        let plan = plan_prebuild_with_mirror(
+            &s(&["nextest", "run", "--locked", "-p", "soldr-cli", "--lib"]),
+            &ws_under_test,
+            None,
+            None,
+            None,
+        )
+        .expect("plan");
+
+        let canon_real = std::fs::canonicalize(&real_ws).unwrap_or(real_ws);
+        assert_eq!(
+            plan.target_dir,
+            canon_real.join("target"),
+            "ADV-7-12: --target-dir must be canonicalized under symlinked worktree"
+        );
+        assert_eq!(
+            plan.wrapper_path,
+            canon_real.join("target/x86_64-unknown-linux-gnu/debug/soldr-nextest-wrapper"),
+            "ADV-7-12: wrapper_path must honor .cargo/config.toml [build].target"
+        );
+        assert!(
+            plan.build_args.iter().any(|a| a == "--locked"),
+            "ADV-7-12: --locked must be forwarded: {:?}",
+            plan.build_args
+        );
+        let rendered_args: Vec<String> = plan
+            .render_command(Path::new("cargo"), Some(&ws_under_test))
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            rendered_args.iter().any(|a| a == "--locked"),
+            "ADV-7-12: render_command dropped --locked: {rendered_args:?}"
+        );
+        assert!(
+            rendered_args
+                .windows(2)
+                .any(|w| w == ["--target", "x86_64-unknown-linux-gnu"]),
+            "ADV-7-12: render_command missing .cargo/config.toml [build].target: {rendered_args:?}"
         );
     }
 }

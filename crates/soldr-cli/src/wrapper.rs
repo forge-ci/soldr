@@ -203,7 +203,16 @@ fn nested_dylint_driver_diagnostic(requested_version: &str) -> String {
 
 pub(crate) fn run_rustc_wrapper(
     raw_args: &[String],
+    profile: WrapperProfile,
+) -> Result<i32, SoldrError> {
+    let validated = crate::soldr_main::ValidatedProcessEnv::capture()?;
+    run_rustc_wrapper_validated(raw_args, profile, &validated)
+}
+
+pub(crate) fn run_rustc_wrapper_validated(
+    raw_args: &[String],
     mut profile: WrapperProfile,
+    _validated_env: &crate::soldr_main::ValidatedProcessEnv,
 ) -> Result<i32, SoldrError> {
     let tool_arg = raw_args
         .get(1)
@@ -322,8 +331,11 @@ pub(crate) fn run_rustc_wrapper(
     // embedded zccache compile service. This includes `clippy-driver`
     // when cargo nests `RUSTC_WORKSPACE_WRAPPER=clippy-driver` inside
     // soldr's `RUSTC_WRAPPER` for workspace crates.
-    if zccache_routed_tool && !non_cacheable && crate::cache_lib::cache_enabled_in_current_process()
-    {
+    let cache_enabled = crate::soldr_main::cache_enabled_for_dispatch(
+        false,
+        crate::core::EnvKey::SoldrCacheEnabled.get_os().as_deref(),
+    );
+    if zccache_routed_tool && !non_cacheable && cache_enabled {
         // Resolve in the client context, exactly as direct execution does.
         // A bare compiler name reaching the daemon can select Soldr's own
         // PATH shim and recursively wait on the admission lease we hold.
@@ -380,7 +392,10 @@ fn direct_exec_tool(
     // soldr#4639: memoize pure read-only rustc metadata probes (`-vV`,
     // `--print ...`) keyed on compiler binary identity + args + `RUST*` env.
     if routes_through_embedded_zccache(tool_stem)
-        && crate::cache_lib::cache_enabled_in_current_process()
+        && crate::soldr_main::cache_enabled_for_dispatch(
+            false,
+            crate::core::EnvKey::SoldrCacheEnabled.get_os().as_deref(),
+        )
         && crate::probe_cache::is_cacheable_probe_args(&effective_args[2..])
     {
         if let Ok(paths) = crate::core::SoldrPaths::new() {

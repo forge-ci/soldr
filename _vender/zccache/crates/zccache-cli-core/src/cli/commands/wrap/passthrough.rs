@@ -56,39 +56,31 @@ fn run_with_released_cwd(
         .unwrap_or(1))
 }
 
-/// Run the compiler/tool directly without caching.
+/// Permitted reasons for direct compiler passthrough without daemon IPC.
 ///
-/// `reason`: `Some` for user-visible bypasses (`ZCCACHE_DISABLE`) — a yellow
-/// warning names the cause so the uncached path is never silent (issue
-/// #1211). `None` for the probe bypass (`ZCCACHE_PROBE_BYPASS`), which is
-/// machine-invoked: probe callers parse the tool's stderr (`clang -###`
-/// writes there), so injecting a warning line would corrupt the probe.
+/// Deliberately has NO `Disabled` variant: `ZCCACHE_DISABLE` fails closed
+/// before routing (`ADV-7-01`, forge-ci/soldr#5769, #5834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PassthroughReason {
+    /// Machine-invoked tiny configure probe (`ZCCACHE_PROBE_BYPASS=1`):
+    /// silent because probe callers parse the tool's stderr.
+    ProbeBypass,
+}
+
+/// Run the compiler/tool directly without caching.
 ///
 /// `child_cwd` is the caller's original working directory, threaded in rather
 /// than read from the process so the child is spawned in the build tree even
 /// after the wrapper has chdir'd to the temp dir (issue #1909).
-pub(super) fn run_passthrough(args: &[String], reason: Option<&str>, child_cwd: &Path) -> ExitCode {
+pub(super) fn run_passthrough(
+    args: &[String],
+    reason: PassthroughReason,
+    child_cwd: &Path,
+) -> ExitCode {
+    let PassthroughReason::ProbeBypass = reason;
     let tool = &args[0];
     let tool_args = args.get(1..).unwrap_or(&[]);
     let resolved = resolve_compiler_path(tool);
-
-    // #1791: a hit's read-only hardlinked output would make rustc refuse to
-    // replace it (Windows). Only the user-visible ZCCACHE_DISABLE bypass.
-    if reason.is_some() && super::detach_outputs::is_rustc(&resolved) {
-        super::detach_outputs::detach_readonly_rustc_outputs(tool_args);
-    }
-
-    if let Some(reason) = reason {
-        let warning = format!(
-            "zccache[warn][F]: {reason}; running {} directly, uncached\n",
-            resolved.display(),
-        );
-        let _ = super::write_wrapper_warning_line(
-            &mut std::io::stderr(),
-            warning.as_bytes(),
-            super::wrapper_stderr_color_enabled(),
-        );
-    }
 
     let mut cmd = std::process::Command::new(&resolved);
     cmd.args(tool_args);
@@ -141,7 +133,7 @@ mod tests {
 
         let mut args = vec![noop_tool().to_string_lossy().into_owned()];
         args.extend(noop_args());
-        let _ = run_passthrough(&args, None, &canonical_build_dir);
+        let _ = run_passthrough(&args, PassthroughReason::ProbeBypass, &canonical_build_dir);
 
         let after = std::env::current_dir().unwrap();
         // `tempfile`'s tempdir under `%TEMP%` would itself canonicalize
@@ -187,7 +179,7 @@ mod tests {
 
         let mut args = vec![tool.to_string_lossy().into_owned()];
         args.extend(tool_args);
-        let code = run_passthrough(&args, None, &canonical_build_dir);
+        let code = run_passthrough(&args, PassthroughReason::ProbeBypass, &canonical_build_dir);
 
         if let Some(cwd) = original_cwd {
             let _ = std::env::set_current_dir(cwd);
