@@ -154,7 +154,8 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
 
 
 def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -> None:
-    """soldr#5609, #5798: prevent forge-quick 256 MiB OOM & 300s timeout during proof_v3."""
+    """soldr#5609, #5798, #5809: prevent forge-quick 256 MiB OOM & serial promisor
+    fetches during proof_v3 and merge_group local-gate verify."""
     steps = _job("ci.yml", "ci-mode")["steps"]
     py_idx = next(i for i, s in enumerate(steps) if s.get("id") == "python-policy")
     prep_idx = next(
@@ -164,19 +165,30 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
         == "Reclaim tmpfs and prefetch Rust blobs for proof verification"
     )
     verify_idx = next(i for i, s in enumerate(steps) if s.get("id") == "verify")
-    assert py_idx < prep_idx < verify_idx
+    gate_idx = next(i for i, s in enumerate(steps) if s.get("id") == "gate")
+    assert py_idx < prep_idx < verify_idx < gate_idx
 
     prep = steps[prep_idx]
-    assert prep.get("if") == "${{ github.event_name == 'pull_request' }}"
+    assert (
+        prep.get("if")
+        == "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+    )
     env = prep.get("env") or {}
-    assert env.get("BASE_SHA") == "${{ github.event.pull_request.base.sha }}"
-    assert env.get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
+    assert (
+        env.get("BASE_SHA")
+        == "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+    )
+    assert (
+        env.get("HEAD_SHA")
+        == "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
+    )
     body = str(prep.get("run") or "")
     assert "core.packedGitLimit 4m" in body
     assert "maintenance.auto false" in body
     assert "gc.auto 0" in body
     assert "--no-lazy-fetch cat-file --batch-check" in body
     assert "--filter=blob:none --stdin" in body
+    assert ".github/workflows" in body
     assert "Cargo.toml local-gate.toml ci-attestations.yml" in body
 
 
