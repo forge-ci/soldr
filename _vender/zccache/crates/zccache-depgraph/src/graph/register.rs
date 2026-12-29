@@ -8,7 +8,10 @@ use zccache_core::NormalizedPath;
 
 use super::super::context::{compute_context_key_with, CompileContext, ContextKey};
 use super::super::snapshot::now_unix_ms;
-use super::{rebase_project_path, ContextEntry, ContextRegistration, ContextState, DepGraph};
+use super::{
+    extract_cc_out_dir_roots_map, rebase_context_path, ContextEntry, ContextRegistration,
+    ContextState, DepGraph,
+};
 
 impl DepGraph {
     /// Register a compilation context. Returns the context key.
@@ -112,6 +115,7 @@ impl DepGraph {
     ) -> ContextRegistration {
         let registration = self.register_context_entry(key, ctx, key_root);
         self.rustc_externs.remove(&registration.map_key);
+        self.rustc_extern_variants.remove(&registration.map_key);
         self.queue_registration(registration)
     }
 
@@ -140,6 +144,26 @@ impl DepGraph {
     ) -> ContextRegistration {
         let source_file = ctx.source_file.clone();
         let registration = self.register_context_entry(key, ctx, key_root.clone());
+        let is_shared_external = key_root
+            .as_ref()
+            .is_some_and(|root| !source_file.as_path().starts_with(root.as_path()));
+        if is_shared_external && !externs.is_empty() {
+            let max_variants = max_equivalent_contexts();
+            self.rustc_extern_variants
+                .entry(registration.map_key)
+                .and_modify(|variants| {
+                    if let Some(pos) = variants.iter().position(|(r, _)| r == &key_root) {
+                        variants.remove(pos);
+                    }
+                    variants.push((key_root.clone(), externs.clone()));
+                    if variants.len() > max_variants {
+                        variants.remove(0);
+                    }
+                })
+                .or_insert_with(|| vec![(key_root.clone(), externs.clone())]);
+        } else {
+            self.rustc_extern_variants.remove(&registration.map_key);
+        }
         self.rustc_externs.insert(registration.map_key, externs);
         let metadata_compat_map_key = check_metadata_compat_key.map(|compat_key| {
             Self::rustc_metadata_compat_map_key(compat_key, &source_file, key_root.as_ref())
@@ -162,7 +186,7 @@ impl DepGraph {
     ) -> ContextRegistration {
         let max_equivalent_contexts = max_equivalent_contexts();
 
-        let instance = super::ContextInstanceKey::new(key, &ctx.source_file, key_root.as_ref());
+        let instance = super::ContextInstanceKey::for_context(key, &ctx, key_root.as_ref());
         let instance_key = instance.map_key();
         self.mark_dirty();
         if let Some(mut existing) = self.contexts.get_mut(&instance_key) {
@@ -179,9 +203,11 @@ impl DepGraph {
             };
         }
 
+        let new_out_dirs = extract_cc_out_dir_roots_map(&ctx);
         let candidate = self.best_equivalent_candidate(&key);
         let rebased_from_equivalent_root = candidate.as_ref().is_some_and(|(_, entry)| {
-            entry.key_root.is_some() && key_root.is_some() && entry.key_root != key_root
+            (entry.key_root.is_some() && key_root.is_some() && entry.key_root != key_root)
+                || !new_out_dirs.is_empty()
         });
         let entry = candidate.map_or_else(
             || ContextEntry {
@@ -202,14 +228,26 @@ impl DepGraph {
                 candidate.resolved_includes = candidate
                     .resolved_includes
                     .iter()
-                    .map(|path| rebase_project_path(path, old_root.as_ref(), key_root.as_ref()))
+                    .map(|path| {
+                        rebase_context_path(
+                            path,
+                            old_root.as_ref(),
+                            key_root.as_ref(),
+                            &new_out_dirs,
+                        )
+                    })
                     .collect();
                 candidate.last_file_hashes = candidate
                     .last_file_hashes
                     .iter()
                     .map(|(path, hash)| {
                         (
-                            rebase_project_path(path, old_root.as_ref(), key_root.as_ref()),
+                            rebase_context_path(
+                                path,
+                                old_root.as_ref(),
+                                key_root.as_ref(),
+                                &new_out_dirs,
+                            ),
                             *hash,
                         )
                     })
@@ -241,16 +279,24 @@ impl DepGraph {
             })
             .or_insert_with(|| vec![instance_key]);
         let evicted = if evicted.len() > max_equivalent_contexts {
-            // Prefer evicting a Cold instance before evicting a Warm/Stale
-            // sibling so a failed or abandoned slot never displaces a warm
-            // cache context (soldr#5671).
+            // Preserve warm templates across 32+ worktree/lane churn (`LINT-07`):
+            // never evict the newly registered instance, evict Cold before Stale
+            // before Warm, and break ties by oldest `last_accessed_unix_ms` then
+            // insertion order.
+            let state_rank = |state: ContextState| match state {
+                ContextState::Cold => 0u8,
+                ContextState::Stale => 1,
+                ContextState::Warm => 2,
+            };
             let victim_index = evicted
                 .iter()
-                .position(|candidate| {
-                    self.contexts
-                        .get(candidate)
-                        .is_none_or(|entry| entry.state == ContextState::Cold)
+                .enumerate()
+                .filter(|(_, candidate)| **candidate != instance_key)
+                .min_by_key(|&(idx, candidate)| match self.contexts.get(candidate) {
+                    Some(entry) => (state_rank(entry.state), entry.last_accessed_unix_ms, idx),
+                    None => (0, 0, idx),
                 })
+                .map(|(idx, _)| idx)
                 .unwrap_or(0);
             Some(evicted.remove(victim_index))
         } else {
@@ -260,6 +306,7 @@ impl DepGraph {
             self.remove_context(evicted);
             self.queue_removed_context(evicted);
             self.rustc_externs.remove(&evicted);
+            self.rustc_extern_variants.remove(&evicted);
             let stale_compat: Vec<ContextKey> = self
                 .rustc_check_metadata_compat
                 .iter()

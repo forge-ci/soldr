@@ -50,6 +50,12 @@ pub const SNAPSHOT_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 /// Each round re-measures after evicting, so this is only a backstop.
 const MAX_EVICTION_ROUNDS: usize = 16;
 
+/// Sentinel placed in `ContextEntrySnapshot::resolved_includes` on disk when
+/// `resolved_includes` is already stored verbatim inside `last_file_hashes`
+/// (`T1-3`). NUL cannot appear in any real OS path, keeping v9 wire
+/// compatibility with zero format version bump.
+const DEDUP_RESOLVED_INCLUDES_SENTINEL: &str = "\0dedup-last-file-hashes";
+
 /// Pending injected save failures (see [`inject_save_failures_for_tests`]):
 /// `(path prefix, remaining count)`. Scoped to a path prefix so a test that
 /// injects failures cannot break unrelated saves running concurrently in the
@@ -203,6 +209,67 @@ pub fn save_to_file_with(
     Ok(())
 }
 
+/// True when `ctx.resolved_includes` matches the exact sequence of paths in
+/// `ctx.last_file_hashes` after skipping `ctx.source_file` and
+/// `ctx.force_includes`, so persisting both vectors would duplicate every
+/// resolved include path verbatim (`T1-3`).
+fn resolved_includes_matches_last_file_hashes(ctx: &super::ContextEntrySnapshot) -> bool {
+    if ctx.resolved_includes.is_empty() || ctx.last_file_hashes.is_empty() {
+        return false;
+    }
+    let derived = ctx
+        .last_file_hashes
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| *p != ctx.source_file.as_str() && !ctx.force_includes.iter().any(|f| f == p));
+    derived.eq(ctx.resolved_includes.iter().map(String::as_str))
+}
+
+/// Compact a snapshot prior to encoding (`T1-3`):
+///
+/// 1. Strip `rustc_externs` for ordinary contexts (149 MiB in live snapshots):
+///    every live rustc request supplies its fresh extern paths on registration
+///    before `check()` runs. Retain `rustc_externs` only for active
+///    `rustc_check_metadata_compat` build-alias targets.
+/// 2. Deduplicate `resolved_includes` when already carried verbatim by
+///    `last_file_hashes` (~39 MiB in live snapshots), restoring losslessly on
+///    load via [`restore_compacted_snapshot`].
+fn compact_snapshot_for_persistence(graph: &DepGraph, snapshot: &mut DepGraphSnapshot) {
+    let compat_targets = graph.metadata_compat_targets();
+    for ctx in &mut snapshot.contexts {
+        if !ctx.rustc_externs.is_empty()
+            && !compat_targets.contains(&ContextKey::from_raw(ctx.context_key))
+        {
+            ctx.rustc_externs.clear();
+        }
+        if resolved_includes_matches_last_file_hashes(ctx) {
+            ctx.resolved_includes = vec![DEDUP_RESOLVED_INCLUDES_SENTINEL.to_string()];
+        }
+    }
+}
+
+/// Restore compacted `resolved_includes` fields before reconstructing the
+/// in-memory [`DepGraph`]. Older snapshots without the sentinel pass through
+/// untouched.
+fn restore_compacted_snapshot(snapshot: &mut DepGraphSnapshot) {
+    for ctx in &mut snapshot.contexts {
+        if ctx.resolved_includes.len() == 1
+            && ctx.resolved_includes[0] == DEDUP_RESOLVED_INCLUDES_SENTINEL
+        {
+            ctx.resolved_includes = ctx
+                .last_file_hashes
+                .iter()
+                .map(|(p, _)| p)
+                .filter(|p| {
+                    p.as_str() != ctx.source_file.as_str()
+                        && !ctx.force_includes.iter().any(|f| f == *p)
+                })
+                .cloned()
+                .collect();
+        }
+    }
+}
+
 /// Build the snapshot, evicting least-recently-used contexts from `graph`
 /// until header + payload fits in `opts.budget_bytes`. Returns the final
 /// serialized payload bytes — serialized exactly once per round (via
@@ -212,6 +279,7 @@ pub fn save_to_file_with(
 fn fit_to_budget(graph: &DepGraph, opts: &SaveOptions) -> Result<Vec<u8>, SnapshotError> {
     let header = HEADER_SIZE as u64;
     let mut snapshot = graph.to_snapshot_at(opts.now_unix_ms);
+    compact_snapshot_for_persistence(graph, &mut snapshot);
     let mut payload = encode_snapshot(&snapshot)?;
 
     for _ in 0..MAX_EVICTION_ROUNDS {
@@ -243,6 +311,7 @@ fn fit_to_budget(graph: &DepGraph, opts: &SaveOptions) -> Result<Vec<u8>, Snapsh
         graph.evict_contexts(&victims);
 
         snapshot = graph.to_snapshot_at(opts.now_unix_ms);
+        compact_snapshot_for_persistence(graph, &mut snapshot);
         payload = encode_snapshot(&snapshot)?;
     }
 
@@ -435,6 +504,7 @@ pub(super) fn load_snapshot_with(
         .with_limit(payload_len)
         .deserialize_from((&mut reader).take(payload_len))
         .map_err(|e| SnapshotError::Corrupt(format!("decode: {e}")))?;
+    restore_compacted_snapshot(&mut snapshot);
 
     let ttl_ms = u64::try_from(opts.ttl.as_millis()).unwrap_or(u64::MAX);
     let before = snapshot.contexts.len();

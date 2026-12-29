@@ -1,8 +1,11 @@
 //! #1806: env-filtering stability and collision-guard tests for cache keys.
 
-use super::{cc_env_key_flags, request_env_fingerprint_vars as fingerprint_vars};
+use super::{
+    cc_env_key_flags, cc_env_key_flags_for_args, cc_env_key_flags_for_target,
+    request_env_fingerprint_vars as fingerprint_vars,
+};
 use crate::compiler::CompilerFamily;
-use zccache_core::key_env::{GNU_CC_ENV_KEYED, MSVC_CC_ENV_KEYED};
+use zccache_core::key_env::{is_apple_env_var, GNU_CC_ENV_KEYED, MSVC_CC_ENV_KEYED};
 
 fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
@@ -63,9 +66,24 @@ fn rustc_family_gets_no_cc_flags() {
 
 #[test]
 fn request_fingerprint_keys_cc_allowlist_and_drops_noise() {
+    let apple_args = vec!["--target=aarch64-apple-darwin".to_string()];
     for (name, _) in GNU_CC_ENV_KEYED.iter().chain(MSVC_CC_ENV_KEYED) {
         let e = env(&[(name, "v")]);
-        assert_eq!(fingerprint_vars(Some(&e), "clang", &[]), vec![(*name, "v")]);
+        if is_apple_env_var(name) {
+            assert_eq!(
+                fingerprint_vars(Some(&e), "clang", &apple_args),
+                vec![(*name, "v")],
+                "{name} must be keyed when targeting Apple"
+            );
+            if !cfg!(target_vendor = "apple") {
+                assert!(
+                    fingerprint_vars(Some(&e), "clang", &[]).is_empty(),
+                    "{name} must not leak into non-Apple host request fingerprints (BS-03)"
+                );
+            }
+        } else {
+            assert_eq!(fingerprint_vars(Some(&e), "clang", &[]), vec![(*name, "v")]);
+        }
     }
     let noisy = env(&[
         ("CARGO_TERM_COLOR", "always"),
@@ -114,6 +132,7 @@ fn request_fingerprint_keeps_cargo_vars_next_to_a_proc_macro() {
 /// The fingerprint keys every variable the rustc context key may key.
 #[test]
 fn request_fingerprint_keys_rustc_env() {
+    let apple_args = vec!["--target=aarch64-apple-darwin".to_string()];
     for name in [
         "RUSTC_BOOTSTRAP",
         "LIBRARY_PATH",
@@ -124,12 +143,46 @@ fn request_fingerprint_keys_rustc_env() {
         "XROS_DEPLOYMENT_TARGET",
     ] {
         let e = env(&[(name, "v")]);
+        let args: &[String] = if is_apple_env_var(name) {
+            &apple_args
+        } else {
+            &[]
+        };
         assert_eq!(
-            fingerprint_vars(Some(&e), "clang", &[]),
+            fingerprint_vars(Some(&e), "clang", args),
             vec![(name, "v")],
             "{name}"
         );
     }
+}
+
+/// `BS-03`: `cc_env_key_flags_for_args` / `cc_env_key_flags_for_target` must
+/// exclude Apple `SDKROOT` and `*_DEPLOYMENT_TARGET` for non-Apple targets.
+#[test]
+fn cc_env_key_flags_gates_apple_vars_by_target() {
+    let e = env(&[
+        ("CPATH", "/inc"),
+        ("SDKROOT", "/sdk/MacOSX14.5.sdk"),
+        ("MACOSX_DEPLOYMENT_TARGET", "14.0"),
+    ]);
+    assert_eq!(
+        cc_env_key_flags_for_target(CompilerFamily::Clang, &e, false),
+        vec!["zccache:env:CPATH=/inc"]
+    );
+    assert_eq!(
+        cc_env_key_flags_for_target(CompilerFamily::Clang, &e, true).len(),
+        3
+    );
+    let linux_args = vec!["--target=x86_64-unknown-linux-gnu".to_string()];
+    let apple_args = vec!["--target=aarch64-apple-darwin".to_string()];
+    assert_eq!(
+        cc_env_key_flags_for_args(CompilerFamily::Clang, &linux_args, &e),
+        vec!["zccache:env:CPATH=/inc"]
+    );
+    assert_eq!(
+        cc_env_key_flags_for_args(CompilerFamily::Clang, &apple_args, &e).len(),
+        3
+    );
 }
 
 /// gcc localizes diagnostics and zccache replays the stored stderr verbatim,

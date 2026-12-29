@@ -203,6 +203,7 @@ pub(super) fn build_script_out_dir_root(
     });
     let shares_with_worktree = has_worktree_source
         && (worktree_root.is_some_and(|root| out_dir.starts_with(root.as_path()))
+            || target_relative_out_dir_suffix(out_dir).is_some()
             || !cc_non_output_args_reference_dir(args, cwd, out_dir));
     (writes_into_out_dir && !shares_with_worktree).then(|| out_dir.into())
 }
@@ -287,6 +288,9 @@ pub(super) fn cc_output_path(args: &[String]) -> Option<&Path> {
 
 pub(super) fn normalize_path_for_request_key(path: &Path, key_root: Option<&Path>) -> String {
     if let Some(root) = key_root {
+        if let Some(out_dir_key) = crate::depgraph::context::normalize_cc_out_dir_key_path(path) {
+            return out_dir_key;
+        }
         if let Ok(relative) = path.strip_prefix(root) {
             let relative = crate::core::path::normalize_for_key(relative);
             if relative.is_empty() {
@@ -313,7 +317,7 @@ pub(super) fn normalize_rust_remap_path_prefix_value_for_key(
     if let Some(normalized) = out_dir_remap_key_value(value) {
         return Some(normalized);
     }
-    let (old, new) = value.split_once('=')?;
+    let (old, new) = value.rsplit_once('=')?;
     normalize_request_path_value(old, key_root)
         .map(|normalized_old| format!("{normalized_old}={new}"))
 }
@@ -332,7 +336,7 @@ pub(super) fn split_cc_prefix_map_arg(arg: &str) -> Option<(&'static str, &str, 
             .strip_prefix(*flag)
             .and_then(|rest| rest.strip_prefix('='))
         {
-            if let Some((old, new)) = rest.split_once('=') {
+            if let Some((old, new)) = rest.rsplit_once('=') {
                 return Some((*flag, old, new));
             }
         }
@@ -531,6 +535,27 @@ pub(super) fn effective_compile_args_with_meta(
         for flag in AUTO_PREFIX_MAP_FLAGS {
             if !has_cc_prefix_map_for_old(&expanded_args, flag, cwd) {
                 auto_args.push(format!("{}={}=.", flag, cwd.to_string_lossy()));
+            }
+        }
+    }
+
+    // `BS-05`: dual-root C/C++ prefix mapping. When a build script passes a
+    // Cargo `OUT_DIR` alongside a worktree root (in-tree or external), inject
+    // prefix maps for `OUT_DIR` AFTER `root_path`/`cwd` so GCC and Clang both
+    // remap generated headers in `OUT_DIR` to `/zccache-out-dir` without
+    // embedding the target dir or volatile build-script hash.
+    if let Some(out_dir_str) = client_env_value(client_env, "OUT_DIR") {
+        let out_dir = Path::new(out_dir_str);
+        if out_dir.is_absolute()
+            && !out_dir_str.contains('=')
+            && target_relative_out_dir_suffix(out_dir).is_some()
+            && !same_key_path(root_path, out_dir)
+            && !same_key_path(cwd, out_dir)
+        {
+            for flag in AUTO_PREFIX_MAP_FLAGS {
+                if !has_cc_prefix_map_for_old(&expanded_args, flag, out_dir) {
+                    auto_args.push(format!("{flag}={out_dir_str}={OUT_DIR_REMAP_TOKEN}"));
+                }
             }
         }
     }
@@ -858,11 +883,18 @@ pub(super) fn request_env_fingerprint_vars<'a>(
     // C/C++ output-affecting variables (CL/_CL_/INCLUDE match
     // case-insensitively; the policy returns canonical names and last-wins
     // values), the superset of what rustc keys, and the raw locale vars.
-    vars.extend(zccache_core::key_env::keyed_cc_env(
+    // Gate Apple SDK/deployment vars on whether this invocation targets Apple
+    // (`T1-1` / `BS-03`).
+    let include_apple = zccache_core::key_env::argv_targets_apple(args);
+    vars.extend(zccache_core::key_env::keyed_cc_env_for_target(
         env,
         zccache_core::key_env::CcEnvScope::Any,
+        include_apple,
     ));
-    vars.extend(zccache_core::key_env::keyed_rustc_env_superset(env));
+    vars.extend(zccache_core::key_env::keyed_rustc_env_superset_for_host(
+        env,
+        include_apple,
+    ));
     if crate::compiler::detect_family(compiler) == crate::compiler::CompilerFamily::Rustc
         && zccache_core::key_env::argv_is_build_script(args)
     {
@@ -881,11 +913,39 @@ pub(super) fn request_env_fingerprint_vars<'a>(
 /// `CPATH`, `SOURCE_DATE_EPOCH`, `SDKROOT` and friends. Raw values are
 /// preserved: the compiler remains the authority for its own semantics, while
 /// distinct environments cannot share a cached artifact.
+///
+/// Note: callers that have the compiler argv should prefer
+/// [`cc_env_key_flags_for_args`], which gates Apple SDK/deployment vars
+/// directly (`BS-03`). Context-key hashing in `zccache-depgraph` also drops
+/// Apple env flags whenever the parsed context targets a non-Apple triple on a
+/// non-Apple host.
 pub(super) fn cc_env_key_flags(
     family: crate::compiler::CompilerFamily,
     client_env: &[(String, String)],
 ) -> Vec<String> {
-    use zccache_core::key_env::{keyed_cc_env, CcEnvScope};
+    cc_env_key_flags_for_target(family, client_env, true)
+}
+
+/// [`cc_env_key_flags`] gated on whether `args` targets Apple (`BS-03`).
+#[allow(dead_code)]
+pub(super) fn cc_env_key_flags_for_args(
+    family: crate::compiler::CompilerFamily,
+    args: &[String],
+    client_env: &[(String, String)],
+) -> Vec<String> {
+    cc_env_key_flags_for_target(
+        family,
+        client_env,
+        zccache_core::key_env::argv_targets_apple(args),
+    )
+}
+
+pub(super) fn cc_env_key_flags_for_target(
+    family: crate::compiler::CompilerFamily,
+    client_env: &[(String, String)],
+    include_apple: bool,
+) -> Vec<String> {
+    use zccache_core::key_env::{keyed_cc_env_for_target, CcEnvScope};
     let scope = match family {
         crate::compiler::CompilerFamily::Msvc => CcEnvScope::Msvc,
         crate::compiler::CompilerFamily::Gcc | crate::compiler::CompilerFamily::Clang => {
@@ -893,7 +953,7 @@ pub(super) fn cc_env_key_flags(
         }
         _ => return Vec::new(),
     };
-    let mut flags: Vec<String> = keyed_cc_env(client_env, scope)
+    let mut flags: Vec<String> = keyed_cc_env_for_target(client_env, scope, include_apple)
         .into_iter()
         .map(|(name, value)| format!("zccache:env:{name}={value}"))
         .collect();

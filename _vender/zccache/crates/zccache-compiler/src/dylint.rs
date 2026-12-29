@@ -13,18 +13,24 @@ use crate::dylint_inner_rustc_args;
 
 pub const DYLINT_LIBS_ENV: &str = "DYLINT_LIBS";
 pub const DYLINT_DRIVER_PATH_ENV: &str = "DYLINT_DRIVER_PATH";
+pub const DYLINT_HOME_ENV: &str = "DYLINT_HOME";
 pub const DYLINT_CACHE_INPUT_HASH_ENV: &str = "ZCCACHE_DYLINT_CACHE_INPUT_HASH";
 
 /// Whether an environment variable can affect Dylint diagnostics or driver
 /// behavior and therefore belongs in both request and artifact identities.
 ///
 /// `DYLINT_LIBS` (library contents are hashed directly), `DYLINT_DRIVER_PATH`
-/// (driver identity is hashed separately), and `RUSTUP_HOME` (inner rustc
-/// identity is hashed separately) carry absolute host/cache-root paths and
-/// must not invalidate identical lint runs across roots (forge-ci/soldr#4519).
+/// and `DYLINT_HOME` (driver identity is hashed separately), and `RUSTUP_HOME`
+/// (inner rustc identity is hashed separately) carry absolute host/cache-root
+/// paths and must not invalidate identical lint runs across roots
+/// (forge-ci/soldr#4519, forge-ci/soldr#5762).
 #[must_use]
 pub fn dylint_env_affects_output(name: &str) -> bool {
-    (name.starts_with("DYLINT_") && !matches!(name, DYLINT_LIBS_ENV | DYLINT_DRIVER_PATH_ENV))
+    (name.starts_with("DYLINT_")
+        && !matches!(
+            name,
+            DYLINT_LIBS_ENV | DYLINT_DRIVER_PATH_ENV | DYLINT_HOME_ENV
+        ))
         || name == "RUSTUP_TOOLCHAIN"
         || name == "CLIPPY_DISABLE_DOCS_LINKS"
         // Lint libraries run in-process and may read `CARGO_*` untracked (#1806).

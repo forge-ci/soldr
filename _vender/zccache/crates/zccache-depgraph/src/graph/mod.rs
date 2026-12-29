@@ -18,7 +18,7 @@ mod maintenance;
 mod register;
 mod update;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use dashmap::DashMap;
 use zccache_core::NormalizedPath;
 use zccache_hash::{ContentHash, StreamHasher};
 
-use super::context::{ArtifactKey, CompileContext, ContextKey};
+use super::context::{parse_cargo_out_dir_path, ArtifactKey, CompileContext, ContextKey};
 use super::scanner::IncludeDirective;
 
 /// A file node in the graph. Shared across all contexts.
@@ -116,9 +116,63 @@ impl ContextInstanceKey {
         hash.update(source_file.case_key().unwrap_or_default().as_bytes());
         hash.update(b"\0");
         match key_root {
+            Some(root) if !source_file.as_path().starts_with(root.as_path()) => {
+                // `T1-3`: sources outside `key_root` (registry/git/sysroot crates)
+                // share one root-independent instance across worktrees instead of
+                // duplicating a full `ContextEntry` per checkout.
+                hash.update(b"external-source")
+            }
             Some(root) => hash.update(root.case_key().unwrap_or_default().as_bytes()),
             None => hash.update(b"no-key-root"),
         };
+        Self {
+            logical,
+            concrete: hash.finalize(),
+        }
+    }
+
+    pub(crate) fn for_context(
+        logical: ContextKey,
+        ctx: &CompileContext,
+        key_root: Option<&NormalizedPath>,
+    ) -> Self {
+        let out_dirs = extract_cc_out_dir_roots_map(ctx);
+        let has_worktree_local = key_root.is_some_and(|root| {
+            let root_path = root.as_path();
+            ctx.source_file.as_path().starts_with(root_path)
+                || ctx
+                    .include_search
+                    .iquote
+                    .iter()
+                    .chain(&ctx.include_search.user)
+                    .chain(&ctx.include_search.system)
+                    .chain(&ctx.include_search.after)
+                    .chain(&ctx.force_includes)
+                    .any(|p| p.as_path().starts_with(root_path))
+        });
+
+        let mut hash = StreamHasher::new();
+        hash.update(b"zccache-context-instance-v1\0");
+        hash.update(logical.hash().as_bytes());
+        hash.update(ctx.source_file.case_key().unwrap_or_default().as_bytes());
+        hash.update(b"\0");
+        match key_root {
+            Some(_) if !has_worktree_local && out_dirs.is_empty() => {
+                hash.update(b"external-source")
+            }
+            Some(root) => hash.update(root.case_key().unwrap_or_default().as_bytes()),
+            None => hash.update(b"no-key-root"),
+        };
+        if !out_dirs.is_empty() {
+            let mut roots: Vec<&NormalizedPath> = out_dirs.values().collect();
+            roots.sort();
+            roots.dedup();
+            hash.update(b"\0cc-out-dirs\0");
+            for out_dir in roots {
+                hash.update(out_dir.case_key().unwrap_or_default().as_bytes());
+                hash.update(b"\0");
+            }
+        }
         Self {
             logical,
             concrete: hash.finalize(),
@@ -171,6 +225,8 @@ impl std::fmt::Debug for DepGraph {
     }
 }
 
+type RustcExternVariant = (Option<NormalizedPath>, Vec<(String, NormalizedPath)>);
+
 pub struct DepGraph {
     /// Shared file nodes: path → scanned includes.
     pub(super) files: Box<DashMap<NormalizedPath, FileEntry>>,
@@ -182,6 +238,11 @@ pub struct DepGraph {
     /// their paths are output-placement state. Their content hashes affect the
     /// rustc artifact key by crate name, but target-dir path prefixes must not.
     pub(super) rustc_externs: DashMap<ContextKey, Vec<(String, NormalizedPath)>>,
+    /// In-memory per-worktree extern path variants for shared root-independent
+    /// registry/sysroot contexts (`T1-3`), so concurrent worktrees checking the
+    /// same shared `ContextEntry` never clobber each other's extern path lists.
+    /// Never persisted to disk.
+    pub(super) rustc_extern_variants: DashMap<ContextKey, Vec<RustcExternVariant>>,
     /// Rustc check/build metadata compatibility alias.
     ///
     /// Keyed by the checkout-specific form of
@@ -275,6 +336,65 @@ pub(super) fn depgraph_update_profile_enabled() -> bool {
     use std::sync::OnceLock;
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| std::env::var_os("ZCCACHE_PROFILE_CC_MISS").is_some())
+}
+
+pub(super) fn extract_cc_out_dir_roots_map(
+    ctx: &CompileContext,
+) -> HashMap<String, NormalizedPath> {
+    let mut map = HashMap::new();
+    let mut consider = |path: &Path| {
+        if let Some(matched) = parse_cargo_out_dir_path(path) {
+            map.entry(matched.package).or_insert(matched.out_dir_root);
+        }
+    };
+    for path in ctx
+        .include_search
+        .iquote
+        .iter()
+        .chain(&ctx.include_search.user)
+        .chain(&ctx.include_search.system)
+        .chain(&ctx.include_search.after)
+        .chain(&ctx.force_includes)
+    {
+        consider(path.as_path());
+    }
+    const PREFIX_MAP_FLAGS: [&str; 5] = [
+        "-ffile-prefix-map=",
+        "-fdebug-prefix-map=",
+        "-fmacro-prefix-map=",
+        "-fcoverage-prefix-map=",
+        "-fprofile-prefix-map=",
+    ];
+    for flag in ctx.flags.iter().chain(&ctx.unknown_flags) {
+        for prefix in PREFIX_MAP_FLAGS {
+            if let Some(rest) = flag.strip_prefix(prefix) {
+                if let Some((from, _)) = rest.rsplit_once('=') {
+                    consider(Path::new(from));
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn rebase_context_path(
+    path: &NormalizedPath,
+    old_root: Option<&NormalizedPath>,
+    new_root: Option<&NormalizedPath>,
+    new_out_dirs: &HashMap<String, NormalizedPath>,
+) -> NormalizedPath {
+    if !new_out_dirs.is_empty() {
+        if let Some(matched) = parse_cargo_out_dir_path(path.as_path()) {
+            if let Some(new_out_dir) = new_out_dirs.get(&matched.package) {
+                return if matched.relative.is_empty() {
+                    new_out_dir.clone()
+                } else {
+                    new_out_dir.join(&matched.relative)
+                };
+            }
+        }
+    }
+    rebase_project_path(path, old_root, new_root)
 }
 
 pub(super) fn rebase_project_path(
@@ -408,6 +528,7 @@ impl DepGraph {
             files: Box::new(DashMap::new()),
             contexts: DashMap::new(),
             rustc_externs: DashMap::new(),
+            rustc_extern_variants: DashMap::new(),
             rustc_check_metadata_compat: DashMap::new(),
             indexes: Box::new(GraphIndexes::new()),
             checks: AtomicU64::new(0),
@@ -481,6 +602,47 @@ impl DepGraph {
         self.rustc_externs.get(key).map(|externs| externs.clone())
     }
 
+    /// Resolve rustc extern hashes for `key`.
+    ///
+    /// Returns:
+    /// - `Some(None)` if `key` is not a rustc context (no extern table registered).
+    /// - `Some(Some(hashes))` if `key` is a rustc context and all externs resolved.
+    /// - `None` if `key` is a rustc context and no registered extern path variant
+    ///   could be hashed completely.
+    pub(super) fn collect_rustc_extern_hashes_for<G>(
+        &self,
+        key: &ContextKey,
+        get_hash: &G,
+    ) -> Option<Option<Vec<(String, ContentHash)>>>
+    where
+        G: Fn(&Path) -> Option<ContentHash>,
+    {
+        let Some(primary) = self.rustc_extern_inputs(key) else {
+            return Some(None);
+        };
+        if let Some(hashes) = collect_rustc_extern_hashes(&primary, get_hash) {
+            return Some(Some(hashes));
+        }
+        if let Some(variants) = self.rustc_extern_variants.get(key) {
+            for (_, externs) in variants.iter().rev() {
+                if let Some(hashes) = collect_rustc_extern_hashes(externs, get_hash) {
+                    return Some(Some(hashes));
+                }
+            }
+        }
+        None
+    }
+
+    /// Active build-alias target context keys referenced by
+    /// `rustc_check_metadata_compat`, used by snapshot compaction (`T1-3`) so
+    /// only active metadata-compat targets retain persisted `rustc_externs`.
+    pub(crate) fn metadata_compat_targets(&self) -> HashSet<ContextKey> {
+        self.rustc_check_metadata_compat
+            .iter()
+            .map(|entry| *entry.value())
+            .collect()
+    }
+
     /// Recorded env-dep snapshot for a context (zccache#1021): the env
     /// variable names the crate read via `env!()`/`option_env!()` with the
     /// value hash each had at the last compile (`None` = unset). `None`
@@ -521,6 +683,7 @@ impl DepGraph {
             files: Box::new(files),
             contexts,
             rustc_externs,
+            rustc_extern_variants: DashMap::new(),
             rustc_check_metadata_compat: DashMap::new(),
             indexes,
             checks: AtomicU64::new(0),

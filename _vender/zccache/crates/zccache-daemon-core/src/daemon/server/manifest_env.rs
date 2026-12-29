@@ -17,6 +17,7 @@ use super::*;
 
 const ROOT_RELATIVE_MANIFEST_DIR_PREFIX: &str = "zccache:root-relative-manifest-dir:v1:";
 const ROOT_RELATIVE_MANIFEST_PATH_PREFIX: &str = "zccache:root-relative-manifest-path:v1:";
+const ROOT_RELATIVE_CLIPPY_CONF_DIR_PREFIX: &str = "zccache:root-relative-clippy-conf-dir:v1:";
 
 /// Root-relative env-dep identity tokens previously recorded on a depgraph
 /// context that match the requesting compile's current environment.
@@ -25,6 +26,7 @@ pub(super) struct RecordedRootRelativeEnvDeps {
     pub(super) out_dir: Option<String>,
     pub(super) manifest_dir: Option<String>,
     pub(super) manifest_path: Option<String>,
+    pub(super) clippy_conf_dir: Option<String>,
 }
 
 /// Certified physical paths to replay in rustc dep-info after a cross-worktree
@@ -87,9 +89,64 @@ pub(super) fn root_relative_manifest_path_value(
     (!relative.is_empty()).then(|| format!("{ROOT_RELATIVE_MANIFEST_PATH_PREFIX}{relative}"))
 }
 
-/// Prove from compiler output bytes whether `CARGO_MANIFEST_DIR` or
-/// `CARGO_MANIFEST_PATH` was used solely as a compile-time lookup path and can
-/// be stored under its root-relative portable token.
+/// Content hash of `clippy.toml` and `.clippy.toml` inside `conf_dir`.
+/// Missing files hash as distinct `"absent"` markers; unreadable files fail
+/// closed (`None`).
+fn clippy_conf_dir_content_hash(conf_dir: &Path) -> Option<String> {
+    let mut hasher = crate::hash::StreamHasher::new();
+    hasher.update(b"zccache-clippy-conf-dir-v1\0");
+    for name in ["clippy.toml", ".clippy.toml"] {
+        hasher.update(name.as_bytes());
+        hasher.update(b"\0");
+        match std::fs::read(conf_dir.join(name)) {
+            Ok(bytes) => {
+                hasher.update(b"present\0");
+                hasher.update(&(bytes.len() as u64).to_le_bytes());
+                hasher.update(&bytes);
+                hasher.update(b"\0");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                hasher.update(b"absent\0");
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(hasher.finalize().to_hex())
+}
+
+/// Root-relative token for `CLIPPY_CONF_DIR` when path remapping is active and
+/// the config directory lies at or beneath `key_root` (`T1-7`). Folds the
+/// contents of `clippy.toml` and `.clippy.toml` so config edits always re-key.
+pub(super) fn root_relative_clippy_conf_dir_value(
+    client_env: Option<&[(String, String)]>,
+    key_root: Option<&Path>,
+) -> Option<String> {
+    if !path_remap_auto_enabled(client_env) {
+        return None;
+    }
+    let root = key_root?;
+    let conf_dir = Path::new(rustc_env_dep_value(client_env, "CLIPPY_CONF_DIR")?);
+    if !conf_dir.is_absolute() {
+        return None;
+    }
+    let normalized_conf = NormalizedPath::new(conf_dir);
+    let relative = normalized_conf.as_path().strip_prefix(root).ok()?;
+    let relative = crate::core::path::normalize_for_key(relative);
+    let suffix = if relative.is_empty() {
+        "."
+    } else {
+        relative.as_str()
+    };
+    let conf_hash = clippy_conf_dir_content_hash(conf_dir)?;
+    Some(format!(
+        "{ROOT_RELATIVE_CLIPPY_CONF_DIR_PREFIX}{suffix}:conf={conf_hash}"
+    ))
+}
+
+/// Prove from compiler output bytes whether `CARGO_MANIFEST_DIR`,
+/// `CARGO_MANIFEST_PATH`, or `CLIPPY_CONF_DIR` was used solely as a
+/// compile-time lookup path and can be stored under its root-relative portable
+/// token.
 pub(super) fn portable_manifest_env_store_value(
     client_env: Option<&[(String, String)]>,
     name: &str,
@@ -99,6 +156,7 @@ pub(super) fn portable_manifest_env_store_value(
     let candidate = match name {
         "CARGO_MANIFEST_DIR" => root_relative_manifest_dir_value(client_env, key_root)?,
         "CARGO_MANIFEST_PATH" => root_relative_manifest_path_value(client_env, key_root)?,
+        "CLIPPY_CONF_DIR" => root_relative_clippy_conf_dir_value(client_env, key_root)?,
         _ => return None,
     };
     let physical = rustc_env_dep_value(client_env, name)?;
@@ -106,7 +164,8 @@ pub(super) fn portable_manifest_env_store_value(
 }
 
 /// Resolve all root-relative env-dep tokens (`OUT_DIR`, `CARGO_MANIFEST_DIR`,
-/// `CARGO_MANIFEST_PATH`) that this context's entry previously proved portable.
+/// `CARGO_MANIFEST_PATH`, `CLIPPY_CONF_DIR`) that this context's entry
+/// previously proved portable.
 ///
 /// Reads the depgraph, so callers must invoke this *before* acquiring any
 /// depgraph context guard.
@@ -143,6 +202,10 @@ pub(super) fn recorded_root_relative_env_deps(
         manifest_path: matches_recorded(
             "CARGO_MANIFEST_PATH",
             root_relative_manifest_path_value(client_env, key_root_path),
+        ),
+        clippy_conf_dir: matches_recorded(
+            "CLIPPY_CONF_DIR",
+            root_relative_clippy_conf_dir_value(client_env, key_root_path),
         ),
     }
 }
@@ -496,5 +559,65 @@ mod tests {
             "# env-dep:CARGO_MANIFEST_PATH={}",
             escape_rustc_env_dep_value(&worktree_b.join("Cargo.toml").to_string_lossy())
         )));
+    }
+
+    #[test]
+    fn clippy_conf_dir_is_root_relative_and_tracks_clippy_toml_contents() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut tokens = Vec::new();
+        for name in ["worktree-a", "worktree-b"] {
+            let root = temp.path().join(name);
+            let conf_dir = root.join("config");
+            write(&conf_dir.join("clippy.toml"), b"msrv = \"1.85\"\n");
+            let rmeta = output(&root.join("target/libdemo.rmeta"), b"portable clippy bytes");
+            let env = vec![
+                ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+                (
+                    "CLIPPY_CONF_DIR".to_string(),
+                    conf_dir.to_string_lossy().into_owned(),
+                ),
+            ];
+            let store_val = rustc_env_dep_store_value(
+                Some(&env),
+                "CLIPPY_CONF_DIR",
+                &root.join("src/lib.rs"),
+                &[],
+                Some(&root),
+                &[rmeta],
+            );
+            tokens.push((root, conf_dir, env, store_val));
+        }
+        assert_eq!(
+            tokens[0].3, tokens[1].3,
+            "identical CLIPPY_CONF_DIR contents across worktrees must share one store token"
+        );
+        assert!(
+            tokens[0]
+                .3
+                .as_deref()
+                .is_some_and(|v| v.starts_with(ROOT_RELATIVE_CLIPPY_CONF_DIR_PREFIX)),
+            "expected portable clippy token, got {:?}",
+            tokens[0].3
+        );
+
+        let recorded = RecordedRootRelativeEnvDeps {
+            clippy_conf_dir: tokens[1].3.clone(),
+            ..RecordedRootRelativeEnvDeps::default()
+        };
+        assert_eq!(
+            rustc_env_dep_lookup_value(
+                &recorded,
+                Some(&tokens[1].2),
+                "CLIPPY_CONF_DIR",
+                &tokens[1].0.join("src/lib.rs"),
+                &[],
+            ),
+            tokens[0].3
+        );
+
+        // Editing clippy.toml must invalidate the token.
+        write(&tokens[1].1.join("clippy.toml"), b"msrv = \"1.86\"\n");
+        let modified = root_relative_clippy_conf_dir_value(Some(&tokens[1].2), Some(&tokens[1].0));
+        assert_ne!(modified, tokens[0].3);
     }
 }

@@ -496,7 +496,7 @@ fn env_dep_value_flip_returns_the_earlier_artifact_key() {
     );
 }
 
-/// soldr#4017: a registry crate's context is registered once per checkout
+/// soldr#4017: a workspace crate's context is registered once per checkout
 /// (the checkout is its key root), and an instance can stay `Cold` forever
 /// -- a request served by another path or a compile that never updated the
 /// graph. A later checkout must rebase from a *warm* equivalent instance, not
@@ -507,11 +507,10 @@ fn env_dep_value_flip_returns_the_earlier_artifact_key() {
 fn equivalent_root_rebases_from_a_warm_instance_not_the_oldest_cold_one() {
     let graph = DepGraph::new();
     let logical_key = ContextKey::from_raw([0x40; 32]);
-    let shared_source = "/registry/src/index/regdep-1.0.0";
     let register = |root: &str| {
         graph.register_rustc_with_key_and_root_result(
             logical_key,
-            context(shared_source),
+            context(root),
             Some(NormalizedPath::from(root)),
             Vec::new(),
             None,
@@ -541,5 +540,204 @@ fn equivalent_root_rebases_from_a_warm_instance_not_the_oldest_cold_one() {
     assert!(matches!(
         graph.check(&fresh.map_key, |_| true, equivalent_hash),
         CacheVerdict::Hit { artifact_key } if artifact_key == artifact
+    ));
+}
+
+/// `T1-3`: registering a registry crate outside `key_root` from 8 distinct
+/// worktrees with 100 externs each must share ONE root-independent
+/// `ContextEntry` (`context_count == 1`), concurrent worktrees must both hit
+/// without clobbering each other's extern path lists, and snapshot size must
+/// stay bounded regardless of worktree count or extern path length.
+#[test]
+fn registry_crate_shares_single_context_entry_across_8_worktrees_and_compact_snapshot() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let graph = DepGraph::new();
+    let logical_key = ContextKey::from_raw([0x57; 32]);
+    let registry_root = "/home/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foo-1.0.0";
+    let make_externs = |wt_idx: usize| -> Vec<(String, NormalizedPath)> {
+        (0..100)
+            .map(|i| {
+                (
+                    format!("dep_{i:03}"),
+                    NormalizedPath::from(format!(
+                        "/worktrees/wt-{wt_idx}/target/debug/deps/libdep_{i:03}-0123456789abcdef.rmeta"
+                    )),
+                )
+            })
+            .collect()
+    };
+
+    let mut regs: Vec<super::ContextRegistration> = Vec::new();
+    for wt_idx in 0..8 {
+        let root = NormalizedPath::from(format!("/worktrees/wt-{wt_idx}"));
+        let reg = graph.register_rustc_with_key_and_root_result(
+            logical_key,
+            context(registry_root),
+            Some(root),
+            make_externs(wt_idx),
+            None,
+        );
+        if wt_idx == 0 {
+            let artifact = graph
+                .update(
+                    &reg.map_key,
+                    ScanResult {
+                        resolved: Vec::new(),
+                        unresolved: Vec::new(),
+                        has_computed: false,
+                    },
+                    equivalent_hash,
+                )
+                .expect("first worktree warms shared registry entry");
+            assert_eq!(graph.get_state(&reg.map_key), Some(ContextState::Warm));
+            let _ = artifact;
+        } else {
+            assert_eq!(reg.state, ContextState::Warm);
+            assert_eq!(reg.map_key, regs[0].map_key);
+        }
+        regs.push(reg);
+    }
+
+    assert_eq!(
+        graph.stats().context_count,
+        1,
+        "registry crate across 8 worktrees must share 1 ContextEntry"
+    );
+
+    // Concurrent check: wt-0's per-request hash map only knows wt-0's extern paths,
+    // even though wt-7 registered last.
+    let wt0_hash = |path: &Path| {
+        let s = path.to_string_lossy();
+        if s.contains("/wt-0/") || s.starts_with(registry_root) {
+            equivalent_hash(path)
+        } else {
+            None
+        }
+    };
+    assert!(
+        matches!(
+            graph.check(&regs[0].map_key, |_| true, wt0_hash),
+            CacheVerdict::Hit { .. }
+        ),
+        "wt-0 must still hit after wt-7 registered its own extern paths"
+    );
+
+    let snap_path = temp.path().join("depgraph.bin");
+    crate::snapshot::save_to_file(&graph, &snap_path).expect("save snapshot");
+    let size = std::fs::metadata(&snap_path).expect("metadata").len();
+    assert!(
+        size < 4096,
+        "snapshot must not persist 100 redundant rustc_externs paths; got {size} bytes"
+    );
+}
+
+/// `LINT-07`: churning 40+ cold worktree/lane registrations must never evict
+/// an active warm template from `equivalent_contexts`.
+#[test]
+fn equivalent_contexts_preserves_warm_template_across_40_cold_churns() {
+    let graph = DepGraph::new();
+    let warm_root = NormalizedPath::from("/wt-warm-main");
+    let warm = graph.register_with_root_result(context("/wt-warm-main"), Some(warm_root));
+    let artifact = graph
+        .update(&warm.map_key, scan("/wt-warm-main"), equivalent_hash)
+        .expect("warm");
+
+    // Simulate 40 abandoned/cold lane registrations.
+    for i in 0..40 {
+        let root = format!("/wt-cold-{i}");
+        let reg = graph
+            .register_with_root_result(context(&root), Some(NormalizedPath::from(root.as_str())));
+        // Force Cold state on the new instance (e.g., abandoned or failed compile).
+        if let Some(mut entry) = graph.contexts.get_mut(&reg.map_key) {
+            entry.state = ContextState::Cold;
+        }
+    }
+
+    assert_eq!(
+        graph.get_state(&warm.map_key),
+        Some(ContextState::Warm),
+        "warm template must survive 40 cold worktree churns"
+    );
+    let newcomer = graph.register_with_root_result(
+        context("/wt-newcomer"),
+        Some(NormalizedPath::from("/wt-newcomer")),
+    );
+    assert_eq!(newcomer.state, ContextState::Warm);
+    assert!(matches!(
+        graph.check(&newcomer.map_key, |_| true, equivalent_hash),
+        CacheVerdict::Hit { artifact_key } if artifact_key == artifact
+    ));
+}
+
+/// `BS-05`: dual-root C/C++ DepGraph hit across sibling worktrees and
+/// different Cargo build-script unit hashes (both in-tree and external OUT_DIR).
+#[test]
+fn dual_root_cc_worktree_source_with_out_dir_include_hits_across_worktrees_and_hashes() {
+    let graph = DepGraph::new();
+    let make_cc = |wt: &str, out_dir: &str| CompileContext {
+        source_file: NormalizedPath::from(format!("{wt}/rust/obs-c-oracle/oracle/foo.c")),
+        include_search: IncludeSearchPaths {
+            user: vec![NormalizedPath::from(format!("{out_dir}/gen"))],
+            ..Default::default()
+        },
+        defines: Vec::new(),
+        undefines: Vec::new(),
+        flags: vec![
+            format!("-ffile-prefix-map={wt}=."),
+            format!("-ffile-prefix-map={out_dir}=/zccache-out-dir"),
+        ],
+        force_includes: Vec::new(),
+        unknown_flags: Vec::new(),
+        compiler_hash: hash_bytes(b"cc-test"),
+    };
+
+    let out_a = "/wt-a/target/debug/build/obs-c-oracle/1111111111111111/out";
+    let out_b = "/wt-b/target/lint-targets/clippy/debug/build/obs-c-oracle/2222222222222222/out";
+    let out_ext = "/ext-target/release/build/obs-c-oracle-3333333333333333/out";
+
+    let reg_a = graph
+        .register_with_root_result(make_cc("/wt-a", out_a), Some(NormalizedPath::from("/wt-a")));
+    let art_a = graph
+        .update(
+            &reg_a.map_key,
+            ScanResult {
+                resolved: vec![NormalizedPath::from(format!("{out_a}/gen/defs.h"))],
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            equivalent_hash,
+        )
+        .expect("A warm");
+
+    // Sibling worktree + different in-tree target dir + different build-script hash.
+    let reg_b = graph
+        .register_with_root_result(make_cc("/wt-b", out_b), Some(NormalizedPath::from("/wt-b")));
+    assert_eq!(reg_a.key, reg_b.key);
+    assert_eq!(reg_b.state, ContextState::Warm);
+    assert_eq!(
+        graph.get_includes(&reg_b.map_key),
+        Some(vec![NormalizedPath::from(format!("{out_b}/gen/defs.h"))]),
+        "recorded OUT_DIR header must rebase to B's new OUT_DIR"
+    );
+    assert!(matches!(
+        graph.check(&reg_b.map_key, |_| true, equivalent_hash),
+        CacheVerdict::Hit { artifact_key } if artifact_key == art_a
+    ));
+
+    // Sibling worktree + external OUT_DIR.
+    let reg_ext = graph.register_with_root_result(
+        make_cc("/wt-c", out_ext),
+        Some(NormalizedPath::from("/wt-c")),
+    );
+    assert_eq!(reg_a.key, reg_ext.key);
+    assert_eq!(reg_ext.state, ContextState::Warm);
+    assert_eq!(
+        graph.get_includes(&reg_ext.map_key),
+        Some(vec![NormalizedPath::from(format!("{out_ext}/gen/defs.h"))]),
+        "recorded OUT_DIR header must rebase to external OUT_DIR"
+    );
+    assert!(matches!(
+        graph.check(&reg_ext.map_key, |_| true, equivalent_hash),
+        CacheVerdict::Hit { artifact_key } if artifact_key == art_a
     ));
 }
