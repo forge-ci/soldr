@@ -27,10 +27,10 @@ Contract (``FORGE_ENV_VERSION=1``):
   FORGE_REASON             Machine-readable reason for the chosen contract
 
 Usage:
-  forge_env.py probe [--target T] [--runner-temp DIR] [--workspace DIR]
+  forge_env.py probe [--target T] [--runner-temp DIR] [--workspace DIR] [--skip-dylint]
   forge_env.py select [--runner-temp DIR]
   forge_env.py attach --layer tier-2|dylint-driver|dylint-trees ...
-  forge_env.py stage --layer tier-2|dylint-driver ...
+  forge_env.py stage --layer tier-2|dylint-driver|dylint-trees ...
   forge_env.py cleanup-stage [--workspace DIR]
   forge_env.py check-freshness
   forge_env.py scope-version [--workspace DIR]
@@ -127,7 +127,9 @@ WARM = ".warm"
 STATE_FILE = "forge-node-cache-slot"
 FALLBACK_STATE_FILE = "forge-host-ci-fallback"
 DYLINT_ATTACHED = "forge-node-cache-dylint-attached"
-DYLINT_TREES = ("libraries", "target")
+DYLINT_LIBRARIES_TREE = "libraries"
+DYLINT_TARGET_TREE = "target"
+DYLINT_TREES = (DYLINT_LIBRARIES_TREE, DYLINT_TARGET_TREE)
 # soldr#4442: workspace-relative staging root so @actions/cache hashes one
 # identical path string on both Dell and GitHub-hosted runners.
 ACTIONS_CACHE_STAGE_ROOT = ".soldr-actions-cache"
@@ -172,6 +174,14 @@ class CacheLayer(Enum):
     TIER_2 = "tier-2"
     DYLINT_DRIVER = "dylint-driver"
     DYLINT_TREES = "dylint-trees"
+
+
+class DylintPairState(Enum):
+    """Completeness of a node slot's Dylint libraries/target pair (soldr#4661, #5798)."""
+
+    COMPLETE = "complete"
+    EMPTY = "empty"
+    INCOMPLETE = "incomplete"
 
 
 class ForgeAction(Enum):
@@ -483,6 +493,7 @@ class ForgeEnvKey(Enum):
     FORGE_REPO_CACHE = "FORGE_REPO_CACHE"
     FORGE_REPO_CACHE_SKIPPED = "FORGE_REPO_CACHE_SKIPPED"
     FORGE_SLOT_NAME = "FORGE_SLOT_NAME"
+    FORGE_TRUST = "FORGE_TRUST"
     GITHUB_JOB = "GITHUB_JOB"
     OBS_RUNNER_STATE = "OBS_RUNNER_STATE"
     RUNNER_ENVIRONMENT = "RUNNER_ENVIRONMENT"
@@ -1068,9 +1079,26 @@ def _dir_is_populated(path: Path) -> bool:
         return False
 
 
-def _dylint_pair_populated(root: Path) -> bool:
-    """soldr#4661: never persist or reuse a half-written Dylint tree pair."""
-    return all(_dir_is_populated(root / name) for name in DYLINT_TREES)
+def _dylint_slot_pair_state(slot: NodeSlotDir) -> DylintPairState:
+    """Classify the slot's Dylint libraries/target pair (soldr#4661, soldr#5798).
+
+    ``COMPLETE`` when ``dylint-trees/target`` is populated AND lint libraries
+    are populated either in ``dylint-trees/libraries`` (``soldr ci-test``) or
+    in the slot's shared library store ``host-ci/dylint/libraries``
+    (``soldr lint`` / ``dylint_library_store``, soldr#4030).
+    ``EMPTY`` when neither ``dylint-trees/libraries`` nor ``dylint-trees/target``
+    holds any files (Dylint did not run in this job).
+    ``INCOMPLETE`` when only half of the pair is populated (soldr#4661).
+    """
+    trees_root = slot / "dylint-trees"
+    target_ok = _dir_is_populated(trees_root / DYLINT_TARGET_TREE)
+    libs_in_trees = _dir_is_populated(trees_root / DYLINT_LIBRARIES_TREE)
+    libs_in_store = _dir_is_populated(slot / "host-ci" / "dylint" / "libraries")
+    if target_ok and (libs_in_trees or libs_in_store):
+        return DylintPairState.COMPLETE
+    if not target_ok and not libs_in_trees:
+        return DylintPairState.EMPTY
+    return DylintPairState.INCOMPLETE
 
 
 def _dylint_inventory(slot: NodeSlotDir) -> str:
@@ -1101,7 +1129,7 @@ def _dylint_inventory(slot: NodeSlotDir) -> str:
 
 
 def _dylint_cache_hit(slot: NodeSlotDir) -> bool:
-    if not _dylint_pair_populated(slot / "dylint-trees"):
+    if _dylint_slot_pair_state(slot) is not DylintPairState.COMPLETE:
         return False
     try:
         return (slot / WARM).read_text(encoding="utf-8") == _dylint_inventory(slot)
@@ -1290,6 +1318,7 @@ def _acquire_node_slot(
     *,
     trust: Trust,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    skip_dylint: bool = False,
 ) -> SlotAcquisition:
     cache_enabled = enabled(env)
     full_runner_slot = cache_enabled and all(
@@ -1341,7 +1370,13 @@ def _acquire_node_slot(
     runner_temp.mkdir(parents=True, exist_ok=True)
     (runner_temp / DYLINT_ATTACHED).unlink(missing_ok=True)
     (runner_temp / STATE_FILE).write_text(str(slot), encoding="utf-8")
-    warm = _reuse_dylint(slot, runner_temp, workspace)
+    # soldr#5798: when this job skips Dylint entirely (e.g. skip_attested_lint=true),
+    # inspect slot warmth read-only without attaching symlinks or touching .warm.
+    warm = (
+        _dylint_cache_hit(slot)
+        if skip_dylint
+        else _reuse_dylint(slot, runner_temp, workspace)
+    )
     return SlotAcquisition(
         slot=slot,
         detail=reason,
@@ -1498,16 +1533,23 @@ class SeedFlags:
 
 
 def _resolve_seed_flags(
-    cache_mode: CacheMode, domain: CacheDomainDir, *, dylint_warm: bool
+    cache_mode: CacheMode,
+    domain: CacheDomainDir,
+    *,
+    dylint_warm: bool,
+    skip_dylint: bool = False,
 ) -> SeedFlags:
     match cache_mode:
         case CacheMode.NODE:
             zccache_warm = _zccache_store_populated(
                 domain / "cache" / "zccache" / "daemon-state"
             )
-            return SeedFlags(zccache=not zccache_warm, dylint=not dylint_warm)
+            return SeedFlags(
+                zccache=not zccache_warm,
+                dylint=(not skip_dylint) and (not dylint_warm),
+            )
         case CacheMode.ACTIONS:
-            return SeedFlags(zccache=True, dylint=True)
+            return SeedFlags(zccache=True, dylint=not skip_dylint)
         case CacheMode.NONE:
             return SeedFlags(zccache=False, dylint=False)
         case _:
@@ -1521,6 +1563,7 @@ def _probe_impl(
     workspace: WorkspaceDir,
     *,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    skip_dylint: bool = False,
 ) -> ForgeContract:
     upstream_version = env.get("FORGE_ENV_VERSION", "").strip()
     if upstream_version and upstream_version != CONTRACT_VERSION:
@@ -1555,6 +1598,7 @@ def _probe_impl(
             workspace,
             trust=trust,
             mountinfo_path=mountinfo_path,
+            skip_dylint=skip_dylint,
         )
 
     if cache_disabled:
@@ -1607,7 +1651,9 @@ def _probe_impl(
             base_reason = f"fallback-{slot_acq.reason}"
 
     cook = CookMode.ON if cache_mode is CacheMode.NODE else CookMode.OFF
-    seed = _resolve_seed_flags(cache_mode, domain, dylint_warm=cache_warm)
+    seed = _resolve_seed_flags(
+        cache_mode, domain, dylint_warm=cache_warm, skip_dylint=skip_dylint
+    )
     seed_from_actions = seed.zccache or seed.dylint
     event = parse_github_event(_env_key(env, EnvKey.GITHUB_EVENT_NAME))
     # Skip Actions cache save on pull_request, merge_group, and workflow_dispatch
@@ -1734,12 +1780,20 @@ def probe(
     workspace: Path,
     *,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    skip_dylint: bool = False,
 ) -> ForgeContract:
     """Probe the runner once, emit the contract, and never fail the job."""
     rt = RunnerTempDir(runner_temp)
     ws = WorkspaceDir(workspace)
     try:
-        contract = _probe_impl(env, target, rt, ws, mountinfo_path=mountinfo_path)
+        contract = _probe_impl(
+            env,
+            target,
+            rt,
+            ws,
+            mountinfo_path=mountinfo_path,
+            skip_dylint=skip_dylint,
+        )
     # Any probe error must fall back to the hosted-safe contract rather than
     # breaking the job or guessing ``node`` (soldr#4653).
     # pylint: disable-next=broad-exception-caught
@@ -2093,6 +2147,94 @@ def stage_save(
     return staged
 
 
+@dataclass(frozen=True)
+class _ResolvedDylintTree:
+    name: str
+    workspace_path: Path
+    resolved_path: Path
+    is_symlink: bool
+
+
+@dataclass(frozen=True)
+class _StagedDylintTree:
+    workspace_path: Path
+    temp_path: Path
+
+
+def stage_save_dylint_trees(workspace: Path) -> bool:
+    """Verify and materialize ``target/dylint/{libraries,target}`` for one-shot save.
+
+    soldr#5798: ensures both trees are populated (never saving empty or half-
+    written #4661 trees) and materializes node-slot symlinks into real
+    directories in place so ``actions/cache/save`` archives actual payloads
+    instead of dangling host-slot symlinks while leaving the node slot intact.
+    """
+    dylint_root = workspace / "target" / "dylint"
+    resolved_sources: list[_ResolvedDylintTree] = []
+    for tree in DYLINT_TREES:
+        path = dylint_root / tree
+        is_symlink = path.is_symlink()
+        resolved = path.resolve() if is_symlink else path
+        if not _dir_is_populated(resolved):
+            print(
+                f"forge_env: skipping dylint-trees stage ({tree} tree is not populated)"
+            )
+            return False
+        resolved_sources.append(
+            _ResolvedDylintTree(
+                name=tree,
+                workspace_path=path,
+                resolved_path=resolved,
+                is_symlink=is_symlink,
+            )
+        )
+
+    symlinks = [entry for entry in resolved_sources if entry.is_symlink]
+    if not symlinks:
+        return True
+
+    for entry in symlinks:
+        if not _copy_fits(entry.resolved_path, entry.workspace_path):
+            return False
+
+    staged_temps: list[_StagedDylintTree] = []
+    try:
+        for entry in symlinks:
+            tmp = entry.workspace_path.with_name(f".{entry.name}-{uuid4().hex}.stage")
+            shutil.copytree(
+                entry.resolved_path, tmp, symlinks=True, copy_function=_link_or_copy
+            )
+            staged_temps.append(
+                _StagedDylintTree(workspace_path=entry.workspace_path, temp_path=tmp)
+            )
+        for staged in staged_temps:
+            staged.workspace_path.unlink()
+            staged.temp_path.rename(staged.workspace_path)
+        return True
+    except OSError as exc:
+        print(
+            f"::warning::forge_env: could not materialize dylint-trees for save: {exc}"
+        )
+        for staged in staged_temps:
+            _discard_tree(staged.temp_path)
+        return False
+
+
+def _stage_dylint_trees_for_cli(
+    workspace: WorkspaceDir, env: Mapping[str, str]
+) -> bool:
+    trust = parse_trust(_env_key(env, ForgeEnvKey.FORGE_TRUST))
+    if trust is Trust.FORK:
+        return False
+    mode = parse_cache_mode(_env_key(env, ForgeEnvKey.FORGE_CACHE_MODE))
+    if mode is CacheMode.NONE:
+        return False
+    ref = _env_key(env, EnvKey.GITHUB_REF).strip()
+    if ref and not _is_main_ref(ref):
+        return False
+    return stage_save_dylint_trees(workspace)
+
+
 def cleanup_stage(workspace: Path) -> None:
     """Remove the temporary workspace-relative Actions cache staging directory."""
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
@@ -2139,12 +2281,24 @@ def _update_dylint_warm_seal(
     slot: NodeSlotDir, attached: Path, *, success: bool
 ) -> None:
     if success and attached.is_file():
-        if not _dylint_pair_populated(slot / "dylint-trees"):
-            print(
-                "::warning::forge_env: skipping .warm seal because Dylint "
-                "libraries/target pair is incomplete (soldr#4661)"
-            )
-            return
+        state = _dylint_slot_pair_state(slot)
+        match state:
+            case DylintPairState.EMPTY:
+                print(
+                    "forge_env: Dylint trees were not populated in this job; "
+                    "skipping .warm seal"
+                )
+                return
+            case DylintPairState.INCOMPLETE:
+                print(
+                    "::warning::forge_env: skipping .warm seal because Dylint "
+                    "libraries/target pair is incomplete (soldr#4661)"
+                )
+                return
+            case DylintPairState.COMPLETE:
+                pass
+            case _:
+                _assert_never(state)
         try:
             inventory = _dylint_inventory(slot)
         except OSError as exc:
@@ -2298,6 +2452,7 @@ class _CliArgs:
     target: str
     layer: CacheLayer | None
     cleanup: bool
+    skip_dylint: bool
     soldr_cache_dir: Path | None
     runner_temp: Path | None
     workspace: Path | None
@@ -2337,14 +2492,19 @@ def _run_stage(
     if args.cleanup:
         cleanup_stage(workspace)
         return
-    if args.layer is None or args.layer not in ACTIONS_CACHE_LAYERS:
-        parser.error("stage needs --layer tier-2|dylint-driver (or --cleanup)")
-    staged = stage_save(
-        workspace,
-        _resolve_cache_root(args.soldr_cache_dir, env),
-        args.layer,
-        zccache_versions=expected_zccache_versions(env, workspace),
-    )
+    if args.layer is CacheLayer.DYLINT_TREES:
+        staged = _stage_dylint_trees_for_cli(workspace, env)
+    elif args.layer is None or args.layer not in ACTIONS_CACHE_LAYERS:
+        parser.error(
+            "stage needs --layer tier-2|dylint-driver|dylint-trees (or --cleanup)"
+        )
+    else:
+        staged = stage_save(
+            workspace,
+            _resolve_cache_root(args.soldr_cache_dir, env),
+            args.layer,
+            zccache_versions=expected_zccache_versions(env, workspace),
+        )
     github_output = _env_key(env, EnvKey.GITHUB_OUTPUT).strip()
     if github_output:
         _write_kv_file(
@@ -2369,6 +2529,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Remove the workspace staging directory (with `stage`)",
     )
+    parser.add_argument(
+        "--skip-dylint",
+        action="store_true",
+        help="This job will not run Dylint; do not seed or attach Dylint trees (with `probe`)",
+    )
     parser.add_argument("--soldr-cache-dir", type=Path)
     parser.add_argument("--runner-temp", type=Path)
     parser.add_argument("--workspace", type=Path)
@@ -2381,6 +2546,7 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> _CliArgs
     target = cast(str, ns.target)
     layer_raw = cast(str | None, ns.layer)
     cleanup = cast(bool, ns.cleanup)
+    skip_dylint = cast(bool, ns.skip_dylint)
     soldr_cache_dir = cast(Path | None, ns.soldr_cache_dir)
     runner_temp = cast(Path | None, ns.runner_temp)
     workspace = cast(Path | None, ns.workspace)
@@ -2389,6 +2555,7 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> _CliArgs
         target=target,
         layer=parse_cache_layer(layer_raw) if layer_raw is not None else None,
         cleanup=cleanup,
+        skip_dylint=skip_dylint,
         soldr_cache_dir=soldr_cache_dir,
         runner_temp=runner_temp,
         workspace=workspace,
@@ -2422,6 +2589,7 @@ def main(argv: list[str]) -> int:
                 args.target,
                 _resolve_runner_temp(args.runner_temp, env, allow_default=True),
                 workspace,
+                skip_dylint=args.skip_dylint,
             )
         case ForgeAction.SELECT:
             select(env)

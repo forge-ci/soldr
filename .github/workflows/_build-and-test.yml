@@ -175,15 +175,21 @@ jobs:
       # hit. Its key prefix is retired in check_cache_budget.py, so a re-added
       # step fails the budget guard as an unregistered producer.
 
-      # soldr#4653: probe the runner once before setup-soldr can replace cache
-      # env vars, and emit the normalized FORGE_* contract for all later steps.
+      # soldr#4653, soldr#5798: probe the runner once before setup-soldr can replace
+      # cache env vars, and emit the normalized FORGE_* contract for all later steps.
+      # When this job skips Dylint entirely (`skip_attested_lint && !dylint_test_targets`),
+      # pass `--skip-dylint` so node slots neither wipe nor warn on unpopulated Dylint trees.
       - name: Probe forge environment
         id: forge
         shell: bash
         run: |
+          probe_extra_args=()
+          if [[ "${{ inputs.skip_attested_lint }}" == "true" && "${{ inputs.dylint_test_targets }}" != "true" ]]; then
+            probe_extra_args+=(--skip-dylint)
+          fi
           python3 .github/scripts/forge_env.py probe \
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
-            --workspace "$GITHUB_WORKSPACE"
+            --workspace "$GITHUB_WORKSPACE" ${probe_extra_args[@]+"${probe_extra_args[@]}"}
 
       # soldr#3458: setup-soldr's default soldr release must embed the SAME
       # zccache as the workspace. The bootstrap compiles the ci-test driver
@@ -385,9 +391,10 @@ jobs:
         shell: bash
         run: python3 .github/scripts/forge_env.py attach --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
-      # soldr#4442 (decision 4 default): trusted Dell main jobs do not upload to
-      # Actions cache, so run fast lookup-only checks for exact main keys and
-      # emit a visible report whenever a hosted main fallback entry is missing.
+      # soldr#4442 / soldr#5798: run fast lookup-only checks for exact main keys
+      # on trusted Dell main runs. Steady-state pushes hit (0 uploads); when
+      # `dylints/**` changes and `freshness_dylint_trees` misses, the one-shot
+      # content-addressed save below uploads the new hash once.
       - name: Check Actions cache freshness (dylint-trees, soldr#4442)
         if: ${{ env.FORGE_CACHE_MODE == 'node' && github.ref == 'refs/heads/main' }}
         id: freshness_dylint_trees
@@ -846,14 +853,27 @@ jobs:
             .soldr-actions-cache/dylint/prepared
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
+      # soldr#5798: one-shot content-addressed save for dylint-foundation-v2 on
+      # main (both hosted and Dell node runners) whenever the exact dylints/**
+      # hash is absent from Actions cache. Steady-state main pushes hit
+      # freshness_dylint_trees / dylint_trees and skip both steps (0 uploads).
+      # `stage --layer dylint-trees` refuses empty/incomplete pairs (e.g.
+      # skip_attested_lint=true runs) and materializes node-slot symlinks into
+      # real directories before actions/cache/save archives them.
+      - name: Stage Dylint libraries and analysis trees for Actions cache save (soldr#5798)
+        if: ${{ github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' && steps.freshness_dylint_trees.outputs.cache-hit != 'true' }}
+        id: dylint_trees_stage
+        shell: bash
+        run: python3 .github/scripts/forge_env.py stage --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+
       - name: Save Dylint libraries and analysis trees (soldr#3047)
-        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.dylint_trees_stage.outputs.staged == 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
             target/dylint/libraries
             target/dylint/target
-          key: ${{ steps.dylint_trees.outputs.cache-primary-key }}
+          key: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
 
       # soldr#5365: `./push` and `ci-test` run Dylint on lib and bin targets
       # only (`dylint_targets`), to keep the push fast. Test targets are
