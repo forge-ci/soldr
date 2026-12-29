@@ -252,17 +252,12 @@ impl LintPlan {
     /// The manifest path/dir declared-target resolution should start from:
     /// `--manifest-path` out of the lint scope when present, else `cwd`.
     fn manifest_scope_dir(&self) -> Result<PathBuf, SoldrError> {
-        let mut index = 0;
-        while index < self.scope.len() {
-            let arg = &self.scope[index];
-            if arg == "--manifest-path" {
-                if let Some(value) = self.scope.get(index + 1) {
-                    return Ok(PathBuf::from(value));
-                }
-            } else if let Some(value) = arg.strip_prefix("--manifest-path=") {
-                return Ok(PathBuf::from(value));
-            }
-            index += 1;
+        let mut synthetic = Vec::with_capacity(self.scope.len() + 1);
+        synthetic.push("check".to_string());
+        synthetic.extend(self.scope.iter().cloned());
+        if let Some(path) = soldr_core::cargo_args::CargoInvocation::parse(&synthetic).manifest_path
+        {
+            return Ok(path);
         }
         std::env::current_dir().map_err(|e| SoldrError::Other(format!("lint: cwd: {e}")))
     }
@@ -454,24 +449,22 @@ impl LintPlan {
     }
 
     fn dependency_steps(&self) -> Result<Vec<Vec<String>>, SoldrError> {
-        let mut index = 0;
-        while index < self.scope.len() {
-            let arg = &self.scope[index];
-            if arg == "--manifest-path" {
-                if self.scope.get(index + 1).is_none() {
-                    return Err(SoldrError::Other(
-                        "lint deps: --manifest-path requires a path".into(),
-                    ));
-                }
-                index += 2;
-                continue;
-            }
-            if arg.starts_with("--manifest-path=") {
-                index += 1;
-                continue;
-            }
+        let (remaining, _) =
+            soldr_core::cargo_args::strip_flag(&self.scope, "--manifest-path", true);
+        if !remaining.is_empty() {
             return Err(SoldrError::Other(
                 "lint deps accepts only an optional --manifest-path scope; dependency tools do not share Cargo package/feature flags".into(),
+            ));
+        }
+        let trailing_bare_manifest_flags = self
+            .scope
+            .iter()
+            .rev()
+            .take_while(|arg| arg.as_str() == "--manifest-path")
+            .count();
+        if trailing_bare_manifest_flags % 2 == 1 {
+            return Err(SoldrError::Other(
+                "lint deps: --manifest-path requires a path".into(),
             ));
         }
         Ok(vec![

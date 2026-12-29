@@ -1018,3 +1018,26 @@ fn issue_5558_full_flag_env_and_non_default_canonical_profile_stay_standard() {
         "custom canonical profile flags must be preserved: {custom_win_arm:?}"
     );
 }
+
+#[test]
+fn manifest_scope_dir_uses_last_manifest_before_double_dash() {
+    let mut plan = LintPlan::parse(&strings(&["rust"])).unwrap();
+    plan.scope = strings(&[
+        "--manifest-path",
+        "first/Cargo.toml",
+        "--manifest-path=second/Cargo.toml",
+        "--",
+        "--manifest-path",
+        "ignored/Cargo.toml",
+    ]);
+    assert_eq!(
+        plan.manifest_scope_dir().unwrap(),
+        std::path::PathBuf::from("second/Cargo.toml")
+    );
+
+    plan.scope = strings(&["--", "--manifest-path", "ignored/Cargo.toml"]);
+    assert_eq!(
+        plan.manifest_scope_dir().unwrap(),
+        std::env::current_dir().unwrap()
+    );
+}

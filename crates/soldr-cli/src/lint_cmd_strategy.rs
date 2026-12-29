@@ -7,7 +7,7 @@ use crate::cargo_metadata_soldr::{DylintTarget, LintConfig, LintStep};
 use crate::core::SoldrError;
 use crate::lint_cmd::attest_plan;
 use crate::lint_invocation::{
-    build_dylint_steps, CargoLintInvocation, LintCargoTool, TargetKindScope, TargetTripleSpec,
+    build_dylint_steps, parse_target_spec, CargoLintInvocation, LintCargoTool, TargetKindScope,
 };
 use crate::lint_python::{self, PythonLintFlags};
 use crate::lint_shell;
@@ -303,7 +303,7 @@ pub(super) fn lint_clippy_args(
         LintCargoTool::Clippy,
         scope,
         TargetKindScope::AllTargets,
-        target.and_then(TargetTripleSpec::new),
+        target.and_then(parse_target_spec),
         vec!["-D".into(), "warnings".into()],
     );
     Ok(inv.to_cargo_args())
