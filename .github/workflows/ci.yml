@@ -511,7 +511,7 @@ jobs:
 
       - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           # Forge-ci first (soldr#4649, #4653, #5122): retain persistent node
           # zccache when FORGE_COOK == 'on', but keep prebuild-deps disabled
@@ -857,7 +857,7 @@ jobs:
 
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -1043,7 +1043,7 @@ jobs:
       # uses a published soldr solely to build the source driver (soldr#3934).
       - name: Set up soldr for bootstrap build
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           toolchain: 1.100.1
           cook-delta: false
@@ -1753,7 +1753,7 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           toolchain: 1.100.1
           cook-delta: false

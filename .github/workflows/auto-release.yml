@@ -311,7 +311,7 @@ jobs:
       - name: Install pinned Soldr and prepare target environment
         id: setup_soldr
         continue-on-error: ${{ matrix.setup_target != '' }}
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -846,7 +846,7 @@ jobs:
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Install pinned Soldr and Rust toolchain
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           cook-delta: false
           enable: true
@@ -1831,7 +1831,7 @@ jobs:
       # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
       - name: Install pinned release Soldr (the builder)
         if: ${{ !matrix.shared_cache }}
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           cook-delta: false
           enable: true
@@ -1850,7 +1850,7 @@ jobs:
       # soldr toolchain" (its Dylint/ci-tests inputs aside).
       - name: Install pinned Soldr with main CI's cache inputs (the builder)
         if: ${{ matrix.shared_cache }}
-        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
           cook-delta: false
           toolchain: 1.100.1

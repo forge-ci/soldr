@@ -128,3 +128,22 @@ def test_v0_9_80_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
         assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
     else:
         raise AssertionError("v0.9.80 pin unexpectedly passed verification")
+
+
+def test_patched_0_9_67_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
+    module = load_verify_module()
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    old = module.SETUP_SOLDR_PATCHED_0_9_67_SHA
+    (workflows / "check.yml").write_text(
+        f"name: check\nsteps:\n  - uses: zackees/setup-soldr@{old}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(module, "resolve_setup_soldr_release_sha", lambda: "a" * 40)
+
+    try:
+        module.verify_setup_soldr_pins(tmp_path)
+    except SystemExit as exc:
+        assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
+    else:
+        raise AssertionError("0.9.67+patch pin unexpectedly passed verification")

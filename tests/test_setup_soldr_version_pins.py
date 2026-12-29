@@ -21,6 +21,8 @@ bootstraps.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 WORKFLOWS = sorted(
@@ -31,6 +33,10 @@ WORKFLOWS = sorted(
 # getting this wrong is how the first version of this audit invented call sites
 # at line numbers that held comments.
 USES = re.compile(r"^(\s*)uses:\s*zackees/setup-soldr@")
+SETUP_SOLDR_ANY_USE = re.compile(
+    r"^\s*(?:-\s*)?uses:\s*(?P<action>(?:zackees|forge-ci)/setup-soldr(?:/[A-Za-z0-9_.-]+)?)@(?P<ref>[^\s#]+)"
+)
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 VERSION = re.compile(r"\s*version:\s*(\S+)")
 
 # Call sites that may pin, and why. Each entry is load-bearing.
@@ -39,6 +45,74 @@ EXEMPT = {
     # numbers stay comparable across runs. It is an experiment, not a lane.
     "cache-delta-experiment.yml": "0.7.28 experiment baseline",
 }
+
+# Active workflows exempt from sharing the single uniform setup-soldr commit SHA.
+# Empty by default: even version-exempt experiments must stay on the one pinned
+# action commit so no workflow drifts onto a stale action SHA (soldr#5798).
+SHA_PIN_EXEMPT: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class ActionPin:
+    """One executable `setup-soldr` (or sub-action) `uses:` reference."""
+
+    workflow: str
+    line: int
+    action: str
+    ref: str
+
+
+def _active_setup_soldr_pins(workflows: Sequence[Path]) -> list[ActionPin]:
+    """Collect every non-comment `setup-soldr` (including sub-action) pin."""
+    pins: list[ActionPin] = []
+    for workflow in workflows:
+        if workflow.name in SHA_PIN_EXEMPT:
+            continue
+        for index, line in enumerate(
+            workflow.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if line.lstrip().startswith("#"):
+                continue
+            match = SETUP_SOLDR_ANY_USE.match(line)
+            if match:
+                pins.append(
+                    ActionPin(
+                        workflow=workflow.name,
+                        line=index,
+                        action=match.group("action"),
+                        ref=match.group("ref"),
+                    )
+                )
+    return pins
+
+
+def _uniform_sha_violations(workflows: Sequence[Path]) -> list[str]:
+    """Return violations when active setup-soldr pins are non-SHA or split."""
+    pins = _active_setup_soldr_pins(workflows)
+    if not pins:
+        return ["no active setup-soldr workflow pins were found"]
+
+    violations: list[str] = []
+    valid_shas: dict[str, list[str]] = {}
+    for pin in pins:
+        location = f"{pin.workflow}:{pin.line} ({pin.action}@{pin.ref})"
+        if not FULL_SHA.fullmatch(pin.ref):
+            violations.append(
+                f"setup-soldr must be pinned to a full 40-hex commit SHA: {location}"
+            )
+            continue
+        valid_shas.setdefault(pin.ref, []).append(location)
+
+    if len(valid_shas) > 1:
+        summary = "; ".join(
+            f"{sha[:12]} ({len(locs)}x: {', '.join(locs[:3])})"
+            for sha, locs in sorted(valid_shas.items())
+        )
+        violations.append(
+            "split setup-soldr commit SHAs across workflows — every active call "
+            f"site (including sub-actions) must share one uniform SHA: {summary}"
+        )
+    return violations
 
 
 def _call_sites() -> "list[tuple[str, int, str | None]]":
@@ -140,6 +214,66 @@ def test_pep517_backend_requirement_is_a_floor_not_a_pin() -> None:
     match = re.search(r'"soldr>=(\d+)\.(\d+)\.(\d+)"', requires)
     assert match, "the PEP 517 backend needs a catalogue-v2-capable soldr floor"
     assert tuple(int(p) for p in match.groups()) >= (0, 9, 6)
+
+
+def test_all_active_setup_soldr_pins_share_one_uniform_sha() -> None:
+    """Enforce one uniform 40-hex commit SHA across all workflows & sub-actions.
+
+    Latest-release alignment contract (soldr#2013, soldr#5798):
+    - Hermetic PR tests enforce that every active `setup-soldr` call site
+      (including `/cleanup`, `/cook`, `/s3-save`) pins a full 40-hex SHA and
+      that zero split pins exist across `.github/workflows/*.y*ml`.
+    - Live upstream alignment against `zackees/setup-soldr@refs/tags/v0` is
+      checked out-of-band by `.github/scripts/verify_setup_soldr_pin.py` in
+      `.github/workflows/setup-soldr-action.yml` (`Verify setup-soldr pin
+      matches v0`) so unrelated PRs never flake when upstream tags move.
+    """
+    pins = _active_setup_soldr_pins(WORKFLOWS)
+    assert len(pins) >= 20, f"expected >=20 active setup-soldr pins, found {len(pins)}"
+    assert any("/" in pin.action.removeprefix("zackees/") for pin in pins), (
+        "expected scan to cover setup-soldr sub-actions (/cleanup, /cook, etc.)"
+    )
+    violations = _uniform_sha_violations(WORKFLOWS)
+    assert not violations, "\n".join(violations)
+
+
+def test_uniform_sha_guard_rejects_split_and_non_sha_pins(tmp_path: Path) -> None:
+    """RED -> GREEN check: split pins, sub-action drift, and non-SHAs fail."""
+    sha_a = "a" * 40
+    sha_b = "b" * 40
+
+    # RED 1: split SHAs across two workflows
+    wf_a = tmp_path / "a.yml"
+    wf_b = tmp_path / "b.yml"
+    wf_a.write_text(
+        f"steps:\n  - uses: zackees/setup-soldr@{sha_a}\n", encoding="utf-8"
+    )
+    wf_b.write_text(
+        f"steps:\n  - uses: zackees/setup-soldr@{sha_b}\n", encoding="utf-8"
+    )
+    split_errors = _uniform_sha_violations([wf_a, wf_b])
+    assert any("split setup-soldr commit SHAs" in err for err in split_errors), (
+        split_errors
+    )
+
+    # RED 2: sub-action pinned to a different SHA than the main action
+    wf_b.write_text(
+        f"steps:\n  - uses: zackees/setup-soldr/cook@{sha_b}\n", encoding="utf-8"
+    )
+    sub_errors = _uniform_sha_violations([wf_a, wf_b])
+    assert any("split setup-soldr commit SHAs" in err for err in sub_errors), sub_errors
+
+    # RED 3: floating tag instead of 40-hex commit SHA
+    wf_b.write_text("steps:\n  - uses: zackees/setup-soldr@v0\n", encoding="utf-8")
+    tag_errors = _uniform_sha_violations([wf_a, wf_b])
+    assert any("full 40-hex commit SHA" in err for err in tag_errors), tag_errors
+
+    # GREEN: uniform 40-hex SHA across main action, sub-action, and comments ignored
+    wf_b.write_text(
+        f"# zackees/setup-soldr@v0\nsteps:\n  - uses: zackees/setup-soldr/cook@{sha_a}\n",
+        encoding="utf-8",
+    )
+    assert _uniform_sha_violations([wf_a, wf_b]) == []
 
 
 def test_the_scan_finds_the_call_sites() -> None:
