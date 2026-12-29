@@ -152,11 +152,44 @@ fn is_probe_shape(tool_args: &[String], cwd: &std::path::Path) -> bool {
     } else {
         cwd.join(source_path)
     };
-    let size = match std::fs::metadata(resolved) {
+    let size = match std::fs::metadata(&resolved) {
         Ok(metadata) if metadata.is_file() => metadata.len(),
         _ => return false,
     };
-    size <= PROBE_SOURCE_MAX_BYTES
+    if size > PROBE_SOURCE_MAX_BYTES {
+        return false;
+    }
+    // ADV-7-04: reject files that pull in local/project headers via quoted
+    // `#include "..."` or `#include_next`. A tiny `.cpp` wrapper that includes
+    // generated or project headers can hide arbitrary compile cost and must go
+    // through the daemon cache and admission gate.
+    let Ok(bytes) = std::fs::read(&resolved) else {
+        return false;
+    };
+    !source_includes_local_header(&bytes)
+}
+
+fn source_includes_local_header(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(after_hash) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let directive = after_hash.trim_start();
+        if directive.starts_with("include_next") {
+            return true;
+        }
+        if let Some(rest) = directive.strip_prefix("include") {
+            let rest = rest.trim_start();
+            if rest.starts_with('"') {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_source_extension(path: &str) -> bool {
@@ -487,6 +520,41 @@ mod tests {
                 WrapperRoute::ProbeBypass,
                 "issue #1909: a relative probe source must be resolved against the \
                  caller-supplied cwd, not the wrapper's post-chdir process cwd",
+            );
+        });
+    }
+
+    #[test]
+    fn probe_bypass_rejects_tiny_source_with_local_include_or_include_next() {
+        with_bypass_enabled(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let local_inc = dir.path().join("with_local.cpp");
+            std::fs::write(
+                &local_inc,
+                b"#include \"generated_huge_header.hpp\"\nint f() { return 1; }\n",
+            )
+            .unwrap();
+            assert_eq!(
+                classify_invocation(
+                    "clang++",
+                    &args(&["-c", "with_local.cpp", "-o", "with_local.o"]),
+                    dir.path()
+                ),
+                WrapperRoute::Compile,
+                "ADV-7-04: tiny TU with local #include \"...\" must route to Compile, not ProbeBypass"
+            );
+
+            let inc_next = dir.path().join("with_next.c");
+            std::fs::write(&inc_next, b"#include_next <stdlib.h>\nint g(void) { return 0; }\n")
+                .unwrap();
+            assert_eq!(
+                classify_invocation(
+                    "clang",
+                    &args(&["-c", "with_next.c", "-o", "with_next.o"]),
+                    dir.path()
+                ),
+                WrapperRoute::Compile,
+                "ADV-7-04: tiny TU with #include_next must route to Compile, not ProbeBypass"
             );
         });
     }

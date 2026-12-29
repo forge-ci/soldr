@@ -102,9 +102,6 @@ pub(super) fn format_connection_failure(
         }
     }
 
-    text.push_str(
-        "\nsoldr: To build without the local compiler cache, rerun with soldr --no-cache.",
-    );
     if let Some(skew) = &ctx.broker_skew {
         text.push_str(&format!(
             "\nsoldr: Recover with:\n\
@@ -166,4 +163,35 @@ pub(super) fn connection_failure_error(
         color,
         &ctx,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adv_7_03_connection_failure_never_recommends_no_cache_or_zccache_disable() {
+        let err = SessionError {
+            output_started: false,
+            broker_unreachable: true,
+            source: io::Error::new(io::ErrorKind::ConnectionRefused, "refused"),
+        };
+        let text = format_connection_failure(
+            &err,
+            "soldr-daemon-route",
+            Duration::from_secs(1),
+            false,
+            &ConnectionFailureContext::default(),
+        );
+        assert!(
+            !text.contains("--no-cache"),
+            "ADV-7-03: connection failure must never recommend --no-cache: {text}"
+        );
+        assert!(
+            !text.contains("ZCCACHE_DISABLE"),
+            "ADV-7-03: connection failure must never recommend ZCCACHE_DISABLE: {text}"
+        );
+        assert!(text.contains("soldr daemon status"), "{text}");
+        assert!(text.contains("soldr logs paths"), "{text}");
+    }
 }

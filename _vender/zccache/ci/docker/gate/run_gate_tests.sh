@@ -53,7 +53,7 @@ soldr cargo test -p zccache --features "$FEATURES" --test cli -- cli_wrapper_fai
 
 # integration.yml "Strict artifact-layout validation".
 step "strict artifact-layout validation"
-ZCCACHE_DISABLE=1 soldr cargo test -p zccache-daemon-core --test legacy_path_validation -- --ignored --test-threads=1
+soldr cargo test -p zccache-daemon-core --test legacy_path_validation -- --ignored --test-threads=1
 
 # ci.yml msrv "Verify nested Dylint cache contract".
 step "nested Dylint cache contract"

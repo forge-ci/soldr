@@ -1136,38 +1136,140 @@ pub(super) fn collect_rustc_output_files(
 
     outputs
 }
+/// Canonicalized filesystem worktree root (`ADV-7-06`, forge-ci/soldr#5834).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CanonicalWorktreeRoot(NormalizedPath);
+
+impl CanonicalWorktreeRoot {
+    pub(super) fn from_existing(path: &Path) -> Option<Self> {
+        std::fs::canonicalize(path)
+            .ok()
+            .map(|canon| Self(NormalizedPath::new(canon)))
+    }
+
+    pub(super) fn as_path(&self) -> &Path {
+        self.0.as_path()
+    }
+}
+
+/// Logical + optional canonical aliases of a worktree root so lexical
+/// symlink paths and canonical paths resolve consistently across
+/// `rust_remap_value_covers_root`, `rust_remap_gate`, and `out_dir.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WorktreeRootAliases {
+    logical: NormalizedPath,
+    canonical: Option<CanonicalWorktreeRoot>,
+}
+
+impl WorktreeRootAliases {
+    pub(super) fn from_path(root: &Path) -> Self {
+        let logical = NormalizedPath::new(root);
+        let canonical = CanonicalWorktreeRoot::from_existing(root)
+            .filter(|canon| !same_key_path(canon.as_path(), logical.as_path()));
+        Self { logical, canonical }
+    }
+
+    fn key_aliases(&self) -> Vec<String> {
+        let mut keys = vec![crate::core::path::normalize_for_key(self.logical.as_path())];
+        if let Some(canon) = &self.canonical {
+            keys.push(crate::core::path::normalize_for_key(canon.as_path()));
+        }
+        keys
+    }
+
+    pub(super) fn strip_prefix_any(&self, path: &Path) -> Option<PathBuf> {
+        if let Ok(rel) = path.strip_prefix(self.logical.as_path()) {
+            return Some(rel.to_path_buf());
+        }
+        if let Some(canon_root) = &self.canonical {
+            if let Ok(rel) = path.strip_prefix(canon_root.as_path()) {
+                return Some(rel.to_path_buf());
+            }
+        }
+        let canon_path = std::fs::canonicalize(path).ok()?;
+        let canon_root = self
+            .canonical
+            .as_ref()
+            .map(CanonicalWorktreeRoot::as_path)
+            .unwrap_or(self.logical.as_path());
+        canon_path
+            .strip_prefix(canon_root)
+            .ok()
+            .map(Path::to_path_buf)
+    }
+
+    fn path_covers_root(&self, old: &Path) -> bool {
+        let old_aliases = Self::from_path(old);
+        let root_keys = self.key_aliases();
+        for old_key in old_aliases.key_aliases() {
+            let old_trimmed = old_key.trim_end_matches('/');
+            let old_prefix = format!("{old_trimmed}/");
+            for root_key in &root_keys {
+                if old_key == *root_key
+                    || (!old_trimmed.is_empty() && root_key.starts_with(&old_prefix))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn path_is_inside_root(&self, path: &Path) -> bool {
+        let path_aliases = Self::from_path(path);
+        let root_keys = self.key_aliases();
+        for path_key in path_aliases.key_aliases() {
+            for root_key in &root_keys {
+                let root_prefix = format!("{}/", root_key.trim_end_matches('/'));
+                if path_key == *root_key || path_key.starts_with(&root_prefix) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn matches_same_path(&self, other: &Path) -> bool {
+        let other_aliases = Self::from_path(other);
+        let root_keys = self.key_aliases();
+        other_aliases
+            .key_aliases()
+            .iter()
+            .any(|other_key| root_keys.iter().any(|root_key| other_key == root_key))
+    }
+
+    fn overlaps_path(&self, other: &Path) -> bool {
+        let other_aliases = Self::from_path(other);
+        let root_keys = self.key_aliases();
+        for other_key in other_aliases.key_aliases() {
+            let other_trimmed = other_key.trim_end_matches('/');
+            for root_key in &root_keys {
+                let root_trimmed = root_key.trim_end_matches('/');
+                if !other_trimmed.is_empty()
+                    && (root_trimmed == other_trimmed
+                        || root_trimmed.starts_with(&format!("{other_trimmed}/"))
+                        || other_trimmed.starts_with(&format!("{root_trimmed}/")))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 pub(super) fn rust_remap_value_matches_old(value: &str, old: &Path) -> bool {
-    let Some((existing_old, _)) = value.rsplit_once('=') else {
+    let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
         return false;
     };
-    let existing_old = Path::new(existing_old);
-    existing_old.is_absolute() && same_key_path(existing_old, old)
+    WorktreeRootAliases::from_path(old).matches_same_path(remap.from_path())
 }
 
 pub(super) fn rust_remap_value_covers_root(value: &str, root: &Path) -> bool {
-    let Some((existing_old, _)) = value.rsplit_once('=') else {
+    let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
         return false;
     };
-    let existing_old = Path::new(existing_old);
-    if !existing_old.is_absolute() {
-        return false;
-    }
-    if same_key_path(existing_old, root) {
-        return true;
-    }
-    let old_key = crate::core::path::normalize_for_key(existing_old);
-    let old_trimmed = old_key.trim_end_matches('/');
-    let root_key = crate::core::path::normalize_for_key(root);
-    if !old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")) {
-        return true;
-    }
-    if let (Ok(canon_old), Ok(canon_root)) = (
-        std::fs::canonicalize(existing_old),
-        std::fs::canonicalize(root),
-    ) {
-        return same_key_path(&canon_old, &canon_root) || canon_root.starts_with(&canon_old);
-    }
-    false
+    WorktreeRootAliases::from_path(root).path_covers_root(remap.from_path())
 }
 
 /// Does any user `--remap-path-prefix` source contain `path` or lie beneath
@@ -1184,7 +1286,7 @@ fn normalize_out_dir_remaps(remaps: &mut [String]) {
 }
 
 pub(super) fn rust_args_have_remap_overlapping(args: &[String], path: &Path) -> bool {
-    let path = crate::core::path::normalize_for_key(path);
+    let target_aliases = WorktreeRootAliases::from_path(path);
     let mut values = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -1195,15 +1297,8 @@ pub(super) fn rust_args_have_remap_overlapping(args: &[String], path: &Path) -> 
         }
     }
     values.into_iter().any(|value| {
-        let Some((old, _)) = value.rsplit_once('=') else {
-            return false;
-        };
-        let old = crate::core::path::normalize_for_key(Path::new(old));
-        let old = old.trim_end_matches('/');
-        !old.is_empty()
-            && (path == old
-                || path.starts_with(&format!("{old}/"))
-                || old.starts_with(&format!("{path}/")))
+        RemapPathPrefix::parse_rustc(value)
+            .is_ok_and(|remap| target_aliases.overlaps_path(remap.from_path()))
     })
 }
 
@@ -1327,29 +1422,20 @@ pub(super) fn rust_remap_gate(
     let Some(root) = worktree_root else {
         return RustRemapGate::Missing;
     };
-    let root_key = crate::core::path::normalize_for_key(root.as_path());
-    let root_child_prefix = format!("{root_key}/");
+    let root_aliases = WorktreeRootAliases::from_path(root.as_path());
     let mut saw_malformed = false;
     let mut saw_external = false;
 
     for value in remap_path_prefixes {
-        let Some((old, _new)) = value.rsplit_once('=') else {
+        let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
             saw_malformed = true;
             continue;
         };
-        let old_path = Path::new(old);
-        if !old_path.is_absolute() {
-            saw_malformed = true;
-            continue;
-        }
-        let old_key = crate::core::path::normalize_for_key(old_path);
-        let old_trimmed = old_key.trim_end_matches('/');
-        if old_key == root_key
-            || (!old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")))
-        {
+        let old_path = remap.from_path();
+        if root_aliases.path_covers_root(old_path) {
             return RustRemapGate::Ok;
         }
-        if !old_key.starts_with(&root_child_prefix) {
+        if !root_aliases.path_is_inside_root(old_path) {
             saw_external = true;
         }
     }
@@ -1360,6 +1446,39 @@ pub(super) fn rust_remap_gate(
         RustRemapGate::OldOutsideRoot
     } else {
         RustRemapGate::Missing
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod adv_7_06_remap_tests {
+    use super::*;
+
+    #[test]
+    fn symlinked_worktree_root_agrees_between_covers_root_and_remap_gate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_root = temp.path().join("nvme/wt=1");
+        let link_root = temp.path().join("home/wt=1");
+        std::fs::create_dir_all(&real_root).expect("mkdir real");
+        std::fs::create_dir_all(link_root.parent().unwrap()).expect("mkdir link parent");
+        std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink");
+
+        let canon_remap = format!("{}=.", std::fs::canonicalize(&real_root).unwrap().display());
+        let logical_remap = format!("{}=.", link_root.display());
+
+        // Logical worktree_root with canonical --remap-path-prefix (and vice versa).
+        assert!(rust_remap_value_covers_root(&canon_remap, &link_root));
+        assert_eq!(
+            rust_remap_gate(&[canon_remap.clone()], Some(&NormalizedPath::new(&link_root))),
+            RustRemapGate::Ok,
+            "ADV-7-06: rust_remap_gate must agree with rust_remap_value_covers_root on symlinked roots"
+        );
+        assert!(rust_remap_value_covers_root(&logical_remap, &real_root));
+        assert_eq!(
+            rust_remap_gate(&[logical_remap], Some(&NormalizedPath::new(&real_root))),
+            RustRemapGate::Ok,
+            "ADV-7-06: logical symlink remap must cover canonical worktree root"
+        );
     }
 }
 

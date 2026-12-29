@@ -181,7 +181,7 @@ def test_release_bootstrap_uses_soldr_without_a_compiler_wrapper() -> None:
     assert "uses: forge-ci/setup-soldr@" in job
     assert "dtolnay/rust-toolchain" not in job
     assert 'cache: "false"' in job
-    assert 'ZCCACHE_DISABLE: "1"' in job
+    assert "ZCCACHE_DISABLE" not in job
     assert "unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER" in job
     assert "soldr cargo build --release --target x86_64-unknown-linux-gnu" in job
     assert "CARGO: cargo" not in job

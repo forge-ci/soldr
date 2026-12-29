@@ -4,6 +4,7 @@
 //! resolution, rustfmt caching, and IPC request/response handling live in
 //! focused submodules so soldr-facing wrapper changes do not touch every layer.
 
+#[cfg(test)]
 mod detach_outputs;
 #[cfg(test)]
 mod detach_outputs_tests;
@@ -92,15 +93,14 @@ fn run_wrap_routed(args: &[String], overrides: WrapperOverrides) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if env::wrapper_disabled() {
-        // Never silent (issue #1211): the user opted out, but each uncached
-        // invocation still announces itself and the reason.
-        profile::set_route("disabled");
-        // Evaluated before any chdir, so this is the caller's cwd. The captured
-        // `cwd` local does not exist yet on this path.
-        let cwd = NormalizedPath::from(std::env::current_dir().unwrap_or_default());
-        return passthrough::run_passthrough(args, Some("ZCCACHE_DISABLE is set"), &cwd);
-    }
+    let _validated_env = match env::ValidatedWrapEnv::from_env() {
+        Ok(validated) => validated,
+        Err(err) => {
+            profile::set_route("banned_env");
+            eprintln!("zccache: {err}");
+            return ExitCode::from(unavailable::DAEMON_UNAVAILABLE_EXIT_CODE);
+        }
+    };
 
     let strict_paths_mode = match env::effective_strict_paths_mode(overrides) {
         Ok(mode) => mode,
@@ -153,7 +153,7 @@ fn run_wrap_routed(args: &[String], overrides: WrapperOverrides) -> ExitCode {
         // caller's build directory (#1909).
         WrapperRoute::ProbeBypass => {
             profile::set_route(profile::ROUTE_PROBE_BYPASS);
-            passthrough::run_passthrough(args, None, &cwd)
+            passthrough::run_passthrough(args, passthrough::PassthroughReason::ProbeBypass, &cwd)
         }
         WrapperRoute::Compile => {
             profile::set_route("compile");
@@ -206,5 +206,32 @@ fn run_compile_route(
             cwd,
             client_env,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static DISABLE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn wrap_rejects_banned_zccache_disable_with_hard_error() {
+        let _guard = DISABLE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZCCACHE_DISABLE").ok();
+        std::env::set_var("ZCCACHE_DISABLE", "1");
+        let code = run_wrap_routed(
+            &["clang".to_string(), "--version".to_string()],
+            WrapperOverrides::default(),
+        );
+        match prev {
+            Some(v) => std::env::set_var("ZCCACHE_DISABLE", v),
+            None => std::env::remove_var("ZCCACHE_DISABLE"),
+        }
+        assert_eq!(
+            code,
+            ExitCode::from(unavailable::DAEMON_UNAVAILABLE_EXIT_CODE),
+            "ZCCACHE_DISABLE=1 must fail closed in direct zccache CLI"
+        );
     }
 }
