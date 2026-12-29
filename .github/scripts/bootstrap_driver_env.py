@@ -42,8 +42,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-import soldr._env as _env
-from soldr._env import EnvKey
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC_DIR = _REPO_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))  # pyright: ignore[reportSysPathMutation]
+
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 RunCmd = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
