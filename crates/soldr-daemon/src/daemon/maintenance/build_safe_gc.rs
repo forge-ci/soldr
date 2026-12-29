@@ -280,12 +280,17 @@ pub(super) async fn run_deferred_build_safe_pass(
                 build_safe_history_max_bytes(),
                 &|| shutdown.is_requested(),
             );
-            // soldr#5768 (T6-1): non-blocking PASSIVE WAL checkpoint across
-            // SQLite stores during active builds.
-            let wal_ckpt =
-                state_db_purge::checkpoint_all_wal_stores_passive(&paths, &db_path, &|| {
-                    shutdown.is_requested()
-                });
+            // soldr#5768 (T6-1), soldr#5833 (Adv-6.13): non-blocking PASSIVE
+            // WAL checkpoint across SQLite stores during active builds,
+            // yielding to both shutdown and in-flight compiles so checkpoint
+            // passes never contend with active compilation waves.
+            let wal_should_yield =
+                || shutdown.is_requested() || crate::daemon::inflight_compiles::count() > 0;
+            let wal_ckpt = state_db_purge::checkpoint_all_wal_stores_passive(
+                &paths,
+                &db_path,
+                &wal_should_yield,
+            );
             (legacy, toolchain, build_safe, history, wal_ckpt)
         })
         .await;
@@ -301,7 +306,13 @@ pub(super) async fn run_deferred_build_safe_pass(
             status.pep517_targets = build_safe.pep517_targets;
             status.history = history;
             if let Some(error) = wal_ckpt.error {
-                status.daemon_events.error = Some(error);
+                match status.daemon_events.error.as_mut() {
+                    Some(existing) => {
+                        existing.push_str("; ");
+                        existing.push_str(&error);
+                    }
+                    None => status.daemon_events.error = Some(error),
+                }
             }
         }
         Err(error) => {

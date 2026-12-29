@@ -1,7 +1,9 @@
 //! Windows host CPU utilization and memory headroom via Win32 APIs.
 
 use super::resources::memory_headroom;
-use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure, StallTotals};
+use crate::host::pressure::{
+    CpuTicks, HostPressure, MemoryBoundary, MemoryHeadroom, Pressure, StallTotals,
+};
 
 pub(crate) const PRESSURE_SUPPORTED: bool = true;
 
@@ -66,13 +68,13 @@ pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPress
     let headroom = read_memory_headroom();
     Some(HostPressure {
         cpu_busy,
-        cpu: Pressure::default(),
-        memory: Pressure::default(),
-        io: Pressure::default(),
+        cpu: None,
+        memory: None,
+        io: None,
         cgroup_memory: None,
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
-        available_is_cgroup: false,
+        memory_boundary: MemoryBoundary::UnboundedHost,
         cpu_throttled: None,
     })
 }

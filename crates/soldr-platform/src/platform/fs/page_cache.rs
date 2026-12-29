@@ -8,9 +8,30 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 /// Evict streamed archive pages after every 16 MiB window (soldr#4704).
 pub const ARCHIVE_FADVISE_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Return `true` when `path` resides on a Linux Btrfs filesystem
+/// (`BTRFS_SUPER_MAGIC = 0x9123_683E`). Always returns `false` on non-Linux
+/// platforms or if the filesystem cannot be probed.
+#[must_use]
+pub fn is_btrfs_path(path: &Path) -> bool {
+    crate::platform_imp::fs::page_cache::is_btrfs_path(path)
+}
+
+/// Best-effort Linux `FS_IOC_SETFLAGS` (`FS_NOCOW_FL = 0x0080_0000`, `chattr +C`)
+/// for a newly created directory or empty (0-byte) file on Btrfs (soldr#5833).
+///
+/// Prevents 10–100x CoW write amplification and 4 KiB extent fragmentation for
+/// SQLite WAL databases and Fjall KV journals on Btrfs volumes. No-op
+/// returning `false` on ext4, tmpfs, symlinks, non-empty regular files,
+/// non-Linux platforms, or any kernel/permission error.
+#[must_use]
+pub fn try_set_nocow_on_empty_dir_or_file(path: &Path) -> bool {
+    crate::platform_imp::fs::page_cache::try_set_nocow_on_empty_dir_or_file(path)
+}
 
 /// Advise the OS kernel that the byte range `[offset, offset + len)` of `file`
 /// is no longer needed in the page cache (`len == 0` means through EOF).

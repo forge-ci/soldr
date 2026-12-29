@@ -758,7 +758,7 @@ mod adopt;
 
 #[path = "zccache_disk_limits.rs"]
 mod disk_limits;
-use disk_limits::disk_cache_limits_from_env;
+use disk_limits::{count_active_volume_daemons, resolve_volume_aware_limits};
 #[cfg(test)]
 pub(crate) use disk_limits::{CACHE_SIZE_BYTES_ENV, CACHE_SIZE_PERCENT_ENV};
 
@@ -922,7 +922,8 @@ fn resolve_disk_cache_limits(
         .unwrap_or_default()
         .zccache
         .max_size_bytes();
-    disk_cache_limits_from_env(config_max_bytes)
+    let active_daemons = count_active_volume_daemons(paths);
+    resolve_volume_aware_limits(&paths.root, config_max_bytes, active_daemons)
 }
 
 /// Public view of [`resolve_disk_cache_limits`] for `soldr cache stats`.

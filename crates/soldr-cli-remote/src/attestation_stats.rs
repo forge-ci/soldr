@@ -274,10 +274,11 @@ const ADDED_COLUMNS: [(&str, &str); 7] = [
     ("outcome_kind", "TEXT"),
 ];
 
-fn open(path: &Path) -> rusqlite::Result<crate::cache_lib::sqlite_open::WalReadWriteConn> {
-    crate::cache_lib::sqlite_open::open_wal_with_setup_or_recover(
+fn open(path: &Path) -> rusqlite::Result<crate::cache_lib::sqlite_open::WalBoundedConn> {
+    crate::cache_lib::sqlite_open::open_wal_bounded_or_recover(
         path,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        crate::cache_lib::sqlite_open::WalPolicy::durable_default(),
         |database| {
             // Inspect before writing. DDL takes the write lock even when it
             // changes nothing, so running it on every open made concurrent
@@ -344,24 +345,33 @@ fn schema_is_current(database: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn prune(database: &Connection, now: u64) -> rusqlite::Result<()> {
-    database.execute(
+fn prune_in_tx(transaction: &rusqlite::Transaction<'_>, now: u64) -> rusqlite::Result<()> {
+    transaction.execute(
         "DELETE FROM completions WHERE started_ms < ?1",
         [now.saturating_sub(RETENTION_MS)],
     )?;
     Ok(())
 }
 
+fn prune_bounded(
+    database: &crate::cache_lib::sqlite_open::WalBoundedConn,
+    now: u64,
+) -> rusqlite::Result<()> {
+    database.write_txn(
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |transaction| prune_in_tx(transaction, now),
+    )
+}
+
 fn insert(
-    database: &crate::cache_lib::sqlite_open::WalReadWriteConn,
+    database: &crate::cache_lib::sqlite_open::WalBoundedConn,
     event: &Completion,
     now: u64,
 ) -> rusqlite::Result<bool> {
-    crate::cache_lib::sqlite_open::retry_write_txn(
-        database,
+    database.write_txn(
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         |transaction| {
-            prune(transaction, now)?;
+            prune_in_tx(transaction, now)?;
             let inserted = transaction.execute(
                 "INSERT INTO completions (
                      worker, session, started_ms, exit_code, action, target,
@@ -406,7 +416,11 @@ fn distribution(mut samples: Vec<u64>) -> Distribution {
     }
 }
 
-fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats> {
+fn query(
+    database: &crate::cache_lib::sqlite_open::WalBoundedConn,
+    start: u64,
+    end: u64,
+) -> rusqlite::Result<Stats> {
     let mut statement = database.prepare(
         "SELECT worker, session, started_ms, exit_code, action, target,
                 worker_ms, command_ms, publication_ms,
@@ -554,7 +568,7 @@ mod tests {
         event.session = "3".repeat(32);
         event.timing.started_unix_ms = expired;
         assert!(insert(&database, &event, expired).unwrap());
-        prune(&database, now).unwrap();
+        prune_bounded(&database, now).unwrap();
         assert_eq!(query(&database, expired, expired + 1).unwrap().completed, 0);
     }
 
