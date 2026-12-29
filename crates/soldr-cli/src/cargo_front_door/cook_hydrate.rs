@@ -160,11 +160,194 @@ fn lookup_worthwhile_from_status(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
-    if super::subcommand::cargo_args_targets(args).nth(1).is_some() {
-        return None;
+/// Fast local pre-check: if `<cook_cache_dir>` does not exist or contains no
+/// `*.tar.zst` cook archives, skip hydration without issuing a daemon IPC
+/// `status` round-trip (soldr#5765 / MAT-08).
+fn cook_cache_dir_has_archives(cook_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(cook_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".tar.zst"))
+            && entry.file_type().is_ok_and(|ft| ft.is_file())
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HydrateScope {
+    lookup_triple: String,
+    extract_dir: PathBuf,
+}
+
+/// Build the ordered hydration scopes for a cargo invocation (MAT-01 & MAT-02):
+/// - Plain host builds hydrate `(host_triple, target_root)`.
+/// - Single or multi-`--target` builds hydrate the host profile
+///   `(host_triple, target_root)` FIRST (for host proc-macros & build scripts),
+///   then each unique requested `--target <triple>` into `target_root/<triple>`.
+fn build_hydrate_plan(
+    target_root: &Path,
+    host_triple: Option<&str>,
+    args: &[String],
+    env_hydrate_target: Option<&str>,
+) -> Vec<HydrateScope> {
+    let mut explicit_targets: Vec<String> = Vec::new();
+    for raw in super::subcommand::cargo_args_targets(args) {
+        if !explicit_targets.iter().any(|existing| existing == raw) {
+            explicit_targets.push(raw.to_owned());
+        }
     }
+    if explicit_targets.is_empty() {
+        if let Some(env_target) = env_hydrate_target
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            explicit_targets.push(env_target.to_owned());
+        }
+    }
+
+    let mut plan = Vec::new();
+    if let Some(host) = host_triple {
+        plan.push(HydrateScope {
+            lookup_triple: host.to_owned(),
+            extract_dir: target_root.to_path_buf(),
+        });
+    }
+    for triple in explicit_targets {
+        plan.push(HydrateScope {
+            extract_dir: target_root.join(&triple),
+            lookup_triple: triple,
+        });
+    }
+    plan
+}
+
+struct HydrateSharedContext<'a> {
+    sock: &'a Path,
+    cook_dir: &'a Path,
+    recipe_hash: [u8; 32],
+    cook_profile: &'a str,
+    channel: &'a str,
+    rustc_version: &'a str,
+    origin: Option<&'a str>,
+    lineage: &'a [String],
+}
+
+fn handle_sha_mismatch(artifact: &Path, sha256: &[u8; 32]) {
+    let abbrev = sha_abbrev(sha256);
+    if let Ok(quarantined) = quarantine_artifact(artifact) {
+        eprintln!(
+            "{} cook artifact sha256 mismatch — quarantined to {}",
+            yellow_warning_prefix(),
+            quarantined.display()
+        );
+    } else {
+        eprintln!(
+            "{} cook artifact sha256 mismatch for {abbrev} — quarantine failed",
+            yellow_warning_prefix()
+        );
+    }
+}
+
+fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) -> bool {
+    let Ok(outcome) = client::cook_lookup_with_branch_lineage(
+        ctx.sock,
+        ctx.recipe_hash,
+        scope.lookup_triple.clone(),
+        ctx.cook_profile.to_string(),
+        ctx.channel.to_string(),
+        ctx.rustc_version.to_string(),
+        ctx.origin.map(str::to_owned),
+        ctx.lineage.to_vec(),
+    ) else {
+        return false;
+    };
+
+    let CookLookupOutcome::Hit {
+        sha256,
+        path,
+        size_bytes,
+        origin_url_normalized,
+        matched_recipe_hash,
+        exact_recipe_match,
+        branch_name,
+        compile_duration_ms,
+        save_elapsed_ms: _,
+    } = outcome
+    else {
+        return false;
+    };
+
+    let estimated_transport_ms = match decide_cook_restore(size_bytes, compile_duration_ms) {
+        CookRestoreDecision::Restore {
+            estimated_transport_ms,
+        } => estimated_transport_ms,
+        CookRestoreDecision::Skip {
+            estimated_transport_ms,
+            reason,
+        } => {
+            let estimate = estimated_transport_ms
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            eprintln!(
+                "soldr cook: decision=skip  size_bytes={size_bytes}  estimated_transport_ms={estimate}  compile_elapsed_ms={compile_duration_ms}  reason={reason}"
+            );
+            return false;
+        }
+    };
+
+    let artifact = PathBuf::from(&path);
+    let unpacked_base = unpacked_dir_for_sha(ctx.cook_dir, &sha256);
+    let target_dir = &scope.extract_dir;
+    let (restore_outcome, restore_elapsed_ms) = timed_verified_extract(
+        || {
+            if unpacked_base.is_dir() {
+                Ok(true)
+            } else {
+                verify_sha256(&artifact, &sha256)
+            }
+        },
+        || {
+            std::fs::create_dir_all(target_dir).ok()?;
+            let (base_dir, report) =
+                hydrate_via_unpacked_reflink(&artifact, ctx.cook_dir, &sha256, target_dir).ok()?;
+            warn_if_cargo_home_mismatch(&base_dir);
+            Some(report)
+        },
+    );
+    let report = match restore_outcome {
+        TimedRestoreOutcome::Restored(report) => report,
+        TimedRestoreOutcome::ShaMismatch => {
+            handle_sha_mismatch(&artifact, &sha256);
+            return false;
+        }
+        TimedRestoreOutcome::Failed => return false,
+    };
+
+    let _ = client::cook_touch(ctx.sock, sha256);
+    emit_hydrate_line(HydrateLog {
+        sha256: &sha256,
+        size_bytes,
+        origin_hint: origin_url_normalized.as_deref(),
+        matched_recipe_hash: matched_recipe_hash.as_ref(),
+        exact_recipe_match,
+        branch_name: branch_name.as_deref(),
+        restore_elapsed_ms,
+        compile_duration_ms,
+        estimated_transport_ms,
+        report: &report,
+    });
+    if is_cook_performance_miss(restore_elapsed_ms, compile_duration_ms) {
+        eprintln!(
+            "soldr cook: performance miss  decision=restore  size_bytes={size_bytes}  elapsed_ms={restore_elapsed_ms}  compile_elapsed_ms={compile_duration_ms}"
+        );
+    }
+    true
+}
+
+async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
     let manifest_path = crate::trampoline::find_nearest_manifest()?;
     let manifest_dir = manifest_path.parent()?.to_path_buf();
 
@@ -185,154 +368,67 @@ async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Optio
         return None;
     }
 
-    // A tree `soldr cook` cooked in place already holds everything the
-    // archive would restore (the archive was packed from it). Every later
-    // front door in the same tree -- each `soldr ci-test` stage, for one --
-    // would otherwise verify and walk the whole archive to add zero files,
-    // about 10 s a time in CI (soldr#3117).
+    // Fast-skip without daemon IPC when no local cook archives exist (MAT-08).
+    let cook_dir = cook_cache_dir(paths);
+    if !cook_cache_dir_has_archives(&cook_dir) {
+        return None;
+    }
+
     let profile = hydrate_profile(args);
-    if target_already_cooked(
-        &resolve_target_dir(&manifest_dir, args),
-        profile.target_dir_name(),
-    ) {
+    let profile_dir = profile.target_dir_name();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| manifest_dir.clone());
+    let target_root = resolve_target_root_in(&cwd, &manifest_dir, args);
+    let host_triple = TargetTriple::detect_in_dir(&manifest_dir)
+        .ok()
+        .map(|t| t.to_string());
+    let env_hydrate_target = crate::core::EnvKey::SoldrCookHydrateTarget.var().ok();
+    let pending_scopes: Vec<HydrateScope> = build_hydrate_plan(
+        &target_root,
+        host_triple.as_deref(),
+        args,
+        env_hydrate_target.as_deref(),
+    )
+    .into_iter()
+    .filter(|scope| !target_already_cooked(&scope.extract_dir, profile_dir))
+    .collect();
+    if pending_scopes.is_empty() {
         return None;
     }
 
     let sock = client::default_sock_path(paths);
-    // Building the lookup key below is expensive: a recursive walk that
-    // hashes every Cargo.toml, plus three subprocesses (`rustc -V`,
-    // `git config --get remote.origin.url`, `git branch --show-current`).
-    // Measured at ~138 ms per invocation on Windows (#1843).
-    //
-    // Cook is opt-in — the index stays empty until `soldr cook` populates
-    // it — so for most users every one of those milliseconds computes a
-    // key for an index that cannot possibly match. Ask the daemon first:
-    // one Status round-trip is far cheaper, and it is the same daemon the
-    // lookup would talk to anyway.
     if !cook_lookup_is_worthwhile(&sock) {
         return None;
     }
 
     let recipe_hash = compute_recipe_hash_proxy(&manifest_dir)?;
-    let triple = resolve_target_triple(&manifest_dir, args)?;
-    let channel: Option<ToolchainChannel> = read_rust_toolchain_manifest(&manifest_dir)
+    let channel: String = read_rust_toolchain_manifest(&manifest_dir)
         .ok()
         .and_then(|m| m.channel)
-        .and_then(|raw| ToolchainChannel::parse(&raw).ok());
+        .and_then(|raw| ToolchainChannel::parse(&raw).ok())
+        .map(|ch| ch.to_string())
+        .unwrap_or_default();
     let rustc_version = rustc_version_for_hydrate(rustc)?;
+    let rustc_version_str = rustc_version.into_inner();
     let (origin, lineage) =
         kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir));
-    let outcome = client::cook_lookup_with_branch_lineage(
-        &sock,
+    let ctx = HydrateSharedContext {
+        sock: &sock,
+        cook_dir: &cook_dir,
         recipe_hash,
-        triple,
-        profile.cook_index_name().to_string(),
-        channel
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default(),
-        rustc_version.into_inner(),
-        origin,
-        lineage,
-    )
-    .ok()?;
-
-    let CookLookupOutcome::Hit {
-        sha256,
-        path,
-        size_bytes,
-        origin_url_normalized,
-        matched_recipe_hash,
-        exact_recipe_match,
-        branch_name,
-        compile_duration_ms,
-        save_elapsed_ms: _,
-    } = outcome
-    else {
-        return None;
+        cook_profile: profile.cook_index_name(),
+        channel: &channel,
+        rustc_version: &rustc_version_str,
+        origin: origin.as_deref(),
+        lineage: &lineage,
     };
 
-    let estimated_transport_ms = match decide_cook_restore(size_bytes, compile_duration_ms) {
-        CookRestoreDecision::Restore {
-            estimated_transport_ms,
-        } => estimated_transport_ms,
-        CookRestoreDecision::Skip {
-            estimated_transport_ms,
-            reason,
-        } => {
-            let estimate = estimated_transport_ms
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            eprintln!(
-                "soldr cook: decision=skip  size_bytes={size_bytes}  estimated_transport_ms={estimate}  compile_elapsed_ms={compile_duration_ms}  reason={reason}"
-            );
-            return None;
+    let mut hydrated_any = false;
+    for scope in &pending_scopes {
+        if hydrate_single_scope(&ctx, scope) {
+            hydrated_any = true;
         }
-    };
-
-    let artifact = PathBuf::from(&path);
-    let cook_dir = cook_cache_dir(paths);
-    let unpacked_base = unpacked_dir_for_sha(&cook_dir, &sha256);
-    let target_dir = resolve_target_dir(&manifest_dir, args);
-    let (restore_outcome, restore_elapsed_ms) = timed_verified_extract(
-        || {
-            if unpacked_base.is_dir() {
-                Ok(true)
-            } else {
-                verify_sha256(&artifact, &sha256)
-            }
-        },
-        || {
-            std::fs::create_dir_all(&target_dir).ok()?;
-            let (base_dir, report) =
-                hydrate_via_unpacked_reflink(&artifact, &cook_dir, &sha256, &target_dir).ok()?;
-            warn_if_cargo_home_mismatch(&base_dir);
-            Some(report)
-        },
-    );
-    let report = match restore_outcome {
-        TimedRestoreOutcome::Restored(report) => report,
-        TimedRestoreOutcome::ShaMismatch => {
-            let abbrev = sha_abbrev(&sha256);
-            if let Ok(quarantined) = quarantine_artifact(&artifact) {
-                eprintln!(
-                    "{} cook artifact sha256 mismatch — quarantined to {}",
-                    yellow_warning_prefix(),
-                    quarantined.display()
-                );
-            } else {
-                eprintln!(
-                    "{} cook artifact sha256 mismatch for {abbrev} — quarantine failed",
-                    yellow_warning_prefix()
-                );
-            }
-            return None;
-        }
-        TimedRestoreOutcome::Failed => return None,
-    };
-
-    // Fire-and-forget touch so the auto-GC pass prefers entries that
-    // are actually serving traffic.
-    let _ = client::cook_touch(&sock, sha256);
-
-    emit_hydrate_line(HydrateLog {
-        sha256: &sha256,
-        size_bytes,
-        origin_hint: origin_url_normalized.as_deref(),
-        matched_recipe_hash: matched_recipe_hash.as_ref(),
-        exact_recipe_match,
-        branch_name: branch_name.as_deref(),
-        restore_elapsed_ms,
-        compile_duration_ms,
-        estimated_transport_ms,
-        report: &report,
-    });
-    if is_cook_performance_miss(restore_elapsed_ms, compile_duration_ms) {
-        eprintln!(
-            "soldr cook: performance miss  decision=restore  size_bytes={size_bytes}  elapsed_ms={restore_elapsed_ms}  compile_elapsed_ms={compile_duration_ms}"
-        );
     }
-    Some(())
+    hydrated_any.then_some(())
 }
 
 struct HydrateLog<'a> {
@@ -445,6 +541,7 @@ pub fn auto_hydrate_enabled(manifest_dir: &Path, global: &CookConfig) -> bool {
     global.auto_hydrate
 }
 
+#[cfg(test)]
 fn resolve_target_triple(manifest_dir: &Path, args: &[String]) -> Option<String> {
     if let Some(value) = super::subcommand::cargo_args_target_value(args) {
         return Some(value);
@@ -512,17 +609,15 @@ pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
 /// plain `cargo build` can match an archive cooked with `--target <host>`
 /// and extract it into bare `target/` (where cargo reads for an unscoped
 /// host build). Closing that mismatch requires an index/archive-schema change.
+fn resolve_target_root_in(cwd: &Path, manifest_dir: &Path, args: &[String]) -> PathBuf {
+    let inputs = crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(cwd, args);
+    crate::core::cargo_target_dir::resolve_cargo_target_dir(&inputs)
+        .unwrap_or_else(|| manifest_dir.join("target"))
+}
+
+#[cfg(test)]
 fn resolve_target_dir(manifest_dir: &Path, args: &[String]) -> PathBuf {
-    let root = if let Some(env_dir) = crate::core::EnvKey::CargoTargetDir.get_os() {
-        let p = PathBuf::from(&env_dir);
-        if p.is_absolute() {
-            p
-        } else {
-            manifest_dir.join(p)
-        }
-    } else {
-        manifest_dir.join("target")
-    };
+    let root = resolve_target_root_in(manifest_dir, manifest_dir, args);
     match explicit_target_scope(args) {
         Some(triple) => root.join(triple),
         None => root,
@@ -546,6 +641,7 @@ fn target_already_cooked(target_dir: &Path, profile_dir: &str) -> bool {
         .is_file()
 }
 
+#[cfg(test)]
 fn explicit_target_scope(args: &[String]) -> Option<String> {
     if let Some(triple) = super::subcommand::cargo_args_target_value(args) {
         return Some(triple);

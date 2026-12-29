@@ -44,23 +44,35 @@ pub(crate) enum ArtifactClass {
 /// Classify a path relative to the `target/` root. `None` means the file
 /// is not an immutable workspace-independent artifact and is never touched.
 pub(crate) fn classify_target_path(rel: &Path) -> Option<ArtifactClass> {
-    let comps: Vec<&str> = rel
+    let raw_comps: Vec<&str> = rel
         .components()
         .map(|c| c.as_os_str().to_str())
         .collect::<Option<Vec<_>>>()?;
-    let name = *comps.last()?;
+    let name = *raw_comps.last()?;
     if name.starts_with('.') || name.ends_with(".soldr-dedupe") {
         return None;
     }
+    // Support nested `target/lint-targets/<lane>/...` layouts transparently.
+    let comps: &[&str] = if raw_comps.first() == Some(&"lint-targets") && raw_comps.len() >= 3 {
+        &raw_comps[2..]
+    } else {
+        &raw_comps[..]
+    };
     // target/<profile>/deps/<f> or target/<triple>/<profile>/deps/<f>
     if (comps.len() == 3 || comps.len() == 4) && comps[comps.len() - 2] == "deps" {
         let ext = Path::new(name).extension().and_then(|e| e.to_str());
         return matches!(ext, Some("rlib") | Some("rmeta")).then_some(ArtifactClass::Deps);
     }
-    // target/<profile>/build/<pkg>/out/** (optionally under <triple>/)
+    // Classic:              target/<profile>/build/<pkg>-<hash>/out/**
+    // build-dir-new-layout: target/<profile>/build/<pkg>/<hash>/out/**
+    // (optionally under <triple>/ and/or lint-targets/<lane>/)
     for i in 1..=2 {
-        if comps.get(i) == Some(&"build") && comps.get(i + 2) == Some(&"out") && comps.len() > i + 3
-        {
+        if comps.get(i) != Some(&"build") {
+            continue;
+        }
+        let is_classic_out = comps.get(i + 2) == Some(&"out") && comps.len() > i + 3;
+        let is_new_layout_out = comps.get(i + 3) == Some(&"out") && comps.len() > i + 4;
+        if is_classic_out || is_new_layout_out {
             return Some(ArtifactClass::BuildOut);
         }
     }
