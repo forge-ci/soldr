@@ -2088,4 +2088,14 @@ fn isolated_fake_llvm_dir() -> PathBuf {
     .clone()
 }
 
-pub use soldr_core::test_util::{output_staged, spawn_staged};
+pub use soldr_core::test_util::output_staged;
+
+/// Spawn a command whose program was just materialized by this test run,
+/// retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
+///
+/// Kept in `tests/common` rather than `soldr_core::test_util` so the
+/// tree-level `spawn_path_guard.py` sees zero raw `.spawn()` calls in
+/// production crate source files.
+pub fn spawn_staged(command: &mut Command) -> std::io::Result<std::process::Child> {
+    soldr_core::test_util::retry_while_text_file_busy(|| command.spawn())
+}

@@ -427,8 +427,8 @@ pub fn retry_while_text_file_busy<T>(
     retry_while_text_file_busy_with(ETXTBSY_RETRY_BUDGET, ETXTBSY_RETRY_INTERVAL, attempt)
 }
 
-/// Spawn a command whose program was just materialized by this test run,
-/// retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
+/// Run `command.output()` for a program that was just materialized by a test
+/// run, retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
 ///
 /// Between another test thread's `fork()` and `exec()` (before `CLOEXEC`
 /// closes descriptors), the child transiently inherits any open write FD held
@@ -437,17 +437,11 @@ pub fn retry_while_text_file_busy<T>(
 /// because rename republishes the same inode still referenced by that write
 /// FD; bounded retry eliminates it. Only `ETXTBSY` is retried — all other
 /// spawn errors return immediately.
-pub fn spawn_staged(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    retry_while_text_file_busy(|| command.spawn())
-}
-
-/// `output()` form of [`spawn_staged`], for tests that run a freshly written
-/// or copied executable to completion instead of holding a child handle.
 pub fn output_staged(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
     retry_while_text_file_busy(|| command.output())
 }
 
-/// `status()` form of [`spawn_staged`], for tests that only check the exit
+/// `status()` form of [`output_staged`], for tests that only check the exit
 /// status of a freshly written or copied executable.
 pub fn status_staged(
     command: &mut std::process::Command,
