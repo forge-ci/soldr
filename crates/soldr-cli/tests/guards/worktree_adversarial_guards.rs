@@ -192,7 +192,7 @@ fn docs_filesystems_documents_btrfs_subvolumes_nocow_hardlink_seal_and_zccache_b
         "f_fsid",
         "FS_NOCOW_FL",
         "#4382",
-        "ZCCACHE_DISABLE",
+        "#5769",
         "subvolume",
     ] {
         assert!(
