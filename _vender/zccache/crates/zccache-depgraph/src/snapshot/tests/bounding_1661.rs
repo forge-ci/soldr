@@ -113,7 +113,9 @@ fn every_field_round_trips_through_streaming_bincode() {
     assert_eq!(format!("{snap:?}"), format!("{back:?}"));
 }
 
-/// Every field survives a save/load through the real file path.
+/// Every durable field survives a save/load through the real file path, while
+/// `T1-3` compaction strips redundant non-compat `rustc_externs` and
+/// deduplicates `resolved_includes` against `last_file_hashes` on disk.
 #[test]
 fn every_field_round_trips_through_the_file() {
     let dir = TempDir::new().unwrap();
@@ -125,14 +127,29 @@ fn every_field_round_trips_through_the_file() {
     assert_eq!(data[0..4], DEPGRAPH_MAGIC);
     let payload_len = u64::from_le_bytes(data[8..16].try_into().unwrap());
     assert_eq!(payload_len as usize, data.len() - HEADER_SIZE);
-    let back: DepGraphSnapshot = codec()
+    let on_disk: DepGraphSnapshot = codec()
         .deserialize_from(Cursor::new(&data[HEADER_SIZE..]))
         .unwrap();
+    for ctx in &on_disk.contexts {
+        assert!(
+            ctx.rustc_externs.is_empty(),
+            "non-compat rustc_externs must be stripped on disk (T1-3)"
+        );
+        assert_eq!(
+            ctx.resolved_includes,
+            vec!["\0dedup-last-file-hashes"],
+            "resolved_includes matching last_file_hashes must be compacted on disk (T1-3)"
+        );
+    }
 
-    let mut contexts = back.contexts;
+    let loaded = load_from_file_with(&path, &load_opts(T0)).unwrap();
+    let mut contexts = loaded.to_snapshot().contexts;
     contexts.sort_by_key(|c| c.context_key);
-    let expected = full_snapshot().contexts;
-    // Access times are wall-clock and persisted verbatim: exact equality.
+    let mut expected = full_snapshot().contexts;
+    for want in &mut expected {
+        want.rustc_externs.clear();
+    }
+    // Access times and restored resolved_includes survive verbatim.
     for (got, want) in contexts.iter().zip(expected.iter()) {
         assert_eq!(got.last_accessed_unix_ms, want.last_accessed_unix_ms);
         // Paths are normalized to the host separator on load (backslashes

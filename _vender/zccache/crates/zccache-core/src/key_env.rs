@@ -248,11 +248,23 @@ const VOLATILE_CARGO_ENV_VARS: &[&str] = &[
 
 /// Whether a Cargo environment variable describes orchestration or relocated
 /// tool state rather than compiler output identity.
+///
+/// `CARGO_BIN_EXE_*`, `CARGO_BIN_FILE_*`, `CARGO_CDYLIB_FILE_*`,
+/// `CARGO_STATICLIB_FILE_*`, and `CARGO_TARGET_*_RUNNER` carry checkout/target
+/// paths (`T1-6`). Any crate that genuinely reads one via `env!()` /
+/// `option_env!()` is still tracked precisely through rustc dep-info
+/// `# env-dep:` lines.
 #[must_use]
 pub fn is_volatile_cargo_env_var(key: &str) -> bool {
     VOLATILE_CARGO_ENV_VARS.contains(&key)
+        || key.starts_with("CARGO_BIN_EXE_")
+        || key.starts_with("CARGO_BIN_FILE_")
+        || key.starts_with("CARGO_CDYLIB_FILE_")
+        || key.starts_with("CARGO_STATICLIB_FILE_")
         || key.strip_prefix("CARGO_TARGET_").is_some_and(|target_key| {
-            target_key.ends_with("_LINKER") || target_key.ends_with("_RUSTFLAGS")
+            target_key.ends_with("_LINKER")
+                || target_key.ends_with("_RUSTFLAGS")
+                || target_key.ends_with("_RUNNER")
         })
 }
 
@@ -294,10 +306,68 @@ pub const LINK_ENV_KEYED: &[(&str, &str)] = &[
     ("_LINK_", "extra arguments appended to link.exe argv"),
 ];
 
+/// Whether `name` is an Apple-only SDK / deployment-target variable.
+#[must_use]
+pub fn is_apple_env_var(name: &str) -> bool {
+    APPLE_ENV_KEYED.iter().any(|(n, _)| *n == name)
+}
+
+/// Whether `triple` selects an Apple target (macOS / iOS / tvOS / watchOS / visionOS).
+#[must_use]
+pub fn triple_is_apple(triple: &str) -> bool {
+    let lower = triple.to_ascii_lowercase();
+    lower.contains("apple")
+        || lower.contains("darwin")
+        || lower.contains("macosx")
+        || lower.contains("ios")
+        || lower.contains("tvos")
+        || lower.contains("watchos")
+        || lower.contains("xros")
+}
+
+/// Extract the last explicit `--target` / `-target` triple from a compiler argv.
+#[must_use]
+pub fn argv_target_triple(args: &[String]) -> Option<&str> {
+    let mut target = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(arg, "--target" | "-target") {
+            if let Some(value) = args.get(i + 1) {
+                target = Some(value.as_str());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg
+            .strip_prefix("--target=")
+            .or_else(|| arg.strip_prefix("-target="))
+        {
+            if !value.is_empty() {
+                target = Some(value);
+            }
+        }
+        i += 1;
+    }
+    target
+}
+
+/// Whether `args` compiles for an Apple target given `host_is_apple`.
+#[must_use]
+pub fn argv_targets_apple_for_host(args: &[String], host_is_apple: bool) -> bool {
+    argv_target_triple(args).map_or(host_is_apple, triple_is_apple)
+}
+
+/// Whether `args` compiles for an Apple target on the current host.
+#[must_use]
+pub fn argv_targets_apple(args: &[String]) -> bool {
+    argv_targets_apple_for_host(args, cfg!(target_vendor = "apple"))
+}
+
 /// What a rustc invocation makes environment-sensitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RustcEnvFacts {
-    /// Target is Apple (or unknown, i.e. the host): Apple vars apply.
+    /// Target is Apple (or host is Apple when `--target` is omitted): Apple vars apply.
     pub apple: bool,
     /// A link step runs: linker vars apply.
     pub links: bool,
@@ -314,7 +384,7 @@ pub struct RustcEnvFacts {
 }
 
 impl RustcEnvFacts {
-    /// Derive the facts from parsed rustc arguments.
+    /// Derive the facts from parsed rustc arguments for the current host.
     #[must_use]
     pub fn from_parts<'a>(
         target: Option<&str>,
@@ -323,13 +393,14 @@ impl RustcEnvFacts {
         extern_paths: impl IntoIterator<Item = &'a str>,
         plain_rustc: bool,
     ) -> Self {
-        Self::from_parts_with_crate_name(
+        Self::from_parts_with_crate_name_for_host(
             target,
             crate_types,
             emit_types,
             extern_paths,
             plain_rustc,
             None,
+            cfg!(target_vendor = "apple"),
         )
     }
 
@@ -343,7 +414,52 @@ impl RustcEnvFacts {
         plain_rustc: bool,
         crate_name: Option<&str>,
     ) -> Self {
-        let apple = target.is_none_or(|t| t.contains("apple"));
+        Self::from_parts_with_crate_name_for_host(
+            target,
+            crate_types,
+            emit_types,
+            extern_paths,
+            plain_rustc,
+            crate_name,
+            cfg!(target_vendor = "apple"),
+        )
+    }
+
+    /// Derive the facts from parsed rustc arguments with an explicit
+    /// `host_is_apple` flag (`T1-1` / `BS-03` / `LINT-10`).
+    #[must_use]
+    pub fn from_parts_for_host<'a>(
+        target: Option<&str>,
+        crate_types: &[String],
+        emit_types: &[String],
+        extern_paths: impl IntoIterator<Item = &'a str>,
+        plain_rustc: bool,
+        host_is_apple: bool,
+    ) -> Self {
+        Self::from_parts_with_crate_name_for_host(
+            target,
+            crate_types,
+            emit_types,
+            extern_paths,
+            plain_rustc,
+            None,
+            host_is_apple,
+        )
+    }
+
+    /// Derive the facts from parsed rustc arguments including `--crate-name`
+    /// and an explicit `host_is_apple` flag.
+    #[must_use]
+    pub fn from_parts_with_crate_name_for_host<'a>(
+        target: Option<&str>,
+        crate_types: &[String],
+        emit_types: &[String],
+        extern_paths: impl IntoIterator<Item = &'a str>,
+        plain_rustc: bool,
+        crate_name: Option<&str>,
+        host_is_apple: bool,
+    ) -> Self {
+        let apple = target.map_or(host_is_apple, triple_is_apple);
         let output_links = crate_types.is_empty()
             || crate_types
                 .iter()
@@ -446,15 +562,23 @@ pub fn keyed_link_env(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
     out
 }
 
-/// Every variable any rustc invocation may key: the request fingerprint uses
-/// this superset because a finer fingerprint only costs a request-cache miss,
-/// while a coarser one would serve the wrong context.
+/// Every variable a rustc invocation may key on the current host.
 #[must_use]
 pub fn keyed_rustc_env_superset(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+    keyed_rustc_env_superset_for_host(env, cfg!(target_vendor = "apple"))
+}
+
+/// Every variable a rustc invocation may key, gating [`APPLE_ENV_KEYED`] on
+/// whether the target (or host when `--target` is omitted) is Apple (`T1-1`).
+#[must_use]
+pub fn keyed_rustc_env_superset_for_host(
+    env: &[(String, String)],
+    include_apple: bool,
+) -> Vec<(&'static str, &str)> {
     keyed_rustc_env(
         env,
         RustcEnvFacts {
-            apple: true,
+            apple: include_apple,
             links: true,
             build_script: true,
             may_read_env_untracked: false,
@@ -520,9 +644,23 @@ fn scope_tables(scope: CcEnvScope) -> [&'static [(&'static str, &'static str)]; 
 /// `Command::env` replacement). MSVC names match case-insensitively.
 #[must_use]
 pub fn keyed_cc_env(env: &[(String, String)], scope: CcEnvScope) -> Vec<(&'static str, &str)> {
+    keyed_cc_env_for_target(env, scope, true)
+}
+
+/// [`keyed_cc_env`] with explicit Apple-target gating (`BS-03`): omits
+/// `SDKROOT` and `*_DEPLOYMENT_TARGET` when `include_apple` is false.
+#[must_use]
+pub fn keyed_cc_env_for_target(
+    env: &[(String, String)],
+    scope: CcEnvScope,
+    include_apple: bool,
+) -> Vec<(&'static str, &str)> {
     let mut out = Vec::new();
     for table in scope_tables(scope) {
         collect(env, table, std::ptr::eq(table, MSVC_CC_ENV_KEYED), &mut out);
+    }
+    if !include_apple {
+        out.retain(|(name, _)| !is_apple_env_var(name));
     }
     out
 }
@@ -731,9 +869,46 @@ mod tests {
             )
         };
         assert!(f(Some("aarch64-apple-ios"), &["lib"], &[], &[]).apple);
-        assert!(
+        assert_eq!(
             f(None, &["lib"], &[], &[]).apple,
-            "unknown host may be Apple"
+            cfg!(target_vendor = "apple"),
+            "target=None follows host Apple status (T1-1 / BS-03)"
+        );
+        assert!(
+            !RustcEnvFacts::from_parts_for_host(
+                None,
+                &strs(&["lib"]),
+                &strs(&["dep-info"]),
+                [],
+                true,
+                false
+            )
+            .apple,
+            "non-Apple host with target=None must not key Apple env vars"
+        );
+        assert!(
+            RustcEnvFacts::from_parts_for_host(
+                None,
+                &strs(&["lib"]),
+                &strs(&["dep-info"]),
+                [],
+                true,
+                true
+            )
+            .apple,
+            "Apple host with target=None must key Apple env vars"
+        );
+        assert!(
+            RustcEnvFacts::from_parts_for_host(
+                Some("aarch64-apple-darwin"),
+                &strs(&["lib"]),
+                &strs(&["dep-info"]),
+                [],
+                true,
+                false,
+            )
+            .apple,
+            "explicit Apple cross-target on non-Apple host must key Apple env vars"
         );
         assert!(!f(Some("x86_64-pc-windows-msvc"), &["lib"], &[], &[]).apple);
         assert!(
@@ -786,7 +961,69 @@ mod tests {
             may_read_env_untracked: false,
         };
         assert_eq!(names(none), ["RUSTC_BOOTSTRAP"]);
-        assert_eq!(keyed_rustc_env_superset(&e), keyed_rustc_env(&e, all));
+        assert_eq!(
+            keyed_rustc_env_superset_for_host(&e, true),
+            keyed_rustc_env(&e, all)
+        );
+        assert_eq!(
+            keyed_rustc_env_superset_for_host(&e, false)
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>(),
+            ["RUSTC_BOOTSTRAP", "LIBRARY_PATH"]
+        );
+        assert_eq!(
+            keyed_rustc_env_superset(&e),
+            keyed_rustc_env_superset_for_host(&e, cfg!(target_vendor = "apple"))
+        );
+    }
+
+    #[test]
+    fn volatile_cargo_bin_and_runner_vars_are_not_conservatively_keyed() {
+        for var in [
+            "CARGO_BIN_EXE_soldr",
+            "CARGO_BIN_FILE_DEMO_demo",
+            "CARGO_CDYLIB_FILE_DEMO_demo",
+            "CARGO_STATICLIB_FILE_DEMO_demo",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+        ] {
+            assert!(is_volatile_cargo_env_var(var), "{var} must be volatile");
+            assert!(
+                !is_conservatively_keyed_cargo_env(var),
+                "{var} must not be conservatively keyed"
+            );
+        }
+    }
+
+    #[test]
+    fn cc_env_for_target_gates_apple_vars_off_apple_targets() {
+        let e = env(&[
+            ("CPATH", "/inc"),
+            ("SDKROOT", "/sdk/MacOSX14.5.sdk"),
+            ("MACOSX_DEPLOYMENT_TARGET", "14.0"),
+        ]);
+        assert_eq!(
+            keyed_cc_env_for_target(&e, CcEnvScope::Gnu, false),
+            vec![("CPATH", "/inc")]
+        );
+        assert_eq!(
+            keyed_cc_env_for_target(&e, CcEnvScope::Gnu, true),
+            vec![
+                ("CPATH", "/inc"),
+                ("SDKROOT", "/sdk/MacOSX14.5.sdk"),
+                ("MACOSX_DEPLOYMENT_TARGET", "14.0"),
+            ]
+        );
+        assert!(!argv_targets_apple_for_host(&strs(&["-c", "a.c"]), false));
+        assert!(argv_targets_apple_for_host(&strs(&["-c", "a.c"]), true));
+        assert!(argv_targets_apple_for_host(
+            &strs(&["--target=aarch64-apple-darwin", "-c", "a.c"]),
+            false
+        ));
+        assert!(!argv_targets_apple_for_host(
+            &strs(&["-target", "x86_64-unknown-linux-gnu", "-c", "a.c"]),
+            true
+        ));
     }
 
     #[test]

@@ -331,6 +331,11 @@ fn cargo_environment_is_part_of_the_dylint_input_hash() {
         );
     }
     for name in [
+        "CARGO_BIN_EXE_soldr",
+        "CARGO_BIN_FILE_DEMO_demo",
+        "CARGO_CDYLIB_FILE_DEMO_demo",
+        "CARGO_STATICLIB_FILE_DEMO_demo",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
         "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
         "CARGO_MANIFEST_DIR",
@@ -338,12 +343,63 @@ fn cargo_environment_is_part_of_the_dylint_input_hash() {
         "CARGO_TERM_COLOR",
         "CARGO_MAKEFLAGS",
         "DYLINT_DRIVER_PATH",
+        "DYLINT_HOME",
         "RUSTUP_HOME",
         "SOLDR_CACHE",
         "CI",
     ] {
         assert_eq!(base, hash_with(&[(name, "x")]), "{name} must not be hashed");
     }
+}
+
+/// forge-ci/soldr#5762 (T1-6): `DYLINT_HOME` points to a cache-root-local
+/// driver home, while the driver binary identity is already hashed separately.
+/// Distinct `DYLINT_HOME` paths must yield the same `ZCCACHE_DYLINT_CACHE_INPUT_HASH`.
+#[test]
+fn relocated_dylint_home_preserves_input_hash_with_identities() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = NormalizedPath::new(temp.path().join("dylint-driver"));
+    let library = temp.path().join("libfixture.so");
+    let args = vec![
+        "/toolchains/nightly/bin/rustc".to_string(),
+        "--crate-name".into(),
+        "fixture".into(),
+        "src/lib.rs".into(),
+    ];
+    let libs = serde_json::to_string(std::slice::from_ref(&library)).unwrap();
+    let driver_id = zccache_hash::hash_bytes(b"driver-bin");
+    let rustc_id = zccache_hash::hash_bytes(b"rustc-bin");
+    let lib_id = zccache_hash::hash_bytes(b"lint-lib");
+
+    let mut env_a = vec![
+        (DYLINT_LIBS_ENV.into(), libs.clone()),
+        ("DYLINT_HOME".into(), "/cache-root-a/dylint".into()),
+    ];
+    let mut env_b = vec![
+        (DYLINT_LIBS_ENV.into(), libs),
+        ("DYLINT_HOME".into(), "/cache-root-b/dylint".into()),
+    ];
+    super::super::prepare_dylint_cache_env_with_identities(
+        &driver,
+        &args,
+        temp.path(),
+        &mut env_a,
+        driver_id,
+        rustc_id,
+        |_| Ok(lib_id),
+    )
+    .unwrap();
+    super::super::prepare_dylint_cache_env_with_identities(
+        &driver,
+        &args,
+        temp.path(),
+        &mut env_b,
+        driver_id,
+        rustc_id,
+        |_| Ok(lib_id),
+    )
+    .unwrap();
+    assert_eq!(cache_input_hash(&env_a), cache_input_hash(&env_b));
 }
 
 /// forge-ci/soldr#4519: inner rustc identity and driver identity are already

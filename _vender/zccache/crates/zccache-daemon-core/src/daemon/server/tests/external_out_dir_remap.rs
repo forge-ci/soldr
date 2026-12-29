@@ -114,23 +114,48 @@ fn external_out_dir_remap_is_injected_and_keys_match_across_checkouts() {
 }
 
 #[test]
-fn external_out_dir_remap_skips_in_root_and_overlapping_user_remaps() {
+fn external_out_dir_remap_injects_in_root_cargo_out_dir_and_skips_overlapping_user_remaps() {
     let root = abs("/checkout");
     let root_norm = NormalizedPath::new(&root);
-    let inside = root.join("target/debug/build/gen-0123456789abcdef/out");
+    let inside_cargo = root.join("target/debug/build/gen-0123456789abcdef/out");
+    let inside_non_cargo = root.join("target/custom-out");
     let outside = abs("/ext/debug/build/gen-0123456789abcdef/out");
 
+    // `T1-4`: in-root Cargo OUT_DIR MUST ALSO receive the canonical OUT_DIR
+    // remap AFTER `<WT>=.`, so `target/debug` and `target/lint-targets/<lane>`
+    // emit identical remapped paths.
     let args = effective_compile_args(
         Vec::new(),
         Path::new("rustc"),
         &root,
         Some(&root_norm),
-        Some(&env_with_out_dir(&inside)),
+        Some(&env_with_out_dir(&inside_cargo)),
     );
     assert_eq!(
-        remap_values(&args).len(),
+        remap_values(&args),
+        [
+            format!("{}=.", root.display()).as_str(),
+            format!(
+                "{}=/zccache-out-dir/build/gen-0123456789abcdef/out",
+                inside_cargo.display()
+            )
+            .as_str(),
+        ],
+        "in-root Cargo OUT_DIR must inject OUT_DIR remap after root remap: {args:?}"
+    );
+
+    // Non-Cargo in-root OUT_DIR keeps only the root remap.
+    let args_non_cargo = effective_compile_args(
+        Vec::new(),
+        Path::new("rustc"),
+        &root,
+        Some(&root_norm),
+        Some(&env_with_out_dir(&inside_non_cargo)),
+    );
+    assert_eq!(
+        remap_values(&args_non_cargo).len(),
         1,
-        "in-root OUT_DIR is covered: {args:?}"
+        "non-Cargo in-root OUT_DIR gets only the root remap: {args_non_cargo:?}"
     );
 
     for user in [abs("/ext"), outside.clone(), outside.join("nested")] {
@@ -222,11 +247,13 @@ fn build_script_out_dir_root_preserves_worktree_for_worktree_c_source_into_exter
         "-c".to_string(),
         "native/checksum.c".to_string(),
     ];
+    // `BS-05`: dual-root C/C++ normalization keeps `worktree_root` even when
+    // reading headers from an external Cargo `OUT_DIR`, so BOTH the worktree
+    // source AND `-I <OUT_DIR>/include` normalize across checkouts.
     assert_eq!(
-        build_script_out_dir_root(cc, &ws, &with_out_dir_include, Some(&env), Some(&root))
-            .as_deref(),
-        Some(out_dir.as_path()),
-        "worktree C source that also reads headers from external OUT_DIR keeps OUT_DIR root"
+        build_script_out_dir_root(cc, &ws, &with_out_dir_include, Some(&env), Some(&root)),
+        None,
+        "worktree C source with external Cargo OUT_DIR include must keep worktree root (BS-05)"
     );
 
     let registry_source = vec![
@@ -242,5 +269,113 @@ fn build_script_out_dir_root_preserves_worktree_for_worktree_c_source_into_exter
         build_script_out_dir_root(cc, &ws, &registry_source, Some(&env), Some(&root)).as_deref(),
         Some(out_dir.as_path()),
         "registry C source writing into external OUT_DIR keeps OUT_DIR root"
+    );
+}
+
+/// `T1-4`: in-worktree `target/debug/.../out`, `target/lint-targets/<lane>/.../out`,
+/// and external `/ext-*/.../out` produce identical remapped request fingerprints
+/// and identical rustc `ArtifactKey`s.
+#[test]
+fn in_tree_lint_lane_and_debug_out_dirs_share_remap_fingerprint_and_artifact_key() {
+    let root_a = abs("/wt-a");
+    let root_b = abs("/wt-b");
+    let out_debug = root_a.join("target/debug/build/demo/0123456789abcdef/out");
+    let out_lint =
+        root_a.join("target/lint-targets/clippy-linux/debug/build/demo/0123456789abcdef/out");
+    let out_ext = abs("/ext-b/debug/build/demo/0123456789abcdef/out");
+
+    let run = |root: &Path, out_dir: &Path| {
+        let env = env_with_out_dir(out_dir);
+        let args = effective_compile_args(
+            vec!["src/lib.rs".to_string()],
+            Path::new("rustc"),
+            root,
+            Some(&NormalizedPath::new(root)),
+            Some(&env),
+        );
+        let fp = request_fingerprint(Path::new("rustc"), &args, root, Some(root), None);
+        let ck = ContextKey::from_raw([0x14; 32]);
+        let ak = crate::depgraph::context::compute_rustc_artifact_key_with_root(
+            &ck,
+            &mut [
+                (
+                    NormalizedPath::new(root.join("src/lib.rs")),
+                    crate::hash::hash_bytes(b"src"),
+                ),
+                (
+                    NormalizedPath::new(out_dir.join("gen.rs")),
+                    crate::hash::hash_bytes(b"gen"),
+                ),
+            ],
+            &mut Vec::new(),
+            Some(root),
+        );
+        (fp, ak)
+    };
+
+    let (fp_debug, ak_debug) = run(&root_a, &out_debug);
+    let (fp_lint, ak_lint) = run(&root_a, &out_lint);
+    let (fp_ext, ak_ext) = run(&root_b, &out_ext);
+    assert_eq!(fp_debug, fp_lint);
+    assert_eq!(fp_debug, fp_ext);
+    assert_eq!(ak_debug, ak_lint);
+    assert_eq!(ak_debug, ak_ext);
+}
+
+/// `BS-05`: dual-root C/C++ prefix maps and request fingerprints match across
+/// sibling worktrees and distinct Cargo build-script hashes for BOTH in-tree
+/// and external `OUT_DIR`s.
+#[test]
+fn dual_root_cc_injects_both_prefix_maps_and_matches_across_worktrees_and_hashes() {
+    let cc = Path::new("/usr/bin/clang");
+    let check_pair = |root_a: PathBuf, out_a: PathBuf, root_b: PathBuf, out_b: PathBuf| {
+        let make = |root: &Path, out_dir: &Path| {
+            let env = env_with_out_dir(out_dir);
+            let raw = vec![
+                "-O2".to_string(),
+                format!("-I{}", out_dir.join("gen").display()),
+                "-o".to_string(),
+                out_dir.join("foo.o").to_string_lossy().into_owned(),
+                "-c".to_string(),
+                root.join("native/foo.c").to_string_lossy().into_owned(),
+            ];
+            let effective =
+                effective_compile_args(raw, cc, root, Some(&NormalizedPath::new(root)), Some(&env));
+            let root_map = format!("-ffile-prefix-map={}=.", root.display());
+            let out_map = format!(
+                "-ffile-prefix-map={}={OUT_DIR_REMAP_TOKEN}",
+                out_dir.display()
+            );
+            let root_idx = effective
+                .iter()
+                .position(|a| a == &root_map)
+                .expect("worktree root prefix map must be injected");
+            let out_idx = effective
+                .iter()
+                .position(|a| a == &out_map)
+                .expect("OUT_DIR prefix map must be injected");
+            assert!(
+                out_idx > root_idx,
+                "OUT_DIR prefix map must come after worktree root prefix map: {effective:?}"
+            );
+            request_fingerprint(cc, &effective, root, Some(root), Some(&env))
+        };
+        assert_eq!(make(&root_a, &out_a), make(&root_b, &out_b));
+    };
+
+    // 1. In-tree OUT_DIR across sibling worktrees and different build-script hashes.
+    check_pair(
+        abs("/wt-a"),
+        abs("/wt-a/target/debug/build/obs-c-oracle/1111111111111111/out"),
+        abs("/wt-b"),
+        abs("/wt-b/target/lint-targets/clippy/debug/build/obs-c-oracle/2222222222222222/out"),
+    );
+
+    // 2. External OUT_DIR across sibling worktrees and different build-script hashes.
+    check_pair(
+        abs("/wt-a"),
+        abs("/ext-a/release/build/obs-c-oracle-1111111111111111/out"),
+        abs("/wt-b"),
+        abs("/ext-b/release/build/obs-c-oracle-2222222222222222/out"),
     );
 }

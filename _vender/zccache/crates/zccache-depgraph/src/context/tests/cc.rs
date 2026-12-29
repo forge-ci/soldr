@@ -813,3 +813,99 @@ fn compute_artifact_key_normalized_with_root_matches_closure() {
          project-local + system-header inputs",
     );
 }
+
+/// `BS-03`: C/C++ context keys ignore `zccache:env:SDKROOT=...` on non-Apple
+/// targets/hosts, while keeping it when targeting Apple (`--target=*apple*`).
+#[test]
+fn cxx_context_key_gates_apple_env_flags_by_target() {
+    let mut base = make_context("/proj/src/main.c", &[], &[]);
+    let mut with_sdk = base.clone();
+    with_sdk.flags = vec!["zccache:env:SDKROOT=/sdk/MacOSX14.5.sdk".to_string()];
+
+    if cfg!(target_vendor = "apple") {
+        assert_ne!(base.context_key(), with_sdk.context_key());
+    } else {
+        assert_eq!(
+            base.context_key(),
+            with_sdk.context_key(),
+            "Linux/Windows host C compile must ignore SDKROOT"
+        );
+    }
+
+    // Explicit Apple cross-target must keep SDKROOT even on Linux/Windows.
+    base.flags = vec!["--target=aarch64-apple-darwin".to_string()];
+    with_sdk.flags = vec![
+        "--target=aarch64-apple-darwin".to_string(),
+        "zccache:env:SDKROOT=/sdk/MacOSX14.5.sdk".to_string(),
+    ];
+    assert_ne!(base.context_key(), with_sdk.context_key());
+}
+
+/// `BS-05`: dual-root C/C++ normalization normalizes BOTH worktree sources
+/// under `key_root` AND Cargo `OUT_DIR` include paths/prefix-maps across
+/// sibling worktrees, target dirs, and distinct build-script unit hashes.
+#[test]
+fn cxx_dual_root_normalizes_worktree_and_cargo_out_dir_includes() {
+    let make_dual_ctx = |wt: &str, out_dir: &str| {
+        let mut ctx = make_context(
+            &format!("{wt}/rust/obs-c-oracle/oracle/foo.c"),
+            &[&format!("{out_dir}/obs-nvenc-extract")],
+            &[],
+        );
+        ctx.flags = vec![
+            format!("-ffile-prefix-map={wt}=."),
+            format!("-ffile-prefix-map={out_dir}=/zccache-out-dir"),
+        ];
+        ctx
+    };
+
+    let ctx_a = make_dual_ctx(
+        "/wt-a",
+        "/wt-a/target/debug/build/obs-c-oracle/3d0b0c54b70eea31/out",
+    );
+    let ctx_b = make_dual_ctx(
+        "/wt-b",
+        "/wt-b/target/lint-targets/clippy/debug/build/obs-c-oracle/df5afc28f53a1aea/out",
+    );
+    let ctx_ext = make_dual_ctx(
+        "/wt-c",
+        "/ext-target/release/build/obs-c-oracle-0123456789abcdef/out",
+    );
+
+    let key_a = compute_context_key(&ctx_a, Some(Path::new("/wt-a")), None);
+    let key_b = compute_context_key(&ctx_b, Some(Path::new("/wt-b")), None);
+    let key_ext = compute_context_key(&ctx_ext, Some(Path::new("/wt-c")), None);
+    assert_eq!(key_a, key_b, "in-tree sibling worktrees + different hashes");
+    assert_eq!(key_a, key_ext, "in-tree vs external target dir");
+
+    let src_h = zccache_hash::hash_bytes(b"int x = 1;");
+    let hdr_h = zccache_hash::hash_bytes(b"#define Y 2");
+    let mut files_a = vec![
+        (
+            NormalizedPath::from("/wt-a/rust/obs-c-oracle/oracle/foo.c"),
+            src_h,
+        ),
+        (
+            NormalizedPath::from(
+                "/wt-a/target/debug/build/obs-c-oracle/3d0b0c54b70eea31/out/obs-nvenc-extract/gen.h",
+            ),
+            hdr_h,
+        ),
+    ];
+    let mut files_ext = vec![
+        (
+            NormalizedPath::from("/wt-c/rust/obs-c-oracle/oracle/foo.c"),
+            src_h,
+        ),
+        (
+            NormalizedPath::from(
+                "/ext-target/release/build/obs-c-oracle-0123456789abcdef/out/obs-nvenc-extract/gen.h",
+            ),
+            hdr_h,
+        ),
+    ];
+    assert_eq!(
+        compute_artifact_key(&key_a, &mut files_a, Some(Path::new("/wt-a"))),
+        compute_artifact_key(&key_ext, &mut files_ext, Some(Path::new("/wt-c"))),
+    );
+}
