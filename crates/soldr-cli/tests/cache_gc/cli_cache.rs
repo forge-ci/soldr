@@ -715,7 +715,8 @@ fn report_and_shutdown_use_the_session_of_a_build_with_split_cache_roots() {
     fs::create_dir_all(&caller_dir).expect("create caller zccache dir");
     fs::write(
         project.join("Cargo.toml"),
-        "[package]\nname = \"split-roots\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        "[package]\nname = \"split-roots\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n[workspace]\n",
     )
     .expect("write manifest");
     fs::write(
@@ -731,6 +732,13 @@ fn report_and_shutdown_use_the_session_of_a_build_with_split_cache_roots() {
             .args(args)
             .current_dir(cwd)
             .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_root)
+            // Anchor toolchain_store under the fixture root so daemon
+            // maintenance never scans/hardlinks host RUSTUP_HOME (soldr#4663).
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrToolchainStore,
+                soldr_root.join("toolchain-store"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
             .env_key(soldr_cli::core::EnvKey::ZccacheCacheDir, &caller_dir)
             .env_key(soldr_cli::core::EnvKey::NoColor, "1")
             .output()

@@ -211,6 +211,9 @@ impl InstallCtx<'_> {
                 .env_key(soldr_cli::core::EnvKey::RustupHome, &destination)
                 .env_key(soldr_cli::core::EnvKey::RustupDistServer, server)
                 .env_key(soldr_cli::core::EnvKey::SoldrDownloadMirror, server)
+                .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+                .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+                .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
                 .env_remove_key(soldr_cli::core::EnvKey::SoldrToolchainLower)
                 .env_remove_key(soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall)
                 .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain),
@@ -246,6 +249,39 @@ fn damage_cached_rustfmt(path: &Path) {
     fs::set_permissions(path, mode).unwrap();
 }
 
+fn cached_rustfmt_path(entry: &Path) -> std::path::PathBuf {
+    entry
+        .join("tree/toolchains")
+        .join(format!("{VERSION}-{HOST}"))
+        .join("bin/rustfmt")
+}
+
+fn prepare_recovery_caches(
+    fixture_dir: &Path,
+    cache: &Path,
+    entry: &Path,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let cache_missing = fixture_dir.join("trees-missing");
+    copy_dir_writable(cache, &cache_missing);
+    let missing_rustfmt =
+        cached_rustfmt_path(&cache_missing.join("v1").join(entry.file_name().unwrap()));
+    fs::remove_file(&missing_rustfmt).unwrap();
+
+    let rustfmt = cached_rustfmt_path(entry);
+    damage_cached_rustfmt(&rustfmt);
+
+    // Give the failed-checksum install its own copy of the damaged cache so
+    // `failed`, `repair`, and `missing` can run concurrently.
+    let cache_failed = fixture_dir.join("trees-failed");
+    copy_dir_writable(cache, &cache_failed);
+    (rustfmt, cache_missing, missing_rustfmt, cache_failed)
+}
+
 #[test]
 fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     if !soldr_cli::fetch::rustup_init::rustup_init_host_triple().is_ok_and(|triple| triple == HOST)
@@ -255,9 +291,11 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     let rustup = soldr_cli::fetch::discover_rustup(&soldr_cli::core::SoldrPaths::new().unwrap())
         .expect("the Rust test toolchain needs rustup");
     let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let base = fixture.path().join("soldr");
-    let cache = fixture.path().join("trees");
-    let workspace = fixture.path().join("workspace");
+    let (base, cache, workspace) = (
+        fixture.path().join("soldr"),
+        fixture.path().join("trees"),
+        fixture.path().join("workspace"),
+    );
     fs::create_dir_all(&workspace).unwrap();
     fs::write(
         workspace.join("rust-toolchain.toml"),
@@ -268,14 +306,21 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     .unwrap();
 
     let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
-    let archives = Arc::new(AtomicUsize::new(0));
-    let corrupt_response = Arc::new(AtomicBool::new(false));
+    let (archives, corrupt_archives, clean_archives) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
     let mirror = counting_mirror(
         &runtime,
         Arc::clone(&archives),
-        Arc::clone(&corrupt_response),
+        Arc::new(AtomicBool::new(false)),
     );
-    let clean_archives = Arc::new(AtomicUsize::new(0));
+    let corrupt_mirror = counting_mirror(
+        &runtime,
+        Arc::clone(&corrupt_archives),
+        Arc::new(AtomicBool::new(true)),
+    );
     let clean_mirror = counting_mirror(
         &runtime,
         Arc::clone(&clean_archives),
@@ -287,60 +332,54 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
         rustup: &rustup,
     };
 
-    let (rustfmt, cache_missing, missing_rustfmt, after_failed) = std::thread::scope(|scope| {
-        let cross_device_handle = scope.spawn(|| {
-            assert_cross_device_cache_fallback(fixture.path(), |cd_cache| {
-                let before = clean_archives.load(Ordering::Relaxed);
-                ctx.run("cross-device", true, cd_cache, &clean_mirror);
-                assert_eq!(clean_archives.load(Ordering::Relaxed) - before, 5);
+    let (previous, rustfmt, cache_missing, missing_rustfmt, cache_failed, after_warm) =
+        std::thread::scope(|scope| {
+            let cross_device_handle = scope.spawn(|| {
+                assert_cross_device_cache_fallback(fixture.path(), |cd_cache| {
+                    let before = clean_archives.load(Ordering::Relaxed);
+                    ctx.run("cross-device", true, cd_cache, &clean_mirror);
+                    assert_eq!(clean_archives.load(Ordering::Relaxed) - before, 5);
+                });
             });
+
+            let previous = ctx.run("cold", true, &cache, &mirror);
+            let cold = archives.load(Ordering::Relaxed);
+            assert_eq!(cold, 5, "one request per component on a cold install");
+            ctx.run("warm", true, &cache, &mirror);
+            assert_eq!(archives.load(Ordering::Relaxed), cold);
+
+            let entry = assert_warm_cache(&cache);
+            assert_cached_lower(&entry, &cache, &base, &workspace);
+            assert_eq!(archives.load(Ordering::Relaxed), cold);
+
+            let (rustfmt, cache_missing, missing_rustfmt, cache_failed) =
+                prepare_recovery_caches(fixture.path(), &cache, &entry);
+            let after_warm = archives.load(Ordering::Relaxed);
+            cross_device_handle
+                .join()
+                .expect("cross-device fallback panicked");
+            (
+                previous,
+                rustfmt,
+                cache_missing,
+                missing_rustfmt,
+                cache_failed,
+                after_warm,
+            )
         });
 
-        let previous = ctx.run("cold", true, &cache, &mirror);
-        let cold = archives.load(Ordering::Relaxed);
-        assert_eq!(cold, 5, "one request per component on a cold install");
-        ctx.run("warm", true, &cache, &mirror);
-        assert_eq!(archives.load(Ordering::Relaxed), cold);
-
-        let entry = assert_warm_cache(&cache);
-        assert_cached_lower(&entry, &cache, &base, &workspace);
-        assert_eq!(archives.load(Ordering::Relaxed), cold);
-
-        let cache_missing = fixture.path().join("trees-missing");
-        copy_dir_writable(&cache, &cache_missing);
-        let missing_rustfmt = cache_missing
-            .join("v1")
-            .join(entry.file_name().unwrap())
-            .join("tree/toolchains")
-            .join(format!("{VERSION}-{HOST}"))
-            .join("bin/rustfmt");
-        fs::remove_file(&missing_rustfmt).unwrap();
-
-        let rustfmt = entry
-            .join("tree/toolchains")
-            .join(format!("{VERSION}-{HOST}"))
-            .join("bin/rustfmt");
-        damage_cached_rustfmt(&rustfmt);
-
-        corrupt_response.store(true, Ordering::Relaxed);
-        ctx.run("failed", false, &cache, &mirror);
-        assert_eq!(fs::read(previous.join("bin/rustfmt")).unwrap(), RUSTC);
-
-        corrupt_response.store(false, Ordering::Relaxed);
-        let after_failed = archives.load(Ordering::Relaxed);
-        cross_device_handle
-            .join()
-            .expect("cross-device fallback panicked");
-        (rustfmt, cache_missing, missing_rustfmt, after_failed)
-    });
-
     std::thread::scope(|scope| {
+        let failed_handle = scope.spawn(|| {
+            ctx.run("failed", false, &cache_failed, &corrupt_mirror);
+            assert_eq!(fs::read(previous.join("bin/rustfmt")).unwrap(), RUSTC);
+        });
         let repair_handle = scope.spawn(|| ctx.run("repair", true, &cache, &mirror));
         let missing_handle = scope.spawn(|| ctx.run("missing", true, &cache_missing, &mirror));
+        failed_handle.join().expect("failed install panicked");
         repair_handle.join().expect("repair install panicked");
         missing_handle.join().expect("missing install panicked");
     });
-    assert_eq!(archives.load(Ordering::Relaxed) - after_failed, 10);
+    assert_eq!(archives.load(Ordering::Relaxed) - after_warm, 10);
     assert_eq!(fs::read(&rustfmt).unwrap(), RUSTC);
     assert_eq!(fs::read(&missing_rustfmt).unwrap(), RUSTC);
 }
@@ -361,6 +400,9 @@ fn assert_cached_lower(entry: &Path, cache: &Path, base: &Path, workspace: &Path
                 "1",
             )
             .env_key(soldr_cli::core::EnvKey::RustupHome, &private_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+            .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
             .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin)
             .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain),
         std::time::Duration::from_secs(60),

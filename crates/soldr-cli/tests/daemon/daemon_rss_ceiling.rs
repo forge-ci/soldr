@@ -351,6 +351,13 @@ fn run_soldr_build_with_ceiling(
     cmd.args(args)
         .current_dir(current_dir)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            cache_root.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .env_key(soldr_cli::core::EnvKey::Home, home_root)
         .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
         .env_key(

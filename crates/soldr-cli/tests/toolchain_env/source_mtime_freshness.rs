@@ -38,7 +38,9 @@ fn create_workspace(ws: &Path) -> bool {
     std::fs::create_dir_all(ws.join("src")).unwrap();
     std::fs::write(
         ws.join("Cargo.toml"),
-        "[package]\nname = \"mtime-freshness-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"mtime-freshness-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [profile.dev]\ndebug = false\nincremental = false\n\n\
+         [profile.dev.build-override]\ndebug = false\nincremental = false\n",
     )
     .unwrap();
     // No rerun-if-changed directives: Cargo scans the whole package, as obs-util does.

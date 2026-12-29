@@ -289,6 +289,10 @@ name = "restart_warmth_fixture"
 version = "0.1.0"
 edition = "2021"
 
+[profile.dev]
+debug = false
+incremental = false
+
 "#,
     )
     .expect("write Cargo.toml");
@@ -323,6 +327,13 @@ fn soldr_cargo_check(
         .args(["cargo", "check"])
         .current_dir(worktree)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &guard.cache_dir)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            guard.cache_dir.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .env_key(soldr_cli::core::EnvKey::Home, &guard.home_dir)
         .env_key(soldr_cli::core::EnvKey::Userprofile, &guard.home_dir)
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir);
@@ -647,7 +658,10 @@ fn create_many_unit_workspace(dir: &Path, count: usize) {
     .expect("root main");
     fs::write(
         dir.join("Cargo.toml"),
-        format!("[workspace]\nmembers = [\n{members}    \"root\",\n]\nresolver = \"2\"\n"),
+        format!(
+            "[workspace]\nmembers = [\n{members}    \"root\",\n]\nresolver = \"2\"\n\n\
+             [profile.dev]\ndebug = false\nincremental = false\n"
+        ),
     )
     .expect("workspace manifest");
 }

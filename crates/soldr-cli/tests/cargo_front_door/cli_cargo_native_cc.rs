@@ -156,6 +156,14 @@ name = "native_cc_probe"
 version = "0.0.1"
 edition = "2021"
 
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.dev.build-override]
+debug = false
+incremental = false
+
 [lib]
 path = "src/lib.rs"
 "#,
@@ -203,12 +211,18 @@ fn run_soldr_cargo_build(
     env_overrides: &[(soldr_cli::core::EnvKey, &str)],
 ) -> std::process::Output {
     let _guard = soldr_cargo_build_lock();
-    let mut cmd = Command::new(soldr_bin());
+    let cache_dir = unique_cache_dir();
+    let mut cmd = common::isolated_soldr_command();
     cmd.current_dir(project);
     remove_inherited_native_cache_env(&mut cmd);
     // Hermetic cache root per test. Cacheable work remains on Soldr's normal
     // embedded-daemon route; no external zccache test executable is used.
-    cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, unique_cache_dir());
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_dir);
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrToolchainStore,
+        cache_dir.join("toolchain-store"),
+    );
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1");
     cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheLifecycle, "job");
     cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
     cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
