@@ -125,7 +125,7 @@ fn plan_selects_pyrighter_by_default_with_and_without_pyproject() {
             "run",
             "--isolated",
             "--from",
-            "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+            "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
             "pyrighter",
             "--threads",
             &basedpyright_threads().to_string(),
@@ -155,7 +155,7 @@ fn plan_selects_pyrighter_by_default_with_and_without_pyproject() {
             "run",
             "--isolated",
             "--from",
-            "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+            "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
             "--with",
             "types-PyYAML",
             "pyrighter",
@@ -318,12 +318,12 @@ fn plan_pyrighter_supports_pypi_source_and_custom_wheel_url() {
     let uv = UvTool::new(UvOptions::default());
 
     let pypi_cfg = PyrighterLintConfig {
-        version: "0.3.0".into(),
+        version: "0.4.0".into(),
         source: PyrighterSource::Pypi,
         ..PyrighterLintConfig::default()
     };
     let pypi_args = plan_pyrighter_args(&uv, root.path(), &pypi_cfg, &[]).expect("pypi args");
-    assert!(pypi_args.contains(&"pyrighter==0.3.0".to_owned()));
+    assert!(pypi_args.contains(&"pyrighter==0.4.0".to_owned()));
 
     let bad_url_cfg = PyrighterLintConfig {
         url: Some("http://insecure.example/pyrighter.whl".into()),

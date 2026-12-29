@@ -234,9 +234,9 @@ PYTHON_LINT_CHECKS = (
         (
             *PY,
             "--with",
-            # pyrighter 0.3.0 fixes the upstream pyright 1.1.414 dot-dir include
-            # regression (forge-ci/pyrighter#9) and enforces anti-hazard typing rules.
-            "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+            # pyrighter 0.4.0 enforces opt-out-only anti-hazard rules (KeyboardInterrupt,
+            # subprocess encoding, CLI space-join, test reload, LOC) and fixes --threads hangs.
+            "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
             "--with",
             "pytest>=8.0",
             "--with",

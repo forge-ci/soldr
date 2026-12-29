@@ -76,7 +76,7 @@ PROMOTED_STRICT_MODULES = (
 _PYRIGHT_STRICT_COMMENT_RE = re.compile(r"^#\s*pyright:\s*strict(?:\b|,)")
 
 
-PYRIGHTER_WHEEL_URL = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl"
+PYRIGHTER_WHEEL_URL = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl"
 
 
 def _basedpyright_cmd(*extra: str) -> list[str]:

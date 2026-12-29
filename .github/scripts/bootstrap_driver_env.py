@@ -118,6 +118,8 @@ def _default_run_cmd(argv: list[str]) -> subprocess.CompletedProcess[str]:
             stdout=stdout_file,
             stderr=stderr_file,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         stdout_file.seek(0)
