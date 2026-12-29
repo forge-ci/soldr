@@ -12,15 +12,11 @@ fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
     reason = "only lint/cargo commands set SOLDR_LINT_PRIORITY"
 )]
 fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
-    // #1364: a truthy `ZCCACHE_DISABLE` acts like `--no-cache` so the
-    // standard zccache kill-switch actually bypasses the wrapper/daemon.
     // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
     // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
     // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
     let flags = DispatchFlags::from_flags(
-        !cli.no_cache
-            && !cargo_front_door::zccache_disable_requested()
-            && crate::cache_lib::cache_enabled_in_current_process(),
+        !cli.no_cache && crate::cache_lib::cache_enabled_in_current_process(),
         cli.trust_inherited_soldr_env,
     );
     let priority = match &cli.command {
@@ -66,6 +62,7 @@ fn try_dispatch_pure_sync_command(
     command: Commands,
     flags: DispatchFlags,
 ) -> Result<Option<Commands>, SoldrError> {
+    cargo_front_door::reject_banned_zccache_disable()?;
     let handled = match command {
         Commands::Save(args) => guarded_exit(save_load::run_save(args)),
         Commands::Hydrate(args) => guarded_exit(save_load::run_load(args)),

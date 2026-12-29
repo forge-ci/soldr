@@ -126,7 +126,6 @@ fn run_outer_build(
         .args(["--no-cache", "cargo", "build"])
         .current_dir(workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         // Keep Cargo in the group that spawn_tracked terminates on timeout.
         .env_key(

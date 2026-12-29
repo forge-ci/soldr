@@ -67,7 +67,8 @@ fn debug_build_records_the_direct_child_and_a_descendant() {
         .current_dir(&cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .output()
         .expect("failed to run soldr --debug cargo build with the fake cargo");
 
@@ -166,7 +167,8 @@ fn without_debug_the_observed_path_is_not_used() {
         .current_dir(&cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .output()
         .expect("failed to run plain soldr cargo build with the fake cargo");
 

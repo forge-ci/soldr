@@ -1,17 +1,10 @@
-//! Visibility and concurrency capping for explicit `ZCCACHE_DISABLE=1` bypasses (soldr#4203).
+//! Visibility and historical rollup for recorded cache-bypass sessions (soldr#4203).
 //!
-//! When a caller sets `ZCCACHE_DISABLE=1`, compiles skip both the cache and the
-//! daemon's admission semaphore. Without a front-door cap, each bypassed build
-//! fans out to Cargo's full logical-CPU count and can overload a shared host.
-//! This module:
-//! 1. Caps Cargo's `-j` / `CARGO_BUILD_JOBS` to the configured compile slots
-//!    (`core::jobs::resolve_compile_jobs`) so a bypassed build stays within the
-//!    host budget.
-//! 2. Emits a concise one-line warning on stderr so bypasses never run silently.
-//! 3. Appends a JSONL record under `<root>/logs/cache-bypasses.jsonl` and rolls
-//!    it up into `soldr status`.
+//! Setting the legacy cache kill-switch is now hard-banned in soldr
+//! (forge-ci/soldr#5769). This module retains the concurrency-cap helpers and
+//! historical `<root>/logs/cache-bypasses.jsonl` reader so `soldr status`
+//! continues to surface any legacy bypass records on disk.
 
-use soldr_core::core::CommandEnvExt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,7 +44,7 @@ pub fn bypass_log_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join("logs").join(BYPASS_LOG_FILENAME)
 }
 
-/// Resolve the compile-slot budget that governs a `ZCCACHE_DISABLE=1` run.
+/// Resolve the compile-slot budget for an uncached run.
 pub fn resolve_bypass_slot_budget(paths: &SoldrPaths) -> ResolvedJobs {
     let config_limit = SoldrConfig::load(&paths.config_file)
         .ok()
@@ -141,47 +134,19 @@ pub fn cap_cargo_jobs_args(args: &[String], max_slots: usize) -> Vec<String> {
     out
 }
 
-/// Format the one-line warning emitted on stderr when `ZCCACHE_DISABLE=1` is set.
+/// Format a one-line warning emitted on stderr when a cache bypass is recorded.
 #[must_use]
 pub fn format_bypass_warning(budget: ResolvedJobs, capped: bool) -> String {
     if capped {
         format!(
-            "soldr warning: ZCCACHE_DISABLE=1 bypasses the compile cache; \
+            "soldr warning: compile cache bypass requested; \
              capping Cargo concurrency to {} slot(s) (source: {})",
             budget.jobs,
             budget.source.describe(),
         )
     } else {
-        "soldr warning: ZCCACHE_DISABLE=1 bypasses the compile cache for this invocation"
-            .to_string()
+        "soldr warning: compile cache bypass requested for this invocation".to_string()
     }
-}
-
-/// Apply the concurrency cap, emit the one-line visibility warning, and record
-/// the bypass session for `soldr status`.
-pub fn enforce_and_record_zccache_disable(
-    command: &mut std::process::Command,
-    paths: &SoldrPaths,
-    subcommand: Option<&str>,
-    build_like_cargo: bool,
-) -> ResolvedJobs {
-    let budget = resolve_bypass_slot_budget(paths);
-    let existing_env = soldr_core::core::EnvKey::CargoBuildJobs.var().ok();
-    if build_like_cargo {
-        if let Some(cap) = capped_cargo_build_jobs_env(existing_env.as_deref(), budget.jobs) {
-            command.env_key(soldr_core::core::EnvKey::CargoBuildJobs, cap.to_string());
-        }
-    }
-    if !crate::core::quiet::diagnostics_suppressed() {
-        eprintln!("{}", format_bypass_warning(budget, build_like_cargo));
-    }
-    let _ = record_bypass(
-        &bypass_log_path(paths),
-        "ZCCACHE_DISABLE=1",
-        subcommand,
-        build_like_cargo.then_some(budget.jobs),
-    );
-    budget
 }
 
 /// Append one JSONL bypass event. Best-effort: callers ignore errors so logging
@@ -233,7 +198,7 @@ pub fn summarize(jsonl: &str, max_recent: usize) -> BypassRollup {
         let reason = value
             .get("reason")
             .and_then(|v| v.as_str())
-            .unwrap_or("ZCCACHE_DISABLE=1")
+            .unwrap_or("legacy_cache_bypass")
             .to_string();
         let subcommand = value
             .get("subcommand")
@@ -332,13 +297,13 @@ mod tests {
     }
 
     #[test]
-    fn bypass_warning_names_disable_and_slot_cap() {
+    fn bypass_warning_names_bypass_and_slot_cap() {
         let budget = ResolvedJobs {
             jobs: 8,
             source: JobsSource::SoldrJobsEnv,
         };
         let line = format_bypass_warning(budget, true);
-        assert!(line.contains("ZCCACHE_DISABLE=1"), "{line}");
+        assert!(line.contains("compile cache bypass"), "{line}");
         assert!(line.contains("8 slot(s)"), "{line}");
         assert_eq!(line.lines().count(), 1);
     }
@@ -355,14 +320,14 @@ mod tests {
 
         record_bypass(
             &bypass_log_path(&paths),
-            "ZCCACHE_DISABLE=1",
+            "legacy_cache_bypass",
             Some("build"),
             Some(6),
         )
         .unwrap();
         let rollup = collect(&paths, STATUS_RECENT_LIMIT);
         assert_eq!(rollup.total, 1);
-        assert_eq!(rollup.recent[0].reason, "ZCCACHE_DISABLE=1");
+        assert_eq!(rollup.recent[0].reason, "legacy_cache_bypass");
         assert_eq!(rollup.recent[0].subcommand.as_deref(), Some("build"));
         assert_eq!(rollup.recent[0].jobs_cap, Some(6));
 
@@ -372,7 +337,7 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("ZCCACHE_DISABLE=1 (build, capped to -j6)"),
+            rendered.contains("legacy_cache_bypass (build, capped to -j6)"),
             "{rendered}"
         );
     }

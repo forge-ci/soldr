@@ -98,6 +98,17 @@ ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 ADMIN_MERGE_OVERRIDE_ENV = "SOLDR_ALLOW_ADMIN_MERGE"
 RED_PIPELINE_OVERRIDE_ENV = "SOLDR_PUSH_ALLOW_RED_MAIN"
+BANNED_CACHE_DISABLE_ENV = "ZCCACHE_DISABLE"
+BANNED_CACHE_DISABLE_ASSIGN_RE = re.compile(
+    r"(?:\$env:)?\bZCCACHE_DISABLE\s*=",
+    re.IGNORECASE,
+)
+BANNED_CACHE_DISABLE_REASON = (
+    "Setting `ZCCACHE_DISABLE` is banned in soldr (forge-ci/soldr#5769): "
+    "do not bypass the compile cache or daemon admission gate. Unset "
+    "`ZCCACHE_DISABLE` and diagnose cache or daemon issues with "
+    "`soldr daemon status` and `soldr logs paths`."
+)
 GH_GLOBAL_FLAGS_WITH_VALUES = frozenset({"-R", "--repo", "-H", "--hostname"})
 
 
@@ -399,6 +410,38 @@ def _check_direct_test_runner(tokens):
     return None
 
 
+def _is_readonly_search_segment(tokens: list[str]) -> bool:
+    """True for search commands like `git grep` / `rg` / `grep`."""
+    if not tokens:
+        return False
+    if tokens[0] in {"grep", "rg", "ag", "ack"}:
+        return True
+    return tokens[:2] == ["git", "grep"]
+
+
+def _check_banned_zccache_disable(
+    segment_tokens: list[str],
+    inline_assignments: tuple[_EnvAssignment, ...],
+    tokens: list[str],
+) -> _GuardBlock | None:
+    """Deny any shell command that sets or exports `ZCCACHE_DISABLE` (soldr#5769)."""
+    for assignment in inline_assignments:
+        if assignment.name.upper() == BANNED_CACHE_DISABLE_ENV:
+            return _GuardBlock(
+                tool=BANNED_CACHE_DISABLE_ENV,
+                reason=BANNED_CACHE_DISABLE_REASON,
+            )
+    if _is_readonly_search_segment(tokens):
+        return None
+    joined = " ".join(segment_tokens)
+    if BANNED_CACHE_DISABLE_ASSIGN_RE.search(joined):
+        return _GuardBlock(
+            tool=BANNED_CACHE_DISABLE_ENV,
+            reason=BANNED_CACHE_DISABLE_REASON,
+        )
+    return None
+
+
 def check_command(  # noqa: C901
     command: str,
     *,
@@ -412,6 +455,15 @@ def check_command(  # noqa: C901
     for segment_tokens in tokenize_segments(command):
         inline_assignments = _extract_env_assignments(segment_tokens)
         tokens = strip_env_prefix(segment_tokens)
+
+        zccache_disable_guard = _check_banned_zccache_disable(
+            segment_tokens,
+            inline_assignments,
+            tokens,
+        )
+        if zccache_disable_guard is not None:
+            return (zccache_disable_guard.tool, zccache_disable_guard.reason)
+
         if not tokens:
             continue
 

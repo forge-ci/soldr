@@ -9,14 +9,12 @@ use run_prepare_checks::{finalize_child_cache_plan, prepare_compilers, run_pre_s
 struct PreparedCargo {
     /// The final cargo arguments, subcommand-tool global args included.
     args: Vec<String>,
-    explicit_toolchain: Option<String>,
     paths: SoldrPaths,
     cargo: PathBuf,
     install_root: Option<PathBuf>,
     cache_plan: CargoCachePlan,
     subcommand_kind: subcommand::CargoSubcommandKind,
     build_like_cargo: bool,
-    cache_enabled_for_cargo: bool,
     dylint_entrypoint: bool,
     dylint_dependency_cook: bool,
     dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
@@ -114,7 +112,6 @@ async fn prepare_child_cargo(
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: fresh_units.mode(),
         args: &args,
-        paths: &paths,
         cargo: &cargo,
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
@@ -175,7 +172,6 @@ async fn prepare_child_cargo(
         cache_plan,
         subcommand_kind,
         build_like_cargo,
-        cache_enabled,
         dylint_entrypoint,
         dylint_plan,
         cargo_job_budget,
@@ -197,7 +193,6 @@ fn assemble_prepared_cargo(
     cache_plan: CargoCachePlan,
     subcommand_kind: subcommand::CargoSubcommandKind,
     build_like_cargo: bool,
-    cache_enabled: bool,
     dylint_entrypoint: bool,
     dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
@@ -228,14 +223,12 @@ fn assemble_prepared_cargo(
     Ok((
         PreparedCargo {
             args,
-            explicit_toolchain: normalized.explicit_toolchain.clone(),
             paths,
             cargo,
             install_root,
             cache_plan,
             subcommand_kind,
             build_like_cargo,
-            cache_enabled_for_cargo: cache_enabled,
             dylint_entrypoint,
             dylint_dependency_cook: normalized.dylint_dependency_cook,
             dylint_plan,
@@ -448,7 +441,6 @@ impl TestAdmission {
 /// The inputs that shape the child cargo command and its environment.
 struct ChildCargoSpec<'a> {
     args: &'a [String],
-    paths: &'a SoldrPaths,
     cargo: &'a Path,
     rustc: &'a Path,
     trust_inherited_soldr_env: bool,
@@ -470,6 +462,7 @@ fn build_child_cargo_command(
     ),
     SoldrError,
 > {
+    reject_banned_zccache_disable()?;
     let args = spec.args;
     // Compute env-var overrides keyed off the subcommand + its
     // --target argument. Today this fixes ring's build.rs on
@@ -495,23 +488,8 @@ fn build_child_cargo_command(
         .map(|options| insert_cargo_global_args(args, options));
     let effective_args = args_with_runner.as_deref().unwrap_or(args);
     let cleaned_args = crate::target_alias::args_without_glibc_floor(effective_args);
-    let bypass_active = zccache_disable_requested();
-    let final_args = if bypass_active && spec.build_like_cargo {
-        let budget = crate::cache_bypass::resolve_bypass_slot_budget(spec.paths);
-        crate::cache_bypass::cap_cargo_jobs_args(&cleaned_args, budget.jobs)
-    } else {
-        cleaned_args.into_owned()
-    };
-    let final_args = fresh_units::with_injected_format(spec.fresh_units, &final_args);
+    let final_args = fresh_units::with_injected_format(spec.fresh_units, &cleaned_args);
     append_child_cargo_args(&mut command, &final_args);
-    if bypass_active {
-        crate::cache_bypass::enforce_and_record_zccache_disable(
-            &mut command,
-            spec.paths,
-            subcommand::first_cargo_subcommand(args),
-            spec.build_like_cargo,
-        );
-    }
     if subcommand::first_cargo_subcommand(args) == Some("install")
         && crate::binaries::home_origin_for_binary_opt(spec.cargo)
             == Some(crate::binaries::HomeOrigin::Managed)

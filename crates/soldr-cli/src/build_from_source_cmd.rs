@@ -11,8 +11,7 @@
 //!   `binaries::resolve_toolchain_binary("cargo")`, clears inherited
 //!   `RUSTC_WRAPPER`/`RUSTC_WORKSPACE_WRAPPER` to avoid recursive front-door
 //!   entry, then sets `RUSTC_WRAPPER` to soldr's compiler-named zccache shim
-//!   (issue #1788). `SOLDR_SOURCE_BUILD_CACHE=off` or `ZCCACHE_DISABLE=1`
-//!   disables caching.
+//!   (issue #1788). `SOLDR_SOURCE_BUILD_CACHE=off` disables caching.
 //! * **Version resolution:** `version: None` uses
 //!   `known_tools::lookup_by_crate(tool).pinned_version`; `--version` wins.
 
@@ -75,6 +74,7 @@ pub struct BuildPlan {
 /// Top-level CLI dispatch. Wired from `Commands::BuildFromSource` in
 /// `main.rs`.
 pub fn run(tool: &str, target: Option<String>, version: Option<String>) -> Result<(), SoldrError> {
+    crate::cargo_front_door::reject_banned_zccache_disable()?;
     let paths = SoldrPaths::new()?;
     let plan = resolve_plan(tool, target, version, &paths)?;
     let report = execute_plan(&plan)?;
@@ -135,20 +135,12 @@ pub fn resolve_plan(
 /// Kill switch for routing source-build rustc invocations through
 /// soldr's managed zccache wrapper. Falsy values (`0` / `false` / `no` /
 /// `off`, case-insensitive) restore the historical fully-uncached
-/// behavior. `ZCCACHE_DISABLE` (the standard cache kill switch) is
-/// honored too.
+/// behavior.
 fn source_build_cache_disabled() -> bool {
     let falsy = |value: std::ffi::OsString| crate::core::is_off_value(&value.to_string_lossy());
-    if crate::core::EnvKey::SoldrSourceBuildCache
+    crate::core::EnvKey::SoldrSourceBuildCache
         .get_os()
         .is_some_and(falsy)
-    {
-        return true;
-    }
-    // ZCCACHE_DISABLE is truthy-to-disable (opposite polarity).
-    crate::core::EnvKey::ZccacheDisable
-        .get_os()
-        .is_some_and(|value| crate::core::flag_value(&value.to_string_lossy()))
 }
 
 /// Route the source-build `cargo install`'s rustc invocations through
@@ -158,6 +150,7 @@ fn source_build_cache_disabled() -> bool {
 /// preparation is retained, but once installed the cacheable compiler route is
 /// mandatory and broker/daemon infrastructure failures are hard failures.
 pub(crate) fn apply_source_build_cache_wrapper(command: &mut std::process::Command) {
+    command.env_remove_key(crate::core::EnvKey::ZccacheDisable);
     if source_build_cache_disabled() {
         return;
     }
@@ -723,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn source_build_cache_gate_honors_both_kill_switches() {
+    fn source_build_cache_gate_honors_source_build_cache_opt_out_and_bans_zccache_disable() {
         use soldr_core::test_util::ScopedEnv;
         let _lock = ENV_LOCK
             .lock()
@@ -745,8 +738,10 @@ mod tests {
 
         crate::core::EnvKey::ZccacheDisable.set_var("1");
         assert!(
-            source_build_cache_disabled(),
-            "the standard zccache kill switch must also disable source-build caching"
+            !source_build_cache_disabled(),
+            "soldr#5769: banned kill-switch must not silently toggle source-build caching"
         );
+        let err = run("crgx", None, None).expect_err("banned kill-switch must fail closed");
+        assert!(matches!(err, SoldrError::InvalidConfiguration { .. }));
     }
 }
