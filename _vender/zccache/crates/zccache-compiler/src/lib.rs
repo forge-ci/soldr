@@ -82,8 +82,10 @@ pub use parse::{parse_invocation, parse_invocation_with_admission, side_output_c
 #[cfg(feature = "native")]
 pub use parse_rustc::parse_rustc_invocation_with_host;
 pub use parse_rustc::{
-    is_sysroot_extern, parse_rustc_plan_with_syntax, RustcHost, RustcOutputPlan, RustcPlan,
-    SYSROOT_EXTERN_CRATES,
+    classify_rustc_link_output_plan, is_sysroot_extern, is_unix_cdylib_target, is_unix_sole_cdylib,
+    parse_rustc_plan_with_syntax, rustc_declared_link_outputs, rustc_extra_link_output_filenames,
+    RustcCacheableShape, RustcDeclaredLinkOutputs, RustcHost, RustcLinkOutputPlan,
+    RustcLinkedProduct, RustcOutputPlan, RustcPlan, SYSROOT_EXTERN_CRATES,
 };
 pub use rustc_path::RustcPathSyntax;
 #[cfg(feature = "native")]

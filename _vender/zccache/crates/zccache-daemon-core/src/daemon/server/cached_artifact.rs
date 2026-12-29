@@ -52,9 +52,22 @@ impl Drop for MaterializationPayloads<'_> {
     fn drop(&mut self) {}
 }
 
+/// Strong-typed ownership classification for staged payload delivery (`A4-12`),
+/// replacing bare `bool provisional_staged` so durable registered blobs and
+/// private provisional compile-plan paths cannot be confused at call sites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StagedDeliveryKind {
+    DurableRegistered,
+    ProvisionalStaged,
+}
+
 impl MaterializationPayloads<'_> {
-    pub(crate) fn is_provisional_staged(&self) -> bool {
-        self.cached._provisional_staged_owner.is_some()
+    pub(crate) fn delivery_kind(&self) -> StagedDeliveryKind {
+        if self.cached._provisional_staged_owner.is_some() {
+            StagedDeliveryKind::ProvisionalStaged
+        } else {
+            StagedDeliveryKind::DurableRegistered
+        }
     }
 
     pub(crate) fn staged_lock_timings(&self) -> Option<(u64, u64)> {

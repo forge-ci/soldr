@@ -259,6 +259,29 @@ fn link_arg_operands(flag: &str) -> Result<Vec<&str>, &'static str> {
     Ok(operands)
 }
 
+/// Validated, key-normalized linker operand (`A4-05`), ensuring Cargo `OUT_DIR`
+/// prefixes are stripped before constructing synthetic `link-arg:` extern names.
+struct NormalizedLinkerOperand(String);
+
+impl NormalizedLinkerOperand {
+    fn from_raw(operand: &str) -> Self {
+        let synthetic_flag = format!("link-arg={operand}");
+        let normalized = crate::depgraph::context::normalize_rustc_linker_codegen_flag(
+            &synthetic_flag,
+            None,
+        );
+        let value = normalized
+            .strip_prefix("link-arg=")
+            .unwrap_or(operand)
+            .to_owned();
+        Self(value)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Build scripts hand the linker objects and archives directly with
 /// `cargo:rustc-link-arg*=<path>` (#2212). The link-arg string is already
 /// key material, but its path is stable across rebuilds, so the bytes it
@@ -281,8 +304,9 @@ fn add_link_arg_files(
             if inputs.iter().any(|input| input.path == path) {
                 continue;
             }
+            let normalized = NormalizedLinkerOperand::from_raw(operand);
             inputs.push(ExternCrate {
-                name: format!("{NATIVE_INPUT_PREFIX}link-arg:{index}:{operand}"),
+                name: format!("{NATIVE_INPUT_PREFIX}link-arg:{index}:{}", normalized.as_str()),
                 path,
             });
         }

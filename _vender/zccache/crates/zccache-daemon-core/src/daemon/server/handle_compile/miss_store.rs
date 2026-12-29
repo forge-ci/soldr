@@ -12,6 +12,10 @@ pub(super) struct MissArtifactStoreRequest<'a> {
     pub(super) source_path: &'a NormalizedPath,
     pub(super) output_path: &'a NormalizedPath,
     pub(super) scan_result: crate::depgraph::ScanResult,
+    /// Immutable extern list for this rustc request (`A4-08`) so concurrent
+    /// same-worktree lanes never lose their artifact when a sibling overwrites
+    /// shared `rustc_externs`.
+    pub(super) rustc_current_externs: Option<&'a [(String, NormalizedPath)]>,
     /// Rustc env-dep `(name, value)` pairs resolved from the request env
     /// (zccache#1021). Empty for C/C++ and env-free rustc crates.
     pub(super) rustc_env_dep_values: Vec<(String, Option<String>)>,
@@ -78,6 +82,7 @@ pub(super) fn store_miss_artifact(request: MissArtifactStoreRequest<'_>) -> Miss
         source_path,
         output_path,
         scan_result,
+        rustc_current_externs,
         rustc_env_dep_values,
         exclusive_repo_root,
         hash_map,
@@ -107,7 +112,7 @@ pub(super) fn store_miss_artifact(request: MissArtifactStoreRequest<'_>) -> Miss
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    let artifact_key_result = state.dep_graph.load().update_with_env(
+    let artifact_key_result = state.dep_graph.load().update_with_env_and_externs(
         context_key,
         scan_result,
         get_hash,
@@ -118,6 +123,7 @@ pub(super) fn store_miss_artifact(request: MissArtifactStoreRequest<'_>) -> Miss
                 .find(|(n, _)| n == name)
                 .and_then(|(_, v)| v.clone())
         },
+        rustc_current_externs,
     );
     let mut stats = MissArtifactStoreStats {
         depgraph_update_ns: t_depgraph_update.elapsed().as_nanos() as u64,

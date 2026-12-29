@@ -196,7 +196,22 @@ where
         })
         .collect();
     indexed.sort_by(|a, b| a.0.cmp(&b.0));
-    extern_hashes.sort_by(|a, b| a.0.cmp(&b.0));
+    // `A4-05`: normalize synthetic `link-arg:<index>:<operand>` extern names
+    // against `OUT_DIR` and `key_root` before sorting and hashing so absolute
+    // checkout paths never leak into `ArtifactKey`.
+    let mut normalized_externs: Vec<(std::borrow::Cow<'_, str>, ContentHash)> = extern_hashes
+        .iter()
+        .map(|(name, hash)| {
+            (
+                super::extern_keys::normalize_extern_name_for_key(name, key_root),
+                *hash,
+            )
+        })
+        .collect();
+    normalized_externs.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+    });
 
     let mut hasher = kernal_api::hash::Blake3Hasher::new();
     hasher.update(b"zccache-rustc-artifact-key-v1\0");
@@ -213,7 +228,7 @@ where
 
     // Extern crate content hashes.
     hasher.update(b"externs\0");
-    for (name, hash) in extern_hashes.iter() {
+    for (name, hash) in &normalized_externs {
         hasher.update(name.as_bytes());
         hasher.update(b"\0");
         hasher.update(hash.as_bytes());

@@ -28,7 +28,10 @@ use dashmap::DashMap;
 use zccache_core::NormalizedPath;
 use zccache_hash::{ContentHash, StreamHasher};
 
-use super::context::{parse_cargo_out_dir_path, ArtifactKey, CompileContext, ContextKey};
+use super::context::{
+    parse_cargo_out_dir_path, strip_root_prefix_canonical_aware, ArtifactKey, CompileContext,
+    ContextKey,
+};
 use super::scanner::IncludeDirective;
 
 /// A file node in the graph. Shared across all contexts.
@@ -116,7 +119,10 @@ impl ContextInstanceKey {
         hash.update(source_file.case_key().unwrap_or_default().as_bytes());
         hash.update(b"\0");
         match key_root {
-            Some(root) if !source_file.as_path().starts_with(root.as_path()) => {
+            Some(root)
+                if strip_root_prefix_canonical_aware(source_file.as_path(), root.as_path())
+                    .is_none() =>
+            {
                 // `T1-3`: sources outside `key_root` (registry/git/sysroot crates)
                 // share one root-independent instance across worktrees instead of
                 // duplicating a full `ContextEntry` per checkout.
@@ -139,7 +145,7 @@ impl ContextInstanceKey {
         let out_dirs = extract_cc_out_dir_roots_map(ctx);
         let has_worktree_local = key_root.is_some_and(|root| {
             let root_path = root.as_path();
-            ctx.source_file.as_path().starts_with(root_path)
+            strip_root_prefix_canonical_aware(ctx.source_file.as_path(), root_path).is_some()
                 || ctx
                     .include_search
                     .iquote
@@ -148,7 +154,7 @@ impl ContextInstanceKey {
                     .chain(&ctx.include_search.system)
                     .chain(&ctx.include_search.after)
                     .chain(&ctx.force_includes)
-                    .any(|p| p.as_path().starts_with(root_path))
+                    .any(|p| strip_root_prefix_canonical_aware(p.as_path(), root_path).is_some())
         });
 
         let mut hash = StreamHasher::new();
@@ -225,7 +231,51 @@ impl std::fmt::Debug for DepGraph {
     }
 }
 
-type RustcExternVariant = (Option<NormalizedPath>, Vec<(String, NormalizedPath)>);
+/// Outcome of atomic in-place cold-instance rebasing (`A4-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    /// Existing cold/stale instance was atomically rebased in-place from a
+    /// newly warmed equivalent sibling without eviction or `check_metadata_compat` loss.
+    Rebased,
+    /// Instance was already warm (e.g. a sibling waiter already rebased it).
+    AlreadyWarm,
+    /// No warm equivalent sibling exists or the target instance was not found.
+    NoWarmSibling,
+}
+
+/// Composite lane key for `rustc_extern_variants` (`A4-08`).
+///
+/// Distinguishes both the worktree (`key_root`) and the concrete target-dir
+/// lane (`target_lane`, e.g. `target/debug/deps` vs
+/// `target/lint-targets/clippy/debug/deps`), so concurrent lanes inside the
+/// same worktree never clobber each other's extern path variants.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct ExternVariantLaneKey {
+    pub(super) key_root: Option<NormalizedPath>,
+    pub(super) target_lane: Option<NormalizedPath>,
+}
+
+impl ExternVariantLaneKey {
+    pub(super) fn for_externs(
+        key_root: Option<NormalizedPath>,
+        externs: &[(String, NormalizedPath)],
+    ) -> Self {
+        let target_lane = externs
+            .iter()
+            .find(|(name, _)| {
+                !name.starts_with(crate::NATIVE_INPUT_PREFIX)
+                    && !name.starts_with(crate::context::RUST_LIBRARY_INPUT_PREFIX)
+            })
+            .or_else(|| externs.first())
+            .and_then(|(_, path)| path.as_path().parent().map(NormalizedPath::new));
+        Self {
+            key_root,
+            target_lane,
+        }
+    }
+}
+
+type RustcExternVariant = (ExternVariantLaneKey, Vec<(String, NormalizedPath)>);
 
 pub struct DepGraph {
     /// Shared file nodes: path → scanned includes.
@@ -617,6 +667,24 @@ impl DepGraph {
     where
         G: Fn(&Path) -> Option<ContentHash>,
     {
+        self.collect_rustc_extern_hashes_for_with_override(key, None, get_hash)
+    }
+
+    /// Resolve rustc extern hashes for `key`, preferring the caller's immutable
+    /// `request_externs` slice when provided (`A4-08`) so concurrent lanes
+    /// sharing a root-independent context never read another lane's extern paths.
+    pub(super) fn collect_rustc_extern_hashes_for_with_override<G>(
+        &self,
+        key: &ContextKey,
+        request_externs: Option<&[(String, NormalizedPath)]>,
+        get_hash: &G,
+    ) -> Option<Option<Vec<(String, ContentHash)>>>
+    where
+        G: Fn(&Path) -> Option<ContentHash>,
+    {
+        if let Some(externs) = request_externs {
+            return collect_rustc_extern_hashes(externs, get_hash).map(Some);
+        }
         let Some(primary) = self.rustc_extern_inputs(key) else {
             return Some(None);
         };
@@ -641,6 +709,33 @@ impl DepGraph {
             .iter()
             .map(|entry| *entry.value())
             .collect()
+    }
+
+    /// All `rustc_check_metadata_compat` alias map keys pointing at `instance_key`
+    /// (`A4-09`), persisted on the target context snapshot so daemon restarts
+    /// preserve `cargo build -> cargo check / dylint` `.rmeta` reuse aliases.
+    pub(crate) fn metadata_compat_keys_for(&self, instance_key: &ContextKey) -> Vec<ContextKey> {
+        let mut keys: Vec<ContextKey> = self
+            .rustc_check_metadata_compat
+            .iter()
+            .filter_map(|entry| (*entry.value() == *instance_key).then_some(*entry.key()))
+            .collect();
+        keys.sort_by(|a, b| a.hash().as_bytes().cmp(b.hash().as_bytes()));
+        keys
+    }
+
+    /// Number of entries in `rustc_extern_variants` (for eviction/isolation tests).
+    #[must_use]
+    pub fn rustc_extern_variants_len(&self) -> usize {
+        self.rustc_extern_variants.len()
+    }
+
+    /// Number of variants recorded for a given context key (for multi-lane tests).
+    #[must_use]
+    pub fn rustc_extern_variant_count_for(&self, key: &ContextKey) -> usize {
+        self.resolve_instance_key(key)
+            .and_then(|k| self.rustc_extern_variants.get(&k).map(|v| v.len()))
+            .unwrap_or(0)
     }
 
     /// Recorded env-dep snapshot for a context (zccache#1021): the env
@@ -669,11 +764,12 @@ impl DepGraph {
     }
 
     /// Construct a `DepGraph` from pre-built maps, including rustc extern
-    /// inputs and env-dep snapshots (zccache#1021).
-    pub(crate) fn from_maps_with_rustc_externs(
+    /// inputs, metadata-compat aliases (`A4-09`), and env-dep snapshots.
+    pub(crate) fn from_maps_with_rustc_externs_and_compat(
         files: DashMap<NormalizedPath, FileEntry>,
         contexts: DashMap<ContextKey, ContextEntry>,
         rustc_externs: DashMap<ContextKey, Vec<(String, NormalizedPath)>>,
+        rustc_check_metadata_compat: DashMap<ContextKey, ContextKey>,
     ) -> Self {
         let indexes = Box::new(GraphIndexes::new());
         for entry in &contexts {
@@ -684,7 +780,7 @@ impl DepGraph {
             contexts,
             rustc_externs,
             rustc_extern_variants: DashMap::new(),
-            rustc_check_metadata_compat: DashMap::new(),
+            rustc_check_metadata_compat,
             indexes,
             checks: AtomicU64::new(0),
             hits: AtomicU64::new(0),
@@ -697,6 +793,20 @@ impl DepGraph {
             journal_state: zccache_artifact::journal::JournalState::default(),
             persistence_gate: std::sync::Arc::new(zccache_core::sync::Gate::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_maps_with_rustc_externs(
+        files: DashMap<NormalizedPath, FileEntry>,
+        contexts: DashMap<ContextKey, ContextEntry>,
+        rustc_externs: DashMap<ContextKey, Vec<(String, NormalizedPath)>>,
+    ) -> Self {
+        Self::from_maps_with_rustc_externs_and_compat(
+            files,
+            contexts,
+            rustc_externs,
+            DashMap::new(),
+        )
     }
 }
 

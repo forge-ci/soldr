@@ -225,26 +225,55 @@ fn resolved_includes_matches_last_file_hashes(ctx: &super::ContextEntrySnapshot)
     derived.eq(ctx.resolved_includes.iter().map(String::as_str))
 }
 
-/// Compact a snapshot prior to encoding (`T1-3`):
+/// Compact a single context snapshot prior to persistence (`T1-3` / `A4-09`).
 ///
-/// 1. Strip `rustc_externs` for ordinary contexts (149 MiB in live snapshots):
-///    every live rustc request supplies its fresh extern paths on registration
-///    before `check()` runs. Retain `rustc_externs` only for active
-///    `rustc_check_metadata_compat` build-alias targets.
+/// Shared across both `depgraph.bin` (`save_to_file_with`) and
+/// `depgraph.entries/` (`persist_incremental_locked` / `checkpoint_incremental_locked`):
+/// 1. Strip non-empty `rustc_externs` for ordinary contexts (149 MiB in live
+///    snapshots), marking them `RustcCompactedExterns`, while retaining
+///    `rustc_externs` for active `rustc_check_metadata_compat` build-alias
+///    targets and preserving `RustcZeroExterns` for leaf rustc crates.
 /// 2. Deduplicate `resolved_includes` when already carried verbatim by
 ///    `last_file_hashes` (~39 MiB in live snapshots), restoring losslessly on
-///    load via [`restore_compacted_snapshot`].
+///    load via [`restore_compacted_context_snapshot`].
+pub(super) fn compact_context_snapshot(
+    ctx: &mut super::ContextEntrySnapshot,
+    is_compat_target: bool,
+) {
+    let keep_externs = is_compat_target || !ctx.rustc_metadata_compat_keys.is_empty();
+    if !ctx.rustc_externs.is_empty() && !keep_externs {
+        ctx.rustc_externs.clear();
+        ctx.context_kind = super::ContextKindSnapshot::RustcCompactedExterns;
+    }
+    if resolved_includes_matches_last_file_hashes(ctx) {
+        ctx.resolved_includes = vec![DEDUP_RESOLVED_INCLUDES_SENTINEL.to_string()];
+    }
+}
+
+/// Restore a single compacted context snapshot's `resolved_includes` (`T1-3`).
+pub(super) fn restore_compacted_context_snapshot(ctx: &mut super::ContextEntrySnapshot) {
+    if ctx.resolved_includes.len() == 1
+        && ctx.resolved_includes[0] == DEDUP_RESOLVED_INCLUDES_SENTINEL
+    {
+        ctx.resolved_includes = ctx
+            .last_file_hashes
+            .iter()
+            .map(|(p, _)| p)
+            .filter(|p| {
+                p.as_str() != ctx.source_file.as_str()
+                    && !ctx.force_includes.iter().any(|f| f == *p)
+            })
+            .cloned()
+            .collect();
+    }
+}
+
+/// Compact a full snapshot prior to encoding (`T1-3`).
 fn compact_snapshot_for_persistence(graph: &DepGraph, snapshot: &mut DepGraphSnapshot) {
     let compat_targets = graph.metadata_compat_targets();
     for ctx in &mut snapshot.contexts {
-        if !ctx.rustc_externs.is_empty()
-            && !compat_targets.contains(&ContextKey::from_raw(ctx.context_key))
-        {
-            ctx.rustc_externs.clear();
-        }
-        if resolved_includes_matches_last_file_hashes(ctx) {
-            ctx.resolved_includes = vec![DEDUP_RESOLVED_INCLUDES_SENTINEL.to_string()];
-        }
+        let is_compat = compat_targets.contains(&ContextKey::from_raw(ctx.context_key));
+        compact_context_snapshot(ctx, is_compat);
     }
 }
 
@@ -253,20 +282,7 @@ fn compact_snapshot_for_persistence(graph: &DepGraph, snapshot: &mut DepGraphSna
 /// untouched.
 fn restore_compacted_snapshot(snapshot: &mut DepGraphSnapshot) {
     for ctx in &mut snapshot.contexts {
-        if ctx.resolved_includes.len() == 1
-            && ctx.resolved_includes[0] == DEDUP_RESOLVED_INCLUDES_SENTINEL
-        {
-            ctx.resolved_includes = ctx
-                .last_file_hashes
-                .iter()
-                .map(|(p, _)| p)
-                .filter(|p| {
-                    p.as_str() != ctx.source_file.as_str()
-                        && !ctx.force_includes.iter().any(|f| f == *p)
-                })
-                .cloned()
-                .collect();
-        }
+        restore_compacted_context_snapshot(ctx);
     }
 }
 

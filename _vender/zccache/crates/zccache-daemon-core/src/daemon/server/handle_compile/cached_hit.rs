@@ -400,7 +400,7 @@ pub(super) fn materialize_cached_compile_hit(
     // build tool is looking for, leaving the user's `-MF` target absent
     // and reproducing the exact stale-incremental-build bug this fix
     // closes.
-    let provisional_staged = payloads.is_provisional_staged();
+    let delivery_kind = payloads.delivery_kind();
     let (targets, payloads_to_write, selected_names): (
         Vec<NormalizedPath>,
         Vec<CachedPayload>,
@@ -511,7 +511,7 @@ pub(super) fn materialize_cached_compile_hit(
             )
         })
         .collect::<Vec<_>>();
-    let has_staged_payload = provisional_staged
+    let has_staged_payload = matches!(delivery_kind, StagedDeliveryKind::ProvisionalStaged)
         || file_payloads.iter().any(
             |payload| matches!(payload, CachedPayload::File(path) if is_staged_artifact_path(path)),
         )
@@ -533,24 +533,29 @@ pub(super) fn materialize_cached_compile_hit(
     payloads.record_staged_pre_materialization(&state.profiler.staged);
     let mut observed_result = if file_targets.is_empty() {
         Ok(StagedMaterializationStats::default())
-    } else if provisional_staged {
-        write_provisional_payloads_par_with_mtime_floor_observed_for_state(
-            state,
-            &file_targets,
-            &file_payloads,
-            floor_paths,
-            &delivery_policies,
-            materialization_mode,
-        )
     } else {
-        write_payloads_par_with_mtime_floor_and_policies_observed_for_state(
-            state,
-            &file_targets,
-            &file_payloads,
-            floor_paths,
-            &delivery_policies,
-            materialization_mode,
-        )
+        match delivery_kind {
+            StagedDeliveryKind::ProvisionalStaged => {
+                write_provisional_payloads_par_with_mtime_floor_observed_for_state(
+                    state,
+                    &file_targets,
+                    &file_payloads,
+                    floor_paths,
+                    &delivery_policies,
+                    materialization_mode,
+                )
+            }
+            StagedDeliveryKind::DurableRegistered => {
+                write_payloads_par_with_mtime_floor_and_policies_observed_for_state(
+                    state,
+                    &file_targets,
+                    &file_payloads,
+                    floor_paths,
+                    &delivery_policies,
+                    materialization_mode,
+                )
+            }
+        }
     };
     let mut dir_unpack_failure: Option<(NormalizedPath, DirectoryUnpackFailure)> = None;
     if let Ok(observed) = &mut observed_result {
