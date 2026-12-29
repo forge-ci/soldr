@@ -265,7 +265,10 @@ fn all_compiling_cargo_surfaces_enter_the_lifecycle() {
 /// musl has no delegation at all. One shared message described neither.
 #[test]
 fn the_gnu_guard_message_names_the_delegated_build_that_works() {
-    let message = windows_linux_guard_message("x86_64-unknown-linux-gnu", Some(TargetAbi::Gnu));
+    let message = windows_linux_guard_message(
+        "x86_64-unknown-linux-gnu",
+        TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    );
 
     assert!(
         message.contains("soldr build --target x86_64-unknown-linux-gnu"),
@@ -285,7 +288,10 @@ fn the_gnu_guard_message_names_the_delegated_build_that_works() {
 
 #[test]
 fn the_musl_guard_message_says_gnu_is_delegated_instead() {
-    let message = windows_linux_guard_message("x86_64-unknown-linux-musl", Some(TargetAbi::Musl));
+    let message = windows_linux_guard_message(
+        "x86_64-unknown-linux-musl",
+        TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    );
 
     // The whole point: a user stopped on musl cannot otherwise discover that
     // the sibling ABI is handled automatically.
@@ -306,11 +312,17 @@ fn the_musl_guard_message_says_gnu_is_delegated_instead() {
 /// Both branches keep the root cause, which is what soldr#2437 documents.
 #[test]
 fn both_guard_messages_keep_the_elf_compiler_root_cause() {
-    for (target, abi) in [
-        ("x86_64-unknown-linux-gnu", TargetAbi::Gnu),
-        ("aarch64-unknown-linux-musl", TargetAbi::Musl),
+    for (target, triple) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+        ),
+        (
+            "aarch64-unknown-linux-musl",
+            TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+        ),
     ] {
-        let message = windows_linux_guard_message(target, Some(abi));
+        let message = windows_linux_guard_message(target, triple);
         assert!(
             message.contains("soldr#2437") && message.contains("Linux ELF"),
             "{target} lost the root-cause explanation: {message}"
@@ -320,6 +332,26 @@ fn both_guard_messages_keep_the_elf_compiler_root_cause() {
             "{target} must be named in its own diagnostic: {message}"
         );
     }
+}
+
+#[test]
+fn target_matches_host_handles_glibc_floor_and_casing() {
+    assert!(target_matches_host(
+        "x86_64-unknown-linux-gnu.2.17",
+        "x86_64-unknown-linux-gnu"
+    ));
+    assert!(target_matches_host(
+        "X86_64-APPLE-DARWIN",
+        "x86_64-apple-darwin"
+    ));
+    assert!(!target_matches_host(
+        "aarch64-unknown-linux-gnu.2.17",
+        "x86_64-unknown-linux-gnu"
+    ));
+    assert!(!target_matches_host(
+        "x86_64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu"
+    ));
 }
 
 // ── soldr#2874: host shape vs target shape ───────────────────────────────
@@ -773,6 +805,162 @@ fn invalid_plan_cannot_partially_replace_the_callers_flags() {
     assert!(error.contains("SOLDR_MISSPELLED_TOOLCHAIN_KEY"));
     assert!(!error.contains("private-value"));
     assert_eq!(key.get_os(), before);
+}
+
+// ── soldr#5753 Item #1a: RED->GREEN regressions ──────────────────────────
+
+#[test]
+fn duplicate_target_rustflags_entries_do_not_drop_sysroot_or_libuuid() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_key = EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu");
+    let _g_target = crate::EnvVarGuard::remove(&target_key);
+    let _g_global = crate::EnvVarGuard::remove(EnvKey::Rustflags);
+    let _g_encoded = crate::EnvVarGuard::remove(EnvKey::CargoEncodedRustflags);
+
+    // Simulates Linux + lzma-sys (pushed first by blessed_build) followed by
+    // catalogue GNU sysroot + libuuid (pushed second by target_lifecycle).
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-Lnative=/catalogue/lzma/lib".to_string(),
+    ));
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C link-arg=--sysroot=/catalogue/sysroot -C link-arg=-L/catalogue/uuid/lib".to_string(),
+    ));
+
+    let encoded = encoded_rustflags_for_prep(&prep).expect("encoded rustflags");
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    assert!(
+        tokens.contains(&"-Lnative=/catalogue/lzma/lib"),
+        "missing lzma -Lnative in {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=--sysroot=/catalogue/sysroot"]),
+        "duplicate target rustflags dropped --sysroot from {tokens:?}"
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=-L/catalogue/uuid/lib"]),
+        "duplicate target rustflags dropped libuuid -L from {tokens:?}"
+    );
+
+    let resolved = resolved_env(&prep);
+    let target_entries: Vec<_> = resolved
+        .iter()
+        .filter(|(k, _)| k == target_key.name())
+        .collect();
+    assert_eq!(
+        target_entries.len(),
+        1,
+        "resolved_env must coalesce duplicate target rustflags entries: {resolved:?}"
+    );
+    assert!(target_entries[0].1.contains("-Lnative=/catalogue/lzma/lib"));
+    assert!(target_entries[0]
+        .1
+        .contains("link-arg=--sysroot=/catalogue/sysroot"));
+    assert!(target_entries[0]
+        .1
+        .contains("link-arg=-L/catalogue/uuid/lib"));
+}
+
+#[test]
+fn encoded_rustflags_preserve_repeated_two_token_flags_and_do_not_glue_lnative_into_c() {
+    let repeated = merge_encoded_rustflags(
+        "",
+        "",
+        None,
+        Some("--cfg a --cfg b -L /a -L /b -l foo -l bar -D warnings -D unused"),
+    );
+    let tokens: Vec<_> = repeated.split('\u{1f}').collect();
+    assert_eq!(
+        tokens,
+        vec![
+            "--cfg", "a", "--cfg", "b", "-L", "/a", "-L", "/b", "-l", "foo", "-l", "bar", "-D",
+            "warnings", "-D", "unused"
+        ],
+        "repeated two-token flags must retain both flag names"
+    );
+
+    let with_lnative = merge_encoded_rustflags(
+        "",
+        "-C link-arg=--sysroot=/catalogue/sysroot -Lnative=/catalogue/lzma/lib",
+        None,
+        None,
+    );
+    let tokens: Vec<_> = with_lnative.split('\u{1f}').collect();
+    assert_eq!(
+        tokens,
+        vec![
+            "-C",
+            "link-arg=--sysroot=/catalogue/sysroot",
+            "-Lnative=/catalogue/lzma/lib"
+        ],
+        "-Lnative must not be glued inside the preceding -C option"
+    );
+}
+
+#[test]
+fn merge_flag_values_keeps_short_flag_alongside_longer_prefix_and_preserves_encoded_spaces() {
+    let merged = merge_flag_values("-O2", None, Some("-O"));
+    let tokens: Vec<_> = merged.split_ascii_whitespace().collect();
+    assert!(
+        tokens.contains(&"-O2") && tokens.contains(&"-O"),
+        "substring dedup must not drop -O when -O2 is present: {merged:?}"
+    );
+
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_key = EnvFamily::CargoTargetRustflags.target("x86_64-pc-windows-msvc");
+    let _g_target = crate::EnvVarGuard::remove(&target_key);
+    let _g_global = crate::EnvVarGuard::remove(EnvKey::Rustflags);
+    let _g_encoded = crate::EnvVarGuard::set(
+        EnvKey::CargoEncodedRustflags,
+        "-C\u{1f}link-arg=/LIBPATH:/my sdk/lib",
+    );
+
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.name().to_string(),
+        "-C linker-flavor=lld-link".to_string(),
+    ));
+
+    let pairs = resolved_env(&prep);
+    apply_plan_env(&pairs).expect("apply resolved plan");
+    let encoded = encoded_rustflags_for_prep(&prep).expect("encoded rustflags");
+    let tokens: Vec<_> = encoded.split('\u{1f}').collect();
+    assert!(
+        tokens
+            .windows(2)
+            .any(|p| p == ["-C", "link-arg=/LIBPATH:/my sdk/lib"]),
+        "space-bearing encoded rustflag path was corrupted: {tokens:?}"
+    );
+}
+
+#[test]
+fn cargo_feature_flags_extracts_short_f_flags() {
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-F", "a,b"])),
+        ["--features", "a,b"]
+    );
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-Fa,b"])),
+        ["--features=a,b"]
+    );
+    assert_eq!(
+        cargo_feature_flags(&argv(&["build", "-F=a,b"])),
+        ["--features=a,b"]
+    );
 }
 
 // soldr#5766 (META-01): cargo-dylint Hop-2 invokes nested

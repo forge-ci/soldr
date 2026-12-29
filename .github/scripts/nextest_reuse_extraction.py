@@ -38,6 +38,8 @@ the volume half of the bug even if the reuse half needs another look, and
 ``SOLDR_TARGET_RUN_EXTRACT_REUSE=off`` forces it without a code change.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -46,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 BINARIES_METADATA = "binaries-metadata.json"

@@ -80,7 +80,7 @@ pub(super) fn sweep_stale_versions(
         }
         if is_stale(&path, now, max_unused)
             && !executed_by_live_process(&path)
-            && std::fs::remove_dir_all(&path).is_ok()
+            && crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path).is_ok()
         {
             report.version_dirs_removed.push(file_name(&path));
         }
@@ -116,7 +116,7 @@ pub(super) fn sweep_stale_versions(
             if !older_than(used, now, max_unused) || executed_by_live_process(&path) {
                 continue;
             }
-            if std::fs::remove_dir_all(&path).is_ok() {
+            if crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path).is_ok() {
                 let mut lock = path.clone().into_os_string();
                 lock.push(".lock");
                 let _ = std::fs::remove_file(PathBuf::from(lock));

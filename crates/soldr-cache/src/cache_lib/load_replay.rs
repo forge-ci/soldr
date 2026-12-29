@@ -330,7 +330,8 @@ fn apply_cache_tombstones(cache_dir: &Path, manifest: &Manifest) -> Result<()> {
                 remove_symlink(&dest).map_err(|e| io(&dest, e))?
             }
             Ok(meta) if meta.is_dir() => {
-                std::fs::remove_dir_all(&dest).map_err(|e| io(&dest, e))?
+                crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&dest)
+                    .map_err(|e| io(&dest, e))?
             }
             Ok(_) => std::fs::remove_file(&dest).map_err(|e| io(&dest, e))?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

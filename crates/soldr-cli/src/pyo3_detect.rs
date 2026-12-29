@@ -6,7 +6,7 @@
 //! plan and the complete decision table stays unit-testable.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,22 @@ pub enum BuildShape {
     Extension,
     Embedding,
     Ambiguous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pyo3CompatibilityMode {
+    Default,
+    Sysroot,
+}
+
+impl Pyo3CompatibilityMode {
+    fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("sysroot") || crate::core::flag_value(raw) {
+            Self::Sysroot
+        } else {
+            Self::Default
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -287,13 +303,10 @@ impl CargoProbeHints<'_> {
 }
 
 fn args_override_probe_graph(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| {
-            matches!(arg.as_str(), "--target" | "--config" | "-C")
-                || arg.starts_with("--target=")
-                || arg.starts_with("--config=")
-        })
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
+    parsed.has_explicit_target_flag()
+        || parsed.has_config_before_separator()
+        || parsed.has_change_dir_flag()
 }
 
 /// Cargo-front-door variant that can skip metadata only when soldr has
@@ -307,19 +320,18 @@ pub(crate) fn resolve_for_cargo_invocation(
     hints: CargoProbeHints<'_>,
 ) -> Pyo3BuildPlan {
     let host = host_triple().to_string();
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
     // An explicit --target is Cargo's strongest target selector and must win
     // even if the caller also exported CARGO_BUILD_TARGET. Conversely, an
     // arbitrary --config may contain `build.target`; unless --target is
     // present, retain the metadata path rather than treating a weaker target
     // source as authoritative.
-    let explicit_target = explicit_target(args)
-        .map(|target| normalize_target(&target))
+    let explicit_target = parsed
+        .first_target()
+        .map(|target| normalize_target(target.as_str()))
         .filter(|target| !target.is_empty());
-    let config_may_select_target = explicit_target.is_none()
-        && args
-            .iter()
-            .take_while(|arg| arg.as_str() != "--")
-            .any(|arg| arg == "--config" || arg.starts_with("--config="));
+    let config_may_select_target =
+        explicit_target.is_none() && parsed.has_config_before_separator();
     let known_target = explicit_target.or_else(|| {
         (!config_may_select_target)
             .then(|| known_target.map(normalize_target))
@@ -379,12 +391,8 @@ fn resolve_for_target(
     let compatibility_sysroot = crate::core::EnvKey::SoldrPyo3Compatibility
         .var()
         .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "sysroot"
-            )
-        });
+        .map(|value| Pyo3CompatibilityMode::parse(&value))
+        == Some(Pyo3CompatibilityMode::Sysroot);
     let raw_dylib_disabled = crate::core::EnvKey::Pyo3UseRawDylib
         .var()
         .ok()
@@ -465,36 +473,14 @@ fn choose_build_target(
 }
 
 fn explicit_target(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--target" {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg.strip_prefix("--target=") {
-            return Some(value.to_string());
-        }
-    }
-    None
+    soldr_core::cargo_args::CargoInvocation::parse(args)
+        .first_target()
+        .map(crate::core::TargetSpec::triple)
 }
 
 pub fn normalize_explicit_target_args(args: &[String]) -> Vec<String> {
-    let mut normalized = args.to_vec();
-    let mut index = 0;
-    while index < normalized.len() {
-        if normalized[index] == "--target" {
-            if let Some(value) = normalized.get_mut(index + 1) {
-                *value = normalize_target(value);
-            }
-            index += 1;
-        } else if let Some(value) = normalized[index].strip_prefix("--target=") {
-            normalized[index] = format!("--target={}", normalize_target(value));
-        }
-        index += 1;
-    }
-    normalized
+    soldr_core::cargo_args::rewrite_targets(args, |value| Some(normalize_target(value)))
+        .into_owned()
 }
 
 pub fn maturin_args_are_build(args: &[String]) -> bool {
@@ -588,7 +574,7 @@ fn detect_workspace_pyo3(
     } else {
         None
     };
-    let manifest_path = manifest_path_arg(args).map(PathBuf::from);
+    let manifest_path = soldr_core::cargo_args::CargoInvocation::parse(args).manifest_path;
     let mut command =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
@@ -619,19 +605,6 @@ fn detect_workspace_pyo3(
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     detect_from_metadata_json(&output.stdout, args)
-}
-
-fn manifest_path_arg(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--manifest-path" {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg.strip_prefix("--manifest-path=") {
-            return Some(value.to_string());
-        }
-    }
-    None
 }
 
 #[derive(Deserialize)]
@@ -759,10 +732,9 @@ fn selected_workspace_members<'a>(
     args: &[String],
     packages: &HashMap<&str, &'a CargoPackage>,
 ) -> Vec<&'a str> {
-    let requested = package_args(args);
-    let use_all = args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--workspace" | "--all"));
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
+    let requested = &parsed.packages.packages;
+    let use_all = parsed.packages.workspace;
     let candidates = if use_all || metadata.workspace_default_members.is_empty() {
         &metadata.workspace_members
     } else {
@@ -780,21 +752,6 @@ fn selected_workspace_members<'a>(
         })
         .map(String::as_str)
         .collect()
-}
-
-fn package_args(args: &[String]) -> Vec<String> {
-    let mut packages = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if matches!(arg.as_str(), "-p" | "--package") {
-            if let Some(value) = iter.next() {
-                packages.push(value.clone());
-            }
-        } else if let Some(value) = arg.strip_prefix("--package=") {
-            packages.push(value.to_string());
-        }
-    }
-    packages
 }
 
 fn package_spec_matches(package: &CargoPackage, spec: &str) -> bool {

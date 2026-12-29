@@ -14,6 +14,8 @@ fails the lane. The summary line is written even on failure -- a slow step that
 then failed is exactly when the timing is worth having.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -24,7 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

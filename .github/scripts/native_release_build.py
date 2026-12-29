@@ -34,12 +34,28 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     GitOptions,
     OptionalLocks,
     RepoRelPath,
+    read_rust_toolchain_channel,
+    try_parse_target_triple,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-TOOLCHAIN = "1.100.1"
+TOOLCHAIN = read_rust_toolchain_channel()
+
+
+def _is_darwin_target(target: str) -> bool:
+    parsed = try_parse_target_triple(target)
+    return parsed.is_darwin if parsed is not None else target.endswith("-apple-darwin")
+
+
+def _is_linux_gnu_target(target: str) -> bool:
+    parsed = try_parse_target_triple(target)
+    return (
+        parsed.is_linux_gnu
+        if parsed is not None
+        else target.endswith("-unknown-linux-gnu")
+    )
 
 
 def cargo_command(driver: Path, *args: str) -> list[str]:
@@ -56,25 +72,12 @@ def run(command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None
 def release_build_environment(
     base: Mapping[str, str], *, target: str
 ) -> MappingProxyType[str, str]:
-    env = dict(base)
-    env.pop("RUSTC_WRAPPER", None)
-    env.update(
-        {
-            "SOLDR_RELEASE_CI": "1",
-            # soldr#786 linux+macOS follow-up: debug info generation is
-            # controlled by `[profile.release] debug` in the workspace
-            # Cargo.toml (`line-tables-only`). This used to force it back off
-            # with CARGO_PROFILE_RELEASE_DEBUG=0 -- a profile env var
-            # outranks the Cargo.toml setting, so that override would have
-            # silently made the Cargo.toml change a no-op for the native
-            # ARM64-musl and macOS release binaries built through this path.
-            "CARGO_PROFILE_RELEASE_LTO": "thin",
-            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
-            "CARGO_BUILD_JOBS": "2",
-            "SOLDR_JOBS": "2",
-        }
-    )
-    if target.endswith("-apple-darwin"):
+    values: dict[EnvKey, str] = {
+        EnvKey.SOLDR_RELEASE_CI: "1",
+        EnvKey.CARGO_BUILD_JOBS: "2",
+        EnvKey.SOLDR_JOBS: "2",
+    }
+    if _is_darwin_target(target):
         # soldr#3038: [profile.release] defaults `split-debuginfo` to "off"
         # -- a post-link objcopy carve-out (stage_release_binaries.py::
         # stage_debug_symbols) replaced rustc's packed split on Linux,
@@ -86,7 +89,17 @@ def release_build_environment(
         # N_OSO stabs, not from what ends up embedded in the linked binary,
         # so "packed" (which runs dsymutil) stays the native answer here.
         # See docs/DEBUG_SIDECARS.md.
-        env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
+        values[EnvKey.CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO] = "packed"
+    env = _env.child_env(base, values=values, remove=(EnvKey.RUSTC_WRAPPER,))
+    # soldr#786 linux+macOS follow-up: debug info generation is
+    # controlled by `[profile.release] debug` in the workspace
+    # Cargo.toml (`line-tables-only`). This used to force it back off
+    # with CARGO_PROFILE_RELEASE_DEBUG=0 -- a profile env var
+    # outranks the Cargo.toml setting, so that override would have
+    # silently made the Cargo.toml change a no-op for the native
+    # ARM64-musl and macOS release binaries built through this path.
+    env["CARGO_PROFILE_RELEASE_LTO"] = "thin"
+    env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "1"
     return MappingProxyType(env)
 
 
@@ -204,7 +217,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
         release_plan.BuildConcurrencyInput(forge_ci=_env.flag(EnvKey.FORGE_CI, env))
     )
     release_plan.apply_build_concurrency(env, concurrency)
-    if target.endswith("-apple-darwin"):
+    if _is_darwin_target(target):
         env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
 
     # `--no-cache` avoids the resident embedded daemon behind the old
@@ -227,7 +240,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
         env=_env.child_env(env),
     )
 
-    if target.endswith("-unknown-linux-gnu"):
+    if _is_linux_gnu_target(target):
         github_env = _env.get(EnvKey.GITHUB_ENV)
         if github_env:
             run(
@@ -270,7 +283,7 @@ def build_dev_binary(driver: Path, target: str) -> None:
         env=_env.child_env(env),
     )
     github_env = _env.get(EnvKey.GITHUB_ENV)
-    if target.endswith("-unknown-linux-gnu") and github_env:
+    if _is_linux_gnu_target(target) and github_env:
         run([str(driver), "prepare", "--target", target, "--github-env", github_env])
 
 

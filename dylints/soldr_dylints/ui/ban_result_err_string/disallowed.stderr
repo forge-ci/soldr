@@ -1,0 +1,40 @@
+error: function `free_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:6:28
+   |
+LL | fn free_result_string() -> Result<u32, String> {
+   |                            ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_result_err_string)]` on by default
+
+error: function `qualified_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:10:33
+   |
+LL | fn qualified_result_string() -> std::result::Result<(), std::string::String> {
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: function `aliased_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:14:31
+   |
+LL | fn aliased_result_string() -> StrResult<bool> {
+   |                               ^^^^^^^^^^^^^^^
+
+error: function `async_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:18:35
+   |
+LL | async fn async_result_string() -> Result<usize, String> {
+   |                                   ^^^^^^^^^^^^^^^^^^^^^
+
+error: function `method_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:25:39
+   |
+LL |     fn method_result_string(&self) -> Result<(), String> {
+   |                                       ^^^^^^^^^^^^^^^^^^
+
+error: function `required_result_string` returns `Result<_, String>`; define a typed error enum or use a domain error type instead (soldr#5753)
+  --> $DIR/disallowed.rs:31:41
+   |
+LL |     fn required_result_string(&self) -> Result<(), String>;
+   |                                         ^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

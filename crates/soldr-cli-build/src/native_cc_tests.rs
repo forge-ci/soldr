@@ -442,3 +442,60 @@ fn inject_uses_shim_wrapper_and_absolute_compiler() {
         "CC_KNOWN_WRAPPER_CUSTOM must name the shim stem"
     );
 }
+
+// -------------------------------------------------------------------------
+// soldr#5753 Item #1a — multi-word CC_<t> resolution & space-bearing paths
+// -------------------------------------------------------------------------
+
+#[test]
+fn resolves_multi_word_target_cc_executable_and_preserves_flags() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let fake_clang_name =
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            "soldr-fake-clang.exe"
+        } else {
+            "soldr-fake-clang"
+        };
+    let fake_clang = tmp.path().join(fake_clang_name);
+    std::fs::write(&fake_clang, b"#!/bin/sh\n").unwrap();
+    let _path = EnvGuard::set(soldr_core::core::EnvKey::Path, tmp.path());
+
+    let wrapped = wrap_compiler_value(
+        Some(OsString::from(
+            "soldr-fake-clang --target=aarch64-apple-darwin -isysroot /sdk/MacOSX.sdk",
+        )),
+        "cc",
+        OsStr::new("/tmp/zccache-soldr"),
+        true,
+    )
+    .expect("must wrap multi-word CC");
+
+    let mut expected = OsString::from("/tmp/zccache-soldr ");
+    expected.push(fake_clang.as_os_str());
+    expected.push(" --target=aarch64-apple-darwin -isysroot /sdk/MacOSX.sdk");
+    assert_eq!(
+        wrapped, expected,
+        "multi-word CC_<t> must resolve leading executable to absolute path while keeping flags"
+    );
+}
+
+#[test]
+fn does_not_double_wrap_wrapper_path_containing_spaces() {
+    let wrapper = OsString::from("/tmp/my tools/zccache-soldr");
+    let already_wrapped = OsString::from("/tmp/my tools/zccache-soldr /usr/bin/clang");
+    assert!(
+        value_starts_with_known_wrapper("/tmp/my tools/zccache-soldr /usr/bin/clang"),
+        "known wrapper in a space-bearing path must be recognized"
+    );
+    assert!(
+        value_starts_with_known_wrapper("C:\\Program Files\\soldr\\zccache-soldr.exe clang-cl"),
+        "Windows space-bearing wrapper path must be recognized"
+    );
+    assert!(
+        wrap_compiler_value(Some(already_wrapped), "cc", &wrapper, true).is_none(),
+        "already-wrapped value with space-bearing wrapper path must not be double-wrapped"
+    );
+}

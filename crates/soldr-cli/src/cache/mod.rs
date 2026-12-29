@@ -62,7 +62,7 @@ pub(crate) fn clear_zccache_cache_in(
     let zccache_dir = managed_zccache_cache_dir(paths)?;
 
     if zccache_dir.exists() {
-        std::fs::remove_dir_all(&zccache_dir)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&zccache_dir)?;
         println!("removed soldr zccache state dir: {}", zccache_dir.display());
     } else {
         println!(
@@ -93,7 +93,7 @@ fn remove_soldr_artifact_dir(label: &str, path: &std::path::Path) -> Result<bool
     }
 
     if std::fs::symlink_metadata(path)?.file_type().is_dir() {
-        std::fs::remove_dir_all(path)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(path)?;
         println!("removed soldr {label} dir: {}", path.display());
     } else {
         std::fs::remove_file(path)?;

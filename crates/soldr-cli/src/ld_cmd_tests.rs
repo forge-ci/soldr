@@ -20,15 +20,27 @@ fn fuse_accepts_lld_and_every_soldr_linker_value_case_insensitively() {
 
 #[test]
 fn families_cover_the_supported_targets() {
-    assert_eq!(family("x86_64-unknown-linux-gnu"), Some(Family::LinuxGnu));
     assert_eq!(
-        family("aarch64-unknown-linux-musl"),
+        family(TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
+        Some(Family::LinuxGnu)
+    );
+    assert_eq!(
+        family(TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL),
         Some(Family::LinuxMusl)
     );
-    assert_eq!(family("aarch64-apple-darwin"), Some(Family::Darwin));
-    assert_eq!(family("x86_64-pc-windows-gnu"), Some(Family::WindowsGnu));
-    assert_eq!(family("aarch64-pc-windows-msvc"), Some(Family::WindowsMsvc));
-    assert_eq!(family("wasm32-unknown-unknown"), None);
+    assert_eq!(
+        family(TargetTriple::AARCH64_APPLE_DARWIN),
+        Some(Family::Darwin)
+    );
+    assert_eq!(
+        family(TargetTriple::X86_64_PC_WINDOWS_GNU),
+        Some(Family::WindowsGnu)
+    );
+    assert_eq!(
+        family(TargetTriple::AARCH64_PC_WINDOWS_MSVC),
+        Some(Family::WindowsMsvc)
+    );
+    assert_eq!(family(TargetTriple::AARCH64_PC_WINDOWS_GNU), None);
 }
 
 #[test]
@@ -37,7 +49,7 @@ fn the_wrong_verb_names_the_right_one() {
         Dialect::Gnu,
         Family::WindowsMsvc,
         "win-x64",
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
     )
     .unwrap_err()
     .to_string();
@@ -47,70 +59,96 @@ fn the_wrong_verb_names_the_right_one() {
         Dialect::Msvc,
         Family::Darwin,
         "mac-arm64",
-        "aarch64-apple-darwin",
+        TargetTriple::AARCH64_APPLE_DARWIN,
     )
     .unwrap_err()
     .to_string();
     assert!(err.contains("use `soldr ld --target mac-arm64`"), "{err}");
 
-    for family in [
-        Family::LinuxGnu,
-        Family::LinuxMusl,
-        Family::Darwin,
-        Family::WindowsGnu,
+    for (family, target) in [
+        (Family::LinuxGnu, TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
+        (Family::LinuxMusl, TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
+        (Family::Darwin, TargetTriple::X86_64_APPLE_DARWIN),
+        (Family::WindowsGnu, TargetTriple::X86_64_PC_WINDOWS_GNU),
     ] {
-        assert!(check_dialect(Dialect::Gnu, family, "t", "t").is_ok());
+        assert!(check_dialect(Dialect::Gnu, family, "t", target).is_ok());
     }
-    assert!(check_dialect(Dialect::Msvc, Family::WindowsMsvc, "t", "t").is_ok());
+    assert!(check_dialect(
+        Dialect::Msvc,
+        Family::WindowsMsvc,
+        "t",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC
+    )
+    .is_ok());
 }
 
 #[test]
 fn reld_and_mold_are_elf_only_and_say_what_is_supported() {
-    for family in [Family::LinuxGnu, Family::LinuxMusl] {
-        assert!(check_fuse("ld", family, Fuse::Reld, "t").is_ok());
-        assert!(check_fuse("ld", family, Fuse::Mold, "t").is_ok());
-        assert!(check_fuse("ld", family, Fuse::GnuLd, "t").is_ok());
+    for (family, target) in [
+        (Family::LinuxGnu, TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
+        (Family::LinuxMusl, TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
+    ] {
+        assert!(check_fuse("ld", family, Fuse::Reld, target).is_ok());
+        assert!(check_fuse("ld", family, Fuse::Mold, target).is_ok());
+        assert!(check_fuse("ld", family, Fuse::GnuLd, target).is_ok());
     }
-    let err = check_fuse("ld", Family::Darwin, Fuse::Reld, "x86_64-apple-darwin")
-        .unwrap_err()
-        .to_string();
+    let err = check_fuse(
+        "ld",
+        Family::Darwin,
+        Fuse::Reld,
+        TargetTriple::X86_64_APPLE_DARWIN,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains("--fuse=reld cannot link `x86_64-apple-darwin`"),
         "{err}"
     );
     assert!(err.contains("lld, rust-lld"), "{err}");
-    assert!(check_fuse("link", Family::WindowsMsvc, Fuse::GnuLd, "t").is_err());
-    assert!(check_fuse("ld", Family::WindowsGnu, Fuse::GnuLd, "t").is_ok());
-    for family in [
-        Family::LinuxGnu,
-        Family::LinuxMusl,
-        Family::Darwin,
-        Family::WindowsGnu,
+    assert!(check_fuse(
+        "link",
         Family::WindowsMsvc,
+        Fuse::GnuLd,
+        TargetTriple::X86_64_PC_WINDOWS_MSVC
+    )
+    .is_err());
+    assert!(check_fuse(
+        "ld",
+        Family::WindowsGnu,
+        Fuse::GnuLd,
+        TargetTriple::X86_64_PC_WINDOWS_GNU
+    )
+    .is_ok());
+    for (family, target) in [
+        (Family::LinuxGnu, TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
+        (Family::LinuxMusl, TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
+        (Family::Darwin, TargetTriple::X86_64_APPLE_DARWIN),
+        (Family::WindowsGnu, TargetTriple::X86_64_PC_WINDOWS_GNU),
+        (Family::WindowsMsvc, TargetTriple::X86_64_PC_WINDOWS_MSVC),
     ] {
-        assert!(check_fuse("ld", family, Fuse::Lld, "t").is_ok());
+        assert!(check_fuse("ld", family, Fuse::Lld, target).is_ok());
     }
 }
 
 #[test]
 fn darwin_link_args_name_arch_platform_and_sdk() {
-    let args = darwin_link_args("aarch64-apple-darwin", Path::new("/sdk"));
+    let args = darwin_link_args(TargetTriple::AARCH64_APPLE_DARWIN, Path::new("/sdk"));
     assert_eq!(&args[..2], ["-arch", "arm64"]);
     assert_eq!(&args[2..4], ["-platform_version", "macos"]);
     assert_eq!(&args[6..], ["-syslibroot", "/sdk"]);
-    let x64 = darwin_link_args("x86_64-apple-darwin", Path::new("/sdk"));
+    let x64 = darwin_link_args(TargetTriple::X86_64_APPLE_DARWIN, Path::new("/sdk"));
     assert_eq!(x64[1], "x86_64");
 }
 
 #[test]
 fn msvc_link_args_set_machine_and_libpaths() {
     let args = msvc_link_args(
-        "aarch64-pc-windows-msvc",
+        TargetTriple::AARCH64_PC_WINDOWS_MSVC,
         &[PathBuf::from("/x/crt/lib/arm64")],
         None,
     );
     assert_eq!(args, ["/MACHINE:ARM64", "/LIBPATH:/x/crt/lib/arm64"]);
-    let x64 = msvc_link_args("x86_64-pc-windows-msvc", &[], None);
+    let x64 = msvc_link_args(TargetTriple::X86_64_PC_WINDOWS_MSVC, &[], None);
     assert_eq!(x64, ["/MACHINE:X64"]);
 }
 
@@ -133,14 +171,14 @@ fn reld_links_msvc_and_is_listed_as_supported() {
         "link",
         Family::WindowsMsvc,
         Fuse::Reld,
-        "x86_64-pc-windows-msvc"
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
     )
     .is_ok());
     let err = check_fuse(
         "link",
         Family::WindowsMsvc,
         Fuse::Mold,
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
     )
     .unwrap_err()
     .to_string();
@@ -159,7 +197,7 @@ fn reld_links_msvc_and_is_listed_as_supported() {
 fn msvc_x64_link_args_carry_the_compiler_rt_builtins() {
     let builtins = Path::new("/res/lib/windows/clang_rt.builtins-x86_64.lib");
     let args = msvc_link_args(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &[PathBuf::from("/x/crt/lib/x64")],
         Some(builtins),
     );

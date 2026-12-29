@@ -84,7 +84,7 @@ fn wait_recv_for_registers_and_unregisters_in_lock_watchdog() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut observed = false;
     while Instant::now() < deadline {
-        if super::super::sync::has_registered_wait("wait::recv_for") {
+        if super::super::sync::has_registered_wait(super::super::sync::SyncEntryKind::WaitRecvFor) {
             observed = true;
             break;
         }
@@ -97,7 +97,7 @@ fn wait_recv_for_registers_and_unregisters_in_lock_watchdog() {
         "wait::recv_for must register in soldr-lock-watchdog while blocked (soldr#4769)"
     );
     assert!(
-        !super::super::sync::has_registered_wait("wait::recv_for"),
+        !super::super::sync::has_registered_wait(super::super::sync::SyncEntryKind::WaitRecvFor),
         "wait::recv_for must unregister once complete"
     );
 }

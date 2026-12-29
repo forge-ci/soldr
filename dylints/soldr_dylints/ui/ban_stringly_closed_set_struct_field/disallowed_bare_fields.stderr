@@ -1,0 +1,64 @@
+error: struct field `mode` has closed-set name `mode` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:3:5
+   |
+LL |     mode: &'static str,
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_stringly_closed_set_struct_field)]` on by default
+
+error: struct field `triple` has closed-set name `triple` with a stringly type; use `soldr_core::core::TargetTriple` (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:4:5
+   |
+LL |     triple: String,
+   |     ^^^^^^^^^^^^^^
+
+error: struct field `kind` has closed-set name `kind` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:5:5
+   |
+LL |     kind: Option<String>,
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `status` has closed-set name `status` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:6:5
+   |
+LL |     status: String,
+   |     ^^^^^^^^^^^^^^
+
+error: struct field `verdict` has closed-set name `verdict` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:7:5
+   |
+LL |     verdict: Option<&'static str>,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `backend` has closed-set name `backend` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:8:5
+   |
+LL |     backend: &'static str,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `tier` has closed-set name `tier` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:9:5
+   |
+LL |     tier: String,
+   |     ^^^^^^^^^^^^
+
+error: struct field `outcome` has closed-set name `outcome` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:10:5
+   |
+LL |     outcome: String,
+   |     ^^^^^^^^^^^^^^^
+
+error: struct field `state` has closed-set name `state` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:11:5
+   |
+LL |     state: String,
+   |     ^^^^^^^^^^^^^
+
+error: struct field `format` has closed-set name `format` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420, soldr#5753)
+  --> $DIR/disallowed_bare_fields.rs:12:5
+   |
+LL |     format: &'static str,
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 10 previous errors
+

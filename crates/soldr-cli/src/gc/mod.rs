@@ -166,7 +166,7 @@ pub(super) fn daemon_gc_scan(
 /// failure count and makes the command exit non-zero for work that is done
 /// (soldr#2199).
 fn remove_target_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(dir) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
@@ -198,7 +198,8 @@ pub(super) const PURGE_SAFETY_PRIMARY: &str = "primary";
 /// Taxonomy kinds accepted by `gc list --kind` / `gc purge --kind`.
 /// The CLI's clap `ValueEnum` converts into this so the gc module owns its
 /// own taxonomy without re-exporting clap types.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum GcListKindFilter {
     CargoTarget,
     CargoTargetIncremental,
@@ -265,6 +266,25 @@ impl GcListKindFilter {
     }
 }
 
+impl std::fmt::Display for GcListKindFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.kind_name())
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum GcOutputMode {
+    Summary,
+    Purge,
+    List,
+    Status,
+    Cargo,
+    Locations,
+    Sweep,
+    Report,
+}
+
 // gc list / gc summary entries follow their own schema version,
 // independent of the global JSON_SCHEMA_VERSION used by other commands:
 // v2 added `kind` + `purge_safety` (#323); v3 added `in_worktree` (soldr#2134).
@@ -296,7 +316,7 @@ pub(super) struct GcCandidateOutput {
     pub(super) skip_reason: Option<&'static str>,
     pub(super) reason: Option<String>,
     /// Taxonomy discriminator (`cargo_target` for target-dir candidates).
-    pub(super) kind: &'static str,
+    pub(super) kind: GcListKindFilter,
     /// Safety class for purge (`derived` for target-dir candidates).
     pub(super) purge_safety: &'static str,
 }
@@ -305,7 +325,7 @@ pub(super) struct GcCandidateOutput {
 struct GcOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     dry_run: bool,
     registry_path: String,
     older_than_seconds: u64,
@@ -428,7 +448,11 @@ fn build_gc_output(
     GcOutput {
         schema_version: GC_JSON_SCHEMA_VERSION,
         command: "gc",
-        mode: if is_summary { "summary" } else { "purge" },
+        mode: if is_summary {
+            GcOutputMode::Summary
+        } else {
+            GcOutputMode::Purge
+        },
         dry_run: is_summary,
         registry_path: db_path.display().to_string(),
         older_than_seconds: options.older_than_seconds,
@@ -481,7 +505,7 @@ pub(super) struct GcListEntryOutput {
     pub(super) size_human: String,
     pub(super) file_count: u64,
     /// Taxonomy discriminator (`KIND_*` constant for the entry's walker).
-    pub(super) kind: &'static str,
+    pub(super) kind: GcListKindFilter,
     /// Safety class for purge (`derived` or `primary`).
     pub(super) purge_safety: &'static str,
     /// Whether this target belongs to a linked git worktree (soldr#2134).
@@ -586,7 +610,7 @@ struct GcTargetEntryOutput {
 struct GcTargetOutput {
     schema_version: u32,
     command: &'static str,
-    mode: &'static str,
+    mode: GcOutputMode,
     root: String,
     max_depth: usize,
     entry_count: usize,
@@ -616,7 +640,11 @@ pub(crate) fn run_gc_target_command(args: crate::cli_args::GcTargetArgs) -> Resu
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.size_bytes));
 
     let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
-    let mode = if args.purge { "purge" } else { "report" };
+    let mode = if args.purge {
+        GcOutputMode::Purge
+    } else {
+        GcOutputMode::Report
+    };
 
     let entry_outputs: Vec<GcTargetEntryOutput> = entries
         .iter()

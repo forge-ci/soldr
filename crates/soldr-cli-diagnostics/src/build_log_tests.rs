@@ -275,6 +275,56 @@ fn derive_build_meta_reads_release_debug_and_target_flags() {
     assert_eq!(meta.opt_level, "0");
 }
 
+/// forge-ci/soldr#5753: `derive_build_meta` must honor `--` barriers, short
+/// `-r`, and distinguish `cargo nextest --profile` from `--cargo-profile`.
+#[test]
+fn issue_5753_derive_build_meta_honors_double_dash_short_r_and_nextest_profile() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let cwd = tmp.path();
+    let argv = |parts: &[&str]| parts.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+    // Arguments after `--` belong to the executed binary, never Cargo.
+    let post_sep = derive_build_meta(
+        &argv(&[
+            "cargo",
+            "run",
+            "--",
+            "--release",
+            "--profile=custom",
+            "--target=wasm32-unknown-unknown",
+        ]),
+        cwd,
+    );
+    assert_eq!(post_sep.profile, "debug");
+    assert_ne!(post_sep.target, "wasm32-unknown-unknown");
+
+    // Short `-r` selects the release profile.
+    let short_release = derive_build_meta(&argv(&["cargo", "build", "-r"]), cwd);
+    assert_eq!(short_release.profile, "release");
+    assert_eq!(short_release.opt_level, "3");
+    assert!(!short_release.debug);
+
+    // `cargo nextest run --profile ci` selects a nextest config profile, NOT
+    // a Cargo build profile; `--cargo-profile` selects the Cargo build profile.
+    let nextest_ci = derive_build_meta(&argv(&["cargo", "nextest", "run", "--profile", "ci"]), cwd);
+    assert_eq!(nextest_ci.profile, "debug");
+
+    let nextest_cargo_profile = derive_build_meta(
+        &argv(&[
+            "soldr",
+            "cargo",
+            "nextest",
+            "run",
+            "--profile",
+            "ci",
+            "--cargo-profile",
+            "ci-nextest",
+        ]),
+        cwd,
+    );
+    assert_eq!(nextest_cargo_profile.profile, "ci-nextest");
+}
+
 #[test]
 fn derive_build_meta_reads_lto_from_cargo_toml() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");

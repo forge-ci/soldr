@@ -33,6 +33,8 @@ Standard library only (`tomllib`, Python >= 3.11): ci-pre.yml runs the
 janitor with the runner image's own `python3`.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import json
@@ -40,6 +42,16 @@ import pathlib
 import re
 import tomllib
 from enum import Enum
+from typing import Any, cast
+
+
+class JsonMap(dict[str, Any]):
+    """Typed JSON/TOML mapping boundary (PY-002)."""
+
+
+class _ComposedGroups(dict[str, JsonMap]):
+    """Group id -> composed budget group map (PY-002)."""
+
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CI_TOML = REPO_ROOT / "ci.toml"
@@ -103,9 +115,14 @@ def parse_cardinality_scope(per: object) -> _CardinalityScope:
     return _CardinalityScope.SINGLE
 
 
-def cardinality(ci_toml: dict, per: object) -> int:
+def cardinality(ci_toml: JsonMap, per: object) -> int:
     """`per`'s multiplier, as ci-lint's `_cardinality` computes it."""
-    platforms = ci_toml.get("platforms") or {}
+    platforms_obj: object = ci_toml.get("platforms") or {}
+    platforms = (
+        cast(dict[str, JsonMap], platforms_obj)
+        if isinstance(platforms_obj, dict)
+        else {}
+    )
     scope = parse_cardinality_scope(per)
     if scope is _CardinalityScope.PLATFORM:
         return len(platforms)
@@ -116,9 +133,12 @@ def cardinality(ci_toml: dict, per: object) -> int:
     return 1
 
 
-def family_footprint(ci_toml: dict, family_id: str, spec: dict) -> int:
+def family_footprint(ci_toml: JsonMap, family_id: str, spec: JsonMap) -> int:
     """A family's steady bytes: the sum of its `shapes`, else `max x per`."""
-    shapes = spec.get("shapes") or {}
+    shapes_obj: object = spec.get("shapes") or {}
+    shapes = (
+        cast(dict[str, JsonMap], shapes_obj) if isinstance(shapes_obj, dict) else {}
+    )
     if shapes:
         sizes = [parse_size(shape.get("max")) for shape in shapes.values()]
         if any(size is None for size in sizes):
@@ -134,7 +154,7 @@ def family_footprint(ci_toml: dict, family_id: str, spec: dict) -> int:
     return max_bytes * cardinality(ci_toml, spec.get("per"))
 
 
-def family_prefixes(family_id: str, spec: dict) -> tuple[str, ...]:
+def family_prefixes(family_id: str, spec: JsonMap) -> tuple[str, ...]:
     """The key prefixes a family owns: its literal `prefix`, or its `via`'s."""
     # solo-tombstone-v1- explicitly owns metadata wrapping an inner layer key.
     # Never unwrap it: live solo-toolchain-v3- entries keep their original owner.
@@ -142,7 +162,7 @@ def family_prefixes(family_id: str, spec: dict) -> tuple[str, ...]:
     if isinstance(literal, str) and literal:
         return (literal,)
     via = spec.get("via")
-    if via in VIA_PREFIXES:
+    if isinstance(via, str) and via in VIA_PREFIXES:
         return VIA_PREFIXES[via]
     raise CacheFamilyError(
         f"ci.toml [cache.family.{family_id}] has via = {via!r}, which "
@@ -151,7 +171,7 @@ def family_prefixes(family_id: str, spec: dict) -> tuple[str, ...]:
     )
 
 
-def _attach_forge_budget(result: dict, cache: dict) -> dict:
+def _attach_forge_budget(result: JsonMap, cache: JsonMap) -> JsonMap:
     raw = cache.get("forge-budget")
     if raw is None:
         return result
@@ -164,10 +184,16 @@ def _attach_forge_budget(result: dict, cache: dict) -> dict:
     return result
 
 
-def compose_budget(ci_toml: dict, groups: dict) -> dict:
+def compose_budget(ci_toml: JsonMap, groups: object) -> JsonMap:
     """The janitor's `budget` object, derived from ci.toml + ownership groups."""
-    cache = ci_toml.get("cache") or {}
-    families = cache.get("family") or {}
+    cache_obj: object = ci_toml.get("cache") or {}
+    cache: JsonMap = (
+        cast(JsonMap, cache_obj) if isinstance(cache_obj, dict) else JsonMap()
+    )
+    families_obj: object = cache.get("family") or {}
+    families: dict[str, JsonMap] = (
+        cast(dict[str, JsonMap], families_obj) if isinstance(families_obj, dict) else {}
+    )
     if not families:
         raise CacheFamilyError("ci.toml declares no [cache.family]")
     fail_total = parse_size(cache.get("budget"))
@@ -177,15 +203,20 @@ def compose_budget(ci_toml: dict, groups: dict) -> dict:
         )
     if not isinstance(groups, dict) or not groups:
         raise CacheFamilyError("ci/cache-ownership.json has no 'family_groups' object")
+    groups_map = cast(dict[str, object], groups)
 
     owner: dict[str, str] = {}
-    composed: dict[str, dict] = {}
-    for group_id, group in groups.items():
-        members = group.get("ci_toml_families") if isinstance(group, dict) else None
-        if not isinstance(members, list) or not members:
+    composed = _ComposedGroups()
+    for group_id, group_obj in groups_map.items():
+        group = cast(JsonMap, group_obj) if isinstance(group_obj, dict) else None
+        members_obj: object = (
+            group.get("ci_toml_families") if group is not None else None
+        )
+        if not isinstance(members_obj, list) or not members_obj:
             raise CacheFamilyError(
                 f"family_groups[{group_id!r}].ci_toml_families must be a non-empty list"
             )
+        members = cast(list[str], members_obj)
         prefixes: list[str] = []
         max_bytes = 0
         for family_id in members:
@@ -202,7 +233,8 @@ def compose_budget(ci_toml: dict, groups: dict) -> dict:
             owner[family_id] = group_id
             prefixes.extend(family_prefixes(family_id, families[family_id]))
             max_bytes += family_footprint(ci_toml, family_id, families[family_id])
-        spec = {k: v for k, v in group.items() if k != _CI_TOML_FAMILIES_KEY}
+        assert group is not None
+        spec = JsonMap({k: v for k, v in group.items() if k != _CI_TOML_FAMILIES_KEY})
         spec.update(
             key_prefixes=prefixes, max_bytes=max_bytes, ci_toml_families=members
         )
@@ -214,17 +246,21 @@ def compose_budget(ci_toml: dict, groups: dict) -> dict:
             f"ci.toml families {orphans} belong to no ci/cache-ownership.json "
             "family_groups entry; add each to the group that owns its entries"
         )
-    result: dict = {
-        "total_max_bytes": sum(spec["max_bytes"] for spec in composed.values()),
-        "fail_total_bytes": fail_total,
-        "families": composed,
-    }
+    result = JsonMap(
+        {
+            "total_max_bytes": sum(
+                int(spec["max_bytes"]) for spec in composed.values()
+            ),
+            "fail_total_bytes": fail_total,
+            "families": composed,
+        }
+    )
     return _attach_forge_budget(result, cache)
 
 
-def load_ci_toml(path: pathlib.Path = CI_TOML) -> dict:
+def load_ci_toml(path: pathlib.Path = CI_TOML) -> JsonMap:
     with path.open("rb") as handle:
-        return tomllib.load(handle)
+        return JsonMap(tomllib.load(handle))
 
 
 _CI_TOML_FAMILIES_KEY = "ci_toml_families"
@@ -232,7 +268,7 @@ _BUDGET_KEY = "budget"
 _FAMILY_GROUPS_KEY = "family_groups"
 
 
-def with_budget(manifest: dict, ci_toml_path: pathlib.Path = CI_TOML) -> dict:
+def with_budget(manifest: JsonMap, ci_toml_path: pathlib.Path = CI_TOML) -> JsonMap:
     """`manifest` with its `budget` composed from ci.toml.
 
     A manifest that already carries a literal `budget` (a test's synthetic
@@ -241,15 +277,19 @@ def with_budget(manifest: dict, ci_toml_path: pathlib.Path = CI_TOML) -> dict:
     """
     if _BUDGET_KEY in manifest or _FAMILY_GROUPS_KEY not in manifest:
         return manifest
-    return {
-        **manifest,
-        "budget": compose_budget(load_ci_toml(ci_toml_path), manifest["family_groups"]),
-    }
+    return JsonMap(
+        {
+            **manifest,
+            "budget": compose_budget(
+                load_ci_toml(ci_toml_path), manifest["family_groups"]
+            ),
+        }
+    )
 
 
 def load_manifest(
     path: pathlib.Path = OWNERSHIP_MANIFEST, ci_toml_path: pathlib.Path = CI_TOML
-) -> dict:
+) -> JsonMap:
     """Read the ownership manifest and compose its budget from ci.toml."""
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest = cast(JsonMap, json.loads(path.read_text(encoding="utf-8")))
     return with_budget(manifest, ci_toml_path)

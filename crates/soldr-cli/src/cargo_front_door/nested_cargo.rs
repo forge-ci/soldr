@@ -17,7 +17,7 @@
 //! Cargo argument parser, so the two cannot drift on `+toolchain`, `-C`, or
 //! value-taking global flags.
 
-use super::subcommand::first_cargo_subcommand_index;
+use soldr_core::cargo_args::CargoInvocation;
 
 /// How a descendant process's Cargo invocation should be treated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,49 +139,43 @@ pub(crate) fn classify_cargo_descendant(exe: &str, args: &[String]) -> CargoDesc
     if !is_cargo_executable(exe) {
         return CargoDescendant::NotCargo;
     }
-    let Some(verb_index) = first_cargo_subcommand_index(args) else {
+    let parsed = CargoInvocation::parse(args);
+    let Some(verb) = parsed.raw_subcommand(args) else {
         // No positional verb: `--version`, `--list`, `--help`, or flags only.
         return CargoDescendant::NonLocking;
     };
-    let verb = args[verb_index].as_str();
     if NON_LOCKING_VERBS.contains(&verb) {
         return CargoDescendant::NonLocking;
     }
     CargoDescendant::Locking(LockingCargo {
         verb: verb.to_string(),
-        target_dir: target_dir_claim(args),
+        target_dir: target_dir_claim(&parsed),
     })
 }
 
 /// What the Cargo-owned part of `args` (everything before a bare `--`, which
 /// hands the rest to the program being run) says about the target directory.
 /// A program argument after `--` can therefore never forge isolation.
-fn target_dir_claim(args: &[String]) -> TargetDirClaim {
-    let cargo_owned = args.split(|arg| arg == "--").next().unwrap_or(&[]);
-    let mut path = None;
-    let mut change_dir = None;
-    let mut config_override = false;
-    let mut iter = cargo_owned.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--target-dir" {
-            path = iter.next().cloned();
-        } else if let Some(value) = arg.strip_prefix("--target-dir=") {
-            path = Some(value.to_string());
-        } else if arg == "-C" {
-            change_dir = iter.next().cloned();
-        } else if let Some(value) = arg.strip_prefix("-C=") {
-            change_dir = Some(value.to_string());
-        } else if arg == "--config" {
-            config_override |= iter.next().is_some_and(|value| config_sets_target(value));
-        } else if let Some(value) = arg.strip_prefix("--config=") {
-            config_override |= config_sets_target(value);
-        }
-    }
-    if config_override {
+fn target_dir_claim(parsed: &CargoInvocation) -> TargetDirClaim {
+    if parsed
+        .config_overrides
+        .iter()
+        .any(|value| config_sets_target(value))
+    {
         return TargetDirClaim::ConfigOverride;
     }
-    match path {
-        Some(path) if !path.is_empty() => TargetDirClaim::Explicit { path, change_dir },
+    match parsed
+        .target_dir
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned())
+    {
+        Some(path) if !path.is_empty() => TargetDirClaim::Explicit {
+            path,
+            change_dir: parsed
+                .change_dir
+                .as_ref()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+        },
         _ => TargetDirClaim::Absent,
     }
 }

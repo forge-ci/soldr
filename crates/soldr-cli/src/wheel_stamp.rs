@@ -262,14 +262,32 @@ fn base64_urlsafe_nopad(bytes: &[u8]) -> String {
     out
 }
 
+/// Quote a PEP 376 / RFC 4180 `RECORD` CSV field when it contains a comma,
+/// double quote, carriage return, or newline.
+fn quote_record_field(field: &str) -> std::borrow::Cow<'_, str> {
+    if !field.contains([',', '"', '\r', '\n']) {
+        return std::borrow::Cow::Borrowed(field);
+    }
+    let mut quoted = String::with_capacity(field.len() + 2);
+    quoted.push('"');
+    for ch in field.chars() {
+        if ch == '"' {
+            quoted.push('"');
+        }
+        quoted.push(ch);
+    }
+    quoted.push('"');
+    std::borrow::Cow::Owned(quoted)
+}
+
 fn render_record(rows: &[(String, String, String)]) -> String {
     let mut text = String::new();
     for (name, hash, size) in rows {
-        text.push_str(name);
+        text.push_str(&quote_record_field(name));
         text.push(',');
-        text.push_str(hash);
+        text.push_str(&quote_record_field(hash));
         text.push(',');
-        text.push_str(size);
+        text.push_str(&quote_record_field(size));
         text.push('\n');
     }
     text
@@ -415,5 +433,134 @@ mod tests {
 
         let err = stamp_wheel_generator(&wheel_path, "0.9.25").unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// Minimal RFC 4180 / PEP 376 CSV parser for verifying `RECORD` roundtrips.
+    fn parse_record_csv(text: &str) -> Vec<Vec<String>> {
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut field = String::new();
+        let mut chars = text.chars().peekable();
+        let mut in_quotes = false;
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        field.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    field.push(ch);
+                }
+            } else {
+                match ch {
+                    '"' if field.is_empty() => in_quotes = true,
+                    ',' => {
+                        row.push(std::mem::take(&mut field));
+                    }
+                    '\n' => {
+                        row.push(std::mem::take(&mut field));
+                        rows.push(std::mem::take(&mut row));
+                    }
+                    '\r' => {
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        row.push(std::mem::take(&mut field));
+                        rows.push(std::mem::take(&mut row));
+                    }
+                    other => field.push(other),
+                }
+            }
+        }
+        assert!(!in_quotes, "unterminated CSV quote in RECORD:\n{text}");
+        if !field.is_empty() || !row.is_empty() {
+            row.push(field);
+            rows.push(row);
+        }
+        rows
+    }
+
+    #[test]
+    fn render_record_quotes_pep376_special_characters_and_roundtrips() {
+        let rows = vec![
+            (
+                "demo/plain.txt".to_string(),
+                "sha256=abc".to_string(),
+                "12".to_string(),
+            ),
+            (
+                "soldr/data/a,b.txt".to_string(),
+                "sha256=def".to_string(),
+                "34".to_string(),
+            ),
+            (
+                "soldr/data/q\"uote.txt".to_string(),
+                "sha256=ghi".to_string(),
+                "56".to_string(),
+            ),
+            (
+                "soldr/data/line\nbreak.txt".to_string(),
+                "sha256=jkl".to_string(),
+                "78".to_string(),
+            ),
+            (
+                "soldr/data/cr\rreturn.txt".to_string(),
+                "sha256=mno".to_string(),
+                "90".to_string(),
+            ),
+        ];
+
+        let rendered = render_record(&rows);
+        assert!(
+            rendered.contains("demo/plain.txt,sha256=abc,12\n"),
+            "plain path should stay unquoted:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("\"soldr/data/a,b.txt\",sha256=def,34\n"),
+            "comma path must be CSV-quoted:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("\"soldr/data/q\"\"uote.txt\",sha256=ghi,56\n"),
+            "quote path must be CSV-quoted with doubled quotes:\n{rendered}"
+        );
+
+        let parsed = parse_record_csv(&rendered);
+        let expected: Vec<Vec<String>> = rows.into_iter().map(|(n, h, s)| vec![n, h, s]).collect();
+        assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn stamp_wheel_quotes_record_entries_with_commas_and_quotes() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let wheel_path = tmp
+            .path()
+            .join("demo-0.1.0-cp310-abi3-manylinux_2_17_x86_64.whl");
+        let mut entries = base_entries();
+        entries.push(("soldr/data/a,b.txt", b"comma-payload"));
+        entries.push(("soldr/data/q\"uote.txt", b"quote-payload"));
+        std::fs::write(&wheel_path, make_wheel(&entries)).unwrap();
+
+        assert!(stamp_wheel_generator(&wheel_path, "0.9.25").unwrap());
+
+        let bytes = std::fs::read(&wheel_path).unwrap();
+        let record_text = read_text(&bytes, "demo-0.1.0.dist-info/RECORD");
+        let parsed = parse_record_csv(&record_text);
+        assert!(
+            parsed.iter().all(|row| row.len() == 3),
+            "every RECORD row must parse to exactly 3 CSV columns:\n{record_text}"
+        );
+        let comma_row = parsed
+            .iter()
+            .find(|row| row[0] == "soldr/data/a,b.txt")
+            .expect("comma path must roundtrip");
+        assert_eq!(comma_row[2], "13");
+        let quote_row = parsed
+            .iter()
+            .find(|row| row[0] == "soldr/data/q\"uote.txt")
+            .expect("quote path must roundtrip");
+        assert_eq!(quote_row[2], "13");
     }
 }

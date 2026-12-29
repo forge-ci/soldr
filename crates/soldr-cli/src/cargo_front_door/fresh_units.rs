@@ -11,10 +11,12 @@
 //! `nextest` and `doc`, a human `--message-format`, `--porcelain` and
 //! `--debug`. An unknown count is never written as 0.
 
+use soldr_core::cargo_args::{BuiltinCargoVerb, CargoInvocation, CargoMessageFormat};
 use std::io::{BufRead, Write};
 use std::sync::OnceLock;
 
 /// The flag soldr adds when the caller asked for no message format.
+#[cfg(test)]
 const INJECTED_FORMAT: &str = "--message-format=json-render-diagnostics";
 
 /// How this invocation's count is obtained.
@@ -96,44 +98,38 @@ pub(crate) fn embeds_packed_dwarf() -> bool {
 
 fn mode_for(args: &[String], subcommand: Option<&str>) -> FreshUnitsMode {
     if !matches!(
-        subcommand,
-        Some("build" | "b" | "check" | "c" | "clippy" | "rustc")
+        subcommand.and_then(BuiltinCargoVerb::parse),
+        Some(
+            BuiltinCargoVerb::Build
+                | BuiltinCargoVerb::Check
+                | BuiltinCargoVerb::Clippy
+                | BuiltinCargoVerb::Rustc
+        )
     ) {
         return FreshUnitsMode::Off;
     }
-    let mut cargo_args = args.iter().take_while(|arg| arg.as_str() != "--");
-    while let Some(arg) = cargo_args.next() {
-        // `clippy --fix` drives its own message stream.
-        if arg == "--fix" {
-            return FreshUnitsMode::Off;
-        }
-        let format = if arg == "--message-format" {
-            cargo_args.next().map(String::as_str)
-        } else {
-            arg.strip_prefix("--message-format=")
-        };
-        if let Some(format) = format {
-            return if format.starts_with("json") {
-                FreshUnitsMode::Tee
-            } else {
-                FreshUnitsMode::Off
-            };
-        }
+    let parsed = CargoInvocation::parse(args);
+    // `clippy --fix` drives its own message stream.
+    if parsed.has_fix_flag() {
+        return FreshUnitsMode::Off;
     }
-    FreshUnitsMode::Strip
+    match parsed.message_format {
+        None => FreshUnitsMode::Strip,
+        Some(ref format) if format.is_json() => FreshUnitsMode::Tee,
+        Some(_) => FreshUnitsMode::Off,
+    }
 }
 
 /// `final_args` with the message format placed ahead of any `--`.
 pub(crate) fn with_injected_format(mode: FreshUnitsMode, final_args: &[String]) -> Vec<String> {
-    let mut args = final_args.to_vec();
     if mode == FreshUnitsMode::Strip {
-        let end = args
-            .iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(args.len());
-        args.insert(end, INJECTED_FORMAT.to_string());
+        soldr_core::cargo_args::with_message_format(
+            final_args,
+            &CargoMessageFormat::JsonRenderDiagnostics,
+        )
+    } else {
+        final_args.to_vec()
     }
-    args
 }
 
 #[derive(Default)]

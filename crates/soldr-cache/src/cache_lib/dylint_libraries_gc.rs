@@ -295,7 +295,7 @@ fn evict_entry(root: &Path, entry: &LibraryEntry, report: &mut DylintLibrariesGc
             return;
         }
     };
-    let _cargo_locks = match cargo_lock::probe(&entry.path) {
+    let cargo_locks = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
             report.retained += 1;
@@ -308,7 +308,10 @@ fn evict_entry(root: &Path, entry: &LibraryEntry, report: &mut DylintLibrariesGc
         }
     };
     let bytes = directory_size(&entry.path);
-    match fs::remove_dir_all(&entry.path) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_with_lease(
+        &entry.path,
+        &cargo_locks.deletion_proof(),
+    ) {
         Ok(()) => {
             report.removed += 1;
             report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(bytes);
@@ -588,7 +591,7 @@ fn evict_inner_variant_dir(path: PathBuf, dry_run: bool, result: &mut InnerVaria
         result.report.retained += 1;
         return;
     }
-    let _cargo_locks = match cargo_lock::probe(&path) {
+    let cargo_locks = match cargo_lock::probe(&path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
             result.report.retained += 1;
@@ -607,7 +610,10 @@ fn evict_inner_variant_dir(path: PathBuf, dry_run: bool, result: &mut InnerVaria
         result.report.bytes_reclaimed = result.report.bytes_reclaimed.saturating_add(bytes);
         return;
     }
-    match fs::remove_dir_all(&path) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_with_lease(
+        &path,
+        &cargo_locks.deletion_proof(),
+    ) {
         Ok(()) => {
             result.removed_paths.push(path);
             result.report.removed += 1;

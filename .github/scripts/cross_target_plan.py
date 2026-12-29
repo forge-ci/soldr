@@ -31,22 +31,34 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
+    TargetTriple as CanonicalTargetTriple,
+)
+from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
+    try_parse_target_triple,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
+# Single source of truth for the `_ci-cross-build-linux.yml` cook allowlist
+# (soldr#2996, soldr#3121, soldr#5418). Both `Prepare blessed target env for
+# cook` and `Restore cooked dependency cache` consume `cook_enabled`.
+COOK_ALLOWLIST: frozenset[CanonicalTargetTriple] = frozenset(
+    {
+        CanonicalTargetTriple.AARCH64_PC_WINDOWS_MSVC,
+        CanonicalTargetTriple.X86_64_PC_WINDOWS_MSVC,
+        CanonicalTargetTriple.X86_64_PC_WINDOWS_GNU,
+        CanonicalTargetTriple.X86_64_UNKNOWN_LINUX_GNU,
+        CanonicalTargetTriple.AARCH64_UNKNOWN_LINUX_GNU,
+    }
+)
 
-class TargetTriple(Enum):
-    X86_64_LINUX_GNU = "x86_64-unknown-linux-gnu"
-    AARCH64_LINUX_GNU = "aarch64-unknown-linux-gnu"
-    X86_64_LINUX_MUSL = "x86_64-unknown-linux-musl"
-    AARCH64_LINUX_MUSL = "aarch64-unknown-linux-musl"
-    X86_64_APPLE_DARWIN = "x86_64-apple-darwin"
-    AARCH64_APPLE_DARWIN = "aarch64-apple-darwin"
-    X86_64_WINDOWS_MSVC = "x86_64-pc-windows-msvc"
-    AARCH64_WINDOWS_MSVC = "aarch64-pc-windows-msvc"
-    X86_64_WINDOWS_GNU = "x86_64-pc-windows-gnu"
-    OTHER = "other"
+COOK_ALLOWLIST_TRIPLES: frozenset[str] = frozenset(t.as_str() for t in COOK_ALLOWLIST)
 
 
 class CrossEventKind(Enum):
@@ -54,29 +66,9 @@ class CrossEventKind(Enum):
     OTHER = "other"
 
 
-# Single source of truth for the `_ci-cross-build-linux.yml` cook allowlist
-# (soldr#2996, soldr#3121, soldr#5418). Both `Prepare blessed target env for
-# cook` and `Restore cooked dependency cache` consume `cook_enabled`.
-COOK_ALLOWLIST: frozenset[TargetTriple] = frozenset(
-    {
-        TargetTriple.AARCH64_WINDOWS_MSVC,
-        TargetTriple.X86_64_WINDOWS_MSVC,
-        TargetTriple.X86_64_WINDOWS_GNU,
-        TargetTriple.X86_64_LINUX_GNU,
-        TargetTriple.AARCH64_LINUX_GNU,
-    }
-)
-
-COOK_ALLOWLIST_TRIPLES: frozenset[str] = frozenset(t.value for t in COOK_ALLOWLIST)
-
-
 # stringly: edge
-def parse_target_triple(raw: str) -> TargetTriple:
-    cleaned = raw.strip()
-    for member in TargetTriple:
-        if member is not TargetTriple.OTHER and member.value == cleaned:
-            return member
-    return TargetTriple.OTHER
+def parse_target_triple(raw: str) -> CanonicalTargetTriple | None:
+    return try_parse_target_triple(raw)
 
 
 # stringly: edge
@@ -115,6 +107,15 @@ class TargetFamilyFlags:
 
 # stringly: edge
 def classify_target_family(raw_target: str) -> TargetFamilyFlags:
+    parsed = try_parse_target_triple(raw_target)
+    if parsed is not None:
+        return TargetFamilyFlags(
+            is_windows_gnu=parsed.is_windows_gnu,
+            is_windows_msvc=parsed.is_windows_msvc,
+            is_linux_gnu=parsed.is_linux_gnu,
+            is_linux_musl=parsed.is_linux_musl,
+            is_apple_darwin=parsed.is_darwin,
+        )
     cleaned = raw_target.strip()
     return TargetFamilyFlags(
         is_windows_gnu="pc-windows-gnu" in cleaned,
@@ -204,10 +205,10 @@ def compute_cross_target_plan(inp: CrossTargetInput) -> CrossTargetPlan:
     restore_xwin = (not inp.forge_node_cache) and family.is_windows_msvc
     restore_apple_x64 = (
         not inp.forge_node_cache
-    ) and triple is TargetTriple.X86_64_APPLE_DARWIN
+    ) and triple is CanonicalTargetTriple.X86_64_APPLE_DARWIN
     restore_apple_arm64 = (
         not inp.forge_node_cache
-    ) and triple is TargetTriple.AARCH64_APPLE_DARWIN
+    ) and triple is CanonicalTargetTriple.AARCH64_APPLE_DARWIN
 
     blessed_bootstrap_target = family.is_apple_darwin or family.is_windows_msvc
     need_local_bootstrap = blessed_bootstrap_target and not inp.has_bootstrap_artifact
@@ -227,11 +228,13 @@ def compute_cross_target_plan(inp: CrossTargetInput) -> CrossTargetPlan:
         save_apple_sdk_arm64_eligible=restore_apple_arm64 and can_save_sdk,
         need_local_bootstrap=need_local_bootstrap,
         expose_bootstrap=expose_bootstrap,
-        cook_enabled=triple in COOK_ALLOWLIST,
+        cook_enabled=triple is not None and triple in COOK_ALLOWLIST,
         build_local_gnu_proof_driver=family.is_linux_gnu
         and not inp.has_bootstrap_artifact,
-        run_glibc_container_smoke=triple is TargetTriple.X86_64_LINUX_GNU,
-        run_windows_archive_roundtrip=triple is TargetTriple.X86_64_WINDOWS_MSVC,
+        run_glibc_container_smoke=triple
+        is CanonicalTargetTriple.X86_64_UNKNOWN_LINUX_GNU,
+        run_windows_archive_roundtrip=triple
+        is CanonicalTargetTriple.X86_64_PC_WINDOWS_MSVC,
     )
 
 

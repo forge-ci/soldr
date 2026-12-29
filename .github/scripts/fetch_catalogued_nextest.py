@@ -7,6 +7,8 @@ target-run worker will invoke, so a missing row or checksum mismatch is a
 producer-contract failure rather than a reason to query live release APIs.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -19,12 +21,20 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import is_windows_host  # noqa: E402
-from download_catalogued_asset import (
-    download_verified as materialize_asset,  # noqa: E402
+from _tools.targets import TargetTriple, try_parse_target_triple  # noqa: E402
+from download_catalogued_asset import (  # noqa: E402
+    AssetMetadata,
+)
+from download_catalogued_asset import (  # noqa: E402
+    download_verified as materialize_asset,
 )
 from toolchain_asset_query import resolve_metadata  # noqa: E402
 
@@ -43,22 +53,27 @@ class CatalogueQuery:
     extra: str | None
 
 
+_NEXTEST_QUERY_TABLE: dict[TargetTriple, CatalogueQuery] = {
+    TargetTriple.X86_64_UNKNOWN_LINUX_GNU: CatalogueQuery("linux", "x86", "gnu"),
+    TargetTriple.AARCH64_UNKNOWN_LINUX_GNU: CatalogueQuery("linux", "arm", "gnu"),
+    TargetTriple.X86_64_UNKNOWN_LINUX_MUSL: CatalogueQuery("linux", "x86", "musl"),
+    TargetTriple.AARCH64_UNKNOWN_LINUX_MUSL: CatalogueQuery("linux", "arm", "musl"),
+    TargetTriple.X86_64_APPLE_DARWIN: CatalogueQuery("mac", "x86", None),
+    TargetTriple.AARCH64_APPLE_DARWIN: CatalogueQuery("mac", "arm", None),
+    TargetTriple.X86_64_PC_WINDOWS_MSVC: CatalogueQuery("windows", "x86", "msvc"),
+    # nextest is a host tool. The published Windows x64 executable runs
+    # the GNU-target test archive just as it runs the MSVC-target archive.
+    TargetTriple.X86_64_PC_WINDOWS_GNU: CatalogueQuery("windows", "x86", "msvc"),
+    TargetTriple.AARCH64_PC_WINDOWS_MSVC: CatalogueQuery("windows", "arm", "msvc"),
+}
+
+
 def query_for_target(target: str) -> CatalogueQuery:
-    table = {
-        "x86_64-unknown-linux-gnu": CatalogueQuery("linux", "x86", "gnu"),
-        "aarch64-unknown-linux-gnu": CatalogueQuery("linux", "arm", "gnu"),
-        "x86_64-unknown-linux-musl": CatalogueQuery("linux", "x86", "musl"),
-        "aarch64-unknown-linux-musl": CatalogueQuery("linux", "arm", "musl"),
-        "x86_64-apple-darwin": CatalogueQuery("mac", "x86", None),
-        "aarch64-apple-darwin": CatalogueQuery("mac", "arm", None),
-        "x86_64-pc-windows-msvc": CatalogueQuery("windows", "x86", "msvc"),
-        # nextest is a host tool. The published Windows x64 executable runs
-        # the GNU-target test archive just as it runs the MSVC-target archive.
-        "x86_64-pc-windows-gnu": CatalogueQuery("windows", "x86", "msvc"),
-        "aarch64-pc-windows-msvc": CatalogueQuery("windows", "arm", "msvc"),
-    }
+    parsed = try_parse_target_triple(target)
+    if parsed is None:
+        raise SystemExit(f"no cargo-nextest catalogue mapping for target {target}")
     try:
-        return table[target]
+        return _NEXTEST_QUERY_TABLE[parsed]
     except KeyError as exc:
         raise SystemExit(
             f"no cargo-nextest catalogue mapping for target {target}"
@@ -74,16 +89,19 @@ def canonical_catalogue_version(version: str) -> str:
 
 def resolve_catalogued_metadata(
     *, target: str, version: str, origin: str | None
-) -> dict:
+) -> AssetMetadata:
     query = query_for_target(target)
-    return resolve_metadata(
-        tool="cargo-nextest",
-        origin=origin,
-        tool_manifest_url_override=None,
-        platform=query.platform,
-        arch=query.arch,
-        extra=query.extra,
-        version=canonical_catalogue_version(version),
+    return cast(
+        AssetMetadata,
+        resolve_metadata(
+            tool="cargo-nextest",
+            origin=origin,
+            tool_manifest_url_override=None,
+            platform=query.platform,
+            arch=query.arch,
+            extra=query.extra,
+            version=canonical_catalogue_version(version),
+        ),
     )
 
 
@@ -143,7 +161,7 @@ def extract_verified(archive: Path, destination: Path) -> Path:
         return output
 
 
-def download_verified(metadata: dict, destination: Path) -> Path:
+def download_verified(metadata: AssetMetadata, destination: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="soldr-nextest-download-") as temp:
         archive = Path(temp) / str(metadata["filename"])
         materialize_asset(metadata, archive)

@@ -20,7 +20,11 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import cast
+from typing import TypeAlias, cast
+
+JsonValue: TypeAlias = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -80,6 +84,85 @@ class SkipCause(Enum):
     CONCLUDED_FAILURE = "concluded_failure"
     CONCLUDED_CANCELLED = "concluded_cancelled"
     CONCLUDED_OTHER = "concluded_other"
+
+
+class CiJobId(Enum):
+    """Canonical job identifiers in `.github/workflows/ci.yml` (verified by `ci_workflow_spec.py`)."""
+
+    CI_PRE = "ci-pre"
+    CANCEL_SUPERSEDED = "cancel-superseded"
+    CI_MODE = "ci-mode"
+    LINT_DOCS = "lint-docs"
+    LINT_POOL = "lint-pool"
+    LINT = "lint"
+    SIGNED_LINT = "signed-lint"
+    PR_ATTEST = "pr-attest"
+    PYTHON_TESTS = "python-tests"
+    BUILD_LINUX_X64 = "build-linux-x64"
+    BUILD_LINUX_X64_MQ = "build-linux-x64-mq"
+    PEP517_DAEMON_SMOKE = "pep517-daemon-smoke"
+    E2E_LINUX_X64 = "e2e-linux-x64"
+    WINDOWS_E2E_POLICY = "windows-e2e-policy"
+    E2E_CROSS_BOOTSTRAP_SOLDR = "e2e-cross-bootstrap-soldr"
+    E2E_LINUX_X64_GNU_BUILD = "e2e-linux-x64-gnu-build"
+    E2E_LINUX_ARM64_BUILD = "e2e-linux-arm64-build"
+    E2E_LINUX_ARM64 = "e2e-linux-arm64"
+    E2E_LINUX_X64_MUSL_BUILD = "e2e-linux-x64-musl-build"
+    E2E_LINUX_X64_MUSL = "e2e-linux-x64-musl"
+    E2E_LINUX_ARM64_MUSL_BUILD = "e2e-linux-arm64-musl-build"
+    E2E_LINUX_ARM64_MUSL = "e2e-linux-arm64-musl"
+    E2E_MACOS_X64_BUILD = "e2e-macos-x64-build"
+    E2E_MACOS_X64 = "e2e-macos-x64"
+    E2E_MACOS_ARM64_BUILD = "e2e-macos-arm64-build"
+    E2E_MACOS_ARM64 = "e2e-macos-arm64"
+    E2E_WINDOWS_X64_BUILD = "e2e-windows-x64-build"
+    E2E_WINDOWS_X64 = "e2e-windows-x64"
+    E2E_WINDOWS_X64_GNU_BUILD = "e2e-windows-x64-gnu-build"
+    E2E_WINDOWS_X64_GNU = "e2e-windows-x64-gnu"
+    E2E_WINDOWS_ARM64_BUILD = "e2e-windows-arm64-build"
+    E2E_WINDOWS_ARM64 = "e2e-windows-arm64"
+    WHEEL_CROSS_POLICY = "wheel-cross-policy"
+    WHEEL_CROSS_VERIFY = "wheel-cross-verify"
+    RELD_DOGFOOD_PROOF_LINUX = "reld-dogfood-proof-linux"
+    RELD_LIVE_FETCH_WINDOWS_X64 = "reld-live-fetch-windows-x64"
+    SETUP_SOLDR_ACTION = "setup-soldr-action"
+    COOK_SIZE_GATE = "cook-size-gate"
+    MACOS_RECOVERY_REPLAY = "macos-recovery-replay"
+    FULL_COVERAGE = "full-coverage"
+    CI_SUMMARY = "ci-summary"
+    CANCEL_ON_BOOTSTRAP_FAILURE = "cancel-on-bootstrap-failure"
+    CANCEL_ON_E2E_LINUX_X64_FAILURE = "cancel-on-e2e-linux-x64-failure"
+    QUEUE_CACHE_JANITOR = "queue-cache-janitor"
+
+
+class LegacyCiJobId(Enum):
+    """Retired historical `ci.yml` job IDs retained for historical run/fixture diagnostics."""
+
+    ROUTE = "route"
+    PATH_SELECTION = "path-selection"
+    GATE_BUILD_LINUX_X64 = "gate-build-linux-x64"
+
+
+# stringly: edge
+def ci_job_wire(job: CiJobId | LegacyCiJobId) -> str:
+    return job.value
+
+
+# stringly: edge
+def ci_workflow_job_ids() -> frozenset[str]:
+    """Return the canonical set of active `ci.yml` job IDs for spec parity checks."""
+    return frozenset(member.value for member in CiJobId)
+
+
+# stringly: edge
+def parse_ci_job_id(job_id: str) -> CiJobId | LegacyCiJobId | None:
+    for member in CiJobId:
+        if member.value == job_id:
+            return member
+    for legacy in LegacyCiJobId:
+        if legacy.value == job_id:
+            return legacy
+    return None
 
 
 class KnownJobRole(Enum):
@@ -146,6 +229,155 @@ def skip_cause_wire(cause: SkipCause) -> str:
 
 
 # stringly: edge
+@dataclass(frozen=True)
+class _AttemptJob:
+    """Typed boundary projection of one GitHub Actions attempt job object."""
+
+    name: str
+    job_id: int | None
+    html_url: str
+    status: JobOutcomeKind
+    is_completed: bool
+    conclusion: JobOutcomeKind
+    completed_at: str
+    started_at: str
+    failed_step: str
+    runner_assigned: bool | None
+
+
+# stringly: edge
+@dataclass(frozen=True)
+class _NeedsEntry:
+    """Typed boundary projection of one GitHub Actions `needs.<job>` object."""
+
+    job_id: str
+    result: JobOutcomeKind
+    outputs: Mapping[str, JsonValue]
+
+
+# stringly: edge
+@dataclass(frozen=True)
+class _WorkflowRunRecord:
+    """Typed boundary projection of one GitHub Actions workflow run object."""
+
+    run_id: int
+    event: str
+    html_url: str
+    head_sha: str
+
+
+# stringly: edge
+def _parse_attempt_job(raw_job: object) -> _AttemptJob | None:
+    if isinstance(raw_job, _AttemptJob):
+        return raw_job
+    if not isinstance(raw_job, Mapping):
+        return None
+    job_map = cast(Mapping[str, object], raw_job)
+    raw_id = job_map.get("id")
+    job_id = (
+        raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+    )
+    raw_url = job_map.get("html_url")
+    html_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else ""
+    raw_status = job_map.get("status")
+    is_completed = raw_status == "completed"
+    raw_steps = job_map.get("steps")
+    failed_step = ""
+    has_steps = False
+    if isinstance(raw_steps, list):
+        step_items = cast(list[object], raw_steps)
+        has_steps = len(step_items) > 0
+        for raw_step in step_items:
+            if not isinstance(raw_step, Mapping):
+                continue
+            step_map = cast(Mapping[str, object], raw_step)
+            if step_map.get("conclusion") == "failure" and not failed_step:
+                failed_step = str(step_map.get("name", ""))
+    runner_name = job_map.get("runner_name")
+    runner_id = job_map.get("runner_id")
+    runner_assigned: bool | None
+    if (
+        (isinstance(runner_name, str) and runner_name.strip())
+        or (
+            isinstance(runner_id, int)
+            and not isinstance(runner_id, bool)
+            and runner_id > 0
+        )
+        or has_steps
+    ):
+        runner_assigned = True
+    elif "runner_name" in job_map or "runner_id" in job_map or "steps" in job_map:
+        runner_assigned = False
+    else:
+        runner_assigned = None
+    return _AttemptJob(
+        name=str(job_map.get("name", "")),
+        job_id=job_id,
+        html_url=html_url,
+        status=parse_outcome_kind(raw_status),
+        is_completed=is_completed,
+        conclusion=parse_outcome_kind(job_map.get("conclusion")),
+        completed_at=str(job_map.get("completed_at") or ""),
+        started_at=str(job_map.get("started_at") or ""),
+        failed_step=failed_step,
+        runner_assigned=runner_assigned,
+    )
+
+
+# stringly: edge
+def _parse_needs_entry(needs: object, job_id: str) -> _NeedsEntry | None:
+    if not isinstance(needs, Mapping):
+        return None
+    entry = cast(Mapping[str, object], needs).get(job_id)
+    if not isinstance(entry, Mapping):
+        return None
+    entry_map = cast(Mapping[str, object], entry)
+    raw_out = entry_map.get("outputs")
+    outputs: Mapping[str, JsonValue] = (
+        cast(Mapping[str, JsonValue], raw_out) if isinstance(raw_out, Mapping) else {}
+    )
+    return _NeedsEntry(
+        job_id=job_id,
+        result=parse_outcome_kind(entry_map.get("result")),
+        outputs=outputs,
+    )
+
+
+# stringly: edge
+def _parse_needs_items(needs: object) -> tuple[_NeedsEntry, ...]:
+    if not isinstance(needs, Mapping):
+        return ()
+    needs_map = cast(Mapping[str, object], needs)
+    parsed: list[_NeedsEntry] = []
+    for job_id in needs_map:
+        entry = _parse_needs_entry(needs_map, job_id)
+        if entry is not None:
+            parsed.append(entry)
+    return tuple(parsed)
+
+
+# stringly: edge
+def _parse_workflow_run(raw_run: object) -> _WorkflowRunRecord | None:
+    if not isinstance(raw_run, Mapping):
+        return None
+    run = cast(Mapping[str, object], raw_run)
+    rid = run.get("id")
+    if not isinstance(rid, int) or isinstance(rid, bool):
+        return None
+    url = run.get("html_url")
+    if not isinstance(url, str) or not url.strip():
+        return None
+    event = run.get("event")
+    head_sha = run.get("head_sha")
+    return _WorkflowRunRecord(
+        run_id=rid,
+        event=event if isinstance(event, str) else "",
+        html_url=url.strip(),
+        head_sha=head_sha if isinstance(head_sha, str) else "",
+    )
+
+
+# stringly: edge
 def _bool_output(outputs: object, key: str) -> bool | None:
     if not isinstance(outputs, Mapping):
         return None
@@ -169,13 +401,6 @@ def _str_output(outputs: object, key: str) -> str:
 
 
 # stringly: edge
-def _job_status_is_completed(job: object) -> bool:
-    if not isinstance(job, Mapping):
-        return False
-    return cast(Mapping[str, object], job).get("status") == "completed"
-
-
-# stringly: edge
 def _is_expected_skipped(raw: str) -> bool:
     return raw.strip().lower() == "skipped"
 
@@ -188,14 +413,6 @@ def _is_expected_never(raw: str) -> bool:
 # stringly: edge
 def _is_cancel_sentinel_name(name: str) -> bool:
     return name.startswith("Cancel run (")
-
-
-# stringly: edge
-def _has_runner_metadata_fields(job: object) -> bool:
-    if not isinstance(job, Mapping):
-        return False
-    job_map = cast(Mapping[str, object], job)
-    return "runner_name" in job_map or "runner_id" in job_map or "steps" in job_map
 
 
 def sanitize_diagnostic_text(text: str, *, secrets: tuple[str, ...] = ()) -> str:
@@ -361,136 +578,169 @@ class CancellationAnalysis:
         return self.primary_failures[0] if self.primary_failures else None
 
 
-_JOB_DISPLAY_NAMES: dict[str, str] = {
-    "ci-mode": "CI mode",
-    "route": "Route runners",
-    "path-selection": "CI path selection",
-    "lint": "Lint",
-    "lint-pool": "Select Lint runner",
-    "lint-docs": "Lint (docs no-op)",
-    "signed-lint": "Signed lint attestations",
-    "python-tests": "Python tests",
-    "gate-build-linux-x64": "Gate Linux x64",
-    "build-linux-x64": "Linux x64",
-    "build-linux-x64-mq": "Linux x64 (merge queue)",
-    "pep517-daemon-smoke": "pep517-daemon-smoke",
-    "e2e-linux-x64": "build",
-    "e2e-cross-bootstrap-soldr": "bootstrap soldr for darwin/msvc cross-builds",
-    "e2e-linux-x64-gnu-build": "native-build x86_64-unknown-linux-gnu (glibc floor)",
-    "e2e-linux-arm64-build": "cross-build aarch64-unknown-linux-gnu (linux host)",
-    "e2e-linux-arm64": "target-run aarch64-unknown-linux-gnu",
-    "e2e-linux-x64-musl-build": "cross-build x86_64-unknown-linux-musl (linux host)",
-    "e2e-linux-x64-musl": "target-run x86_64-unknown-linux-musl",
-    "e2e-linux-arm64-musl-build": "cross-build aarch64-unknown-linux-musl (linux host)",
-    "e2e-linux-arm64-musl": "target-run aarch64-unknown-linux-musl",
-    "e2e-macos-x64-build": "cross-build x86_64-apple-darwin (linux host)",
-    "e2e-macos-x64": "run x86_64-apple-darwin archive (macOS Intel)",
-    "e2e-macos-arm64-build": "cross-build aarch64-apple-darwin (linux host)",
-    "e2e-macos-arm64": "run aarch64-apple-darwin archive (macOS ARM)",
-    "e2e-windows-x64-build": "cross-build x86_64-pc-windows-msvc (linux host)",
-    "e2e-windows-x64": "target-run x86_64-pc-windows-msvc",
-    "e2e-windows-x64-gnu-build": "cross-build x86_64-pc-windows-gnu (linux host)",
-    "e2e-windows-x64-gnu": "target-run x86_64-pc-windows-gnu",
-    "e2e-windows-arm64-build": "cross-build aarch64-pc-windows-msvc (linux host)",
-    "e2e-windows-arm64": "target-run aarch64-pc-windows-msvc",
-    "windows-e2e-policy": "Windows E2E policy",
-    "wheel-cross-policy": "wheel lane policy",
-    "wheel-cross-verify": "soldr wheel --target ${{ matrix.target }} (tag vs bytes)",
-    "reld-dogfood-proof-linux": "reld dogfood proof (linux x64)",
-    "reld-live-fetch-windows-x64": "reld live fetch (windows x64)",
-    "setup-soldr-action": "Setup soldr action smoke",
-    "cook-size-gate": "Cook size gate",
-    "macos-recovery-replay": "macOS Recovery replay",
-    "full-coverage": "Full coverage",
+_JOB_DISPLAY_NAMES: dict[CiJobId | LegacyCiJobId, str] = {
+    CiJobId.CI_PRE: "CI Pre",
+    CiJobId.CANCEL_SUPERSEDED: "Cancel superseded queue runs",
+    CiJobId.CI_MODE: "CI mode",
+    LegacyCiJobId.ROUTE: "Route runners",
+    LegacyCiJobId.PATH_SELECTION: "CI path selection",
+    CiJobId.LINT: "Lint",
+    CiJobId.LINT_POOL: "Select Lint runner",
+    CiJobId.LINT_DOCS: "Lint (docs no-op)",
+    CiJobId.SIGNED_LINT: "Signed lint attestations",
+    CiJobId.PR_ATTEST: "pr-attest",
+    CiJobId.PYTHON_TESTS: "Python tests",
+    LegacyCiJobId.GATE_BUILD_LINUX_X64: "Gate Linux x64",
+    CiJobId.BUILD_LINUX_X64: "Linux x64",
+    CiJobId.BUILD_LINUX_X64_MQ: "Linux x64 (merge queue)",
+    CiJobId.PEP517_DAEMON_SMOKE: "pep517-daemon-smoke",
+    CiJobId.E2E_LINUX_X64: "build",
+    CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR: "bootstrap soldr for darwin/msvc cross-builds",
+    CiJobId.E2E_LINUX_X64_GNU_BUILD: "native-build x86_64-unknown-linux-gnu (glibc floor)",
+    CiJobId.E2E_LINUX_ARM64_BUILD: "cross-build aarch64-unknown-linux-gnu (linux host)",
+    CiJobId.E2E_LINUX_ARM64: "target-run aarch64-unknown-linux-gnu",
+    CiJobId.E2E_LINUX_X64_MUSL_BUILD: "cross-build x86_64-unknown-linux-musl (linux host)",
+    CiJobId.E2E_LINUX_X64_MUSL: "target-run x86_64-unknown-linux-musl",
+    CiJobId.E2E_LINUX_ARM64_MUSL_BUILD: "cross-build aarch64-unknown-linux-musl (linux host)",
+    CiJobId.E2E_LINUX_ARM64_MUSL: "target-run aarch64-unknown-linux-musl",
+    CiJobId.E2E_MACOS_X64_BUILD: "cross-build x86_64-apple-darwin (linux host)",
+    CiJobId.E2E_MACOS_X64: "run x86_64-apple-darwin archive (macOS Intel)",
+    CiJobId.E2E_MACOS_ARM64_BUILD: "cross-build aarch64-apple-darwin (linux host)",
+    CiJobId.E2E_MACOS_ARM64: "run aarch64-apple-darwin archive (macOS ARM)",
+    CiJobId.E2E_WINDOWS_X64_BUILD: "cross-build x86_64-pc-windows-msvc (linux host)",
+    CiJobId.E2E_WINDOWS_X64: "target-run x86_64-pc-windows-msvc",
+    CiJobId.E2E_WINDOWS_X64_GNU_BUILD: "cross-build x86_64-pc-windows-gnu (linux host)",
+    CiJobId.E2E_WINDOWS_X64_GNU: "target-run x86_64-pc-windows-gnu",
+    CiJobId.E2E_WINDOWS_ARM64_BUILD: "cross-build aarch64-pc-windows-msvc (linux host)",
+    CiJobId.E2E_WINDOWS_ARM64: "target-run aarch64-pc-windows-msvc",
+    CiJobId.WINDOWS_E2E_POLICY: "Windows E2E policy",
+    CiJobId.WHEEL_CROSS_POLICY: "wheel lane policy",
+    CiJobId.WHEEL_CROSS_VERIFY: "soldr wheel --target ${{ matrix.target }} (tag vs bytes)",
+    CiJobId.RELD_DOGFOOD_PROOF_LINUX: "reld dogfood proof (linux x64)",
+    CiJobId.RELD_LIVE_FETCH_WINDOWS_X64: "reld live fetch (windows x64)",
+    CiJobId.SETUP_SOLDR_ACTION: "Setup soldr action smoke",
+    CiJobId.COOK_SIZE_GATE: "Cook size gate",
+    CiJobId.MACOS_RECOVERY_REPLAY: "macOS Recovery replay",
+    CiJobId.FULL_COVERAGE: "Full coverage",
+    CiJobId.CI_SUMMARY: "CI summary",
+    CiJobId.CANCEL_ON_BOOTSTRAP_FAILURE: "Cancel run (bootstrap soldr failed)",
+    CiJobId.CANCEL_ON_E2E_LINUX_X64_FAILURE: "Cancel run (e2e-linux-x64 build failed)",
+    CiJobId.QUEUE_CACHE_JANITOR: "End-of-queue cache janitor",
 }
 
-_MATRIX_SUFFIX_JOBS: frozenset[str] = frozenset({"pep517-daemon-smoke"})
+_MATRIX_SUFFIX_JOBS: frozenset[CiJobId] = frozenset({CiJobId.PEP517_DAEMON_SMOKE})
 _EXPR_PLACEHOLDER_RE = re.compile(r"\$\{\{[^}]+\}\}")
 
-_JOB_PREREQUISITES: dict[str, tuple[str, ...]] = {
-    "build-linux-x64": (
-        "ci-mode",
-        "route",
-        "path-selection",
-        "lint-pool",
-        "lint",
-        "gate-build-linux-x64",
+_JOB_PREREQUISITES: dict[CiJobId, tuple[CiJobId | LegacyCiJobId, ...]] = {
+    CiJobId.BUILD_LINUX_X64: (
+        CiJobId.CI_MODE,
+        LegacyCiJobId.ROUTE,
+        LegacyCiJobId.PATH_SELECTION,
+        CiJobId.LINT_POOL,
+        CiJobId.LINT,
+        LegacyCiJobId.GATE_BUILD_LINUX_X64,
     ),
-    "build-linux-x64-mq": ("ci-mode", "route", "path-selection"),
-    "lint": ("ci-mode", "route", "lint-pool"),
-    "lint-pool": ("ci-mode",),
-    "signed-lint": ("ci-mode", "lint"),
-    "lint-docs": ("ci-mode",),
-    "python-tests": ("ci-mode",),
-    "pep517-daemon-smoke": ("ci-mode", "build-linux-x64"),
-    "e2e-linux-x64": ("ci-mode", "build-linux-x64"),
-    "windows-e2e-policy": ("ci-mode", "build-linux-x64"),
-    "e2e-cross-bootstrap-soldr": ("ci-mode", "build-linux-x64"),
-    "e2e-linux-x64-gnu-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
-    "e2e-linux-arm64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.BUILD_LINUX_X64_MQ: (
+        CiJobId.CI_MODE,
+        LegacyCiJobId.ROUTE,
+        LegacyCiJobId.PATH_SELECTION,
     ),
-    "e2e-linux-arm64": ("ci-mode", "e2e-linux-arm64-build", "windows-e2e-policy"),
-    "e2e-linux-x64-musl-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.LINT: (CiJobId.CI_MODE, LegacyCiJobId.ROUTE, CiJobId.LINT_POOL),
+    CiJobId.LINT_POOL: (CiJobId.CI_MODE,),
+    CiJobId.SIGNED_LINT: (CiJobId.CI_MODE, CiJobId.LINT),
+    CiJobId.LINT_DOCS: (CiJobId.CI_MODE,),
+    CiJobId.PR_ATTEST: (CiJobId.CI_MODE,),
+    CiJobId.PYTHON_TESTS: (CiJobId.CI_MODE,),
+    CiJobId.PEP517_DAEMON_SMOKE: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_LINUX_X64: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.WINDOWS_E2E_POLICY: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.E2E_LINUX_X64_GNU_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
     ),
-    "e2e-linux-x64-musl": (
-        "ci-mode",
-        "e2e-linux-x64-musl-build",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-linux-arm64-musl-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_ARM64_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-linux-arm64-musl": (
-        "ci-mode",
-        "e2e-linux-arm64-musl-build",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_X64_MUSL_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-macos-arm64-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
-    "e2e-macos-arm64": ("ci-mode", "e2e-macos-arm64-build"),
-    "e2e-macos-x64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_X64_MUSL: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_X64_MUSL_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-macos-x64": ("ci-mode", "e2e-macos-x64-build"),
-    "e2e-windows-x64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_MUSL_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
-    "e2e-windows-x64-gnu-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_LINUX_ARM64_MUSL: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_LINUX_ARM64_MUSL_BUILD,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "e2e-windows-x64-gnu": ("ci-mode", "e2e-windows-x64-gnu-build"),
-    "e2e-windows-arm64-build": (
-        "ci-mode",
-        "e2e-cross-bootstrap-soldr",
-        "windows-e2e-policy",
+    CiJobId.E2E_MACOS_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
     ),
-    "e2e-windows-arm64": ("ci-mode", "e2e-windows-arm64-build"),
-    "wheel-cross-policy": ("ci-mode", "build-linux-x64"),
-    "wheel-cross-verify": (
-        "ci-mode",
-        "wheel-cross-policy",
-        "e2e-cross-bootstrap-soldr",
+    CiJobId.E2E_MACOS_ARM64: (CiJobId.CI_MODE, CiJobId.E2E_MACOS_ARM64_BUILD),
+    CiJobId.E2E_MACOS_X64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
     ),
-    "reld-dogfood-proof-linux": ("ci-mode", "build-linux-x64"),
-    "reld-live-fetch-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
-    "setup-soldr-action": ("ci-mode", "build-linux-x64"),
-    "cook-size-gate": ("ci-mode", "build-linux-x64"),
-    "macos-recovery-replay": ("ci-mode",),
-    "full-coverage": ("ci-mode", "lint", "build-linux-x64", "python-tests"),
+    CiJobId.E2E_MACOS_X64: (CiJobId.CI_MODE, CiJobId.E2E_MACOS_X64_BUILD),
+    CiJobId.E2E_WINDOWS_X64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_X64: (CiJobId.CI_MODE, CiJobId.E2E_WINDOWS_X64_BUILD),
+    CiJobId.E2E_WINDOWS_X64_GNU_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_X64_GNU: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_WINDOWS_X64_GNU_BUILD,
+    ),
+    CiJobId.E2E_WINDOWS_ARM64_BUILD: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+        CiJobId.WINDOWS_E2E_POLICY,
+    ),
+    CiJobId.E2E_WINDOWS_ARM64: (CiJobId.CI_MODE, CiJobId.E2E_WINDOWS_ARM64_BUILD),
+    CiJobId.WHEEL_CROSS_POLICY: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.WHEEL_CROSS_VERIFY: (
+        CiJobId.CI_MODE,
+        CiJobId.WHEEL_CROSS_POLICY,
+        CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR,
+    ),
+    CiJobId.RELD_DOGFOOD_PROOF_LINUX: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.RELD_LIVE_FETCH_WINDOWS_X64: (
+        CiJobId.CI_MODE,
+        CiJobId.E2E_WINDOWS_X64_BUILD,
+    ),
+    CiJobId.SETUP_SOLDR_ACTION: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.COOK_SIZE_GATE: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
+    CiJobId.MACOS_RECOVERY_REPLAY: (CiJobId.CI_MODE,),
+    CiJobId.FULL_COVERAGE: (
+        CiJobId.CI_MODE,
+        CiJobId.LINT,
+        CiJobId.BUILD_LINUX_X64,
+        CiJobId.PYTHON_TESTS,
+    ),
 }
 
 _PRIMARY_FAILURE_OUTCOMES: frozenset[JobOutcomeKind] = frozenset(
@@ -505,22 +755,27 @@ _PRIMARY_FAILURE_OUTCOMES: frozenset[JobOutcomeKind] = frozenset(
 
 
 def display_name_for_job(job_id: str) -> str:
-    return _JOB_DISPLAY_NAMES.get(job_id, job_id)
+    parsed = parse_ci_job_id(job_id)
+    if parsed is None:
+        return job_id
+    return _JOB_DISPLAY_NAMES.get(parsed, job_id)
 
 
 def _first_matching_job(
     attempt_jobs: Sequence[object], matcher: Callable[[str], bool]
-) -> object | None:
+) -> _AttemptJob | None:
     for raw_job in attempt_jobs:
-        if not isinstance(raw_job, Mapping):
+        parsed = _parse_attempt_job(raw_job)
+        if parsed is None:
             continue
-        name = str(cast(Mapping[str, object], raw_job).get("name", ""))
-        if matcher(name):
-            return cast(object, raw_job)
+        if matcher(parsed.name):
+            return parsed
     return None
 
 
-def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | None:
+def _find_attempt_job(
+    job_id: str, attempt_jobs: Sequence[object]
+) -> _AttemptJob | None:
     display = display_name_for_job(job_id)
     candidates = (display, job_id)
     found = _first_matching_job(attempt_jobs, lambda name: name in candidates)
@@ -540,7 +795,7 @@ def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | N
         )
         if found is not None:
             return found
-    if job_id in _MATRIX_SUFFIX_JOBS:
+    if parse_ci_job_id(job_id) in _MATRIX_SUFFIX_JOBS:
         matrix_prefix = f"{display} ("
         return _first_matching_job(
             attempt_jobs, lambda name: name.startswith(matrix_prefix)
@@ -548,63 +803,30 @@ def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | N
     return None
 
 
-def _url_from_job_obj(raw_job: object, run_ctx: RunContext) -> str:
-    if not isinstance(raw_job, Mapping):
+def _url_from_job(job: _AttemptJob | None, run_ctx: RunContext) -> str:
+    if job is None:
         return ""
-    job_map = cast(Mapping[str, object], raw_job)
-    raw_url = job_map.get("html_url")
-    if isinstance(raw_url, str) and raw_url.strip():
-        return raw_url.strip()
-    raw_id = job_map.get("id")
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        return run_ctx.job_url_for_id(raw_id)
+    if job.html_url:
+        return job.html_url
+    if job.job_id is not None:
+        return run_ctx.job_url_for_id(job.job_id)
     return ""
 
 
 def resolve_job_url(
     job_id: str, attempt_jobs: Sequence[object], run_ctx: RunContext
 ) -> str:
-    return _url_from_job_obj(_find_attempt_job(job_id, attempt_jobs), run_ctx)
-
-
-def _job_runner_assigned(raw_job: object | None) -> bool | None:
-    if not isinstance(raw_job, Mapping):
-        return None
-    job_map = cast(Mapping[str, object], raw_job)
-    runner_name = job_map.get("runner_name")
-    runner_id = job_map.get("runner_id")
-    steps = job_map.get("steps")
-    if isinstance(runner_name, str) and runner_name.strip():
-        return True
-    if isinstance(runner_id, int) and not isinstance(runner_id, bool) and runner_id > 0:
-        return True
-    if isinstance(steps, list) and len(cast(list[object], steps)) > 0:
-        return True
-    if _has_runner_metadata_fields(job_map):
-        return False
-    return None
-
-
-def _needs_entry(needs: object, job_id: str) -> object | None:
-    if not isinstance(needs, Mapping):
-        return None
-    entry = cast(Mapping[str, object], needs).get(job_id)
-    return cast(object, entry) if isinstance(entry, Mapping) else None
+    return _url_from_job(_find_attempt_job(job_id, attempt_jobs), run_ctx)
 
 
 def _needs_outputs(needs: object, job_id: str) -> object:
-    entry = _needs_entry(needs, job_id)
-    if not isinstance(entry, Mapping):
-        return cast(object, {})
-    raw_out = cast(Mapping[str, object], entry).get("outputs")
-    return cast(object, raw_out) if isinstance(raw_out, Mapping) else cast(object, {})
+    entry = _parse_needs_entry(needs, job_id)
+    return entry.outputs if entry is not None else {}
 
 
 def _needs_outcome(needs: object, job_id: str) -> JobOutcomeKind:
-    entry = _needs_entry(needs, job_id)
-    if not isinstance(entry, Mapping):
-        return JobOutcomeKind.MISSING
-    return parse_outcome_kind(cast(Mapping[str, object], entry).get("result"))
+    entry = _parse_needs_entry(needs, job_id)
+    return entry.result if entry is not None else JobOutcomeKind.MISSING
 
 
 def _collect_prerequisites(
@@ -613,18 +835,25 @@ def _collect_prerequisites(
     attempt_jobs: Sequence[object],
     run_ctx: RunContext,
 ) -> tuple[PrerequisiteState, ...]:
-    if not isinstance(needs, Mapping):
+    needs_by_id = {entry.job_id: entry for entry in _parse_needs_items(needs)}
+    if not needs_by_id:
         return ()
-    needs_map = cast(Mapping[str, object], needs)
-    prereq_ids = _JOB_PREREQUISITES.get(job_id, ("ci-mode",))
+    parsed_job = parse_ci_job_id(job_id)
+    prereq_enums: tuple[CiJobId | LegacyCiJobId, ...] = (
+        _JOB_PREREQUISITES.get(parsed_job, (CiJobId.CI_MODE,))
+        if isinstance(parsed_job, CiJobId)
+        else (CiJobId.CI_MODE,)
+    )
     items: list[PrerequisiteState] = []
-    for pid in prereq_ids:
-        if pid not in needs_map:
+    for prereq_enum in prereq_enums:
+        pid = ci_job_wire(prereq_enum)
+        entry = needs_by_id.get(pid)
+        if entry is None:
             continue
         items.append(
             PrerequisiteState(
                 job_id=pid,
-                outcome=_needs_outcome(needs_map, pid),
+                outcome=entry.result,
                 url=resolve_job_url(pid, attempt_jobs, run_ctx),
             )
         )
@@ -677,10 +906,8 @@ def _diagnose_missing_job(
     links: tuple[DiagnosticLink, ...],
 ) -> RequiredJobDiagnostic:
     matched = _find_attempt_job(job_id, attempt_jobs)
-    if matched is not None and not _job_status_is_completed(matched):
-        api_status = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("status")
-        )
+    if matched is not None and not matched.is_completed:
+        api_status = matched.status
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -697,12 +924,10 @@ def _diagnose_missing_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
     if matched is not None:
-        api_conclusion = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("conclusion")
-        )
+        api_conclusion = matched.conclusion
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -719,7 +944,7 @@ def _diagnose_missing_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
     return RequiredJobDiagnostic(
         job_id=job_id,
@@ -816,9 +1041,11 @@ def _diagnose_skip_from_gate_or_planner(
     is_linux_host = role in (KnownJobRole.BUILD_LINUX, KnownJobRole.BUILD_LINUX_MQ)
     if not is_linux_host:
         return None
-    ci_mode_out = _needs_outputs(needs, "ci-mode")
-    gate_entry = _needs_entry(needs, "gate-build-linux-x64")
-    gate_out = _needs_outputs(needs, "gate-build-linux-x64")
+    ci_mode_id = ci_job_wire(CiJobId.CI_MODE)
+    gate_linux_id = ci_job_wire(LegacyCiJobId.GATE_BUILD_LINUX_X64)
+    ci_mode_out = _needs_outputs(needs, ci_mode_id)
+    gate_entry = _parse_needs_entry(needs, gate_linux_id)
+    gate_out = _needs_outputs(needs, gate_linux_id)
     gate_allow = _bool_output(gate_out, "allow_build_linux_x64")
     planner_run_build = _bool_output(ci_mode_out, "run_build_linux_x64")
     planner_run_mq = _bool_output(ci_mode_out, "run_build_linux_x64_mq")
@@ -878,7 +1105,7 @@ def _diagnose_skip_from_gate_or_planner(
         )
 
     missing_outputs: list[str] = []
-    if _needs_outcome(needs, "ci-mode") is JobOutcomeKind.SUCCESS:
+    if _needs_outcome(needs, ci_mode_id) is JobOutcomeKind.SUCCESS:
         if (
             role is KnownJobRole.BUILD_LINUX
             and not expected_lint_raw
@@ -927,10 +1154,8 @@ def _diagnose_skipped_job(
     matched = _find_attempt_job(job_id, attempt_jobs)
     prereq_text = _format_prereq_states(prereqs)
 
-    if matched is not None and not _job_status_is_completed(matched):
-        api_status = parse_outcome_kind(
-            cast(Mapping[str, object], matched).get("status")
-        )
+    if matched is not None and not matched.is_completed:
+        api_status = matched.status
         return RequiredJobDiagnostic(
             job_id=job_id,
             display_name=display,
@@ -946,7 +1171,7 @@ def _diagnose_skipped_job(
             ),
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(matched),
+            runner_assigned=matched.runner_assigned,
         )
 
     upstream = _diagnose_skip_from_upstream(
@@ -975,10 +1200,12 @@ def _diagnose_skipped_job(
     skipped_prereqs = [p for p in prereqs if p.outcome is JobOutcomeKind.SKIPPED]
     if skipped_prereqs:
         gate_allow = _bool_output(
-            _needs_outputs(needs, "gate-build-linux-x64"), "allow_build_linux_x64"
+            _needs_outputs(needs, ci_job_wire(LegacyCiJobId.GATE_BUILD_LINUX_X64)),
+            "allow_build_linux_x64",
         )
         expected_lint_raw = _str_output(
-            _needs_outputs(needs, "ci-mode"), "expected_lint_result"
+            _needs_outputs(needs, ci_job_wire(CiJobId.CI_MODE)),
+            "expected_lint_result",
         )
         gate_phrase = (
             " and Gate Linux x64 allowed it (allow_build_linux_x64=true)"
@@ -1092,8 +1319,10 @@ def diagnose_required_job(
             next_step="Check whether an earlier job failure triggered cancellation; otherwise rerun the lane.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     elif outcome in _PRIMARY_FAILURE_OUTCOMES:
@@ -1109,8 +1338,10 @@ def diagnose_required_job(
             next_step="Inspect the failed step and job log linked below.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     else:
@@ -1126,8 +1357,10 @@ def diagnose_required_job(
             next_step=f"Inspect {job_id} in the workflow attempt.",
             prerequisites=prereqs,
             links=links,
-            runner_assigned=_job_runner_assigned(
-                _find_attempt_job(job_id, attempt_jobs)
+            runner_assigned=(
+                matched.runner_assigned
+                if (matched := _find_attempt_job(job_id, attempt_jobs)) is not None
+                else None
             ),
         )
     if not secrets:
@@ -1143,22 +1376,6 @@ def diagnose_required_job(
         links=diag.links,
         runner_assigned=diag.runner_assigned,
     )
-
-
-# stringly: edge
-def _failed_step_from_job(job: object) -> str:
-    if not isinstance(job, Mapping):
-        return ""
-    raw_steps = cast(Mapping[str, object], job).get("steps")
-    if not isinstance(raw_steps, list):
-        return ""
-    for raw_step in cast(list[object], raw_steps):
-        if not isinstance(raw_step, dict):
-            continue
-        step = cast(dict[str, object], raw_step)
-        if step.get("conclusion") == "failure":
-            return str(step.get("name", ""))
-    return ""
 
 
 @dataclass(frozen=True, order=True)
@@ -1177,22 +1394,20 @@ def _sort_key_for_failure(record: FailedJobRecord) -> FailureSortKey:
 
 
 def _record_from_attempt_job(
-    raw_job: object,
+    job: _AttemptJob,
     *,
     run_ctx: RunContext,
     outcome: JobOutcomeKind,
     is_unfinished: bool,
 ) -> FailedJobRecord:
-    job_map = cast(Mapping[str, object], raw_job)
-    name = str(job_map.get("name", ""))
     return FailedJobRecord(
-        name=name,
-        job_id=name,
+        name=job.name,
+        job_id=job.name,
         outcome=outcome,
-        completed_at=str(job_map.get("completed_at") or ""),
-        started_at=str(job_map.get("started_at") or ""),
-        step_name=_failed_step_from_job(job_map),
-        url=_url_from_job_obj(job_map, run_ctx),
+        completed_at=job.completed_at,
+        started_at=job.started_at,
+        step_name=job.failed_step,
+        url=_url_from_job(job, run_ctx),
         is_unfinished=is_unfinished,
     )
 
@@ -1205,14 +1420,9 @@ def _append_needs_only_failures(
     primary: list[FailedJobRecord],
     seen_names: set[str],
 ) -> None:
-    if not isinstance(needs, Mapping):
-        return
-    for job_id, raw_value in cast(Mapping[str, object], needs).items():
-        if not isinstance(raw_value, Mapping):
-            continue
-        outcome = parse_outcome_kind(
-            cast(Mapping[str, object], raw_value).get("result")
-        )
+    for entry in _parse_needs_items(needs):
+        job_id = entry.job_id
+        outcome = entry.result
         if outcome not in _PRIMARY_FAILURE_OUTCOMES:
             continue
         display = display_name_for_job(job_id)
@@ -1245,28 +1455,27 @@ def _classify_attempt_job(
     cancelled_siblings: list[str],
     cancel_sentinels: list[str],
 ) -> None:
-    if not isinstance(raw_job, Mapping):
+    job = _parse_attempt_job(raw_job)
+    if job is None:
         return
-    job = cast(Mapping[str, object], raw_job)
-    name = str(job.get("name", ""))
+    name = job.name
     if _is_cancel_sentinel_name(name):
-        if parse_outcome_kind(job.get("conclusion")) is JobOutcomeKind.SUCCESS:
+        if job.conclusion is JobOutcomeKind.SUCCESS:
             cancel_sentinels.append(name)
         return
     if name.startswith(exempt_prefixes):
         return
-    if not _job_status_is_completed(job):
+    if not job.is_completed:
         if name.startswith(unordered_prefixes):
             return
-        status_kind = parse_outcome_kind(job.get("status"))
         primary.append(
             _record_from_attempt_job(
-                job, run_ctx=run_ctx, outcome=status_kind, is_unfinished=True
+                job, run_ctx=run_ctx, outcome=job.status, is_unfinished=True
             )
         )
         seen_names.add(name)
         return
-    conclusion = parse_outcome_kind(job.get("conclusion"))
+    conclusion = job.conclusion
     if conclusion in (JobOutcomeKind.SUCCESS, JobOutcomeKind.SKIPPED):
         return
     if conclusion is JobOutcomeKind.CANCELLED:
@@ -1427,22 +1636,15 @@ def pick_replacement_url(
     """Select the newest matching replacement workflow run URL for supersession."""
     fallback_url = ""
     for raw_run in runs:
-        if not isinstance(raw_run, Mapping):
+        run = _parse_workflow_run(raw_run)
+        if run is None or run.run_id <= current_id:
             continue
-        run = cast(Mapping[str, object], raw_run)
-        rid = run.get("id")
-        if not isinstance(rid, int) or isinstance(rid, bool) or rid <= current_id:
+        if event_name and run.event != event_name:
             continue
-        if event_name and run.get("event") != event_name:
-            continue
-        url = run.get("html_url")
-        if not isinstance(url, str) or not url.strip():
-            continue
-        cleaned = url.strip()
-        if head_sha and run.get("head_sha") == head_sha:
-            return cleaned
+        if head_sha and run.head_sha == head_sha:
+            return run.html_url
         if not fallback_url:
-            fallback_url = cleaned
+            fallback_url = run.html_url
     return fallback_url
 
 

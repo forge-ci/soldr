@@ -9,8 +9,11 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::blessed_build::BlessedPrep;
-use crate::core::{EnvKey, EnvName, SoldrError, SoldrPaths};
-use crate::prepare_cmd::{classify_target, TargetAbi, TargetOs};
+use crate::core::{
+    is_target_rustflags_key, Env, EnvFamily, EnvKey, Os, RustFlags, SoldrError, SoldrPaths,
+    TargetEnvPlan, TargetSpec, TargetTriple,
+};
+use crate::prepare_cmd::classify_target;
 
 pub(crate) mod clippy_batch;
 mod gnu_bundle;
@@ -75,21 +78,41 @@ pub(crate) struct EnvironmentPlan {
 /// host-triple short-circuit: a host-triple target performs no rustup
 /// work at all (the host std ships with the toolchain, and on a musl host
 /// rustup cannot provide one — soldr#2614).
+/// Whether `target` (possibly carrying a `.major.minor` glibc floor suffix or
+/// case variation) names the same base platform as `host`.
+pub(crate) fn target_matches_host(target: &str, host: &str) -> bool {
+    let parse = |raw: &str| {
+        let trimmed = raw.trim();
+        TargetTriple::parse_ignoring_glibc_floor(trimmed)
+            .or_else(|_| TargetTriple::parse_ignoring_glibc_floor(&trimmed.to_ascii_lowercase()))
+            .ok()
+    };
+    match (parse(target), parse(host)) {
+        (Some(t), Some(h)) => t == h,
+        _ => target.trim().eq_ignore_ascii_case(host.trim()),
+    }
+}
+
 pub(crate) fn provision_target_toolchain(target: &str) -> Result<(), SoldrError> {
     use std::sync::OnceLock;
-    static PROVISIONED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    static PROVISIONED: OnceLock<Mutex<BTreeSet<TargetTriple>>> = OnceLock::new();
 
     let base = crate::target_alias::split_glibc_floor(target).map_or(target, |(base, _)| base);
-    if classify_target(base).is_err() || base == crate::pyo3_detect::host_triple() {
+    let Ok(attrs) = classify_target(base) else {
+        return Ok(());
+    };
+    let canonical = attrs.target;
+    let host = crate::pyo3_detect::host_triple();
+    if TargetTriple::from_triple(host).ok() == Some(canonical) {
         return Ok(());
     }
     let provisioned = PROVISIONED.get_or_init(|| Mutex::new(BTreeSet::new()));
-    if provisioned.lock().contains(base) {
+    if provisioned.lock().contains(&canonical) {
         return Ok(());
     }
     crate::toolchain_readiness::ensure_pinned_toolchain_installed()?;
-    crate::prepare_cmd::rustup_add_target(base)?;
-    provisioned.lock().insert(base.to_string());
+    crate::prepare_cmd::rustup_add_target(canonical.as_str())?;
+    provisioned.lock().insert(canonical);
     Ok(())
 }
 
@@ -129,13 +152,15 @@ async fn prepare_target_with_scope(
     let base = glibc_floor.map_or(target, |(base, _)| base);
 
     let attrs = classify_target(base)?;
+    let target_triple = attrs.target;
     let host = crate::pyo3_detect::host_triple();
+    let host_triple = TargetTriple::from_triple(host).ok();
     provision_target_toolchain(target)?;
-    let mut prep = crate::blessed_build::prepare(paths, base, feature_args).await?;
+    let mut prep =
+        crate::blessed_build::prepare(paths, target_triple.as_str(), feature_args).await?;
 
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
-        && attrs.os == TargetOs::Windows
-        && attrs.abi == Some(TargetAbi::Msvc)
+        && target_triple.is_windows_msvc()
         && prep.xwin_cache_dir.is_none()
     {
         // soldr#2519: the blessed cache is the only MSVC path now, so
@@ -146,7 +171,9 @@ async fn prepare_target_with_scope(
         )));
     }
 
-    if attrs.os == TargetOs::Darwin && target != host && prep.sdkroot.is_none() {
+    let is_host_target =
+        host_triple.map_or_else(|| target_matches_host(target, host), |h| target_triple == h);
+    if target_triple.is_darwin() && !is_host_target && prep.sdkroot.is_none() {
         // soldr#2519: no cargo-zigbuild fallback remains to point at.
         return Err(SoldrError::Other(format!(
             "blessed Apple SDK preparation did not produce an SDK for {target}"
@@ -166,15 +193,14 @@ async fn prepare_target_with_scope(
         .is_ok_and(|value| value.trim().eq_ignore_ascii_case("off"));
     if !host_cross_guard_disabled
         && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
-        && attrs.os == TargetOs::Linux
+        && target_triple.is_linux()
     {
         return Err(SoldrError::UnsupportedPlatform(
-            windows_linux_guard_message(target, attrs.abi),
+            windows_linux_guard_message(target, target_triple),
         ));
     }
 
-    let target_wants_catalogue_gnu =
-        attrs.os == TargetOs::Linux && attrs.abi == Some(TargetAbi::Gnu);
+    let target_wants_catalogue_gnu = target_triple.is_linux_gnu();
     let gnu_uses_catalogue_toolchain = if target_wants_catalogue_gnu {
         match decide_gnu_bundle(
             crate::fetch::catalogue_linux_host::current_host_fitness(
@@ -182,7 +208,7 @@ async fn prepare_target_with_scope(
             ),
             host,
             target,
-            base,
+            target_triple.as_str(),
             glibc_floor.map(|(_, floor)| floor),
             host_cross_guard_disabled,
         ) {
@@ -195,8 +221,7 @@ async fn prepare_target_with_scope(
     } else {
         false
     };
-    let target_wants_catalogue_musl =
-        attrs.os == TargetOs::Linux && attrs.abi == Some(TargetAbi::Musl);
+    let target_wants_catalogue_musl = target_triple.is_linux_musl();
     let musl_uses_catalogue_toolchain = if target_wants_catalogue_musl {
         match decide_musl_bundle(
             crate::fetch::catalogue_linux_host::current_host_fitness(
@@ -218,8 +243,6 @@ async fn prepare_target_with_scope(
         // Env keys come from the base triple: a dot is not legal in an
         // environment variable name, so `CC_x86_64_unknown_linux_gnu.2.17`
         // would be silently unusable.
-        let suffix = base.replace('-', "_");
-        let upper = suffix.to_ascii_uppercase();
         // The catalogue-backed GNU bundle supplies a pinned glibc sysroot as
         // well as the compiler. Keep every consumer (cc-rs, rustc's linker,
         // CMake, and pkg-config) on that root rather than allowing the runner
@@ -249,9 +272,14 @@ async fn prepare_target_with_scope(
             |key| key.get_os().is_some(),
         ));
         let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
+        let mut sysroot_flags = RustFlags::new();
+        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
         env.push((
-            format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
-            format!("-C link-arg=--sysroot={sysroot}"),
+            EnvFamily::CargoTargetRustflags
+                .target(base)
+                .name()
+                .to_owned(),
+            sysroot_flags.to_whitespace_lossy(),
         ));
         // soldr#3771: the conda glibc 2.17 sysroot has no libuuid. Layer the
         // catalogue bundle onto it; a miss is logged, never fatal.
@@ -260,14 +288,11 @@ async fn prepare_target_with_scope(
             Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
         }
         if batch {
-            clippy_batch::scope_linux_bundle_env(&mut env, base);
+            clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
-        prep.env.extend(env);
-        prep.env = coalesce_prep_env(&prep.env);
-        add_link_self_contained_flag(&mut prep, base, &upper);
+        prep.merge_raw_env(&env);
+        add_link_self_contained_flag(&mut prep, target_triple);
     } else if musl_uses_catalogue_toolchain {
-        let suffix = base.replace('-', "_");
-        let upper = suffix.to_ascii_uppercase();
         let bundle = crate::fetch::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(base)
             .ok_or_else(|| {
                 SoldrError::UnsupportedPlatform(format!(
@@ -281,15 +306,19 @@ async fn prepare_target_with_scope(
         }
         let mut env = crate::fetch::musl_linux_toolchain::env_for_target(&toolchain, base);
         let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
+        let mut sysroot_flags = RustFlags::new();
+        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
         env.push((
-            format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
-            format!("-C link-arg=--sysroot={sysroot}"),
+            EnvFamily::CargoTargetRustflags
+                .target(base)
+                .name()
+                .to_owned(),
+            sysroot_flags.to_whitespace_lossy(),
         ));
         if batch {
-            clippy_batch::scope_linux_bundle_env(&mut env, base);
+            clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
-        prep.env.extend(env);
-        prep.env = coalesce_prep_env(&prep.env);
+        prep.merge_raw_env(&env);
     }
     Ok(prep)
 }
@@ -305,7 +334,7 @@ async fn prepare_target_with_scope(
 /// genuine stop, but a user who lands there still needs to know that GNU is
 /// handled automatically, which is the difference between "soldr cannot do
 /// this" and "pick the other ABI".
-fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
+fn windows_linux_guard_message(target: &str, triple: TargetTriple) -> String {
     let root_cause = format!(
         concat!(
             "Windows-hosted cross-builds for `{target}` are not supported: the ",
@@ -314,8 +343,8 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
         ),
         target = target
     );
-    match abi {
-        Some(TargetAbi::Gnu) => format!(
+    if triple.is_linux_gnu() {
+        format!(
             concat!(
                 "{root_cause} Use `soldr build --target {target}`, which ",
                 "delegates GNU/Linux targets to Docker Linux automatically ",
@@ -325,8 +354,14 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
             ),
             root_cause = root_cause,
             target = target
-        ),
-        _ => format!(
+        )
+    } else {
+        let gnu_target = TargetTriple {
+            arch: triple.arch,
+            os: Os::Linux,
+            env: Env::Gnu,
+        };
+        format!(
             concat!(
                 "{root_cause} Unlike GNU/Linux targets, musl is not delegated ",
                 "to Docker Linux, so there is no Windows-hosted path: build on ",
@@ -335,12 +370,12 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
                 "(soldr#2319)."
             ),
             root_cause = root_cause,
-            gnu_target = target.replace("-musl", "-gnu")
-        ),
+            gnu_target = gnu_target
+        )
     }
 }
 
-fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str, upper: &str) {
+fn add_link_self_contained_flag(prep: &mut BlessedPrep, target: TargetTriple) {
     // `-C link-self-contained` is not accepted on every target, and
     // passing it where it is unsupported is a hard rustc error rather
     // than a warning:
@@ -356,14 +391,10 @@ fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str, upper: &str)
     // cross lanes drive aarch64 from an x86_64 host. The release workflow
     // is the one place that builds aarch64 natively, so it broke there
     // and nowhere else.
-    if supports_link_self_contained(base) {
-        let key = format!("CARGO_TARGET_{upper}_RUSTFLAGS");
-        if let Some((_, flags)) = prep.env.iter_mut().find(|(name, _)| name == &key) {
-            flags.push_str(" -C link-self-contained=no");
-        } else {
-            prep.env
-                .push((key, "-C link-self-contained=no".to_string()));
-        }
+    if supports_link_self_contained(&TargetSpec::Known(target)) {
+        let mut flags = RustFlags::new();
+        flags.push_codegen("link-self-contained=no");
+        prep.merge_target_rustflags(target.as_str(), &flags);
     }
 }
 
@@ -381,9 +412,8 @@ fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str, upper: &str)
 ///
 /// Unknown targets default to omitting the flag because passing it where it
 /// is unsupported is a hard error.
-fn supports_link_self_contained(base_triple: &str) -> bool {
-    crate::core::TargetTriple::from_triple(base_triple).ok()
-        == Some(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
+fn supports_link_self_contained(target: &TargetSpec) -> bool {
+    target.as_known() == Some(&TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
 }
 
 // soldr#2519 removed `should_prepare_managed_linux`. It gated the Zig-backed
@@ -530,8 +560,8 @@ pub(crate) async fn prepare_native_host_invocation(
     apply_to_process_target_scoped(&prep)
 }
 
-/// The `--features` / `--all-features` / `--no-default-features` flags (and
-/// the `--features` value) the caller passed, so the links probe can resolve
+/// The `--features` / `-F` / `--all-features` / `--no-default-features` flags
+/// (and the feature value) the caller passed, so the links probe can resolve
 /// the same graph the build will actually compile (soldr#3270).
 pub(crate) fn cargo_feature_flags(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -542,8 +572,8 @@ pub(crate) fn cargo_feature_flags(args: &[String]) -> Vec<String> {
         }
         match arg.as_str() {
             "--all-features" | "--no-default-features" => out.push(arg.clone()),
-            "--features" => {
-                out.push(arg.clone());
+            "--features" | "-F" => {
+                out.push("--features".to_string());
                 if let Some(value) = iter.next() {
                     out.push(value.clone());
                 }
@@ -551,6 +581,11 @@ pub(crate) fn cargo_feature_flags(args: &[String]) -> Vec<String> {
             _ => {
                 if let Some(value) = arg.strip_prefix("--features=") {
                     out.push(format!("--features={value}"));
+                } else if let Some(rest) = arg.strip_prefix("-F") {
+                    if !rest.is_empty() {
+                        let value = rest.strip_prefix('=').unwrap_or(rest);
+                        out.push(format!("--features={value}"));
+                    }
                 }
             }
         }
@@ -594,77 +629,41 @@ fn resolved_env_in(
     prep: &BlessedPrep,
     workspace_dir: Option<&std::path::Path>,
 ) -> Vec<(String, String)> {
-    coalesce_prep_env(&prep.env)
-        .into_iter()
-        .map(|(key, required)| {
-            let value = if let Some(global_key) = flag_global_key(&key) {
-                let existing = EnvName::parse(&key)
-                    .and_then(|key| key.var().ok())
-                    .filter(|value| !value.trim().is_empty());
-                let mut global = global_key
-                    .var()
-                    .ok()
-                    .filter(|value| !value.trim().is_empty());
-                if global_key == EnvKey::Rustflags {
-                    if let Some(encoded) = crate::core::EnvKey::CargoEncodedRustflags
-                        .var()
-                        .ok()
-                        .filter(|value| !value.is_empty())
-                    {
-                        let decoded = encoded.replace('\u{1f}', " ");
-                        global = Some(merge_flag_values(
-                            global.as_deref().unwrap_or(""),
-                            None,
-                            Some(&decoded),
-                        ));
+    let (mut plan, unknown) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
+    if let Some(dir) = workspace_dir {
+        let has_ambient_global = EnvKey::Rustflags
+            .var()
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            || EnvKey::CargoEncodedRustflags
+                .var()
+                .ok()
+                .is_some_and(|v| !v.is_empty());
+        if !has_ambient_global {
+            let mut config_merges: Vec<(String, RustFlags)> = Vec::new();
+            for (key, _) in plan.iter() {
+                if !is_target_rustflags_key(key) {
+                    continue;
+                }
+                let has_ambient_target = key.var().ok().is_some_and(|v| !v.trim().is_empty());
+                if has_ambient_target {
+                    continue;
+                }
+                if let Some(triple) = target_triple_from_rustflags_key(key.name()) {
+                    if let Some(cfg_flags) = cargo_config_rustflags_for_target(dir, &triple) {
+                        config_merges.push((triple, RustFlags::from_whitespace(&cfg_flags)));
                     }
                 }
-                let config_flags =
-                    if existing.is_none() && global.is_none() && is_target_rustflags_key(&key) {
-                        workspace_dir.and_then(|dir| {
-                            let triple = target_triple_from_rustflags_key(&key)?;
-                            cargo_config_rustflags_for_target(dir, &triple)
-                        })
-                    } else {
-                        None
-                    };
-                merge_flag_values(
-                    &required,
-                    existing.as_deref().or(config_flags.as_deref()),
-                    global.as_deref(),
-                )
-            } else {
-                required
-            };
-            (key, value)
-        })
-        .collect()
-}
-
-/// Coalesce duplicate entries in `BlessedPrep.env` while preserving order
-/// (soldr#5766, META-03): flag-family keys (`CARGO_TARGET_*_RUSTFLAGS`,
-/// `CFLAGS_*`, `CXXFLAGS_*`) merge their values instead of overwriting or
-/// dropping entries via `.find()`.
-fn coalesce_prep_env(entries: &[(String, String)]) -> Vec<(String, String)> {
-    let mut coalesced: Vec<(String, String)> = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
-        if let Some((_, existing)) = coalesced.iter_mut().find(|(name, _)| name == key) {
-            if flag_global_key(key).is_some() {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() && !existing.contains(trimmed) {
-                    if !existing.is_empty() {
-                        existing.push(' ');
-                    }
-                    existing.push_str(trimmed);
-                }
-            } else {
-                existing.clone_from(value);
             }
-        } else {
-            coalesced.push((key.clone(), value.clone()));
+            for (triple, flags) in config_merges {
+                plan.merge_rustflags(EnvFamily::CargoTargetRustflags.target(&triple), &flags);
+            }
         }
     }
-    coalesced
+    let resolved = plan.resolve_with_ambient(|name| name.var().ok());
+    let mut pairs = resolved.to_pairs();
+    pairs.extend(unknown);
+    pairs
 }
 
 fn workspace_dir_for_cargo_args(args: &[String]) -> Option<std::path::PathBuf> {
@@ -729,13 +728,8 @@ fn cargo_config_rustflags_for_target(
 /// Resolve every key before changing process state so an invalid plan
 /// cannot leave the caller with a partially installed toolchain.
 pub(crate) fn apply_plan_env(entries: &[(String, String)]) -> Result<(), SoldrError> {
-    let typed = entries
-        .iter()
-        .map(|(name, value)| EnvName::from_plan(name).map(|key| (key, value)))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (key, value) in typed {
-        key.set_var(value);
-    }
+    let plan = TargetEnvPlan::from_raw_entries(entries)?;
+    plan.apply_to_process();
     Ok(())
 }
 
@@ -748,7 +742,9 @@ pub(crate) fn apply_to_process_in(
     prep: &BlessedPrep,
     workspace_dir: Option<&std::path::Path>,
 ) -> Result<(), SoldrError> {
-    let has_target_rustflags = prep.env.iter().any(|(key, _)| is_target_rustflags_key(key));
+    let has_target_rustflags = prep.env.iter().any(|(key, _)| {
+        crate::core::EnvName::parse(key).is_some_and(|name| is_target_rustflags_key(&name))
+    });
     apply_plan_env(&resolved_env_in(prep, workspace_dir))?;
     if has_target_rustflags {
         // soldr#5766 (META-02 / LINT-08): keep target rustflags strictly in
@@ -820,34 +816,8 @@ pub(crate) fn resolve_prepare_targets(
 }
 
 pub(crate) fn encoded_rustflags_for_prep(prep: &BlessedPrep) -> Option<String> {
-    let mut target_key: Option<&str> = None;
-    let mut required_entries: Vec<&str> = Vec::new();
-    for (key, value) in &prep.env {
-        if !is_target_rustflags_key(key) {
-            continue;
-        }
-        match target_key {
-            None => {
-                target_key = Some(key.as_str());
-                required_entries.push(value.as_str());
-            }
-            Some(first) if first == key => {
-                required_entries.push(value.as_str());
-            }
-            Some(_) => {}
-        }
-    }
-    let key = target_key?;
-    let target = EnvName::parse(key).and_then(|key| key.var().ok());
-    let global = crate::core::EnvKey::Rustflags.var().ok();
-    Some(merge_encoded_rustflags_entries(
-        &crate::core::EnvKey::CargoEncodedRustflags
-            .var()
-            .unwrap_or_default(),
-        &required_entries,
-        target.as_deref(),
-        global.as_deref(),
-    ))
+    let (plan, _) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
+    plan.encoded_rustflags_with_ambient(|name| name.var().ok())
 }
 
 pub(crate) fn plan(target: &str) -> Result<TargetPlan, SoldrError> {
@@ -857,99 +827,120 @@ pub(crate) fn plan(target: &str) -> Result<TargetPlan, SoldrError> {
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
     let attrs = classify_target(target)?;
-    let canonical = crate::core::CANONICAL_TARGETS.contains(&target);
-    let canonical_alias = crate::target_alias::CANONICAL_ALIASES
-        .iter()
-        .find_map(|(alias, triple)| (*triple == target).then(|| (*alias).to_string()));
+    let triple = attrs.target;
+    let canonical = crate::core::CANONICAL_TARGET_TRIPLES.contains(&triple);
+    let canonical_alias =
+        crate::target_alias::CANONICAL_ALIASES
+            .iter()
+            .find_map(|(alias, candidate)| {
+                (*candidate == triple.as_str()).then(|| (*alias).to_string())
+            });
 
     let (toolchain, platform, keys): (ToolchainPlan, PlatformPlan, Vec<String>) =
-        match (attrs.os, attrs.abi, attrs.arch) {
-            (TargetOs::Windows, Some(TargetAbi::Msvc), _) => {
-                let suffix = target.replace('-', "_");
-                let upper = suffix.to_ascii_uppercase();
-                (
-                    ToolchainPlan {
-                        family: "windows-msvc",
-                        c_compiler: "clang-cl",
-                        cxx_compiler: "clang-cl",
-                        linker: "lld-link",
-                        archiver: "llvm-lib",
-                    },
-                    PlatformPlan {
-                        kind: "windows-sdk",
-                        provider: "soldr-toolchain",
-                        identity: format!("windows-msvc/{target}"),
-                        root_env: Some("XWIN_CACHE_DIR"),
-                    },
-                    vec![
-                        format!("AR_{suffix}"),
-                        format!("CC_{suffix}"),
-                        format!("CXXFLAGS_{suffix}"),
-                        format!("CXX_{suffix}"),
-                        format!("CARGO_TARGET_{upper}_LINKER"),
-                        format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
-                        format!("CFLAGS_{suffix}"),
-                        "XWIN_CACHE_DIR".to_string(),
-                    ],
-                )
-            }
-            (TargetOs::Darwin, None, _) => {
-                let suffix = target.replace('-', "_");
-                let upper = suffix.to_ascii_uppercase();
-                (
-                    ToolchainPlan {
-                        family: "apple-darwin",
-                        c_compiler: "clang",
-                        cxx_compiler: "clang++",
-                        linker: "clang",
-                        archiver: "llvm-ar",
-                    },
-                    PlatformPlan {
-                        kind: "apple-sdk",
-                        provider: "soldr-toolchain",
-                        identity: format!("apple-darwin/{target}"),
-                        root_env: Some("SDKROOT"),
-                    },
-                    vec![
-                        format!("AR_{suffix}"),
-                        format!("CC_{suffix}"),
-                        format!("CXXFLAGS_{suffix}"),
-                        format!("CXX_{suffix}"),
-                        format!("CARGO_TARGET_{upper}_LINKER"),
-                        format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
-                        format!("CFLAGS_{suffix}"),
-                        "SDKROOT".to_string(),
-                    ],
-                )
-            }
-            (TargetOs::Linux, Some(TargetAbi::Gnu), _) => {
-                let upper = target.replace('-', "_").to_ascii_uppercase();
-                (
-                    ToolchainPlan {
-                        family: "linux-gnu",
-                        c_compiler: "managed gcc",
-                        cxx_compiler: "managed g++",
-                        linker: "managed gcc",
-                        archiver: "managed ar",
-                    },
-                    PlatformPlan {
-                        kind: "gnu-linux-sysroot",
-                        provider: "soldr-toolchain",
-                        identity: format!(
-                            "gnu-linux-toolchain/{}/{target}",
-                            crate::fetch::gnu_linux_toolchain::GNU_LINUX_TOOLCHAIN_VERSION
-                        ),
-                        root_env: Some("SOLDR_GNU_LINUX_TOOLCHAIN_ROOT"),
-                    },
-                    {
-                        let mut keys =
-                            crate::fetch::gnu_linux_toolchain::env_keys_for_target(target);
-                        keys.push(format!("CARGO_TARGET_{upper}_RUSTFLAGS"));
-                        keys
-                    },
-                )
-            }
-            (TargetOs::Linux, Some(TargetAbi::Musl), _) => (
+        match (triple.os, triple.env) {
+            (Os::Windows, Env::Msvc) => (
+                ToolchainPlan {
+                    family: "windows-msvc",
+                    c_compiler: "clang-cl",
+                    cxx_compiler: "clang-cl",
+                    linker: "lld-link",
+                    archiver: "llvm-lib",
+                },
+                PlatformPlan {
+                    kind: "windows-sdk",
+                    provider: "soldr-toolchain",
+                    identity: format!("windows-msvc/{target}"),
+                    root_env: Some(EnvKey::XwinCacheDir.name()),
+                },
+                vec![
+                    EnvFamily::Ar.target_underscored(target).name().to_owned(),
+                    EnvFamily::Cc.target_underscored(target).name().to_owned(),
+                    EnvFamily::Cxxflags
+                        .target_underscored(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::Cxx.target_underscored(target).name().to_owned(),
+                    EnvFamily::CargoTargetLinker
+                        .target(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::CargoTargetRustflags
+                        .target(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::Cflags
+                        .target_underscored(target)
+                        .name()
+                        .to_owned(),
+                    EnvKey::XwinCacheDir.name().to_owned(),
+                ],
+            ),
+            (Os::MacOs, Env::None) => (
+                ToolchainPlan {
+                    family: "apple-darwin",
+                    c_compiler: "clang",
+                    cxx_compiler: "clang++",
+                    linker: "clang",
+                    archiver: "llvm-ar",
+                },
+                PlatformPlan {
+                    kind: "apple-sdk",
+                    provider: "soldr-toolchain",
+                    identity: format!("apple-darwin/{target}"),
+                    root_env: Some(EnvKey::Sdkroot.name()),
+                },
+                vec![
+                    EnvFamily::Ar.target_underscored(target).name().to_owned(),
+                    EnvFamily::Cc.target_underscored(target).name().to_owned(),
+                    EnvFamily::Cxxflags
+                        .target_underscored(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::Cxx.target_underscored(target).name().to_owned(),
+                    EnvFamily::CargoTargetLinker
+                        .target(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::CargoTargetRustflags
+                        .target(target)
+                        .name()
+                        .to_owned(),
+                    EnvFamily::Cflags
+                        .target_underscored(target)
+                        .name()
+                        .to_owned(),
+                    EnvKey::Sdkroot.name().to_owned(),
+                ],
+            ),
+            (Os::Linux, Env::Gnu) => (
+                ToolchainPlan {
+                    family: "linux-gnu",
+                    c_compiler: "managed gcc",
+                    cxx_compiler: "managed g++",
+                    linker: "managed gcc",
+                    archiver: "managed ar",
+                },
+                PlatformPlan {
+                    kind: "gnu-linux-sysroot",
+                    provider: "soldr-toolchain",
+                    identity: format!(
+                        "gnu-linux-toolchain/{}/{target}",
+                        crate::fetch::gnu_linux_toolchain::GNU_LINUX_TOOLCHAIN_VERSION
+                    ),
+                    root_env: Some(EnvKey::SoldrGnuLinuxToolchainRoot.name()),
+                },
+                {
+                    let mut keys = crate::fetch::gnu_linux_toolchain::env_keys_for_target(target);
+                    keys.push(
+                        EnvFamily::CargoTargetRustflags
+                            .target(target)
+                            .name()
+                            .to_owned(),
+                    );
+                    keys
+                },
+            ),
+            (Os::Linux, Env::Musl) => (
                 ToolchainPlan {
                     family: "linux-musl",
                     c_compiler: "managed gcc",
@@ -964,16 +955,20 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
                         "musl-linux-toolchain/{}/{target}",
                         crate::fetch::musl_linux_toolchain::MUSL_LINUX_TOOLCHAIN_VERSION
                     ),
-                    root_env: Some("SOLDR_MUSL_LINUX_TOOLCHAIN_ROOT"),
+                    root_env: Some(EnvKey::SoldrMuslLinuxToolchainRoot.name()),
                 },
                 {
-                    let upper = target.replace('-', "_").to_ascii_uppercase();
                     let mut keys = crate::fetch::musl_linux_toolchain::env_keys_for_target(target);
-                    keys.push(format!("CARGO_TARGET_{upper}_RUSTFLAGS"));
+                    keys.push(
+                        EnvFamily::CargoTargetRustflags
+                            .target(target)
+                            .name()
+                            .to_owned(),
+                    );
                     keys
                 },
             ),
-            (TargetOs::Windows, Some(TargetAbi::Gnu), _) => (
+            (Os::Windows, Env::Gnu) => (
                 ToolchainPlan {
                     family: "windows-gnu",
                     c_compiler: "gcc",
@@ -1013,10 +1008,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
             path_prepend: true,
             keys,
         },
-        supported_operations: if canonical
-            && crate::core::TargetTriple::from_triple(target).ok()
-                == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_GNU)
-        {
+        supported_operations: if canonical && triple == TargetTriple::X86_64_PC_WINDOWS_GNU {
             // The canonical GNU target has compiler, linker, sysroot, and
             // native replay coverage. It deliberately has no GNU-compatible
             // Python sysroot, so PEP 517 surfaces must not be advertised.
@@ -1043,36 +1035,16 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
     })
 }
 
-fn flag_global_key(key: &str) -> Option<EnvKey> {
-    if is_target_rustflags_key(key) {
-        Some(EnvKey::Rustflags)
-    } else if key.starts_with("CFLAGS_") {
-        Some(EnvKey::Cflags)
-    } else if key.starts_with("CXXFLAGS_") {
-        Some(EnvKey::Cxxflags)
-    } else {
-        None
-    }
-}
-
+#[cfg(test)]
 fn merge_flag_values(required: &str, existing: Option<&str>, global: Option<&str>) -> String {
-    let required = required.trim();
-    let mut merged = existing.unwrap_or("").trim().to_string();
-    if merged.is_empty() {
-        merged.push_str(required);
-    } else if !merged.contains(required) {
-        merged = format!("{required} {merged}");
+    let mut merged = RustFlags::from_whitespace(required);
+    if let Some(existing) = existing {
+        merged.merge(&RustFlags::from_whitespace(existing));
     }
-    let global = global.unwrap_or("").trim();
-    if !global.is_empty() && !merged.contains(global) {
-        merged.push(' ');
-        merged.push_str(global);
+    if let Some(global) = global {
+        merged.merge(&RustFlags::from_whitespace(global));
     }
-    merged
-}
-
-fn is_target_rustflags_key(key: &str) -> bool {
-    key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS")
+    merged.to_whitespace_lossy()
 }
 
 #[cfg(test)]
@@ -1082,66 +1054,15 @@ fn merge_encoded_rustflags(
     target: Option<&str>,
     global: Option<&str>,
 ) -> String {
-    merge_encoded_rustflags_entries(encoded, &[required], target, global)
-}
-
-fn merge_encoded_rustflags_entries(
-    encoded: &str,
-    required_entries: &[&str],
-    target: Option<&str>,
-    global: Option<&str>,
-) -> String {
-    let mut tokens: Vec<String> = encoded
-        .split('\u{1f}')
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .collect();
-    for required in required_entries {
-        append_flag_tokens(&mut tokens, required, true);
-    }
+    let mut merged = RustFlags::from_encoded_0x1f(encoded);
+    merged.merge(&RustFlags::from_whitespace(required));
     if let Some(target) = target {
-        append_flag_tokens(&mut tokens, target, false);
+        merged.merge(&RustFlags::from_whitespace(target));
     }
     if let Some(global) = global {
-        append_flag_tokens(&mut tokens, global, false);
+        merged.merge(&RustFlags::from_whitespace(global));
     }
-    tokens.join("\u{1f}")
-}
-
-fn append_flag_tokens(tokens: &mut Vec<String>, flags: &str, structured_codegen: bool) {
-    if structured_codegen {
-        if let Some(rest) = flags.trim().strip_prefix("-C ") {
-            for value in rest.split(" -C ").filter(|value| !value.is_empty()) {
-                if !contains_codegen_pair(tokens, value) {
-                    tokens.push("-C".to_string());
-                    tokens.push(value.to_string());
-                }
-            }
-            return;
-        }
-    }
-    let values: Vec<_> = flags.split_ascii_whitespace().collect();
-    let mut index = 0;
-    while index < values.len() {
-        if values[index] == "-C" && index + 1 < values.len() {
-            if !contains_codegen_pair(tokens, values[index + 1]) {
-                tokens.push("-C".to_string());
-                tokens.push(values[index + 1].to_string());
-            }
-            index += 2;
-        } else {
-            if !tokens.iter().any(|token| token == values[index]) {
-                tokens.push(values[index].to_string());
-            }
-            index += 1;
-        }
-    }
-}
-
-fn contains_codegen_pair(tokens: &[String], value: &str) -> bool {
-    tokens
-        .windows(2)
-        .any(|pair| pair[0] == "-C" && pair[1] == value)
+    merged.to_encoded_0x1f()
 }
 
 #[cfg(test)]

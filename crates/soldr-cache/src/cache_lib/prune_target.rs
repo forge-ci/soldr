@@ -158,17 +158,16 @@ pub fn prune_target_until(
     should_stop: &dyn Fn() -> bool,
 ) -> Result<PruneTargetReport, RegistryError> {
     validate_target_dir(&opts.target_dir)?;
-    let _cargo_locks =
-        match super::cargo_lock::probe(&opts.target_dir).map_err(RegistryError::Io)? {
-            super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
-            super::cargo_lock::CargoLockProbe::Active(lock) => {
-                return Err(RegistryError::Io(std::io::Error::other(format!(
-                    "active cargo lock at {}; refusing to prune",
-                    lock.display()
-                ))));
-            }
-        };
-    prune_target_locked_inner(opts, should_stop)
+    let cargo_locks = match super::cargo_lock::probe(&opts.target_dir).map_err(RegistryError::Io)? {
+        super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
+        super::cargo_lock::CargoLockProbe::Active(lock) => {
+            return Err(RegistryError::Io(std::io::Error::other(format!(
+                "active cargo lock at {}; refusing to prune",
+                lock.display()
+            ))));
+        }
+    };
+    prune_target_locked_inner(opts, &cargo_locks.deletion_proof(), should_stop)
 }
 
 /// Like [`prune_target_until`], for callers that already hold a
@@ -181,7 +180,9 @@ pub fn prune_target_with_lease(
     should_stop: &dyn Fn() -> bool,
 ) -> Result<PruneTargetReport, RegistryError> {
     validate_target_dir(&opts.target_dir)?;
-    prune_target_locked_inner(opts, &|| should_stop() || lease.build_is_waiting())
+    prune_target_locked_inner(opts, &lease.deletion_proof(), &|| {
+        should_stop() || lease.build_is_waiting()
+    })
 }
 
 /// Like [`prune_target_until`], for callers that already hold Cargo's
@@ -190,11 +191,11 @@ pub fn prune_target_with_lease(
 /// re-probe its own exclusive lock).
 pub fn prune_target_with_cargo_lock(
     opts: &PruneTargetOptions,
-    _cargo_lock: &super::cargo_lock::CargoLockGuard,
+    cargo_lock: &super::cargo_lock::CargoLockGuard,
     should_stop: &dyn Fn() -> bool,
 ) -> Result<PruneTargetReport, RegistryError> {
     validate_target_dir(&opts.target_dir)?;
-    prune_target_locked_inner(opts, should_stop)
+    prune_target_locked_inner(opts, &cargo_lock.deletion_proof(), should_stop)
 }
 
 fn validate_target_dir(target_dir: &Path) -> Result<(), RegistryError> {
@@ -214,6 +215,7 @@ fn validate_target_dir(target_dir: &Path) -> Result<(), RegistryError> {
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn prune_target_locked_inner(
     opts: &PruneTargetOptions,
+    proof: &super::artifact_lease::DeletionLeaseProof<'_>,
     should_stop: &dyn Fn() -> bool,
 ) -> Result<PruneTargetReport, RegistryError> {
     let target_dir = &opts.target_dir;
@@ -333,7 +335,7 @@ fn prune_target_locked_inner(
                 report.kept += 1;
                 continue;
             }
-            delete_entry(&entry.path).map_err(RegistryError::Io)?;
+            delete_entry(&entry.path, proof).map_err(RegistryError::Io)?;
             report.deleted += 1;
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.size_bytes);
         }
@@ -805,7 +807,10 @@ fn entry_mtime_unix(metadata: &fs::Metadata) -> i64 {
     }
 }
 
-fn delete_entry(path: &Path) -> Result<(), std::io::Error> {
+fn delete_entry(
+    path: &Path,
+    proof: &super::artifact_lease::DeletionLeaseProof<'_>,
+) -> Result<(), std::io::Error> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -815,7 +820,7 @@ fn delete_entry(path: &Path) -> Result<(), std::io::Error> {
         return Ok(());
     }
     if metadata.is_dir() {
-        fs::remove_dir_all(path)
+        super::artifact_lease::remove_dir_all_with_lease(path, proof)
     } else {
         fs::remove_file(path)
     }

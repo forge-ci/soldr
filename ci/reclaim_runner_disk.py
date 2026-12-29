@@ -15,6 +15,8 @@ runner (``GITHUB_ACTIONS=true``, ``RUNNER_ENVIRONMENT=github-hosted``); any
 other host is refused rather than having system directories deleted.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -26,7 +28,7 @@ from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # Preinstalled runner-image toolsets this lane never touches. Rust, uv and

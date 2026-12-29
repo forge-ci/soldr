@@ -109,6 +109,8 @@ when it cannot run: bad arguments, an unreadable manifest, or a required
 live listing that is unavailable.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -127,14 +129,30 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any, cast
 
 # Use typed ci/_tools client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
 from _tools import run_typed_cache_gh_args  # noqa: E402
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON object boundary (PY-002)."""
+
+
+@dataclass(frozen=True)
+class _TableRow:
+    """One formatted row in `build_table` (PY-002)."""
+
+    family_id: str
+    count: int
+    used: int
+    max_bytes: object
+
 
 # ci-pre.yml runs this with the runner image's own `python3` (no setup-python,
 # no uv), so it must stay standard-library only and say so if the image's
@@ -177,11 +195,11 @@ def _parse_runner_labels(raw: str) -> tuple[str, ...]:
         return ()
     if text.startswith("["):
         try:
-            parsed = json.loads(text)
+            parsed: object = json.loads(text)
             if isinstance(parsed, list):
                 return tuple(
                     item.strip().lower()
-                    for item in parsed
+                    for item in cast(list[object], parsed)
                     if isinstance(item, str) and item.strip()
                 )
         except ValueError:
@@ -283,11 +301,13 @@ def is_forge_ci_env(env: Mapping[str, str] | None = None) -> bool:
     return _has_forge_markers(mapping)
 
 
-def forge_budget_bytes(manifest: dict) -> int:
+def forge_budget_bytes(manifest: object) -> int:
     """The Forge CI cache ceiling: `[cache].forge-budget` if declared, else 50 GiB."""
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
+    budget: object = (
+        cast(JsonDict, manifest).get("budget") if isinstance(manifest, dict) else None
+    )
     if isinstance(budget, dict):
-        override = budget.get("forge_fail_total_bytes")
+        override: object = cast(JsonDict, budget).get("forge_fail_total_bytes")
         if isinstance(override, int) and override > 0:
             return override
     return FORGE_DEFAULT_BUDGET_BYTES
@@ -396,7 +416,7 @@ class Family:
     """One manifest family; `spec` is None when the manifest value is no object."""
 
     family_id: str
-    spec: dict | None
+    spec: JsonDict | None
 
 
 @dataclass(frozen=True)
@@ -448,9 +468,10 @@ def normalize_entries(raw: list[object]) -> list[CacheEntry]:
     down with it.
     """
     entries: list[CacheEntry] = []
-    for item in raw:
-        if not isinstance(item, dict):
+    for item_obj in raw:
+        if not isinstance(item_obj, dict):
             continue
+        item = cast(JsonDict, item_obj)
         key = item.get("key")
         ref = item.get("ref")
         size = item.get("sizeInBytes")
@@ -486,14 +507,17 @@ def normalize_entries(raw: list[object]) -> list[CacheEntry]:
 
 def load_from_json(path: pathlib.Path) -> Listing:
     """Read the `{"usage_bytes", "entries": [...]}` fixture shape."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
+    payload_obj: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload_obj, dict):
         raise ValueError(f"{path} must contain a JSON object")
+    payload = cast(JsonDict, payload_obj)
     entries = payload.get("entries")
     if not isinstance(entries, list):
         raise ValueError(f"{path} has no 'entries' array")
     usage = payload.get("usage_bytes")
-    return Listing(entries, usage if isinstance(usage, int) else None)
+    return Listing(
+        cast(list[object], entries), usage if isinstance(usage, int) else None
+    )
 
 
 def _github_token() -> str:
@@ -578,27 +602,35 @@ def _flag_value(args: list[str], flag: str) -> str | None:
 
 def _gh_api_cache_list(repo: str, limit: int, token: str) -> str:
     """Paginated `GET /repos/{repo}/actions/caches` shaped like `gh cache list --json`."""
-    rows: list[dict] = []
+    rows: list[JsonDict] = []
     per_page = 100
     page = 1
     while len(rows) < limit:
         url = f"https://api.github.com/repos/{repo}/actions/caches?per_page={per_page}&page={page}"
-        payload = json.loads(_github_api_request("GET", url, token))
-        caches = payload.get("actions_caches") if isinstance(payload, dict) else None
-        if not isinstance(caches, list) or not caches:
+        payload_obj: object = json.loads(_github_api_request("GET", url, token))
+        caches_obj: object = (
+            cast(JsonDict, payload_obj).get("actions_caches")
+            if isinstance(payload_obj, dict)
+            else None
+        )
+        if not isinstance(caches_obj, list) or not caches_obj:
             break
-        for item in caches:
-            if not isinstance(item, dict):
+        caches = cast(list[object], caches_obj)
+        for item_obj in caches:
+            if not isinstance(item_obj, dict):
                 continue
+            item = cast(JsonDict, item_obj)
             rows.append(
-                {
-                    "id": item.get("id"),
-                    "key": item.get("key"),
-                    "ref": item.get("ref"),
-                    "sizeInBytes": item.get("size_in_bytes"),
-                    "createdAt": item.get("created_at"),
-                    "lastAccessedAt": item.get("last_accessed_at"),
-                }
+                JsonDict(
+                    {
+                        "id": item.get("id"),
+                        "key": item.get("key"),
+                        "ref": item.get("ref"),
+                        "sizeInBytes": item.get("size_in_bytes"),
+                        "createdAt": item.get("created_at"),
+                        "lastAccessedAt": item.get("last_accessed_at"),
+                    }
+                )
             )
             if len(rows) >= limit:
                 break
@@ -632,10 +664,14 @@ def _try_direct_github_api(args: list[str], token: str) -> str | None:
         return _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
     if len(args) == 4 and args[0] == _GH_API_CMD and args[2:] == ["--jq", ".state"]:
         endpoint = args[1].lstrip("/")
-        payload = json.loads(
+        payload_obj: object = json.loads(
             _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
         )
-        state = payload.get("state") if isinstance(payload, dict) else ""
+        state: object = (
+            cast(JsonDict, payload_obj).get("state")
+            if isinstance(payload_obj, dict)
+            else ""
+        )
         return str(state or "")
     return None
 
@@ -673,10 +709,10 @@ def fetch_live_entries(repo: str) -> list[object]:
             "id,key,ref,sizeInBytes,createdAt,lastAccessedAt",
         ]
     )
-    payload = json.loads(stdout)
+    payload: object = json.loads(stdout)
     if not isinstance(payload, list):
         raise ValueError("gh cache list did not return a JSON array")
-    return payload
+    return cast(list[object], payload)
 
 
 def fetch_live_usage_bytes(repo: str) -> int | None:
@@ -688,11 +724,11 @@ def fetch_live_usage_bytes(repo: str) -> int | None:
     """
     try:
         stdout = run_gh(["api", f"repos/{repo}/actions/cache/usage"])
-        payload = json.loads(stdout)
+        payload: object = json.loads(stdout)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
         return None
     if isinstance(payload, dict):
-        value = payload.get("active_caches_size_in_bytes")
+        value: object = cast(JsonDict, payload).get("active_caches_size_in_bytes")
         if isinstance(value, int):
             return value
     return None
@@ -703,10 +739,10 @@ def fetch_live_usage_bytes(repo: str) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def parse_families(raw: dict) -> list[Family]:
+def parse_families(raw: JsonDict) -> list[Family]:
     """The manifest's `budget.families` object as `Family` records."""
     return [
-        Family(family_id, spec if isinstance(spec, dict) else None)
+        Family(family_id, cast(JsonDict, spec) if isinstance(spec, dict) else None)
         for family_id, spec in raw.items()
     ]
 
@@ -719,7 +755,11 @@ def family_for(key: str, families: list[Family]) -> str | None:
         family_id, spec = family.family_id, family.spec
         if spec is None:
             continue
-        for prefix in spec.get("key_prefixes") or []:
+        prefixes_obj: object = spec.get("key_prefixes")
+        prefixes: list[object] = (
+            cast(list[object], prefixes_obj) if isinstance(prefixes_obj, list) else []
+        )
+        for prefix in prefixes:
             if (
                 isinstance(prefix, str)
                 and key.startswith(prefix)
@@ -751,14 +791,14 @@ def group_by_family(
 # ---------------------------------------------------------------------------
 
 
-def load_manifest(path: pathlib.Path) -> dict:
+def load_manifest(path: pathlib.Path) -> JsonDict:
     """The ownership manifest, its `budget` composed from ci.toml (soldr#3618)."""
-    return cache_families.load_manifest(path)
+    return cast(JsonDict, cache_families.load_manifest(path))
 
 
 def budget_problems(  # noqa: C901
     manifest_path: pathlib.Path,
-    manifest: dict,
+    manifest: object,
     entries: list[CacheEntry],
     *,
     forge_ci: bool = False,
@@ -773,9 +813,11 @@ def budget_problems(  # noqa: C901
     """
     if not isinstance(manifest, dict):
         return [f"{manifest_path} must contain a JSON object"]
-    budget = manifest.get("budget")
-    if not isinstance(budget, dict):
+    manifest_map = cast(JsonDict, manifest)
+    budget_obj: object = manifest_map.get("budget")
+    if not isinstance(budget_obj, dict):
         return [f"{manifest_path} has no object-valued 'budget'"]
+    budget = cast(JsonDict, budget_obj)
 
     problems: list[str] = []
 
@@ -787,10 +829,11 @@ def budget_problems(  # noqa: C901
     if not isinstance(fail_total_bytes, int):
         problems.append(f"{manifest_path} budget.fail_total_bytes must be an integer")
 
-    families = budget.get("families")
-    if not isinstance(families, dict) or not families:
+    families_obj: object = budget.get("families")
+    if not isinstance(families_obj, dict) or not families_obj:
         problems.append(f"{manifest_path} budget.families must be a non-empty object")
         return problems
+    families = cast(JsonDict, families_obj)
 
     parsed = parse_families(families)
     grouping = group_by_family(entries, parsed)
@@ -822,7 +865,7 @@ def budget_problems(  # noqa: C901
 
     total_bytes = sum(e.size_bytes for e in entries)
     if forge_ci:
-        ceiling = forge_budget_bytes(manifest)
+        ceiling = forge_budget_bytes(manifest_map)
         if total_bytes > ceiling:
             problems.append(
                 f"total repository cache usage {total_bytes / GIB:.2f} GiB "
@@ -857,30 +900,39 @@ def check(
 
 
 def build_table(
-    budget: dict,
+    budget: JsonDict,
     entries: list[CacheEntry],
     usage_bytes: int | None,
     *,
     forge_ci: bool = False,
 ) -> str:
     """The pass-or-fail table printed on every run."""
-    families = budget.get("families")
-    if not isinstance(families, dict):
-        families = {}
+    families_obj: object = budget.get("families")
+    families = (
+        cast(JsonDict, families_obj) if isinstance(families_obj, dict) else JsonDict()
+    )
     grouping = group_by_family(entries, parse_families(families))
     total_bytes = sum(e.size_bytes for e in entries)
     total_max_bytes = budget.get("total_max_bytes")
 
-    rows = []
+    rows: list[_TableRow] = []
     for group in grouping.groups:
         spec = group.family.spec
-        max_bytes = spec.get("max_bytes") if spec is not None else None
+        max_bytes: object = spec.get("max_bytes") if spec is not None else None
         used = sum(e.size_bytes for e in group.entries)
-        rows.append((group.family.family_id, len(group.entries), used, max_bytes))
-    rows.sort(key=lambda row: row[2], reverse=True)
+        rows.append(
+            _TableRow(group.family.family_id, len(group.entries), used, max_bytes)
+        )
+    rows.sort(key=lambda row: row.used, reverse=True)
 
     lines = [f"{'family':<42} {'count':>6} {'used GiB':>10} {'alloc GiB':>10} {'%':>7}"]
-    for family_id, count, used, max_bytes in rows:
+    for row in rows:
+        family_id, count, used, max_bytes = (
+            row.family_id,
+            row.count,
+            row.used,
+            row.max_bytes,
+        )
         alloc_gib = max_bytes / GIB if isinstance(max_bytes, int) else float("nan")
         pct = (
             (used / max_bytes * 100)
@@ -951,10 +1003,15 @@ COOK_KEY = re.compile(
 
 def fetch_main_lock_hash(repo: str) -> str:
     """Hash the raw Cargo.lock bytes at the live main ref, not this checkout."""
-    payload = json.loads(run_gh(["api", f"repos/{repo}/contents/Cargo.lock?ref=main"]))
-    if not isinstance(payload, dict) or payload.get("encoding") != _BASE64_ENCODING:
+    payload_obj: object = json.loads(
+        run_gh(["api", f"repos/{repo}/contents/Cargo.lock?ref=main"])
+    )
+    if (
+        not isinstance(payload_obj, dict)
+        or cast(JsonDict, payload_obj).get("encoding") != _BASE64_ENCODING
+    ):
         raise ValueError("main Cargo.lock response is not base64 content")
-    encoded = payload.get("content")
+    encoded = cast(JsonDict, payload_obj).get("content")
     if not isinstance(encoded, str):
         raise ValueError("main Cargo.lock response has no content")
     return hashlib.sha256(base64.b64decode(encoded)).hexdigest()[:16]
@@ -1489,7 +1546,7 @@ def forge_budget_eviction_candidates(
 
 def plan_sweep(
     entries: list[CacheEntry],
-    manifest: dict,
+    manifest: object,
     current_main_lock: str | None,
     now: datetime.datetime,
     pr_state: Callable[[int], str | None] | None = None,
@@ -1522,11 +1579,15 @@ def plan_sweep(
     ]
     delete = closed + [e for e in safe if not within_grace(e, now)]
     deferred = [e for e in safe if within_grace(e, now)]
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
-    families = budget.get("families") if isinstance(budget, dict) else None
+    budget: object = (
+        cast(JsonDict, manifest).get("budget") if isinstance(manifest, dict) else None
+    )
+    families: object = (
+        cast(JsonDict, budget).get("families") if isinstance(budget, dict) else None
+    )
     if isinstance(families, dict):
         excluded = {id(e) for e in safe} | {id(e) for e in closed}
-        parsed_families = parse_families(families)
+        parsed_families = parse_families(cast(JsonDict, families))
         if forge_ci:
             delete.extend(
                 forge_budget_eviction_candidates(
@@ -1534,7 +1595,7 @@ def plan_sweep(
                     parsed_families,
                     excluded,
                     now,
-                    forge_budget_bytes(manifest),
+                    forge_budget_bytes(cast(JsonDict, manifest)),
                 )
             )
         else:
@@ -1569,23 +1630,31 @@ def enforcement_mode(event_name: str, ref: str) -> str:
     return "fail"
 
 
-def forecast_problems(manifest_path: pathlib.Path, manifest: dict) -> list[str]:
+def forecast_problems(manifest_path: pathlib.Path, manifest: object) -> list[str]:
     """Static, listing-independent budget breaches in the manifest itself."""
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
-    if not isinstance(budget, dict):
+    budget_obj: object = (
+        cast(JsonDict, manifest).get("budget") if isinstance(manifest, dict) else None
+    )
+    if not isinstance(budget_obj, dict):
         return [f"{manifest_path} has no object-valued 'budget'"]
-    families = budget.get("families")
-    if not isinstance(families, dict) or not families:
+    budget = cast(JsonDict, budget_obj)
+    families_obj: object = budget.get("families")
+    if not isinstance(families_obj, dict) or not families_obj:
         return [f"{manifest_path} budget.families must be a non-empty object"]
+    families = cast(dict[str, object], families_obj)
     problems: list[str] = []
     total_max = budget.get("total_max_bytes")
     fail_total = budget.get("fail_total_bytes")
     allocated = 0
-    for family_id, spec in sorted(families.items()):
-        if not isinstance(spec, dict) or not isinstance(spec.get("max_bytes"), int):
+    for family_id, spec_obj in sorted(families.items()):
+        if not isinstance(spec_obj, dict) or not isinstance(
+            cast(JsonDict, spec_obj).get("max_bytes"), int
+        ):
             problems.append(f"family {family_id!r} has no integer 'max_bytes'")
             continue
-        allocated += spec["max_bytes"]
+        spec = cast(JsonDict, spec_obj)
+        spec_max = int(spec["max_bytes"])
+        allocated += spec_max
         policy = spec.get("evict")
         if policy is not None and policy not in EVICT_POLICIES:
             problems.append(
@@ -1593,11 +1662,11 @@ def forecast_problems(manifest_path: pathlib.Path, manifest: dict) -> list[str]:
                 f"expected one of {', '.join(EVICT_POLICIES)}"
             )
         steady = spec.get("steady_state_bytes")
-        if policy is None and isinstance(steady, int) and steady > spec["max_bytes"]:
+        if policy is None and isinstance(steady, int) and steady > spec_max:
             problems.append(
                 f"family {family_id!r} is not evictable and its declared steady "
                 f"state {steady / GIB:.2f} GiB cannot fit its "
-                f"{spec['max_bytes'] / GIB:.2f} GiB allocation"
+                f"{spec_max / GIB:.2f} GiB allocation"
             )
     if isinstance(total_max, int) and allocated > total_max:
         problems.append(
@@ -1611,7 +1680,7 @@ def forecast_problems(manifest_path: pathlib.Path, manifest: dict) -> list[str]:
 
 
 def _pr_total_overage_problem(
-    manifest: dict,
+    manifest: object,
     entries: list[CacheEntry],
     own: list[CacheEntry],
     pr_ref: str,
@@ -1629,8 +1698,14 @@ def _pr_total_overage_problem(
                 f"saved by this PR ({pr_ref})"
             )
         return None
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
-    fail_total = budget.get("fail_total_bytes") if isinstance(budget, dict) else None
+    budget: object = (
+        cast(JsonDict, manifest).get("budget") if isinstance(manifest, dict) else None
+    )
+    fail_total: object = (
+        cast(JsonDict, budget).get("fail_total_bytes")
+        if isinstance(budget, dict)
+        else None
+    )
     if isinstance(fail_total, int) and total > fail_total:
         return (
             f"total usage {total / GIB:.2f} GiB exceeds fail_total_bytes "
@@ -1641,7 +1716,7 @@ def _pr_total_overage_problem(
 
 
 def pr_owned_problems(
-    manifest: dict,
+    manifest: object,
     entries: list[CacheEntry],
     pr_ref: str,
     *,
@@ -1657,11 +1732,15 @@ def pr_owned_problems(
     own = [e for e in entries if is_mine(e)]
     if not own:
         return []
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
-    families = budget.get("families") if isinstance(budget, dict) else None
+    budget: object = (
+        cast(JsonDict, manifest).get("budget") if isinstance(manifest, dict) else None
+    )
+    families: object = (
+        cast(JsonDict, budget).get("families") if isinstance(budget, dict) else None
+    )
     if not isinstance(families, dict):
         return []
-    grouping = group_by_family(entries, parse_families(families))
+    grouping = group_by_family(entries, parse_families(cast(JsonDict, families)))
     problems = [
         f"this PR ({pr_ref}) saved unregistered cache entry key={e.key!r}"
         for e in grouping.unmatched
@@ -1683,7 +1762,7 @@ def pr_owned_problems(
                     f"that was saved by this PR ({pr_ref})"
                 )
     overage = _pr_total_overage_problem(
-        manifest, entries, own, pr_ref, forge_ci=forge_ci
+        cast(JsonDict, manifest), entries, own, pr_ref, forge_ci=forge_ci
     )
     if overage is not None:
         problems.append(overage)
@@ -1739,7 +1818,7 @@ class OverBudgetPrune:
 
 def prune_over_budget(
     repo: str,
-    manifest: dict,
+    manifest: object,
     entries: list[CacheEntry],
     max_deletes: int,
     *,
@@ -1930,8 +2009,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
 
     problems = budget_problems(args.manifest, manifest, entries, forge_ci=forge_ci)
 
-    budget = manifest.get("budget") if isinstance(manifest, dict) else None
-    if isinstance(budget, dict) and isinstance(budget.get("families"), dict):
+    budget_obj: object = manifest.get("budget")
+    budget: JsonDict | None = (
+        cast(JsonDict, budget_obj) if isinstance(budget_obj, dict) else None
+    )
+    if budget is not None and isinstance(budget.get("families"), dict):
         print(build_table(budget, entries, usage_bytes, forge_ci=forge_ci))
         print()
 
@@ -1972,7 +2054,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             )
         candidate_ids = {id(entry) for entry in candidates}
         effective_entries = [e for e in entries if id(e) not in candidate_ids]
-        if isinstance(budget, dict) and isinstance(budget.get("families"), dict):
+        if budget is not None and isinstance(budget.get("families"), dict):
             print(
                 "raw usage is the table above; effective after safe prune (projected):"
             )

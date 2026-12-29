@@ -1,11 +1,11 @@
 //! Cargo subcommand sniffing and cacheability classification.
 //!
-//! Thin facade over [`soldr_core::cargo_args::ParsedCargoInvocation`] so all
+//! Thin facade over [`soldr_core::cargo_args::CargoInvocation`] so all
 //! front-door callers share a single canonical parser and subcommand table.
 //! The helpers are all argv-only and intentionally do no I/O.
 
 use soldr_core::cargo_args::{
-    BuiltinCargoVerb, CargoSubcommand, ChefPhase, NextestVerb, ParsedCargoInvocation,
+    BuiltinCargoVerb, CargoInvocation, CargoSubcommand, ChefPhase, NextestVerb,
 };
 
 /// Typed classification of a Cargo subcommand for daemon / broker attachment
@@ -37,7 +37,7 @@ impl CargoSubcommandKind {
 
 /// Classify a Cargo argv slice into [`CargoSubcommandKind`] (`soldr#5466`).
 pub(crate) fn classify_subcommand_kind(args: &[String]) -> CargoSubcommandKind {
-    let Some(subcommand) = ParsedCargoInvocation::parse(args).subcommand else {
+    let Some(subcommand) = CargoInvocation::parse(args).subcommand else {
         // Bare `cargo --version` / `cargo --help` / `cargo -V` has no subcommand
         // and never compiles.
         return CargoSubcommandKind::NonCompiling;
@@ -139,7 +139,7 @@ pub(crate) fn classify_parsed_subcommand(subcommand: &CargoSubcommand) -> CargoS
 /// True when the cargo argv resolves to `cargo run` (or `cargo r`).
 pub(super) fn is_cargo_run_invocation(args: &[String]) -> bool {
     matches!(
-        ParsedCargoInvocation::parse(args).subcommand,
+        CargoInvocation::parse(args).subcommand,
         Some(CargoSubcommand::Builtin(BuiltinCargoVerb::Run))
     )
 }
@@ -149,15 +149,7 @@ pub(crate) use soldr_core::cargo_args::{
 };
 
 pub(crate) fn cargo_args_use_reserved_no_cache(args: &[String]) -> bool {
-    for arg in args {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--no-cache" {
-            return true;
-        }
-    }
-    false
+    CargoInvocation::parse(args).no_cache
 }
 
 /// Strip Cargo's rustup-proxy `+toolchain` directive from the leading global
@@ -167,50 +159,41 @@ pub(crate) fn cargo_args_use_reserved_no_cache(args: &[String]) -> bool {
 /// proxy, so forwarding `+nightly` would make cargo treat it as a subcommand.
 /// The front door maps the directive to `RUSTUP_TOOLCHAIN` instead.
 pub(super) fn strip_cargo_toolchain_directive(args: &[String]) -> (Vec<String>, Option<String>) {
-    let mut cleaned = Vec::with_capacity(args.len());
-    let mut toolchain = None;
+    let parsed = CargoInvocation::parse(args);
+    let Some(toolchain) = parsed.toolchain else {
+        return (args.to_vec(), None);
+    };
+    let leading_limit = parsed
+        .subcommand_index
+        .or(parsed.passthrough_separator)
+        .unwrap_or(args.len());
+    let directive = format!("+{toolchain}");
     let mut skip_next = false;
-    let mut before_subcommand = true;
-
-    for arg in args {
-        if !before_subcommand {
-            cleaned.push(arg.clone());
-            continue;
-        }
+    let mut drop_idx = None;
+    for (idx, arg) in args[..leading_limit].iter().enumerate() {
         if skip_next {
             skip_next = false;
-            cleaned.push(arg.clone());
             continue;
         }
-        if arg == "--" {
-            before_subcommand = false;
-            cleaned.push(arg.clone());
-            continue;
+        if arg == &directive {
+            drop_idx = Some(idx);
+            break;
         }
-        if let Some(rest) = arg.strip_prefix('+').filter(|rest| !rest.is_empty()) {
-            if toolchain.is_none() {
-                toolchain = Some(rest.to_string());
-                continue;
-            }
+        if cargo_global_arg_takes_value(arg) && !arg.contains('=') {
+            skip_next = true;
         }
-        if cargo_global_arg_takes_value(arg) {
-            skip_next = !arg.contains('=');
-            cleaned.push(arg.clone());
-            continue;
-        }
-        if arg.starts_with('-') {
-            cleaned.push(arg.clone());
-            continue;
-        }
-        before_subcommand = false;
-        cleaned.push(arg.clone());
     }
-
-    (cleaned, toolchain)
+    let cleaned = args
+        .iter()
+        .enumerate()
+        .filter(|&(idx, _)| Some(idx) != drop_idx)
+        .map(|(_, arg)| arg.clone())
+        .collect();
+    (cleaned, Some(toolchain))
 }
 
 pub(crate) fn cargo_args_are_cacheable(args: &[String]) -> bool {
-    let Some(subcommand) = ParsedCargoInvocation::parse(args).subcommand else {
+    let Some(subcommand) = CargoInvocation::parse(args).subcommand else {
         return false;
     };
     subcommand_engages_build_hooks(&subcommand)
@@ -233,7 +216,7 @@ fn subcommand_engages_build_hooks(subcommand: &CargoSubcommand) -> bool {
 /// This is deliberately broader than [`cargo_args_are_cacheable`]. Unknown
 /// cargo plugins default conservatively to "may compile".
 pub(crate) fn cargo_args_may_compile_unmediated(args: &[String]) -> bool {
-    let Some(subcommand) = ParsedCargoInvocation::parse(args).subcommand else {
+    let Some(subcommand) = CargoInvocation::parse(args).subcommand else {
         return false;
     };
     match &subcommand {
@@ -253,14 +236,14 @@ pub(crate) fn cargo_args_may_compile_unmediated(args: &[String]) -> bool {
 }
 
 pub(crate) fn cargo_args_should_apply_rustfmt_shim(args: &[String]) -> bool {
-    ParsedCargoInvocation::parse(args)
+    CargoInvocation::parse(args)
         .subcommand
         .as_ref()
         .is_some_and(CargoSubcommand::should_apply_rustfmt_shim)
 }
 
 pub(crate) fn cargo_args_specify_target(args: &[String]) -> bool {
-    ParsedCargoInvocation::parse(args).explicit_target_flag
+    CargoInvocation::parse(args).has_explicit_target_flag()
 }
 
 pub(crate) use soldr_core::cargo_args::cargo_args_targets;
@@ -378,5 +361,48 @@ mod target_tests {
             );
             assert!(kind.attaches_to_daemon());
         }
+    }
+
+    #[test]
+    fn no_cache_flag_respects_flag_values_and_double_dash() {
+        assert!(super::cargo_args_use_reserved_no_cache(&argvec(
+            "--no-cache build"
+        )));
+        assert!(super::cargo_args_use_reserved_no_cache(&argvec(
+            "build --no-cache"
+        )));
+        assert!(!super::cargo_args_use_reserved_no_cache(&argvec(
+            "run -- --no-cache"
+        )));
+        assert!(!super::cargo_args_use_reserved_no_cache(&argvec(
+            "build --manifest-path --no-cache"
+        )));
+    }
+
+    #[test]
+    fn strip_toolchain_directive_uses_cargo_invocation_boundaries() {
+        assert_eq!(
+            super::strip_cargo_toolchain_directive(&argvec("+nightly build --release")),
+            (argvec("build --release"), Some("nightly".to_string()))
+        );
+        assert_eq!(
+            super::strip_cargo_toolchain_directive(&argvec("--config +nightly +beta build")),
+            (argvec("--config +nightly build"), Some("beta".to_string()))
+        );
+        assert_eq!(
+            super::strip_cargo_toolchain_directive(&argvec("--config +nightly +nightly build")),
+            (
+                argvec("--config +nightly build"),
+                Some("nightly".to_string())
+            )
+        );
+        assert_eq!(
+            super::strip_cargo_toolchain_directive(&argvec("build +nightly")),
+            (argvec("build +nightly"), None)
+        );
+        assert_eq!(
+            super::strip_cargo_toolchain_directive(&argvec("-- +nightly")),
+            (argvec("-- +nightly"), None)
+        );
     }
 }

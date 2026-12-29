@@ -795,7 +795,7 @@ jobs:
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
-      dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
+      dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
       skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
       headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
       # No `source_driver_artifact_name`: under the serial gate the bootstrap
@@ -820,13 +820,13 @@ jobs:
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
-      dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
+      dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
       skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
       headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
 
   pep517-daemon-smoke:
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     runs-on: ${{ matrix.runner }}
     # Includes native wheel compilation plus 3m and 15m inner smoke limits.
     timeout-minutes: 60
@@ -965,7 +965,7 @@ jobs:
   windows-e2e-policy:
     name: Windows E2E policy
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
@@ -1125,7 +1125,7 @@ jobs:
   e2e-linux-x64-gnu-build:
     name: native-build x86_64-unknown-linux-gnu (glibc floor)
     needs: [ci-mode, e2e-cross-bootstrap-soldr]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1147,7 +1147,7 @@ jobs:
   e2e-linux-arm64-build:
     name: cross-build aarch64-unknown-linux-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1164,7 +1164,7 @@ jobs:
   e2e-linux-arm64:
     name: target-run aarch64-unknown-linux-gnu
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1190,7 +1190,7 @@ jobs:
   e2e-linux-x64-musl-build:
     name: cross-build x86_64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1207,7 +1207,7 @@ jobs:
   e2e-linux-x64-musl:
     name: target-run x86_64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1233,7 +1233,7 @@ jobs:
   e2e-linux-arm64-musl-build:
     name: cross-build aarch64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1250,7 +1250,7 @@ jobs:
   e2e-linux-arm64-musl:
     name: target-run aarch64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1270,7 +1270,7 @@ jobs:
   e2e-macos-x64-build:
     name: cross-build x86_64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1289,7 +1289,7 @@ jobs:
   e2e-macos-x64:
     name: run x86_64-apple-darwin archive (macOS Intel)
     needs: [ci-mode, e2e-macos-x64-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-x64-build.result == 'success' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && needs.e2e-macos-x64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1328,7 +1328,7 @@ jobs:
   e2e-macos-arm64:
     name: run aarch64-apple-darwin archive (macOS ARM)
     needs: [ci-mode, e2e-macos-arm64-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && needs.e2e-macos-arm64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1349,7 +1349,7 @@ jobs:
   e2e-windows-x64-build:
     name: cross-build x86_64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1367,7 +1367,7 @@ jobs:
   e2e-windows-x64:
     name: target-run x86_64-pc-windows-msvc
     needs: [ci-mode, e2e-windows-x64-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1394,7 +1394,7 @@ jobs:
   e2e-windows-x64-gnu-build:
     name: cross-build x86_64-pc-windows-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1412,7 +1412,7 @@ jobs:
   e2e-windows-x64-gnu:
     name: target-run x86_64-pc-windows-gnu
     needs: [ci-mode, e2e-windows-x64-gnu-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1439,7 +1439,7 @@ jobs:
   e2e-windows-arm64-build:
     name: cross-build aarch64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1457,7 +1457,7 @@ jobs:
   e2e-windows-arm64:
     name: target-run aarch64-pc-windows-msvc
     needs: [ci-mode, e2e-windows-arm64-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1494,7 +1494,7 @@ jobs:
   wheel-cross-policy:
     name: wheel lane policy
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
@@ -1524,7 +1524,7 @@ jobs:
     name: soldr wheel --target ${{ matrix.target }} (tag vs bytes)
     needs: [ci-mode, wheel-cross-policy, e2e-cross-bootstrap-soldr]
     # An empty matrix schedules zero jobs. See wheel_lane_policy.py.
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.wheel-cross-policy.outputs.matrix != '[]' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && needs.wheel-cross-policy.outputs.matrix != '[]' }}
     runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Cross-compiling the whole workspace cold, plus catalogue sysroot download.
     timeout-minutes: 90
@@ -1795,7 +1795,7 @@ jobs:
   reld-live-fetch-windows-x64:
     name: reld live fetch (windows x64)
     needs: [ci-mode, e2e-windows-x64-build]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-windows-x64-build.result == 'success' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e && needs.e2e-windows-x64-build.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -1858,7 +1858,7 @@ jobs:
   setup-soldr-action:
     name: Setup soldr action smoke
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/setup-soldr-action.yml
     permissions:
       contents: read
@@ -1869,7 +1869,7 @@ jobs:
   cook-size-gate:
     name: Cook size gate
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     uses: ./.github/workflows/cook-size-gate.yml
     permissions:
       contents: read
@@ -1950,7 +1950,7 @@ jobs:
     # run can sit forever (timeout-minutes does not bound queue time) and keeps
     # the run out of `completed`, which blocked ci/release.py. Note: GitHub
     # Actions forbids status-check functions like cancelled() in runs-on.
-    if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
+    if: ${{ always() && needs.ci-mode.result == 'success' && fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
     runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:

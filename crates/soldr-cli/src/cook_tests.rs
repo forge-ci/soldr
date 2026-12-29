@@ -560,8 +560,9 @@ fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
         "{root}"
     );
     assert!(root.contains("_vender/notify"), "{root}");
+    let updated_recipe: ChefRecipe = serde_json::from_value(updated).unwrap();
     assert!(
-        unmaterializable_path_deps(&updated).is_empty(),
+        unmaterializable_path_deps(&updated_recipe).is_empty(),
         "published fallback should make the prepared recipe cookable"
     );
 }
@@ -629,7 +630,8 @@ fn sanitize_recipe_handles_aliases_and_rejects_ambiguous_or_missing_locks() {
     assert!(!member.contains("vendor/actual"), "{member}");
     assert!(member.contains("vendor/duplicate"), "{member}");
     assert!(member.contains("vendor/missing"), "{member}");
-    assert_eq!(unmaterializable_path_deps(&updated).len(), 2);
+    let updated_recipe: ChefRecipe = serde_json::from_value(updated).unwrap();
+    assert_eq!(unmaterializable_path_deps(&updated_recipe).len(), 2);
 }
 
 #[test]
@@ -1017,13 +1019,14 @@ fn failed_rustc_version_probes_never_match_as_warm_cook_hit() {
 /// that it fails silently and saves no layer.
 #[test]
 fn unmaterializable_path_deps_flags_a_dep_outside_the_skeleton() {
-    let recipe = serde_json::json!({
+    let recipe: ChefRecipe = serde_json::from_value(serde_json::json!({
         "skeleton": { "manifests": [
             { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers = [\"crates/a\"]\n" },
             { "relative_path": "crates/a/Cargo.toml",
               "contents": "[package]\nname = \"a\"\n[dependencies.zccache]\npath = \"../../_vender/zccache/crates/zccache\"\n" }
         ]}
-    });
+    }))
+    .unwrap();
 
     let blocked = unmaterializable_path_deps(&recipe);
 
@@ -1041,14 +1044,15 @@ fn unmaterializable_path_deps_flags_a_dep_outside_the_skeleton() {
 /// everything would pass the test above and disable cook everywhere.
 #[test]
 fn unmaterializable_path_deps_allows_a_sibling_the_skeleton_carries() {
-    let recipe = serde_json::json!({
+    let recipe: ChefRecipe = serde_json::from_value(serde_json::json!({
         "skeleton": { "manifests": [
             { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n" },
             { "relative_path": "crates/a/Cargo.toml",
               "contents": "[package]\nname = \"a\"\n[dependencies.b]\npath = \"../b\"\n" },
             { "relative_path": "crates/b/Cargo.toml", "contents": "[package]\nname = \"b\"\n" }
         ]}
-    });
+    }))
+    .unwrap();
 
     assert!(
         unmaterializable_path_deps(&recipe).is_empty(),
@@ -1059,13 +1063,14 @@ fn unmaterializable_path_deps_allows_a_sibling_the_skeleton_carries() {
 /// Registry dependencies carry no `path`, so they can never block a cook.
 #[test]
 fn unmaterializable_path_deps_ignores_registry_dependencies() {
-    let recipe = serde_json::json!({
+    let recipe: ChefRecipe = serde_json::from_value(serde_json::json!({
         "skeleton": { "manifests": [
             { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers = [\"crates/a\"]\n" },
             { "relative_path": "crates/a/Cargo.toml",
               "contents": "[package]\nname = \"a\"\n[dependencies]\nserde = \"1\"\n" }
         ]}
-    });
+    }))
+    .unwrap();
 
     assert!(unmaterializable_path_deps(&recipe).is_empty());
 }
@@ -1203,10 +1208,11 @@ fn exact_only_cook_detects_paths_omitted_from_the_workspace() {
         "[package]\nname='local'\nversion='0.1.0'\n",
     )
     .unwrap();
-    let metadata = serde_json::json!({
+    let metadata: CargoMetadataSummary = serde_json::from_value(serde_json::json!({
         "workspace_root": root,
         "packages": [{"manifest_path": app}]
-    });
+    }))
+    .unwrap();
     let package = "[package]\nname='app'\nversion='0.1.0'\n";
     for (dependency, exact) in [
         ("serde='1'", false),
@@ -1224,10 +1230,11 @@ fn exact_only_cook_detects_paths_omitted_from_the_workspace() {
             "{dependency}"
         );
     }
-    let member_metadata = serde_json::json!({
+    let member_metadata: CargoMetadataSummary = serde_json::from_value(serde_json::json!({
         "workspace_root": root,
         "packages": [{"manifest_path": app}, {"manifest_path": vendor.join("Cargo.toml")}]
-    });
+    }))
+    .unwrap();
     std::fs::write(&manifest, "[workspace]\nmembers=['app','vendor/local']\n").unwrap();
     assert_eq!(metadata_needs_exact_cook(&member_metadata), Some(false));
 }
@@ -1279,4 +1286,31 @@ fn warm_cook_marker_disables_skip_when_rustc_version_probe_fails_or_is_empty() {
 fn issue_5132_parse_cook_args_empty_target_equals_returns_none() {
     let parsed = parse_cook_args(&argv(&["--target="])).unwrap();
     assert_eq!(parsed.target, None);
+}
+
+/// forge-ci/soldr#5753: `parse_cook_args` must use `strip_prefix` rather than
+/// `trim_start_matches`, which repeatedly stripped the flag prefix.
+#[test]
+fn issue_5753_parse_cook_args_uses_strip_prefix_not_trim_start_matches() {
+    let pkg = parse_cook_args(&argv(&["--package=--package=alpha"])).unwrap();
+    assert_eq!(pkg.packages, vec!["--package=alpha"]);
+
+    let target = parse_cook_args(&argv(&["--target=--target=x86_64-unknown-linux-gnu"])).unwrap();
+    assert_eq!(
+        target
+            .target
+            .as_ref()
+            .map(crate::core::TargetSpec::triple)
+            .as_deref(),
+        Some("--target=x86_64-unknown-linux-gnu")
+    );
+
+    let recipe = parse_cook_args(&argv(&["--recipe-path=--recipe-path=r.json"])).unwrap();
+    assert_eq!(
+        recipe.recipe,
+        crate::cook_mode::RecipeDisposition::Explicit(PathBuf::from("--recipe-path=r.json"))
+    );
+
+    let from = parse_cook_args(&argv(&["--from=--from=/tmp/sib"])).unwrap();
+    assert_eq!(from.mode.sibling_path(), Some(Path::new("--from=/tmp/sib")));
 }

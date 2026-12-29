@@ -14,23 +14,23 @@
 //! key on its own.
 
 use super::{links_provider, toml_string, BlessedPrep};
-use crate::core::SoldrPaths;
+use crate::core::{SoldrPaths, TargetSpec};
 
 /// The crate soldr's prebuilt mimalloc was cut to match.
 const MIMALLOC_SYS_CRATE: &str = "libmimalloc-sys";
 
 pub(super) async fn inject(
     paths: &SoldrPaths,
-    target_triple: &str,
+    target: &TargetSpec,
     prep: &mut BlessedPrep,
     feature_args: &[String],
 ) {
-    if !override_applies(target_triple, feature_args) {
+    if !override_applies(target, feature_args) {
         return;
     }
-    match crate::fetch::mimalloc_sysroot::ensure_mimalloc_sysroot(paths, target_triple).await {
-        Ok(sysroot) => add_build_script_override(prep, target_triple, &sysroot),
-        Err(error) => super::log_sys_unavailable("mimalloc", target_triple, &error),
+    match crate::fetch::mimalloc_sysroot::ensure_mimalloc_sysroot(paths, target.as_str()).await {
+        Ok(sysroot) => add_build_script_override(prep, target, &sysroot),
+        Err(error) => super::log_sys_unavailable("mimalloc", target, &error),
     }
 }
 
@@ -44,10 +44,9 @@ pub(super) async fn inject(
 /// fails. When the graph cannot be resolved we skip rather than guess:
 /// the crate's own vendored compile still produces a working build,
 /// which a mis-substitution does not.
-fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
+fn override_applies(target: &TargetSpec, feature_args: &[String]) -> bool {
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let provider =
-        links_provider::resolve(&workspace_root, "mimalloc", target_triple, feature_args);
+    let provider = links_provider::resolve(&workspace_root, "mimalloc", Some(target), feature_args);
     match provider {
         links_provider::LinksProbeResult::Resolved(Some(name))
             if name.as_str() == MIMALLOC_SYS_CRATE =>
@@ -60,7 +59,7 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
         links_provider::LinksProbeResult::Resolved(Some(name)) => {
             if !crate::core::quiet::diagnostics_suppressed() {
                 eprintln!(
-                    "soldr build: not substituting the managed mimalloc for {target_triple}: \
+                    "soldr build: not substituting the managed mimalloc for {target}: \
                      `links = \"mimalloc\"` is provided by `{name}`, not `{MIMALLOC_SYS_CRATE}`"
                 );
                 eprintln!(
@@ -73,7 +72,7 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
         links_provider::LinksProbeResult::Ambiguous(names) => {
             if !crate::core::quiet::diagnostics_suppressed() {
                 eprintln!(
-                    "soldr build: not substituting the managed mimalloc for {target_triple}: \
+                    "soldr build: not substituting the managed mimalloc for {target}: \
                      multiple packages claim `links = \"mimalloc\"` ({})",
                     names.join(", ")
                 );
@@ -83,7 +82,7 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
         links_provider::LinksProbeResult::Failed(reason) => {
             if !crate::core::quiet::diagnostics_suppressed() {
                 eprintln!(
-                    "soldr build: not substituting the managed mimalloc for {target_triple}: \
+                    "soldr build: not substituting the managed mimalloc for {target}: \
                      could not determine which crate provides `links = \"mimalloc\"` ({reason})"
                 );
             }
@@ -94,10 +93,10 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
 
 fn add_build_script_override(
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: &TargetSpec,
     sysroot: &std::path::Path,
 ) {
-    let table = format!("target.{target_triple}.mimalloc");
+    let table = format!("target.{target}.mimalloc");
     let lib_dir = sysroot.join("lib");
     let include_dir = sysroot.join("include");
     prep.cargo_args.extend([
@@ -126,7 +125,8 @@ mod tests {
         let sysroot = tmp.path().join("mimalloc sysroot");
         let mut prep = BlessedPrep::default();
 
-        add_build_script_override(&mut prep, "x86_64-unknown-linux-gnu", &sysroot);
+        let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
+        add_build_script_override(&mut prep, &target, &sysroot);
 
         assert_eq!(prep.cargo_args.len(), 6);
         assert_eq!(prep.cargo_args[0], "--config");

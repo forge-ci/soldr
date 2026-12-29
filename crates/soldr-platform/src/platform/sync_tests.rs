@@ -3,7 +3,7 @@ use super::*;
 fn entry(id: u64, phase: Phase, age: Duration, now: Instant) -> Entry {
     Entry {
         id,
-        kind: "Mutex",
+        kind: SyncEntryKind::Mutex,
         phase,
         site: Location::caller(),
         thread: "t".to_string(),

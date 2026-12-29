@@ -543,6 +543,29 @@ def checks(base: str | None = None) -> list[Check]:
             script("verify_workflow_paths.py"),
             Lane.GUARDS,
         ),
+        # soldr#5753 (GEN-043): fast stdlib-only typed workflow spec checks
+        # (ci.yml, auto-release.yml, cache-budget.yml) plus cross-workflow
+        # artifact upload/download pair and reusable-call contract verification.
+        Check(
+            "CI workflow typed spec & job-ID parity",
+            (*script("ci_workflow_spec.py"), "--check"),
+            Lane.GUARDS,
+        ),
+        Check(
+            "Auto-release workflow typed spec & job-ID parity",
+            (*script("auto_release_workflow_spec.py"), "--check"),
+            Lane.GUARDS,
+        ),
+        Check(
+            "Cache-budget workflow typed spec",
+            (*script("cache_budget_workflow_spec.py"), "--check"),
+            Lane.GUARDS,
+        ),
+        Check(
+            "Workflow artifact pairs & reusable-call contracts",
+            (*script("_workflow_spec_dsl.py"), "--check-all"),
+            Lane.GUARDS,
+        ),
         # soldr#5462: constitutional rule-health audit (<1.0s) enforcing tight
         # AGENTS.md budget, OKF knowledge notes, BR-6 zero-debt baseline deletion,
         # and time-boxed policy sunset dates in docs/CONSTITUTION.md.

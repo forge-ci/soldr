@@ -30,21 +30,10 @@
 // gather strings and delegate.
 
 /// Which CRT the MSVC link line should pull in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CrtLinkage {
-    /// Import libraries — `ucrt.lib` / `vcruntime.lib`. soldr's default, and
-    /// what clang-cl's `/MD` mode needs.
-    Dynamic,
-    /// Static archives — `libucrt.lib` / `libvcruntime.lib`. Selected when the
-    /// caller has already said `+crt-static`.
-    Static,
-}
+pub(crate) use crate::core::CrtLinkage;
 
-/// The `target-feature` spelling that selects each linkage.
-const STATIC_FEATURE: &str = "+crt-static";
-const DYNAMIC_FEATURE: &str = "-crt-static";
-
-/// Decide the linkage from one flag string.
+/// Decide the linkage from one whitespace-delimited flag string via
+/// [`crate::core::RustFlags`].
 ///
 /// Returns `None` when the string says nothing about `crt-static`, which is
 /// what lets [`crt_linkage_from_merge`] fall back to the dynamic default and
@@ -52,22 +41,9 @@ const DYNAMIC_FEATURE: &str = "-crt-static";
 /// either treating silence as a decision.
 ///
 /// Within a single string the **last** mention wins, matching how rustc
-/// accumulates `-C target-feature` — `+crt-static ... -crt-static` really does
-/// end up dynamic, and reporting it as static would produce exactly the
-/// mismatched link line this module exists to prevent.
+/// accumulates `-C target-feature`.
 fn crt_linkage_in(flags: &str) -> Option<CrtLinkage> {
-    let last_static = flags.rfind(STATIC_FEATURE);
-    let last_dynamic = flags.rfind(DYNAMIC_FEATURE);
-    match (last_static, last_dynamic) {
-        (None, None) => None,
-        (Some(_), None) => Some(CrtLinkage::Static),
-        (None, Some(_)) => Some(CrtLinkage::Dynamic),
-        (Some(s), Some(d)) => Some(if s > d {
-            CrtLinkage::Static
-        } else {
-            CrtLinkage::Dynamic
-        }),
-    }
+    crate::core::RustFlags::from_whitespace(flags).crt_linkage()
 }
 
 /// Decide the linkage from flag sources listed in **soldr's own append order**,
@@ -77,27 +53,23 @@ fn crt_linkage_in(flags: &str) -> Option<CrtLinkage> {
 /// sources, first one set wins -- which is not the rule that applies here.
 /// soldr never lets Cargo do that selection. It merges every source into a
 /// single value and exports the encoded form
-/// (`target_lifecycle::merge_encoded_rustflags`), appending
+/// (`target_lifecycle::encoded_rustflags_for_prep`), appending
 /// `CARGO_ENCODED_RUSTFLAGS`, then soldr's own flags, then
 /// `CARGO_TARGET_<T>_RUSTFLAGS`, then `RUSTFLAGS`. rustc then resolves the
 /// concatenation with its own last-wins rule, so `RUSTFLAGS` is the strongest
 /// source and ambient `CARGO_ENCODED_RUSTFLAGS` the weakest -- the exact
 /// reverse of what the old order assumed.
-///
-/// Joining the sources and deferring to [`crt_linkage_in`] reproduces that by
-/// construction, which is why this deletes the parallel precedence model rather
-/// than correcting it: there is now one place where "last mention wins" lives.
+#[cfg(test)]
 pub(crate) fn crt_linkage_from_merge<I, S>(sources: I) -> CrtLinkage
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let merged = sources
-        .into_iter()
-        .map(|source| source.as_ref().to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    crt_linkage_in(&merged).unwrap_or(CrtLinkage::Dynamic)
+    let mut merged = crate::core::RustFlags::new();
+    for source in sources {
+        merged.merge(&crate::core::RustFlags::from_whitespace(source.as_ref()));
+    }
+    merged.crt_linkage().unwrap_or(CrtLinkage::Dynamic)
 }
 
 /// The linkage a `.cargo/config.toml` asks for, under Cargo's *config*
@@ -178,18 +150,24 @@ fn flatten_rustflags(value: &toml::Value) -> Option<String> {
 /// that does not exist yet. A `.cargo/config.toml` is on disk before either
 /// step runs, but it cannot stand in for that, because Cargo does not read it
 /// on this path at all; see [`warn_if_config_crt_is_inert`].
-pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
-    let target_key = crate::core::EnvFamily::CargoTargetRustflags
-        .try_with_segment(&target_triple.to_uppercase().replace('-', "_"));
-    // soldr's own append order, weakest first. See `crt_linkage_from_merge`.
-    let linkage = crt_linkage_from_merge([
-        crate::core::EnvKey::CargoEncodedRustflags.var()
-            .unwrap_or_default()
-            .replace('\u{1f}', " "),
-        target_key.and_then(|key| key.var().ok()).unwrap_or_default(),
-        crate::core::EnvKey::Rustflags.var().unwrap_or_default(),
-    ]);
-    warn_if_config_crt_is_inert(target_triple);
+pub(crate) fn requested_crt_linkage(target: crate::core::TargetTriple) -> CrtLinkage {
+    let target_triple = target.as_str();
+    let target_key = crate::core::EnvFamily::CargoTargetRustflags.target(target_triple);
+    // soldr's own append order, weakest first, preserving `\x1f`-encoded
+    // tokens losslessly via `RustFlags`.
+    let mut merged = crate::core::EnvKey::CargoEncodedRustflags
+        .var()
+        .ok()
+        .map(|raw| crate::core::RustFlags::from_encoded_0x1f(&raw))
+        .unwrap_or_default();
+    if let Ok(target) = target_key.var() {
+        merged.merge(&crate::core::RustFlags::from_whitespace(&target));
+    }
+    if let Ok(global) = crate::core::EnvKey::Rustflags.var() {
+        merged.merge(&crate::core::RustFlags::from_whitespace(&global));
+    }
+    let linkage = merged.crt_linkage().unwrap_or(CrtLinkage::Dynamic);
+    warn_if_config_crt_is_inert(target);
     linkage
 }
 
@@ -209,12 +187,12 @@ pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
 /// it in silence is its own failure: the binary comes out dynamically linked
 /// after the project asked for static, and nothing says why. So it is ignored
 /// loudly, with the remedy named.
-fn warn_if_config_crt_is_inert(target_triple: &str) {
+fn warn_if_config_crt_is_inert(target: crate::core::TargetTriple) {
     let Ok(current) = std::env::current_dir() else {
         return;
     };
     let root = project_root_for_crt(&current);
-    let declared = cargo_config_rustflags(&root, target_triple);
+    let declared = cargo_config_rustflags(&root, target.as_str());
     let Some(linkage) = declared_config_linkage(&declared) else {
         return;
     };

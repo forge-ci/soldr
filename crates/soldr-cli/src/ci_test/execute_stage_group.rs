@@ -34,9 +34,15 @@ async fn wait_one(
 ) -> Result<i32, SoldrError> {
     let stderr_tap =
         super::super::warning_gate::StderrTap::attach_for_stage(&stage.name, child.stderr.take());
-    let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
+    let (child, status, warnings) = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        let status =
+            crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
+        let warnings = stderr_tap.finish();
+        Ok::<_, std::io::Error>((child, status, warnings))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     report_status(stage, &child, status);
-    let warnings = stderr_tap.finish();
     let code = stage_exit_code(spawner, stage, status).await;
     Ok(super::super::warning_gate::enforce_stage_warnings(
         &stage.name,

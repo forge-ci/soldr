@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 use crate::linker::LinkerChoice;
 use crate::target_alias::TargetSurface;
 
@@ -133,17 +133,16 @@ enum Family {
     WindowsMsvc,
 }
 
-fn family(target: &str) -> Option<Family> {
-    let parsed = crate::core::TargetTriple::from_triple(target).ok()?;
-    if parsed.is_linux_gnu() {
+fn family(target: TargetTriple) -> Option<Family> {
+    if target.is_linux_gnu() {
         Some(Family::LinuxGnu)
-    } else if parsed.is_linux_musl() {
+    } else if target.is_linux_musl() {
         Some(Family::LinuxMusl)
-    } else if parsed.is_darwin() {
+    } else if target.is_darwin() {
         Some(Family::Darwin)
-    } else if parsed == crate::core::TargetTriple::X86_64_PC_WINDOWS_GNU {
+    } else if target == TargetTriple::X86_64_PC_WINDOWS_GNU {
         Some(Family::WindowsGnu)
-    } else if parsed.is_windows_msvc() {
+    } else if target.is_windows_msvc() {
         Some(Family::WindowsMsvc)
     } else {
         None
@@ -185,7 +184,13 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
     }
     let resolved = crate::target_alias::resolve_soldr_target(&common.target)
         .map_err(|error| error.into_soldr_error(dialect.surface()))?;
-    let target = resolved.rust_triple.as_str();
+    let target = resolved.rust_triple.as_known().copied().ok_or_else(|| {
+        SoldrError::UnsupportedPlatform(format!(
+            "soldr {verb} has no linker for `{}`; supported: linux-*, linux-*-musl, \
+             mac-*, win-x64-gnu (soldr ld) and win-* MSVC (soldr link)",
+            resolved.rust_triple
+        ))
+    })?;
     let family = family(target).ok_or_else(|| {
         SoldrError::UnsupportedPlatform(format!(
             "soldr {verb} has no linker for `{target}`; supported: linux-*, linux-*-musl, \
@@ -222,13 +227,18 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
         &linker.args,
         &common.args,
     );
-    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-        .map_err(|error| {
-            SoldrError::Other(format!(
-                "soldr {verb}: failed to start linker {} for target {target}: {error}",
-                linker.program.display()
-            ))
-        })?;
+    let status = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .and_then(|result| result)
+    .map_err(|error| {
+        SoldrError::Other(format!(
+            "soldr {verb}: failed to start linker {} for target {target}: {error}",
+            linker.program.display()
+        ))
+    })?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -237,7 +247,7 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
 /// so it works as `LD` / `CMAKE_LINKER`.
 fn write_linker_shim(
     paths: &SoldrPaths,
-    target: &str,
+    target: TargetTriple,
     verb: &str,
     linker: &PreparedLinker,
 ) -> Result<PathBuf, SoldrError> {
@@ -258,7 +268,7 @@ fn check_dialect(
     dialect: Dialect,
     family: Family,
     input: &str,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<(), SoldrError> {
     let required = required_dialect(family);
     if dialect == required {
@@ -276,7 +286,12 @@ fn check_dialect(
     )))
 }
 
-fn check_fuse(verb: &str, family: Family, fuse: Fuse, target: &str) -> Result<(), SoldrError> {
+fn check_fuse(
+    verb: &str,
+    family: Family,
+    fuse: Fuse,
+    target: TargetTriple,
+) -> Result<(), SoldrError> {
     let elf = matches!(family, Family::LinuxGnu | Family::LinuxMusl);
     let supported = match fuse {
         Fuse::Lld => true,
@@ -315,7 +330,7 @@ async fn prepare(
     paths: &SoldrPaths,
     family: Family,
     fuse: Fuse,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PreparedLinker, SoldrError> {
     match family {
         Family::LinuxGnu | Family::LinuxMusl => prepare_elf(paths, family, fuse, target).await,
@@ -329,14 +344,15 @@ async fn prepare_elf(
     paths: &SoldrPaths,
     family: Family,
     fuse: Fuse,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PreparedLinker, SoldrError> {
+    let target_str = target.as_str();
     let (sysroot, gnu_ld) = if family == Family::LinuxGnu {
-        let toolchain = crate::fetch::gnu_linux_toolchain::ensure(paths, target).await?;
+        let toolchain = crate::fetch::gnu_linux_toolchain::ensure(paths, target_str).await?;
         let ld = toolchain.tool_path("ld");
         (toolchain.sysroot, ld)
     } else {
-        let toolchain = crate::fetch::musl_linux_toolchain::ensure(paths, target).await?;
+        let toolchain = crate::fetch::musl_linux_toolchain::ensure(paths, target_str).await?;
         let ld = toolchain.tool_path("ld");
         (toolchain.sysroot, ld)
     };
@@ -373,9 +389,9 @@ fn elf_search_args(sysroot: &Path) -> Vec<String> {
 async fn prepare_darwin(
     paths: &SoldrPaths,
     fuse: Fuse,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PreparedLinker, SoldrError> {
-    let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target)).await?;
+    let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target.as_str())).await?;
     let (program, mut args) = match fuse {
         Fuse::RustLld => (
             rust_lld()?,
@@ -391,10 +407,8 @@ async fn prepare_darwin(
     })
 }
 
-fn darwin_link_args(target: &str, sdk: &Path) -> Vec<String> {
-    let arch = if crate::core::TargetTriple::from_triple(target)
-        .is_ok_and(crate::core::TargetTriple::is_aarch64)
-    {
+fn darwin_link_args(target: TargetTriple, sdk: &Path) -> Vec<String> {
+    let arch = if target.is_aarch64() {
         "arm64"
     } else {
         "x86_64"
@@ -416,9 +430,10 @@ fn darwin_link_args(target: &str, sdk: &Path) -> Vec<String> {
 async fn prepare_windows_gnu(
     paths: &SoldrPaths,
     fuse: Fuse,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PreparedLinker, SoldrError> {
-    let (bin_dir, _env) = crate::fetch::mingw_w64_gcc::prepare_win_gnu_env(paths, target).await?;
+    let (bin_dir, _env) =
+        crate::fetch::mingw_w64_gcc::prepare_win_gnu_env(paths, target.as_str()).await?;
     let sysroot = bin_dir
         .parent()
         .map(crate::fetch::mingw_w64_gcc::sysroot_lib_dir)
@@ -454,9 +469,9 @@ async fn prepare_windows_gnu(
 async fn prepare_msvc(
     paths: &SoldrPaths,
     fuse: Fuse,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PreparedLinker, SoldrError> {
-    let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target).await?;
+    let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target.as_str()).await?;
     let lib_dirs = crate::blessed_build::xwin_lib_dirs(xwin.as_path(), target);
     if lib_dirs.is_empty() {
         return Err(SoldrError::Other(format!(
@@ -484,10 +499,9 @@ async fn prepare_msvc(
     };
     // The same compiler-rt builtins the cc driver's lld-link shim carries
     // (__udivti3 and friends from C objects), soldr#4281.
-    let builtins = if crate::core::TargetTriple::from_triple(target).ok()
-        == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
-    {
-        let resource = crate::fetch::msvc_resources::ensure(paths, &llvm_bin, target).await?;
+    let builtins = if target == TargetTriple::X86_64_PC_WINDOWS_MSVC {
+        let resource =
+            crate::fetch::msvc_resources::ensure(paths, &llvm_bin, target.as_str()).await?;
         Some(resource.join("lib/windows/clang_rt.builtins-x86_64.lib"))
     } else {
         None
@@ -500,14 +514,12 @@ async fn prepare_msvc(
     })
 }
 
-fn msvc_link_args(target: &str, lib_dirs: &[PathBuf], builtins: Option<&Path>) -> Vec<String> {
-    let machine = if crate::core::TargetTriple::from_triple(target)
-        .is_ok_and(crate::core::TargetTriple::is_aarch64)
-    {
-        "ARM64"
-    } else {
-        "X64"
-    };
+fn msvc_link_args(
+    target: TargetTriple,
+    lib_dirs: &[PathBuf],
+    builtins: Option<&Path>,
+) -> Vec<String> {
+    let machine = if target.is_aarch64() { "ARM64" } else { "X64" };
     let mut args = vec![format!("/MACHINE:{machine}")];
     args.extend(
         lib_dirs

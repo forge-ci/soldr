@@ -88,7 +88,11 @@ fn backoff_sleep(backoff: &mut Duration, deadline: Instant) {
 #[track_caller]
 #[must_use = "wait::recv_for timeout/disconnect errors must be handled explicitly"]
 pub fn recv_for<T>(rx: &Receiver<T>, bound: Duration) -> Result<T, WaitError> {
-    let _ticket = super::sync::WaitTicket::enter("wait::recv_for", Location::caller(), bound);
+    let _ticket = super::sync::WaitTicket::enter(
+        super::sync::SyncEntryKind::WaitRecvFor,
+        Location::caller(),
+        bound,
+    );
     rx.recv_timeout(bound).map_err(|error| match error {
         RecvTimeoutError::Timeout => WaitError::TimedOut(bound),
         RecvTimeoutError::Disconnected => WaitError::Disconnected,
@@ -100,7 +104,11 @@ pub fn recv_for<T>(rx: &Receiver<T>, bound: Duration) -> Result<T, WaitError> {
 #[track_caller]
 #[must_use = "wait::send_for timeout/disconnect errors must be handled explicitly"]
 pub fn send_for<T>(tx: &SyncSender<T>, value: T, bound: Duration) -> Result<(), (T, WaitError)> {
-    let _ticket = super::sync::WaitTicket::enter("wait::send_for", Location::caller(), bound);
+    let _ticket = super::sync::WaitTicket::enter(
+        super::sync::SyncEntryKind::WaitSendFor,
+        Location::caller(),
+        bound,
+    );
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     let mut value = value;
@@ -132,7 +140,11 @@ pub fn join_for<T>(
     handle: JoinHandle<T>,
     bound: Duration,
 ) -> Result<T, (Option<JoinHandle<T>>, WaitError)> {
-    let _ticket = super::sync::WaitTicket::enter("wait::join_for", Location::caller(), bound);
+    let _ticket = super::sync::WaitTicket::enter(
+        super::sync::SyncEntryKind::WaitJoinFor,
+        Location::caller(),
+        bound,
+    );
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     while !handle.is_finished() {
@@ -427,7 +439,8 @@ fn lock_for(
     site: &'static Location<'static>,
     try_lock: impl Fn(&File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let _ticket = super::sync::WaitTicket::enter("wait::file_lock_for", site, bound);
+    let _ticket =
+        super::sync::WaitTicket::enter(super::sync::SyncEntryKind::WaitFileLockFor, site, bound);
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     loop {

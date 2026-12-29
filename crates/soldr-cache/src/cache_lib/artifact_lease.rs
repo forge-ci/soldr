@@ -245,6 +245,67 @@ pub struct ArtifactExclusive {
     lock_path: PathBuf,
 }
 
+/// Unforgeable, lifetime-bound proof that the caller holds a live exclusive
+/// lease or OS lock authorizing recursive directory removal (soldr#5753).
+///
+/// Mirrors `StateDbOwnerProof<'a>`: private fields prevent forging a proof
+/// without holding a live exclusive lease guard, and the `'a` lifetime ties
+/// the proof to the guard so it cannot outlive the lock.
+#[derive(Clone, Copy)]
+pub struct DeletionLeaseProof<'a> {
+    _lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+impl ArtifactExclusive {
+    /// Mint a [`DeletionLeaseProof`] tied to the lifetime of this exclusive
+    /// artifact lease.
+    pub fn deletion_proof(&self) -> DeletionLeaseProof<'_> {
+        DeletionLeaseProof {
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl crate::cache_lib::target_lease::TargetGcLease {
+    /// Mint a [`DeletionLeaseProof`] tied to the lifetime of this exclusive
+    /// per-target GC lease.
+    pub fn deletion_proof(&self) -> DeletionLeaseProof<'_> {
+        DeletionLeaseProof {
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl crate::cache_lib::cargo_lock::CargoLockGuard {
+    /// Mint a [`DeletionLeaseProof`] tied to the lifetime of this held
+    /// exclusive Cargo `.cargo-lock` guard.
+    pub fn deletion_proof(&self) -> DeletionLeaseProof<'_> {
+        DeletionLeaseProof {
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl crate::cache_lib::build_active::MaintenanceLease {
+    /// Mint a [`DeletionLeaseProof`] tied to the lifetime of this exclusive
+    /// root-maintenance lease.
+    pub fn deletion_proof(&self) -> DeletionLeaseProof<'_> {
+        DeletionLeaseProof {
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<'a> DeletionLeaseProof<'a> {
+    /// Mint a [`DeletionLeaseProof`] from an exclusive OS file lock owned by a
+    /// `soldr-cache` subsystem (such as `trash-reclaim.lock`).
+    pub(crate) fn from_exclusive_file_lock(_lock: &'a OwnedFileLock) -> Self {
+        Self {
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
 /// What [`delete_artifact`]'s re-check decided while the exclusive lock was
 /// held. `Delete` carries whatever must stay held until the artifact has been
 /// renamed aside (Cargo's own locks, a root's lease), or `()`.
@@ -587,7 +648,7 @@ impl LeaseDirectory {
             if exdev_policy == ExdevPolicy::RemoveInPlaceWhileLeased
                 && error.kind() == io::ErrorKind::CrossesDevices
             {
-                let removed = remove_tree(&resolved);
+                let removed = remove_tree(&resolved, &exclusive.deletion_proof());
                 drop((keep, exclusive, staging_lease));
                 self.reap_leftovers(&parent);
                 return removed
@@ -601,7 +662,7 @@ impl LeaseDirectory {
         if let Some(hook) = hooks.after_release {
             hook(&staging);
         }
-        let removed = remove_tree(&staging);
+        let removed = remove_tree(&staging, &staging_lease.deletion_proof());
         if removed.is_ok() {
             record.iter().for_each(|record| forget(record));
         }
@@ -674,18 +735,20 @@ impl LeaseDirectory {
             if !named {
                 continue;
             }
-            let Ok(Some(_lease)) = self.try_exclusive(&path) else {
+            let Ok(Some(lease)) = self.try_exclusive(&path) else {
                 continue;
             };
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Ok(metadata) if !is_link_or_reparse(&metadata) => match remove_tree(&path) {
-                    Ok(()) => reaped += 1,
-                    Err(error) => {
-                        warn_leftover(&path, &error);
-                        continue;
+                Ok(metadata) if !is_link_or_reparse(&metadata) => {
+                    match remove_tree(&path, &lease.deletion_proof()) {
+                        Ok(()) => reaped += 1,
+                        Err(error) => {
+                            warn_leftover(&path, &error);
+                            continue;
+                        }
                     }
-                },
+                }
                 _ => continue,
             }
             forget(&record.path());
@@ -708,8 +771,8 @@ impl LeaseDirectory {
             {
                 continue;
             }
-            if let Ok(Some(_lease)) = self.try_exclusive(&path) {
-                match remove_tree(&path) {
+            if let Ok(Some(lease)) = self.try_exclusive(&path) {
+                match remove_tree(&path, &lease.deletion_proof()) {
                     Ok(()) => reaped += 1,
                     Err(error) => warn_leftover(&path, &error),
                 }
@@ -801,9 +864,35 @@ fn is_retryable(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::TimedOut || lock_is_held(error)
 }
 
-fn remove_tree(path: &Path) -> io::Result<()> {
+/// Recursively remove `path` while holding a live [`DeletionLeaseProof`]
+/// (soldr#5753). This is the sole production owner helper permitted to call
+/// `std::fs::remove_dir_all` under `ban_unleased_remove_dir_all`.
+pub fn remove_dir_all_with_lease(path: &Path, _proof: &DeletionLeaseProof<'_>) -> io::Result<()> {
+    fs::remove_dir_all(path)
+}
+
+/// Take the exclusive host-wide lease on `artifact` without waiting.
+pub fn try_acquire_exclusive(artifact: &Path) -> io::Result<Option<ArtifactExclusive>> {
+    LeaseDirectory::host()?.try_exclusive(artifact)
+}
+
+/// Acquire a host-wide exclusive lease on `path` (non-blocking) and
+/// recursively remove it while holding [`DeletionLeaseProof`] (soldr#5753).
+/// Returns `NotFound` if `path` is absent and `WouldBlock` if leased.
+pub fn remove_dir_all_exclusive(path: &Path) -> io::Result<()> {
+    let _ = fs::symlink_metadata(path)?;
+    let Some(lease) = try_acquire_exclusive(path)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("artifact lease is held for {}", path.display()),
+        ));
+    };
+    remove_dir_all_with_lease(path, &lease.deletion_proof())
+}
+
+fn remove_tree(path: &Path, proof: &DeletionLeaseProof<'_>) -> io::Result<()> {
     let removed = if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
+        remove_dir_all_with_lease(path, proof)
     } else {
         fs::remove_file(path)
     };

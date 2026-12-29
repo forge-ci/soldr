@@ -1,13 +1,35 @@
-//! Canonical Cargo invocation parsing shared across dispatch, hooks, lint, and attestations.
+//! Canonical Cargo invocation parsing and span-indexed argument rewriting
+//! shared across dispatch, hooks, lint, diagnostics, and attestations.
+
+use std::path::{Path, PathBuf};
+
+#[path = "cargo_args_compat.rs"]
+mod compat;
+#[path = "cargo_args_rewrite.rs"]
+mod rewrite;
 
 pub use crate::cargo_args_types::{
     BuiltinCargoVerb, CargoProfile, CargoSubcommand, ChefPhase, NextestVerb, NonEmptyString,
 };
+pub use compat::ParsedCargoInvocation;
+pub use rewrite::{
+    apply_canonical_scope, extract_config_args, insert_before_separator, insert_global_args,
+    replace_workspace_with_packages, rewrite_targets, rewrite_targets_in_place, strip_flag,
+    strip_glibc_floors, strip_glibc_floors_in_place, with_message_format, ArgSpan,
+    CargoColorChoice, CargoFeatureFlags, CargoMessageFormat, CargoOfflineFlags, FlagValueStyle,
+    InvocationFlags, InvocationSpans, PackageSelection, TargetArg, TargetKindSelection,
+    WholeTargetKind,
+};
 
-/// Canonical parse of a `cargo ...` argument vector.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
-pub struct ParsedCargoInvocation {
+use crate::core::TargetSpec;
+
+/// Complete, strongly-typed parse of a `cargo ...` argument vector.
+///
+/// Parses Cargo options strictly ahead of `passthrough_separator` (`--`),
+/// recording exact argv spans so rewrite/splice helpers never mutate tokens
+/// passed to child binaries, test harnesses, or rustc/clippy after `--`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CargoInvocation {
     /// Leading rustup `+toolchain` directive (without `+`), if present.
     pub toolchain: Option<String>,
     /// Index of the primary Cargo subcommand in `args`.
@@ -22,52 +44,52 @@ pub struct ParsedCargoInvocation {
     pub malformed_profile: bool,
     /// True when `--debug` appeared in Cargo-level arguments (`cargo install --debug`).
     pub debug_flag: bool,
+    /// True when `--no-cache` appeared before `--`.
+    pub no_cache: bool,
     /// `--manifest-path` value, if present before `--`.
-    pub manifest_path: Option<String>,
-    /// `-j` / `--jobs` value, if present before `--`.
+    pub manifest_path: Option<PathBuf>,
+    /// `--target-dir` value before `--`.
+    pub target_dir: Option<PathBuf>,
+    /// For `cargo dylint ... -- <cargo-args>`, `--target-dir` in the cargo-check slice.
+    pub dylint_cargo_target_dir: Option<PathBuf>,
+    /// `-C <dir>` / `-C=<dir>` working-directory override before `--`.
+    pub change_dir: Option<PathBuf>,
+    /// `-j` / `--jobs` value before `--`.
     pub jobs: Option<String>,
-    /// `--target-dir` value (includes `dylint`'s cargo-check slice after its first `--`).
-    pub target_dir: Option<String>,
-    /// Whether any `--target-dir` flag appeared in Cargo-level arguments.
-    pub has_target_dir_flag: bool,
-    /// Explicit `--target` values in argv order before `--` (ignoring empty `--target=`).
-    pub targets: Vec<String>,
-    /// For `cargo dylint ... -- <cargo-args>`, explicit `--target` values in the cargo-check slice.
-    pub dylint_cargo_targets: Vec<String>,
-    /// Whether any `--target` or `--target=` token appeared before `--`.
-    pub explicit_target_flag: bool,
+    /// Typed `--target` values in argv order before `--` (ignoring empty `--target=`).
+    pub targets: Vec<TargetSpec>,
+    /// For `cargo dylint ... -- <cargo-args>`, typed `--target` values in the cargo-check slice.
+    pub dylint_cargo_targets: Vec<TargetSpec>,
+    /// Package / workspace / exclude selectors before `--`.
+    pub packages: PackageSelection,
+    /// Feature selection flags (`--features`, `-F`, `--all-features`, `--no-default-features`).
+    pub features: CargoFeatureFlags,
+    /// Target-kind selectors (`--lib`, `--bins`, `--bin`, `--tests`, `--test`, etc.).
+    pub target_kinds: TargetKindSelection,
+    /// Network and lockfile constraint flags (`--offline`, `--locked`, `--frozen`).
+    pub offline: CargoOfflineFlags,
+    /// Typed `--message-format` value before `--`.
+    pub message_format: Option<CargoMessageFormat>,
+    /// Typed `--color` value before `--`.
+    pub color: Option<CargoColorChoice>,
+    /// `--filter-platform` values before `--`.
+    pub filter_platforms: Vec<String>,
     /// Raw `--config` values before `--`.
     pub config_overrides: Vec<String>,
-    /// Index of the passthrough `--` separator (for `dylint`, the second `--` if present).
-    pub passthrough_index: Option<usize>,
-    /// True when `nextest run` carries flags that suppress test execution
-    /// (`--no-run`, `--list`, `--archive-file`, `-h`/`--help`, `-V`/`--version`).
-    pub nextest_skips_execution: bool,
+    /// Exact index of the first `--` passthrough separator, if present.
+    pub passthrough_separator: Option<usize>,
+    /// For `cargo dylint ... -- <cargo-args> -- <rustc-args>`, index of the second `--`.
+    pub dylint_passthrough_separator: Option<usize>,
+    /// Additional boolean flags (`--fix`, nextest execution suppression).
+    pub flags: InvocationFlags,
+    /// Exact pre-`--` argv spans used by span-indexed rewriters.
+    pub spans: InvocationSpans,
 }
 
-impl ParsedCargoInvocation {
-    /// Parse a Cargo front-door argv once into structured fields.
+impl CargoInvocation {
+    /// Parse a Cargo front-door argv once into strongly-typed fields and spans.
     pub fn parse(args: &[String]) -> Self {
-        let mut out = Self {
-            toolchain: None,
-            subcommand_index: None,
-            subverb_index: None,
-            subcommand: None,
-            explicit_profile: None,
-            malformed_profile: false,
-            debug_flag: false,
-            manifest_path: None,
-            jobs: None,
-            target_dir: None,
-            has_target_dir_flag: false,
-            targets: Vec::new(),
-            dylint_cargo_targets: Vec::new(),
-            explicit_target_flag: false,
-            config_overrides: Vec::new(),
-            passthrough_index: None,
-            nextest_skips_execution: false,
-        };
-
+        let mut out = Self::default();
         out.scan_leading_globals(args);
         let Some(sub_idx) = out.subcommand_index else {
             return out;
@@ -103,7 +125,7 @@ impl ParsedCargoInvocation {
 
     /// Targets applying to the Cargo build/check step (for `dylint`, falls back
     /// to targets in the cargo-check slice after the first `--`).
-    pub fn effective_targets(&self) -> &[String] {
+    pub fn effective_targets(&self) -> &[TargetSpec] {
         if matches!(self.subcommand, Some(CargoSubcommand::Dylint)) && self.targets.is_empty() {
             &self.dylint_cargo_targets
         } else {
@@ -112,13 +134,20 @@ impl ParsedCargoInvocation {
     }
 
     /// First effective `--target` value, if any.
-    pub fn first_target(&self) -> Option<&str> {
-        self.effective_targets().first().map(String::as_str)
+    pub fn first_target(&self) -> Option<&TargetSpec> {
+        self.effective_targets().first()
     }
 
     /// Single pre-`--` `--target` value; returns `None` if zero or multiple targets.
-    pub fn single_target(&self) -> Option<&str> {
-        (self.targets.len() == 1).then(|| self.targets[0].as_str())
+    pub fn single_target(&self) -> Option<&TargetSpec> {
+        (self.targets.len() == 1).then(|| &self.targets[0])
+    }
+
+    /// Effective `--target-dir` (includes `dylint`'s cargo-check slice fallback).
+    pub fn effective_target_dir(&self) -> Option<&Path> {
+        self.target_dir
+            .as_deref()
+            .or(self.dylint_cargo_target_dir.as_deref())
     }
 
     /// Raw subcommand token slice from the original `args`.
@@ -128,13 +157,50 @@ impl ParsedCargoInvocation {
             .map(String::as_str)
     }
 
+    /// Slice of arguments strictly after the first `--` separator.
+    pub fn passthrough_args<'a>(&self, args: &'a [String]) -> &'a [String] {
+        self.passthrough_separator
+            .and_then(|idx| args.get(idx + 1..))
+            .unwrap_or(&[])
+    }
+
     /// True when the invocation is `cargo nextest run` (or `nextest r`) and
     /// does not suppress execution (`--no-run`, `--list`, `--archive-file`, etc.).
     pub fn is_executing_nextest_run(&self) -> bool {
         matches!(
             self.subcommand,
             Some(CargoSubcommand::Nextest(NextestVerb::Run))
-        ) && !self.nextest_skips_execution
+        ) && !self.flags.nextest_skips_execution
+    }
+
+    /// True when any `--target` or `--target=` token appeared before `--`.
+    pub fn has_explicit_target_flag(&self) -> bool {
+        self.spans.explicit_target_flag_present
+    }
+
+    /// True when any `--target-dir` flag appeared (including `dylint` cargo slice).
+    pub fn has_target_dir_flag(&self) -> bool {
+        self.spans.target_dir_flag_present
+    }
+
+    /// True when any `-C` flag appeared before `--`.
+    pub fn has_change_dir_flag(&self) -> bool {
+        self.spans.change_dir_flag_present
+    }
+
+    /// True when any `--config` flag appeared before `--`.
+    pub fn has_config_before_separator(&self) -> bool {
+        !self.spans.config_flags.is_empty()
+    }
+
+    /// True when `--fix` appeared before `--`.
+    pub fn has_fix_flag(&self) -> bool {
+        self.flags.fix
+    }
+
+    /// True when `--workspace` / `--all` was selected without `-p`/`--package`/`--exclude`.
+    pub fn selects_workspace_only(&self) -> bool {
+        self.packages.selects_workspace_only()
     }
 
     fn scan_leading_globals(&mut self, args: &[String]) {
@@ -142,7 +208,7 @@ impl ParsedCargoInvocation {
         while idx < args.len() {
             let arg = args[idx].as_str();
             if arg == "--" {
-                self.passthrough_index = Some(idx);
+                self.passthrough_separator = Some(idx);
                 return;
             }
             if let Some(rest) = arg.strip_prefix('+').filter(|r| !r.is_empty()) {
@@ -152,11 +218,15 @@ impl ParsedCargoInvocation {
                 idx += 1;
                 continue;
             }
-            if let Some(step) = self.consume_shared_flag(args, idx, false) {
+            if let Some(step) = self.consume_profile_flag(args, idx, false) {
                 idx += step;
                 continue;
             }
-            if cargo_global_arg_takes_value(arg) {
+            if let Some(step) = self.consume_cargo_option(args, idx, false) {
+                idx += step;
+                continue;
+            }
+            if cargo_global_arg_takes_value(arg) || skipped_option_takes_value(arg) {
                 idx += if arg.contains('=') || !next_is_flag_value(args, idx) {
                     1
                 } else {
@@ -217,13 +287,22 @@ impl ParsedCargoInvocation {
             }
             let arg = args[idx].as_str();
             if arg == "--" {
+                if self.passthrough_separator.is_none() {
+                    self.passthrough_separator = Some(idx);
+                }
                 if is_dylint && !in_dylint_cargo_slice {
                     in_dylint_cargo_slice = true;
                     idx += 1;
                     continue;
                 }
-                self.passthrough_index = Some(idx);
+                if is_dylint {
+                    self.dylint_passthrough_separator = Some(idx);
+                }
                 break;
+            }
+            if in_dylint_cargo_slice {
+                idx += self.consume_dylint_cargo_slice_flag(args, idx).unwrap_or(1);
+                continue;
             }
             if is_nextest && self.consume_nextest_flag(args, idx, &mut idx) {
                 continue;
@@ -232,34 +311,67 @@ impl ParsedCargoInvocation {
                 idx += step;
                 continue;
             }
-            if let Some(step) = self.consume_shared_flag(args, idx, in_dylint_cargo_slice) {
+            if let Some(step) = self.consume_cargo_option(args, idx, false) {
                 idx += step;
                 continue;
             }
-            if arg == "--debug" {
-                self.debug_flag = true;
-                idx += 1;
+            if skipped_option_takes_value(arg) {
+                idx += if arg.contains('=') || !next_is_flag_value(args, idx) {
+                    1
+                } else {
+                    2
+                };
                 continue;
             }
             idx += 1;
         }
     }
 
+    fn consume_dylint_cargo_slice_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        if let Some(step) = self.consume_target_flag(args, idx, true) {
+            return Some(step);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--target-dir") {
+            self.spans.target_dir_flag_present = true;
+            if !val.is_empty() {
+                self.dylint_cargo_target_dir = Some(PathBuf::from(val));
+            }
+            return Some(step);
+        }
+        if args[idx] == "--target-dir" {
+            self.spans.target_dir_flag_present = true;
+            return Some(1);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--manifest-path") {
+            if !val.is_empty() && self.manifest_path.is_none() {
+                self.manifest_path = Some(PathBuf::from(val));
+            }
+            return Some(step);
+        }
+        if let Some((val, step)) = take_jobs_flag(args, idx) {
+            if !val.is_empty() && self.jobs.is_none() {
+                self.jobs = Some(val.to_string());
+            }
+            return Some(step);
+        }
+        None
+    }
+
     fn consume_nextest_flag(&mut self, args: &[String], idx: usize, next_idx: &mut usize) -> bool {
         let arg = args[idx].as_str();
         match arg {
             "--no-run" | "--list" | "-h" | "--help" | "-V" | "--version" => {
-                self.nextest_skips_execution = true;
+                self.flags.nextest_skips_execution = true;
                 *next_idx = idx + 1;
                 true
             }
             "--archive-file" => {
-                self.nextest_skips_execution = true;
+                self.flags.nextest_skips_execution = true;
                 *next_idx = idx + if next_is_flag_value(args, idx) { 2 } else { 1 };
                 true
             }
             s if s.starts_with("--archive-file=") => {
-                self.nextest_skips_execution = true;
+                self.flags.nextest_skips_execution = true;
                 *next_idx = idx + 1;
                 true
             }
@@ -319,40 +431,211 @@ impl ParsedCargoInvocation {
         None
     }
 
-    fn consume_shared_flag(
+    fn consume_cargo_option(
         &mut self,
         args: &[String],
         idx: usize,
         in_dylint_cargo_slice: bool,
     ) -> Option<usize> {
-        let arg = args[idx].as_str();
         if let Some(step) = self.consume_target_flag(args, idx, in_dylint_cargo_slice) {
             return Some(step);
         }
+        if let Some(step) = self.consume_path_and_config_flag(args, idx) {
+            return Some(step);
+        }
+        if let Some(step) = self.consume_package_flag(args, idx) {
+            return Some(step);
+        }
+        if let Some(step) = self.consume_feature_flag(args, idx) {
+            return Some(step);
+        }
+        if let Some(step) = self.consume_target_kind_flag(args, idx) {
+            return Some(step);
+        }
+        self.consume_misc_flag(args, idx)
+    }
+
+    fn consume_path_and_config_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        let arg = args[idx].as_str();
         if let Some((val, step)) = take_flag_value(args, idx, "--manifest-path") {
             if !val.is_empty() {
-                self.manifest_path = Some(val.to_string());
+                self.manifest_path = Some(PathBuf::from(val));
             }
             return Some(step);
         }
         if let Some((val, step)) = take_flag_value(args, idx, "--target-dir") {
-            self.has_target_dir_flag = true;
+            self.spans.target_dir_flag_present = true;
             if !val.is_empty() {
-                self.target_dir = Some(val.to_string());
+                self.target_dir = Some(PathBuf::from(val));
             }
             return Some(step);
         }
         if arg == "--target-dir" {
-            self.has_target_dir_flag = true;
+            self.spans.target_dir_flag_present = true;
+            return Some(1);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "-C") {
+            self.spans.change_dir_flag_present = true;
+            if !val.is_empty() {
+                self.change_dir = Some(PathBuf::from(val));
+            }
+            return Some(step);
+        }
+        if arg == "-C" {
+            self.spans.change_dir_flag_present = true;
             return Some(1);
         }
         if let Some((val, step)) = take_flag_value(args, idx, "--config") {
             self.config_overrides.push(val.to_string());
+            self.spans.config_flags.push(ArgSpan::new(idx, idx + step));
             return Some(step);
+        }
+        if arg == "--config" {
+            self.spans.config_flags.push(ArgSpan::new(idx, idx + 1));
+            return Some(1);
         }
         if let Some((val, step)) = take_jobs_flag(args, idx) {
             if !val.is_empty() {
                 self.jobs = Some(val.to_string());
+            }
+            return Some(step);
+        }
+        None
+    }
+
+    fn consume_package_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        let arg = args[idx].as_str();
+        if matches!(arg, "--workspace" | "--all") {
+            self.packages.workspace = true;
+            self.spans.workspace_flags.push(ArgSpan::new(idx, idx + 1));
+            return Some(1);
+        }
+        if let Some((val, step)) = take_short_or_long_value(args, idx, "-p", "--package") {
+            self.packages.has_package_flag = true;
+            if !val.is_empty() {
+                self.packages.packages.push(val.to_string());
+            }
+            return Some(step);
+        }
+        if matches!(arg, "-p" | "--package") {
+            self.packages.has_package_flag = true;
+            return Some(1);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--exclude") {
+            self.packages.has_exclude_flag = true;
+            if !val.is_empty() {
+                self.packages.excludes.push(val.to_string());
+            }
+            return Some(step);
+        }
+        if arg == "--exclude" {
+            self.packages.has_exclude_flag = true;
+            return Some(1);
+        }
+        None
+    }
+
+    fn consume_feature_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        let arg = args[idx].as_str();
+        if arg == "--all-features" {
+            self.features.all_features = true;
+            return Some(1);
+        }
+        if arg == "--no-default-features" {
+            self.features.no_default_features = true;
+            return Some(1);
+        }
+        if let Some((val, step)) = take_short_or_long_value(args, idx, "-F", "--features") {
+            self.features.features.push(val.to_string());
+            return Some(step);
+        }
+        if matches!(arg, "-F" | "--features") {
+            return Some(1);
+        }
+        None
+    }
+
+    fn consume_target_kind_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        let arg = args[idx].as_str();
+        let whole = match arg {
+            "--lib" => Some(WholeTargetKind::Lib),
+            "--bins" => Some(WholeTargetKind::Bins),
+            "--tests" => Some(WholeTargetKind::Tests),
+            "--benches" => Some(WholeTargetKind::Benches),
+            "--examples" => Some(WholeTargetKind::Examples),
+            "--all-targets" => Some(WholeTargetKind::AllTargets),
+            "--doc" => Some(WholeTargetKind::Doc),
+            _ => None,
+        };
+        if let Some(kind) = whole {
+            self.target_kinds.whole.insert(kind);
+            return Some(1);
+        }
+        for (flag, slot) in [
+            ("--bin", &mut self.target_kinds.bin_names),
+            ("--test", &mut self.target_kinds.test_names),
+            ("--bench", &mut self.target_kinds.bench_names),
+            ("--example", &mut self.target_kinds.example_names),
+        ] {
+            if let Some((val, step)) = take_flag_value(args, idx, flag) {
+                self.target_kinds.has_non_lib_selector = true;
+                if !val.is_empty() {
+                    slot.push(val.to_string());
+                }
+                return Some(step);
+            }
+            if arg == flag {
+                self.target_kinds.has_non_lib_selector = true;
+                return Some(1);
+            }
+        }
+        None
+    }
+
+    fn consume_misc_flag(&mut self, args: &[String], idx: usize) -> Option<usize> {
+        let arg = args[idx].as_str();
+        match arg {
+            "--offline" => {
+                self.offline.offline = true;
+                return Some(1);
+            }
+            "--locked" => {
+                self.offline.locked = true;
+                return Some(1);
+            }
+            "--frozen" => {
+                self.offline.frozen = true;
+                return Some(1);
+            }
+            "--debug" => {
+                self.debug_flag = true;
+                return Some(1);
+            }
+            "--no-cache" => {
+                self.no_cache = true;
+                return Some(1);
+            }
+            "--fix" => {
+                self.flags.fix = true;
+                return Some(1);
+            }
+            _ => {}
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--message-format") {
+            if let Some(parsed) = CargoMessageFormat::parse(val) {
+                self.message_format = Some(parsed);
+            }
+            return Some(step);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--color") {
+            if let Some(parsed) = CargoColorChoice::parse(val) {
+                self.color = Some(parsed);
+            }
+            return Some(step);
+        }
+        if let Some((val, step)) = take_flag_value(args, idx, "--filter-platform") {
+            if !val.is_empty() {
+                self.filter_platforms.push(val.to_string());
             }
             return Some(step);
         }
@@ -373,22 +656,44 @@ impl ParsedCargoInvocation {
         };
         if let Some(value) = arg.strip_prefix("--target=") {
             if !in_dylint_cargo_slice {
-                self.explicit_target_flag = true;
+                self.spans.explicit_target_flag_present = true;
             }
             if !value.is_empty() {
-                dest.push(value.to_string());
+                let spec = TargetSpec::parse(value).ok();
+                if let Some(parsed) = spec.clone() {
+                    dest.push(parsed);
+                }
+                if !in_dylint_cargo_slice {
+                    self.spans.target_args.push(TargetArg {
+                        span: ArgSpan::new(idx, idx + 1),
+                        style: FlagValueStyle::InlineEquals,
+                        raw: value.to_string(),
+                        spec,
+                    });
+                }
             }
             return Some(1);
         }
         if arg == "--target" {
             if !in_dylint_cargo_slice {
-                self.explicit_target_flag = true;
+                self.spans.explicit_target_flag_present = true;
             }
             if let Some(value) = args
                 .get(idx + 1)
                 .filter(|v| !v.is_empty() && !v.starts_with('-'))
             {
-                dest.push(value.clone());
+                let spec = TargetSpec::parse(value).ok();
+                if let Some(parsed) = spec.clone() {
+                    dest.push(parsed);
+                }
+                if !in_dylint_cargo_slice {
+                    self.spans.target_args.push(TargetArg {
+                        span: ArgSpan::new(idx, idx + 2),
+                        style: FlagValueStyle::Separate,
+                        raw: value.clone(),
+                        spec,
+                    });
+                }
                 return Some(2);
             }
             return Some(1);
@@ -407,18 +712,34 @@ fn take_flag_value<'a>(args: &'a [String], idx: usize, flag: &str) -> Option<(&'
     Some((value, 1))
 }
 
+fn take_short_or_long_value<'a>(
+    args: &'a [String],
+    idx: usize,
+    short: &str,
+    long: &str,
+) -> Option<(&'a str, usize)> {
+    if let Some(pair) = take_flag_value(args, idx, long) {
+        return Some(pair);
+    }
+    if let Some(pair) = take_flag_value(args, idx, short) {
+        return Some(pair);
+    }
+    let rest = args[idx].strip_prefix(short).filter(|r| !r.is_empty())?;
+    Some((rest, 1))
+}
+
 fn take_jobs_flag(args: &[String], idx: usize) -> Option<(&str, usize)> {
-    let arg = args[idx].as_str();
-    if let Some(pair) = take_flag_value(args, idx, "--jobs") {
-        return Some(pair);
-    }
-    if let Some(pair) = take_flag_value(args, idx, "-j") {
-        return Some(pair);
-    }
-    if let Some(rest) = arg.strip_prefix("-j").filter(|r| !r.is_empty()) {
-        return Some((rest, 1));
-    }
-    None
+    take_short_or_long_value(args, idx, "-j", "--jobs")
+}
+
+fn skipped_option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--exclude-from-test" | "-E" | "--filter-expr" | "--test-threads"
+    ) || arg.starts_with("--exclude-from-test=")
+        || arg.starts_with("-E=")
+        || arg.starts_with("--filter-expr=")
+        || arg.starts_with("--test-threads=")
 }
 
 fn next_is_flag_value(args: &[String], idx: usize) -> bool {
@@ -568,39 +889,30 @@ pub fn cargo_global_arg_takes_value(arg: &str) -> bool {
 /// invocation's argv, stopping at `--` (except for `cargo dylint`, whose first
 /// `--` enters the inner Cargo check options) and ignoring empty `--target=`.
 pub fn target_arg_value(args: &[String]) -> Option<String> {
-    ParsedCargoInvocation::parse(args)
+    CargoInvocation::parse(args)
         .first_target()
-        .map(str::to_owned)
+        .map(TargetSpec::triple)
 }
 
 /// Target options in argv order, excluding arguments forwarded after `--`.
 pub fn cargo_target_options(
     args: &[String],
 ) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
-    let mut args = args
-        .iter()
-        .enumerate()
-        .take_while(|(_, arg)| *arg != "--")
-        .peekable();
-    std::iter::from_fn(move || {
-        while let Some((index, arg)) = args.next() {
-            if let Some(value) = arg
-                .strip_prefix("--target=")
-                .filter(|value| !value.is_empty())
-            {
-                return Some((index..index + 1, value));
-            }
-            if arg == "--target"
-                && args
-                    .peek()
-                    .is_some_and(|(_, value)| !value.is_empty() && !value.starts_with('-'))
-            {
-                if let Some((_, value)) = args.next() {
-                    return Some((index..index + 2, value.as_str()));
-                }
-            }
-        }
-        None
+    let parsed = CargoInvocation::parse(args);
+    let spans: Vec<ArgSpan> = parsed
+        .spans
+        .target_args
+        .into_iter()
+        .map(|t| t.span)
+        .collect();
+    spans.into_iter().filter_map(move |span| {
+        let range = span.range();
+        let value = if range.len() == 1 {
+            args.get(range.start)?.strip_prefix("--target=")?
+        } else {
+            args.get(range.start + 1)?.as_str()
+        };
+        (!value.is_empty()).then_some((range, value))
     })
 }
 

@@ -754,7 +754,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
     # downstream build-backend replay remains separate from this matrix.
     assert '"name":"macos-arm64"' not in block
     assert '"name":"windows-x64"' in block
-    assert "needs.ci-mode.outputs.mode == 'full'" in block
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in block
     assert "fromJSON('[" in block
 
     replay = (WORKFLOWS / "macos-recovery-replay.yml").read_text(encoding="utf-8")
@@ -774,7 +774,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
         step = _step_block(target_run, step_name)
         assert (
             "if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup "
-            "&& inputs.target_execution != 'x86_64-recovery' }}" in step
+            "&& !fromJSON(needs.plan.outputs.is_recovery) }}" in step
         )
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     macos_release_smoke = _job_block(release, "smoke_macos_x64", "smoke_windows")
@@ -910,7 +910,7 @@ def test_normal_gnu_lifecycle_has_no_zig_fallback() -> None:
 
     assert not (REPO_ROOT / "crates" / "soldr-cli" / "src" / "linux_cross.rs").exists()
     assert "no catalogue-backed GNU/Linux toolchain is available" in lifecycle
-    assert "abi == Some(TargetAbi::Musl)" in lifecycle
+    assert "target_triple.is_linux_musl()" in lifecycle
     assert "GNU/Linux toolchain" in prepare
     assert "GNU uses the catalogue-backed toolchain" in prepare_tests
 
@@ -1067,7 +1067,8 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # test_canonical_target_contract.py against release.build.
     assert "include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}" in release
     assert (
-        '"x86_64-apple-darwin": ToolchainPlatform("darwin", "x86_64")' in support_fetch
+        'TargetTriple.X86_64_APPLE_DARWIN: ToolchainPlatform("darwin", "x86_64")'
+        in support_fetch
     )
     # soldr#2469 step 2.2: the GNU-Linux `soldr prepare` hook moved into
     # `native_release_build.py matrix-binary`. The invariant is unchanged --

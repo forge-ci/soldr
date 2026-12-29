@@ -107,33 +107,70 @@ impl RecipeSanitizeReport {
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ChefManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contents: Option<String>,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ChefSkeleton {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) manifests: Option<Vec<ChefManifest>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lock_file: Option<String>,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ChefRecipe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skeleton: Option<ChefSkeleton>,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CargoMetadataPackage {
+    manifest_path: PathBuf,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CargoMetadataSummary {
+    workspace_root: PathBuf,
+    packages: Vec<CargoMetadataPackage>,
+}
+
 /// Sanitize cargo-chef's generated manifest keys (`plugin = false/true` and
 /// deprecated target-level `[lib]` / `[[bin]]` / `[[test]]` / `[[bench]]` /
 /// `[[example]]` `edition = ...`) in place inside `recipe_path` (soldr#5437).
 /// Used by `dylint_cook.rs` before `cargo chef cook --no-build`.
-pub(crate) fn sanitize_cargo_chef_recipe_manifests(recipe_path: &Path) -> Result<usize, SoldrError> {
+pub(crate) fn sanitize_cargo_chef_recipe_manifests(
+    recipe_path: &Path,
+) -> Result<usize, SoldrError> {
     let raw = std::fs::read_to_string(recipe_path)?;
-    let mut recipe: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-        SoldrError::InvalidConfiguration {
+    let mut recipe: ChefRecipe =
+        serde_json::from_str(&raw).map_err(|e| SoldrError::InvalidConfiguration {
             message: format!(
                 "soldr cook: failed to parse cargo-chef recipe {}: {e}",
                 recipe_path.display()
             ),
-        }
-    })?;
+        })?;
     let Some(manifests) = recipe
-        .get_mut("skeleton")
-        .and_then(|value| value.get_mut("manifests"))
-        .and_then(|value| value.as_array_mut())
+        .skeleton
+        .as_mut()
+        .and_then(|skeleton| skeleton.manifests.as_mut())
     else {
         return Ok(0);
     };
     let mut removed_total = 0usize;
     for manifest in manifests {
-        let Some(contents_value) = manifest.get_mut("contents") else {
-            continue;
-        };
-        let Some(contents) = contents_value.as_str() else {
+        let Some(contents) = manifest.contents.as_deref() else {
             continue;
         };
         let (no_plugin, plugin_count) = strip_generated_plugin_lines(contents);
@@ -141,7 +178,7 @@ pub(crate) fn sanitize_cargo_chef_recipe_manifests(recipe_path: &Path) -> Result
         let count = plugin_count + edition_count;
         if count > 0 {
             removed_total += count;
-            *contents_value = serde_json::Value::String(sanitized);
+            manifest.contents = Some(sanitized);
         }
     }
     if removed_total > 0 {
@@ -167,7 +204,7 @@ fn sanitize_cargo_chef_recipe(
             recipe_path.display()
         ))
     })?;
-    let mut recipe: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+    let mut recipe: ChefRecipe = serde_json::from_str(&raw).map_err(|e| {
         SoldrError::Other(format!(
             "soldr cook: failed to parse cargo-chef recipe {}: {e}",
             recipe_path.display()
@@ -185,23 +222,16 @@ fn sanitize_cargo_chef_recipe(
         locked_versions: recipe_locked_path_versions(&recipe),
     };
     let Some(manifests) = recipe
-        .get_mut("skeleton")
-        .and_then(|value| value.get_mut("manifests"))
-        .and_then(|value| value.as_array_mut())
+        .skeleton
+        .as_mut()
+        .and_then(|skeleton| skeleton.manifests.as_mut())
     else {
         return Ok(RecipeSanitizeReport::default());
     };
 
     for manifest in manifests {
-        let relative = manifest
-            .get("relative_path")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let Some(contents_value) = manifest.get_mut("contents") else {
-            continue;
-        };
-        let Some(contents) = contents_value.as_str() else {
+        let relative = manifest.relative_path.clone().unwrap_or_default();
+        let Some(contents) = manifest.contents.as_deref() else {
             continue;
         };
         let (no_plugin, plugin_count) = strip_generated_plugin_lines(contents);
@@ -213,7 +243,7 @@ fn sanitize_cargo_chef_recipe(
         if let Some(contents) =
             rewritten.or_else(|| (plugin_count + edition_count > 0).then_some(sanitized))
         {
-            *contents_value = serde_json::Value::String(contents);
+            manifest.contents = Some(contents);
         }
     }
 
@@ -241,12 +271,12 @@ fn sanitize_cargo_chef_recipe(
 }
 
 fn recipe_locked_path_versions(
-    recipe: &serde_json::Value,
+    recipe: &ChefRecipe,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let Some(lock) = recipe
-        .get("skeleton")
-        .and_then(|value| value.get("lock_file"))
-        .and_then(|value| value.as_str())
+        .skeleton
+        .as_ref()
+        .and_then(|skeleton| skeleton.lock_file.as_deref())
     else {
         return std::collections::BTreeMap::new();
     };
@@ -272,23 +302,21 @@ fn recipe_locked_path_versions(
     versions
 }
 
-fn recipe_excluded_paths(recipe: &serde_json::Value) -> Vec<String> {
+fn recipe_excluded_paths(recipe: &ChefRecipe) -> Vec<String> {
     let Some(manifests) = recipe
-        .get("skeleton")
-        .and_then(|value| value.get("manifests"))
-        .and_then(|value| value.as_array())
+        .skeleton
+        .as_ref()
+        .and_then(|skeleton| skeleton.manifests.as_deref())
     else {
         return Vec::new();
     };
-    let Some(root) = manifests.iter().find(|manifest| {
-        manifest
-            .get("relative_path")
-            .and_then(|value| value.as_str())
-            == Some("Cargo.toml")
-    }) else {
+    let Some(root) = manifests
+        .iter()
+        .find(|manifest| manifest.relative_path.as_deref() == Some("Cargo.toml"))
+    else {
         return Vec::new();
     };
-    let Some(contents) = root.get("contents").and_then(|value| value.as_str()) else {
+    let Some(contents) = root.contents.as_deref() else {
         return Vec::new();
     };
     toml::from_str::<toml::Value>(contents)
@@ -461,13 +489,14 @@ fn rewrite_dependency_table(
     }
 }
 
-fn recipe_manifest_dirs(recipe: &serde_json::Value) -> std::collections::HashSet<String> {
+fn recipe_manifest_dirs(recipe: &ChefRecipe) -> std::collections::HashSet<String> {
     recipe
-        .pointer("/skeleton/manifests")
-        .and_then(serde_json::Value::as_array)
+        .skeleton
+        .as_ref()
+        .and_then(|skeleton| skeleton.manifests.as_deref())
         .into_iter()
         .flatten()
-        .filter_map(|m| m.get("relative_path").and_then(serde_json::Value::as_str))
+        .filter_map(|m| m.relative_path.as_deref())
         .map(manifest_dir_of)
         .collect()
 }
@@ -475,7 +504,7 @@ fn recipe_manifest_dirs(recipe: &serde_json::Value) -> std::collections::HashSet
 fn report_uncookable_recipe(recipe_path: &Path) -> bool {
     let Some(recipe) = std::fs::read(recipe_path)
         .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .and_then(|raw| serde_json::from_slice::<ChefRecipe>(&raw).ok())
     else {
         return false;
     };
@@ -519,11 +548,11 @@ See https://github.com/zackees/soldr/issues/2791"
 /// silent waste into one honest line.
 ///
 /// The deeper fix -- actually cooking these workspaces -- is soldr#2791.
-pub(crate) fn unmaterializable_path_deps(recipe: &serde_json::Value) -> Vec<(String, String)> {
+pub(crate) fn unmaterializable_path_deps(recipe: &ChefRecipe) -> Vec<(String, String)> {
     let Some(manifests) = recipe
-        .get("skeleton")
-        .and_then(|s| s.get("manifests"))
-        .and_then(|m| m.as_array())
+        .skeleton
+        .as_ref()
+        .and_then(|skeleton| skeleton.manifests.as_deref())
     else {
         return Vec::new();
     };
@@ -532,10 +561,10 @@ pub(crate) fn unmaterializable_path_deps(recipe: &serde_json::Value) -> Vec<(Str
 
     let mut found = Vec::new();
     for manifest in manifests {
-        let Some(rel) = manifest.get("relative_path").and_then(|p| p.as_str()) else {
+        let Some(rel) = manifest.relative_path.as_deref() else {
             continue;
         };
-        let Some(contents) = manifest.get("contents").and_then(|c| c.as_str()) else {
+        let Some(contents) = manifest.contents.as_deref() else {
             continue;
         };
         let Ok(doc) = toml::from_str::<toml::Value>(contents) else {
@@ -755,20 +784,19 @@ async fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
     tool.cargo_metadata_no_deps_json()
         .await
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<CargoMetadataSummary>(&bytes).ok())
         .and_then(|metadata| metadata_needs_exact_cook(&metadata))
         .unwrap_or(false)
 }
 
-fn metadata_needs_exact_cook(metadata: &serde_json::Value) -> Option<bool> {
-    let workspace = Path::new(metadata.get("workspace_root")?.as_str()?);
+fn metadata_needs_exact_cook(metadata: &CargoMetadataSummary) -> Option<bool> {
+    let workspace = metadata.workspace_root.as_path();
     let root_manifest = workspace.join("Cargo.toml");
-    let manifests = metadata
-        .get("packages")?
-        .as_array()?
+    let manifests: Vec<&Path> = metadata
+        .packages
         .iter()
-        .map(|package| package.get("manifest_path")?.as_str().map(Path::new))
-        .collect::<Option<Vec<_>>>()?;
+        .map(|package| package.manifest_path.as_path())
+        .collect();
     let present = manifests
         .iter()
         .map(|path| {

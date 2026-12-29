@@ -68,15 +68,54 @@ impl GcThresholdsOutput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaintenancePassKind {
+    Pressure,
+    Full,
+}
+
+impl std::fmt::Display for MaintenancePassKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pressure => f.write_str("pressure"),
+            Self::Full => f.write_str("full"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MaintenancePassStatus {
+    Ok,
+    Deferred(String),
+    Failed,
+}
+
+impl std::fmt::Display for MaintenancePassStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok => f.write_str("ok"),
+            Self::Deferred(reason) => write!(f, "deferred:{reason}"),
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+
+impl Serialize for MaintenancePassStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
 /// Summary of the most recent daemon maintenance pass from
 /// `maintenance-status-v1.json`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct MaintenancePassSummary {
-    pub(crate) kind: &'static str,
+    pub(crate) kind: MaintenancePassKind,
     pub(crate) attempted_at_ms: i64,
     pub(crate) attempted_age_human: String,
     pub(crate) successful_at_ms: Option<i64>,
-    pub(crate) status: String,
+    pub(crate) status: MaintenancePassStatus,
     pub(crate) deferred_reason: Option<String>,
     pub(crate) consecutive_full_deferrals: u32,
     pub(crate) workspace_targets_reclaimed_bytes: u64,
@@ -138,6 +177,27 @@ pub(crate) struct AutoGcLogSummary {
     pub(crate) last_deferred_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GcTargetStatus {
+    Eligible,
+    Skipped(GcSkipReason),
+}
+
+impl std::fmt::Display for GcTargetStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Eligible => f.write_str("eligible"),
+            Self::Skipped(reason) => write!(f, "skipped:{}", reason.as_str()),
+        }
+    }
+}
+
+impl Serialize for GcTargetStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
 /// One registered target entry rendered in `soldr gc status`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct GcStatusTargetOutput {
@@ -148,7 +208,7 @@ pub(crate) struct GcStatusTargetOutput {
     pub(crate) age_human: String,
     pub(crate) in_worktree: bool,
     pub(crate) eligible: bool,
-    pub(crate) status: String,
+    pub(crate) status: GcTargetStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) skip_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,7 +220,7 @@ pub(crate) struct GcStatusTargetOutput {
 pub(crate) struct GcStatusOutput {
     pub(crate) schema_version: u32,
     pub(crate) command: &'static str,
-    pub(crate) mode: &'static str,
+    pub(crate) mode: super::GcOutputMode,
     pub(crate) registry_path: String,
     pub(crate) thresholds: GcThresholdsOutput,
     pub(crate) last_maintenance_pass: Option<MaintenancePassSummary>,
@@ -382,17 +442,17 @@ pub(crate) fn summarize_maintenance_status(
     }
 
     let status_label = if status.successful_at_ms.is_some() {
-        "ok".to_string()
+        MaintenancePassStatus::Ok
     } else if let Some(reason) = status.deferred_reason.as_deref() {
-        format!("deferred:{reason}")
+        MaintenancePassStatus::Deferred(reason.to_string())
     } else {
-        "failed".to_string()
+        MaintenancePassStatus::Failed
     };
 
     MaintenancePassSummary {
         kind: match status.kind {
-            MaintenanceKind::Pressure => "pressure",
-            MaintenanceKind::Full => "full",
+            MaintenanceKind::Pressure => MaintenancePassKind::Pressure,
+            MaintenanceKind::Full => MaintenancePassKind::Full,
         },
         attempted_at_ms: status.attempted_at_ms,
         attempted_age_human: human_age(attempted_age),
@@ -410,15 +470,16 @@ pub(crate) fn summarize_maintenance_status(
 }
 
 fn target_to_status_output(cand: &GcCandidate) -> GcStatusTargetOutput {
-    let skip_reason = if cand.eligible {
+    let skip_reason_typed = if cand.eligible {
         None
     } else {
-        Some(cand.skip_reason.unwrap_or(GcSkipReason::Unknown).as_str())
+        Some(cand.skip_reason.unwrap_or(GcSkipReason::Unknown))
     };
-    let status = match skip_reason {
-        None => "eligible".to_string(),
-        Some(code) => format!("skipped:{code}"),
+    let status = match skip_reason_typed {
+        None => GcTargetStatus::Eligible,
+        Some(code) => GcTargetStatus::Skipped(code),
     };
+    let skip_reason = skip_reason_typed.map(GcSkipReason::as_str);
     GcStatusTargetOutput {
         path: cand.path.display().to_string(),
         size_bytes: cand.size_bytes,
@@ -522,7 +583,7 @@ pub(crate) fn build_gc_status(
     GcStatusOutput {
         schema_version: GC_JSON_SCHEMA_VERSION,
         command: "gc",
-        mode: "status",
+        mode: super::GcOutputMode::Status,
         registry_path: db_path.display().to_string(),
         thresholds,
         last_maintenance_pass,

@@ -68,12 +68,12 @@ crate::declare_lint! {
 
 crate::declare_lint! {
     /// Rejects blocking `soldr_platform::wait::*`, `std::thread::sleep`, and
-    /// nested Tokio runtime construction directly inside `async` bodies of
-    /// daemon, agent, and typed tool crates (`soldr#4769`, `soldr#5548`). Use
-    /// async primitives or offload to `spawn_blocking`.
+    /// nested Tokio runtime construction directly inside `async` bodies across
+    /// all workspace production crates (`soldr#4769`, `soldr#5548`,
+    /// `soldr#5753`). Use async primitives or offload to `spawn_blocking`.
     pub BAN_BLOCKING_IN_ASYNC,
     Deny,
-    "do not call blocking waits, sleeps, or nested runtimes directly inside async daemon/agent/tool code"
+    "do not call blocking waits, sleeps, or nested runtimes directly inside async code"
 }
 
 /// `(crate, type, method)` triples. The crate is the first def-path segment;
@@ -238,7 +238,9 @@ pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
                     | "lock_shared_for"
             )
         ))
-        || (first == Some("std") && path_ends_with(path, &["thread", "sleep"]))
+        || (first == Some("std")
+            && path.iter().any(|part| part.as_str() == "thread")
+            && matches!(last, Some("sleep" | "sleep_ms")))
         || (first == Some("tokio")
             && (path_ends_with(path, &["Runtime", "new"])
                 || path_ends_with(path, &["Builder", "build"])));
@@ -376,13 +378,7 @@ fn is_in_scope(filename: &str, is_test_crate: bool) -> bool {
 }
 
 fn is_async_blocking_scoped(filename: &str) -> bool {
-    filename.contains("crates/soldr-daemon/src/")
-        || filename.contains("crates/soldr-agent/src/")
-        || filename.contains("crates/soldr-core/src/core/tools/")
-        || filename.contains("crates/soldr-cache/src/cache_lib/tools/")
-        || filename.contains("crates/soldr-fetch/src/fetch/tools/")
-        || filename.contains("crates/soldr-cli-build/src/tools/")
-        || filename.contains("crates/soldr-platform/src/platform/ops/")
+    is_in_scope(filename, false)
 }
 
 fn call_def_id<'tcx>(
@@ -459,7 +455,12 @@ fn ui_production_barrier() {
 }
 
 #[test]
-fn async_blocking_scope_covers_all_five_tool_roots() {
+fn ui_blocking_in_async() {
+    crate::test_ui("ban_blocking_in_async");
+}
+
+#[test]
+fn async_blocking_scope_covers_all_workspace_production_crates() {
     for scoped in [
         "crates/soldr-daemon/src/server.rs",
         "crates/soldr-agent/src/worker.rs",
@@ -468,11 +469,24 @@ fn async_blocking_scope_covers_all_five_tool_roots() {
         "crates/soldr-fetch/src/fetch/tools/curl/mod.rs",
         "crates/soldr-cli-build/src/tools/uv/mod.rs",
         "crates/soldr-platform/src/platform/ops/host.rs",
+        "crates/soldr-cli/src/main.rs",
+        "crates/soldr-cli/src/ci_test/execute_stage_group.rs",
+        "crates/soldr-cli-remote/src/client.rs",
     ] {
         assert!(
             is_async_blocking_scoped(scoped),
             "expected `{scoped}` to be covered by BAN_BLOCKING_IN_ASYNC"
         );
     }
-    assert!(!is_async_blocking_scoped("crates/soldr-cli/src/main.rs"));
+    for out_of_scope in [
+        "crates/soldr-platform/src/platform/wait.rs",
+        "crates/soldr-platform/src/platform/sync.rs",
+        "crates/soldr-cli/tests/integration.rs",
+        "crates/soldr-cli/src/foo_tests.rs",
+    ] {
+        assert!(
+            !is_async_blocking_scoped(out_of_scope),
+            "expected `{out_of_scope}` to remain out of scope for BAN_BLOCKING_IN_ASYNC"
+        );
+    }
 }

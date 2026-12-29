@@ -18,6 +18,8 @@ Usage (CI):
         --issue-url https://github.com/zackees/soldr-toolchain/issues/47
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -35,13 +37,18 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from typing import Any, cast
 from urllib.parse import urljoin
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src"):
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
+    TargetTriple,
+    try_parse_target_triple,
+)
 from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     display_url,
     open_url,
@@ -53,8 +60,16 @@ from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-po
     binary_suffix,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON object boundary (PY-002)."""
+
+
+class PlatformWire(dict[str, str]):
+    """Wire platform selector object (PY-002)."""
 
 
 @dataclass(frozen=True)
@@ -74,9 +89,9 @@ class ToolchainPlatform:
     libc: str | None = None
     abi: str | None = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> PlatformWire:
         """The catalogue's JSON platform object (absent keys omitted)."""
-        wire = {"os": self.os, "arch": self.arch}
+        wire = PlatformWire({"os": self.os, "arch": self.arch})
         if self.libc is not None:
             wire["libc"] = self.libc
         if self.abi is not None:
@@ -89,7 +104,7 @@ class ToolCatalog:
     """A verified per-tool catalogue: its URL and the decoded JSON document."""
 
     url: str
-    document: dict
+    document: JsonDict
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -108,24 +123,37 @@ class SupportBinaryError(RuntimeError):
     """A catalogue, archive, or staging defect that must stop the release."""
 
 
+_PLATFORM_TABLE: dict[TargetTriple, ToolchainPlatform] = {
+    TargetTriple.X86_64_UNKNOWN_LINUX_GNU: ToolchainPlatform(
+        "linux", "x86_64", libc="glibc"
+    ),
+    TargetTriple.AARCH64_UNKNOWN_LINUX_GNU: ToolchainPlatform(
+        "linux", "aarch64", libc="glibc"
+    ),
+    TargetTriple.X86_64_UNKNOWN_LINUX_MUSL: ToolchainPlatform(
+        "linux", "x86_64", libc="musl"
+    ),
+    TargetTriple.AARCH64_UNKNOWN_LINUX_MUSL: ToolchainPlatform(
+        "linux", "aarch64", libc="musl"
+    ),
+    TargetTriple.X86_64_APPLE_DARWIN: ToolchainPlatform("darwin", "x86_64"),
+    TargetTriple.AARCH64_APPLE_DARWIN: ToolchainPlatform("darwin", "aarch64"),
+    TargetTriple.X86_64_PC_WINDOWS_MSVC: ToolchainPlatform(
+        "windows", "x86_64", abi="msvc"
+    ),
+    TargetTriple.AARCH64_PC_WINDOWS_MSVC: ToolchainPlatform(
+        "windows", "aarch64", abi="msvc"
+    ),
+}
+
+
 def platform_for_target(target: str) -> ToolchainPlatform:
     """Translate Soldr's target triple to a soldr-toolchain platform object."""
-    table = {
-        "x86_64-unknown-linux-gnu": ToolchainPlatform("linux", "x86_64", libc="glibc"),
-        "aarch64-unknown-linux-gnu": ToolchainPlatform(
-            "linux", "aarch64", libc="glibc"
-        ),
-        "x86_64-unknown-linux-musl": ToolchainPlatform("linux", "x86_64", libc="musl"),
-        "aarch64-unknown-linux-musl": ToolchainPlatform(
-            "linux", "aarch64", libc="musl"
-        ),
-        "x86_64-apple-darwin": ToolchainPlatform("darwin", "x86_64"),
-        "aarch64-apple-darwin": ToolchainPlatform("darwin", "aarch64"),
-        "x86_64-pc-windows-msvc": ToolchainPlatform("windows", "x86_64", abi="msvc"),
-        "aarch64-pc-windows-msvc": ToolchainPlatform("windows", "aarch64", abi="msvc"),
-    }
+    parsed = try_parse_target_triple(target)
+    if parsed is None:
+        raise SupportBinaryError(f"no soldr-toolchain platform mapping for {target}")
     try:
-        return table[target]
+        return _PLATFORM_TABLE[parsed]
     except KeyError as error:
         raise SupportBinaryError(
             f"no soldr-toolchain platform mapping for {target}"
@@ -147,7 +175,7 @@ def read_url(url: str, timeout: int) -> bytes:
         validate_https_url(url, label="soldr-toolchain URL")
         request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
         with open_url(request, timeout=timeout) as response:
-            return response.read()
+            return cast(bytes, response.read())
     except SystemExit as error:
         raise SupportBinaryError(str(error)) from None
 
@@ -197,7 +225,7 @@ def download_verified(urls: list[object], expected_sha: str, destination: Path) 
     raise SupportBinaryError(f"all catalogue URLs failed: {error_kind}")
 
 
-def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C901
+def download_catalogued_asset(asset: JsonDict, destination: Path) -> str:  # noqa: C901
     """Download a direct asset or reconstruct a catalogue-v2 multipart asset."""
     expected_sha = str(asset.get("sha256", "")).lower()
     if not is_sha256(expected_sha):
@@ -212,8 +240,8 @@ def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C
             f"catalogued asset has invalid size_bytes {declared_size!r}"
         )
 
-    urls = asset.get("urls") or []
-    parts = asset.get("parts") or []
+    urls: list[object] = cast(list[object], asset.get("urls") or [])
+    parts: list[JsonDict] = cast(list[JsonDict], asset.get("parts") or [])
     if urls and parts:
         raise SupportBinaryError(
             "catalogued asset mixes direct URLs and multipart data"
@@ -224,7 +252,7 @@ def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C
         sources: list[str] = []
         with destination.open("wb") as output:
             for expected_number, part in enumerate(parts, start=1):
-                number = part.get("number")
+                number: object = part.get("number")
                 if (
                     not isinstance(number, int)
                     or isinstance(number, bool)
@@ -233,7 +261,7 @@ def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C
                     raise SupportBinaryError(
                         "catalogued multipart asset has non-contiguous parts"
                     )
-                size = part.get("size_bytes")
+                size: object = part.get("size_bytes")
                 if (
                     not isinstance(size, int)
                     or isinstance(size, bool)
@@ -245,8 +273,9 @@ def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C
                 part_path = destination.with_name(
                     f"{destination.name}.part-{expected_number:04d}"
                 )
+                part_urls: list[object] = cast(list[object], part.get("urls") or [])
                 source = download_verified(
-                    part.get("urls") or [],
+                    part_urls,
                     str(part.get("sha256", "")).lower(),
                     part_path,
                 )
@@ -279,14 +308,15 @@ def download_catalogued_asset(asset: dict, destination: Path) -> str:  # noqa: C
 
 
 def load_tool_catalog(
-    origin: str, index: dict, tool: str, issue_url: str
+    origin: str, index: JsonDict, tool: str, issue_url: str
 ) -> ToolCatalog:
     """Load a per-tool catalogue after verifying its index-recorded digest."""
     index_url = f"{origin}/manifest.json"
-    entry = (index.get("tools") or {}).get(tool)
-    descriptor = (entry or {}).get("descriptor") or {}
-    descriptor_url = descriptor.get("url")
-    if not descriptor_url:
+    tools_map: JsonDict = cast(JsonDict, index.get("tools") or {})
+    entry: JsonDict = cast(JsonDict, tools_map.get(tool) or {})
+    descriptor: JsonDict = cast(JsonDict, entry.get("descriptor") or {})
+    descriptor_url: object = descriptor.get("url")
+    if not isinstance(descriptor_url, str) or not descriptor_url:
         raise SupportBinaryError(
             f"{display_url(index_url)} has no descriptor URL for {tool}; "
             f"support coverage is tracked in {issue_url}"
@@ -409,7 +439,7 @@ def write_source_commit(github_env: Path, tool: str, release_version: str) -> No
 def fetch_tool(
     *,
     origin: str,
-    index: dict,
+    index: JsonDict,
     target: str,
     tool: str,
     version: str,
@@ -486,7 +516,7 @@ class ToolchainIndex:
     """A soldr-toolchain root index and the origin that served it."""
 
     origin: str
-    document: dict
+    document: JsonDict
 
 
 def load_toolchain_index(origin: str) -> ToolchainIndex:

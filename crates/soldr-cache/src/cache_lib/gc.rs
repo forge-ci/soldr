@@ -522,7 +522,7 @@ pub fn purge_one(
             path.display()
         ))));
     }
-    let _cargo_locks = match super::cargo_lock::probe(path).map_err(RegistryError::Io)? {
+    let cargo_locks = match super::cargo_lock::probe(path).map_err(RegistryError::Io)? {
         super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
         super::cargo_lock::CargoLockProbe::Active(lock) => {
             return Err(RegistryError::Io(std::io::Error::other(format!(
@@ -531,7 +531,8 @@ pub fn purge_one(
             ))));
         }
     };
-    let result = std::fs::remove_dir_all(path);
+    let result =
+        super::artifact_lease::remove_dir_all_with_lease(path, &cargo_locks.deletion_proof());
     match result {
         Ok(_) => {
             let _ = registry.remove(path);
@@ -542,7 +543,9 @@ pub fn purge_one(
 }
 
 pub fn delete_candidate_dir(candidate: GcCandidate) -> GcDeleteOutcome {
-    remove_candidate_dir(candidate, |path| std::fs::remove_dir_all(path))
+    remove_candidate_dir(candidate, |path, proof| {
+        super::artifact_lease::remove_dir_all_with_lease(path, proof)
+    })
 }
 
 /// Detach a target under the same guards as deletion. The caller can release
@@ -552,7 +555,7 @@ pub fn detach_candidate_dir(
     root: &Path,
 ) -> (GcDeleteOutcome, Option<DetachedCandidate>) {
     let mut detached = None;
-    let outcome = remove_candidate_dir(candidate, |path| match detach_target(path, root) {
+    let outcome = remove_candidate_dir(candidate, |path, proof| match detach_target(path, root) {
         Ok(candidate) => {
             detached = Some(candidate);
             Ok(())
@@ -567,7 +570,7 @@ pub fn detach_candidate_dir(
                     | std::io::ErrorKind::QuotaExceeded
             ) =>
         {
-            std::fs::remove_dir_all(path)
+            super::artifact_lease::remove_dir_all_with_lease(path, proof)
         }
         Err(error) => Err(error),
     });
@@ -601,7 +604,7 @@ pub fn reclaim_detached_candidate(
     mut outcome: GcDeleteOutcome,
     detached: DetachedCandidate,
 ) -> GcDeleteOutcome {
-    if let Err(error) = std::fs::remove_dir_all(&detached.path) {
+    if let Err(error) = super::artifact_lease::remove_dir_all_exclusive(&detached.path) {
         if error.kind() != std::io::ErrorKind::NotFound {
             outcome.removed = false;
             outcome.error = Some(format!(
@@ -615,7 +618,7 @@ pub fn reclaim_detached_candidate(
 
 fn remove_candidate_dir(
     candidate: GcCandidate,
-    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+    remove: impl FnOnce(&Path, &super::artifact_lease::DeletionLeaseProof<'_>) -> std::io::Result<()>,
 ) -> GcDeleteOutcome {
     if !candidate.path.exists() {
         return GcDeleteOutcome {
@@ -636,7 +639,7 @@ fn remove_candidate_dir(
         };
     }
 
-    let _cargo_locks = match super::cargo_lock::probe(&candidate.path) {
+    let cargo_locks = match super::cargo_lock::probe(&candidate.path) {
         Ok(super::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
         Ok(super::cargo_lock::CargoLockProbe::Active(lock)) => {
             return GcDeleteOutcome {
@@ -667,7 +670,8 @@ fn remove_candidate_dir(
             removed: false,
         };
     }
-    match remove(&candidate.path) {
+    let proof = cargo_locks.deletion_proof();
+    match remove(&candidate.path, &proof) {
         Ok(()) => GcDeleteOutcome {
             candidate,
             removed: true,

@@ -57,20 +57,7 @@ pub const CANONICAL_ALIASES: &[(&str, &str)] = &[
 /// Unknown values are deliberately left alone so cargo can still accept custom
 /// target specifications.
 pub fn normalize_target_aliases_in_args(args: &mut [String]) {
-    let mut index = 0;
-    while index < args.len() && args[index] != "--" {
-        if let Some(input) = args[index].strip_prefix("--target=") {
-            if let Some(triple) = target_for_known_alias(input) {
-                args[index] = format!("--target={triple}");
-            }
-        } else if args[index] == "--target" && index + 1 < args.len() {
-            if let Some(triple) = target_for_known_alias(&args[index + 1]) {
-                args[index + 1] = triple.to_string();
-            }
-            index += 1;
-        }
-        index += 1;
-    }
+    soldr_core::cargo_args::rewrite_targets_in_place(args, target_for_known_alias);
 }
 
 /// `args` with any `--target <triple>.<glibc>` reduced to the bare triple.
@@ -85,40 +72,12 @@ pub fn normalize_target_aliases_in_args(args: &mut [String]) {
 /// Borrows when there is nothing to strip, which is the overwhelmingly common
 /// case, so the ordinary build path allocates nothing.
 pub fn args_without_glibc_floor(args: &[String]) -> std::borrow::Cow<'_, [String]> {
-    let needs_strip = args.iter().enumerate().any(|(index, arg)| {
-        arg.strip_prefix("--target=")
-            .map(|value| split_glibc_floor(value).is_some())
-            .unwrap_or_else(|| {
-                arg == "--target"
-                    && args
-                        .get(index + 1)
-                        .is_some_and(|next| split_glibc_floor(next).is_some())
-            })
-    });
-    if !needs_strip {
-        return std::borrow::Cow::Borrowed(args);
-    }
-    let mut stripped = args.to_vec();
-    strip_glibc_floor_in_args(&mut stripped);
-    std::borrow::Cow::Owned(stripped)
+    soldr_core::cargo_args::strip_glibc_floors(args)
 }
 
 /// In-place form of [`args_without_glibc_floor`].
 pub fn strip_glibc_floor_in_args(args: &mut [String]) {
-    let mut index = 0;
-    while index < args.len() {
-        if let Some(input) = args[index].strip_prefix("--target=") {
-            if let Some((base, _)) = split_glibc_floor(input) {
-                args[index] = format!("--target={base}");
-            }
-        } else if args[index] == "--target" && index + 1 < args.len() {
-            if let Some((base, _)) = split_glibc_floor(&args[index + 1]) {
-                args[index + 1] = base.to_string();
-            }
-            index += 1;
-        }
-        index += 1;
-    }
+    soldr_core::cargo_args::strip_glibc_floors_in_place(args);
 }
 
 fn target_for_known_alias(input: &str) -> Option<String> {

@@ -140,7 +140,7 @@ pub(crate) fn sweep_expired(
                     continue;
                 };
                 if entry_is_expired(age, ttl_secs, min_age_secs)
-                    && std::fs::remove_dir_all(&entry).is_ok()
+                    && crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&entry).is_ok()
                 {
                     removed += 1;
                 }

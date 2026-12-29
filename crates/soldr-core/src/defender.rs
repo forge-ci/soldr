@@ -129,7 +129,7 @@ pub fn apply_exclusions(
                         }
                         Err(err) => {
                             out.status = ActionStatus::Failed;
-                            out.detail = Some(err);
+                            out.detail = Some(err.to_string());
                         }
                     }
                 }
@@ -150,7 +150,7 @@ pub fn apply_exclusions(
                         }
                         Err(err) => {
                             out.status = ActionStatus::Failed;
-                            out.detail = Some(err);
+                            out.detail = Some(err.to_string());
                         }
                     }
                 }
@@ -194,7 +194,7 @@ pub async fn apply_exclusions_async(
                     Ok(()) => out.status = ActionStatus::Applied,
                     Err(err) => {
                         out.status = ActionStatus::Failed;
-                        out.detail = Some(err);
+                        out.detail = Some(err.to_string());
                     }
                 }
             }
@@ -217,7 +217,7 @@ pub async fn apply_exclusions_async(
                     Ok(()) => out.status = ActionStatus::Applied,
                     Err(err) => {
                         out.status = ActionStatus::Failed;
-                        out.detail = Some(err);
+                        out.detail = Some(err.to_string());
                     }
                 }
             }
@@ -243,14 +243,42 @@ fn defender_cmdlet_label(action: ExclusionAction) -> &'static str {
     }
 }
 
-fn write_defender_test_log(log: &Path, action: ExclusionAction, path: &str) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+enum DefenderCommandError {
+    #[error("failed to open test log: {0}")]
+    OpenTestLog(std::io::Error),
+    #[error("failed to write defender test log: {0}")]
+    WriteTestLog(std::io::Error),
+    #[error("invalid exclusion path: {0}")]
+    InvalidPath(#[source] crate::platform::ops::CommandError),
+    #[error("failed to invoke PowerShell: {0}")]
+    InvokePowerShell(#[source] crate::platform::ops::CommandError),
+    #[error("{cmdlet} exited with {exit_code}: {stderr}")]
+    CommandExited {
+        cmdlet: &'static str,
+        exit_code: i32,
+        stderr: String,
+    },
+    #[error("{cmdlet} failed: {source}")]
+    CommandFailed {
+        cmdlet: &'static str,
+        #[source]
+        source: crate::platform::ops::CommandError,
+    },
+}
+
+fn write_defender_test_log(
+    log: &Path,
+    action: ExclusionAction,
+    path: &str,
+) -> Result<(), DefenderCommandError> {
     let cmdlet = defender_cmdlet_label(action);
     let line = format!("{cmdlet}\t{path}\n");
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
-        .map_err(|e| format!("failed to open test log: {e}"))?
+        .map_err(DefenderCommandError::OpenTestLog)?
         .write_all_str(&line)
 }
 
@@ -259,11 +287,11 @@ fn run_defender_command(
     action: ExclusionAction,
     path: &str,
     test_log: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), DefenderCommandError> {
     if let Some(log) = test_log {
         return write_defender_test_log(log, action, path);
     }
-    let safe_path = SafePath::parse(path).map_err(|e| format!("invalid exclusion path: {e}"))?;
+    let safe_path = SafePath::parse(path).map_err(DefenderCommandError::InvalidPath)?;
     let client = HostOpsClient::new();
     let plan = match action {
         ExclusionAction::Add => client.plan_add_defender_exclusion(powershell, &safe_path),
@@ -271,17 +299,16 @@ fn run_defender_command(
     };
     let output = SystemRunner::new()
         .execute(&plan)
-        .map_err(|e| format!("failed to invoke PowerShell: {e}"))?;
+        .map_err(DefenderCommandError::InvokePowerShell)?;
     if output.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
-            "{} exited with {}: {}",
-            defender_cmdlet_label(action),
-            output.exit_code.unwrap_or(-1),
-            stderr.trim()
-        ))
+        Err(DefenderCommandError::CommandExited {
+            cmdlet: defender_cmdlet_label(action),
+            exit_code: output.exit_code.unwrap_or(-1),
+            stderr: stderr.trim().to_string(),
+        })
     }
 }
 
@@ -291,11 +318,11 @@ async fn run_defender_command_async(
     action: ExclusionAction,
     path: &str,
     test_log: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), DefenderCommandError> {
     if let Some(log) = test_log {
         return write_defender_test_log(log, action, path);
     }
-    let safe_path = SafePath::parse(path).map_err(|e| format!("invalid exclusion path: {e}"))?;
+    let safe_path = SafePath::parse(path).map_err(DefenderCommandError::InvalidPath)?;
     let outcome = match action {
         ExclusionAction::Add => client.add_defender_exclusion(powershell, &safe_path).await,
         ExclusionAction::Remove => {
@@ -304,18 +331,21 @@ async fn run_defender_command_async(
                 .await
         }
     };
-    outcome.map_err(|e| format!("{} failed: {e}", defender_cmdlet_label(action)))
+    outcome.map_err(|source| DefenderCommandError::CommandFailed {
+        cmdlet: defender_cmdlet_label(action),
+        source,
+    })
 }
 
 trait WriteAllStr {
-    fn write_all_str(&mut self, s: &str) -> Result<(), String>;
+    fn write_all_str(&mut self, s: &str) -> Result<(), DefenderCommandError>;
 }
 
 impl WriteAllStr for std::fs::File {
-    fn write_all_str(&mut self, s: &str) -> Result<(), String> {
+    fn write_all_str(&mut self, s: &str) -> Result<(), DefenderCommandError> {
         use std::io::Write;
         self.write_all(s.as_bytes())
-            .map_err(|e| format!("failed to write defender test log: {e}"))
+            .map_err(DefenderCommandError::WriteTestLog)
     }
 }
 

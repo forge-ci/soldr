@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use super::links_provider::{self, LinksProbeResult};
 use super::BlessedPrep;
-use crate::core::SoldrPaths;
+use crate::core::{SoldrPaths, TargetSpec};
 
 /// The crate the managed OpenSSL environment is written for.
 const OPENSSL_SYS_CRATE: &str = "openssl-sys";
@@ -61,14 +61,14 @@ const CALLER_OWNED_SUFFIXES: [(crate::core::EnvFamily, crate::core::EnvKey); 4] 
 
 pub(super) async fn inject(
     paths: &SoldrPaths,
-    target_triple: &str,
+    target: &TargetSpec,
     prep: &mut BlessedPrep,
     feature_args: &[String],
 ) -> Result<(), crate::core::SoldrError> {
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let provider =
-        links_provider::resolve(&workspace_root, OPENSSL_LINKS, target_triple, feature_args);
-    inject_for_provider_in_workspace(paths, target_triple, &workspace_root, &provider, prep).await
+        links_provider::resolve(&workspace_root, OPENSSL_LINKS, Some(target), feature_args);
+    inject_for_provider_in_workspace(paths, target, &workspace_root, &provider, prep).await
 }
 
 /// The syslib overrides that also apply to a native host build (no
@@ -94,11 +94,11 @@ pub(crate) async fn inject_native_host_overrides(
     // spawn on every native invocation otherwise.
     let host_triple = crate::system_toolchain_pin::toolchain_host_triple()
         .unwrap_or_else(crate::pyo3_detect::host_triple);
-    if host_triple.is_empty() {
+    let Ok(host_spec) = TargetSpec::parse(host_triple) else {
         return;
-    }
-    let _ = inject(paths, host_triple, prep, feature_args).await;
-    keep_caller_pkg_config_path(prep, host_triple, |name| name.var().ok());
+    };
+    let _ = inject(paths, &host_spec, prep, feature_args).await;
+    keep_caller_pkg_config_path(prep, &host_spec, |name| name.var().ok());
 }
 
 /// soldr#4407: pkg-config-rs reads the first of `PKG_CONFIG_PATH_<triple>`,
@@ -111,10 +111,11 @@ pub(crate) async fn inject_native_host_overrides(
 /// `PKG_CONFIG_LIBDIR` is never touched.
 fn keep_caller_pkg_config_path(
     prep: &mut BlessedPrep,
-    host_triple: &str,
+    host: &TargetSpec,
     lookup: impl Fn(&crate::core::EnvName) -> Option<String>,
 ) {
     use crate::core::{EnvFamily, EnvKey, EnvName};
+    let host_triple = host.as_str();
     let scoped = EnvFamily::PkgConfigPath.target(host_triple);
     let Some(entry) = prep.env.iter_mut().find(|(name, _)| name == scoped.name()) else {
         return;
@@ -148,43 +149,42 @@ fn lockfile_mentions_openssl_sys(start: &std::path::Path) -> bool {
 #[cfg(test)]
 async fn inject_for_provider(
     paths: &SoldrPaths,
-    target_triple: &str,
+    target: &TargetSpec,
     provider: &LinksProbeResult,
     prep: &mut BlessedPrep,
 ) {
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let _ = inject_for_provider_in_workspace(paths, target_triple, &workspace_root, provider, prep)
-        .await;
+    let _ = inject_for_provider_in_workspace(paths, target, &workspace_root, provider, prep).await;
 }
 
 async fn inject_for_provider_in_workspace(
     paths: &SoldrPaths,
-    target_triple: &str,
+    target: &TargetSpec,
     workspace_root: &Path,
     provider: &LinksProbeResult,
     prep: &mut BlessedPrep,
 ) -> Result<(), crate::core::SoldrError> {
-    if !classify_openssl_provider(target_triple, workspace_root, provider)? {
+    if !classify_openssl_provider(target, workspace_root, provider)? {
         return Ok(());
     }
-    if let Some(key) = caller_owned_openssl_key(target_triple) {
+    if let Some(key) = caller_owned_openssl_key(target) {
         if !crate::core::quiet::diagnostics_suppressed() {
             eprintln!(
-                "soldr build: not exporting the managed OpenSSL for {target_triple}: \
+                "soldr build: not exporting the managed OpenSSL for {target}: \
                  `{key}` is already set"
             );
         }
         return Ok(());
     }
-    match crate::fetch::openssl_sysroot::ensure_openssl_sysroot(paths, target_triple).await {
-        Ok(sysroot) => add_openssl_env(prep, target_triple, &sysroot),
-        Err(error) => super::log_sys_unavailable("openssl", target_triple, &error),
+    match crate::fetch::openssl_sysroot::ensure_openssl_sysroot(paths, target.as_str()).await {
+        Ok(sysroot) => add_openssl_env(prep, target, &sysroot),
+        Err(error) => super::log_sys_unavailable("openssl", target, &error),
     }
     Ok(())
 }
 
 fn classify_openssl_provider(
-    target_triple: &str,
+    target: &TargetSpec,
     workspace_root: &Path,
     provider: &LinksProbeResult,
 ) -> Result<bool, crate::core::SoldrError> {
@@ -193,24 +193,25 @@ fn classify_openssl_provider(
         // when Cargo.lock references openssl-sys must fail fast instead of
         // silently falling back to vendored `openssl-src`, which cannot
         // cross-compile for MSVC and wastes 10+ minutes before failing.
-        if crate::core::TargetTriple::from_triple(target_triple)
-            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+        if target
+            .as_known()
+            .is_some_and(|triple| triple.is_windows_msvc())
             && lockfile_mentions_openssl_sys(workspace_root)
-            && caller_owned_openssl_key(target_triple).is_none()
+            && caller_owned_openssl_key(target).is_none()
         {
             return Err(crate::core::SoldrError::Other(format!(
                 "soldr build: could not determine which crate provides `links = \"openssl\"` \
-                 for {target_triple} ({reason}), while Cargo.lock references `openssl-sys`. \
+                 for {target} ({reason}), while Cargo.lock references `openssl-sys`. \
                  Refusing to fall back silently to vendored `openssl-src`, which cannot build \
                  for `*-windows-msvc` (soldr#4610). Run `soldr cargo fetch --locked`, raise \
                  `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS`, or set target-scoped OpenSSL env vars."
             )));
         }
     }
-    Ok(provider_is_openssl_sys(target_triple, provider))
+    Ok(provider_is_openssl_sys(target, provider))
 }
 
-fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProbeResult) -> bool {
+fn provider_is_openssl_sys(target: &TargetSpec, provider: &LinksProbeResult) -> bool {
     let reason = match provider {
         LinksProbeResult::Resolved(Some(name)) if name.as_str() == OPENSSL_SYS_CRATE => {
             return true
@@ -231,7 +232,7 @@ fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProbeResult) -> 
         }
     };
     if !crate::core::quiet::diagnostics_suppressed() {
-        eprintln!("soldr build: not exporting the managed OpenSSL for {target_triple}: {reason}");
+        eprintln!("soldr build: not exporting the managed OpenSSL for {target}: {reason}");
     }
     false
 }
@@ -240,8 +241,9 @@ fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProbeResult) -> 
 /// caller set. An explicit choice wins over the managed syslib; a
 /// target-scoped key soldr would write would otherwise shadow an unscoped
 /// one the caller set.
-fn caller_owned_openssl_key(target_triple: &str) -> Option<String> {
+fn caller_owned_openssl_key(target: &TargetSpec) -> Option<String> {
     use crate::core::EnvName;
+    let target_triple = target.as_str();
     CALLER_OWNED_SUFFIXES
         .into_iter()
         .flat_map(|(family, key)| {
@@ -258,25 +260,33 @@ fn caller_owned_openssl_key(target_triple: &str) -> Option<String> {
 /// `target_triple`: `TARGET.to_uppercase().replace('-', "_")`
 /// (openssl-sys 0.9.117 `build/main.rs:43`).
 pub(crate) fn openssl_env_prefix(target_triple: &str) -> String {
-    target_triple.to_uppercase().replace('-', "_")
+    let dir_key = crate::core::EnvFamily::OpensslDir.target(target_triple);
+    dir_key
+        .name()
+        .strip_suffix("_OPENSSL_DIR")
+        .unwrap_or_else(|| dir_key.name())
+        .to_owned()
 }
 
-fn add_openssl_env(prep: &mut BlessedPrep, target_triple: &str, sysroot: &Path) {
-    let prefix = openssl_env_prefix(target_triple);
-    prep.env.push((
-        format!("{prefix}_OPENSSL_DIR"),
+fn add_openssl_env(prep: &mut BlessedPrep, target: &TargetSpec, sysroot: &Path) {
+    use crate::core::{EnvFamily, TargetEnvPlan};
+    let target_triple = target.as_str();
+    let mut plan = TargetEnvPlan::new();
+    plan.set_target(
+        EnvFamily::OpensslDir,
+        target_triple,
         sysroot.to_string_lossy().into_owned(),
-    ));
-    prep.env
-        .push((format!("{prefix}_OPENSSL_NO_VENDOR"), "1".to_string()));
-    prep.env
-        .push((format!("{prefix}_OPENSSL_STATIC"), "1".to_string()));
+    )
+    .set_target(EnvFamily::OpensslNoVendor, target_triple, "1")
+    .set_target(EnvFamily::OpensslStatic, target_triple, "1");
+    prep.merge_env_plan(&plan);
     // openssl-sys never runs pkg-config for windows-msvc, and the MSVC
     // bundle's `.lib` archives are not pkg-config consumers either.
-    if !crate::core::TargetTriple::from_triple(target_triple)
-        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    if !target
+        .as_known()
+        .is_some_and(|triple| triple.is_windows_msvc())
     {
-        super::prepend_pkg_config_path_for_target(prep, target_triple, sysroot);
+        super::prepend_pkg_config_path_for_target(prep, target, sysroot);
     }
 }
 
@@ -287,9 +297,10 @@ mod tests {
     fn native_pkg_config_path_prepends_managed_dir_to_callers_path() {
         let mut prep = BlessedPrep::default();
         let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        let host = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
         prep.env
             .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
-        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| {
+        keep_caller_pkg_config_path(&mut prep, &host, |name| {
             (name.name() == "PKG_CONFIG_PATH").then(|| {
                 format!(
                     "/a{}/b",
@@ -317,9 +328,10 @@ mod tests {
     fn native_pkg_config_path_with_no_caller_path_is_only_the_managed_dir() {
         let mut prep = BlessedPrep::default();
         let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        let host = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
         prep.env
             .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
-        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |_| None);
+        keep_caller_pkg_config_path(&mut prep, &host, |_| None);
         let value = &prep
             .env
             .iter()
@@ -334,14 +346,13 @@ mod tests {
     fn native_pkg_config_path_honours_a_callers_scoped_value_first() {
         let mut prep = BlessedPrep::default();
         let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        let host = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
         prep.env
             .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
-        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| {
-            match name.name() {
-                "PKG_CONFIG_PATH_x86_64_unknown_linux_gnu" => Some("/scoped".to_string()),
-                "PKG_CONFIG_PATH" => Some("/a".to_string()),
-                _ => None,
-            }
+        keep_caller_pkg_config_path(&mut prep, &host, |name| match name.name() {
+            "PKG_CONFIG_PATH_x86_64_unknown_linux_gnu" => Some("/scoped".to_string()),
+            "PKG_CONFIG_PATH" => Some("/a".to_string()),
+            _ => None,
         });
         let value = &prep
             .env
@@ -438,7 +449,8 @@ mod tests {
             assert_eq!(openssl_env_prefix(triple), prefix);
 
             let mut prep = BlessedPrep::default();
-            add_openssl_env(&mut prep, triple, sysroot);
+            let spec = TargetSpec::parse(triple).expect("canonical target");
+            add_openssl_env(&mut prep, &spec, sysroot);
             let mut want = vec![
                 (
                     format!("{prefix}_OPENSSL_DIR"),
@@ -497,11 +509,14 @@ mod tests {
                 false,
             ),
         ];
+        let msvc_spec = TargetSpec::parse(MSVC).expect("msvc spec");
         for (label, packages, expected) in cases {
             let provider =
                 links_provider::provider_from_metadata_json(&metadata(packages), OPENSSL_LINKS);
             let mut prep = BlessedPrep::default();
-            runtime.block_on(inject_for_provider(&paths, MSVC, &provider, &mut prep));
+            runtime.block_on(inject_for_provider(
+                &paths, &msvc_spec, &provider, &mut prep,
+            ));
             if expected {
                 assert_eq!(
                     prep.env,
@@ -528,7 +543,12 @@ mod tests {
 
         let unresolved = links_provider::provider_from_metadata_json(b"not json", OPENSSL_LINKS);
         let mut prep = BlessedPrep::default();
-        runtime.block_on(inject_for_provider(&paths, MSVC, &unresolved, &mut prep));
+        runtime.block_on(inject_for_provider(
+            &paths,
+            &msvc_spec,
+            &unresolved,
+            &mut prep,
+        ));
         assert!(prep.env.is_empty(), "an unresolvable graph must not inject");
     }
 
@@ -548,7 +568,8 @@ mod tests {
         let probe_err = LinksProbeResult::Failed(
             "cargo metadata links produced no output for 60 seconds".to_string(),
         );
-        let decision = classify_openssl_provider(MSVC, tmp.path(), &probe_err);
+        let msvc_spec = TargetSpec::parse(MSVC).expect("msvc spec");
+        let decision = classify_openssl_provider(&msvc_spec, tmp.path(), &probe_err);
         assert!(
             decision.is_err(),
             "soldr#4610: probe failure on *-windows-msvc with openssl-sys in Cargo.lock must fail fast"
@@ -576,21 +597,18 @@ mod tests {
 
         // Not seeded, and the network is refused: the fetch fails.
         let mut prep = BlessedPrep::default();
+        let arm64_msvc = TargetSpec::parse("aarch64-pc-windows-msvc").unwrap();
         runtime.block_on(inject_for_provider(
             &paths,
-            "aarch64-pc-windows-msvc",
+            &arm64_msvc,
             &provider,
             &mut prep,
         ));
         assert!(prep.env.is_empty(), "{:?}", prep.env);
 
         // Not a managed shape at all.
-        runtime.block_on(inject_for_provider(
-            &paths,
-            "wasm32-unknown-unknown",
-            &provider,
-            &mut prep,
-        ));
+        let wasm = TargetSpec::parse("wasm32-unknown-unknown").unwrap();
+        runtime.block_on(inject_for_provider(&paths, &wasm, &provider, &mut prep));
         assert!(prep.env.is_empty(), "{:?}", prep.env);
     }
 
@@ -609,13 +627,16 @@ mod tests {
         ));
         let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
+        let msvc_spec = TargetSpec::parse(MSVC).expect("msvc spec");
         for key in ["OPENSSL_DIR", "X86_64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR"] {
             let _caller = EnvVarGuard::set(
                 crate::core::EnvName::parse(key).expect("openssl-sys input"),
                 "/opt/caller-openssl",
             );
             let mut prep = BlessedPrep::default();
-            runtime.block_on(inject_for_provider(&paths, MSVC, &provider, &mut prep));
+            runtime.block_on(inject_for_provider(
+                &paths, &msvc_spec, &provider, &mut prep,
+            ));
             assert!(prep.env.is_empty(), "{key} must suppress: {:?}", prep.env);
         }
     }

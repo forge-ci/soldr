@@ -21,7 +21,7 @@ use soldr_cli_build::tools::python::{
 };
 use soldr_cli_build::tools::ToolError;
 
-use crate::core::SoldrError;
+use crate::core::{SoldrError, TargetTriple};
 use crate::platform::sync::Mutex;
 
 /// The staging helper, byte-for-byte the PEP 517 backend's own module.
@@ -32,7 +32,7 @@ const PROCESS_CAPTURE_PY: &str = include_str!("../../../src/soldr/_process.py");
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BundleBuild {
     /// `--target` for `soldr build`, or `None` for a native host build.
-    pub target: Option<String>,
+    pub target: Option<TargetTriple>,
     /// Cargo profile flags (`--release`, `--profile <p>`, or none for dev).
     pub profile_args: Vec<String>,
 }
@@ -143,7 +143,7 @@ fn stage_args(script: &Path, wheel: &Path, soldr: &Path, request: &BundleRequest
         pyproject: &request.pyproject,
         soldr,
         manifest_path: request.manifest_path.as_deref(),
-        target: request.build.target.as_deref(),
+        target: request.build.target.as_ref().map(|t| t.as_str()),
         profile_args: &request.build.profile_args,
     }))
     .to_utf8_args()
@@ -191,7 +191,7 @@ pub(crate) async fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         pyproject: &request.pyproject,
         soldr: &soldr,
         manifest_path: request.manifest_path.as_deref(),
-        target: request.build.target.as_deref(),
+        target: request.build.target.as_ref().map(|t| t.as_str()),
         profile_args: &request.build.profile_args,
     };
     let candidates = default_interpreter_candidates();
@@ -272,7 +272,7 @@ mod tests {
             pyproject: PathBuf::from("/w/pyproject.toml"),
             manifest_path: Some(PathBuf::from("/w/crates/py/Cargo.toml")),
             build: BundleBuild {
-                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                target: Some(TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
                 profile_args: strings(&["--release"]),
             },
         };

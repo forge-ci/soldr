@@ -101,6 +101,8 @@ Options:
     --workflow-dir PATH   workflows to scan (default: .github/workflows)
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -109,6 +111,7 @@ import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any, cast
 
 import yaml
 
@@ -117,7 +120,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 import cache_families  # noqa: E402 -- sibling-module bootstrap precedes this import
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class JsonDict(dict[str, Any]):
+    """Typed JSON/YAML mapping boundary (PY-002)."""
+
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -315,11 +323,12 @@ def _truthy(value: object) -> bool:
     return True
 
 
-def step_text(step: dict) -> str:
+def step_text(step: JsonDict) -> str:
     """The step inputs a path/key rule needs to inspect, joined."""
-    with_block = step.get("with")
-    if not isinstance(with_block, dict):
+    with_block_obj: object = step.get("with")
+    if not isinstance(with_block_obj, dict):
         return ""
+    with_block = cast(JsonDict, with_block_obj)
     keys = (
         "path",
         "flags",
@@ -338,22 +347,31 @@ def collect_steps(workflow_dir: pathlib.Path) -> list[PersistedStep]:
     found: list[PersistedStep] = []
     paths = sorted(workflow_dir.glob("*.yml")) + sorted(workflow_dir.glob("*.yaml"))
     for path in paths:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict):
+        document_obj: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(document_obj, dict):
             continue
-        for job_id, job in (document.get("jobs") or {}).items():
-            if not isinstance(job, dict):
+        document = cast(JsonDict, document_obj)
+        jobs_obj: object = document.get("jobs")
+        if not isinstance(jobs_obj, dict):
+            continue
+        for job_id, job_obj in cast(dict[object, object], jobs_obj).items():
+            if not isinstance(job_obj, dict):
                 continue
-            for index, step in enumerate(job.get("steps") or []):
-                if not isinstance(step, dict):
+            steps_obj: object = cast(JsonDict, job_obj).get("steps")
+            if not isinstance(steps_obj, list):
+                continue
+            for index, step_obj in enumerate(cast(list[object], steps_obj)):
+                if not isinstance(step_obj, dict):
                     continue
                 found.extend(
-                    _classify(path.name, str(job_id), index, step),
+                    _classify(path.name, str(job_id), index, cast(JsonDict, step_obj)),
                 )
     return found
 
 
-def _classify(workflow: str, job: str, index: int, step: dict) -> list[PersistedStep]:
+def _classify(
+    workflow: str, job: str, index: int, step: JsonDict
+) -> list[PersistedStep]:
     uses = step.get("uses")
     if not isinstance(uses, str):
         return []
@@ -368,9 +386,10 @@ def _classify(workflow: str, job: str, index: int, step: dict) -> list[Persisted
     if identifier != SETUP_SOLDR_ACTION:
         return []
 
-    with_block = step.get("with")
-    if not isinstance(with_block, dict):
+    with_block_obj: object = step.get("with")
+    if not isinstance(with_block_obj, dict):
         return []
+    with_block = cast(JsonDict, with_block_obj)
     enabled = [
         layer
         for layer in SETUP_SOLDR_LAYERS
@@ -427,11 +446,11 @@ def _prebuild_enabled(raw: object) -> bool:
     return str(raw).strip().lower() not in _PREBUILD_DISABLED
 
 
-def _is_enabled_setup_prebuild(with_block: dict) -> bool:
+def _is_enabled_setup_prebuild(with_block: JsonDict) -> bool:
     return _prebuild_enabled(with_block.get("prebuild-deps", "none"))
 
 
-def manifest_problems(manifest: dict) -> list[str]:  # noqa: C901
+def manifest_problems(manifest: JsonDict) -> list[str]:  # noqa: C901
     """Schema, vocabulary and exemption-agreement failures (R1, R5)."""
     problems: list[str] = []
 
@@ -441,47 +460,58 @@ def manifest_problems(manifest: dict) -> list[str]:  # noqa: C901
             f"R1 manifest schema_version is {version!r}, expected {SCHEMA_VERSION}"
         )
 
-    tiers = manifest.get("tiers")
-    exceptions = manifest.get("exceptions")
-    if not isinstance(tiers, dict) or not isinstance(exceptions, dict):
+    tiers_obj: object = manifest.get("tiers")
+    exceptions_obj: object = manifest.get("exceptions")
+    if not isinstance(tiers_obj, dict) or not isinstance(exceptions_obj, dict):
         problems.append(
             "R1 manifest must declare object-valued 'tiers' and 'exceptions'"
         )
         return problems
-    vocabulary = set(tiers) | set(exceptions)
+    vocabulary: set[object] = set(cast(dict[object, object], tiers_obj)) | set(
+        cast(dict[object, object], exceptions_obj)
+    )
 
-    declared = manifest.get("experiment_workflows")
-    if not isinstance(declared, list) or set(declared) != set(EXPERIMENT_WORKFLOWS):
+    declared_obj: object = manifest.get("experiment_workflows")
+    if not isinstance(declared_obj, list) or set(
+        cast(list[object], declared_obj)
+    ) != set(EXPERIMENT_WORKFLOWS):
+        shown_declared = (
+            sorted(str(x) for x in cast(list[object], declared_obj))
+            if isinstance(declared_obj, list)
+            else declared_obj
+        )
         problems.append(
             "R1 manifest 'experiment_workflows' must match EXPERIMENT_WORKFLOWS in "
             f"{pathlib.Path(__file__).name} exactly.\n"
-            f"     manifest: {sorted(declared) if isinstance(declared, list) else declared}\n"
+            f"     manifest: {shown_declared}\n"
             f"     guard:    {sorted(EXPERIMENT_WORKFLOWS)}\n"
             "     Both must change together, so the exemption list cannot be "
             "widened by editing only the file being guarded."
         )
 
-    layers = manifest.get("setup_soldr_layers")
-    if isinstance(layers, dict):
-        for layer, spec in layers.items():
-            if not isinstance(spec, dict):
+    layers_obj: object = manifest.get("setup_soldr_layers")
+    if isinstance(layers_obj, dict):
+        for layer, spec_obj in cast(dict[object, object], layers_obj).items():
+            if not isinstance(spec_obj, dict):
                 continue  # the free-text 'comment' key
+            spec = cast(JsonDict, spec_obj)
             if spec.get("tier") not in vocabulary:
                 problems.append(
                     f"R1 setup_soldr_layers[{layer!r}] declares unknown tier "
                     f"{spec.get('tier')!r}"
                 )
 
-    entries = manifest.get("entries")
-    if not isinstance(entries, list):
+    entries_obj: object = manifest.get("entries")
+    if not isinstance(entries_obj, list):
         problems.append("R1 manifest must declare a list of 'entries'")
         return problems
 
     seen: set[str] = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            problems.append(f"R1 manifest entry is not an object: {entry!r}")
+    for entry_obj in cast(list[object], entries_obj):
+        if not isinstance(entry_obj, dict):
+            problems.append(f"R1 manifest entry is not an object: {entry_obj!r}")
             continue
+        entry = cast(JsonDict, entry_obj)
         entry_id = str(entry.get("id", ""))
         if not entry_id:
             problems.append(f"R1 manifest entry has no id: {entry!r}")
@@ -525,7 +555,7 @@ def manifest_problems(manifest: dict) -> list[str]:  # noqa: C901
 # --------------------------------------------------------------------------
 
 
-def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
+def budget_problems(manifest: JsonDict) -> list[str]:  # noqa: C901
     """Schema and typing failures in `manifest['budget']` (R6).
 
     A family with a bad shape is still recorded (with an empty key_prefixes
@@ -535,10 +565,11 @@ def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
     """
     problems: list[str] = []
 
-    budget = manifest.get("budget")
-    if not isinstance(budget, dict):
+    budget_obj: object = manifest.get("budget")
+    if not isinstance(budget_obj, dict):
         problems.append("R6 manifest must declare an object-valued 'budget'")
         return problems
+    budget = cast(JsonDict, budget_obj)
 
     total_max_bytes = budget.get("total_max_bytes")
     if not isinstance(total_max_bytes, int) or isinstance(total_max_bytes, bool):
@@ -565,23 +596,26 @@ def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
             "ceiling that must sit at or above the soft one."
         )
 
-    families = budget.get("families")
-    if not isinstance(families, dict) or not families:
+    families_obj: object = budget.get("families")
+    if not isinstance(families_obj, dict) or not families_obj:
         problems.append("R6 budget.families must be a non-empty object")
         return problems
+    families = cast(dict[str, object], families_obj)
 
     max_bytes_by_family: dict[str, int] = {}
     prefixes_by_family: dict[str, list[str]] = {}
-    for family_id, family in families.items():
-        if not isinstance(family, dict):
+    for family_id, family_obj in families.items():
+        if not isinstance(family_obj, dict):
             problems.append(f"R6 budget.families[{family_id!r}] is not an object")
             continue
+        family = cast(JsonDict, family_obj)
 
-        key_prefixes = family.get("key_prefixes")
+        key_prefixes_obj: object = family.get("key_prefixes")
+        key_prefixes: list[str]
         if (
-            not isinstance(key_prefixes, list)
-            or not key_prefixes
-            or not all(isinstance(p, str) for p in key_prefixes)
+            not isinstance(key_prefixes_obj, list)
+            or not key_prefixes_obj
+            or not all(isinstance(p, str) for p in cast(list[object], key_prefixes_obj))
         ):
             problems.append(
                 f"R6 budget.families[{family_id!r}].key_prefixes must be a "
@@ -589,6 +623,7 @@ def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
             )
             key_prefixes = []
         else:
+            key_prefixes = cast(list[str], key_prefixes_obj)
             seen_prefixes: set[str] = set()
             for prefix in key_prefixes:
                 if prefix in seen_prefixes:
@@ -608,9 +643,9 @@ def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
         else:
             max_bytes_by_family[family_id] = max_bytes
 
-        entries = family.get("entries")
-        if not isinstance(entries, list) or not all(
-            isinstance(e, str) for e in entries
+        entries_obj: object = family.get("entries")
+        if not isinstance(entries_obj, list) or not all(
+            isinstance(e, str) for e in cast(list[object], entries_obj)
         ):
             problems.append(
                 f"R6 budget.families[{family_id!r}].entries must be a list of strings"
@@ -652,7 +687,7 @@ def budget_problems(manifest: dict) -> list[str]:  # noqa: C901
 # --------------------------------------------------------------------------
 
 
-def budget_coverage_problems(manifest: dict) -> list[str]:  # noqa: C901
+def budget_coverage_problems(manifest: JsonDict) -> list[str]:  # noqa: C901
     """Family/entry claim resolution and durable-entry coverage (R7).
 
     Skipped when `budget.families` itself is malformed -- `budget_problems`
@@ -661,21 +696,37 @@ def budget_coverage_problems(manifest: dict) -> list[str]:  # noqa: C901
     """
     problems: list[str] = []
 
-    entries = [e for e in manifest.get("entries") or [] if isinstance(e, dict)]
+    raw_entries: object = manifest.get("entries")
+    entries: list[JsonDict] = (
+        [
+            cast(JsonDict, e)
+            for e in cast(list[object], raw_entries)
+            if isinstance(e, dict)
+        ]
+        if isinstance(raw_entries, list)
+        else []
+    )
     entries_by_id = {str(e.get("id", "")): e for e in entries}
 
-    budget = manifest.get("budget")
-    families = budget.get("families") if isinstance(budget, dict) else None
-    if not isinstance(families, dict):
+    budget_obj: object = manifest.get("budget")
+    families_obj: object = (
+        cast(JsonDict, budget_obj).get("families")
+        if isinstance(budget_obj, dict)
+        else None
+    )
+    if not isinstance(families_obj, dict):
         return problems
+    families = cast(dict[str, object], families_obj)
 
     claims: dict[str, list[str]] = {}
-    for family_id, family in families.items():
-        if not isinstance(family, dict):
+    for family_id, family_obj in families.items():
+        if not isinstance(family_obj, dict):
             continue
-        claimed = family.get("entries")
-        if not isinstance(claimed, list):
+        family = cast(JsonDict, family_obj)
+        claimed_obj: object = family.get("entries")
+        if not isinstance(claimed_obj, list):
             continue
+        claimed = cast(list[object], claimed_obj)
         if not claimed and not family.get("reserved"):
             problems.append(
                 f"R7 budget.families[{family_id!r}] claims no entries and is "
@@ -735,10 +786,19 @@ def budget_coverage_problems(manifest: dict) -> list[str]:  # noqa: C901
 # --------------------------------------------------------------------------
 
 
-def coverage_problems(manifest: dict, steps: list[PersistedStep]) -> list[str]:
+def coverage_problems(manifest: JsonDict, steps: list[PersistedStep]) -> list[str]:
     """Workflows persisting without an entry, and entries that have rotted."""
     problems: list[str] = []
-    entries = [e for e in manifest.get("entries") or [] if isinstance(e, dict)]
+    raw_entries: object = manifest.get("entries")
+    entries: list[JsonDict] = (
+        [
+            cast(JsonDict, e)
+            for e in cast(list[object], raw_entries)
+            if isinstance(e, dict)
+        ]
+        if isinstance(raw_entries, list)
+        else []
+    )
     covered = {str(e.get("workflow", "")) for e in entries}
     persisting = {step.workflow for step in steps}
 
@@ -866,9 +926,13 @@ def cook_ordering_problems(steps: list[PersistedStep]) -> list[str]:
 # --------------------------------------------------------------------------
 
 
-def _path_lines(step: dict) -> frozenset[str]:
-    with_block = step.get("with")
-    raw = with_block.get("path") if isinstance(with_block, dict) else None
+def _path_lines(step: JsonDict) -> frozenset[str]:
+    with_block_obj: object = step.get("with")
+    raw: object = (
+        cast(JsonDict, with_block_obj).get("path")
+        if isinstance(with_block_obj, dict)
+        else None
+    )
     return frozenset(
         line.strip() for line in str(raw or "").splitlines() if line.strip()
     )
@@ -894,23 +958,37 @@ def prefix_cache_problems(  # noqa: C901
     for path in paths:
         if path.name in EXPERIMENT_WORKFLOWS:
             continue
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict):
+        document_obj: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(document_obj, dict):
             continue
-        for job_id, job in (document.get("jobs") or {}).items():
-            if not isinstance(job, dict):
+        jobs_obj: object = cast(JsonDict, document_obj).get("jobs")
+        if not isinstance(jobs_obj, dict):
+            continue
+        for job_id, job_obj in cast(dict[object, object], jobs_obj).items():
+            if not isinstance(job_obj, dict):
                 continue
-            steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)]
+            raw_steps: object = cast(JsonDict, job_obj).get("steps")
+            steps: list[JsonDict] = (
+                [
+                    cast(JsonDict, s)
+                    for s in cast(list[object], raw_steps)
+                    if isinstance(s, dict)
+                ]
+                if isinstance(raw_steps, list)
+                else []
+            )
             for index, step in enumerate(steps):
                 uses = step.get("uses")
                 if not isinstance(uses, str):
                     continue
                 if action_id(uses) not in PREFIX_CACHE_ACTIONS:
                     continue
-                with_block = step.get("with")
-                if not isinstance(with_block, dict):
+                with_block_obj: object = step.get("with")
+                if not isinstance(with_block_obj, dict):
                     continue
-                if not str(with_block.get("restore-keys") or "").strip():
+                if not str(
+                    cast(JsonDict, with_block_obj).get("restore-keys") or ""
+                ).strip():
                     continue
                 name = str(step.get("name") or "")
                 key = PrefixCacheKey(path.name, name)
@@ -978,24 +1056,28 @@ def prefix_cache_problems(  # noqa: C901
 # --------------------------------------------------------------------------
 
 
-def load_manifest(path: pathlib.Path) -> dict:
+def load_manifest(path: pathlib.Path) -> JsonDict:
     """The manifest, its `budget` composed from ci.toml [cache.family] (soldr#3618)."""
-    return cache_families.load_manifest(path)
+    return cast(JsonDict, cache_families.load_manifest(path))
 
 
-def _budget_families_gib(manifest: dict) -> float:
+def _budget_families_gib(manifest: JsonDict) -> float:
     """Sum of every family's `max_bytes`, in GiB.
 
     Only called once `budget_problems` has already come back clean, so every
     family present is well typed and `max_bytes` is safe to sum directly.
     """
-    budget = manifest.get("budget")
-    families = budget.get("families") if isinstance(budget, dict) else None
-    if not isinstance(families, dict):
+    budget_obj: object = manifest.get("budget")
+    families_obj: object = (
+        cast(JsonDict, budget_obj).get("families")
+        if isinstance(budget_obj, dict)
+        else None
+    )
+    if not isinstance(families_obj, dict):
         return 0.0
     total_bytes = sum(
-        family.get("max_bytes", 0)
-        for family in families.values()
+        int(cast(JsonDict, family).get("max_bytes", 0))
+        for family in cast(dict[object, object], families_obj).values()
         if isinstance(family, dict)
     )
     return total_bytes / (1024**3)
@@ -1004,11 +1086,12 @@ def _budget_families_gib(manifest: dict) -> float:
 def check(manifest_path: pathlib.Path, workflow_dir: pathlib.Path) -> list[str]:
     """Every policy failure, as actionable lines. Empty means the tree is clean."""
     try:
-        manifest = load_manifest(manifest_path)
+        manifest_any: Any = load_manifest(manifest_path)
     except (OSError, ValueError) as error:  # JSON/TOML decode, CacheFamilyError
         return [f"R1 cannot read {manifest_path} / ci.toml: {error}"]
-    if not isinstance(manifest, dict):
+    if not isinstance(manifest_any, dict):
         return [f"R1 {manifest_path} must contain a JSON object"]
+    manifest: JsonDict = cast(JsonDict, manifest_any)
 
     problems = manifest_problems(manifest)
     problems += budget_problems(manifest)

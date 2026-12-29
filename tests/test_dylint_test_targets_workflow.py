@@ -38,7 +38,7 @@ def test_host_lane_lints_test_targets_when_asked() -> None:
 def test_full_ci_asks_for_it() -> None:
     job = _load("ci.yml")["jobs"]["build-linux-x64"]
     assert job["with"]["dylint_test_targets"] == (
-        "${{ needs.ci-mode.outputs.mode == 'full' }}"
+        "${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}"
     )
     # The nightly run is what bounds the delay to a day.
     assert _load("ci.yml")[True]["schedule"] == [{"cron": "17 7 * * *"}]

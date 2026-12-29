@@ -298,7 +298,7 @@ jobs:
       # zackees/docker-mac-x64 action step below boots it -- so it is
       # excluded here and handled entirely by its own step group.
       - name: Require declared target execution
-        if: ${{ inputs.target_execution != 'native' && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ fromJSON(needs.plan.outputs.need_exec_preflight) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -349,7 +349,7 @@ jobs:
             --output "$RUNNER_TEMP/target-run-summary.json"
 
       - name: Provision pinned Rust toolchain through soldr
-        if: ${{ inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -423,7 +423,7 @@ jobs:
           --target wasm32-wasip1-threads
 
       - name: Verify pinned Rust toolchain
-        if: ${{ inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         env:
           # soldr#5669 (F2-10): isolate toolchain verification from the shared
@@ -450,7 +450,7 @@ jobs:
       # supplies that runtime. Verify the executable now so the expensive test
       # replay cannot fail several minutes later with an opaque strip warning.
       - name: Provision native ARM rust-objcopy runtime
-        if: ${{ needs.plan.outputs.provision_arm_objcopy == 'true' }}
+        if: ${{ fromJSON(needs.plan.outputs.provision_arm_objcopy) }}
         shell: bash
         run: >-
           python .github/scripts/provision_macos_objcopy.py
@@ -479,7 +479,7 @@ jobs:
       # already using and the temp redirect is skipped -- but they still get
       # the path printed rather than inferred.
       - name: Select the archive extraction volume (soldr#2933)
-        if: ${{ inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: >-
           python .github/scripts/select_extract_volume.py
@@ -528,7 +528,7 @@ jobs:
       # script instead. See the dedicated "macOS Recovery guest replay" step
       # group below.
       - name: Run owned pre-built native tests
-        if: ${{ inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -737,7 +737,7 @@ jobs:
       # dozen workflow steps above. See ci/macos_recovery_run.py for exactly
       # what runs where.
       - name: Prepare the Recovery guest share directory
-        if: ${{ inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -776,7 +776,7 @@ jobs:
       # own `script` output -- no separate heredoc step needed.
       - name: Generate the Recovery guest script
         id: recovery_guest_script
-        if: ${{ inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -793,7 +793,7 @@ jobs:
       # nextest partition, not just `soldr --version`/`--help`.
       - name: Run the replay inside a macOS Recovery guest
         id: macos
-        if: ${{ inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ fromJSON(needs.plan.outputs.is_recovery) }}
         uses: zackees/docker-mac-x64@0769c0bcc9367c6516da39c0a3aa4cb55988ec79 # main
         with:
           share-dir: share
@@ -807,7 +807,7 @@ jobs:
           run: ${{ steps.recovery_guest_script.outputs.script }}
 
       - name: Verify the collected Recovery guest results
-        if: ${{ always() && inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ always() && fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -823,7 +823,7 @@ jobs:
             --github-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Recovery guest diagnostics
-        if: ${{ always() && inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ always() && fromJSON(needs.plan.outputs.is_recovery) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: target-run-${{ inputs.target }}-${{ matrix.replay.label }}-recovery-diagnostics
@@ -847,7 +847,7 @@ jobs:
       # `ci/cache-ownership.json` no longer names it under
       # `cook-unreachable-lane`.
       - name: Build soldr wheel under test
-        if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup && !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -866,7 +866,7 @@ jobs:
           maturin build --profile ci-release --out dist  # ci-lint: allow RUST-001 the soldr-wrapped maturin from install_soldr_maturin.py, driven by the packaged soldr under test
 
       - name: Run downstream PEP 517 daemon smoke
-        if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ inputs.run_pep517_smoke && matrix.replay.run_followup && !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         env:
           SOLDR_DAEMON_REQUIRED: "1"
@@ -878,7 +878,7 @@ jobs:
           --log-dir "${{ runner.temp }}/pep517-soldr-logs"
 
       - name: Upload PEP 517 Soldr logs
-        if: ${{ always() && inputs.run_pep517_smoke && matrix.replay.run_followup && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ always() && inputs.run_pep517_smoke && matrix.replay.run_followup && !fromJSON(needs.plan.outputs.is_recovery) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: pep517-soldr-logs-${{ inputs.target }}
@@ -890,7 +890,7 @@ jobs:
       # into the macOS ARM64 target-run allocation instead of acquiring a second
       # hosted macos-15 VM.
       - name: Live SOLDR_LINKER=reld fetch + link probe
-        if: ${{ inputs.run_reld_live_fetch && matrix.replay.run_followup && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ inputs.run_reld_live_fetch && matrix.replay.run_followup && !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
         run: |
           set -euo pipefail

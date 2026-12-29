@@ -95,28 +95,12 @@ pub struct FeatureSelection {
 impl FeatureSelection {
     /// Extract Cargo feature-selection flags from raw CLI args before `--`.
     pub fn from_cargo_args(args: &[String]) -> Self {
-        let mut selection = Self::default();
-        let mut index = 0;
-        while index < args.len() {
-            let arg = &args[index];
-            if arg == "--" {
-                break;
-            }
-            if arg == "--all-features" {
-                selection.all_features = true;
-            } else if arg == "--no-default-features" {
-                selection.no_default_features = true;
-            } else if arg == "--features" {
-                if let Some(value) = args.get(index + 1) {
-                    selection.features.push(value.clone());
-                    index += 1;
-                }
-            } else if let Some(value) = arg.strip_prefix("--features=") {
-                selection.features.push(value.to_owned());
-            }
-            index += 1;
+        let parsed = crate::cargo_args::CargoInvocation::parse(args);
+        Self {
+            all_features: parsed.features.all_features,
+            no_default_features: parsed.features.no_default_features,
+            features: parsed.features.features,
         }
-        selection
     }
 }
 
@@ -402,6 +386,28 @@ mod tests {
         assert!(!parsed.all_features);
         assert!(parsed.no_default_features);
         assert_eq!(parsed.features, vec!["alpha", "beta,gamma"]);
+    }
+
+    /// forge-ci/soldr#5753: `FeatureSelection::from_cargo_args` must parse
+    /// short `-F <feat>`, `-F=<feat>`, and attached `-F<feat>` before `--`.
+    #[test]
+    fn issue_5753_feature_selection_parses_short_f_forms() {
+        let args: Vec<String> = [
+            "build",
+            "-F",
+            "alpha",
+            "-Fbeta,gamma",
+            "-F=delta",
+            "--",
+            "-F",
+            "ignored",
+            "-Fignored2",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = FeatureSelection::from_cargo_args(&args);
+        assert_eq!(parsed.features, vec!["alpha", "beta,gamma", "delta"]);
     }
 
     #[test]

@@ -76,8 +76,8 @@ fn resolve_target_directory_with_env(
     test_cargo_bin: Option<&OsStr>,
     test_default_target: impl FnOnce(&[String]) -> Option<PathBuf>,
 ) -> Result<PathBuf, SoldrError> {
-    if let Some(target_dir) = super::disk::cargo_arg_value(args, "--target-dir") {
-        return Ok(super::disk::absolutize_path(PathBuf::from(target_dir)));
+    if let Some(target_dir) = soldr_core::cargo_args::CargoInvocation::parse(args).target_dir {
+        return Ok(super::disk::absolutize_path(target_dir));
     }
     if let Some(target_dir) = cargo_target_dir.filter(|value| !value.is_empty()) {
         return Ok(super::disk::absolutize_path(PathBuf::from(target_dir)));
@@ -690,44 +690,47 @@ fn remove_shared_alias(
     crate::platform::fs::replace::retire_open_file(source, || parent.remove_file(name))
 }
 
-#[cfg(test)]
-mod tests;
-
 // soldr#2996: relocated from the deleted `rust_plan` module, whose target
 // cache was removed. This detach probe is the only remaining consumer.
 fn cargo_metadata_passthrough_args(args: &[String]) -> Vec<std::ffi::OsString> {
-    let mut values = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        match arg.as_str() {
-            "--locked" | "--offline" | "--frozen" | "--all-features" | "--no-default-features" => {
-                values.push(arg.as_str().into())
-            }
-            "--manifest-path" | "--config" | "--features" | "--filter-platform" => {
-                if let Some(value) = iter.next() {
-                    values.push(arg.as_str().into());
-                    values.push(value.as_str().into());
-                }
-            }
-            _ => {
-                for flag in [
-                    "--manifest-path=",
-                    "--config=",
-                    "--features=",
-                    "--filter-platform=",
-                ] {
-                    if arg.starts_with(flag) {
-                        values.push(arg.as_str().into());
-                    }
-                }
-            }
-        }
+    let parsed = soldr_core::cargo_args::CargoInvocation::parse(args);
+    let mut values: Vec<std::ffi::OsString> = Vec::new();
+    if parsed.offline.locked {
+        values.push("--locked".into());
+    }
+    if parsed.offline.offline {
+        values.push("--offline".into());
+    }
+    if parsed.offline.frozen {
+        values.push("--frozen".into());
+    }
+    if parsed.features.all_features {
+        values.push("--all-features".into());
+    }
+    if parsed.features.no_default_features {
+        values.push("--no-default-features".into());
+    }
+    if let Some(manifest_path) = parsed.manifest_path {
+        values.push("--manifest-path".into());
+        values.push(manifest_path.into_os_string());
+    }
+    for config in parsed.config_overrides {
+        values.push("--config".into());
+        values.push(config.into());
+    }
+    for feature in parsed.features.features {
+        values.push("--features".into());
+        values.push(feature.into());
+    }
+    for platform in parsed.filter_platforms {
+        values.push("--filter-platform".into());
+        values.push(platform.into());
     }
     values
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod probe_scrub_tests {

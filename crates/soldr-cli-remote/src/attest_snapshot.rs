@@ -909,7 +909,7 @@ async fn remove_tree(path: &Path, backend: SnapshotBackend) -> io::Result<()> {
     }
     let _ = set_tree_readonly(path, false);
     if path.is_dir() {
-        fs::remove_dir_all(path)
+        soldr_cache::cache_lib::artifact_lease::remove_dir_all_exclusive(path)
     } else if path.exists() {
         fs::remove_file(path)
     } else {

@@ -234,17 +234,48 @@ fn command_env_value(command: &std::process::Command, key: &str) -> Option<OsStr
         .and_then(|(_, value)| value.map(OsString::from))
 }
 
-/// Resolve a bare compiler name (`cc`, `c++`, `musl-gcc`, …) to an
-/// absolute path via a PATH lookup in the current process (soldr#1368).
+/// Resolve a bare compiler name (`cc`, `c++`, `musl-gcc`, …) — including the
+/// leading executable of a multi-word `CC_<t>` command like
+/// `"clang --target=... -isysroot ..."` — to an absolute path via a PATH
+/// lookup in the current process (soldr#1368, soldr#5753).
 /// The daemon spawns the compiler with `Command::new(compiler)` under an
 /// env_clear + replay, so bare names are not reliably resolved on the
 /// child side — resolve here where soldr's own PATH still holds. Returns
-/// the input unchanged when it is already absolute or cannot be found
-/// (best-effort; the daemon still gets a well-formed request).
+/// the input unchanged when the leading executable is already absolute,
+/// names an existing file (including space-bearing paths), or cannot be
+/// found on PATH.
 fn resolve_compiler_to_abs(name: &str) -> OsString {
-    let candidate = Path::new(name);
-    if candidate.is_absolute() {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
         return OsString::from(name);
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() || candidate.is_file() {
+        return OsString::from(trimmed);
+    }
+    let (exe, rest) = split_leading_executable(trimmed);
+    let resolved = resolve_executable_on_path(exe);
+    if rest.is_empty() {
+        resolved
+    } else {
+        let mut out = resolved;
+        out.push(" ");
+        out.push(rest);
+        out
+    }
+}
+
+fn split_leading_executable(command: &str) -> (&str, &str) {
+    match command.find(char::is_whitespace) {
+        Some(idx) => (&command[..idx], command[idx..].trim_start()),
+        None => (command, ""),
+    }
+}
+
+fn resolve_executable_on_path(exe: &str) -> OsString {
+    let candidate = Path::new(exe);
+    if candidate.is_absolute() || candidate.is_file() {
+        return OsString::from(exe);
     }
     let exts: &[&str] =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
@@ -256,9 +287,9 @@ fn resolve_compiler_to_abs(name: &str) -> OsString {
         for dir in std::env::split_paths(&path) {
             for ext in exts {
                 let file = if ext.is_empty() {
-                    dir.join(name)
+                    dir.join(exe)
                 } else {
-                    dir.join(format!("{name}{ext}"))
+                    dir.join(format!("{exe}{ext}"))
                 };
                 if file.is_file() {
                     return file.into_os_string();
@@ -266,7 +297,7 @@ fn resolve_compiler_to_abs(name: &str) -> OsString {
             }
         }
     }
-    OsString::from(name)
+    OsString::from(exe)
 }
 
 fn default_c_compiler_for_target(triple: &str) -> &'static str {
@@ -334,7 +365,7 @@ fn wrap_compiler_value(
                     return None;
                 }
                 default_compiler.to_string()
-            } else if value_starts_with_known_wrapper(&s) {
+            } else if value_already_wrapped(&s, wrapper) {
                 // Already wrapped by some wrapper we recognize. Don't
                 // double-wrap. Caller treats `None` as "no env change".
                 return None;
@@ -361,26 +392,80 @@ fn wrap_compiler_value(
     Some(wrapped)
 }
 
-/// True when the first whitespace-tokenized word of `value` names a
-/// compiler-cache wrapper we recognize. Strips a `.exe` extension and
-/// drops the directory component so `/usr/local/bin/sccache` and
-/// `C:\Tools\sccache.exe` both match.
+fn value_already_wrapped(value: &str, wrapper: &OsStr) -> bool {
+    if let Some(wrapper_str) = wrapper.to_str() {
+        if !wrapper_str.is_empty()
+            && value
+                .strip_prefix(wrapper_str)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return true;
+        }
+    }
+    value_starts_with_known_wrapper(value)
+}
+
+/// True when the leading executable token (including quoted or unquoted
+/// space-bearing paths like `/tmp/my tools/zccache-soldr /usr/bin/clang` or
+/// `C:\Program Files\soldr\zccache-soldr.exe clang-cl`) names a
+/// compiler-cache wrapper we recognize.
 ///
 /// Path splitting is done manually on both `/` and `\` separators
 /// regardless of host OS — soldr may see Windows-style paths in `CC`
 /// from cross-builds even on Linux runners, and the Rust standard
 /// library's `Path` only recognizes the host's native separator.
 fn value_starts_with_known_wrapper(value: &str) -> bool {
-    let first = match value.split_whitespace().next() {
-        Some(t) => t,
-        None => return false,
+    let trimmed = value.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    for quote in ['"', '\''] {
+        if let Some(rest) = trimmed.strip_prefix(quote) {
+            if let Some(end) = rest.find(quote) {
+                return path_is_known_wrapper(&rest[..end]);
+            }
+        }
+    }
+    let mut words = trimmed.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
     };
-    let basename = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    if path_is_known_wrapper(first) {
+        return true;
+    }
+    if !looks_like_path_start(first) {
+        return false;
+    }
+    // Unquoted path containing spaces: scan continuation words that do not
+    // begin a new flag or absolute path root until we see a component ending
+    // in a known wrapper basename.
+    for word in words {
+        if word.starts_with(['-', '/', '\\']) || starts_with_windows_drive(word) {
+            break;
+        }
+        if word.contains(['/', '\\']) && path_is_known_wrapper(word) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_is_known_wrapper(path: &str) -> bool {
+    let basename = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let stem = match basename.rsplit_once('.') {
         Some((stem, _ext)) if !stem.is_empty() => stem,
         _ => basename,
     };
     KNOWN_WRAPPERS.iter().any(|w| stem.eq_ignore_ascii_case(w))
+}
+
+fn looks_like_path_start(token: &str) -> bool {
+    token.contains(['/', '\\']) || starts_with_windows_drive(token)
+}
+
+fn starts_with_windows_drive(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 #[cfg(test)]

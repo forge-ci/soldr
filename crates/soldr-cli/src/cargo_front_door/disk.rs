@@ -74,30 +74,13 @@ pub(crate) fn existing_filesystem_probe_path(path: &std::path::Path) -> std::pat
 }
 
 pub(super) fn cargo_disk_space_probe_path(args: &[String]) -> std::path::PathBuf {
-    if let Some(target_dir) = cargo_arg_value(args, "--target-dir") {
-        return absolutize_path(std::path::PathBuf::from(target_dir));
+    if let Some(target_dir) = soldr_core::cargo_args::CargoInvocation::parse(args).target_dir {
+        return absolutize_path(target_dir);
     }
     if let Some(target_dir) = crate::non_empty_env_path(crate::core::EnvKey::CargoTargetDir) {
         return absolutize_path(target_dir);
     }
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-}
-
-pub(super) fn cargo_arg_value(args: &[String], flag: &str) -> Option<String> {
-    let prefix = format!("{flag}=");
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == flag {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg.strip_prefix(&prefix) {
-            return Some(value.to_string());
-        }
-    }
-    None
 }
 
 pub(super) fn absolutize_path(path: std::path::PathBuf) -> std::path::PathBuf {

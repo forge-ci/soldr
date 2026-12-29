@@ -220,13 +220,29 @@ struct PublishedPartIndex {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReleaseAssetProvenance {
+    owner: String,
+    repo: String,
+    tag: String,
+    asset: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LogicalAssetProvenance {
+    ReleaseAsset(ReleaseAssetProvenance),
+    Other(std::collections::BTreeMap<String, serde::de::IgnoredAny>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LogicalAsset {
     source_path: String,
     asset: String,
     source_oid_sha256: String,
     source_size_bytes: u64,
     metadata_fingerprint: String,
-    provenance: serde_json::Map<String, serde_json::Value>,
+    provenance: LogicalAssetProvenance,
 }
 
 fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) -> Option<()> {
@@ -393,21 +409,20 @@ pub(super) fn publication_entries_match_state(
                 let Some(logical) = state.logical_assets.get(&key) else {
                     return false;
                 };
-                let provenance = &logical.provenance;
+                let provenance_matches = matches!(
+                    &logical.provenance,
+                    LogicalAssetProvenance::ReleaseAsset(provenance)
+                        if provenance.owner == entry.owner
+                            && provenance.repo == entry.repo
+                            && provenance.tag == entry.tag
+                            && provenance.asset == logical.asset
+                );
                 if logical.source_path != *source_path
                     || !publication_asset_identity_matches(entry, logical, source_path)
                     || !publication_part_urls_match(entry, state)
                     || logical.source_oid_sha256 != entry.sha256
                     || logical.source_size_bytes != entry.size_bytes
-                    || provenance.len() != 4
-                    || provenance.get("owner").and_then(serde_json::Value::as_str)
-                        != Some(entry.owner.as_str())
-                    || provenance.get("repo").and_then(serde_json::Value::as_str)
-                        != Some(entry.repo.as_str())
-                    || provenance.get("tag").and_then(serde_json::Value::as_str)
-                        != Some(entry.tag.as_str())
-                    || provenance.get("asset").and_then(serde_json::Value::as_str)
-                        != Some(logical.asset.as_str())
+                    || !provenance_matches
                 {
                     return false;
                 }
@@ -533,8 +548,12 @@ fn valid_logical_asset(logical: &LogicalAsset) -> bool {
         && valid_sha256(&logical.source_oid_sha256)
         && logical.source_size_bytes > 0
         && logical.source_size_bytes <= MAX_CATALOGUE_ASSET_BYTES
-        && !logical.provenance.is_empty()
-        && logical.provenance.keys().all(|key| !key.is_empty())
+        && match &logical.provenance {
+            LogicalAssetProvenance::ReleaseAsset(_) => true,
+            LogicalAssetProvenance::Other(map) => {
+                !map.is_empty() && map.keys().all(|key| !key.is_empty())
+            }
+        }
 }
 
 fn valid_source_path(path: &str) -> bool {
@@ -865,12 +884,12 @@ impl ManifestIndex {
     /// an empty index — a malformed remote manifest must never wedge a
     /// build.
     pub fn from_json(body: &str) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_str(body).ok()?;
-        if value
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            == Some(2)
-        {
+        #[derive(Deserialize)]
+        struct SchemaVersionProbe {
+            schema_version: Option<u64>,
+        }
+        let probe: SchemaVersionProbe = serde_json::from_str(body).ok()?;
+        if probe.schema_version == Some(2) {
             Self::from_v2_json(body)
         } else {
             Self::from_v1_json(body)

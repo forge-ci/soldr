@@ -3,16 +3,16 @@
 
 use super::*;
 
-/// A host that is deliberately not a legal target spelling, so every
-/// `build()` below is unambiguously a *cross* build regardless of which
+/// A typed host triple that none of the `build()` calls below target, so
+/// every `build()` call is unambiguously a *cross* build regardless of which
 /// machine runs the suite. Nothing about the tag policy may depend on the
 /// test host — that dependency is the bug this module now guards.
-const CROSS_HOST: &str = "never-equal-to-any-target";
+const CROSS_HOST: TargetTriple = TargetTriple::AARCH64_PC_WINDOWS_GNU;
 
 /// An x86_64 Linux host: the catalogue GNU bundle runs here.
 fn x86_64_linux() -> WheelHost {
     WheelHost {
-        triple: "x86_64-unknown-linux-gnu".to_string(),
+        triple: TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
         gnu_bundle_fitness: crate::fetch::catalogue_linux_host::BundleHostFitness::Runnable,
         glibc_version: Some("2.39".to_string()),
     }
@@ -22,16 +22,16 @@ fn x86_64_linux() -> WheelHost {
 /// x86_64-hosted (soldr#2874), so it cannot run here.
 fn aarch64_linux() -> WheelHost {
     WheelHost {
-        triple: "aarch64-unknown-linux-gnu".to_string(),
+        triple: TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
         gnu_bundle_fitness: crate::fetch::catalogue_linux_host::BundleHostFitness::WrongArch,
         glibc_version: Some("2.39".to_string()),
     }
 }
 
-fn host_named(triple: &str) -> WheelHost {
+fn host_named(triple: TargetTriple) -> WheelHost {
     WheelHost {
-        triple: triple.to_string(),
-        gnu_bundle_fitness: if triple == "x86_64-unknown-linux-gnu" {
+        triple,
+        gnu_bundle_fitness: if triple == TargetTriple::X86_64_UNKNOWN_LINUX_GNU {
             crate::fetch::catalogue_linux_host::BundleHostFitness::Runnable
         } else {
             crate::fetch::catalogue_linux_host::BundleHostFitness::WrongArch
@@ -53,7 +53,7 @@ fn maturin_build_argv_for_host(
     target: Option<&str>,
     release: bool,
     rest: &[String],
-    host: &str,
+    host: TargetTriple,
 ) -> Result<Vec<String>, SoldrError> {
     let args = WheelArgs {
         target: target.map(str::to_string),
@@ -70,7 +70,7 @@ fn build(target: &str, rest: &[&str]) -> Vec<String> {
     maturin_build_argv_for_host(Some(target), true, &rest, CROSS_HOST).expect("argv should build")
 }
 
-fn build_on(target: &str, release: bool, host: &str, rest: &[&str]) -> Vec<String> {
+fn build_on(target: &str, release: bool, host: TargetTriple, rest: &[&str]) -> Vec<String> {
     let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
     maturin_build_argv_for_host(Some(target), release, &rest, host).expect("argv should build")
 }
@@ -122,15 +122,44 @@ fn non_linux_targets_keep_maturin_pypi_tagging() {
 }
 
 #[test]
-fn gnueabihf_is_still_a_gnu_target() {
+fn compatibility_for_target_maps_typed_triples_to_wheel_compatibility() {
     assert_eq!(
-        compatibility_for_target("armv7-unknown-linux-gnueabihf", true),
-        "manylinux_2_17"
+        compatibility_for_target(TargetTriple::X86_64_UNKNOWN_LINUX_GNU, true),
+        WheelCompatibility::Manylinux217
     );
     assert_eq!(
-        compatibility_for_target("armv7-unknown-linux-gnueabihf", false),
-        "pypi"
+        compatibility_for_target(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU, true),
+        WheelCompatibility::Manylinux217
     );
+    assert_eq!(
+        compatibility_for_target(TargetTriple::X86_64_UNKNOWN_LINUX_GNU, false),
+        WheelCompatibility::Pypi
+    );
+    assert_eq!(
+        compatibility_for_target(TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL, true),
+        WheelCompatibility::Musllinux12
+    );
+    assert_eq!(
+        compatibility_for_target(TargetTriple::AARCH64_APPLE_DARWIN, true),
+        WheelCompatibility::Pypi
+    );
+    assert_eq!(
+        compatibility_for_target(TargetTriple::X86_64_PC_WINDOWS_MSVC, true),
+        WheelCompatibility::Pypi
+    );
+}
+
+#[test]
+fn non_canonical_triple_is_refused_with_maturin_escape_hatch() {
+    let err =
+        maturin_build_argv_for_host(Some("armv7-unknown-linux-gnueabihf"), true, &[], CROSS_HOST)
+            .expect_err("non-canonical triple must be refused by typed wheel planner");
+    let message = err.to_string();
+    assert!(
+        message.contains("armv7-unknown-linux-gnueabihf"),
+        "{message}"
+    );
+    assert!(message.contains("soldr maturin build"), "{message}");
 }
 
 // ---- soldr#2139 follow-up: the tag is a claim, so only make backed ones.
@@ -217,7 +246,7 @@ fn the_release_gnu_plan_emits_the_glibc_2_17_info_line() {
 fn the_info_line_is_green_only_when_color_is_on() {
     let notice = GlibcNotice::Catalogue {
         cross_target: None,
-        tag: Some("manylinux_2_17"),
+        tag: Some(WheelCompatibility::Manylinux217),
     };
     let plain = notice.render(false);
     assert_eq!(plain, notice.message());
@@ -317,7 +346,7 @@ fn host_glibc_with_a_cross_target_is_refused() {
 fn host_glibc_with_a_non_glibc_target_is_refused() {
     let err = plan_for_host(
         &wheel_args(None, true, true, &[]),
-        &host_named("aarch64-apple-darwin"),
+        &host_named(TargetTriple::AARCH64_APPLE_DARWIN),
     )
     .expect_err("macOS has no glibc");
     assert!(
@@ -370,7 +399,7 @@ fn a_musl_os_host_target_release_wheel_names_the_libc_reason() {
 fn musl_host_target_release_wheel_is_unchanged() {
     // Intended (soldr#3435): soldr#3432's host-target preparation does not
     // extend to musl, so a host-target musl release wheel keeps `pypi`.
-    let host = host_named("x86_64-unknown-linux-musl");
+    let host = host_named(TargetTriple::X86_64_UNKNOWN_LINUX_MUSL);
     let plan = plan_for_host(&wheel_args(None, true, false, &[]), &host).expect("plan");
     assert!(!plan.prepare_host_target);
     assert_eq!(flag_value(&plan.argv, "--compatibility"), Some("pypi"));
@@ -424,8 +453,9 @@ fn floor_claim_needs_release_and_no_opt_out() {
 #[test]
 fn the_default_wheel_is_a_quick_dev_build() {
     // `soldr wheel` with no flags at all: host target, dev profile.
-    let argv = maturin_build_argv_for_host(None, false, &[], "x86_64-unknown-linux-gnu")
-        .expect("bare `soldr wheel` must work");
+    let argv =
+        maturin_build_argv_for_host(None, false, &[], TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
+            .expect("bare `soldr wheel` must work");
     assert!(!argv.contains(&"--release".to_string()), "{argv:?}");
     assert_eq!(
         flag_value(&argv, "--target"),
@@ -435,8 +465,9 @@ fn the_default_wheel_is_a_quick_dev_build() {
     assert_eq!(flag_value(&argv, "--compatibility"), Some("pypi"));
 
     // A blank/whitespace --target is the same request as none at all.
-    let argv = maturin_build_argv_for_host(Some("  "), false, &[], "aarch64-apple-darwin")
-        .expect("blank --target falls back to the host");
+    let argv =
+        maturin_build_argv_for_host(Some("  "), false, &[], TargetTriple::AARCH64_APPLE_DARWIN)
+            .expect("blank --target falls back to the host");
     assert_eq!(flag_value(&argv, "--target"), Some("aarch64-apple-darwin"));
 }
 
@@ -627,7 +658,11 @@ fn bundled_bins_follow_the_extensions_target_preparation_and_profile() {
     let x86 = "x86_64-unknown-linux-gnu";
     let release =
         plan_for_host(&wheel_args(Some(x86), true, false, &[]), &x86_64_linux()).expect("plan");
-    assert_eq!(release.bundle.target.as_deref(), Some(x86), "{release:?}");
+    assert_eq!(
+        release.bundle.target,
+        Some(TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
+        "{release:?}"
+    );
     assert_eq!(release.bundle.profile_args, vec!["--release".to_string()]);
 
     let host_glibc =
@@ -644,8 +679,8 @@ fn bundled_bins_follow_the_extensions_target_preparation_and_profile() {
     )
     .expect("plan");
     assert_eq!(
-        cross.bundle.target.as_deref(),
-        Some("aarch64-unknown-linux-gnu")
+        cross.bundle.target,
+        Some(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU)
     );
 }
 

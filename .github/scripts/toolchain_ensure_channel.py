@@ -21,12 +21,14 @@ Usage:
     python .github/scripts/toolchain_ensure_channel.py <ensure.json>
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from typing import Any
+from typing import Any, cast
 
 
 def extract_payload(text: str) -> Any:
@@ -70,7 +72,7 @@ def channel_from(payload: Any) -> str | None:
     """
     if not isinstance(payload, dict):
         return None
-    channel = payload.get("channel")
+    channel: object = cast(dict[str, object], payload).get("channel")
     if not isinstance(channel, str):
         return None
     channel = channel.strip()

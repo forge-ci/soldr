@@ -22,7 +22,10 @@ fn handles_exactly_the_apple_and_msvc_targets() {
 
 #[test]
 fn apple_spec_carries_target_and_sdk_and_keeps_lld_link_only() {
-    let spec = apple_spec("aarch64-apple-darwin", Path::new("/sdk/MacOSX14.5.sdk"));
+    let spec = apple_spec(
+        TargetTriple::AARCH64_APPLE_DARWIN,
+        Path::new("/sdk/MacOSX14.5.sdk"),
+    );
     assert!(spec
         .common
         .contains(&"--target=arm64-apple-darwin".to_string()));
@@ -46,7 +49,7 @@ fn msvc_spec_lists_existing_sdk_dirs_only() {
         std::fs::create_dir_all(xwin.join(dir)).unwrap();
     }
     let spec = msvc_spec(
-        "aarch64-pc-windows-msvc",
+        TargetTriple::AARCH64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(xwin.to_path_buf()),
         Path::new("/llvm/lib/clang/21"),
     )
@@ -92,10 +95,10 @@ fn drivers_are_content_addressed_and_idempotent() {
     for tool in ["clang", "clang++"] {
         std::fs::write(bin.join(tool), "").unwrap();
     }
-    let spec = apple_spec("x86_64-apple-darwin", Path::new("/sdk"));
-    let (cc, cxx) = write_drivers(&paths, "x86_64-apple-darwin", &bin, &spec).unwrap();
+    let spec = apple_spec(TargetTriple::X86_64_APPLE_DARWIN, Path::new("/sdk"));
+    let (cc, cxx) = write_drivers(&paths, TargetTriple::X86_64_APPLE_DARWIN, &bin, &spec).unwrap();
     assert_eq!(
-        write_drivers(&paths, "x86_64-apple-darwin", &bin, &spec).unwrap(),
+        write_drivers(&paths, TargetTriple::X86_64_APPLE_DARWIN, &bin, &spec).unwrap(),
         (cc.clone(), cxx.clone())
     );
     let cc_body = std::fs::read_to_string(&cc).unwrap();
@@ -104,8 +107,8 @@ fn drivers_are_content_addressed_and_idempotent() {
     assert!(cc_body.contains("--config="));
     assert!(!cc_body.contains("-stdlib=libc++"));
     assert!(cxx_body.contains("-stdlib=libc++"));
-    let other = apple_spec("x86_64-apple-darwin", Path::new("/other-sdk"));
-    let (cc2, _) = write_drivers(&paths, "x86_64-apple-darwin", &bin, &other).unwrap();
+    let other = apple_spec(TargetTriple::X86_64_APPLE_DARWIN, Path::new("/other-sdk"));
+    let (cc2, _) = write_drivers(&paths, TargetTriple::X86_64_APPLE_DARWIN, &bin, &other).unwrap();
     assert_ne!(cc, cc2, "a different SDK must be a different driver path");
 }
 
@@ -121,8 +124,8 @@ fn drivers_sit_beside_the_llvm_binutils_cmake_needs() {
     for tool in ["clang", "clang++", "llvm-ranlib", "llvm-rc"] {
         std::fs::write(bin.join(native(tool)), tool).unwrap();
     }
-    let spec = apple_spec("aarch64-apple-darwin", Path::new("/sdk"));
-    let (cc, _) = write_drivers(&paths, "aarch64-apple-darwin", &bin, &spec).unwrap();
+    let spec = apple_spec(TargetTriple::AARCH64_APPLE_DARWIN, Path::new("/sdk"));
+    let (cc, _) = write_drivers(&paths, TargetTriple::AARCH64_APPLE_DARWIN, &bin, &spec).unwrap();
     let dir = cc.parent().unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join(native("llvm-ranlib"))).unwrap(),
@@ -139,7 +142,7 @@ fn drivers_sit_beside_the_llvm_binutils_cmake_needs() {
 fn msvc_objects_name_the_crt_and_link_only_flags_stay_in_the_config() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let spec = msvc_spec(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf()),
         Path::new("/llvm/lib/clang/21"),
     )
@@ -157,7 +160,7 @@ fn msvc_defaultlib_case_overlay_reaches_both_drivers_and_direct_linker() {
     std::fs::write(libs.join("msvcrt.lib"), "archive").unwrap();
     std::fs::write(libs.join("oldnames.lib"), "archive").unwrap();
     let spec = msvc_spec(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf()),
         tmp.path(),
     )
@@ -189,12 +192,12 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
         crate::platform::fs::permissions::make_executable(&path).unwrap();
     }
     let spec = msvc_spec(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(xwin.clone()),
         Path::new("/llvm/lib/clang/21"),
     )
     .unwrap();
-    let (cc, _) = write_drivers(&paths, "x86_64-pc-windows-msvc", &bin, &spec).unwrap();
+    let (cc, _) = write_drivers(&paths, TargetTriple::X86_64_PC_WINDOWS_MSVC, &bin, &spec).unwrap();
     let output = std::process::Command::new(&cc)
         .args(["--driver-mode=cl", "/c", "probe.c", "/Foprobe.obj"])
         .output()
@@ -229,7 +232,7 @@ fn msvc_resource_headers_precede_sdk_in_both_modes_and_keep_overlay() {
     std::fs::create_dir_all(sdk.join("crt/lib/x86_64")).unwrap();
     let resource = Path::new("/LLVM with spaces/lib/clang/21");
     let spec = msvc_spec(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(sdk.clone()),
         resource,
     )
@@ -305,7 +308,7 @@ fn real_clang_cl_config_keeps_libpaths_out_of_compile_only_inputs() {
     let sdk = temp.path().join("SDK with spaces");
     std::fs::create_dir_all(sdk.join("crt/lib/x86_64")).unwrap();
     let spec = msvc_spec(
-        "x86_64-pc-windows-msvc",
+        TargetTriple::X86_64_PC_WINDOWS_MSVC,
         &crate::core::BundleLocation::WritableManaged(sdk.clone()),
         temp.path(),
     )
@@ -367,13 +370,13 @@ fn incomplete_driver_dir_is_replaced() {
     for tool in ["clang", "clang++"] {
         std::fs::write(bin.join(tool), "").unwrap();
     }
-    let spec = apple_spec("x86_64-apple-darwin", Path::new("/sdk"));
-    let (cc, cxx) = write_drivers(&paths, "x86_64-apple-darwin", &bin, &spec).unwrap();
+    let spec = apple_spec(TargetTriple::X86_64_APPLE_DARWIN, Path::new("/sdk"));
+    let (cc, cxx) = write_drivers(&paths, TargetTriple::X86_64_APPLE_DARWIN, &bin, &spec).unwrap();
     let dir = cc.parent().unwrap();
     std::fs::remove_file(dir.join(".complete")).unwrap();
     std::fs::write(dir.join("leftover"), "partial").unwrap();
     assert_eq!(
-        write_drivers(&paths, "x86_64-apple-darwin", &bin, &spec).unwrap(),
+        write_drivers(&paths, TargetTriple::X86_64_APPLE_DARWIN, &bin, &spec).unwrap(),
         (cc.clone(), cxx)
     );
     assert!(dir.join(".complete").is_file());

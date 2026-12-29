@@ -249,6 +249,21 @@ fn fast_on_linux_without_reld_falls_back_to_lld() {
 }
 
 #[test]
+fn non_canonical_gnullvm_is_not_misclassified_as_windows_gnu() {
+    // Regression for #5753: substring `.contains("-windows-gnu")` misclassified
+    // `x86_64-pc-windows-gnullvm` as MinGW `WindowsGnu` (returning `LinkerInjection::none()`).
+    let i =
+        resolve_for_target_with_probe(LinkerChoice::Fast, "x86_64-pc-windows-gnullvm", &|| false)
+            .unwrap();
+    assert_eq!(
+        i.linker.as_deref(),
+        Some("clang"),
+        "gnullvm must not be misclassified as WindowsGnu via substring match: {i:?}"
+    );
+    assert_eq!(i.rustflags.as_deref(), Some("-C link-arg=-fuse-ld=lld"));
+}
+
+#[test]
 fn linux_driver_shim_preserves_build_rustflags_and_is_content_addressed() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());

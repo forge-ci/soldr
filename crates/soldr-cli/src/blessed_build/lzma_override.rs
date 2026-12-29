@@ -1,20 +1,20 @@
 //! Target-scoped Cargo override for managed static liblzma bundles.
 
 use super::{links_provider, toml_string, BlessedPrep};
-use crate::core::SoldrPaths;
+use crate::core::{SoldrPaths, TargetSpec};
 
 /// The crate the managed liblzma bundle was cut to match.
 const LZMA_SYS_CRATE: &str = "lzma-sys";
 
 pub(super) async fn inject(
     paths: &SoldrPaths,
-    target_triple: &str,
+    target: &TargetSpec,
     prep: &mut BlessedPrep,
     feature_args: &[String],
 ) {
-    match crate::fetch::lzma_sysroot::ensure_lzma_sysroot(paths, target_triple).await {
+    match crate::fetch::lzma_sysroot::ensure_lzma_sysroot(paths, target.as_str()).await {
         Ok(sysroot) => {
-            super::prepend_pkg_config_path_for_target(prep, target_triple, &sysroot);
+            super::prepend_pkg_config_path_for_target(prep, target, &sysroot);
             // Managed Linux bundles contain only a static liblzma archive.
             // pkg-config's unqualified `-llzma` is rejected by rust-lld's
             // cross-target no-fallback policy, so select it explicitly.
@@ -24,28 +24,28 @@ pub(super) async fn inject(
             // it may only be applied when the crate claiming
             // `links = "lzma"` is the one the bundle matches. Same
             // reasoning as the mimalloc gate; see soldr#2142.
-            if crate::core::TargetTriple::parse_ignoring_glibc_floor(target_triple)
-                .is_ok_and(crate::core::TargetTriple::is_linux)
+            if target.as_known().is_some_and(|t| t.is_linux())
                 && links_provider::resolve(
                     &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
                     "lzma",
-                    target_triple,
+                    Some(target),
                     feature_args,
                 )
                 .is(LZMA_SYS_CRATE)
             {
-                add_static_links_override(prep, target_triple, &sysroot);
+                add_static_links_override(prep, target, &sysroot);
             }
         }
-        Err(error) => super::log_sys_unavailable("lzma", target_triple, &error),
+        Err(error) => super::log_sys_unavailable("lzma", target, &error),
     }
 }
 
 fn add_static_links_override(
     prep: &mut BlessedPrep,
-    target_triple: &str,
+    target: &TargetSpec,
     sysroot: &std::path::Path,
 ) {
+    let target_triple = target.as_str();
     let table = format!("target.{target_triple}.lzma");
     let lib_dir = sysroot.join("lib");
     let include_dir = sysroot.join("include");
@@ -90,7 +90,8 @@ mod tests {
             "-C link-arg=--sysroot=/catalogue/sysroot".to_string(),
         ));
 
-        add_static_links_override(&mut prep, "aarch64-unknown-linux-gnu", &sysroot);
+        let target = TargetSpec::Known(crate::core::TargetTriple::AARCH64_UNKNOWN_LINUX_GNU);
+        add_static_links_override(&mut prep, &target, &sysroot);
 
         assert_eq!(prep.cargo_args.len(), 8);
         assert_eq!(
@@ -123,7 +124,8 @@ mod tests {
         let sysroot = tmp.path().join("lzma-sysroot");
         let mut prep = BlessedPrep::default();
 
-        add_static_links_override(&mut prep, "x86_64-unknown-linux-gnu", &sysroot);
+        let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
+        add_static_links_override(&mut prep, &target, &sysroot);
 
         assert_eq!(prep.cargo_args.len(), 8);
         assert!(
