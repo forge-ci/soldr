@@ -176,7 +176,7 @@ jobs:
           SOLDR_BINARY: ${{ github.workspace }}/soldr/target/ci-release/soldr
           SOLDR_CACHE_DIR: ${{ runner.temp }}/cook-size-soldr
           ZCCACHE_CACHE_DIR: ${{ runner.temp }}/cook-size-soldr/cache/zccache
-          ZCCACHE_DISABLE: "1"
+          # Step-scoped single-slot cap for deterministic isolated cook measurement.
           CARGO_BUILD_JOBS: "1"
           SOLDR_JOBS: "1"
         run: |

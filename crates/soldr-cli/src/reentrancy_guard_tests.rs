@@ -61,10 +61,8 @@ fn every_first_party_self_spawn_site_is_covered() {
     //   self_relocate::maybe_reexec_from_runtime   SOLDR_RELOCATED_EXE
     //   output_capture::retry_zthreads_without_flag
     //                        SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED
-    //   history_and_timeout::retry_timed_out_cargo_without_cache
-    //                        CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR
-    // All three pass the same one-hop edge marker, so one entry covers
-    // them; the sentinels stay distinct because they mean different things.
+    // Both pass the same one-hop edge marker, so one entry covers them;
+    // the sentinels stay distinct because they mean different things.
     assert!(
         SANCTIONED_EDGE_ENV_VARS
             .iter()

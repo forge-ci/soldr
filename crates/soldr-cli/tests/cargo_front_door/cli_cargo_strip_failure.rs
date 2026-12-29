@@ -46,7 +46,6 @@ fn requested_strip_failure_overrides_cargos_success_exit_code() {
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .output()
         .expect("run fake strip-failure cargo");
 

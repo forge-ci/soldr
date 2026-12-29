@@ -54,6 +54,7 @@ fn scrubbed_variable(name: &OsStr) -> bool {
 }
 
 pub fn run(args: &[String], allow_ci: bool) -> Result<i32, SoldrError> {
+    crate::cargo_front_door::reject_banned_zccache_disable()?;
     if let Some(message) = refusal(
         env_flag::foreign_flag("CI"),
         env_flag::foreign_flag("GITHUB_ACTIONS"),
@@ -130,7 +131,7 @@ mod tests {
             "CARGO_BUILD_RUSTC_WRAPPER",
             "SOLDR_RUSTC_WRAPPER",
             "SOLDR_LINKER",
-            "ZCCACHE_DISABLE",
+            "ZCCACHE_CACHE_DIR",
             "SOLDR_CACHE_DIR",
         ] {
             assert!(scrubbed_variable(OsStr::new(name)), "{name}");

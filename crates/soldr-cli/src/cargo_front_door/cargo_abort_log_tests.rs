@@ -27,7 +27,7 @@ fn cargo_abort_log_records_timeout_cleanup_and_recovery() {
         cargo_wait_timeout: Some(Duration::from_secs(30)),
         cleanup,
         message: "cargo timed out",
-        auto_retry_planned: true,
+        auto_retry_planned: false,
     })
     .expect("append cargo abort log");
 
@@ -38,7 +38,7 @@ fn cargo_abort_log_records_timeout_cleanup_and_recovery() {
     let record: serde_json::Value =
         serde_json::from_str(lines[0]).expect("cargo abort log record is JSON");
 
-    assert_eq!(record["schema_version"], serde_json::Value::from(2));
+    assert_eq!(record["schema_version"], serde_json::Value::from(3));
     assert_eq!(record["event"], serde_json::Value::from("cargo_abort"));
     assert_eq!(record["session_id"], serde_json::Value::from(42));
     assert_eq!(record["timeout"], serde_json::Value::from(true));
@@ -48,7 +48,7 @@ fn cargo_abort_log_records_timeout_cleanup_and_recovery() {
         CARGO_WAIT_TIMEOUT_ENV_VAR
     );
     assert_eq!(record["timeout_config"]["duration_secs"], 30);
-    assert_eq!(record["auto_retry_planned"], serde_json::Value::from(true));
+    assert_eq!(record["auto_retry_planned"], serde_json::Value::from(false));
     assert_eq!(record["elapsed_ms"], serde_json::Value::from(1_500));
     assert_eq!(
         record["cleanup"]["orphan_rmetas_pruned"],
@@ -58,23 +58,28 @@ fn cargo_abort_log_records_timeout_cleanup_and_recovery() {
         record["cleanup"]["incremental_dirs_removed"],
         serde_json::Value::from(1)
     );
-    assert_eq!(
-        record["recovery"]["retry_with_zccache_disabled"]["env"]["ZCCACHE_DISABLE"],
-        serde_json::Value::from("1")
+    assert!(
+        record["recovery"]["retry_with_zccache_disabled"].is_null(),
+        "recovery must not emit retry_with_zccache_disabled: {}",
+        record["recovery"]
     );
     assert_eq!(
-        record["recovery"]["retry_with_zccache_disabled"]["argv"],
-        serde_json::json!(["soldr", "cargo", "build", "-p", "demo"])
+        record["recovery"]["daemon_status"],
+        serde_json::json!(["soldr", "daemon", "status"])
+    );
+    assert_eq!(
+        record["recovery"]["daemon_restart"],
+        serde_json::json!(["soldr", "daemon", "restart"])
     );
     assert_eq!(
         record["recovery"]["clean_hint"],
-        serde_json::json!({
-            "env": {"ZCCACHE_DISABLE": "1"},
-            "argv": ["soldr", "cargo", "clean", "-p", "<crate>"],
-        })
+        serde_json::json!(["soldr", "cargo", "clean", "-p", "<crate>"])
     );
-    // soldr#2424 / soldr#2777: the deprecated, hidden flag must not come back
-    // through the structured record either.
+    // soldr#5769: abort recovery must never advise ZCCACHE_DISABLE or --no-cache.
+    assert!(
+        !record.to_string().contains("ZCCACHE_DISABLE"),
+        "abort record must not emit ZCCACHE_DISABLE: {record}"
+    );
     assert!(
         !record["recovery"].to_string().contains("--no-cache"),
         "recovery must not advise the deprecated --no-cache flag: {}",

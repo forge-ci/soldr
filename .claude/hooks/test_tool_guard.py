@@ -325,6 +325,35 @@ class ToolGuardTests(unittest.TestCase):
             check_command("SOLDR_ALLOW_ADMIN_MERGE=1 gh pr merge 123 --admin --squash")
         )
 
+    def test_blocks_zccache_disable_assignments_and_exports(self):
+        cases = (
+            "ZCCACHE_DISABLE=1 soldr cargo check",
+            "ZCCACHE_DISABLE=true soldr build --release",
+            "FOO=bar ZCCACHE_DISABLE=1 soldr cargo build",
+            "export ZCCACHE_DISABLE=1 && soldr cargo check",
+            "export ZCCACHE_DISABLE=1",
+            "env ZCCACHE_DISABLE=1 soldr cargo build",
+            "env FOO=1 ZCCACHE_DISABLE=true soldr cargo test",
+            "git status && ZCCACHE_DISABLE=1 soldr cargo check",
+            "bash -c 'ZCCACHE_DISABLE=1 soldr cargo build'",
+            "docker run --rm -e ZCCACHE_DISABLE=1 img soldr cargo build",
+            '$env:ZCCACHE_DISABLE = "1"; soldr cargo check',
+        )
+        for command in cases:
+            with self.subTest(command=command):
+                result = self._require_blocked(command)
+                self.assertEqual(result.tool, "ZCCACHE_DISABLE")
+                self.assertIn("banned", result.reason)
+                self.assertIn("soldr daemon status", result.reason)
+                self.assertIn("soldr logs paths", result.reason)
+
+    def test_allows_unsetting_or_searching_for_zccache_disable(self):
+        self.assertIsNone(check_command("unset ZCCACHE_DISABLE"))
+        self.assertIsNone(check_command("env -u ZCCACHE_DISABLE soldr cargo build"))
+        self.assertIsNone(check_command("git grep -n ZCCACHE_DISABLE"))
+        self.assertIsNone(check_command("git grep -n 'ZCCACHE_DISABLE=1'"))
+        self.assertIsNone(check_command("rg ZCCACHE_DISABLE=1 crates/"))
+
 
 if __name__ == "__main__":
     unittest.main()

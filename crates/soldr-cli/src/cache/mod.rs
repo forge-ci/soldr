@@ -131,7 +131,7 @@ pub(crate) struct StatusOutput {
     /// uncached via direct rustc (soldr#1838). Empty means the cache
     /// was never bypassed. Mirrors the `soldr doctor` field.
     fallbacks: crate::compile_fallback_rollup::FallbackRollup,
-    /// Rollup of explicit `ZCCACHE_DISABLE=1` cache-bypass sessions (soldr#4203).
+    /// Rollup of historical cache-bypass sessions (soldr#4203, banned in soldr#5769).
     cache_bypasses: crate::cache_bypass::BypassRollup,
     /// Resolved Cargo home used for builds (`~/.cargo`, explicit, etc., soldr#4402).
     #[serde(skip_serializing_if = "Option::is_none")]

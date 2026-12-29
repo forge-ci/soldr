@@ -257,7 +257,7 @@ fn publish_fresh_units(prepared: &PreparedCargo) {
 }
 
 /// The child cargo run failed to complete (spawn error, timeout, ...):
-/// close the session, report, and retry without cache when allowed.
+/// close the session, report diagnostics, and fail loudly (soldr#5769).
 fn handle_aborted_cargo_run(
     err: SoldrError,
     prepared: &PreparedCargo,
@@ -305,8 +305,9 @@ fn handle_aborted_cargo_run(
         );
     }
     let augmented = augment_aborted_cargo_error(err, cleanup, timeout);
-    let auto_retry_planned =
-        timeout && cargo_timeout_retry_allowed(prepared.cache_enabled_for_cargo, args);
+    // soldr#5769: never silently auto-retry timed-out cargo runs with
+    // `--no-cache`; fail loudly with daemon and log diagnostics instead.
+    let auto_retry_planned = false;
     match append_cargo_abort_log(CargoAbortLogRequest {
         paths,
         session_id: session.session_id,
@@ -324,30 +325,6 @@ fn handle_aborted_cargo_run(
         Err(log_err) => {
             eprintln!("soldr warning: failed to write cargo abort log: {log_err}")
         }
-    }
-    if auto_retry_planned {
-        if !prepared.porcelain {
-            eprintln!(
-                "soldr: retrying timed-out cargo run without cache: soldr --no-cache cargo <same args>"
-            );
-        }
-        return match retry_timed_out_cargo_without_cache(
-            args,
-            prepared.explicit_toolchain.as_deref(),
-        ) {
-            Ok(status) => {
-                let code = status
-                    .code()
-                    .unwrap_or(if status.success() { 0 } else { 1 });
-                if !prepared.porcelain {
-                    eprintln!("soldr: no-cache cargo retry exited with code {code}");
-                }
-                Ok(code)
-            }
-            Err(retry_err) => Err(SoldrError::Other(format!(
-                "{augmented}; no-cache retry failed: {retry_err}"
-            ))),
-        };
     }
     // Porcelain: the cargo run never produced a status, so there is no run
     // log from the capture path. Write a small failure log holding soldr's

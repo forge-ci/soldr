@@ -12,47 +12,47 @@
     {
       "id": "rust-embedded-runtime-topology",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test guards -E 'test(/^no_standalone_spawn_lint::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test guards -E 'test(/^no_standalone_spawn_lint::/)'"
     },
     {
       "id": "rust-zccache-entry",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^zccache_trampoline_gate::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^zccache_trampoline_gate::/)'"
     },
     {
       "id": "rust-wrapper-env",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_wrappers::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_wrappers::/)'"
     },
     {
       "id": "rust-cache-cli",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cache::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cache::/)'"
     },
     {
       "id": "rust-cache-session",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --lib cache::session::tests"
+      "command": "soldr cargo nextest run -p soldr-cli --lib cache::session::tests"
     },
     {
       "id": "rust-native-cache-unit",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli-build --lib native_cc::tests"
+      "command": "soldr cargo nextest run -p soldr-cli-build --lib native_cc::tests"
     },
     {
       "id": "rust-native-cache-integration",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_native_cc::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_native_cc::/)'"
     },
     {
       "id": "rust-wrapper-perf",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_wrapper_perf::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_wrapper_perf::/)'"
     },
     {
       "id": "rust-watchdog-lint",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test guards -E 'test(/^no_timed_test_guard::/)'"
+      "command": "soldr cargo nextest run -p soldr-cli --test guards -E 'test(/^no_timed_test_guard::/)'"
     },
     {
       "id": "python-setup-contracts",

@@ -34,12 +34,12 @@ Wave 1 (`2afae5e49`: [52238657077](https://github.com/forge-ci/soldr/actions/run
 | **Total Rust tests** | **`9m 31s`** (`571.1s`) | **`3m 23s`** (**2.81×**) | **`3m 09s`** (**3.02×**) | **`2m 13s`** (`133s`, **4.29× / -76.7%**) |
 
 - **Wave 1:** `#5701` (`SPD-1`, `-171.3s`), `#5700` (`SPD-2`, `18.1×`), `#5697` (`SPD-3`, `271->17.5ms`, `-10m 41s`), `#5693` (`SPD-4`, `4->16` threads, `opt-level=1/3`, IPC), `#5706` (`SPD-5`), `#5707` (`SPD-6`), `#5699` (`SPD-7`), `#5710`, `#5715` (`TEST_PROCESS_ENV_LOCK` 16,275+ runs 0 flakes; `--config` fix `-4m 30s`).
-- **Wave 2:** `#5739` (fixed 3 red scheduled acceptance workflows); `#5740` (skipped Step #35 on non-full `main` after `Lint`; offloaded `Python tests` to `ubuntu-24.04`, green in `1m 57s`–`2m 02s`); `#5741` (Step #37 `--quiet` `7,457->2,065` L; `SOLDR_BROKER_AUTOSPAWN=0`/`ZCCACHE_DISABLE=1` in `compile_boundaries` cut `392.2s->0.66s` local; `soldr-cold-start-linux` `max-threads = 3->6` cut Step #38 `2m 05s->1m 01s`).
+- **Wave 2:** `#5739` (fixed 3 red scheduled acceptance workflows); `#5740` (skipped Step #35 on non-full `main` after `Lint`; offloaded `Python tests` to `ubuntu-24.04`, green in `1m 57s`–`2m 02s`); `#5741` (Step #37 `--quiet` `7,457->2,065` L; `SOLDR_BROKER_AUTOSPAWN=0`/`SOLDR_CACHE_ENABLED=0` in `compile_boundaries` cut `392.2s->0.66s` local; `soldr-cold-start-linux` `max-threads = 3->6` cut Step #38 `2m 05s->1m 01s`).
 
 ## The rule
 
 Follow the fleet **Proto-Policy** ([`forge-ci/ci.yml#754`](https://github.com/forge-ci/ci.yml/pull/754), `docs/proto-policy-test-speed-and-log-ergonomics.md` — **Advisory, Non-Blocking**):
-1. Use an explicit broker allowlist; opt ephemeral compiler-probe tests out (`SOLDR_BROKER_AUTOSPAWN=0`, `ZCCACHE_DISABLE=1`).
+1. Use an explicit broker allowlist; opt ephemeral compiler-probe tests out (`SOLDR_BROKER_AUTOSPAWN=0`, `SOLDR_CACHE_ENABLED=0`).
 2. Use `.note.gnu.build-id`, preserved hash memoization, and hardlink/skip-`fsync` test staging.
 3. Keep wrappers on the clean-root fast path (skip `/proc`, UID/cgroup reap, lazy monitors, `opt-level=3`).
 4. Run unit/guard tests in-process (`TEST_PROCESS_ENV_LOCK`, `-- --quiet`); keep integration tests in Nextest `[profile.ci]` with RSS-tuned `test-groups`; pass Cargo `--config` **after** subcommands.

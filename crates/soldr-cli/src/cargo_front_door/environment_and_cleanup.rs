@@ -62,17 +62,23 @@ pub(super) fn foreign_env_flag(key: &str) -> bool {
     crate::core::foreign_flag(key)
 }
 
-/// Issue #1364: a truthy `ZCCACHE_DISABLE` in the caller's environment is
-/// treated as `--no-cache`.
+/// Hard-ban `ZCCACHE_DISABLE` in soldr (forge-ci/soldr#5769).
 ///
-/// `ZCCACHE_DISABLE` is the standard zccache kill-switch, but soldr never
-/// consulted it, so users who set it saw no effect (the build still went
-/// through the wrapper/daemon). Mapping it onto the existing `--no-cache`
-/// path fully bypasses the wrapper + daemon (and propagates
-/// `SOLDR_CACHE_ENABLED=0` to the child cargo), which is also the
-/// recovery path when a build hangs on a wedged cache.
-pub(crate) fn zccache_disable_requested() -> bool {
-    env_flag_truthy("ZCCACHE_DISABLE")
+/// `ZCCACHE_DISABLE` bypassed both the embedded compile cache and daemon
+/// admission control, masking root-cause bugs and overloading shared hosts.
+/// Any truthy value fails closed with `SoldrError::InvalidConfiguration` before
+/// spawning Cargo or any compiler tool.
+pub(crate) fn reject_banned_zccache_disable() -> Result<(), SoldrError> {
+    if crate::core::EnvKey::ZccacheDisable.flag() {
+        return Err(SoldrError::InvalidConfiguration {
+            message: "ZCCACHE_DISABLE is banned in soldr (forge-ci/soldr#5769): \
+                      do not bypass the compile cache or daemon admission gate. \
+                      Unset ZCCACHE_DISABLE and diagnose cache or daemon issues with \
+                      `soldr daemon status` and `soldr logs paths`."
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Remove retired `--no-gc-target*` flags from the argument vector.
@@ -323,6 +329,9 @@ fn augment_aborted_cargo_error(
 fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::Command) {
     command.env_remove_key(crate::core::EnvKey::SoldrCacheLifecycle);
     command.env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
+    // soldr#5769: never forward ZCCACHE_DISABLE (even falsy values) to child
+    // Cargo or compiler processes.
+    command.env_remove_key(crate::core::EnvKey::ZccacheDisable);
     // soldr#4175: `--porcelain` / `SOLDR_PORCELAIN` is consumed by this
     // top-level front door. Letting Cargo inherit it turns nested shim
     // invocations (such as `cargo-dylint`'s `cargo metadata`) into porcelain
@@ -464,5 +473,56 @@ mod child_cargo_env_tests {
             Some(None),
             "soldr#4175: child cargo must not inherit SOLDR_PORCELAIN"
         );
+    }
+
+    #[test]
+    fn child_cargo_scrubs_zccache_disable() {
+        let mut command = std::process::Command::new("cargo");
+        command.env_key(crate::core::EnvKey::ZccacheDisable, "0");
+
+        scrub_soldr_cache_lifecycle_env_for_child_cargo(&mut command);
+
+        let override_val = command
+            .get_envs()
+            .find(|(k, _)| crate::core::EnvKey::ZccacheDisable.matches(k))
+            .map(|(_, v)| v.map(std::ffi::OsStr::to_os_string));
+        assert_eq!(
+            override_val,
+            Some(None),
+            "soldr#5769: child cargo must never inherit ZCCACHE_DISABLE"
+        );
+    }
+
+    #[test]
+    fn reject_banned_zccache_disable_rejects_truthy_and_allows_falsy() {
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = crate::EnvVarGuard::remove(crate::core::EnvKey::ZccacheDisable);
+
+        assert!(reject_banned_zccache_disable().is_ok());
+
+        for falsy in ["0", "false", "off", "no", ""] {
+            crate::core::EnvKey::ZccacheDisable.set_var(falsy);
+            assert!(
+                reject_banned_zccache_disable().is_ok(),
+                "falsy value {falsy:?} must be allowed"
+            );
+        }
+
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            crate::core::EnvKey::ZccacheDisable.set_var(truthy);
+            let err = reject_banned_zccache_disable()
+                .expect_err(&format!("truthy value {truthy:?} must be rejected"));
+            assert!(
+                matches!(err, SoldrError::InvalidConfiguration { .. }),
+                "expected InvalidConfiguration, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(msg.contains("ZCCACHE_DISABLE"), "{msg}");
+            assert!(msg.contains("banned"), "{msg}");
+            assert!(msg.contains("soldr daemon status"), "{msg}");
+            assert!(msg.contains("soldr logs paths"), "{msg}");
+        }
     }
 }

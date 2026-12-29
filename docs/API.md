@@ -3794,12 +3794,13 @@ touch src/main.rs                # cheapest; restores a forward mtime
 soldr cargo clean -p <package>   # discards the stale artifact
 ```
 
-Disabling the compilation cache does **not** help, and it is worth knowing
-why: `ZCCACHE_DISABLE=1` (and the deprecated `--no-cache`) govern what happens
-*once cargo decides to compile a unit*. Here cargo decides not to, so the unit
-never reaches the cache in the first place. Both commands above work because
-they change cargo's freshness answer — one by making the source newer than the
-artifact, the other by removing the artifact.
+Bypassing the compilation cache does **not** help — and `ZCCACHE_DISABLE` is
+banned in soldr (setting it to any truthy value fails closed with
+`InvalidConfiguration`). Even the deprecated `--no-cache` flag only governs
+what happens *once cargo decides to compile a unit*. Here cargo decides not to,
+so the unit never reaches the cache in the first place. Both commands above
+work because they change cargo's freshness answer — one by making the source
+newer than the artifact, the other by removing the artifact.
 
 **Recognising it.** The tell is a build that prints *no* `Compiling` line when
 you expect one, and results that match a version of the source you no longer
