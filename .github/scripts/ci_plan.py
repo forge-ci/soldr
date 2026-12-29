@@ -1132,7 +1132,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (run_full_e2e or scope.macos or scope.cross_shared)
     )
     run_wheel_cross = (
-        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.packaging_wheels)
+        (not is_closed)
+        and (not draft_skip)
+        and (run_full_e2e or scope.packaging_wheels)
     )
     run_pep517_smoke = (
         (not is_closed) and (not draft_skip) and (run_full_e2e or scope.pep517)
@@ -1156,7 +1158,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
     has_stage3_e2e = run_e2e_bootstrap or run_pep517_smoke or run_smoke_gates
     selector_domains = (
-        "" if (is_closed or draft_skip or run_full_e2e) else ",".join(scope.selector_domains)
+        ""
+        if (is_closed or draft_skip or run_full_e2e)
+        else ",".join(scope.selector_domains)
     )
 
     pr_attested_skip = (

@@ -729,7 +729,9 @@ def build_required_job_plan(
         draft_skip=draft_skip,
     )
     lanes = planned_lanes or PlannedLaneFlags()
-    extra_planned = frozenset() if base_plan.draft_skip else planned_lane_jobs(lanes)
+    extra_planned: frozenset[str] = (
+        frozenset() if base_plan.draft_skip else planned_lane_jobs(lanes)
+    )
     if not extra_planned:
         return base_plan
     required = set(base_plan.required_jobs) | set(extra_planned)
