@@ -35,7 +35,6 @@
     "crates/soldr-cli/src/cargo_front_door/history_and_timeout.rs": 1,
     "crates/soldr-cli/src/cargo_front_door/run.rs": 2,
     "crates/soldr-cli/src/cargo_front_door/run_finish.rs": 1,
-    "crates/soldr-cli/src/cargo_front_door/subcommand.rs": 1,
     "crates/soldr-cli/src/ci_test/plan.rs": 1,
     "crates/soldr-cli/src/cli_dispatch.rs": 1,
     "crates/soldr-cli/src/lint_attest.rs": 1,
@@ -43,6 +42,7 @@
     "crates/soldr-cli/src/replay_nextest.rs": 1,
     "crates/soldr-cli/src/session_transport/failure.rs": 1,
     "crates/soldr-cli/src/wheel_cmd.rs": 1,
+    "crates/soldr-core/src/cargo_args.rs": 1,
     "src/soldr/setup_soldr_exporter.py": 3
   }
 }

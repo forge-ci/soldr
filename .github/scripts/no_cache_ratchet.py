@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import re
 import sys
@@ -41,25 +42,43 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, TypedDict, cast
+
+if TYPE_CHECKING:
+    from _version_ratchet import (
+        FeatureGate,
+        SemVer,
+        VersionCap,
+        evaluate_expired_gates,
+        evaluate_stale_caps,
+        evaluate_version_caps,
+        parse_feature_gates,
+        parse_semver,
+        parse_version_caps,
+        read_workspace_version,
+    )
+else:
+    _VR_MOD = sys.modules.get("_version_ratchet")
+    if _VR_MOD is None:
+        _VR_PATH = Path(__file__).resolve().with_name("_version_ratchet.py")
+        _VR_SPEC = importlib.util.spec_from_file_location("_version_ratchet", _VR_PATH)
+        if _VR_SPEC is None or _VR_SPEC.loader is None:
+            raise ImportError(f"cannot load {_VR_PATH}")
+        _VR_MOD = importlib.util.module_from_spec(_VR_SPEC)
+        sys.modules["_version_ratchet"] = _VR_MOD
+        _VR_SPEC.loader.exec_module(_VR_MOD)
+    FeatureGate = _VR_MOD.FeatureGate
+    SemVer = _VR_MOD.SemVer
+    VersionCap = _VR_MOD.VersionCap
+    evaluate_expired_gates = _VR_MOD.evaluate_expired_gates
+    evaluate_stale_caps = _VR_MOD.evaluate_stale_caps
+    evaluate_version_caps = _VR_MOD.evaluate_version_caps
+    parse_feature_gates = _VR_MOD.parse_feature_gates
+    parse_semver = _VR_MOD.parse_semver
+    parse_version_caps = _VR_MOD.parse_version_caps
+    read_workspace_version = _VR_MOD.read_workspace_version
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-from _version_ratchet import (  # noqa: E402  # pylint: disable=wrong-import-position
-    FeatureGate,
-    SemVer,
-    VersionCap,
-    evaluate_expired_gates,
-    evaluate_stale_caps,
-    evaluate_version_caps,
-    parse_feature_gates,
-    parse_semver,
-    parse_version_caps,
-    read_workspace_version,
-)
-
 REPO_ROOT = _SCRIPT_DIR.parents[1]
 DEFAULT_BASELINE = REPO_ROOT / "ci" / "no-cache-baseline.json"
 SELF_REL = ".github/scripts/no_cache_ratchet.py"
@@ -527,18 +546,64 @@ def scope_totals(hits: Iterable[Hit]) -> ScopeTotals:
     return ScopeTotals(rust_core=rust_core, all_hits=total)
 
 
-def load_baseline(path: Path) -> BaselineDocument:
-    raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+# Wire-format TypedDicts for JSON serialization ("reason" carries freeform
+# `VersionCap.rationale` prose rather than a closed-set tag).
+_VersionCapRequiredJson = TypedDict(
+    "_VersionCapRequiredJson",
+    {
+        "at_version": str,
+        "scope": str,
+        "max_total": int,
+        "reason": str,
+    },
+)
+
+
+class _VersionCapJson(_VersionCapRequiredJson, total=False):
+    retire_at: str
+
+
+class _FeatureGateJson(TypedDict):
+    id: str
+    introduced_at: str
+    promote_at: str
+    description: str
+    issue: str
+    paths: list[str]
+
+
+class _BaselineJson(TypedDict):
+    schema: str
+    note: str
+    version_caps: list[_VersionCapJson]
+    files: dict[str, int]
+
+
+class _BaselineWithGatesJson(TypedDict):
+    schema: str
+    note: str
+    version_caps: list[_VersionCapJson]
+    feature_gates: list[_FeatureGateJson]
+    files: dict[str, int]
+
+
+def parse_baseline_json(
+    raw_text: str, source: Path | str = "<baseline>"
+) -> BaselineDocument:
+    """Parse a JSON baseline payload into a typed ``BaselineDocument``."""
+    raw = cast(object, json.loads(raw_text))
     if not isinstance(raw, dict):
-        raise ValueError(f"{path}: baseline root must be a JSON object")
+        raise ValueError(f"{source}: baseline root must be a JSON object")
     doc = cast(dict[str, object], raw)
     files_obj = doc.get("files")
     if not isinstance(files_obj, dict):
-        raise ValueError(f"{path}: baseline must contain a 'files' object")
+        raise ValueError(f"{source}: baseline must contain a 'files' object")
     entries: list[BaselineEntry] = []
     for key, val in sorted(cast(dict[str, object], files_obj).items()):
         if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
-            raise ValueError(f"{path}: invalid positive int count for {key!r}: {val!r}")
+            raise ValueError(
+                f"{source}: invalid positive int count for {key!r}: {val!r}"
+            )
         entries.append(BaselineEntry(rel_path=str(key), count=val))
     caps = parse_version_caps(doc.get("version_caps"))
     gates = parse_feature_gates(doc.get("feature_gates"))
@@ -549,25 +614,31 @@ def load_baseline(path: Path) -> BaselineDocument:
     )
 
 
-def _cap_to_json(cap: VersionCap) -> object:
+def load_baseline(path: Path) -> BaselineDocument:
+    return parse_baseline_json(path.read_text(encoding="utf-8"), path)
+
+
+def _cap_to_json(cap: VersionCap) -> _VersionCapJson:
     if cap.retire_at is not None:
-        return {
+        item: _VersionCapJson = {
             "at_version": cap.at_version.format(),
             "scope": cap.scope,
             "max_total": cap.max_total,
             "reason": cap.rationale,
             "retire_at": cap.retire_at.format(),
         }
-    return {
+        return item
+    item_no_retire: _VersionCapJson = {
         "at_version": cap.at_version.format(),
         "scope": cap.scope,
         "max_total": cap.max_total,
         "reason": cap.rationale,
     }
+    return item_no_retire
 
 
-def _gate_to_json(gate: FeatureGate) -> object:
-    return {
+def _gate_to_json(gate: FeatureGate) -> _FeatureGateJson:
+    item: _FeatureGateJson = {
         "id": gate.id,
         "introduced_at": gate.introduced_at.format(),
         "promote_at": gate.promote_at.format(),
@@ -575,6 +646,7 @@ def _gate_to_json(gate: FeatureGate) -> object:
         "issue": gate.issue,
         "paths": list(gate.paths),
     }
+    return item
 
 
 def write_baseline(
@@ -595,26 +667,22 @@ def write_baseline(
         for entry in sorted(entries, key=lambda e: e.rel_path)
     }
     if feature_gates:
-        rendered = json.dumps(
-            {
-                "schema": "soldr-no-cache-baseline-v1",
-                "note": note,
-                "version_caps": caps_json,
-                "feature_gates": [_gate_to_json(gate) for gate in feature_gates],
-                "files": files_json,
-            },
-            indent=2,
-        )
+        payload_with_gates: _BaselineWithGatesJson = {
+            "schema": "soldr-no-cache-baseline-v1",
+            "note": note,
+            "version_caps": caps_json,
+            "feature_gates": [_gate_to_json(gate) for gate in feature_gates],
+            "files": files_json,
+        }
+        rendered = json.dumps(payload_with_gates, indent=2)
     else:
-        rendered = json.dumps(
-            {
-                "schema": "soldr-no-cache-baseline-v1",
-                "note": note,
-                "version_caps": caps_json,
-                "files": files_json,
-            },
-            indent=2,
-        )
+        payload: _BaselineJson = {
+            "schema": "soldr-no-cache-baseline-v1",
+            "note": note,
+            "version_caps": caps_json,
+            "files": files_json,
+        }
+        rendered = json.dumps(payload, indent=2)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(rendered + "\n", encoding="utf-8")
 

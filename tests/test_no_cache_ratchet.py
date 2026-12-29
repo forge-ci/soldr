@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import json
-import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from conftest import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / ".github" / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import _version_ratchet as vr  # noqa: E402
-import no_cache_ratchet as ncr  # noqa: E402
+vr = load_script_module(SCRIPTS_DIR / "_version_ratchet.py", "_version_ratchet")
+ncr = load_script_module(SCRIPTS_DIR / "no_cache_ratchet.py", "no_cache_ratchet")
 
 
 def _write_fake_repo(tmp_path: Path, *, version: str = "0.9.70") -> Path:
@@ -35,8 +33,8 @@ def _write_baseline(
     repo: Path,
     files: dict[str, int],
     *,
-    caps: tuple[vr.VersionCap, ...] = ncr.DEFAULT_VERSION_CAPS,
-    gates: tuple[vr.FeatureGate, ...] = (),
+    caps: Sequence[object] = ncr.DEFAULT_VERSION_CAPS,
+    gates: Sequence[object] = (),
 ) -> Path:
     baseline = repo / "ci" / "no-cache-baseline.json"
     entries = tuple(

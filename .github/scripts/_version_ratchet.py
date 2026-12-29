@@ -142,12 +142,9 @@ def parse_semver(raw: str) -> SemVer:
     )
 
 
-def read_workspace_version(repo_root: Path) -> SemVer:
-    """Read and parse ``[workspace.package].version`` from ``Cargo.toml`` via tomllib."""
-    manifest_path = repo_root / "Cargo.toml"
-    manifest = cast(
-        dict[str, object], tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    )
+def parse_workspace_version(raw_toml: str, source: Path | str = "Cargo.toml") -> SemVer:
+    """Parse ``[workspace.package].version`` from a Cargo.toml payload."""
+    manifest = cast(dict[str, object], tomllib.loads(raw_toml))
     workspace = manifest.get("workspace")
     package = (
         cast(dict[str, object], workspace).get("package")
@@ -160,10 +157,16 @@ def read_workspace_version(repo_root: Path) -> SemVer:
         else None
     )
     if not isinstance(version, str):
-        raise ValueError(
-            f"{manifest_path} is missing string [workspace.package].version"
-        )
+        raise ValueError(f"{source} is missing string [workspace.package].version")
     return parse_semver(version)
+
+
+def read_workspace_version(repo_root: Path) -> SemVer:
+    """Read and parse ``[workspace.package].version`` from ``Cargo.toml`` via tomllib."""
+    manifest_path = repo_root / "Cargo.toml"
+    return parse_workspace_version(
+        manifest_path.read_text(encoding="utf-8"), manifest_path
+    )
 
 
 def _require_non_empty_str(value: object, field: str, ctx: str) -> str:
