@@ -593,3 +593,167 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
     assert peak_live_dirs <= 2
     lint_root = base_target / "lint-targets"
     assert not lint_root.exists() or list(lint_root.iterdir()) == []
+
+
+def test_cgroup_cpu_and_memory_parsers_and_bounded_parallelism(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """forge-ci/soldr#5798 Item #13: container cgroup v2 cpu.max and memory.max
+    govern worker and Dylint concurrency so a 16-vCPU CI container on a 64-core
+    Dell does not launch 16 concurrent Cargo processes and thrash CFS quota."""
+    runner = _load_runner(monkeypatch)
+    gib = 1024**3
+
+    assert runner._parse_cgroup_cpu_max("1600000 100000\n") == 16
+    assert runner._parse_cgroup_cpu_max("800000 100000\n") == 8
+    assert runner._parse_cgroup_cpu_max("50000 100000\n") == 1
+    assert runner._parse_cgroup_cpu_max("max 100000\n") is None
+    assert runner._parse_cgroup_cpu_max("") is None
+
+    cg = tmp_path / "cgroup"
+    cg.mkdir()
+    (cg / "memory.max").write_text(str(32 * gib) + "\n", encoding="utf-8")
+    (cg / "memory.current").write_text(str(4 * gib) + "\n", encoding="utf-8")
+    assert runner._cgroup_available_memory_bytes(cg) == 28 * gib
+    (cg / "memory.max").write_text("max\n", encoding="utf-8")
+    assert runner._cgroup_available_memory_bytes(cg) is None
+
+    # 16-vCPU container on a 64-core Dell host with ample RAM:
+    # cap workers at 16 // 4 = 4 instead of 16.
+    monkeypatch.delenv("SOLDR_LINT_PARALLELISM", raising=False)
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(runner, "_cgroup_cpu_quota_cpus", lambda: 16)
+    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 64 * gib)
+    assert runner._effective_cpu_count() == 16
+    assert runner.resolve_parallelism(16) == 4
+    assert (
+        runner.resolve_dylint_concurrency(
+            workers=4, cpus=16, available_memory_bytes=64 * gib
+        )
+        == 2
+    )
+
+    # Bare 64-vCPU host (no cgroup quota) keeps full 10-worker parallelism.
+    monkeypatch.setattr(runner, "_cgroup_cpu_quota_cpus", lambda: None)
+    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 128 * gib)
+    assert runner._effective_cpu_count() == 64
+    assert runner.resolve_parallelism(10) == 10
+    assert (
+        runner.resolve_dylint_concurrency(
+            workers=10, cpus=64, available_memory_bytes=128 * gib
+        )
+        == 8
+    )
+
+    # Tight memory (11 GiB) bounds Dylint to 1 even with 4 workers.
+    assert (
+        runner.resolve_dylint_concurrency(
+            workers=4, cpus=16, available_memory_bytes=11 * gib
+        )
+        == 1
+    )
+
+    # Explicit SOLDR_LINT_PARALLELISM remains authoritative.
+    monkeypatch.setenv("SOLDR_LINT_PARALLELISM", "7")
+    assert runner.resolve_parallelism(16) == 7
+
+
+def test_run_checks_enforces_dylint_concurrency_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """forge-ci/soldr#5798 Item #13: simultaneous Dylint checks stay <= max_dylint
+    while Clippy checks continue using remaining worker slots."""
+    import subprocess
+    import threading
+    import time
+
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+    base_target = tmp_path / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(base_target))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "1")
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("SOLDR_LINT_PARALLELISM", "6")
+    monkeypatch.setenv("SOLDR_LINT_MAX_CROSS_TARGETS", "6")
+    monkeypatch.setattr(
+        runner,
+        "resolve_dylint_concurrency",
+        lambda **_kw: 2,
+    )
+
+    checks = tuple(
+        runner.RustLintCheck(
+            runner.LintTool.DYLINT,
+            target,
+            ("soldr", "cargo", "dylint", "--all", "--", "--target", target),
+        )
+        for target in (
+            host,
+            "x86_64-pc-windows-msvc",
+            "aarch64-apple-darwin",
+            "aarch64-unknown-linux-musl",
+        )
+    )
+
+    lock = threading.Lock()
+    active_dylint = 0
+    peak_dylint = 0
+
+    def fake_run(cmd: tuple[str, ...], **_kwargs: Any) -> subprocess.CompletedProcess:
+        nonlocal active_dylint, peak_dylint
+        with lock:
+            active_dylint += 1
+            peak_dylint = max(peak_dylint, active_dylint)
+        time.sleep(0.05)
+        with lock:
+            active_dylint -= 1
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner._run_checks(checks, host) == 0
+    assert peak_dylint <= 2
+
+
+def test_run_rust_lint_accepts_base_ref_and_skips_cross_dylint_on_main_push(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """forge-ci/soldr#5798 Item #13: passing --base-ref <HEAD^> lets
+    push_rust_lint resolve the real main-push diff and skip cross-target Dylint."""
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+    cross = "aarch64-unknown-linux-musl"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
+    monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+
+    seen_configs: list[Any] = []
+    seen_checks: list[tuple[Any, ...]] = []
+
+    def fake_run_captured(argv: list[str]) -> _Captured:
+        if argv == ["soldr", "rustc", "-vV"]:
+            return _Captured(0, f"host: {host}\n")
+        return _Captured(1, f"unexpected: {argv}")
+
+    def fake_changed_paths(_root: Path, *, config: Any = None) -> list[str]:
+        seen_configs.append(config)
+        return ["crates/soldr-cli/src/lib.rs"]
+
+    def fake_run_checks(checks: tuple[Any, ...], _host: str) -> int:
+        seen_checks.append(checks)
+        return 0
+
+    monkeypatch.setattr(runner, "_declared_targets", lambda _p: [host, cross])
+    monkeypatch.setattr(runner, "run_captured", fake_run_captured)
+    monkeypatch.setattr(runner, "changed_paths", fake_changed_paths)
+    monkeypatch.setattr(runner, "_run_checks", fake_run_checks)
+
+    parent_sha = "d" * 40
+    assert runner.run_rust_lint(["--base-ref", parent_sha]) == 0
+    assert len(seen_configs) == 1
+    assert seen_configs[0] is not None
+    assert seen_configs[0].explicit_base == parent_sha
+    assert len(seen_checks) == 1
+    ran = [(c.tool, c.target) for c in seen_checks[0]]
+    assert (runner.LintTool.DYLINT, cross) not in ran
+    assert (runner.LintTool.DYLINT, host) in ran
+    assert (runner.LintTool.CLIPPY, cross) in ran

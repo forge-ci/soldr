@@ -559,3 +559,75 @@ def test_merge_group_passes_resolved_base_ref_into_checks_and_runs_cleanly(
     assert len(seen_base_refs) == 1
     assert seen_base_refs[0] is not None and seen_base_refs[0] != ""
     assert "merge-group passing check" in out
+
+
+def test_signed_main_lint_forwards_base_ref_to_push_rust_lint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """forge-ci/soldr#5798 Item #13: on push to main (SOLDR_SIGNED_MAIN_LINT=true),
+    local_gate forwards the resolved base ref (push.before or HEAD^) to
+    ci/push_rust_lint.py so cross-target Dylint skips on non-platform commits."""
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
+
+    # Default fallback resolves HEAD^ and forwards --base-ref to push_rust_lint.py.
+    code = GATE.main(["--lane", "lint", "--list"])
+    out = capsys.readouterr().out
+    assert code == 0
+    parent_sha = git(ROOT, "rev-parse", "HEAD^").strip()
+    assert f"ci/push_rust_lint.py --base-ref {parent_sha}" in out
+
+    # Multi-commit push: valid ancestor `before` in GITHUB_EVENT_PATH wins over HEAD^.
+    grandparent_sha = git(ROOT, "rev-parse", "HEAD~2").strip()
+    event_file = tmp_path / "push-event.json"
+    event_file.write_text(f'{{"before": "{grandparent_sha}"}}\n', encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    out_before = capsys.readouterr().out
+    assert f"ci/push_rust_lint.py --base-ref {grandparent_sha}" in out_before
+
+    # All-zeros `before` (new branch / force-create) falls back safely to HEAD^.
+    event_file.write_text(f'{{"before": "{"0" * 40}"}}\n', encoding="utf-8")
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    out_zeros = capsys.readouterr().out
+    assert f"ci/push_rust_lint.py --base-ref {parent_sha}" in out_zeros
+
+
+def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """forge-ci/soldr#5798 Item #13: passing exclusive checks echo concise
+    per-target timing/skip summaries from push_rust_lint.py instead of hiding
+    a 20-minute black box behind one `ok` line."""
+    check = GATE.Check(
+        "Clippy and Dylint for all declared targets",
+        ("uv", "run", "python", "ci/push_rust_lint.py"),
+        GATE.Lane.RUST,
+        exclusive=True,
+    )
+    output = "\n".join(
+        [
+            "cross dylint: SKIPPED (soldr#3787) -- changes touch only ['soldr-cli'] [skipped 7 check(s)]",
+            "push_rust_lint: running 9 check(s) with concurrency=4, max_cross_targets=4, max_dylint=2, prune_targets=True",
+            "clippy x86_64-unknown-linux-gnu: starting",
+            "   Compiling noisy-crate v0.1.0",
+            "clippy x86_64-unknown-linux-gnu: exit 0 in 18.40s",
+            "dylint x86_64-unknown-linux-gnu: exit 0 in 31.20s",
+        ]
+    )
+    monkeypatch.setattr(
+        GATE,
+        "_run",
+        lambda c: GATE.Result(c, 0, 49.6, output),
+    )
+    results: list[object] = []
+    GATE._run_exclusive_checks([check], results)
+    printed = capsys.readouterr().out
+    assert "cross dylint: SKIPPED (soldr#3787)" in printed
+    assert "push_rust_lint: running 9 check(s)" in printed
+    assert "clippy x86_64-unknown-linux-gnu: exit 0 in 18.40s" in printed
+    assert "dylint x86_64-unknown-linux-gnu: exit 0 in 31.20s" in printed
+    assert "Compiling noisy-crate" not in printed
