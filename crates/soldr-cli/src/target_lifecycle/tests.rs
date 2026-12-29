@@ -255,7 +255,10 @@ fn all_compiling_cargo_surfaces_enter_the_lifecycle() {
 /// musl has no delegation at all. One shared message described neither.
 #[test]
 fn the_gnu_guard_message_names_the_delegated_build_that_works() {
-    let message = windows_linux_guard_message("x86_64-unknown-linux-gnu", Some(TargetAbi::Gnu));
+    let message = windows_linux_guard_message(
+        "x86_64-unknown-linux-gnu",
+        TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    );
 
     assert!(
         message.contains("soldr build --target x86_64-unknown-linux-gnu"),
@@ -275,7 +278,10 @@ fn the_gnu_guard_message_names_the_delegated_build_that_works() {
 
 #[test]
 fn the_musl_guard_message_says_gnu_is_delegated_instead() {
-    let message = windows_linux_guard_message("x86_64-unknown-linux-musl", Some(TargetAbi::Musl));
+    let message = windows_linux_guard_message(
+        "x86_64-unknown-linux-musl",
+        TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    );
 
     // The whole point: a user stopped on musl cannot otherwise discover that
     // the sibling ABI is handled automatically.
@@ -296,11 +302,17 @@ fn the_musl_guard_message_says_gnu_is_delegated_instead() {
 /// Both branches keep the root cause, which is what soldr#2437 documents.
 #[test]
 fn both_guard_messages_keep_the_elf_compiler_root_cause() {
-    for (target, abi) in [
-        ("x86_64-unknown-linux-gnu", TargetAbi::Gnu),
-        ("aarch64-unknown-linux-musl", TargetAbi::Musl),
+    for (target, triple) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+        ),
+        (
+            "aarch64-unknown-linux-musl",
+            TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+        ),
     ] {
-        let message = windows_linux_guard_message(target, Some(abi));
+        let message = windows_linux_guard_message(target, triple);
         assert!(
             message.contains("soldr#2437") && message.contains("Linux ELF"),
             "{target} lost the root-cause explanation: {message}"
@@ -310,6 +322,26 @@ fn both_guard_messages_keep_the_elf_compiler_root_cause() {
             "{target} must be named in its own diagnostic: {message}"
         );
     }
+}
+
+#[test]
+fn target_matches_host_handles_glibc_floor_and_casing() {
+    assert!(target_matches_host(
+        "x86_64-unknown-linux-gnu.2.17",
+        "x86_64-unknown-linux-gnu"
+    ));
+    assert!(target_matches_host(
+        "X86_64-APPLE-DARWIN",
+        "x86_64-apple-darwin"
+    ));
+    assert!(!target_matches_host(
+        "aarch64-unknown-linux-gnu.2.17",
+        "x86_64-unknown-linux-gnu"
+    ));
+    assert!(!target_matches_host(
+        "x86_64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu"
+    ));
 }
 
 // ── soldr#2874: host shape vs target shape ───────────────────────────────

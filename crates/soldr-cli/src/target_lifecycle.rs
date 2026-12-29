@@ -9,8 +9,11 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::blessed_build::BlessedPrep;
-use crate::core::{EnvFamily, EnvKey, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan};
-use crate::prepare_cmd::{classify_target, TargetAbi, TargetOs};
+use crate::core::{
+    Env, EnvFamily, EnvKey, Os, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan, TargetSpec,
+    TargetTriple,
+};
+use crate::prepare_cmd::classify_target;
 
 pub(crate) mod clippy_batch;
 mod gnu_bundle;
@@ -75,21 +78,41 @@ pub(crate) struct EnvironmentPlan {
 /// host-triple short-circuit: a host-triple target performs no rustup
 /// work at all (the host std ships with the toolchain, and on a musl host
 /// rustup cannot provide one — soldr#2614).
+/// Whether `target` (possibly carrying a `.major.minor` glibc floor suffix or
+/// case variation) names the same base platform as `host`.
+pub(crate) fn target_matches_host(target: &str, host: &str) -> bool {
+    let parse = |raw: &str| {
+        let trimmed = raw.trim();
+        TargetTriple::parse_ignoring_glibc_floor(trimmed)
+            .or_else(|_| TargetTriple::parse_ignoring_glibc_floor(&trimmed.to_ascii_lowercase()))
+            .ok()
+    };
+    match (parse(target), parse(host)) {
+        (Some(t), Some(h)) => t == h,
+        _ => target.trim().eq_ignore_ascii_case(host.trim()),
+    }
+}
+
 pub(crate) fn provision_target_toolchain(target: &str) -> Result<(), SoldrError> {
     use std::sync::OnceLock;
-    static PROVISIONED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    static PROVISIONED: OnceLock<Mutex<BTreeSet<TargetTriple>>> = OnceLock::new();
 
     let base = crate::target_alias::split_glibc_floor(target).map_or(target, |(base, _)| base);
-    if classify_target(base).is_err() || base == crate::pyo3_detect::host_triple() {
+    let Ok(attrs) = classify_target(base) else {
+        return Ok(());
+    };
+    let canonical = attrs.target;
+    let host = crate::pyo3_detect::host_triple();
+    if TargetTriple::from_triple(host).ok() == Some(canonical) {
         return Ok(());
     }
     let provisioned = PROVISIONED.get_or_init(|| Mutex::new(BTreeSet::new()));
-    if provisioned.lock().contains(base) {
+    if provisioned.lock().contains(&canonical) {
         return Ok(());
     }
     crate::toolchain_readiness::ensure_pinned_toolchain_installed()?;
-    crate::prepare_cmd::rustup_add_target(base)?;
-    provisioned.lock().insert(base.to_string());
+    crate::prepare_cmd::rustup_add_target(canonical.as_str())?;
+    provisioned.lock().insert(canonical);
     Ok(())
 }
 
@@ -129,13 +152,15 @@ async fn prepare_target_with_scope(
     let base = glibc_floor.map_or(target, |(base, _)| base);
 
     let attrs = classify_target(base)?;
+    let target_triple = attrs.target;
     let host = crate::pyo3_detect::host_triple();
+    let host_triple = TargetTriple::from_triple(host).ok();
     provision_target_toolchain(target)?;
-    let mut prep = crate::blessed_build::prepare(paths, base, feature_args).await?;
+    let mut prep =
+        crate::blessed_build::prepare(paths, target_triple.as_str(), feature_args).await?;
 
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
-        && attrs.os == TargetOs::Windows
-        && attrs.abi == Some(TargetAbi::Msvc)
+        && target_triple.is_windows_msvc()
         && prep.xwin_cache_dir.is_none()
     {
         // soldr#2519: the blessed cache is the only MSVC path now, so
@@ -146,7 +171,9 @@ async fn prepare_target_with_scope(
         )));
     }
 
-    if attrs.os == TargetOs::Darwin && target != host && prep.sdkroot.is_none() {
+    let is_host_target =
+        host_triple.map_or_else(|| target_matches_host(target, host), |h| target_triple == h);
+    if target_triple.is_darwin() && !is_host_target && prep.sdkroot.is_none() {
         // soldr#2519: no cargo-zigbuild fallback remains to point at.
         return Err(SoldrError::Other(format!(
             "blessed Apple SDK preparation did not produce an SDK for {target}"
@@ -166,15 +193,14 @@ async fn prepare_target_with_scope(
         .is_ok_and(|value| value.trim().eq_ignore_ascii_case("off"));
     if !host_cross_guard_disabled
         && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
-        && attrs.os == TargetOs::Linux
+        && target_triple.is_linux()
     {
         return Err(SoldrError::UnsupportedPlatform(
-            windows_linux_guard_message(target, attrs.abi),
+            windows_linux_guard_message(target, target_triple),
         ));
     }
 
-    let target_wants_catalogue_gnu =
-        attrs.os == TargetOs::Linux && attrs.abi == Some(TargetAbi::Gnu);
+    let target_wants_catalogue_gnu = target_triple.is_linux_gnu();
     let gnu_uses_catalogue_toolchain = if target_wants_catalogue_gnu {
         match decide_gnu_bundle(
             crate::fetch::catalogue_linux_host::current_host_fitness(
@@ -182,7 +208,7 @@ async fn prepare_target_with_scope(
             ),
             host,
             target,
-            base,
+            target_triple.as_str(),
             glibc_floor.map(|(_, floor)| floor),
             host_cross_guard_disabled,
         ) {
@@ -195,8 +221,7 @@ async fn prepare_target_with_scope(
     } else {
         false
     };
-    let target_wants_catalogue_musl =
-        attrs.os == TargetOs::Linux && attrs.abi == Some(TargetAbi::Musl);
+    let target_wants_catalogue_musl = target_triple.is_linux_musl();
     let musl_uses_catalogue_toolchain = if target_wants_catalogue_musl {
         match decide_musl_bundle(
             crate::fetch::catalogue_linux_host::current_host_fitness(
@@ -263,10 +288,10 @@ async fn prepare_target_with_scope(
             Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
         }
         if batch {
-            clippy_batch::scope_linux_bundle_env(&mut env, base);
+            clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
         prep.merge_raw_env(&env);
-        add_link_self_contained_flag(&mut prep, base);
+        add_link_self_contained_flag(&mut prep, target_triple);
     } else if musl_uses_catalogue_toolchain {
         let bundle = crate::fetch::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(base)
             .ok_or_else(|| {
@@ -291,7 +316,7 @@ async fn prepare_target_with_scope(
             sysroot_flags.to_whitespace_lossy(),
         ));
         if batch {
-            clippy_batch::scope_linux_bundle_env(&mut env, base);
+            clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
         prep.merge_raw_env(&env);
     }
@@ -309,7 +334,7 @@ async fn prepare_target_with_scope(
 /// genuine stop, but a user who lands there still needs to know that GNU is
 /// handled automatically, which is the difference between "soldr cannot do
 /// this" and "pick the other ABI".
-fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
+fn windows_linux_guard_message(target: &str, triple: TargetTriple) -> String {
     let root_cause = format!(
         concat!(
             "Windows-hosted cross-builds for `{target}` are not supported: the ",
@@ -318,8 +343,8 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
         ),
         target = target
     );
-    match abi {
-        Some(TargetAbi::Gnu) => format!(
+    if triple.is_linux_gnu() {
+        format!(
             concat!(
                 "{root_cause} Use `soldr build --target {target}`, which ",
                 "delegates GNU/Linux targets to Docker Linux automatically ",
@@ -329,8 +354,14 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
             ),
             root_cause = root_cause,
             target = target
-        ),
-        _ => format!(
+        )
+    } else {
+        let gnu_target = TargetTriple {
+            arch: triple.arch,
+            os: Os::Linux,
+            env: Env::Gnu,
+        };
+        format!(
             concat!(
                 "{root_cause} Unlike GNU/Linux targets, musl is not delegated ",
                 "to Docker Linux, so there is no Windows-hosted path: build on ",
@@ -339,12 +370,12 @@ fn windows_linux_guard_message(target: &str, abi: Option<TargetAbi>) -> String {
                 "(soldr#2319)."
             ),
             root_cause = root_cause,
-            gnu_target = target.replace("-musl", "-gnu")
-        ),
+            gnu_target = gnu_target
+        )
     }
 }
 
-fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str) {
+fn add_link_self_contained_flag(prep: &mut BlessedPrep, target: TargetTriple) {
     // `-C link-self-contained` is not accepted on every target, and
     // passing it where it is unsupported is a hard rustc error rather
     // than a warning:
@@ -360,10 +391,10 @@ fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str) {
     // cross lanes drive aarch64 from an x86_64 host. The release workflow
     // is the one place that builds aarch64 natively, so it broke there
     // and nowhere else.
-    if supports_link_self_contained(base) {
+    if supports_link_self_contained(&TargetSpec::Known(target)) {
         let mut flags = RustFlags::new();
         flags.push_codegen("link-self-contained=no");
-        prep.merge_target_rustflags(base, &flags);
+        prep.merge_target_rustflags(target.as_str(), &flags);
     }
 }
 
@@ -381,9 +412,8 @@ fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str) {
 ///
 /// Unknown targets default to omitting the flag because passing it where it
 /// is unsupported is a hard error.
-fn supports_link_self_contained(base_triple: &str) -> bool {
-    crate::core::TargetTriple::from_triple(base_triple).ok()
-        == Some(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
+fn supports_link_self_contained(target: &TargetSpec) -> bool {
+    target.as_known() == Some(&TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
 }
 
 // soldr#2519 removed `should_prepare_managed_linux`. It gated the Zig-backed
@@ -679,14 +709,18 @@ pub(crate) fn plan(target: &str) -> Result<TargetPlan, SoldrError> {
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
     let attrs = classify_target(target)?;
-    let canonical = crate::core::CANONICAL_TARGETS.contains(&target);
-    let canonical_alias = crate::target_alias::CANONICAL_ALIASES
-        .iter()
-        .find_map(|(alias, triple)| (*triple == target).then(|| (*alias).to_string()));
+    let triple = attrs.target;
+    let canonical = crate::core::CANONICAL_TARGET_TRIPLES.contains(&triple);
+    let canonical_alias =
+        crate::target_alias::CANONICAL_ALIASES
+            .iter()
+            .find_map(|(alias, candidate)| {
+                (*candidate == triple.as_str()).then(|| (*alias).to_string())
+            });
 
     let (toolchain, platform, keys): (ToolchainPlan, PlatformPlan, Vec<String>) =
-        match (attrs.os, attrs.abi, attrs.arch) {
-            (TargetOs::Windows, Some(TargetAbi::Msvc), _) => (
+        match (triple.os, triple.env) {
+            (Os::Windows, Env::Msvc) => (
                 ToolchainPlan {
                     family: "windows-msvc",
                     c_compiler: "clang-cl",
@@ -723,7 +757,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
                     EnvKey::XwinCacheDir.name().to_owned(),
                 ],
             ),
-            (TargetOs::Darwin, None, _) => (
+            (Os::MacOs, Env::None) => (
                 ToolchainPlan {
                     family: "apple-darwin",
                     c_compiler: "clang",
@@ -760,7 +794,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
                     EnvKey::Sdkroot.name().to_owned(),
                 ],
             ),
-            (TargetOs::Linux, Some(TargetAbi::Gnu), _) => (
+            (Os::Linux, Env::Gnu) => (
                 ToolchainPlan {
                     family: "linux-gnu",
                     c_compiler: "managed gcc",
@@ -788,7 +822,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
                     keys
                 },
             ),
-            (TargetOs::Linux, Some(TargetAbi::Musl), _) => (
+            (Os::Linux, Env::Musl) => (
                 ToolchainPlan {
                     family: "linux-musl",
                     c_compiler: "managed gcc",
@@ -816,7 +850,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
                     keys
                 },
             ),
-            (TargetOs::Windows, Some(TargetAbi::Gnu), _) => (
+            (Os::Windows, Env::Gnu) => (
                 ToolchainPlan {
                     family: "windows-gnu",
                     c_compiler: "gcc",
@@ -856,10 +890,7 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
             path_prepend: true,
             keys,
         },
-        supported_operations: if canonical
-            && crate::core::TargetTriple::from_triple(target).ok()
-                == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_GNU)
-        {
+        supported_operations: if canonical && triple == TargetTriple::X86_64_PC_WINDOWS_GNU {
             // The canonical GNU target has compiler, linker, sysroot, and
             // native replay coverage. It deliberately has no GNU-compatible
             // Python sysroot, so PEP 517 surfaces must not be advertised.

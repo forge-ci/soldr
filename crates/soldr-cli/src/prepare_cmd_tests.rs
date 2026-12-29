@@ -950,9 +950,10 @@ fn parse_target_arg_all_empty_errors() {
 #[test]
 fn classify_target_windows_msvc() {
     let attrs = classify_target("x86_64-pc-windows-msvc").expect("classify");
-    assert_eq!(attrs.arch, TargetArch::X86_64);
-    assert_eq!(attrs.os, TargetOs::Windows);
-    assert_eq!(attrs.abi, Some(TargetAbi::Msvc));
+    assert_eq!(attrs.target, TargetTriple::X86_64_PC_WINDOWS_MSVC);
+    assert_eq!(attrs.target.arch, Arch::X86_64);
+    assert_eq!(attrs.target.os, Os::Windows);
+    assert_eq!(attrs.target.env, Env::Msvc);
     assert!(attrs.needs_xwin_cache);
     assert!(attrs.needs_llvm_toolchain);
     assert!(!attrs.needs_mingw_w64_gcc);
@@ -960,37 +961,38 @@ fn classify_target_windows_msvc() {
     assert!(!attrs.needs_apple_sdk);
 
     let arm = classify_target("aarch64-pc-windows-msvc").expect("classify arm");
-    assert_eq!(arm.arch, TargetArch::Aarch64);
-    assert_eq!(arm.os, TargetOs::Windows);
+    assert_eq!(arm.target.arch, Arch::Aarch64);
+    assert_eq!(arm.target.os, Os::Windows);
 }
 
 #[test]
 fn classify_target_apple_darwin() {
     let attrs = classify_target("aarch64-apple-darwin").expect("classify");
-    assert_eq!(attrs.arch, TargetArch::Aarch64);
-    assert_eq!(attrs.os, TargetOs::Darwin);
-    assert_eq!(attrs.abi, None);
+    assert_eq!(attrs.target, TargetTriple::AARCH64_APPLE_DARWIN);
+    assert_eq!(attrs.target.arch, Arch::Aarch64);
+    assert_eq!(attrs.target.os, Os::MacOs);
+    assert_eq!(attrs.target.env, Env::None);
     assert!(attrs.needs_zig);
     assert!(attrs.needs_apple_sdk);
     assert!(!attrs.needs_xwin_cache);
     assert!(!attrs.needs_llvm_toolchain);
 
     let intel = classify_target("x86_64-apple-darwin").expect("classify intel");
-    assert_eq!(intel.arch, TargetArch::X86_64);
+    assert_eq!(intel.target.arch, Arch::X86_64);
 }
 
 #[test]
 fn classify_target_linux_gnu_and_musl() {
     let gnu = classify_target("x86_64-unknown-linux-gnu").expect("classify gnu");
-    assert_eq!(gnu.os, TargetOs::Linux);
-    assert_eq!(gnu.abi, Some(TargetAbi::Gnu));
+    assert_eq!(gnu.target.os, Os::Linux);
+    assert_eq!(gnu.target.env, Env::Gnu);
     assert!(!gnu.needs_zig, "GNU uses the catalogue-backed toolchain");
     assert!(!gnu.needs_xwin_cache);
     assert!(!gnu.needs_apple_sdk);
 
     let musl = classify_target("aarch64-unknown-linux-musl").expect("classify musl");
-    assert_eq!(musl.os, TargetOs::Linux);
-    assert_eq!(musl.abi, Some(TargetAbi::Musl));
+    assert_eq!(musl.target.os, Os::Linux);
+    assert_eq!(musl.target.env, Env::Musl);
     assert!(
         !musl.needs_zig,
         "#2244 makes the catalogue-backed musl lifecycle the normal path"
@@ -1029,9 +1031,10 @@ fn classify_target_rejects_malformed_triple() {
 #[test]
 fn classify_target_windows_gnu_x64() {
     let attrs = classify_target("x86_64-pc-windows-gnu").expect("classify mingw");
-    assert_eq!(attrs.arch, TargetArch::X86_64);
-    assert_eq!(attrs.os, TargetOs::Windows);
-    assert_eq!(attrs.abi, Some(TargetAbi::Gnu));
+    assert_eq!(attrs.target, TargetTriple::X86_64_PC_WINDOWS_GNU);
+    assert_eq!(attrs.target.arch, Arch::X86_64);
+    assert_eq!(attrs.target.os, Os::Windows);
+    assert_eq!(attrs.target.env, Env::Gnu);
     assert!(attrs.needs_mingw_w64_gcc);
     assert!(!attrs.needs_xwin_cache);
     assert!(!attrs.needs_llvm_toolchain);
@@ -1105,9 +1108,10 @@ fn fuzzy_rejects_below_threshold() {
 fn fuzzy_case_insensitive_classify() {
     // Uppercase triple components classify the same as lowercase.
     let attrs = classify_target("X86_64-PC-Windows-MSVC").expect("case-insensitive");
-    assert_eq!(attrs.arch, TargetArch::X86_64);
-    assert_eq!(attrs.os, TargetOs::Windows);
-    assert_eq!(attrs.abi, Some(TargetAbi::Msvc));
+    assert_eq!(attrs.target, TargetTriple::X86_64_PC_WINDOWS_MSVC);
+    assert_eq!(attrs.target.arch, Arch::X86_64);
+    assert_eq!(attrs.target.os, Os::Windows);
+    assert_eq!(attrs.target.env, Env::Msvc);
 }
 
 #[test]
@@ -1204,30 +1208,30 @@ fn classifier_against_rustc_target_list() {
         let expected_ok = is_soldr_supported(triple);
         match (expected_ok, &result) {
             (true, Ok(attrs)) => {
-                // Spot-check that the fuzzy matcher picked the
+                // Spot-check that the classifier picked the
                 // right enum variants, not just *some* variant.
                 if triple.starts_with("x86_64-") {
-                    assert_eq!(attrs.arch, TargetArch::X86_64, "{triple}");
+                    assert_eq!(attrs.target.arch, Arch::X86_64, "{triple}");
                 } else {
-                    assert_eq!(attrs.arch, TargetArch::Aarch64, "{triple}");
+                    assert_eq!(attrs.target.arch, Arch::Aarch64, "{triple}");
                 }
                 if triple.contains("-windows-") {
-                    assert_eq!(attrs.os, TargetOs::Windows, "{triple}");
+                    assert_eq!(attrs.target.os, Os::Windows, "{triple}");
                     let expected_abi = if triple.ends_with("-gnu") {
-                        TargetAbi::Gnu
+                        Env::Gnu
                     } else {
-                        TargetAbi::Msvc
+                        Env::Msvc
                     };
-                    assert_eq!(attrs.abi, Some(expected_abi), "{triple}");
+                    assert_eq!(attrs.target.env, expected_abi, "{triple}");
                 } else if triple.contains("-darwin") {
-                    assert_eq!(attrs.os, TargetOs::Darwin, "{triple}");
-                    assert_eq!(attrs.abi, None, "{triple}");
+                    assert_eq!(attrs.target.os, Os::MacOs, "{triple}");
+                    assert_eq!(attrs.target.env, Env::None, "{triple}");
                 } else if triple.ends_with("-gnu") {
-                    assert_eq!(attrs.os, TargetOs::Linux, "{triple}");
-                    assert_eq!(attrs.abi, Some(TargetAbi::Gnu), "{triple}");
+                    assert_eq!(attrs.target.os, Os::Linux, "{triple}");
+                    assert_eq!(attrs.target.env, Env::Gnu, "{triple}");
                 } else if triple.ends_with("-musl") {
-                    assert_eq!(attrs.os, TargetOs::Linux, "{triple}");
-                    assert_eq!(attrs.abi, Some(TargetAbi::Musl), "{triple}");
+                    assert_eq!(attrs.target.os, Os::Linux, "{triple}");
+                    assert_eq!(attrs.target.env, Env::Musl, "{triple}");
                 }
                 supported_ok += 1;
             }
@@ -1238,10 +1242,7 @@ fn classifier_against_rustc_target_list() {
                 surprises.push(format!("FALSE NEGATIVE `{triple}` → Err: {e}"));
             }
             (false, Ok(attrs)) => {
-                surprises.push(format!(
-                    "FALSE POSITIVE `{triple}` → Ok({:?}/{:?}/{:?})",
-                    attrs.arch, attrs.os, attrs.abi
-                ));
+                surprises.push(format!("FALSE POSITIVE `{triple}` → Ok({})", attrs.target));
             }
         }
     }

@@ -150,7 +150,8 @@ fn flatten_rustflags(value: &toml::Value) -> Option<String> {
 /// that does not exist yet. A `.cargo/config.toml` is on disk before either
 /// step runs, but it cannot stand in for that, because Cargo does not read it
 /// on this path at all; see [`warn_if_config_crt_is_inert`].
-pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
+pub(crate) fn requested_crt_linkage(target: crate::core::TargetTriple) -> CrtLinkage {
+    let target_triple = target.as_str();
     let target_key = crate::core::EnvFamily::CargoTargetRustflags.target(target_triple);
     // soldr's own append order, weakest first, preserving `\x1f`-encoded
     // tokens losslessly via `RustFlags`.
@@ -166,7 +167,7 @@ pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
         merged.merge(&crate::core::RustFlags::from_whitespace(&global));
     }
     let linkage = merged.crt_linkage().unwrap_or(CrtLinkage::Dynamic);
-    warn_if_config_crt_is_inert(target_triple);
+    warn_if_config_crt_is_inert(target);
     linkage
 }
 
@@ -186,12 +187,12 @@ pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
 /// it in silence is its own failure: the binary comes out dynamically linked
 /// after the project asked for static, and nothing says why. So it is ignored
 /// loudly, with the remedy named.
-fn warn_if_config_crt_is_inert(target_triple: &str) {
+fn warn_if_config_crt_is_inert(target: crate::core::TargetTriple) {
     let Ok(current) = std::env::current_dir() else {
         return;
     };
     let root = project_root_for_crt(&current);
-    let declared = cargo_config_rustflags(&root, target_triple);
+    let declared = cargo_config_rustflags(&root, target.as_str());
     let Some(linkage) = declared_config_linkage(&declared) else {
         return;
     };

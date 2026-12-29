@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use crate::core::SoldrError;
+use crate::core::{SoldrError, TargetTriple};
 use crate::platform::ops::container::{
     ContainerClient, ContainerCommand, ContainerEngine, ContainerOptions, ContainerPath,
     ContainerRunSpec, ImageRef, MountMode, MountSpec, ResourceLimits, VolumeName,
@@ -89,20 +89,49 @@ impl EnvSnapshot {
     }
 }
 
+/// Validated Linux GNU target for Docker-delegated cross builds, preserving an
+/// optional `.major.minor[.patch]` glibc floor suffix (e.g.
+/// `x86_64-unknown-linux-gnu.2.17`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DockerCrossTarget {
+    triple: TargetTriple,
+    glibc_floor: Option<String>,
+}
+
+impl DockerCrossTarget {
+    pub(crate) fn parse(raw: &str) -> Result<Self, SoldrError> {
+        let (triple, floor) = TargetTriple::parse_with_optional_glibc_floor(raw)?;
+        if !triple.is_linux_gnu() {
+            return Err(SoldrError::UnsupportedPlatform(format!(
+                "docker cross-build delegation supports only *-unknown-linux-gnu targets, got `{raw}`"
+            )));
+        }
+        Ok(Self {
+            triple,
+            glibc_floor: floor.map(str::to_owned),
+        })
+    }
+}
+
+impl std::fmt::Display for DockerCrossTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.glibc_floor.as_deref() {
+            Some(floor) => write!(f, "{}.{floor}", self.triple),
+            None => write!(f, "{}", self.triple),
+        }
+    }
+}
+
 /// True when a `soldr build --target <target>` should be delegated to a Linux
 /// Docker container: Windows host, a `*-unknown-linux-gnu` target, and the
 /// escape hatch not set. Every other combination (non-Windows host, musl /
 /// windows / darwin targets, escape hatch) returns false and is completely
 /// unaffected.
 pub(crate) fn should_delegate_to_docker(host: Host, target: &str, env: &EnvSnapshot) -> bool {
-    if env.disabled {
+    if env.disabled || host != Host::Windows {
         return false;
     }
-    if host != Host::Windows {
-        return false;
-    }
-    crate::core::TargetTriple::parse_ignoring_glibc_floor(target)
-        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
+    DockerCrossTarget::parse(target).is_ok()
 }
 
 /// The version of soldr to install inside the container.
@@ -130,7 +159,7 @@ impl ContainerSoldrVersion {
 /// Linux container.
 fn docker_run_spec(
     project_dir: &str,
-    target: &str,
+    target: &DockerCrossTarget,
     soldr_version: &ContainerSoldrVersion,
     passthrough_args: &[String],
 ) -> Result<ContainerRunSpec, CommandError> {
@@ -143,11 +172,12 @@ fn docker_run_spec(
     // (rust-toolchain.toml) exist before the build — without it the fresh
     // rustup has no default toolchain and `rustup target add` fails. The
     // /root/.soldr volume persists the toolchain, so this is a one-time cost.
+    let quoted_target = crate::linker_shim::shell_single_quote(&target.to_string());
     let script = format!(
         "pip install --quiet {} && soldr toolchain install && \
          soldr build --target {}",
         soldr_version.pip_spec(),
-        target
+        quoted_target
     );
 
     Ok(ContainerRunSpec {
@@ -187,7 +217,7 @@ fn docker_run_spec(
 #[cfg(test)]
 pub(crate) fn docker_command(
     project_dir: &str,
-    target: &str,
+    target: &DockerCrossTarget,
     soldr_version: &ContainerSoldrVersion,
     passthrough_args: &[String],
 ) -> Vec<String> {
@@ -279,7 +309,7 @@ fn normalize_mount_path(path: &str) -> String {
 async fn exec_container_build_with<R: CommandRunner + 'static>(
     client: &ContainerClient<R>,
     project_dir: &str,
-    target: &str,
+    target: &DockerCrossTarget,
     version: &ContainerSoldrVersion,
     full_args: &[String],
 ) -> Result<i32, SoldrError> {
@@ -320,6 +350,7 @@ async fn exec_container_build_with<R: CommandRunner + 'static>(
 /// Probes Docker first (actionable error when absent), then execs `docker run`
 /// with inherited stdio and propagates the container's exit code.
 pub(crate) async fn run(target: &str, full_args: &[String]) -> Result<i32, SoldrError> {
+    let target = DockerCrossTarget::parse(target)?;
     let client = ContainerClient::new(ContainerOptions {
         engine: ContainerEngine::Docker,
         probe_deadline: crate::platform::wait::PROBE,
@@ -331,7 +362,7 @@ pub(crate) async fn run(target: &str, full_args: &[String]) -> Result<i32, Soldr
     let project_dir = normalize_mount_path(&project_dir.to_string_lossy());
     let version = resolve_container_version().await;
 
-    exec_container_build_with(&client, &project_dir, target, &version, full_args).await
+    exec_container_build_with(&client, &project_dir, &target, &version, full_args).await
 }
 
 #[cfg(test)]
@@ -452,9 +483,10 @@ mod tests {
 
     #[test]
     fn docker_command_argv_snapshot() {
+        let target = DockerCrossTarget::parse("x86_64-unknown-linux-gnu").unwrap();
         let argv = docker_command(
             "/home/u/proj",
-            "x86_64-unknown-linux-gnu",
+            &target,
             &ContainerSoldrVersion::Pinned("0.8.42".to_string()),
             &[
                 "--release".to_string(),
@@ -477,25 +509,21 @@ mod tests {
             "bash",
             "-lc",
             "pip install --quiet soldr==0.8.42 && soldr toolchain install && \
-             soldr build --target x86_64-unknown-linux-gnu --release -p demo",
+             soldr build --target 'x86_64-unknown-linux-gnu' --release -p demo",
         ];
         assert_eq!(argv, expected);
     }
 
     #[test]
     fn docker_command_latest_fallback() {
-        let argv = docker_command(
-            "/w",
-            "aarch64-unknown-linux-gnu",
-            &ContainerSoldrVersion::Latest,
-            &[],
-        );
-        // Latest => unpinned `soldr`, and --target is always present.
+        let target = DockerCrossTarget::parse("aarch64-unknown-linux-gnu").unwrap();
+        let argv = docker_command("/w", &target, &ContainerSoldrVersion::Latest, &[]);
+        // Latest => unpinned `soldr`, and --target is always present and quoted.
         let inner = argv.last().unwrap();
         assert_eq!(
             inner,
             "pip install --quiet soldr && soldr toolchain install && \
-             soldr build --target aarch64-unknown-linux-gnu"
+             soldr build --target 'aarch64-unknown-linux-gnu'"
         );
         assert!(argv.contains(&"python:3.12-slim-bookworm".to_string()));
     }
@@ -566,10 +594,11 @@ mod tests {
         ]));
         let client = ContainerClient::with_runner(ContainerOptions::default(), Arc::clone(&runner));
         ensure_docker_available_with(&client).await.unwrap();
+        let target = DockerCrossTarget::parse("x86_64-unknown-linux-gnu").unwrap();
         let exit = exec_container_build_with(
             &client,
             "C:\\Users\\dev\\proj",
-            "x86_64-unknown-linux-gnu",
+            &target,
             &ContainerSoldrVersion::Pinned("0.9.70".to_string()),
             &[
                 "build".to_string(),
@@ -600,5 +629,28 @@ mod tests {
         let err = ensure_docker_available_with(&client).await.unwrap_err();
         assert!(err.to_string().contains("Docker Desktop"));
         assert!(err.to_string().contains("SOLDR_NO_DOCKER_CROSS=1"));
+    }
+
+    #[test]
+    fn docker_run_spec_rejects_shell_injection_in_target() {
+        assert!(
+            DockerCrossTarget::parse("x86_64-unknown-linux-gnu; touch /tmp/pwn").is_err(),
+            "DockerCrossTarget must reject shell-injected targets"
+        );
+        assert!(
+            DockerCrossTarget::parse("$(id)").is_err(),
+            "DockerCrossTarget must reject command substitution"
+        );
+        assert!(
+            DockerCrossTarget::parse("x86_64-unknown-linux-musl").is_err(),
+            "DockerCrossTarget must reject non-GNU targets"
+        );
+        let floored = DockerCrossTarget::parse("x86_64-unknown-linux-gnu.2.17").unwrap();
+        let argv = docker_command("/w", &floored, &ContainerSoldrVersion::Latest, &[]);
+        assert_eq!(
+            argv.last().unwrap(),
+            "pip install --quiet soldr && soldr toolchain install && \
+             soldr build --target 'x86_64-unknown-linux-gnu.2.17'"
+        );
     }
 }

@@ -17,7 +17,7 @@ use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
-use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths};
+use crate::core::{Arch, Env, InstallerWatchdogConfig, Os, SoldrError, SoldrPaths, TargetTriple};
 
 pub const RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR: &str = "SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS";
 
@@ -95,41 +95,36 @@ pub async fn run(
     }
 
     // Preparation fetches each target's independent assets concurrently.
-    match attrs.os {
-        TargetOs::Windows => match attrs.abi {
-            Some(TargetAbi::Msvc) => {
-                eprintln!("soldr prepare: dispatch=blessed-msvc");
-                let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
-                if let Some((_, cache_dir)) = prep
-                    .env
-                    .iter()
-                    .find(|(key, _)| key == crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR)
-                {
-                    eprintln!("soldr prepare: xwin cache at {cache_dir}");
-                }
-                apply_blessed_prep_env(
-                    github_env_path,
-                    &prep,
-                    &TargetScope::for_current_host(&attrs.triple),
-                )?;
+    match (attrs.target.os, attrs.target.env) {
+        (Os::Windows, Env::Msvc) => {
+            eprintln!("soldr prepare: dispatch=blessed-msvc");
+            let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
+            if let Some((_, cache_dir)) = prep
+                .env
+                .iter()
+                .find(|(key, _)| key == crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR)
+            {
+                eprintln!("soldr prepare: xwin cache at {cache_dir}");
             }
-            Some(TargetAbi::Gnu) => {
-                eprintln!("soldr prepare: dispatch=mingw-w64-gcc+syslibs");
-                let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
-                if let Some((_, root)) =
-                    prep.env.iter().find(|(key, _)| key == "MINGW_W64_GCC_ROOT")
-                {
-                    eprintln!("soldr prepare: MinGW-w64 GCC at {root}");
-                }
-                apply_blessed_prep_env(
-                    github_env_path,
-                    &prep,
-                    &TargetScope::for_current_host(&attrs.triple),
-                )?;
+            apply_blessed_prep_env(
+                github_env_path,
+                &prep,
+                &TargetScope::for_current_host_triple(attrs.target),
+            )?;
+        }
+        (Os::Windows, Env::Gnu) => {
+            eprintln!("soldr prepare: dispatch=mingw-w64-gcc+syslibs");
+            let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
+            if let Some((_, root)) = prep.env.iter().find(|(key, _)| key == "MINGW_W64_GCC_ROOT") {
+                eprintln!("soldr prepare: MinGW-w64 GCC at {root}");
             }
-            _ => unreachable!("classify_target rejects Windows without a supported ABI"),
-        },
-        TargetOs::Darwin => {
+            apply_blessed_prep_env(
+                github_env_path,
+                &prep,
+                &TargetScope::for_current_host_triple(attrs.target),
+            )?;
+        }
+        (Os::MacOs, _) => {
             // Darwin prepare must export the same target-scoped clang,
             // SDK, linker, LLVM, and cmake/ninja env as `soldr build`.
             // Deferred cook runs before the final build step in CI, so
@@ -145,17 +140,20 @@ pub async fn run(
             apply_blessed_prep_env(
                 github_env_path,
                 &prep,
-                &TargetScope::for_current_host(&attrs.triple),
+                &TargetScope::for_current_host_triple(attrs.target),
             )?;
         }
-        TargetOs::Linux => {
+        (Os::Linux, _) => {
             eprintln!("soldr prepare: dispatch=blessed-linux");
             let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
             apply_blessed_prep_env(
                 github_env_path,
                 &prep,
-                &TargetScope::for_current_host(&attrs.triple),
+                &TargetScope::for_current_host_triple(attrs.target),
             )?;
+        }
+        (Os::Windows, Env::Musl | Env::None) => {
+            unreachable!("classify_target rejects Windows without a supported ABI")
         }
     }
 
@@ -163,7 +161,7 @@ pub async fn run(
     // can plug into `actions/cache@v4`'s save step. Subsequent CI runs
     // pass the same path to `--restore` and skip the live downloads.
     if let Some(archive) = save.as_deref() {
-        let outcome = save_prepare_state(archive, &paths, &target)?;
+        let outcome = save_prepare_state(archive, &paths, attrs.target)?;
         eprintln!("{}", outcome.report(archive));
     }
 
@@ -222,40 +220,10 @@ pub(crate) struct RestoreEntry {
     pub(crate) present: bool,
 }
 
-/// CPU architecture tag in a Rust target triple. Restricted to the
-/// arches soldr's cross-compile bootstrap supports; anything else
-/// causes `classify_target` to ERROR rather than falling through
-/// to a no-op dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetArch {
-    X86_64,
-    Aarch64,
-}
-
-/// OS family in a Rust target triple. Limited to the cross-compile
-/// destinations soldr supports today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetOs {
-    Windows,
-    Darwin,
-    Linux,
-}
-
-/// ABI suffix in a Rust target triple. `None` for darwin (no ABI
-/// suffix in apple triples). `Msvc`/`Gnu`/`Musl` for the rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetAbi {
-    Msvc,
-    Gnu,
-    Musl,
-}
-
 /// Result of classifying a Rust target triple into the soldr
-/// bootstrap dispatch attributes. Replaces the ad-hoc
-/// `target.ends_with("...")` checks with a single source-of-truth
-/// classifier — every consumer (the dispatch in `run()`, the
-/// restore-audit's `expected_state_paths`, future per-target cache
-/// namespacing) reads off the same struct.
+/// bootstrap dispatch attributes. Delegates platform identity to
+/// [`TargetTriple`] while keeping fuzzy typo suggestions for
+/// unrecognized inputs.
 ///
 /// `classify_target` ERRORs on unknown triples rather than silently
 /// returning an empty attribute set, so a typo in CI YAML surfaces
@@ -263,11 +231,11 @@ pub enum TargetAbi {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct TargetAttrs {
-    /// The canonical triple as supplied.
+    /// Canonical parsed target triple (source of truth for dispatch).
+    pub target: TargetTriple,
+    /// The canonical triple as supplied. Retained as `String` until
+    /// `LEGACY_BARE_FIELD_ALLOWLIST` in `dylints/` drains `TargetAttrs` (#5753).
     pub triple: String,
-    pub arch: TargetArch,
-    pub os: TargetOs,
-    pub abi: Option<TargetAbi>,
     /// Needs Zig on PATH for a retained legacy preparation path. True for
     /// Darwin and musl; GNU Linux uses its catalogue-backed toolchain.
     pub needs_zig: bool,
@@ -287,29 +255,37 @@ pub struct TargetAttrs {
     pub needs_apple_sdk: bool,
 }
 
+impl TargetAttrs {
+    fn from_target_triple(target: TargetTriple, supplied: &str) -> Self {
+        Self {
+            target,
+            triple: supplied.to_string(),
+            needs_zig: target.is_darwin(),
+            needs_xwin_cache: target.is_windows_msvc(),
+            needs_llvm_toolchain: target.is_windows_msvc(),
+            needs_mingw_w64_gcc: target == TargetTriple::X86_64_PC_WINDOWS_GNU,
+            needs_apple_sdk: target.is_darwin(),
+        }
+    }
+}
+
 /// Registry of known arch tokens. The classifier scores user input
 /// against every entry and picks the best match — so adding a new
-/// alias (e.g. `("x86_AMD", TargetArch::X86_64)`) automatically
+/// alias (e.g. `("x86_AMD", Arch::X86_64)`) automatically
 /// works without changing the matching logic. Order doesn't matter;
 /// scoring is symmetric.
-pub const KNOWN_ARCHES: &[(&str, TargetArch)] = &[
-    ("x86_64", TargetArch::X86_64),
-    ("aarch64", TargetArch::Aarch64),
-];
+pub const KNOWN_ARCHES: &[(&str, Arch)] = &[("x86_64", Arch::X86_64), ("aarch64", Arch::Aarch64)];
 
 /// Registry of known OS tokens. See `KNOWN_ARCHES`.
-pub const KNOWN_OSES: &[(&str, TargetOs)] = &[
-    ("windows", TargetOs::Windows),
-    ("darwin", TargetOs::Darwin),
-    ("linux", TargetOs::Linux),
+pub const KNOWN_OSES: &[(&str, Os)] = &[
+    ("windows", Os::Windows),
+    ("darwin", Os::MacOs),
+    ("linux", Os::Linux),
 ];
 
 /// Registry of known ABI tokens. See `KNOWN_ARCHES`.
-pub const KNOWN_ABIS: &[(&str, TargetAbi)] = &[
-    ("msvc", TargetAbi::Msvc),
-    ("gnu", TargetAbi::Gnu),
-    ("musl", TargetAbi::Musl),
-];
+pub const KNOWN_ABIS: &[(&str, Env)] =
+    &[("msvc", Env::Msvc), ("gnu", Env::Gnu), ("musl", Env::Musl)];
 
 /// Minimum fuzzy score (0.0–1.0) for a token to be accepted as a
 /// match. Exact matches score 1.0; case-insensitive exact 0.99; so
@@ -403,8 +379,21 @@ pub fn best_match<T: Copy>(
 /// score above `FUZZY_MATCH_THRESHOLD` against any registry entry
 /// surface as a hard error naming the closest candidate.
 pub fn classify_target(triple: &str) -> Result<TargetAttrs, SoldrError> {
+    // Fast path: canonical triples parse directly through `TargetTriple`.
+    let lower = triple.to_ascii_lowercase();
+    if let Ok(parsed) = TargetTriple::from_triple(&lower) {
+        if parsed == TargetTriple::AARCH64_PC_WINDOWS_GNU {
+            return Err(SoldrError::Other(format!(
+                "soldr prepare: unsupported Windows GNU target `{triple}` \
+                 (first-class MinGW provisioning currently supports only x86_64-pc-windows-gnu)"
+            )));
+        }
+        return Ok(TargetAttrs::from_target_triple(parsed, triple));
+    }
+
     // Tokenize on `-`. Accept `<arch>-<vendor>-<os>` (3 parts, darwin)
-    // and `<arch>-<vendor>-<os>-<abi>` (4 parts, windows/linux).
+    // and `<arch>-<vendor>-<os>-<abi>` (4 parts, windows/linux) so typos
+    // surface the closest registered component.
     let parts: Vec<&str> = triple.split('-').collect();
     if parts.len() < 3 || parts.len() > 4 {
         return Err(SoldrError::Other(format!(
@@ -423,9 +412,9 @@ pub fn classify_target(triple: &str) -> Result<TargetAttrs, SoldrError> {
     // list — UWP, Windows 7, Unikraft, etc. are real targets we
     // don't support.
     let expected_vendor = match os {
-        TargetOs::Windows => "pc",
-        TargetOs::Darwin => "apple",
-        TargetOs::Linux => "unknown",
+        Os::Windows => "pc",
+        Os::MacOs => "apple",
+        Os::Linux => "unknown",
     };
     if !vendor.eq_ignore_ascii_case(expected_vendor) {
         return Err(SoldrError::Other(format!(
@@ -440,19 +429,20 @@ pub fn classify_target(triple: &str) -> Result<TargetAttrs, SoldrError> {
     // Shape constraint: darwin has no ABI suffix, windows/linux require
     // one. Reject mismatches here — fuzzy matching can't catch
     // cross-component invariants.
-    match (os, abi) {
-        (TargetOs::Darwin, Some(_)) => {
+    let env = match (os, abi) {
+        (Os::MacOs, Some(_)) => {
             return Err(SoldrError::Other(format!(
                 "soldr prepare: `*-apple-darwin` triples take no ABI suffix; got `{triple}`"
             )));
         }
-        (TargetOs::Windows, None) | (TargetOs::Linux, None) => {
+        (Os::MacOs, None) => Env::None,
+        (Os::Windows, None) | (Os::Linux, None) => {
             return Err(SoldrError::Other(format!(
                 "soldr prepare: `{}` triples require an ABI suffix; got `{triple}`",
                 match os {
-                    TargetOs::Windows => "windows",
-                    TargetOs::Linux => "linux",
-                    TargetOs::Darwin => unreachable!(),
+                    Os::Windows => "windows",
+                    Os::Linux => "linux",
+                    Os::MacOs => unreachable!(),
                 }
             )));
         }
@@ -460,34 +450,24 @@ pub fn classify_target(triple: &str) -> Result<TargetAttrs, SoldrError> {
         // supported for x86_64 only today; other Windows GNU-family
         // triples (aarch64 gnullvm, i686 gnu, etc.) remain explicit
         // follow-ups rather than silently accepting a no-op.
-        (TargetOs::Windows, Some(TargetAbi::Musl)) | (TargetOs::Linux, Some(TargetAbi::Msvc)) => {
+        (Os::Windows, Some(Env::Musl)) | (Os::Linux, Some(Env::Msvc)) => {
             return Err(SoldrError::Other(format!(
                 "soldr prepare: unsupported os/abi combination in `{triple}` \
                  (supported: windows-msvc, x86_64 windows-gnu, darwin, linux-gnu, linux-musl)"
             )));
         }
-        (TargetOs::Windows, Some(TargetAbi::Gnu)) if arch != TargetArch::X86_64 => {
+        (Os::Windows, Some(Env::Gnu)) if arch != Arch::X86_64 => {
             return Err(SoldrError::Other(format!(
                 "soldr prepare: unsupported Windows GNU target `{triple}` \
                  (first-class MinGW provisioning currently supports only x86_64-pc-windows-gnu)"
             )));
         }
-        _ => {}
-    }
-    Ok(TargetAttrs {
-        triple: triple.to_string(),
-        arch,
-        os,
-        abi,
-        needs_zig: matches!(os, TargetOs::Darwin),
-        needs_xwin_cache: matches!((os, abi), (TargetOs::Windows, Some(TargetAbi::Msvc))),
-        needs_llvm_toolchain: matches!((os, abi), (TargetOs::Windows, Some(TargetAbi::Msvc))),
-        needs_mingw_w64_gcc: matches!(
-            (os, abi, arch),
-            (TargetOs::Windows, Some(TargetAbi::Gnu), TargetArch::X86_64)
-        ),
-        needs_apple_sdk: matches!(os, TargetOs::Darwin),
-    })
+        (_, Some(env)) => env,
+    };
+    Ok(TargetAttrs::from_target_triple(
+        TargetTriple { arch, os, env },
+        triple,
+    ))
 }
 
 /// List the on-disk paths that `prepare --target <triple>` is
@@ -515,16 +495,13 @@ pub(crate) fn expected_state_paths(
             present,
         });
     }
-    if matches!(
-        (attrs.os, attrs.abi),
-        (TargetOs::Linux, Some(TargetAbi::Gnu))
-    ) {
-        let Some(target) =
-            crate::fetch::gnu_linux_toolchain::GnuLinuxToolchainTarget::for_triple(&attrs.triple)
-        else {
+    if attrs.target.is_linux_gnu() {
+        let Some(target) = crate::fetch::gnu_linux_toolchain::GnuLinuxToolchainTarget::for_triple(
+            attrs.target.as_str(),
+        ) else {
             return Err(SoldrError::UnsupportedPlatform(format!(
                 "no catalogue-backed GNU/Linux toolchain is available for `{}`",
-                attrs.triple
+                attrs.target
             )));
         };
         let bundle = paths
@@ -548,16 +525,13 @@ pub(crate) fn expected_state_paths(
             path: package,
         });
     }
-    if matches!(
-        (attrs.os, attrs.abi),
-        (TargetOs::Linux, Some(TargetAbi::Musl))
-    ) {
-        let Some(target) =
-            crate::fetch::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(&attrs.triple)
-        else {
+    if attrs.target.is_linux_musl() {
+        let Some(target) = crate::fetch::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(
+            attrs.target.as_str(),
+        ) else {
             return Err(SoldrError::UnsupportedPlatform(format!(
                 "no catalogue-backed musl/Linux toolchain is available for `{}`",
-                attrs.triple
+                attrs.target
             )));
         };
         let bundle = paths
@@ -594,7 +568,7 @@ pub(crate) fn expected_state_paths(
         });
     }
     if attrs.needs_xwin_cache {
-        let xwin_root = blessed_xwin_cache_root(paths, &attrs.triple);
+        let xwin_root = blessed_xwin_cache_root(paths, attrs.target);
         let xwin = xwin_root.join("xwin");
         entries.push(RestoreEntry {
             label: "xwin MSVC CRT + Windows SDK".to_string(),
@@ -661,7 +635,8 @@ pub(crate) fn expected_state_paths(
         });
     }
     if attrs.needs_apple_sdk {
-        let selection = crate::fetch::apple_sdk::resolve_apple_sdk_selection(Some(&attrs.triple));
+        let selection =
+            crate::fetch::apple_sdk::resolve_apple_sdk_selection(Some(attrs.target.as_str()));
         let sdk = crate::fetch::apple_sdk::install_dir_for_selection(paths, &selection);
         let sdk_dir = crate::fetch::apple_sdk::sdk_dir_for_selection(paths, &selection);
         entries.push(RestoreEntry {
@@ -686,11 +661,11 @@ fn reld_selected_for_restore_report(paths: &SoldrPaths) -> Result<bool, SoldrErr
     Ok(selection.needs_reld())
 }
 
-pub(crate) fn blessed_xwin_cache_root(paths: &SoldrPaths, target: &str) -> PathBuf {
+pub(crate) fn blessed_xwin_cache_root(paths: &SoldrPaths, target: TargetTriple) -> PathBuf {
     paths
         .root
         .join("sdk")
-        .join(target)
+        .join(target.as_str())
         .join("xwin")
         .join(crate::fetch::xwin_cache::MANAGED_XWIN_CACHE_VERSION)
 }
@@ -815,15 +790,13 @@ impl PrepareSaveOutcome {
 pub(crate) fn save_prepare_state(
     archive: &Path,
     paths: &SoldrPaths,
-    target: &str,
+    target: TargetTriple,
 ) -> Result<PrepareSaveOutcome, SoldrError> {
     let roots = prepare_state_roots(paths)?;
     // A GNU prepare archive must be self-contained without also inheriting a
     // previous target's Zig/Apple/MSVC state from the shared Soldr root.
     let syslib_root = paths.bin.join("syslib");
-    let roots: Vec<_> = if crate::core::TargetTriple::parse_ignoring_glibc_floor(target)
-        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
-    {
+    let roots: Vec<_> = if target.is_linux_gnu() {
         // The compiler bundle refers to companion syslib packages such as
         // zlib-ng and CMake through its generated env. Archive the syslib
         // parent as one portable unit, while still excluding sibling Zig.

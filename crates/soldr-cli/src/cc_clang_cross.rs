@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use kernal_api::hash::Sha256Hasher;
 
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 
 #[path = "cc_msvc_driver.rs"]
 mod msvc_driver;
@@ -41,16 +41,23 @@ pub(crate) fn is_foreign_soldr_cc_driver(value: &Path, ours: &Path) -> bool {
 
 /// `CC_<t>` / `CXX_<t>` for a blessed MSVC build from the current process env,
 /// using typed [`crate::core::EnvFamily`] lookups (raw env-access ratchet).
-pub(crate) fn msvc_compiler_env_from_process(target: &str, driver: &Path) -> Vec<(String, String)> {
+pub(crate) fn msvc_compiler_env_from_process(
+    target: TargetTriple,
+    driver: &Path,
+) -> Vec<(String, String)> {
+    let target_str = target.as_str();
     let mut table = std::collections::HashMap::new();
     for family in [crate::core::EnvFamily::Cc, crate::core::EnvFamily::Cxx] {
-        for key in [family.target(target), family.target_underscored(target)] {
+        for key in [
+            family.target(target_str),
+            family.target_underscored(target_str),
+        ] {
             if let Some(value) = key.get_os() {
                 table.insert(key.name().to_owned(), value);
             }
         }
     }
-    msvc_compiler_env(target, driver, |name| table.get(name).cloned())
+    msvc_compiler_env(target_str, driver, |name| table.get(name).cloned())
 }
 
 /// `CC_<t>` / `CXX_<t>` for a blessed MSVC build whose driver is `driver`.
@@ -113,9 +120,12 @@ pub(crate) struct ClangCross {
     pub rc: Option<PathBuf>,
 }
 
+pub(crate) fn handles_target_triple(target: TargetTriple) -> bool {
+    target.is_darwin() || target.is_windows_msvc()
+}
+
 pub(crate) fn handles_target(target: &str) -> bool {
-    crate::core::TargetTriple::from_triple(target)
-        .is_ok_and(|t| t.is_darwin() || t.is_windows_msvc())
+    TargetTriple::from_triple(target).is_ok_and(handles_target_triple)
 }
 
 /// The flags a target's driver shim carries.
@@ -139,15 +149,28 @@ pub(crate) struct ClSpec {
 }
 
 pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCross, SoldrError> {
+    let parsed = TargetTriple::from_triple(target)?;
+    prepare_triple(paths, parsed).await
+}
+
+pub(crate) async fn prepare_triple(
+    paths: &SoldrPaths,
+    target: TargetTriple,
+) -> Result<ClangCross, SoldrError> {
+    if !handles_target_triple(target) {
+        return Err(SoldrError::UnsupportedPlatform(format!(
+            "soldr C/C++ clang cross-driver supports only Apple Darwin and Windows MSVC targets, got `{target}`"
+        )));
+    }
     let bin_dir = crate::fetch::ensure_llvm_toolchain(paths).await?;
-    let parsed = crate::core::TargetTriple::from_triple(target).ok();
-    let (sysroot, spec, ar) = if parsed.is_some_and(crate::core::TargetTriple::is_darwin) {
-        let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target)).await?;
+    let (sysroot, spec, ar) = if target.is_darwin() {
+        let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target.as_str())).await?;
         let spec = apple_spec(target, &sdk);
         (sdk, spec, "llvm-ar")
     } else {
-        let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target).await?;
-        let resource = crate::fetch::msvc_resources::ensure(paths, &bin_dir, target).await?;
+        let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target.as_str()).await?;
+        let resource =
+            crate::fetch::msvc_resources::ensure(paths, &bin_dir, target.as_str()).await?;
         let spec = msvc_spec(target, &xwin, &resource)?;
         (xwin.into_path_buf(), spec, "llvm-lib")
     };
@@ -161,8 +184,7 @@ pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCro
         )));
     }
     let rc = bin_dir.join(crate::platform::executable::name::native("llvm-rc"));
-    let rc = (parsed.is_some_and(crate::core::TargetTriple::is_windows_msvc) && rc.is_file())
-        .then_some(rc);
+    let rc = (target.is_windows_msvc() && rc.is_file()).then_some(rc);
     Ok(ClangCross {
         linker: cc.clone(),
         cc,
@@ -174,7 +196,7 @@ pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCro
     })
 }
 
-pub(crate) fn apple_spec(target: &str, sdk: &Path) -> DriverSpec {
+pub(crate) fn apple_spec(target: TargetTriple, sdk: &Path) -> DriverSpec {
     let clang_target = crate::blessed_build::darwin_arch::clang_target(target);
     let min_os = crate::blessed_build::darwin_arch::deployment_target(target);
     DriverSpec {
@@ -191,7 +213,7 @@ pub(crate) fn apple_spec(target: &str, sdk: &Path) -> DriverSpec {
 }
 
 pub(crate) fn msvc_spec(
-    target: &str,
+    target: TargetTriple,
     xwin: &crate::core::BundleLocation,
     resource: &Path,
 ) -> Result<DriverSpec, SoldrError> {
@@ -236,9 +258,7 @@ pub(crate) fn msvc_spec(
             config.extend(["$-Xlinker".into(), config_quote(&format!("${flag}"))]);
         }
     }
-    if crate::core::TargetTriple::from_triple(target).ok()
-        == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
-    {
+    if target == TargetTriple::X86_64_PC_WINDOWS_MSVC {
         config_lines.push("--rtlib=compiler-rt".into());
         cl_config.push("-rtlib=compiler-rt".into());
         // CMake's Windows-Clang GNU link rule uses -nostdlib, suppressing
@@ -296,10 +316,11 @@ pub(crate) fn msvc_spec(
 
 fn write_drivers(
     paths: &SoldrPaths,
-    target: &str,
+    target: TargetTriple,
     bin_dir: &Path,
     spec: &DriverSpec,
 ) -> Result<(PathBuf, PathBuf), SoldrError> {
+    let target_str = target.as_str();
     let clang = bin_dir.join(crate::platform::executable::name::native("clang"));
     let clangxx = bin_dir.join(crate::platform::executable::name::native("clang++"));
     for tool in [&clang, &clangxx] {
@@ -322,7 +343,7 @@ fn write_drivers(
         .bin
         .join("cc-driver")
         .join(DRIVER_FORMAT_VERSION)
-        .join(target)
+        .join(target_str)
         .join(&digest[..16]);
     let suffix = crate::platform::executable::name::script_suffix();
     let cc = dir.join(format!("{target}-clang{suffix}"));
@@ -392,7 +413,7 @@ fn write_msvc_tools(
     bin: &Path,
     staged: &Path,
     cc: &Path,
-    target: &str,
+    target: TargetTriple,
     linker_args: &[String],
 ) -> Result<(), SoldrError> {
     let suffix = crate::platform::executable::name::script_suffix();
@@ -403,7 +424,7 @@ fn write_msvc_tools(
     )?;
     std::fs::write(
         staged.join("windows-runtime.json"),
-        msvc_runtime_policy(target),
+        msvc_runtime_policy(target.as_str()),
     )?;
     // CMake's MSVC frontend invokes a linker directly. Give that separate
     // stage the same SDK and builtins without relying on an ambient LIB.

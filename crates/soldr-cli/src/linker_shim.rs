@@ -14,7 +14,8 @@ use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::linker::{target_kind, LinkerInjection, TargetKind};
+use crate::core::TargetTriple;
+use crate::linker::{target_uses_clang_driver, LinkerInjection};
 
 pub(crate) mod rustc_lld;
 
@@ -153,7 +154,7 @@ fn write_linker_shim(
 /// The clang driver argument that a shim would carry, or `None` when this
 /// target/injection needs no shim.
 fn shim_driver_arg<'a>(target: &str, injection: &'a LinkerInjection) -> Option<&'a str> {
-    if !matches!(target_kind(target), TargetKind::Linux | TargetKind::Apple)
+    if !TargetTriple::parse_ignoring_glibc_floor(target).is_ok_and(target_uses_clang_driver)
         || injection.linker.as_deref() != Some("clang")
     {
         return None;
