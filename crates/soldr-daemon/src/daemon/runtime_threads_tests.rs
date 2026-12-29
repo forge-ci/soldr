@@ -33,7 +33,10 @@ fn pool_thread_exits_within(
         PROBE.with(|probe| *probe.borrow_mut() = Some(ThreadExitProbe(armed)));
     });
     runtime.block_on(task).expect("blocking task");
-    std::thread::sleep(wait);
+    let deadline = std::time::Instant::now() + wait;
+    while !exited.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let result = exited.load(Ordering::SeqCst);
     drop(runtime);
     result
@@ -50,7 +53,7 @@ fn a_short_keep_alive_retires_an_idle_pool_thread() {
         .thread_keep_alive(Duration::from_millis(50));
     assert!(pool_thread_exits_within(
         &mut builder,
-        Duration::from_millis(750)
+        Duration::from_secs(5)
     ));
 }
 

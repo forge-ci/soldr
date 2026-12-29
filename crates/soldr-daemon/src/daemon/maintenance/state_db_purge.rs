@@ -81,7 +81,7 @@ pub(super) fn run_idle_state_db_purge(
     }
     let should_yield = || {
         shutdown.is_requested()
-            || crate::daemon::inflight_compiles::count() > 0
+            || crate::daemon::inflight_compiles::count_for_root(&paths.root) > 0
             || crate::cache_lib::build_active::any_waiting(paths)
     };
     if should_yield() {
@@ -452,5 +452,76 @@ mod tests {
                     .expect("shutdown");
             }
         });
+    }
+
+    #[test]
+    fn idle_purge_yields_only_for_inflight_compiles_in_its_own_root() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = SoldrPaths::with_root(dir.path().join("owned"));
+        let other_root = dir.path().join("other");
+        std::fs::create_dir_all(&paths.root).expect("root");
+        let builds_path = crate::cache_lib::builds_db_path(&paths);
+        let events_path = crate::cache_lib::events_db_path(&paths);
+        {
+            let events_db = open_events_db(&events_path).expect("open events");
+            append_event_in(
+                &events_db,
+                &Event {
+                    ts_ms: 1_000,
+                    session_id: Some(1),
+                    kind: EventKind::CompileEnd,
+                    crate_name: Some("crate_0".into()),
+                    duration_us: Some(500),
+                    target_dir: Some("/work/target".into()),
+                    exit_code: Some(0),
+                },
+            )
+            .expect("seed old event");
+        }
+
+        let shutdown = ShutdownSignal::default();
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60 * 60 * 24 * 365);
+
+        // An in-flight compile in the SAME root must pause idle purge.
+        let same_root_guard = crate::daemon::inflight_compiles::register_for_root(
+            paths.root.clone(),
+            Some("same-root/1".into()),
+            None,
+        );
+        let paused = run_idle_state_db_purge(
+            &paths,
+            &DbPath::<BuildsDomain>::new(builds_path.clone()),
+            MaintenanceKind::Full,
+            now,
+            false,
+            &shutdown,
+        );
+        assert_eq!(
+            paused.items_removed, 0,
+            "same-root compile must yield purge"
+        );
+        drop(same_root_guard);
+
+        // Compiles in another root or unscoped test guards must NOT block purge.
+        let _other_root_guard = crate::daemon::inflight_compiles::register_for_root(
+            other_root,
+            Some("other-root/1".into()),
+            None,
+        );
+        let _unscoped_guard =
+            crate::daemon::inflight_compiles::register(Some("unscoped/1".into()), None);
+        let purged = run_idle_state_db_purge(
+            &paths,
+            &DbPath::<BuildsDomain>::new(builds_path),
+            MaintenanceKind::Full,
+            now,
+            false,
+            &shutdown,
+        );
+        assert_eq!(purged.error, None, "{purged:?}");
+        assert_eq!(
+            purged.items_removed, 1,
+            "unrelated in-flight compiles must not block purge of another root"
+        );
     }
 }

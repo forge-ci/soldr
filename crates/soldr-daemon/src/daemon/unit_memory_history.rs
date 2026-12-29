@@ -157,7 +157,7 @@ impl UnitMemoryHistory {
     /// [`Self::start`] with `hook` run before every store write, so a test
     /// can stall the disk (soldr#5252).
     #[cfg(test)]
-    fn start_with_write_hook(kv_dir: PathBuf, hook: WriteHook) -> Self {
+    pub(crate) fn start_with_write_hook(kv_dir: PathBuf, hook: WriteHook) -> Self {
         let mut owner = KvOwner::new(kv_dir);
         owner.write_hook = Some(hook);
         Self::spawn(owner)
@@ -282,7 +282,7 @@ impl UnitMemoryHistory {
 }
 
 #[cfg(test)]
-type WriteHook = Box<dyn FnMut() + Send>;
+pub(crate) type WriteHook = Box<dyn FnMut() + Send>;
 
 struct KvOwner {
     dir: PathBuf,

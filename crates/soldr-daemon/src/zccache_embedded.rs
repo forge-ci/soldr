@@ -65,6 +65,7 @@ pub struct SoldrZccacheService {
     shutdown_gate: CompileShutdownGate,
     compile_admission: Arc<crate::resident_compile_admission::ResidentCompileAdmission>,
     identity: HostIdentity,
+    owning_root: PathBuf,
     cache_root: PathBuf,
     disk_policy: EmbeddedDiskPolicy,
     applied_jobs: crate::core::jobs::ResolvedJobs,
@@ -347,6 +348,7 @@ impl SoldrZccacheService {
             shutdown_gate: CompileShutdownGate::default(),
             compile_admission,
             identity,
+            owning_root: paths.root.clone(),
             cache_root,
             disk_policy,
             applied_jobs: resolved_jobs,
@@ -527,7 +529,8 @@ impl SoldrZccacheService {
         // needs the per-process picture beside them -- and the only place
         // that knows a compile is running is the scope that awaits it. The
         // guard deregisters on drop, including on the `?` error path below.
-        let _inflight = crate::daemon::inflight_compiles::register(
+        let _inflight = crate::daemon::inflight_compiles::register_for_root(
+            self.owning_root.clone(),
             crate::memory_estimate::unit_key(&req.args),
             crate::amalgamation::rust_crate_name(&req.args).map(str::to_string),
         );
