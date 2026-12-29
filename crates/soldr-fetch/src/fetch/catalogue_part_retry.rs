@@ -4,11 +4,50 @@
 
 use std::time::Duration;
 
+use super::super::catalogue_lookup::{
+    CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT, MANIFEST_FETCH_TIMEOUT,
+};
 use crate::core::SoldrError;
 use crate::fetch::retry;
 
 /// Most one part may spend paused. Transfer time does not count against it.
 const PART_PAUSE_BUDGET: Duration = Duration::from_secs(150);
+
+const _: () = assert!(
+    CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT.as_nanos() < MANIFEST_FETCH_TIMEOUT.as_nanos()
+);
+
+/// Per-attempt response-header timeout schedule for catalogue part downloads
+/// (soldr#5858). Attempt 1 uses `first_attempt` to fail over quickly from a
+/// blackholed CDN edge; retries (`>= 2`) escalate to `retry_attempt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PartHeaderTimeouts {
+    pub(super) first_attempt: Duration,
+    pub(super) retry_attempt: Duration,
+}
+
+impl PartHeaderTimeouts {
+    pub(super) const DEFAULT: Self = Self {
+        first_attempt: CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT,
+        retry_attempt: MANIFEST_FETCH_TIMEOUT,
+    };
+
+    /// Header timeout for 1-based `attempt`.
+    pub(super) const fn for_attempt(self, attempt: u32) -> Duration {
+        if attempt <= 1 {
+            self.first_attempt
+        } else {
+            self.retry_attempt
+        }
+    }
+}
+
+/// Production response-header timeout for 1-based `attempt` of a catalogue
+/// part download.
+#[cfg(test)]
+pub(super) const fn header_timeout(attempt: u32) -> Duration {
+    PartHeaderTimeouts::DEFAULT.for_attempt(attempt)
+}
 
 pub(crate) type PartSleep = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 

@@ -428,13 +428,30 @@ pub(crate) async fn materialize_catalogue_parts(
     cache: &Path,
     parts: &[Part],
 ) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
-    materialize_catalogue_parts_on(cache, parts, Arc::new(part_retry::TokioClock)).await
+    materialize_catalogue_parts_with(
+        cache,
+        parts,
+        Arc::new(part_retry::TokioClock),
+        part_retry::PartHeaderTimeouts::DEFAULT,
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn materialize_catalogue_parts_on(
     cache: &Path,
     parts: &[Part],
     clock: Arc<dyn PartClock>,
+) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
+    materialize_catalogue_parts_with(cache, parts, clock, part_retry::PartHeaderTimeouts::DEFAULT)
+        .await
+}
+
+async fn materialize_catalogue_parts_with(
+    cache: &Path,
+    parts: &[Part],
+    clock: Arc<dyn PartClock>,
+    header_timeouts: part_retry::PartHeaderTimeouts,
 ) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
     let origin = multipart_origin(parts);
     let coordinator = part_coordinator();
@@ -453,12 +470,14 @@ async fn materialize_catalogue_parts_on(
             let Some(index) = ready.pop_front() else {
                 break;
             };
+            let header_timeout = header_timeouts.for_attempt(attempts[index] + 1);
             let cache = cache.to_owned();
             let part = parts[index].clone();
             let job = Arc::clone(&job);
             inflight.spawn(async move {
                 let admission = job.coordinator.acquire(job.id).await;
-                let result = materialize_catalogue_part(&cache, &part).await;
+                let result =
+                    materialize_catalogue_part_with_timeout(&cache, &part, header_timeout).await;
                 drop(admission);
                 PartTask::Fetched(index, result)
             });
@@ -542,9 +561,18 @@ fn catalogue_cache_root(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     Ok(root)
 }
 
+#[cfg(test)]
 pub(crate) async fn materialize_catalogue_part(
     cache: &Path,
     part: &Part,
+) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
+    materialize_catalogue_part_with_timeout(cache, part, part_retry::header_timeout(1)).await
+}
+
+async fn materialize_catalogue_part_with_timeout(
+    cache: &Path,
+    part: &Part,
+    header_timeout: Duration,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let object = cache.join("parts").join(&part.sha256);
     if let Some(asset) = cached_asset(&object, &part.sha256, part.size_bytes)? {
@@ -554,7 +582,8 @@ pub(crate) async fn materialize_catalogue_part(
     if let Some(asset) = cached_asset(&object, &part.sha256, part.size_bytes)? {
         return Ok(asset);
     }
-    let downloaded = download_part_from_mirrors(&part.urls, &object, part.size_bytes).await?;
+    let downloaded =
+        download_part_from_mirrors(&part.urls, &object, part.size_bytes, header_timeout).await?;
     if downloaded.sha256() != part.sha256 || downloaded.bytes() != part.size_bytes {
         let via = match super::stream_download::download_mirror::configured_mirror() {
             Ok(Some(mirror)) => format!(" (served via SOLDR_DOWNLOAD_MIRROR {mirror})"),
@@ -588,10 +617,13 @@ pub(crate) async fn download_part_from_mirrors(
     urls: &[String],
     object: &Path,
     expected_bytes: u64,
+    header_timeout: Duration,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let mut last = None;
     for url in urls {
-        match download_catalogue_part(url, object, expected_bytes).await {
+        match download_catalogue_part_with_timeout(url, object, expected_bytes, header_timeout)
+            .await
+        {
             Ok(asset) => return Ok(asset),
             Err(error) => last = Some(error),
         }
@@ -763,10 +795,21 @@ async fn download_catalogue_asset_once(
     Ok(asset)
 }
 
+#[cfg(test)]
 pub(super) async fn download_catalogue_part(
     url: &str,
     object: &Path,
     expected_bytes: u64,
+) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
+    download_catalogue_part_with_timeout(url, object, expected_bytes, part_retry::header_timeout(1))
+        .await
+}
+
+async fn download_catalogue_part_with_timeout(
+    url: &str,
+    object: &Path,
+    expected_bytes: u64,
+    header_timeout: Duration,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let safe_url = super::stream_download::safe_asset_url(url);
     let partial = object.with_extension("partial");
@@ -776,7 +819,15 @@ pub(super) async fn download_catalogue_part(
         // The first tail request is itself the capability probe.  Nothing is
         // appended or persisted as Range-capable until its exact 206 evidence
         // has been checked in `download_catalogue_part_tail`.
-        match download_catalogue_part_tail(url, &partial, &capability, prefix, expected_bytes).await
+        match download_catalogue_part_tail(
+            url,
+            &partial,
+            &capability,
+            prefix,
+            expected_bytes,
+            header_timeout,
+        )
+        .await
         {
             Ok(downloaded) => return Ok(downloaded),
             Err(TailFailure::Retry(error)) => return Err(error),
@@ -796,7 +847,7 @@ pub(super) async fn download_catalogue_part(
         .write(true)
         .truncate(true)
         .open(&partial)?;
-    let (response, shared) = request_catalogue_part(url, sha256).await?;
+    let (response, shared) = request_catalogue_part(url, sha256, header_timeout).await?;
     if shared {
         drop(file);
         let _ = std::fs::remove_file(&partial);
@@ -826,6 +877,7 @@ pub(super) async fn download_catalogue_part(
 async fn request_catalogue_part(
     url: &str,
     sha256: Option<&str>,
+    header_timeout: Duration,
 ) -> Result<(kernal_api::http::Response, bool), SoldrError> {
     let client = super::stream_download::asset_http_client_no_redirect("catalogue part download")?;
     let mut request =
@@ -833,7 +885,7 @@ async fn request_catalogue_part(
     if let Some(sha256) = sha256 {
         request = request.mirror_sha256(sha256);
     }
-    send_asset_request_with_source(request, url, MANIFEST_FETCH_TIMEOUT).await
+    send_asset_request_with_source(request, url, header_timeout).await
 }
 
 pub(crate) enum TailFailure {
@@ -847,6 +899,7 @@ pub(crate) async fn download_catalogue_part_tail(
     capability: &Path,
     start: u64,
     expected_bytes: u64,
+    header_timeout: Duration,
 ) -> Result<super::stream_download::DownloadedAsset, TailFailure> {
     if start >= expected_bytes {
         return Err(TailFailure::RestartWhole);
@@ -860,7 +913,7 @@ pub(crate) async fn download_catalogue_part_tail(
             .header("accept-encoding", "identity")
             .header("range", format!("bytes={start}-{end}")),
         url,
-        MANIFEST_FETCH_TIMEOUT,
+        header_timeout,
     )
     .await
     .map_err(TailFailure::Retry)?;
