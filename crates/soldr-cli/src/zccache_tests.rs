@@ -288,33 +288,26 @@ fn probe_is_not_invoked_when_an_explicit_non_auto_mode_wins() {
 }
 
 #[test]
-fn delivery_capability_conversion_matches_zccache_mode() {
+fn target_delivery_capability_conversion_matches_zccache_mode_and_never_emits_link() {
     use crate::core::materialization_mode::ZccacheMode;
-    use crate::platform::fs::delivery_probe::DeliveryCapability;
+    use crate::platform::fs::delivery_probe::TargetDeliveryCapability;
     assert_eq!(
-        delivery_capability_to_mode(DeliveryCapability::Reflink),
+        target_delivery_capability_to_mode(TargetDeliveryCapability::Reflink),
         ZccacheMode::Reflink
     );
     assert_eq!(
-        delivery_capability_to_mode(DeliveryCapability::Link),
-        ZccacheMode::Copy,
-        "soldr#4219: a hardlink-capable pair must not inject LINK"
-    );
-    assert_eq!(
-        delivery_capability_to_mode(DeliveryCapability::Copy),
+        target_delivery_capability_to_mode(TargetDeliveryCapability::Copy),
         ZccacheMode::Copy
     );
 }
 
-/// soldr#4219: on a hardlink-capable, non-reflink volume (ext4) soldr used
-/// to inject `ZCCACHE_MODE=LINK`, so a cache hit left a read-only hardlink
-/// into the shared store in `target/`, and rustc's rebuild failed with
-/// "output file ... is not writeable". Reproduce what each injected mode
-/// delivers, then let a rustc-like writer rebuild the output: it must
-/// succeed, and the store blob must keep its bytes and read-only seal.
+/// soldr#4219, soldr#4382, soldr#5828: on a non-reflink volume (ext4),
+/// `TargetDeliveryCapability` has no `Link` variant so soldr always injects
+/// `ZCCACHE_MODE=COPY` (or `REFLINK` on CoW volumes) and never leaves a
+/// read-only hardlink into the shared store in `target/`.
 #[test]
-fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
-    use crate::platform::fs::delivery_probe::DeliveryCapability;
+fn target_delivery_capability_delivers_writable_outputs_that_never_alias_the_store() {
+    use crate::platform::fs::delivery_probe::TargetDeliveryCapability;
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = dir.path().join("store-blob");
     std::fs::write(&store, b"cached rmeta").unwrap();
@@ -324,14 +317,9 @@ fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
     let output = dir.path().join("libdep.rmeta");
 
     let env = ZccacheChildEnv::from_inputs(None, None, None, dir.path(), None, || {
-        delivery_capability_to_mode(DeliveryCapability::Link)
+        target_delivery_capability_to_mode(TargetDeliveryCapability::Copy)
     });
-    // zccache's delivery per mode: LINK shares the store inode; COPY and
-    // REFLINK hand out an independent file that zccache marks writable.
     match env.materialization_mode {
-        Some(crate::core::materialization_mode::ZccacheMode::Link) => {
-            std::fs::hard_link(&store, &output).unwrap()
-        }
         Some(
             crate::core::materialization_mode::ZccacheMode::Copy
             | crate::core::materialization_mode::ZccacheMode::Reflink,
@@ -349,6 +337,35 @@ fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
     std::fs::write(&output, b"rebuilt rmeta").unwrap();
     assert_eq!(std::fs::read(&store).unwrap(), b"cached rmeta");
     assert!(std::fs::metadata(&store).unwrap().permissions().readonly());
+}
+
+#[test]
+fn target_delivery_probe_does_not_create_missing_target_dir() {
+    use crate::platform::fs::delivery_probe::{
+        probe_target_delivery_capability, CacheProbeDir, TargetProbeDir,
+    };
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let target_dir = dir.path().join("fresh-worktree/target");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    assert!(!target_dir.exists());
+
+    let mode = target_delivery_capability_to_mode(
+        probe_target_delivery_capability(
+            CacheProbeDir::new(&cache_dir),
+            TargetProbeDir::new(&target_dir),
+        )
+        .capability(),
+    );
+    assert!(matches!(
+        mode,
+        crate::core::materialization_mode::ZccacheMode::Reflink
+            | crate::core::materialization_mode::ZccacheMode::Copy
+    ));
+    assert!(
+        !target_dir.exists(),
+        "delivery probe must not create target/ before Cargo or btrfs snapshot creation"
+    );
 }
 
 #[test]

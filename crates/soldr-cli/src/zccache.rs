@@ -189,28 +189,26 @@ pub(crate) fn find_git_worktree_root(cwd: &std::path::Path) -> Option<std::path:
     crate::core::git::find_git_worktree_root(cwd)
 }
 
-/// [`soldr_platform::platform::fs::delivery_probe::DeliveryCapability`] ->
+/// [`soldr_platform::platform::fs::delivery_probe::TargetDeliveryCapability`] ->
 /// the [`crate::core::materialization_mode::ZccacheMode`] soldr injects for
 /// it. Lives here, not in either lower-level crate, because it is the only
 /// place that depends on both (soldr-platform never depends on soldr-core's
 /// domain types, and soldr-core never depends on soldr-platform's).
 ///
-/// A hardlink-capable pair maps to `COPY`, never `LINK` (soldr#4219): a
-/// hardlink makes the `target/` output the store's sealed read-only inode,
-/// so rustc's rebuild fails "is not writeable", and a `chmod u+w` to get
-/// past it unseals the shared blob. zccache's own `AUTO` already refuses
-/// hardlinks for Rust outputs (zccache#1791) and soldr must not reinject
-/// them. `COPY` stays cheap on Linux, where `std::fs::copy` is an in-kernel
-/// `copy_file_range`; a reflink-capable pair still gets `REFLINK`. An
-/// explicit user `LINK` is still honored unchanged.
-fn delivery_capability_to_mode(
-    capability: crate::platform::fs::delivery_probe::DeliveryCapability,
+/// `TargetDeliveryCapability` omits `Link` altogether (soldr#4219, soldr#4382,
+/// soldr#5828): hardlinking into `target/` is unrepresentable for probed
+/// delivery modes so `target/` outputs never alias sealed read-only store
+/// blobs. `COPY` stays cheap on Linux, where `std::fs::copy` is an in-kernel
+/// `copy_file_range`; a reflink-capable pair gets `REFLINK`. An explicit user
+/// `LINK` is still honored unchanged.
+fn target_delivery_capability_to_mode(
+    capability: crate::platform::fs::delivery_probe::TargetDeliveryCapability,
 ) -> crate::core::materialization_mode::ZccacheMode {
     use crate::core::materialization_mode::ZccacheMode;
-    use crate::platform::fs::delivery_probe::DeliveryCapability;
+    use crate::platform::fs::delivery_probe::TargetDeliveryCapability;
     match capability {
-        DeliveryCapability::Reflink => ZccacheMode::Reflink,
-        DeliveryCapability::Link | DeliveryCapability::Copy => ZccacheMode::Copy,
+        TargetDeliveryCapability::Reflink => ZccacheMode::Reflink,
+        TargetDeliveryCapability::Copy => ZccacheMode::Copy,
     }
 }
 
@@ -224,7 +222,7 @@ pub(crate) struct ZccacheChildEnv {
     /// is `AUTO` (from any tier, including the user's own `ZCCACHE_MODE`)
     /// or nothing is configured at all, soldr probes the `(zccache cache
     /// dir, cargo target dir)` pair once
-    /// ([`crate::platform::fs::delivery_probe::probe_delivery_capability`])
+    /// ([`crate::platform::fs::delivery_probe::probe_target_delivery_capability`])
     /// and injects the single explicit answer -- `REFLINK` or `COPY`, never
     /// `LINK` (soldr#4219) -- instead of the chain zccache's own `AUTO` no longer runs.
     /// An explicit user `LINK`/`COPY`/`REFLINK`/`REFLINK_OR_LINK_OR_COPY`
@@ -309,12 +307,22 @@ impl ZccacheChildEnv {
             &cwd,
             mode,
             || {
-                delivery_capability_to_mode(
-                    crate::platform::fs::delivery_probe::probe_delivery_capability(
-                        &cache_probe_dir,
-                        &target_probe_dir,
-                    ),
-                )
+                use crate::platform::fs::delivery_probe::{
+                    probe_target_delivery_capability, CacheProbeDir, ProbeOutcome, TargetProbeDir,
+                };
+                let outcome = probe_target_delivery_capability(
+                    CacheProbeDir::new(&cache_probe_dir),
+                    TargetProbeDir::new(&target_probe_dir),
+                );
+                if let ProbeOutcome::ProbeFailed { ref error, .. } = outcome {
+                    kernal_api::log::tracing::debug!(
+                        cache = %cache_probe_dir.display(),
+                        target = %target_probe_dir.display(),
+                        %error,
+                        "target delivery capability probe failed; falling back to COPY"
+                    );
+                }
+                target_delivery_capability_to_mode(outcome.capability())
             },
         );
         env.frontend_jobs = resolve_frontend_jobs_env(

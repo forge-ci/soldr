@@ -715,6 +715,13 @@ impl LeaseDirectory {
     /// deleter's tree does not wait for another deletion beside it. Returns
     /// how many were removed.
     pub fn reap_pending(&self) -> usize {
+        self.reap_pending_with(remove_tree)
+    }
+
+    fn reap_pending_with<F>(&self, mut remover: F) -> usize
+    where
+        F: FnMut(&Path, &DeletionLeaseProof<'_>) -> io::Result<()>,
+    {
         let Ok(records) = fs::read_dir(self.dir.join(PENDING_DIR)) else {
             return 0;
         };
@@ -736,10 +743,18 @@ impl LeaseDirectory {
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Ok(metadata) if !is_link_or_reparse(&metadata) => {
-                    match remove_tree(&path, &lease.deletion_proof()) {
+                    match remover(&path, &lease.deletion_proof()) {
                         Ok(()) => reaped += 1,
                         Err(error) => {
-                            warn_leftover(&path, &error);
+                            if is_readonly_fs_error(&error) {
+                                kernal_api::log::tracing::warn!(
+                                    leftover = %path.display(),
+                                    %error,
+                                    "pending tree hit EROFS (read-only mount or subvolume); skipping until writable"
+                                );
+                            } else {
+                                warn_leftover(&path, &error);
+                            }
                             continue;
                         }
                     }
@@ -815,9 +830,13 @@ struct HiddenFromGit {
 
 impl HiddenFromGit {
     /// `None` when there is nothing to hide or it cannot be done. A full disk
-    /// must not stop the deletion that would free it.
+    /// must not stop the deletion that would free it. Skips btrfs subvolumes
+    /// so read-only snapshots do not incur pointless EROFS writes before rename.
     fn hide(tree: &Path) -> Option<Self> {
         if !fs::symlink_metadata(tree).ok()?.is_dir() {
+            return None;
+        }
+        if crate::platform::fs::volume::is_btrfs_subvolume(tree) {
             return None;
         }
         let file = tree.join(".gitignore");
@@ -859,11 +878,97 @@ fn is_retryable(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::TimedOut || lock_is_held(error)
 }
 
+fn is_readonly_fs_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::ReadOnlyFilesystem
+}
+
+/// Remove `path` using the supplied plain-directory and btrfs-subvolume
+/// deleters, dispatching confirmed btrfs subvolumes (and `EROFS` fallbacks
+/// on btrfs) to the subvolume deleter so read-only btrfs snapshots never loop
+/// `EROFS` forever in `reap_pending` (ADV1-12, soldr#5828).
+fn remove_dir_topology_aware<P, B, I>(
+    path: &Path,
+    is_subvol: I,
+    mut remove_plain: P,
+    mut delete_btrfs_subvol: B,
+) -> io::Result<()>
+where
+    I: Fn(&Path) -> bool,
+    P: FnMut(&Path) -> io::Result<()>,
+    B: FnMut(&Path) -> io::Result<()>,
+{
+    if is_subvol(path) {
+        return delete_btrfs_subvol(path);
+    }
+    match remove_plain(path) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if (is_readonly_fs_error(&err) || err.kind() == io::ErrorKind::PermissionDenied)
+                && is_subvol(path) =>
+        {
+            delete_btrfs_subvol(path)
+        }
+        Err(err) if is_readonly_fs_error(&err) => {
+            // A plain directory on btrfs may contain nested read-only
+            // subvolumes (e.g. a worktree or snapshot root) that cause
+            // `remove_dir_all` to fail with EROFS. Clear and delete any
+            // nested subvolumes bottom-up, then retry plain removal once.
+            if clear_nested_btrfs_subvolumes(path, &is_subvol, &mut delete_btrfs_subvol)? > 0 {
+                remove_plain(path)
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn clear_nested_btrfs_subvolumes<I, B>(
+    root: &Path,
+    is_subvol: &I,
+    delete_btrfs_subvol: &mut B,
+) -> io::Result<usize>
+where
+    I: Fn(&Path) -> bool,
+    B: FnMut(&Path) -> io::Result<()>,
+{
+    let Ok(entries) = fs::read_dir(root) else {
+        return Ok(0);
+    };
+    let mut deleted = 0usize;
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        if is_subvol(&child) {
+            delete_btrfs_subvol(&child)?;
+            deleted += 1;
+        } else {
+            deleted += clear_nested_btrfs_subvolumes(&child, is_subvol, delete_btrfs_subvol)?;
+        }
+    }
+    Ok(deleted)
+}
+
 /// Recursively remove `path` while holding a live [`DeletionLeaseProof`]
-/// (soldr#5753). This is the sole production owner helper permitted to call
-/// `std::fs::remove_dir_all` under `ban_unleased_remove_dir_all`.
+/// (soldr#5753, soldr#5828). This is the sole production owner helper permitted
+/// to call `std::fs::remove_dir_all` under `ban_unleased_remove_dir_all`.
+///
+/// Confirmed Btrfs subvolumes (including read-only snapshots) and trees
+/// containing nested read-only Btrfs subvolumes are dispatched to
+/// [`crate::platform::fs::volume::delete_btrfs_subvolume_sync`] so read-only
+/// subvolumes never trap `reap_pending` in an infinite `EROFS` loop.
 pub fn remove_dir_all_with_lease(path: &Path, _proof: &DeletionLeaseProof<'_>) -> io::Result<()> {
-    fs::remove_dir_all(path)
+    remove_dir_topology_aware(
+        path,
+        crate::platform::fs::volume::is_btrfs_subvolume,
+        |p| fs::remove_dir_all(p),
+        crate::platform::fs::volume::delete_btrfs_subvolume_sync,
+    )
 }
 
 /// Take the exclusive host-wide lease on `artifact` without waiting.
@@ -954,3 +1059,77 @@ pub fn delete_artifact_allowing_exdev_in_place<G>(
 #[cfg(test)]
 #[path = "artifact_lease_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod btrfs_reap_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn readonly_btrfs_subvolume_is_dispatched_to_subvol_deleter_instead_of_erofs_loop() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let subvol = temp.path().join("ro-snap");
+        fs::create_dir_all(&subvol).unwrap();
+        fs::write(subvol.join("payload"), b"immutable").unwrap();
+
+        let plain_calls = AtomicUsize::new(0);
+        let btrfs_calls = AtomicUsize::new(0);
+        remove_dir_topology_aware(
+            &subvol,
+            |p| p == subvol,
+            |_p| {
+                plain_calls.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::from(io::ErrorKind::ReadOnlyFilesystem))
+            },
+            |p| {
+                btrfs_calls.fetch_add(1, Ordering::SeqCst);
+                fs::remove_dir_all(p)
+            },
+        )
+        .expect("btrfs subvolume handler must clear ro and delete subvolume");
+
+        assert_eq!(plain_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(btrfs_calls.load(Ordering::SeqCst), 1);
+        assert!(!subvol.exists());
+    }
+
+    #[test]
+    fn nested_readonly_btrfs_subvolume_recovers_after_erofs_and_clears_pending_record() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let books = LeaseDirectory::at(temp.path().join("books")).unwrap();
+        let staging = temp.path().join(format!("{STAGING_PREFIX}999-abc-1"));
+        let nested_subvol = staging.join("base-snap");
+        fs::create_dir_all(&nested_subvol).unwrap();
+        fs::write(nested_subvol.join("file"), b"ro").unwrap();
+
+        let record = books.record_pending(&staging).expect("record pending");
+        assert!(record.is_file());
+
+        let btrfs_deleted = AtomicUsize::new(0);
+        let reaped = books.reap_pending_with(|path, _proof| {
+            remove_dir_topology_aware(
+                path,
+                |p| p == nested_subvol,
+                |p| {
+                    if nested_subvol.exists() {
+                        Err(io::Error::from(io::ErrorKind::ReadOnlyFilesystem))
+                    } else {
+                        fs::remove_dir_all(p)
+                    }
+                },
+                |p| {
+                    btrfs_deleted.fetch_add(1, Ordering::SeqCst);
+                    fs::remove_dir_all(p)
+                },
+            )
+        });
+
+        assert_eq!(reaped, 1);
+        assert_eq!(btrfs_deleted.load(Ordering::SeqCst), 1);
+        assert!(!staging.exists());
+        assert!(
+            !record.exists(),
+            "pending record must be removed after btrfs subvolume cleanup"
+        );
+    }
+}
