@@ -105,10 +105,12 @@ pub fn manifest_url(channel: &str, dist_server: Option<&str>) -> Result<String, 
             Ok(format!("{root}/dist/{date}/channel-rust-{name}.toml"))
         }
         (_, None) if is_version => Ok(format!("{root}/dist/channel-rust-{name}.toml")),
-        _ => Err(SoldrError::Other(format!(
-            "cannot derive a channel manifest URL from `{channel}`; expected stable, beta, \
-             nightly, <name>-YYYY-MM-DD or a version such as 1.85.0"
-        ))),
+        _ => Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "cannot derive a channel manifest URL from `{channel}`; expected stable, beta, \
+                 nightly, <name>-YYYY-MM-DD or a version such as 1.85.0"
+            ),
+        }),
     }
 }
 
@@ -155,7 +157,9 @@ pub fn plan_from_manifest(
     request: &PlanRequest,
     dist_server: Option<&str>,
 ) -> Result<RustupPlan, SoldrError> {
-    let fail = |message: String| SoldrError::Other(format!("rustup plan: {message}"));
+    let fail = |message: String| SoldrError::Catalogue {
+        message: format!("rustup plan: {message}"),
+    };
     let manifest: toml::Value = toml::from_str(manifest_text)
         .map_err(|error| fail(format!("channel manifest is not valid TOML: {error}")))?;
     let host_owned = request.host.triple();
@@ -258,18 +262,22 @@ fn resolve_planned_archive(
         .and_then(toml::Value::as_bool)
         .unwrap_or(false);
     let (Some(url), Some(sha256), true) = (text("xz_url"), text("xz_hash"), available) else {
-        return Err(SoldrError::Other(format!(
-            "rustup plan: {package} for {target} is not available in the manifest for {channel}"
-        )));
+        return Err(SoldrError::Catalogue {
+            message: format!(
+                "rustup plan: {package} for {target} is not available in the manifest for {channel}"
+            ),
+        });
     };
     let url = match url.strip_prefix(PUBLIC_DIST_SERVER) {
         Some(rest) => format!("{root}{rest}"),
         None => url.to_string(),
     };
     let sha256 = Sha256Hex::parse_ascii_case_insensitive(sha256).map_err(|_| {
-        SoldrError::Other(format!(
-            "rustup plan: {package} for {target} in {channel} has invalid xz_hash `{sha256}`"
-        ))
+        SoldrError::IntegrityVerification {
+            message: format!(
+                "rustup plan: {package} for {target} in {channel} has invalid xz_hash `{sha256}`"
+            ),
+        }
     })?;
     Ok(PlannedArchive {
         package,
@@ -293,8 +301,10 @@ async fn fetch_text(url: &str) -> Result<(String, String), SoldrError> {
         .await
         .map_err(|error| SoldrError::Network(format!("rustup plan: GET {url}: {error}")))?;
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
-    let text = std::fs::read_to_string(downloaded.path())
-        .map_err(|error| SoldrError::Other(format!("rustup plan: {url} is not text: {error}")))?;
+    let text =
+        std::fs::read_to_string(downloaded.path()).map_err(|error| SoldrError::Catalogue {
+            message: format!("rustup plan: {url} is not text: {error}"),
+        })?;
     Ok((text, downloaded.sha256().to_string()))
 }
 
@@ -303,15 +313,15 @@ async fn fetch_text(url: &str) -> Result<(String, String), SoldrError> {
 pub async fn fetch_manifest(url: &str) -> Result<String, SoldrError> {
     let (manifest, digest) = fetch_text(url).await?;
     let (sidecar, _) = fetch_text(&format!("{url}.sha256")).await?;
-    let expected = sidecar_digest(&sidecar).ok_or_else(|| {
-        SoldrError::Other(format!(
-            "rustup plan: {url}.sha256 does not contain a sha256"
-        ))
+    let expected = sidecar_digest(&sidecar).ok_or_else(|| SoldrError::IntegrityVerification {
+        message: format!("rustup plan: {url}.sha256 does not contain a sha256"),
     })?;
     if !expected.eq_ignore_ascii_case(&digest) {
-        return Err(SoldrError::Other(format!(
-            "rustup plan: {url} has sha256 {digest}, but its .sha256 sidecar says {expected}"
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "rustup plan: {url} has sha256 {digest}, but its .sha256 sidecar says {expected}"
+            ),
+        });
     }
     Ok(manifest)
 }

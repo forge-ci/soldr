@@ -121,6 +121,43 @@ const ENV_POLICY: &[EnvRule] = &[
         pattern: "CMAKE_RANLIB",
         class: KeyClass::Path,
     },
+    // pkg-config path/sysroot selection decides build-script probes (soldr#5656)
+    EnvRule {
+        pattern: "PKG_CONFIG",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_PATH",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_PATH_*",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_LIBDIR",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_LIBDIR_*",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_SYSROOT_DIR",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_SYSROOT_DIR_*",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "HOST_PKG_CONFIG_*",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "PKG_CONFIG_*",
+        class: KeyClass::Semantic,
+    },
     // Semantic inputs (hashed verbatim)
     EnvRule {
         pattern: "RUSTFLAGS",
@@ -484,4 +521,37 @@ pub fn diff_components(
     }
     changed.sort();
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// soldr#5656: verdict keys must track `PKG_CONFIG`, `PKG_CONFIG_*`,
+    /// `HOST_PKG_CONFIG_*`, and `SOLDR_*_SYSROOT` so changing pkg-config or
+    /// sysroot environment invalidates stale stage verdicts.
+    #[test]
+    fn verdict_env_tracks_pkg_config_and_soldr_sysroot_vars() {
+        let profiles = super::super::profiles::builtin();
+        let clippy = profiles.iter().find(|p| p.name == "clippy").unwrap();
+        let roots = PathRoots::default();
+        let base = select_env(clippy, Vec::new(), &roots).values;
+        for (name, val) in [
+            ("PKG_CONFIG", "/usr/bin/pkg-config"),
+            ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+            ("PKG_CONFIG_PATH_x86_64-unknown-linux-gnu", "/sysroot/pc"),
+            ("PKG_CONFIG_SYSROOT_DIR", "/sysroot"),
+            ("PKG_CONFIG_ALLOW_CROSS", "1"),
+            ("HOST_PKG_CONFIG_PATH", "/host/pc"),
+            ("SOLDR_GNU_LINUX_SYSROOT", "system"),
+            ("SOLDR_MUSL_LINUX_SYSROOT", "vendored"),
+        ] {
+            let with_var =
+                select_env(clippy, vec![(name.to_string(), val.to_string())], &roots).values;
+            assert_ne!(
+                base, with_var,
+                "soldr#5656: verdict env must include {name}"
+            );
+        }
+    }
 }

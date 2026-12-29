@@ -52,7 +52,7 @@ fn populate_release_payload(target_directory: &Path) {
     std::fs::create_dir_all(target_directory.join("release")).unwrap();
     std::fs::write(
         target_directory.join("release/libdylint_lint_a.so"),
-        b"cdylib",
+        soldr_core::test_util::synthetic_elf_cdylib(true, b"cdylib"),
     )
     .unwrap();
 }
@@ -272,4 +272,80 @@ fn only_an_explicit_on_spelling_enables_the_skip() {
         );
     }
     assert!(!skip_enabled(None), "absent must not enable the skip");
+}
+
+/// soldr#5656 RED -> GREEN: a `.soldr-fallback-output-scrub-v1` marker or a
+/// 16 KB symbol-less stub dylib in `release/` must NEVER count as a valid
+/// library payload for marker skipping.
+#[test]
+fn no_skip_when_release_contains_only_stub_dylib_or_scrub_marker() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = temp.path().join("workspace");
+    let target = temp.path().join("target-tree");
+    write_lint_fixture(&root, "lint-a");
+    let release = target.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join(".soldr-fallback-output-scrub-v1"), b"").unwrap();
+    std::fs::write(
+        release.join("libsoldr_dylints@nightly-2026-11-13-aarch64-apple-darwin.dylib"),
+        soldr_core::test_util::synthetic_macho_cdylib(false, &vec![0u8; 16 * 1024]),
+    )
+    .unwrap();
+
+    let first = evaluate_opted_in(library_inputs(&root, &target));
+    record(&first).unwrap();
+
+    let second = evaluate_opted_in(library_inputs(&root, &target));
+    assert!(
+        !second.skip,
+        "soldr#5656: symbol-less stub dylib + scrub marker must never read as a valid payload"
+    );
+}
+
+/// soldr#5656: `PKG_CONFIG_*` and `SOLDR_*_SYSROOT` must perturb the library
+/// marker environment hash.
+#[test]
+fn environment_hash_tracks_pkg_config_and_soldr_sysroot_env() {
+    let baseline = environment_input_hash(std::iter::empty()).unwrap();
+    for (key, value) in [
+        ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+        ("PKG_CONFIG_PATH_x86_64-unknown-linux-gnu", "/sysroot/pc"),
+        ("HOST_PKG_CONFIG_PATH", "/host/pc"),
+        ("SOLDR_GNU_LINUX_SYSROOT", "system"),
+        ("SOLDR_MUSL_LINUX_SYSROOT", "vendored"),
+    ] {
+        let with_var =
+            environment_input_hash(std::iter::once((key.to_string(), value.to_string()))).unwrap();
+        assert_ne!(
+            baseline, with_var,
+            "soldr#5656: changing {key} must invalidate the Dylint library marker"
+        );
+    }
+}
+
+/// soldr#5600: non-UTF-8 or literal-backslash filenames in a lint source tree
+/// must fail semantic hashing rather than collapsing through lossy conversion.
+#[test]
+fn semantic_input_hash_rejects_non_utf8_and_literal_backslash_inputs() {
+    let Some(bad_name) = crate::platform::fs::os_string_from_unix_bytes(b"bad_\xff.rs") else {
+        return;
+    };
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = temp.path();
+    write_lint_fixture(root, "lint-a");
+    let bad_path = root.join("dylints/lint-a/src").join(bad_name);
+    if std::fs::write(&bad_path, b"pub fn bad() {}\n").is_ok() {
+        assert!(
+            semantic_input_hash(root).is_err(),
+            "soldr#5600: non-UTF-8 source file must be rejected rather than hashed lossily"
+        );
+        std::fs::remove_file(&bad_path).unwrap();
+    }
+
+    let backslash_path = root.join(r"dylints/lint-a/src/a\b.rs");
+    std::fs::write(&backslash_path, b"pub fn slash() {}\n").unwrap();
+    assert!(
+        semantic_input_hash(root).is_err(),
+        "soldr#5600: Unix literal backslash filename must be rejected rather than colliding with a/b.rs"
+    );
 }

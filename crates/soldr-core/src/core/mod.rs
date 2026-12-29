@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 pub mod broker_types;
+/// soldr#5656 — typed successful-build output and Dylint library export validation.
+pub mod build_output;
 /// soldr#941/#2336 — single-source-of-truth for the canonical 9-target list.
 /// Mirror of `[workspace.metadata.soldr].targets` in the root
 /// `Cargo.toml`; a parity test enforces byte-equality.
@@ -50,6 +52,8 @@ pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved
 /// once and injected on the cargo child.
 pub mod materialization_mode;
+/// soldr#5600 — dependency-neutral normalized path primitive for cache keys.
+pub mod normalized_path;
 mod paths;
 pub mod quiet;
 pub mod rustup_home_lock;
@@ -97,6 +101,10 @@ pub use broker_types::{
     InvalidBrokerServiceName, InvalidSessionId, InvalidVersionToken, ServiceVersion, SessionId,
     BROKER_SERVICE_NAME_HEX_LEN, BROKER_SERVICE_NAME_PREFIX, MAX_SESSION_ID_LEN,
 };
+pub use build_output::{
+    DylibBinaryFormat, DylintLibraryValidationError, FailedBuildOutputError, SuccessfulBuildOutput,
+    ValidatedDylintLibrary, DYLINT_VERSION_SYMBOL,
+};
 pub use canonical_targets::{canonical_targets, is_canonical, CANONICAL_TARGETS};
 pub use clud::{running_under_clud, CLUD_SESSION_ENV_VAR};
 pub use domain_enums::{
@@ -126,6 +134,7 @@ pub use installer_watchdog::{
 };
 pub use linker_kind::{InvalidLinkerKind, LinkerKind};
 pub use managed_command::{ChildEnvPolicy, ManagedCommand, WrapperEnvAction};
+pub use normalized_path::{lexical_normalize, strip_windows_verbatim_prefix, NormalizedPath};
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
     InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,
@@ -323,12 +332,68 @@ pub enum SoldrError {
         requested: String,
         blessed_alternatives: Vec<String>,
     },
+    /// Checksum, size, signature, or publication-state integrity verification failure (soldr#5753).
+    #[error("{message}")]
+    IntegrityVerification { message: String },
+    /// Toolchain or asset catalogue lookup, manifest validation, origin resolution,
+    /// or cache promotion failure (soldr#5753).
+    #[error("{message}")]
+    Catalogue { message: String },
+    /// Upstream release/commit/forge API error or malformed metadata response (soldr#5753).
+    #[error("{message}")]
+    RemoteApi { message: String },
+    /// Fetched toolchain, bootstrap, or sysroot layout validation or installation failure (soldr#5753).
+    #[error("{message}")]
+    ToolchainInstall { message: String },
+    /// Typed `rustup component` installation or file-conflict error (soldr#5753).
+    #[error(transparent)]
+    RustupComponent(#[from] RustupComponentError),
     #[error("{0}")]
     Other(String),
     /// An install would write into the read-only `SOLDR_TOOLCHAIN_LOWER`
     /// (soldr#4308).
     #[error(transparent)]
     ToolchainLowerReadOnly(#[from] scope::ReadOnlyLowerError),
+}
+
+/// Typed failure modes from `rustup component add` / component readiness checks
+/// (soldr#5753, `FastLED/fbuild` run `52263496730`).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum RustupComponentError {
+    /// `rustup component add` refused to overwrite an existing untracked file
+    /// in the toolchain tree (for example
+    /// `error: failed to install component: 'rustc-dev-x86_64-unknown-linux-gnu', detected conflict: 'lib/rustlib/rustc-src/rust/Cargo.lock'`).
+    #[error(
+        "rustup failed to install component '{component}', detected conflict: '{}' \
+         (uninstall and reinstall the toolchain under the rustup lock, or remove the stale conflicting file)",
+        conflict_path.display()
+    )]
+    FileConflict {
+        component: String,
+        conflict_path: PathBuf,
+    },
+    /// `rustup component add` exited non-zero without a more specific typed cause.
+    #[error(
+        "rustup failed to add {component} to {channel} (exit {exit_code}). \
+         If rustup output above says `detected conflict`, run `soldr rustup toolchain uninstall {channel}` then rerun `soldr dylint`."
+    )]
+    AddFailed {
+        channel: String,
+        component: String,
+        exit_code: i32,
+        stderr_excerpt: String,
+    },
+    /// `rustup component add` exited zero, yet the expected on-disk payload is still absent.
+    #[error(
+        "rustup reported success adding {component} to {channel}, but its on-disk payload \
+         is still missing under {}",
+        directory.display()
+    )]
+    MissingPayloadAfterInstall {
+        channel: String,
+        component: String,
+        directory: PathBuf,
+    },
 }
 
 // ---------------------------------------------------------------------------

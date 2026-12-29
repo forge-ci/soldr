@@ -50,19 +50,23 @@ pub async fn resolve_commit_sha(
     let status = resp.status();
     if !(200..300).contains(&status) {
         if status == 404 || status == 422 {
-            return Err(SoldrError::Other(format!(
-                "ref '{git_ref}' not found in {owner}/{repo}"
-            )));
+            return Err(SoldrError::RemoteApi {
+                message: format!("ref '{git_ref}' not found in {owner}/{repo}"),
+            });
         }
         return Err(not_found_hint(&url, status, token.is_some()));
     }
     let text = read_control_text(resp, &url, CONTROL_HEADER_TIMEOUT).await?;
     let body: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
     body.get("sha")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .ok_or_else(|| SoldrError::Other(format!("commits API for {url} had no `sha` field")))
+        .ok_or_else(|| SoldrError::RemoteApi {
+            message: format!("commits API for {url} had no `sha` field"),
+        })
 }
 
 /// Resolve the latest release tag: `GET /repos/{o}/{r}/releases/latest`.
@@ -77,17 +81,20 @@ pub async fn resolve_latest_release_tag(
     let status = resp.status();
     if !(200..300).contains(&status) {
         if status == 404 {
-            return Err(SoldrError::Other(format!(
-                "no releases found for {owner}/{repo}"
-            )));
+            return Err(SoldrError::RemoteApi {
+                message: format!("no releases found for {owner}/{repo}"),
+            });
         }
         return Err(not_found_hint(&url, status, token.is_some()));
     }
     let text = read_control_text(resp, &url, CONTROL_HEADER_TIMEOUT).await?;
     let body: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
-    tag_name(&body)
-        .ok_or_else(|| SoldrError::Other(format!("releases API for {url} had no `tag_name`")))
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
+    tag_name(&body).ok_or_else(|| SoldrError::RemoteApi {
+        message: format!("releases API for {url} had no `tag_name`"),
+    })
 }
 
 /// Resolve a release `offset` back from latest (0 = latest, 1 = previous),
@@ -110,10 +117,12 @@ pub async fn resolve_release_at_offset(
     }
     let text = read_control_text(resp, &url, CONTROL_HEADER_TIMEOUT).await?;
     let body: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
-    let releases = body
-        .as_array()
-        .ok_or_else(|| SoldrError::Other(format!("releases API for {url} was not an array")))?;
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
+    let releases = body.as_array().ok_or_else(|| SoldrError::RemoteApi {
+        message: format!("releases API for {url} was not an array"),
+    })?;
     // The list endpoint returns newest-first. Skip prereleases/drafts.
     let published: Vec<&serde_json::Value> = releases
         .iter()
@@ -125,14 +134,17 @@ pub async fn resolve_release_at_offset(
                     .unwrap_or(false)
         })
         .collect();
-    let chosen = published.get(offset as usize).ok_or_else(|| {
-        SoldrError::Other(format!(
-            "release offset ~{offset} out of range: {owner}/{repo} has {} published release(s)",
-            published.len()
-        ))
-    })?;
-    tag_name(chosen)
-        .ok_or_else(|| SoldrError::Other(format!("release at offset ~{offset} had no `tag_name`")))
+    let chosen = published
+        .get(offset as usize)
+        .ok_or_else(|| SoldrError::RemoteApi {
+            message: format!(
+                "release offset ~{offset} out of range: {owner}/{repo} has {} published release(s)",
+                published.len()
+            ),
+        })?;
+    tag_name(chosen).ok_or_else(|| SoldrError::RemoteApi {
+        message: format!("release at offset ~{offset} had no `tag_name`"),
+    })
 }
 
 fn tag_name(release: &serde_json::Value) -> Option<String> {

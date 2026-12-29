@@ -52,23 +52,30 @@ fn populate_fake_compiled_outputs(
         std::fs::create_dir_all(dir).unwrap();
     }
 
+    let valid_cdylib = soldr_core::test_util::synthetic_elf_cdylib(true, payload);
     let ts = kernal_api::fs::FileTime::from_unix_time(mtime, 0);
-    let crate_files = [
+    let cdylib_files = [
         release.join(format!("lib{lib_name}.so")),
         release.join(format!(
             "lib{lib_name}@nightly-2026-11-13-x86_64-unknown-linux-gnu.so"
         )),
+        build_out.join(format!("lib{lib_name}.so")),
+        deps_dir.join(format!("lib{lib_name}-125b420f9529384f.so")),
+    ];
+    for file in &cdylib_files {
+        std::fs::write(file, &valid_cdylib).unwrap();
+        kernal_api::fs::set_file_mtime(file, ts).unwrap();
+    }
+    let meta_files = [
         release.join(format!("lib{lib_name}.d")),
         build_fp.join("invoked.timestamp"),
         build_fp.join(format!("lib-{lib_name}")),
         build_fp.join(format!("lib-{lib_name}.json")),
         build_fp.join(format!("dep-lib-{lib_name}")),
-        build_out.join(format!("lib{lib_name}.so")),
         legacy_fp.join("invoked.timestamp"),
         legacy_fp.join(format!("lib-{lib_name}")),
-        deps_dir.join(format!("lib{lib_name}-125b420f9529384f.so")),
     ];
-    for file in &crate_files {
+    for file in &meta_files {
         std::fs::write(file, payload).unwrap();
         kernal_api::fs::set_file_mtime(file, ts).unwrap();
     }
@@ -164,7 +171,7 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
     drop(guard_c);
     assert_eq!(
         std::fs::read(canonical_dir.join("release/libsoldr_dylints.so")).unwrap(),
-        b"wt-a",
+        soldr_core::test_util::synthetic_elf_cdylib(true, b"wt-a"),
         "identical sibling worktree must retain warm compiled library"
     );
     assert!(
@@ -383,8 +390,8 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let body_a = "#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_A_SENTINEL_5642\";\n";
-    let body_b = "#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_B_SENTINEL_5642\";\n";
+    let body_a = "#[no_mangle]\npub extern \"C\" fn dylint_version() -> *const u8 { b\"0.1.0\\0\".as_ptr() }\n#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_A_SENTINEL_5642\";\n";
+    let body_b = "#[no_mangle]\npub extern \"C\" fn dylint_version() -> *const u8 { b\"0.1.0\\0\".as_ptr() }\n#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_B_SENTINEL_5642\";\n";
     write_lint_crate(&lint_a, "tiny_lint", None, body_a, now_secs);
     write_lint_crate(&lint_b, "tiny_lint", None, body_b, now_secs - 3_600);
 
@@ -601,4 +608,59 @@ fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
     // Once worktree B acquired the lock after A dropped it, B invalidated A's
     // divergent outputs cleanly.
     assert!(!canonical_dir.join("release/liblock_lint.so").exists());
+}
+
+/// soldr#5656 RED -> GREEN: a 16 KB symbol-less stub dylib (valid Mach-O / ELF
+/// with no `dylint_version` export) or an empty `.so` must NEVER satisfy
+/// `commit_if_artifact_present` or `ReconcileOutcome::Fresh`.
+#[test]
+fn symbol_less_stub_dylib_is_rejected_by_freshness_reconcile_and_never_stamped() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let lint_dir = tmp.path().join("dylints/stub_lint");
+    write_lint_crate(&lint_dir, "stub_lint", None, "// v1\n", 1_000);
+
+    let target_dir = tmp.path().join("store/stub_lint");
+    let release_dir = target_dir.join("release");
+    std::fs::create_dir_all(&release_dir).unwrap();
+    let args = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--manifest-path".to_string(),
+        lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
+    ];
+
+    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_1, ReconcileOutcome::Invalidated);
+    let stamp_1 = stamp_1.expect("pending stamp");
+
+    // Drop a 16 KB symbol-less Mach-O stub dylib (the exact #5656 symptom).
+    let stub = soldr_core::test_util::synthetic_macho_cdylib(false, &vec![0u8; 16 * 1024]);
+    let stub_path = release_dir.join("libstub_lint@nightly-2026-11-13-aarch64-apple-darwin.dylib");
+    std::fs::write(&stub_path, &stub).unwrap();
+    assert!(
+        !stamp_1.commit_if_artifact_present(),
+        "soldr#5656: symbol-less stub dylib must never be stamped fresh"
+    );
+
+    // Even if a pre-existing digest marker matches the source, reconcile must
+    // invalidate the stub dylib instead of treating it as Fresh.
+    let marker = target_dir.join(".soldr-source-digest-stub_lint");
+    std::fs::write(&marker, &stamp_1.digest).unwrap();
+    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(
+        outcome_2,
+        ReconcileOutcome::Invalidated,
+        "soldr#5656: stub dylib with matching digest marker must still invalidate"
+    );
+    assert!(!stub_path.exists(), "stale stub dylib must be scrubbed");
+    assert!(!marker.exists());
+
+    // Replacing with a valid cdylib exporting `dylint_version` allows stamping
+    // and produces `Fresh` on the next reconcile.
+    let valid = soldr_core::test_util::synthetic_macho_cdylib(true, b"valid");
+    std::fs::write(&stub_path, &valid).unwrap();
+    assert!(stamp_2.unwrap().commit_if_artifact_present());
+    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_3, ReconcileOutcome::Fresh);
+    assert!(stamp_3.is_none());
 }

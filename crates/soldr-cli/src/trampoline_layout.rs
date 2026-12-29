@@ -32,19 +32,7 @@ pub(crate) fn compute_layout(parsed: &ParsedRunArgs, bin: &str) -> Layout {
     if let Some(triple) = effective_target_triple(parsed) {
         leaf.push(triple);
     }
-    let profile_dir = if parsed.release {
-        "release".to_string()
-    } else if let Some(profile) = parsed.profile.as_deref() {
-        // cargo aliases `dev` to `debug` on disk.
-        if profile == "dev" {
-            "debug".to_string()
-        } else {
-            profile.to_string()
-        }
-    } else {
-        "debug".to_string()
-    };
-    leaf.push(&profile_dir);
+    leaf.push(parsed.profile.target_dir_name());
 
     let bin_filename = crate::platform::executable::name::native(bin);
     let binary_path = leaf.join(&bin_filename);

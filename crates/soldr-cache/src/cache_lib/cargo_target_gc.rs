@@ -183,7 +183,7 @@ fn sweep_bucket(
 }
 
 fn is_direct_target_dir(dir: &Path) -> bool {
-    looks_like_cargo_target(dir) || dir.join(".cargo-lock").exists()
+    looks_like_cargo_target(dir) || cargo_lock::dir_has_any_cargo_lock(dir)
 }
 
 fn sweep_candidate(
@@ -343,10 +343,14 @@ mod tests {
         make_target(&unlocked_dir, &[b'u'; 1024], now - 5 * DAY);
 
         // Create and lock `.cargo-lock` inside `locked_dir`.
-        let lock_path = locked_dir.join(".cargo-lock");
+        let lock_path = locked_dir.join(cargo_lock::CargoLockKind::TargetLock.file_name());
         fs::write(&lock_path, b"").unwrap();
         // Unlocked stale `.cargo-lock` inside `unlocked_dir`.
-        fs::write(unlocked_dir.join(".cargo-lock"), b"").unwrap();
+        fs::write(
+            unlocked_dir.join(cargo_lock::CargoLockKind::TargetLock.file_name()),
+            b"",
+        )
+        .unwrap();
         age_tree(&locked_dir, now - 5 * DAY);
         age_tree(&unlocked_dir, now - 5 * DAY);
 
@@ -392,5 +396,43 @@ mod tests {
             !parent.exists(),
             "empty 2-level parent bucket should be removed once drained"
         );
+    }
+
+    #[test]
+    fn build_lock_and_artifact_lock_protect_stale_targets_without_target_lock() {
+        for kind in [
+            cargo_lock::CargoLockKind::BuildLock,
+            cargo_lock::CargoLockKind::ArtifactLock,
+        ] {
+            let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let paths = SoldrPaths::with_root(tmp.path().join("owned"));
+            let now = SystemTime::UNIX_EPOCH + 100 * DAY;
+
+            let split_dir = cargo_target_root(&paths).join("split-build");
+            fs::create_dir_all(split_dir.join("debug")).unwrap();
+            let lock_path = split_dir.join("debug").join(kind.file_name());
+            fs::write(&lock_path, b"").unwrap();
+            age_tree(&split_dir, now - 5 * DAY);
+
+            let lock_file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            let guard = kernal_api::platform::fs::try_lock_exclusive_owned(lock_file).unwrap();
+
+            let report = sweep_default(&paths, now);
+            assert_eq!(report.removed, 0, "{kind}: {report:?}");
+            assert_eq!(report.retained, 1, "{kind}: {report:?}");
+            assert!(split_dir.is_dir(), "held {kind} must protect target");
+
+            drop(guard);
+            let after = sweep_default(&paths, now);
+            assert_eq!(after.removed, 1, "{kind}: {after:?}");
+            assert!(
+                !split_dir.exists(),
+                "unlocked {kind} target must be evicted"
+            );
+        }
     }
 }

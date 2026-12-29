@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cook::{build_exact_cook_args, CookArgs, CookContext};
-use crate::core::{probe_toolchain_binary, RustcVersionLine, SoldrError};
+use crate::core::{probe_toolchain_binary, RustcVersionLine, Sha256Hex, SoldrError};
 
 /// #621 warm-cook marker. Captures the inputs that determine whether
 /// the next Phase-2 cook would do net work.
@@ -16,10 +16,10 @@ pub(super) struct CookMarker {
     /// marker doesn't accidentally satisfy a new check.
     pub(super) version: u32,
     /// SHA-256 hex of the post-`sanitize_cargo_chef_recipe` recipe.json.
-    pub(super) recipe_sha256: String,
+    pub(super) recipe_sha256: Sha256Hex,
     /// SHA-256 of the exact Cargo selection (workspace/packages/features and
     /// other passthrough flags).
-    pub(super) selection_sha256: String,
+    pub(super) selection_sha256: Sha256Hex,
     /// Validated non-empty `rustc -V` first line (soldr#5135: never `""`).
     pub(super) rustc_version: RustcVersionLine,
     /// `soldr --version` (CARGO_PKG_VERSION).
@@ -46,11 +46,13 @@ pub(super) fn read_cook_marker(path: &Path) -> Option<CookMarker> {
     if version != COOK_MARKER_VERSION {
         return None;
     }
+    let recipe_sha256 = Sha256Hex::parse(value.get("recipe_sha256")?.as_str()?).ok()?;
+    let selection_sha256 = Sha256Hex::parse(value.get("selection_sha256")?.as_str()?).ok()?;
     let rustc_version = RustcVersionLine::parse(value.get("rustc_version")?.as_str()?).ok()?;
     Some(CookMarker {
         version,
-        recipe_sha256: value.get("recipe_sha256")?.as_str()?.to_string(),
-        selection_sha256: value.get("selection_sha256")?.as_str()?.to_string(),
+        recipe_sha256,
+        selection_sha256,
         rustc_version,
         soldr_version: value.get("soldr_version")?.as_str()?.to_string(),
     })
@@ -63,8 +65,8 @@ pub(super) fn write_cook_marker(path: &Path, marker: &CookMarker) -> std::io::Re
     }
     let body = serde_json::json!({
         "version": marker.version,
-        "recipe_sha256": &marker.recipe_sha256,
-        "selection_sha256": &marker.selection_sha256,
+        "recipe_sha256": marker.recipe_sha256.to_hex(),
+        "selection_sha256": marker.selection_sha256.to_hex(),
         "rustc_version": marker.rustc_version.as_str(),
         "soldr_version": &marker.soldr_version,
     });
@@ -87,7 +89,7 @@ pub(super) fn compute_cook_marker_with_rustc(
     let recipe_bytes = std::fs::read(&ctx.recipe_path).ok()?;
     let mut h = Sha256Hasher::new();
     h.update(&recipe_bytes);
-    let recipe_sha256 = h.finalize().to_hex();
+    let recipe_sha256 = Sha256Hex::from_bytes(*h.finalize().as_bytes());
     let selection_sha256 = cook_selection_sha256(parsed);
     let rustc_version = match rustc_version {
         Ok(version) => version,
@@ -105,14 +107,14 @@ pub(super) fn compute_cook_marker_with_rustc(
     })
 }
 
-pub(super) fn cook_selection_sha256(args: &CookArgs) -> String {
+pub(super) fn cook_selection_sha256(args: &CookArgs) -> Sha256Hex {
     use kernal_api::hash::Sha256Hasher;
     let mut h = Sha256Hasher::new();
     for arg in build_exact_cook_args(args) {
         h.update(arg.as_bytes());
         h.update([0]);
     }
-    h.finalize().to_hex()
+    Sha256Hex::from_bytes(*h.finalize().as_bytes())
 }
 
 /// `rustc -V` for the toolchain `manifest_dir` resolves to, validated as non-empty.

@@ -22,9 +22,10 @@ async fn try_manifest_first(
 ) -> Result<Option<FetchResult>, SoldrError> {
     let manifest = manifest_lookup::get_or_fetch().await;
     if manifest.fail_closed {
-        return Err(SoldrError::Other(
-            "catalogue.v2.json was present but invalid; refusing legacy/live fallback".into(),
-        ));
+        return Err(SoldrError::Catalogue {
+            message: "catalogue.v2.json was present but invalid; refusing legacy/live fallback"
+                .into(),
+        });
     }
     let candidates = manifest.lookup_release(&repo.owner, &repo.repo, tag);
     // Tag normalization: known_tools may resolve a tag prefix like
@@ -68,11 +69,11 @@ async fn try_manifest_first(
         .iter()
         .find(|e| e.asset == asset.name)
         .copied()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!(
                 "manifest-first: matched asset {} but could not find its entry",
                 asset.name
-            ))
+            ),
         })?;
 
     // Tag → version conversion: trim a leading `v` and any monorepo
@@ -163,8 +164,9 @@ fn annotate_release_fetch_error(
         SoldrError::UnsupportedPlatform(message) => {
             SoldrError::UnsupportedPlatform(format!("{prefix}: {message}"))
         }
-        SoldrError::Other(message) => SoldrError::Other(format!("{prefix}: {message}")),
-        other => SoldrError::Other(format!("{prefix}: {other}")),
+        other => SoldrError::RemoteApi {
+            message: format!("{prefix}: {other}"),
+        },
     }
 }
 
@@ -184,9 +186,9 @@ pub(super) fn check_cache(
         "{}{}",
         binary_names
             .first()
-            .ok_or_else(|| SoldrError::Other(format!(
-                "no binary names configured for {cache_name}"
-            )))?,
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: format!("no binary names configured for {cache_name}"),
+            })?,
         target.binary_ext()
     );
     let binary_path = tool_dir.join(&bin_name);

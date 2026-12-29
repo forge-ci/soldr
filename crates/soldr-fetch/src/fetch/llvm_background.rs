@@ -137,16 +137,22 @@ pub(super) async fn lock_install(install_dir: &Path) -> Result<InstallLock, Sold
     let dir = install_dir.to_path_buf();
     let lock = kernal_api::rt::tokio::task::spawn_blocking(move || acquire_blocking(&dir, None))
         .await
-        .map_err(|error| SoldrError::Other(format!("LLVM install lock task failed: {error}")))??;
-    lock.ok_or_else(|| SoldrError::Other("LLVM install lock: unreachable timeout".into()))
+        .map_err(|error| SoldrError::ToolchainInstall {
+            message: format!("LLVM install lock task failed: {error}"),
+        })??;
+    lock.ok_or_else(|| SoldrError::ToolchainInstall {
+        message: "LLVM install lock: unreachable timeout".into(),
+    })
 }
 
 fn wait_timeout_error(timeout: Duration) -> SoldrError {
-    SoldrError::Other(format!(
-        "timed out after {}s waiting for the managed LLVM v{MANAGED_LLVM_VERSION} fetch to \
-         finish; raise {LLVM_FETCH_WAIT_ENV_VAR}, or install clang",
-        timeout.as_secs()
-    ))
+    SoldrError::CommandTimedOut {
+        message: format!(
+            "timed out after {}s waiting for the managed LLVM v{MANAGED_LLVM_VERSION} fetch to \
+             finish; raise {LLVM_FETCH_WAIT_ENV_VAR}, or install clang",
+            timeout.as_secs()
+        ),
+    }
 }
 
 /// Wait for another process's LLVM fetch of `install_dir`, then make sure it
@@ -171,7 +177,9 @@ where
     let held =
         kernal_api::rt::tokio::task::spawn_blocking(move || acquire_blocking(&dir, Some(deadline)))
             .await
-            .map_err(|error| SoldrError::Other(format!("LLVM wait task failed: {error}")))??;
+            .map_err(|error| SoldrError::ToolchainInstall {
+                message: format!("LLVM wait task failed: {error}"),
+            })??;
     let Some(lock) = held else {
         return Err(wait_timeout_error(timeout));
     };
@@ -251,7 +259,11 @@ fn run_fetch_thread(paths: &SoldrPaths) {
         ensure_llvm_toolchain(paths),
         crate::platform::wait::LONG_CHILD,
     )
-    .unwrap_or_else(|error| Err(SoldrError::Other(format!("timed out: {error}"))));
+    .unwrap_or_else(|error| {
+        Err(SoldrError::CommandTimedOut {
+            message: format!("timed out: {error}"),
+        })
+    });
     if let Err(error) = outcome {
         eprintln!("soldr: background LLVM fetch failed: {error}");
     }

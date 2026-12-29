@@ -41,10 +41,10 @@ impl PkgFmt {
         Self::GUESS_ORDER
             .into_iter()
             .find(|format| format.archive_format() == raw)
-            .ok_or_else(|| {
-                SoldrError::Other(format!(
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: format!(
                     "binstall: unknown pkg-fmt `{raw}` (known: tar, tbz2, tgz, txz, tzstd, zip, bin)"
-                ))
+                ),
             })
     }
 
@@ -134,20 +134,20 @@ impl TemplateVars<'_> {
             }
             "repo" => self
                 .repo
-                .ok_or_else(|| {
-                    SoldrError::Other(format!(
+                .ok_or_else(|| SoldrError::InvalidConfiguration {
+                    message: format!(
                         "binstall: template uses {{ repo }} but {} has no package.repository",
                         self.name
-                    ))
+                    ),
                 })?
                 .trim_end_matches('/')
                 .to_string(),
             "bin" if self.bin.is_some() => self.bin.unwrap_or_default().to_string(),
             "url" if self.url.is_some() => self.url.unwrap_or_default().to_string(),
             other => {
-                return Err(SoldrError::Other(format!(
-                    "binstall: unknown template variable `{other}`"
-                )))
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!("binstall: unknown template variable `{other}`"),
+                })
             }
         };
         Ok(value)
@@ -160,20 +160,22 @@ pub(crate) fn render(template: &str, vars: &TemplateVars<'_>) -> Result<String, 
     let mut rest = template;
     while let Some(open) = rest.find(['{', '}']) {
         if rest[open..].starts_with('}') {
-            return Err(SoldrError::Other(format!(
-                "binstall: unbalanced `}}` in template `{template}`"
-            )));
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!("binstall: unbalanced `}}` in template `{template}`"),
+            });
         }
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        let close = after.find('}').ok_or_else(|| {
-            SoldrError::Other(format!("binstall: unclosed `{{` in template `{template}`"))
-        })?;
+        let close = after
+            .find('}')
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: format!("binstall: unclosed `{{` in template `{template}`"),
+            })?;
         let key = after[..close].trim();
         if key.is_empty() || key.contains('{') {
-            return Err(SoldrError::Other(format!(
-                "binstall: malformed variable in template `{template}`"
-            )));
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!("binstall: malformed variable in template `{template}`"),
+            });
         }
         out.push_str(&vars.lookup(key)?);
         rest = &after[close + 1..];
@@ -222,8 +224,10 @@ impl BinstallMeta {
     /// Parse a crate's `Cargo.toml`. A crate with no binstall table yields
     /// all-`None` metadata, i.e. the default guesses.
     pub(crate) fn from_cargo_toml(text: &str, target: &TargetTriple) -> Result<Self, SoldrError> {
-        let doc: toml::Value = toml::from_str(text)
-            .map_err(|e| SoldrError::Other(format!("binstall: invalid Cargo.toml: {e}")))?;
+        let doc: toml::Value =
+            toml::from_str(text).map_err(|e| SoldrError::InvalidConfiguration {
+                message: format!("binstall: invalid Cargo.toml: {e}"),
+            })?;
         let package = doc.get("package");
         let repo = package
             .and_then(|p| p.get("repository"))

@@ -669,42 +669,47 @@ async fn publish_cargo_outputs(
     trampoline_plan: Option<&FellThroughPlan>,
     captured_stderr: Option<&str>,
 ) -> Result<(), SoldrError> {
-    if status.success() && strip_outcome.permits_artifact_publication() {
-        // soldr#4488: pre-place toolchain-suffixed lint cdylibs via same-dir
-        // temp+rename before returning to cargo-dylint so upstream's post-build
-        // `copy_library` sees identical bytes and never truncates the shared
-        // `.so` inode in place.
-        if !prepared.dylint_dependency_cook
-            && crate::dylint_library_cache::is_nested_library_build_with_scope(
-                &prepared.args,
-                prepared.dylint_plan.is_some(),
-            )
-        {
-            crate::dylint_library_uplift::preplace_suffixed_libraries_for_library_build(
-                &prepared.args,
-                prepared
-                    .dylint_plan
-                    .as_ref()
-                    .map(|plan| plan.channel.as_str()),
-            );
-        }
-        // soldr#5667: only stamp `.soldr-source-digest-<pkg>` after Cargo exits
-        // 0 and the built `.so`/`.dylib`/`.dll` is verified present on disk.
-        if let Some(guard) = prepared.dylint_nested_library_build.as_ref() {
-            guard.commit_freshness_stamps();
-        }
-        if let Some(paths) = cargo_artifact_paths {
-            darwin_embed::embed_packed_dwarf_for_artifacts(
-                prepared
-                    .cache_plan
-                    .target_dir_for_hooks(&prepared.args)
-                    .as_deref(),
-                paths,
-            )
-            .await?;
-        }
-        if let Some(plan) = trampoline_plan {
-            refresh_sidecar_after_cargo(plan);
+    if let Ok(successful_args) =
+        crate::core::SuccessfulBuildOutput::from_exit_status(*status, prepared.args.as_slice())
+    {
+        if strip_outcome.permits_artifact_publication() {
+            // soldr#4488 / soldr#5656: pre-place validated toolchain-suffixed
+            // lint cdylibs via same-dir temp+rename before returning to
+            // cargo-dylint so upstream's post-build `copy_library` sees
+            // identical bytes and never truncates the shared `.so` inode.
+            if !prepared.dylint_dependency_cook
+                && crate::dylint_library_cache::is_nested_library_build_with_scope(
+                    &prepared.args,
+                    prepared.dylint_plan.is_some(),
+                )
+            {
+                crate::dylint_library_uplift::preplace_suffixed_libraries_for_successful_build(
+                    successful_args,
+                    prepared
+                        .dylint_plan
+                        .as_ref()
+                        .map(|plan| plan.channel.as_str()),
+                );
+            }
+            // soldr#5667 / soldr#5656: only stamp `.soldr-source-digest-<pkg>`
+            // after Cargo exits 0 and a validated cdylib exporting
+            // `dylint_version` is verified present on disk.
+            if let Some(guard) = prepared.dylint_nested_library_build.as_ref() {
+                guard.commit_freshness_stamps();
+            }
+            if let Some(paths) = cargo_artifact_paths {
+                darwin_embed::embed_packed_dwarf_for_artifacts(
+                    prepared
+                        .cache_plan
+                        .target_dir_for_hooks(&prepared.args)
+                        .as_deref(),
+                    paths,
+                )
+                .await?;
+            }
+            if let Some(plan) = trampoline_plan {
+                refresh_sidecar_after_cargo(plan);
+            }
         }
     } else if !status.success() {
         // A non-zero cargo exit can leave orphan `.rmeta` files (rmeta

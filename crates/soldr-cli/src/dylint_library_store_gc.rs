@@ -117,7 +117,8 @@ pub(super) fn register_link(target: &Path, store: &Path) -> std::io::Result<()> 
     let target = target.canonicalize()?;
     let links = store.join(".soldr-links");
     std::fs::create_dir_all(&links)?;
-    let digest = Sha256Hasher::digest(target.to_string_lossy().as_bytes());
+    let normalized = crate::core::NormalizedPath::new(&target);
+    let digest = Sha256Hasher::digest(normalized.key_bytes());
     let name: String = digest
         .as_bytes()
         .iter()

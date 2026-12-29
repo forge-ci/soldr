@@ -895,8 +895,8 @@ fn cook_marker_round_trip_preserves_fields() {
     let path = dir.path().join(".soldr-cook-marker.json");
     let marker = CookMarker {
         version: COOK_MARKER_VERSION,
-        recipe_sha256: "deadbeef".repeat(8),
-        selection_sha256: "cafebabe".repeat(8),
+        recipe_sha256: crate::core::Sha256Hex::parse(&"deadbeef".repeat(8)).unwrap(),
+        selection_sha256: crate::core::Sha256Hex::parse(&"cafebabe".repeat(8)).unwrap(),
         rustc_version: crate::core::RustcVersionLine::parse("rustc 1.94.1 (abc 2025-12-25)")
             .unwrap(),
         soldr_version: "0.7.99".to_string(),
@@ -947,27 +947,27 @@ fn cook_marker_read_returns_none_for_missing_file() {
 fn cook_marker_inequality_when_any_field_differs() {
     let a = CookMarker {
         version: COOK_MARKER_VERSION,
-        recipe_sha256: "a".into(),
-        selection_sha256: "selection-a".into(),
+        recipe_sha256: crate::core::Sha256Hex::from_bytes([0x0a; 32]),
+        selection_sha256: crate::core::Sha256Hex::from_bytes([0x1a; 32]),
         rustc_version: crate::core::RustcVersionLine::parse("rustc 1").unwrap(),
         soldr_version: "0.7.50".into(),
     };
     let mut b = CookMarker {
         version: a.version,
-        recipe_sha256: a.recipe_sha256.clone(),
-        selection_sha256: a.selection_sha256.clone(),
+        recipe_sha256: a.recipe_sha256,
+        selection_sha256: a.selection_sha256,
         rustc_version: a.rustc_version.clone(),
         soldr_version: a.soldr_version.clone(),
     };
-    b.recipe_sha256 = "b".into();
+    b.recipe_sha256 = crate::core::Sha256Hex::from_bytes([0x0b; 32]);
     assert_ne!(a, b, "different recipe must NOT warm-skip");
-    b.recipe_sha256 = a.recipe_sha256.clone();
-    b.selection_sha256 = "selection-b".into();
+    b.recipe_sha256 = a.recipe_sha256;
+    b.selection_sha256 = crate::core::Sha256Hex::from_bytes([0x1b; 32]);
     assert_ne!(
         a, b,
         "different package/feature selection must NOT warm-skip"
     );
-    b.selection_sha256 = a.selection_sha256.clone();
+    b.selection_sha256 = a.selection_sha256;
     b.rustc_version = crate::core::RustcVersionLine::parse("rustc 2").unwrap();
     assert_ne!(a, b, "different rustc must NOT warm-skip");
     b.rustc_version = a.rustc_version.clone();

@@ -61,3 +61,86 @@ fn compiler_manifest_keeps_user_header_beneath_system_root() {
     assert_eq!(result.resolved, vec![sibling]);
     assert!(!result.has_computed);
 }
+
+#[test]
+fn dylint_cdylib_store_rejects_symbol_less_stub_and_accepts_valid_elf() {
+    use crate::daemon::server::RustcOutputFile;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dylib_path = temp.path().join("libdemo_lint.so");
+
+    let args = vec![
+        "--crate-name".to_string(),
+        "demo_lint".to_string(),
+        "--crate-type".to_string(),
+        "cdylib".to_string(),
+        "-C".to_string(),
+        "linker=dylint-link".to_string(),
+        "--emit=dep-info,link".to_string(),
+        "src/lib.rs".to_string(),
+    ];
+    let parsed = crate::depgraph::parse_rustc_args(&args, temp.path());
+
+    // 16 KB valid Mach-O header with 0 exported symbols (soldr#5656 stub dylib).
+    let mut stub = Vec::with_capacity(16 * 1024);
+    stub.extend_from_slice(&0xfeed_facfu32.to_le_bytes()); // MH_MAGIC_64
+    stub.extend_from_slice(&0x0100_000cu32.to_le_bytes()); // ARM64
+    stub.extend_from_slice(&0u32.to_le_bytes());
+    stub.extend_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+    stub.extend_from_slice(&1u32.to_le_bytes()); // ncmds
+    stub.extend_from_slice(&24u32.to_le_bytes()); // sizeofcmds
+    stub.extend_from_slice(&0u32.to_le_bytes());
+    stub.extend_from_slice(&0u32.to_le_bytes());
+    // LC_SYMTAB with nsyms = 0
+    stub.extend_from_slice(&2u32.to_le_bytes());
+    stub.extend_from_slice(&24u32.to_le_bytes());
+    stub.extend_from_slice(&56u32.to_le_bytes());
+    stub.extend_from_slice(&0u32.to_le_bytes());
+    stub.extend_from_slice(&56u32.to_le_bytes());
+    stub.extend_from_slice(&1u32.to_le_bytes());
+    stub.resize(16 * 1024, 0);
+    std::fs::write(&dylib_path, &stub).unwrap();
+
+    let outputs = vec![RustcOutputFile {
+        name: "libdemo_lint.so".to_string(),
+        path: NormalizedPath::new(&dylib_path),
+        size: stub.len() as u64,
+    }];
+    let err = super::validate_dylint_cdylib_store_outputs(Some(&parsed), Some(&outputs))
+        .expect_err("16 KB symbol-less stub dylib must never enter zccache");
+    assert!(err.contains("dylint_version"), "{err}");
+
+    // Valid Mach-O exporting `_dylint_version` is accepted.
+    let mut valid = Vec::new();
+    valid.extend_from_slice(&0xfeed_facfu32.to_le_bytes());
+    valid.extend_from_slice(&0x0100_000cu32.to_le_bytes());
+    valid.extend_from_slice(&0u32.to_le_bytes());
+    valid.extend_from_slice(&6u32.to_le_bytes());
+    valid.extend_from_slice(&1u32.to_le_bytes());
+    valid.extend_from_slice(&24u32.to_le_bytes());
+    valid.extend_from_slice(&0u32.to_le_bytes());
+    valid.extend_from_slice(&0u32.to_le_bytes());
+    // LC_SYMTAB: symoff=56, nsyms=1, stroff=72, strsize=17
+    valid.extend_from_slice(&2u32.to_le_bytes());
+    valid.extend_from_slice(&24u32.to_le_bytes());
+    valid.extend_from_slice(&56u32.to_le_bytes());
+    valid.extend_from_slice(&1u32.to_le_bytes());
+    valid.extend_from_slice(&72u32.to_le_bytes());
+    valid.extend_from_slice(&17u32.to_le_bytes());
+    // nlist_64
+    valid.extend_from_slice(&1u32.to_le_bytes());
+    valid.push(0x0f); // N_SECT | N_EXT
+    valid.push(1);
+    valid.extend_from_slice(&0u16.to_le_bytes());
+    valid.extend_from_slice(&0x1000u64.to_le_bytes());
+    valid.extend_from_slice(b"\0_dylint_version\0");
+    std::fs::write(&dylib_path, &valid).unwrap();
+
+    let outputs = vec![RustcOutputFile {
+        name: "libdemo_lint.so".to_string(),
+        path: NormalizedPath::new(&dylib_path),
+        size: valid.len() as u64,
+    }];
+    super::validate_dylint_cdylib_store_outputs(Some(&parsed), Some(&outputs))
+        .expect("valid Dylint cdylib exporting dylint_version must be cacheable");
+}

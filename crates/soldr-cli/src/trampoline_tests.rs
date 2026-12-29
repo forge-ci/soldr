@@ -56,7 +56,7 @@ name = "app"
 fn parses_basic_run() {
     let parsed = parse_run_args(&argv(&["run", "--bin", "demo"])).expect("parsed");
     assert_eq!(parsed.bin.as_deref(), Some("demo"));
-    assert!(!parsed.release);
+    assert_eq!(parsed.profile, CargoProfile::Dev);
     assert!(parsed.trailing.is_empty());
 }
 
@@ -75,13 +75,18 @@ fn parses_release_and_features() {
         "arg2",
     ]))
     .expect("parsed");
-    assert!(parsed.release);
+    assert_eq!(parsed.profile, CargoProfile::Release);
     assert_eq!(parsed.bin.as_deref(), Some("demo"));
     assert_eq!(parsed.features, vec!["a", "b", "c"]);
     assert_eq!(
         parsed.trailing,
         vec!["arg1".to_string(), "arg2".to_string()]
     );
+}
+
+#[test]
+fn conflicting_release_and_profile_falls_through() {
+    assert!(parse_run_args(&argv(&["run", "--release", "--profile", "ci"])).is_none());
 }
 
 #[test]
@@ -195,13 +200,13 @@ fn sidecar_roundtrips_through_toml() {
         binary_path: "target/debug/foo".to_string(),
         binary_mtime_nanos: 12345,
         binary_size_bytes: 9999,
-        binary_hash: "blake3:cafef00d".to_string(),
-        cargo_args_fingerprint: "blake3:deadbeef".to_string(),
+        binary_hash: Some(Blake3Digest::from_bytes([0xca; 32])),
+        cargo_args_fingerprint: Blake3Digest::from_bytes([0xde; 32]),
         source_files: vec![SidecarSource {
             path: "src/main.rs".to_string(),
             mtime_nanos: 678,
             size_bytes: 4096,
-            content_hash: "blake3:facefeed".to_string(),
+            content_hash: Some(Blake3Digest::from_bytes([0xfa; 32])),
         }],
     };
     let text = toml::to_string(&original).expect("serialize");
@@ -213,18 +218,19 @@ fn sidecar_roundtrips_through_toml() {
 fn write_sidecar_writes_atomically() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = dir.path().join("sub").join("foo.toml");
+    let zero_digest = Blake3Digest::from_bytes([0u8; 32]);
     let data = Sidecar {
         binary_path: "x".into(),
         binary_mtime_nanos: 1,
         binary_size_bytes: 2,
-        binary_hash: "blake3:0".into(),
-        cargo_args_fingerprint: "blake3:0".into(),
+        binary_hash: Some(zero_digest),
+        cargo_args_fingerprint: zero_digest,
         source_files: vec![],
     };
     write_sidecar_atomic(&path, &data).expect("write");
     assert!(path.is_file());
     let text = fs::read_to_string(&path).expect("read");
-    assert!(text.contains("blake3:0"));
+    assert!(text.contains(&format!("blake3:{}", zero_digest.to_hex())));
     // Ensure the temp file is not lingering.
     let tmp = path.with_file_name("foo.toml.tmp");
     assert!(!tmp.exists());
@@ -235,8 +241,7 @@ fn compute_layout_uses_release_directory() {
     let parsed = ParsedRunArgs {
         toolchain: None,
         bin: Some("foo".to_string()),
-        release: true,
-        profile: None,
+        profile: CargoProfile::Release,
         manifest_path: Some(PathBuf::from("/tmp/proj/Cargo.toml")),
         target: None,
         features: vec![],
@@ -258,8 +263,7 @@ fn compute_layout_with_target_triple() {
     let parsed = ParsedRunArgs {
         toolchain: None,
         bin: Some("foo".to_string()),
-        release: false,
-        profile: None,
+        profile: CargoProfile::Dev,
         manifest_path: Some(PathBuf::from("/tmp/proj/Cargo.toml")),
         target: Some("x86_64-unknown-linux-gnu".to_string()),
         features: vec![],
@@ -279,8 +283,7 @@ fn compute_layout_custom_profile_maps_dev_to_debug() {
     let parsed = ParsedRunArgs {
         toolchain: None,
         bin: Some("foo".to_string()),
-        release: false,
-        profile: Some("dev".to_string()),
+        profile: CargoProfile::Dev,
         manifest_path: Some(PathBuf::from("/tmp/proj/Cargo.toml")),
         target: None,
         features: vec![],
@@ -319,7 +322,7 @@ fn compute_file_hash_stable_for_same_content() {
     let ha = compute_file_hash(&a).unwrap();
     let hb = compute_file_hash(&b).unwrap();
     assert_eq!(ha, hb);
-    assert!(ha.starts_with("blake3:"));
+    assert_eq!(ha.to_hex().len(), 64);
 }
 
 #[test]
@@ -336,24 +339,27 @@ fn compute_file_hash_changes_when_content_changes() {
 #[test]
 fn sidecar_legacy_empty_hash_round_trip_deserialises() {
     // A pre-#342 sidecar (no binary_hash / content_hash fields) must
-    // deserialize cleanly via `#[serde(default)]`.
-    let legacy = r#"binary_path = "target/debug/foo"
+    // deserialize cleanly to `None` (no `""` sentinel).
+    let fp = Blake3Digest::from_bytes([0xab; 32]).to_hex();
+    let legacy = format!(
+        r#"binary_path = "target/debug/foo"
 binary_mtime_nanos = 12345
 binary_size_bytes = 9999
-cargo_args_fingerprint = "blake3:abc"
+cargo_args_fingerprint = "blake3:{fp}"
 
 [[source_files]]
 path = "src/main.rs"
 mtime_nanos = 678
 size_bytes = 4096
-"#;
-    let parsed: Sidecar = toml::from_str(legacy).expect("legacy sidecar must parse");
-    assert!(
-        parsed.binary_hash.is_empty(),
-        "missing field defaults to empty string"
+"#
+    );
+    let parsed: Sidecar = toml::from_str(&legacy).expect("legacy sidecar must parse");
+    assert_eq!(
+        parsed.binary_hash, None,
+        "missing field deserializes to None"
     );
     assert_eq!(parsed.source_files.len(), 1);
-    assert!(parsed.source_files[0].content_hash.is_empty());
+    assert_eq!(parsed.source_files[0].content_hash, None);
 }
 
 #[test]
@@ -363,17 +369,20 @@ fn self_heal_updates_only_drifted_mtime_size_not_hashes() {
     // unchanged so the next invocation's fast-skip path matches.
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let sidecar_path = tmp.path().join("foo.toml");
+    let bin_hash = Blake3Digest::from_bytes([0xaa; 32]);
+    let fp_hash = Blake3Digest::from_bytes([0xbb; 32]);
+    let src_hash = Blake3Digest::from_bytes([0xcc; 32]);
     let original = Sidecar {
         binary_path: "target/debug/foo".into(),
         binary_mtime_nanos: 100,
         binary_size_bytes: 200,
-        binary_hash: "blake3:aaaaaaaa".into(),
-        cargo_args_fingerprint: "blake3:bb".into(),
+        binary_hash: Some(bin_hash),
+        cargo_args_fingerprint: fp_hash,
         source_files: vec![SidecarSource {
             path: "src/main.rs".into(),
             mtime_nanos: 300,
             size_bytes: 400,
-            content_hash: "blake3:cccccccc".into(),
+            content_hash: Some(src_hash),
         }],
     };
     write_sidecar_atomic(&sidecar_path, &original).unwrap();
@@ -389,13 +398,15 @@ fn self_heal_updates_only_drifted_mtime_size_not_hashes() {
     assert_eq!(reread.binary_mtime_nanos, 777);
     assert_eq!(reread.binary_size_bytes, 666);
     assert_eq!(
-        reread.binary_hash, "blake3:aaaaaaaa",
+        reread.binary_hash,
+        Some(bin_hash),
         "binary_hash must NOT change during self-heal"
     );
     assert_eq!(reread.source_files[0].mtime_nanos, 999);
     assert_eq!(reread.source_files[0].size_bytes, 888);
     assert_eq!(
-        reread.source_files[0].content_hash, "blake3:cccccccc",
+        reread.source_files[0].content_hash,
+        Some(src_hash),
         "content_hash must NOT change during self-heal"
     );
 }

@@ -27,7 +27,7 @@ fn package(target: &TargetTriple) -> Result<Package, SoldrError> {
             client: "362426a7417d85879cb76ae767375b1e839996cc63d5d2ebccd5b8bfdc736ec8",
             daemon: "bd34e19b71fdbb11a6e603ac69af5e4d360ea983d0d9f93ff0a7210afff52ad5",
         }),
-        _ => Err(SoldrError::Other(format!(
+        _ => Err(SoldrError::UnsupportedPlatform(format!(
             "tailnet bootstrap does not support {target}"
         ))),
     }
@@ -67,10 +67,12 @@ fn verify_binary(path: &Path, expected: &str) -> Result<(), SoldrError> {
     if actual == expected {
         return Ok(());
     }
-    Err(SoldrError::Other(format!(
-        "tailscale executable SHA-256 mismatch at {} (expected {expected}, got {actual})",
-        path.display()
-    )))
+    Err(SoldrError::IntegrityVerification {
+        message: format!(
+            "tailscale executable SHA-256 mismatch at {} (expected {expected}, got {actual})",
+            path.display()
+        ),
+    })
 }
 
 #[cfg(test)]

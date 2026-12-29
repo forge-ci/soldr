@@ -56,15 +56,16 @@ fn suffixed_copy_is_uplifted_to_the_profile_dir() {
         .join("out");
     std::fs::create_dir_all(&out).expect("mkdir");
     let suffixed = lib("ban_x@nightly-2026-11-13-x86_64-unknown-linux-gnu");
-    std::fs::write(out.join(&suffixed), b"lint").expect("write");
-    std::fs::write(out.join(lib("ban_x")), b"lint").expect("write");
-    std::fs::write(out.join(lib("other@nightly")), b"x").expect("write");
+    let valid_lint = soldr_core::test_util::synthetic_elf_cdylib(true, b"lint");
+    std::fs::write(out.join(&suffixed), &valid_lint).expect("write");
+    std::fs::write(out.join(lib("ban_x")), &valid_lint).expect("write");
+    std::fs::write(out.join(lib("other@nightly")), &valid_lint).expect("write");
 
     uplift_suffixed_library(&args(&out, "cdylib"));
 
     assert_eq!(
         std::fs::read(profile.join(&suffixed)).expect("uplifted"),
-        b"lint"
+        valid_lint
     );
     assert!(!profile.join(lib("other@nightly")).exists());
 }
@@ -86,20 +87,22 @@ fn uplift_replaces_the_suffixed_library_without_truncating_it() {
     std::fs::create_dir_all(&out).expect("mkdir");
     let suffixed = lib("ban_x@nightly-2026-11-13-x86_64-unknown-linux-gnu");
     let held = temp.path().join("held");
-    std::fs::write(&held, b"old library").expect("write old");
+    let old_lib = soldr_core::test_util::synthetic_elf_cdylib(true, b"old library");
+    let new_lib = soldr_core::test_util::synthetic_elf_cdylib(true, b"new");
+    std::fs::write(&held, &old_lib).expect("write old");
     std::fs::hard_link(&held, profile.join(&suffixed)).expect("hard link");
-    std::fs::write(out.join(&suffixed), b"new").expect("write new");
+    std::fs::write(out.join(&suffixed), &new_lib).expect("write new");
 
     uplift_suffixed_library(&args(&out, "cdylib"));
 
     assert_eq!(
         std::fs::read(&held).expect("read held"),
-        b"old library",
+        old_lib,
         "the old library was rewritten in place"
     );
     assert_eq!(
         std::fs::read(profile.join(&suffixed)).expect("read new"),
-        b"new"
+        new_lib
     );
     let leftovers: Vec<_> = std::fs::read_dir(&profile)
         .expect("read profile")
@@ -126,8 +129,8 @@ fn preplace_preserves_live_reader_bytes_and_skips_upstream_inplace_copy() {
     use std::io::{Read, Seek, SeekFrom};
 
     const FAULT_OFFSET: u64 = 0x4000;
-    let gen1 = vec![0xAAu8; 64 * 1024];
-    let gen2 = vec![0xBBu8; 4 * 1024]; // shorter than FAULT_OFFSET
+    let gen1 = soldr_core::test_util::synthetic_elf_cdylib(true, &vec![0xAAu8; 64 * 1024]);
+    let gen2 = soldr_core::test_util::synthetic_elf_cdylib(true, &vec![0xBBu8; 4 * 1024]); // shorter than FAULT_OFFSET
 
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let toolchain = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
@@ -228,8 +231,9 @@ fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtim
 
     let plain = release_dir.join(lib("ban_raw"));
     let suffixed = release_dir.join(suffixed_library_filename("ban_raw", toolchain));
-    std::fs::write(&plain, b"same-bytes").expect("write plain");
-    std::fs::write(&suffixed, b"same-bytes").expect("write suffixed");
+    let valid_same = soldr_core::test_util::synthetic_elf_cdylib(true, b"same-bytes");
+    std::fs::write(&plain, &valid_same).expect("write plain");
+    std::fs::write(&suffixed, &valid_same).expect("write suffixed");
     let old_mtime = kernal_api::fs::FileTime::from_unix_time(1_700_000_000, 0);
     kernal_api::fs::set_file_mtime(&suffixed, old_mtime).expect("backdate suffixed");
 
@@ -246,5 +250,45 @@ fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtim
     assert_eq!(
         after, old_mtime,
         "equal content must not rewrite the suffixed library or bump its mtime"
+    );
+}
+
+/// soldr#5656 RED -> GREEN: neither `uplift_suffixed_library` nor
+/// `preplace_suffixed_libraries_for_library_build` may publish a 16 KB
+/// symbol-less stub dylib lacking `dylint_version`.
+#[test]
+fn stub_dylib_without_dylint_version_is_refused_by_uplift_and_preplace() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let toolchain = "nightly-2026-11-13-aarch64-apple-darwin";
+    let target_dir = temp.path().join("store").join(toolchain);
+    let profile = target_dir.join("release");
+    let out = profile
+        .join("build")
+        .join("ban_x")
+        .join("0123456789abcdef")
+        .join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+
+    let stub = soldr_core::test_util::synthetic_macho_cdylib(false, &vec![0u8; 16 * 1024]);
+    let suffixed = suffixed_library_filename("ban_x", toolchain);
+    std::fs::write(out.join(&suffixed), &stub).expect("write stub in build out");
+    uplift_suffixed_library(&args(&out, "cdylib"));
+    assert!(
+        !profile.join(&suffixed).exists(),
+        "soldr#5656: uplift must refuse a symbol-less stub dylib"
+    );
+
+    let plain = profile.join(lib("ban_x"));
+    std::fs::write(&plain, &stub).expect("write plain stub");
+    let cargo_args = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--target-dir".to_string(),
+        target_dir.to_string_lossy().into_owned(),
+    ];
+    preplace_suffixed_libraries_for_library_build(&cargo_args, Some(toolchain));
+    assert!(
+        !profile.join(&suffixed).exists(),
+        "soldr#5656: preplace must refuse a symbol-less stub dylib"
     );
 }

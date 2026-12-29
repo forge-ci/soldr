@@ -319,9 +319,9 @@ fn with_archive(
                 bytes = bytes.saturating_add(copy_and_hash(&mut blob, &mut archive, &mut hasher)?);
             }
             if bytes != entry.size_bytes || hasher.finalize().to_hex() != entry.sha256 {
-                return Err(SoldrError::Other(
-                    "catalogue multipart archive failed final verification".into(),
-                ));
+                return Err(SoldrError::IntegrityVerification {
+                    message: "catalogue multipart archive failed final verification".into(),
+                });
             }
             extract(archive.path())
         }

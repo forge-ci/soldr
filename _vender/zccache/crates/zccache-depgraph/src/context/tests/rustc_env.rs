@@ -215,3 +215,51 @@ fn cargo_env_splits_key_when_no_dep_info_is_emitted() {
         );
     }
 }
+
+/// soldr#5656: Cargo build scripts (`build_script_build`) must include
+/// `PKG_CONFIG_*` and `SOLDR_*_SYSROOT` in their RustcCompileContext key so
+/// changing pkg-config or sysroot selection invalidates stale build-script
+/// artifacts without a manual cache wipe.
+#[test]
+fn build_script_context_key_tracks_pkg_config_and_soldr_sysroot() {
+    let parsed = parse_rustc_args(
+        &[
+            "--crate-name".to_string(),
+            "build_script_build".to_string(),
+            "--crate-type".to_string(),
+            "bin".to_string(),
+            "--emit=dep-info,link".to_string(),
+            "build.rs".to_string(),
+        ],
+        Path::new("/workspace"),
+    );
+    let key = |pairs: &[(&str, &str)]| {
+        let env: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        RustcCompileContext::from_parsed_args(&parsed, &env, test_compiler_hash()).context_key()
+    };
+
+    let conda = key(&[
+        ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+        ("SOLDR_GNU_LINUX_SYSROOT", "vendored"),
+    ]);
+    let system_libdir = key(&[
+        ("PKG_CONFIG_LIBDIR", "/usr/lib/x86_64-linux-gnu/pkgconfig"),
+        ("SOLDR_GNU_LINUX_SYSROOT", "vendored"),
+    ]);
+    let system_sysroot = key(&[
+        ("PKG_CONFIG_LIBDIR", "/conda/lib/pkgconfig"),
+        ("SOLDR_GNU_LINUX_SYSROOT", "system"),
+    ]);
+
+    assert_ne!(
+        conda, system_libdir,
+        "changing PKG_CONFIG_LIBDIR must split build-script context key"
+    );
+    assert_ne!(
+        conda, system_sysroot,
+        "changing SOLDR_GNU_LINUX_SYSROOT must split build-script context key"
+    );
+}

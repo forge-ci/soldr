@@ -253,7 +253,7 @@ fn prune_target_locked_inner(
                 Some(n) => n.to_string(),
                 None => continue,
             };
-            if name == ".cargo-lock" {
+            if crate::cache_lib::cargo_lock::is_cargo_lock_file_name(OsStr::new(&name)).is_some() {
                 // Defensive: collect_scan_dirs already filters by parent,
                 // but skip explicitly so we never even consider the lock.
                 continue;
@@ -552,7 +552,7 @@ pub const MUST_KEEP_BIT_EXACT: &[&str] = &[
 /// pre-archive trim path explicitly skips these names; the existing
 /// [`find_active_cargo_lock`] also refuses to prune while one is
 /// present locally.
-pub const NEVER_ARCHIVE: &[&str] = &[".cargo-lock"];
+pub const NEVER_ARCHIVE: &[&str] = &crate::cache_lib::cargo_lock::CargoLockKind::ALL_FILE_NAMES;
 
 /// Profile-relative subdirectory whose contents are rustc's incremental
 /// compilation database. Excluded from CI-profile archives because

@@ -167,7 +167,9 @@ pub(super) async fn extract_catalogue_asset_with_pin(
     let binaries = desired_binary_names(binary_names, target);
     let main = binaries
         .first()
-        .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: format!("no binary names configured for {cache_name}"),
+        })?;
     let lock_dir = paths.bin.clone();
     let lock_key = format!("{cache_name}-{version}");
     let _install_lock = kernal_api::rt::tokio::task::spawn_blocking(move || {
@@ -244,10 +246,13 @@ async fn download_and_extract_with_pin_inner(
             return Ok(tool_dir.join(main_binary));
         }
     }
-    let main_binary_name = desired_binaries
-        .first()
-        .cloned()
-        .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
+    let main_binary_name =
+        desired_binaries
+            .first()
+            .cloned()
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: format!("no binary names configured for {cache_name}"),
+            })?;
 
     // soldr#4744: pinned release assets without custom format/verifier hooks
     // (e.g. reld, manifest-pinned tools) share verified extracted trees across
@@ -423,9 +428,11 @@ fn verify_manifest_pin(
     let expected = expected_sha.trim().to_ascii_lowercase();
     let actual = digest.to_ascii_lowercase();
     if expected != actual {
-        return Err(SoldrError::Other(format!(
-            "manifest-first: pinned sha256 mismatch for {cache_name} v{version} asset {pinned_asset}\n  expected: {expected}\n  actual:   {actual}\n  source:   {source_name}",
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "manifest-first: pinned sha256 mismatch for {cache_name} v{version} asset {pinned_asset}\n  expected: {expected}\n  actual:   {actual}\n  source:   {source_name}",
+            ),
+        });
     }
     eprintln!(
         "soldr: trust: manifest-verified {cache_name} v{version} {pinned_asset} sha256={actual}"

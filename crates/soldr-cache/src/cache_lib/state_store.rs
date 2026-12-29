@@ -21,7 +21,9 @@
 
 use super::sqlite_open::{self, ReadOnlyConn, WalReadWriteConn};
 pub use super::sqlite_open::{
-    describe_sqlite_error, idle_wal_checkpoint_passive_in, is_busy, retry_write_txn,
+    classify_io_error, classify_sqlite_error, describe_sqlite_error,
+    idle_wal_checkpoint_passive_in, is_busy, is_busy_io, is_corruption, is_duplicate_column,
+    retry_write_txn, SqliteErrorKind,
 };
 use crate::core::SoldrPaths;
 use kernal_api::log::tracing;
@@ -304,7 +306,7 @@ impl<D: DbDomain> Deref for StateDbHandle<D> {
 }
 
 fn sqlite_io(error: rusqlite::Error) -> std::io::Error {
-    std::io::Error::other(format!("sqlite: {}", describe_sqlite_error(&error)))
+    sqlite_open::into_io_error(error)
 }
 
 const BUILDS_MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
@@ -777,7 +779,7 @@ fn ensure_indexed_column(
         match conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER")) {
             Ok(()) => {}
             // Another process added it between the check and the ALTER.
-            Err(error) if error.to_string().contains("duplicate column") => {}
+            Err(error) if sqlite_open::is_duplicate_column(&error) => {}
             Err(error) => return Err(error),
         }
     }

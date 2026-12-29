@@ -352,10 +352,9 @@ fn resolve_local_single_binary(
     version: &str,
 ) -> Result<FetchResult, SoldrError> {
     if !local_dir.is_dir() {
-        return Err(SoldrError::Other(format!(
-            "{env_var}={} is not a directory",
-            local_dir.display(),
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!("{env_var}={} is not a directory", local_dir.display()),
+        });
     }
     let binary_name =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
@@ -365,11 +364,13 @@ fn resolve_local_single_binary(
         };
     let binary = local_dir.join(binary_name);
     if !binary.is_file() {
-        return Err(SoldrError::Other(format!(
-            "{env_var}={} but {} is missing",
-            local_dir.display(),
-            binary.display(),
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "{env_var}={} but {} is missing",
+                local_dir.display(),
+                binary.display(),
+            ),
+        });
     }
     Ok(FetchResult {
         binary_path: binary,
@@ -530,9 +531,9 @@ async fn fetch_repo_binary_once(
 ) -> Result<FetchResult, SoldrError> {
     paths.ensure_dirs()?;
     if binary_names.is_empty() {
-        return Err(SoldrError::Other(format!(
-            "no binary names configured for {cache_name}"
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!("no binary names configured for {cache_name}"),
+        });
     }
 
     if let VersionSpec::Exact(ref v) = version {
@@ -766,10 +767,12 @@ pub async fn smoke_test_or_evict(
     target: &TargetTriple,
 ) -> Result<(), SoldrError> {
     if !binary_path.is_file() {
-        return Err(SoldrError::Other(format!(
-            "smoke test: {cache_name} binary at {} is not a file after extract",
-            binary_path.display()
-        )));
+        return Err(SoldrError::ToolchainInstall {
+            message: format!(
+                "smoke test: {cache_name} binary at {} is not a file after extract",
+                binary_path.display()
+            ),
+        });
     }
 
     let output = smoke_output(
@@ -815,20 +818,24 @@ pub async fn smoke_test_or_evict(
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
-                Err(SoldrError::Other(format!(
-                    "smoke test failed: {cache_name} binary at {} \
-                     did not respond to --version / --help — likely \
-                     a corrupted download (see soldr#936)",
-                    binary_path.display()
-                )))
+                Err(SoldrError::CommandFailed {
+                    message: format!(
+                        "smoke test failed: {cache_name} binary at {} \
+                         did not respond to --version / --help — likely \
+                         a corrupted download (see soldr#936)",
+                        binary_path.display()
+                    ),
+                })
             }
         }
         Err(err) => {
             evict(&format!("exec failed: {err}"));
-            Err(SoldrError::Other(format!(
-                "smoke test failed: could not exec {cache_name} at {}: {err}",
-                binary_path.display()
-            )))
+            Err(SoldrError::CommandFailed {
+                message: format!(
+                    "smoke test failed: could not exec {cache_name} at {}: {err}",
+                    binary_path.display()
+                ),
+            })
         }
     }
 }

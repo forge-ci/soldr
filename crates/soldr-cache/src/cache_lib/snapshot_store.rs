@@ -7,16 +7,163 @@
 //! `journal_mode=WAL`, `synchronous=OFF`, and `busy_timeout=5000`.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use soldr_core::core::{Blake3Digest, Sha256Hex};
+use thiserror::Error;
 
 use crate::cache_lib::state_store_retention::{
     reclaim_state_db_pages_in, TableRetentionKind, TableRetentionSpec,
 };
 use crate::core::SoldrPaths;
+
+/// Maximum byte length of a [`SnapshotKeyId`].
+pub const MAX_SNAPSHOT_KEY_ID_LEN: usize = 128;
+
+/// Validation error returned when parsing a [`SnapshotKeyId`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid snapshot key id {raw:?}: must be a single safe path segment without `/`, `\\`, `..`, NUL, or whitespace")]
+pub struct InvalidSnapshotKeyId {
+    pub raw: String,
+}
+
+/// Validated snapshot base identifier guaranteed safe to join beneath
+/// `<cache>/snapshots/bases/` (soldr#5753).
+///
+/// Rejects empty strings, whitespace, NUL, path separators (`/`, `\`), parent
+/// traversal (`..`), leading `.`, drive prefixes, and overly long keys so
+/// [`snapshot_base_dir`] can never escape `bases/`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct SnapshotKeyId(String);
+
+impl SnapshotKeyId {
+    /// Parse and validate a snapshot key identifier.
+    pub fn parse(raw: &str) -> Result<Self, InvalidSnapshotKeyId> {
+        let invalid = || InvalidSnapshotKeyId {
+            raw: raw.to_owned(),
+        };
+        if raw.is_empty()
+            || raw.len() > MAX_SNAPSHOT_KEY_ID_LEN
+            || raw.starts_with('.')
+            || raw.contains("..")
+            || !raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return Err(invalid());
+        }
+        let mut components = Path::new(raw).components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(segment)), None) if segment == raw => Ok(Self(raw.to_owned())),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Construct a [`SnapshotKeyId`] directly from a validated [`Sha256Hex`].
+    #[must_use]
+    pub fn from_sha256(digest: Sha256Hex) -> Self {
+        Self(digest.to_hex())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl From<Sha256Hex> for SnapshotKeyId {
+    fn from(digest: Sha256Hex) -> Self {
+        Self::from_sha256(digest)
+    }
+}
+
+impl AsRef<str> for SnapshotKeyId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<Path> for SnapshotKeyId {
+    fn as_ref(&self) -> &Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl fmt::Display for SnapshotKeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for SnapshotKeyId {
+    type Err = InvalidSnapshotKeyId;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl PartialEq<&str> for SnapshotKeyId {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<str> for SnapshotKeyId {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<String> for SnapshotKeyId {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl<'de> Deserialize<'de> for SnapshotKeyId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+mod opt_sha256_or_empty {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Sha256Hex>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(digest) => serializer.serialize_str(&digest.to_hex()),
+            None => serializer.serialize_str(""),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Sha256Hex>, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        match raw.as_deref() {
+            None | Some("") => Ok(None),
+            Some(hex) => Sha256Hex::parse(hex)
+                .map(Some)
+                .map_err(serde::de::Error::custom),
+        }
+    }
+}
 
 /// Current schema version for `snapshot-manifest.json` and CLI `--json` output.
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -54,8 +201,11 @@ pub fn snapshot_bases_dir(paths: &SoldrPaths) -> PathBuf {
 }
 
 /// Path to one sealed snapshot base (`<cache>/snapshots/bases/<key_id>/`).
-pub fn snapshot_base_dir(paths: &SoldrPaths, key_id: &str) -> PathBuf {
-    snapshot_bases_dir(paths).join(key_id)
+///
+/// Accepting [`SnapshotKeyId`] guarantees at compile time that arbitrary raw
+/// strings or traversal sequences cannot be joined beneath `bases/`.
+pub fn snapshot_base_dir(paths: &SoldrPaths, key_id: &SnapshotKeyId) -> PathBuf {
+    snapshot_bases_dir(paths).join(key_id.as_str())
 }
 
 /// Portable metadata written as `snapshot-manifest.json` inside sealed bases
@@ -63,17 +213,18 @@ pub fn snapshot_base_dir(paths: &SoldrPaths, key_id: &str) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotManifest {
     pub schema_version: u32,
-    pub key_id: String,
-    pub compat_key: String,
+    pub key_id: SnapshotKeyId,
+    pub compat_key: Sha256Hex,
     pub repo: String,
     pub branch: String,
     pub commit_sha: String,
     pub parent_shas: Vec<String>,
     pub tree_hash: String,
-    pub toolchain_hash: String,
+    pub toolchain_hash: Sha256Hex,
     pub target_triple: soldr_core::core::TargetSpec,
-    pub lockfile_hash: String,
-    pub zccache_compat: String,
+    #[serde(default, with = "opt_sha256_or_empty")]
+    pub lockfile_hash: Option<Sha256Hex>,
+    pub zccache_compat: Blake3Digest,
     pub zccache_version: String,
     pub zccache_entries: usize,
     pub zccache_outputs: usize,
@@ -102,7 +253,7 @@ pub enum SnapshotMatchKind {
 #[derive(Debug, Clone, Copy)]
 pub struct ResolveQuery<'a> {
     pub repo: &'a str,
-    pub compat_key: &'a str,
+    pub compat_key: &'a Sha256Hex,
     pub head_commit: Option<&'a str>,
     pub head_tree: Option<&'a str>,
     pub first_parent_ancestors: &'a [String],
@@ -133,7 +284,7 @@ pub struct SnapshotGcReport {
     pub removed_bytes: u64,
     pub kept_count: usize,
     pub kept_bytes: u64,
-    pub removed_keys: Vec<String>,
+    pub removed_keys: Vec<SnapshotKeyId>,
     pub dry_run: bool,
 }
 
@@ -191,6 +342,14 @@ impl SnapshotLedger {
     pub fn upsert(&self, record: &SnapshotRecord) -> io::Result<()> {
         let m = &record.manifest;
         let parent_shas_json = serde_json::to_string(&m.parent_shas).map_err(io::Error::other)?;
+        let compat_key = m.compat_key.to_hex();
+        let toolchain_hash = m.toolchain_hash.to_hex();
+        let lockfile_hash = m
+            .lockfile_hash
+            .as_ref()
+            .map(Sha256Hex::to_hex)
+            .unwrap_or_default();
+        let zccache_compat = m.zccache_compat.to_hex();
         crate::cache_lib::sqlite_open::retry_write_txn(
             &self.conn,
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
@@ -211,17 +370,17 @@ impl SnapshotLedger {
                         last_used_unix_ms = MAX(snapshots.last_used_unix_ms, excluded.last_used_unix_ms),
                         base_bytes = excluded.base_bytes",
                     params![
-                        m.key_id,
+                        m.key_id.as_str(),
                         m.repo,
                         m.branch,
                         m.commit_sha,
                         parent_shas_json,
                         m.tree_hash,
-                        m.compat_key,
-                        m.toolchain_hash,
+                        compat_key,
+                        toolchain_hash,
                         m.target_triple.as_str(),
-                        m.lockfile_hash,
-                        m.zccache_compat,
+                        lockfile_hash,
+                        zccache_compat,
                         m.zccache_version,
                         m.zccache_entries as i64,
                         m.zccache_outputs as i64,
@@ -238,14 +397,14 @@ impl SnapshotLedger {
     }
 
     /// Bump `last_used_unix_ms` when a snapshot is restored.
-    pub fn touch(&self, key_id: &str, now_unix_ms: u64) -> io::Result<()> {
+    pub fn touch(&self, key_id: &SnapshotKeyId, now_unix_ms: u64) -> io::Result<()> {
         crate::cache_lib::sqlite_open::retry_write_txn(
             &self.conn,
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
             |tx| {
                 tx.execute(
                     "UPDATE snapshots SET last_used_unix_ms = MAX(last_used_unix_ms, ?2) WHERE key_id = ?1",
-                    params![key_id, now_unix_ms as i64],
+                    params![key_id.as_str(), now_unix_ms as i64],
                 )?;
                 Ok(())
             },
@@ -306,10 +465,11 @@ impl SnapshotLedger {
         bases_dir: &Path,
         query: &ResolveQuery<'_>,
     ) -> io::Result<Option<ResolvedSnapshot>> {
+        let compat_key_hex = query.compat_key.to_hex();
         // 1. ExactHead by commit SHA or identical tree hash.
         if let Some(commit) = query.head_commit.filter(|s| !s.is_empty()) {
             if let Some(record) =
-                self.find_by_commit(bases_dir, query.repo, query.compat_key, commit)?
+                self.find_by_commit(bases_dir, query.repo, &compat_key_hex, commit)?
             {
                 return Ok(Some(ResolvedSnapshot {
                     record,
@@ -319,9 +479,7 @@ impl SnapshotLedger {
             }
         }
         if let Some(tree) = query.head_tree.filter(|s| !s.is_empty()) {
-            if let Some(record) =
-                self.find_by_tree(bases_dir, query.repo, query.compat_key, tree)?
-            {
+            if let Some(record) = self.find_by_tree(bases_dir, query.repo, &compat_key_hex, tree)? {
                 return Ok(Some(ResolvedSnapshot {
                     record,
                     match_kind: SnapshotMatchKind::ExactHead,
@@ -336,7 +494,7 @@ impl SnapshotLedger {
                 continue;
             }
             if let Some(record) =
-                self.find_by_commit(bases_dir, query.repo, query.compat_key, ancestor)?
+                self.find_by_commit(bases_dir, query.repo, &compat_key_hex, ancestor)?
             {
                 return Ok(Some(ResolvedSnapshot {
                     record,
@@ -349,7 +507,7 @@ impl SnapshotLedger {
         // 3. BranchFallback along preferred branch lineage, then any newest compatible snapshot.
         for branch in query.branch_lineage {
             if let Some(record) =
-                self.find_by_branch(bases_dir, query.repo, query.compat_key, branch)?
+                self.find_by_branch(bases_dir, query.repo, &compat_key_hex, branch)?
             {
                 return Ok(Some(ResolvedSnapshot {
                     record,
@@ -358,7 +516,7 @@ impl SnapshotLedger {
                 }));
             }
         }
-        if let Some(record) = self.find_newest_for_repo(bases_dir, query.repo, query.compat_key)? {
+        if let Some(record) = self.find_newest_for_repo(bases_dir, query.repo, &compat_key_hex)? {
             return Ok(Some(ResolvedSnapshot {
                 record,
                 match_kind: SnapshotMatchKind::BranchFallback,
@@ -373,7 +531,7 @@ impl SnapshotLedger {
     pub fn gc(&self, bases_dir: &Path, opts: SnapshotGcOptions) -> io::Result<SnapshotGcReport> {
         let records = self.list(None)?;
         let scanned = records.len();
-        let mut to_remove: HashSet<String> = HashSet::new();
+        let mut to_remove: HashSet<SnapshotKeyId> = HashSet::new();
 
         // Phase 1: Drop rows whose on-disk sealed base is already gone.
         for rec in &records {
@@ -385,7 +543,8 @@ impl SnapshotLedger {
         // Phase 2: Branch supersession — for each `(repo, branch, compat_key)`
         // with a non-empty branch, keep only the newest snapshot (`records` is
         // already ordered by `created_unix_ms DESC`).
-        let mut newest_per_branch: BTreeMap<(String, String, String), String> = BTreeMap::new();
+        let mut newest_per_branch: BTreeMap<(String, String, Sha256Hex), SnapshotKeyId> =
+            BTreeMap::new();
         for rec in &records {
             if to_remove.contains(&rec.manifest.key_id) || rec.manifest.branch.is_empty() {
                 continue;
@@ -393,7 +552,7 @@ impl SnapshotLedger {
             let key = (
                 rec.manifest.repo.clone(),
                 rec.manifest.branch.clone(),
-                rec.manifest.compat_key.clone(),
+                rec.manifest.compat_key,
             );
             if let std::collections::btree_map::Entry::Vacant(slot) = newest_per_branch.entry(key) {
                 slot.insert(rec.manifest.key_id.clone());
@@ -425,7 +584,7 @@ impl SnapshotLedger {
             total_bytes = total_bytes.saturating_sub(rec.base_bytes);
         }
 
-        let mut removed_keys: Vec<String> = Vec::new();
+        let mut removed_keys: Vec<SnapshotKeyId> = Vec::new();
         let mut removed_bytes: u64 = 0;
         let mut kept_count: usize = 0;
         let mut kept_bytes: u64 = 0;
@@ -433,7 +592,7 @@ impl SnapshotLedger {
         for rec in &records {
             if to_remove.contains(&rec.manifest.key_id) {
                 if !opts.dry_run {
-                    let base = bases_dir.join(&rec.manifest.key_id);
+                    let base = bases_dir.join(rec.manifest.key_id.as_str());
                     if base.exists() {
                         let _ = std::fs::remove_dir_all(&base);
                     }
@@ -451,7 +610,10 @@ impl SnapshotLedger {
                 crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
                 |tx| {
                     for key_id in &removed_keys {
-                        tx.execute("DELETE FROM snapshots WHERE key_id = ?1", params![key_id])?;
+                        tx.execute(
+                            "DELETE FROM snapshots WHERE key_id = ?1",
+                            params![key_id.as_str()],
+                        )?;
                     }
                     Ok(())
                 },
@@ -588,7 +750,7 @@ impl SnapshotLedger {
     }
 
     /// Query a single record by `key_id`.
-    pub fn get(&self, key_id: &str) -> io::Result<Option<SnapshotRecord>> {
+    pub fn get(&self, key_id: &SnapshotKeyId) -> io::Result<Option<SnapshotRecord>> {
         self.conn
             .query_row(
                 "SELECT key_id, repo, branch, commit_sha, parent_shas_json, tree_hash,
@@ -596,7 +758,7 @@ impl SnapshotLedger {
                         zccache_compat, zccache_version, zccache_entries, zccache_outputs,
                         base_bytes, created_unix_ms, last_used_unix_ms
                  FROM snapshots WHERE key_id = ?1",
-                params![key_id],
+                params![key_id.as_str()],
                 row_to_record,
             )
             .optional()
@@ -604,9 +766,9 @@ impl SnapshotLedger {
     }
 }
 
-fn base_exists(bases_dir: &Path, key_id: &str) -> bool {
+fn base_exists(bases_dir: &Path, key_id: &SnapshotKeyId) -> bool {
     bases_dir
-        .join(key_id)
+        .join(key_id.as_str())
         .join("zccache")
         .join("snapshot.json")
         .is_file()
@@ -645,22 +807,46 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {
+    let raw_key_id: String = row.get(0)?;
+    let key_id = SnapshotKeyId::parse(&raw_key_id).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+    })?;
     let parent_shas_json: String = row.get(4)?;
     let parent_shas: Vec<String> = serde_json::from_str(&parent_shas_json).unwrap_or_default();
+    let raw_compat_key: String = row.get(6)?;
+    let compat_key = Sha256Hex::parse(&raw_compat_key).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let raw_toolchain_hash: String = row.get(7)?;
+    let toolchain_hash = Sha256Hex::parse(&raw_toolchain_hash).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let raw_lockfile_hash: String = row.get(9)?;
+    let lockfile_hash = if raw_lockfile_hash.is_empty() {
+        None
+    } else {
+        Some(Sha256Hex::parse(&raw_lockfile_hash).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(err))
+        })?)
+    };
+    let raw_zccache_compat: String = row.get(10)?;
+    let zccache_compat = Blake3Digest::parse_hex(&raw_zccache_compat).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(err))
+    })?;
     Ok(SnapshotRecord {
         manifest: SnapshotManifest {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
-            key_id: row.get(0)?,
+            key_id,
             repo: row.get(1)?,
             branch: row.get(2)?,
             commit_sha: row.get(3)?,
             parent_shas,
             tree_hash: row.get(5)?,
-            compat_key: row.get(6)?,
-            toolchain_hash: row.get(7)?,
+            compat_key,
+            toolchain_hash,
             target_triple: soldr_core::core::TargetSpec::from_stored(&row.get::<_, String>(8)?),
-            lockfile_hash: row.get(9)?,
-            zccache_compat: row.get(10)?,
+            lockfile_hash,
+            zccache_compat,
             zccache_version: row.get(11)?,
             zccache_entries: row.get::<_, i64>(12)?.max(0) as usize,
             zccache_outputs: row.get::<_, i64>(13)?.max(0) as usize,
@@ -672,259 +858,5 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cache_lib::state_store_retention::validate_table_retention_against;
-
-    fn seed_base(bases_dir: &Path, key_id: &str) {
-        let dir = bases_dir.join(key_id).join("zccache");
-        std::fs::create_dir_all(&dir).expect("mkdir base");
-        std::fs::write(dir.join("snapshot.json"), b"{}").expect("write marker");
-    }
-
-    fn sample_record(
-        key_id: &str,
-        branch: &str,
-        commit: &str,
-        tree: &str,
-        bytes: u64,
-        ts: u64,
-    ) -> SnapshotRecord {
-        SnapshotRecord {
-            manifest: SnapshotManifest {
-                schema_version: SNAPSHOT_SCHEMA_VERSION,
-                key_id: key_id.into(),
-                compat_key: "compat-1".into(),
-                repo: "https://github.com/forge-ci/soldr".into(),
-                branch: branch.into(),
-                commit_sha: commit.into(),
-                parent_shas: vec![],
-                tree_hash: tree.into(),
-                toolchain_hash: "tc-1".into(),
-                target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
-                lockfile_hash: "lock-1".into(),
-                zccache_compat: "a".repeat(64),
-                zccache_version: "0.1.0".into(),
-                zccache_entries: 4,
-                zccache_outputs: 8,
-                created_unix_ms: ts,
-            },
-            base_bytes: bytes,
-            last_used_unix_ms: ts,
-        }
-    }
-
-    #[test]
-    fn snapshot_ledger_uses_wal_synchronous_off_incremental_and_retention_spec() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
-        let conn = ledger.connection();
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .expect("journal_mode");
-        let sync: i64 = conn
-            .query_row("PRAGMA synchronous", [], |r| r.get(0))
-            .expect("synchronous");
-        let av: i64 = conn
-            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
-            .expect("auto_vacuum");
-        assert_eq!(mode.to_ascii_lowercase(), "wal");
-        assert_eq!(sync, 0, "snapshots.sqlite3 must use synchronous=OFF");
-        assert_eq!(av, 2, "snapshots.sqlite3 must use auto_vacuum=INCREMENTAL");
-        validate_table_retention_against(conn, "snapshots.sqlite3", SNAPSHOT_DB_RETENTION_SPECS)
-            .expect("all snapshot ledger tables must have TableRetentionSpec");
-    }
-
-    #[test]
-    fn resolve_best_prefers_exact_then_nearest_ancestor_then_branch_fallback() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let bases = root.path().join("bases");
-        let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
-
-        let main_rec = sample_record("k-main", "main", "c1", "t1", 100, 1000);
-        let anc_rec = sample_record("k-anc", "feat", "c2", "t2", 100, 2000);
-        let head_rec = sample_record("k-head", "feat", "c3", "t3", 100, 3000);
-        for rec in [&main_rec, &anc_rec, &head_rec] {
-            seed_base(&bases, &rec.manifest.key_id);
-            ledger.upsert(rec).expect("upsert");
-        }
-
-        // ExactHead
-        let exact = ledger
-            .resolve_best(
-                &bases,
-                &ResolveQuery {
-                    repo: "https://github.com/forge-ci/soldr",
-                    compat_key: "compat-1",
-                    head_commit: Some("c3"),
-                    head_tree: Some("t3"),
-                    first_parent_ancestors: &["c3".into(), "c2".into(), "c1".into()],
-                    branch_lineage: &["feat".into(), "main".into()],
-                },
-            )
-            .expect("resolve")
-            .expect("hit");
-        assert_eq!(exact.match_kind, SnapshotMatchKind::ExactHead);
-        assert_eq!(exact.ancestor_distance, Some(0));
-        assert_eq!(exact.record.manifest.key_id, "k-head");
-
-        // NearestAncestor (HEAD = c4 whose parents are [c4, c2, c1])
-        let nearest = ledger
-            .resolve_best(
-                &bases,
-                &ResolveQuery {
-                    repo: "https://github.com/forge-ci/soldr",
-                    compat_key: "compat-1",
-                    head_commit: Some("c4"),
-                    head_tree: Some("t4"),
-                    first_parent_ancestors: &["c4".into(), "c2".into(), "c1".into()],
-                    branch_lineage: &["feat".into(), "main".into()],
-                },
-            )
-            .expect("resolve")
-            .expect("hit");
-        assert_eq!(nearest.match_kind, SnapshotMatchKind::NearestAncestor);
-        assert_eq!(nearest.ancestor_distance, Some(1));
-        assert_eq!(nearest.record.manifest.key_id, "k-anc");
-
-        // BranchFallback (unrelated history)
-        let fallback = ledger
-            .resolve_best(
-                &bases,
-                &ResolveQuery {
-                    repo: "https://github.com/forge-ci/soldr",
-                    compat_key: "compat-1",
-                    head_commit: Some("c99"),
-                    head_tree: Some("t99"),
-                    first_parent_ancestors: &["c99".into()],
-                    branch_lineage: &["other".into(), "main".into()],
-                },
-            )
-            .expect("resolve")
-            .expect("hit");
-        assert_eq!(fallback.match_kind, SnapshotMatchKind::BranchFallback);
-        assert_eq!(fallback.ancestor_distance, None);
-        assert_eq!(fallback.record.manifest.key_id, "k-main");
-    }
-
-    #[test]
-    fn gc_supersedes_older_branch_snapshots_and_enforces_lru_cap() {
-        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let bases = root.path().join("bases");
-        let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
-
-        let r1 = sample_record("k-old-main", "main", "c1", "t1", 500, 1000);
-        let r2 = sample_record("k-new-main", "main", "c2", "t2", 500, 2000);
-        let r3 = sample_record("k-feat", "feat", "c3", "t3", 500, 3000);
-        for rec in [&r1, &r2, &r3] {
-            seed_base(&bases, &rec.manifest.key_id);
-            ledger.upsert(rec).expect("upsert");
-        }
-
-        // Dry run removes nothing on disk.
-        let dry = ledger
-            .gc(
-                &bases,
-                SnapshotGcOptions {
-                    max_bytes: Some(600),
-                    max_count: None,
-                    dry_run: true,
-                },
-            )
-            .expect("dry gc");
-        assert_eq!(dry.removed_count, 2);
-        assert!(bases.join("k-old-main").exists());
-
-        // Real GC removes superseded k-old-main + oldest surviving k-new-main to fit 600 bytes.
-        let report = ledger
-            .gc(
-                &bases,
-                SnapshotGcOptions {
-                    max_bytes: Some(600),
-                    max_count: None,
-                    dry_run: false,
-                },
-            )
-            .expect("gc");
-        assert_eq!(report.removed_count, 2);
-        assert_eq!(report.kept_count, 1);
-        assert!(!bases.join("k-old-main").exists());
-        assert!(!bases.join("k-new-main").exists());
-        assert!(bases.join("k-feat").exists());
-    }
-
-    #[test]
-    fn snapshot_ledger_gc_passively_checkpoints_wal_without_blocking_readers() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("snapshots.sqlite3");
-        let bases = dir.path().join("bases");
-        let ledger = SnapshotLedger::open(&db_path).expect("open ledger");
-        ledger
-            .connection()
-            .execute_batch("PRAGMA wal_autocheckpoint = 0;")
-            .expect("disable autocheckpoint");
-
-        let r1 = sample_record("k1", "main", "c1", "t1", 500, 10);
-        let r2 = sample_record("k2", "main", "c2", "t2", 500, 20);
-        let r3 = sample_record("k3", "feat", "c3", "t3", 500, 30);
-        for rec in [&r1, &r2, &r3] {
-            seed_base(&bases, &rec.manifest.key_id);
-            ledger.upsert(rec).expect("upsert");
-        }
-
-        let report = ledger
-            .gc(
-                &bases,
-                SnapshotGcOptions {
-                    max_bytes: None,
-                    max_count: Some(2),
-                    dry_run: false,
-                },
-            )
-            .expect("gc 1");
-        assert_eq!(report.removed_count, 1);
-
-        let (busy, log, checkpointed): (i32, i32, i32) = ledger
-            .connection()
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .expect("check wal checkpoint");
-        assert_eq!(
-            (busy, log),
-            (0, checkpointed),
-            "snapshot_store GC must passively checkpoint WAL frames (soldr#5098)"
-        );
-
-        let reader = crate::cache_lib::sqlite_open::open_read_only(
-            &db_path,
-            std::time::Duration::from_secs(5),
-        )
-        .expect("open ro reader");
-        reader
-            .with_read_snapshot(|reader| {
-                let _: i64 =
-                    reader.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?;
-
-                let started = std::time::Instant::now();
-                let report2 = ledger
-                    .gc(
-                        &bases,
-                        SnapshotGcOptions {
-                            max_bytes: None,
-                            max_count: Some(1),
-                            dry_run: false,
-                        },
-                    )
-                    .expect("gc 2 under active reader");
-                assert_eq!(report2.removed_count, 1);
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(10),
-                    "snapshot_store GC must not stall behind an active WAL reader (elapsed={:?})",
-                    started.elapsed()
-                );
-                Ok(())
-            })
-            .unwrap();
-    }
-}
+#[path = "snapshot_store_tests.rs"]
+mod tests;

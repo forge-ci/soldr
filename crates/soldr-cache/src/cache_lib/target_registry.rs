@@ -46,13 +46,8 @@ impl RegistryError {
     /// `Io` error from `open_state_db`.
     pub fn is_busy(&self) -> bool {
         match self {
-            Self::Sqlite(err) => crate::cache_lib::state_store::is_busy(err),
-            Self::Io(err) => {
-                let text = err.to_string();
-                text.contains("SQLITE_BUSY")
-                    || text.contains("database is locked")
-                    || text.contains("database table is locked")
-            }
+            Self::Sqlite(err) => crate::cache_lib::sqlite_open::is_busy(err),
+            Self::Io(err) => crate::cache_lib::sqlite_open::is_busy_io(err),
             Self::Clock(_) => false,
         }
     }

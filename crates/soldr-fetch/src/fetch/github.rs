@@ -43,7 +43,9 @@ pub(super) async fn resolve_repo(crate_name: &str) -> Result<RepoInfo, SoldrErro
     let text =
         read_control_text(resp, &url, super::stream_download::CONTROL_HEADER_TIMEOUT).await?;
     let body: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
 
     let repo_url = body["crate"]["repository"].as_str().ok_or_else(|| {
         SoldrError::ToolNotFound(format!("{crate_name}: no repository on crates.io"))
@@ -59,10 +61,14 @@ fn parse_github_url(url: &str) -> Result<RepoInfo, SoldrError> {
     let gh_idx = parts
         .iter()
         .position(|p| p.contains("github.com"))
-        .ok_or_else(|| SoldrError::Other(format!("not a GitHub URL: {url}")))?;
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: format!("not a GitHub URL: {url}"),
+        })?;
 
     if parts.len() < gh_idx + 3 {
-        return Err(SoldrError::Other(format!("invalid GitHub URL: {url}")));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!("invalid GitHub URL: {url}"),
+        });
     }
 
     Ok(RepoInfo {
@@ -147,7 +153,9 @@ async fn fetch_latest_by_prefix(
     let text =
         read_control_text(resp, &url, super::stream_download::CONTROL_HEADER_TIMEOUT).await?;
     let releases: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
 
     let matched = releases
         .as_array()
@@ -195,7 +203,9 @@ async fn fetch_release_value(
     }
 
     let text = read_control_text(resp, url, super::stream_download::CONTROL_HEADER_TIMEOUT).await?;
-    serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))
+    serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+        message: e.to_string(),
+    })
 }
 
 async fn fetch_release_by_listing(
@@ -226,7 +236,9 @@ async fn fetch_release_by_listing(
     let text =
         read_control_text(resp, &url, super::stream_download::CONTROL_HEADER_TIMEOUT).await?;
     let releases: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| SoldrError::Other(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| SoldrError::RemoteApi {
+            message: e.to_string(),
+        })?;
     let matched = releases
         .as_array()
         .and_then(|items| {
@@ -337,7 +349,9 @@ fn parse_release_info(
 ) -> Result<ReleaseInfo, SoldrError> {
     let tag = body["tag_name"]
         .as_str()
-        .ok_or_else(|| SoldrError::Other("no tag_name in release".into()))?;
+        .ok_or_else(|| SoldrError::RemoteApi {
+            message: "no tag_name in release".into(),
+        })?;
     let stripped = match tag_prefix {
         Some(prefix) => tag.strip_prefix(prefix).unwrap_or(tag),
         None => tag,
@@ -346,7 +360,9 @@ fn parse_release_info(
 
     let assets = body["assets"]
         .as_array()
-        .ok_or_else(|| SoldrError::Other("no assets in release".into()))?
+        .ok_or_else(|| SoldrError::RemoteApi {
+            message: "no assets in release".into(),
+        })?
         .iter()
         .filter_map(|a| {
             Some(AssetInfo {

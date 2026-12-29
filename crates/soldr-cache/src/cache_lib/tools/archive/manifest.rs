@@ -10,6 +10,42 @@ use soldr_core::core::{ChildEnvPolicy, ManagedCommand};
 
 use crate::cache_lib::tools::{prefix_os_arg, SafePath, ToolManifest};
 
+/// Typed reason an external archive tool classified an input as corrupt or truncated
+/// (soldr#5753).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveCorruptionReason {
+    UnexpectedEof,
+    Truncated,
+    CorruptStream,
+    NotATarArchive,
+    UnknownFrameDescriptor,
+    DataError,
+    CannotOpenAsArchive,
+}
+
+impl ArchiveCorruptionReason {
+    /// Table mapping external tool (`tar`, `zstd`, `7z`) stderr markers to typed
+    /// corruption reasons.
+    const DIAGNOSTIC_MARKERS: &'static [(&'static str, Self)] = &[
+        ("unexpected eof", Self::UnexpectedEof),
+        ("truncated", Self::Truncated),
+        ("corrupt", Self::CorruptStream),
+        ("not a tar archive", Self::NotATarArchive),
+        ("unknown frame descriptor", Self::UnknownFrameDescriptor),
+        ("data error", Self::DataError),
+        ("cannot open the file as archive", Self::CannotOpenAsArchive),
+    ];
+
+    /// Classify a tool stderr excerpt into a typed corruption reason, if matched.
+    #[must_use]
+    pub fn classify_stderr(excerpt: &str) -> Option<Self> {
+        let lower = excerpt.to_ascii_lowercase();
+        Self::DIAGNOSTIC_MARKERS
+            .iter()
+            .find_map(|&(marker, reason)| lower.contains(marker).then_some(reason))
+    }
+}
+
 /// Compression wrapper applied by [`TarManifest`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TarCompression {

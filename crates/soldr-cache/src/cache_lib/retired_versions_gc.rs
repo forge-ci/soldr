@@ -350,7 +350,9 @@ fn read_last_used_ledger(path: &Path) -> Option<SystemTime> {
 }
 
 fn is_lock_filename(name: &str) -> bool {
-    name == ".lock" || name == ".cargo-lock" || name.ends_with(".lock")
+    name == ".lock"
+        || cargo_lock::is_cargo_lock_file_name(std::ffi::OsStr::new(name)).is_some()
+        || name.ends_with(".lock")
 }
 
 fn try_lock_all(lock_files: &[PathBuf]) -> io::Result<Option<Vec<OwnedFileLock>>> {

@@ -161,6 +161,42 @@ async fn collect_compile_outputs_blocking(
 #[path = "store_outcome_tests.rs"]
 mod tests;
 
+/// soldr#5656: verify every compiled Dylint cdylib artifact is non-empty and
+/// exports `dylint_version` before allowing zccache to store it.
+fn validate_dylint_cdylib_store_outputs(
+    rustc_args: Option<&crate::depgraph::RustcParsedArgs>,
+    outputs: Option<&[RustcOutputFile]>,
+) -> Result<(), String> {
+    let Some(rustc_args) = rustc_args else {
+        return Ok(());
+    };
+    if !crate::daemon::server::rustc::is_dylint_cdylib_args(rustc_args) {
+        return Ok(());
+    }
+    let Some(outputs) = outputs else {
+        return Err("Dylint cdylib compile produced no outputs".to_string());
+    };
+    let mut validated_any = false;
+    for output in outputs {
+        let is_cdylib_ext = matches!(
+            Path::new(&output.name)
+                .extension()
+                .and_then(|ext| ext.to_str()),
+            Some("so" | "dylib" | "dll")
+        );
+        if !is_cdylib_ext {
+            continue;
+        }
+        zccache_core::dylint_symbol::validate_dylint_cdylib_file(output.path.as_path())
+            .map_err(|err| err.to_string())?;
+        validated_any = true;
+    }
+    if !validated_any {
+        return Err("Dylint cdylib compile produced no .so/.dylib/.dll output".to_string());
+    }
+    Ok(())
+}
+
 /// Drive the post-compile success path. Returns `Some(Response)` only when an
 /// output-collection failure forces an uncached `CompileResult`; otherwise
 /// returns `None` to signal the orchestrator should respond with the standard
@@ -707,7 +743,30 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
     // Clear/GC writer is queued between the two reads.
     // zccache#1550: an admitted `--test` harness is size-bounded here, after
     // its outputs are known and already materialized for the caller.
+    // soldr#5656: never cache a Dylint cdylib that is empty or lacks the
+    // `dylint_version` export (e.g. a 16 KB symbol-less stub dylib).
+    let dylint_cdylib_invalid =
+        match validate_dylint_cdylib_store_outputs(rustc_args_opt, rustc_all_outputs.as_deref()) {
+            Ok(()) => false,
+            Err(reason) => {
+                tracing::warn!(
+                    source = %source_path.display(),
+                    reason = %reason,
+                    "refusing to cache invalid Dylint cdylib output (soldr#5656)"
+                );
+                write_session_log(
+                    &state.sessions,
+                    sid,
+                    &format!(
+                        "[DIAG] dylint_cdylib_store_refused: {} ({reason})",
+                        source_path.display()
+                    ),
+                );
+                true
+            }
+        };
     let store_stats = if user_depfile_unusable
+        || dylint_cdylib_invalid
         || !test_harness_admission::admit_store(compilation, rust_output_bytes)
     {
         MissArtifactStoreStats::default()

@@ -119,10 +119,8 @@ pub async fn fetch_verified_catalogue_asset(
     let entry = index
         .lookup(owner, repo, tag, asset)
         .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
-                "catalogue has no asset row for {owner}/{repo} {tag}/{asset}"
-            ))
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!("catalogue has no asset row for {owner}/{repo} {tag}/{asset}"),
         })?;
     let downloaded = materialize_catalogue_entry(paths, &entry).await?;
     if verify_catalogue_asset_sha256(&entry, downloaded.sha256()).is_ok() {
@@ -149,18 +147,23 @@ pub async fn fetch_verified_catalogue_asset(
         // fetched, so a pin without a serving URL means the index and the
         // snapshot disagree. Refusing beats guessing which endpoint to dial.
         (_, None) => {
-            return Err(SoldrError::Other(format!(
-                "catalogue pin for {owner}/{repo} {tag}/{asset} did not verify, and the \
-                 resolved catalogue configuration cannot refresh the publication \
-                 generation that supplied it"
-            )))
+            return Err(SoldrError::Catalogue {
+                message: format!(
+                    "catalogue pin for {owner}/{repo} {tag}/{asset} did not verify, and the \
+                     resolved catalogue configuration cannot refresh the publication \
+                     generation that supplied it"
+                ),
+            });
         }
     };
-    let refreshed_entry = refreshed.lookup(owner, repo, tag, asset).ok_or_else(|| {
-        SoldrError::Other(format!(
-            "refreshed catalogue has no asset row for {owner}/{repo} {tag}/{asset}"
-        ))
-    })?;
+    let refreshed_entry =
+        refreshed
+            .lookup(owner, repo, tag, asset)
+            .ok_or_else(|| SoldrError::Catalogue {
+                message: format!(
+                    "refreshed catalogue has no asset row for {owner}/{repo} {tag}/{asset}"
+                ),
+            })?;
     let refreshed = materialize_catalogue_entry(paths, refreshed_entry).await?;
     verify_catalogue_asset_sha256(refreshed_entry, refreshed.sha256())?;
     std::fs::read(refreshed.path()).map_err(SoldrError::from)
@@ -599,9 +602,9 @@ async fn fetch_v1_classified(url: &str) -> Result<ManifestIndex, OriginError> {
         .await
         .map_err(OriginError::Unavailable)?;
     ManifestIndex::from_v1_json(&body).ok_or_else(|| {
-        OriginError::Fatal(SoldrError::Other(format!(
-            "manifest {safe_url} did not parse as JSON"
-        )))
+        OriginError::Fatal(SoldrError::Catalogue {
+            message: format!("manifest {safe_url} did not parse as JSON"),
+        })
     })
 }
 
@@ -625,8 +628,8 @@ async fn fetch_v2_index_from(url: &str) -> Result<ManifestIndex, SoldrError> {
     }
     let body =
         super::stream_download::read_control_text(resp, &safe_url, MANIFEST_FETCH_TIMEOUT).await?;
-    let index = ManifestIndex::from_v2_json(&body).ok_or_else(|| {
-        SoldrError::Other(format!("canonical v2 manifest {safe_url} did not validate"))
+    let index = ManifestIndex::from_v2_json(&body).ok_or_else(|| SoldrError::Catalogue {
+        message: format!("canonical v2 manifest {safe_url} did not validate"),
     })?;
     bind_v2_publication_state(&body).await?;
     Ok(index)
@@ -675,9 +678,9 @@ pub async fn run_toolchain_catalogue(json: bool) -> Result<i32, SoldrError> {
         };
         return Ok(report.print(probe));
     }
-    Err(SoldrError::Other(
-        "no soldr-toolchain catalogue origin is configured".into(),
-    ))
+    Err(SoldrError::Catalogue {
+        message: "no soldr-toolchain catalogue origin is configured".into(),
+    })
 }
 
 /// One GET of a catalogue document, with the response metadata the verb

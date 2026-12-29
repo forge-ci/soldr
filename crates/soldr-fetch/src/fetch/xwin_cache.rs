@@ -133,16 +133,18 @@ async fn resolve_xwin_catalogue_entry(
         .iter()
         .find(|entry| entry.matches_legacy_url(url))
         .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!(
                 "xwin-cache {target_triple} is absent from the soldr-toolchain catalogue"
-            ))
+            ),
         })?;
     if entry.sha256 != expected_sha256 {
-        return Err(SoldrError::Other(format!(
-            "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
-            entry.sha256
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
+                entry.sha256
+            ),
+        });
     }
     Ok(entry)
 }
@@ -337,19 +339,18 @@ pub fn ensure_xwin_case_aliases(xwin_dir: &WritableManagedDir) -> Result<usize, 
 
 fn ensure_lowercase_file_aliases(dir: &Path) -> Result<usize, SoldrError> {
     let mut created = 0;
-    for entry in std::fs::read_dir(dir)
-        .map_err(|e| SoldrError::Other(format!("read xwin cache dir {}: {e}", dir.display())))?
-    {
-        let entry = entry.map_err(|e| {
-            SoldrError::Other(format!(
-                "read xwin cache entry under {}: {e}",
-                dir.display()
-            ))
+    for entry in std::fs::read_dir(dir).map_err(|e| SoldrError::ToolchainInstall {
+        message: format!("read xwin cache dir {}: {e}", dir.display()),
+    })? {
+        let entry = entry.map_err(|e| SoldrError::ToolchainInstall {
+            message: format!("read xwin cache entry under {}: {e}", dir.display()),
         })?;
         let path = entry.path();
-        let file_type = entry.file_type().map_err(|e| {
-            SoldrError::Other(format!("stat xwin cache entry {}: {e}", path.display()))
-        })?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| SoldrError::ToolchainInstall {
+                message: format!("stat xwin cache entry {}: {e}", path.display()),
+            })?;
 
         if file_type.is_dir() {
             created += ensure_lowercase_file_aliases(&path)?;
@@ -435,19 +436,18 @@ fn collect_names_and_includes(
     referenced: &mut HashSet<String>,
 ) -> Result<(), SoldrError> {
     let mut names: HashMap<String, String> = HashMap::new();
-    for entry in std::fs::read_dir(dir)
-        .map_err(|e| SoldrError::Other(format!("read xwin include dir {}: {e}", dir.display())))?
-    {
-        let entry = entry.map_err(|e| {
-            SoldrError::Other(format!(
-                "read xwin include entry under {}: {e}",
-                dir.display()
-            ))
+    for entry in std::fs::read_dir(dir).map_err(|e| SoldrError::ToolchainInstall {
+        message: format!("read xwin include dir {}: {e}", dir.display()),
+    })? {
+        let entry = entry.map_err(|e| SoldrError::ToolchainInstall {
+            message: format!("read xwin include entry under {}: {e}", dir.display()),
         })?;
         let path = entry.path();
-        let file_type = entry.file_type().map_err(|e| {
-            SoldrError::Other(format!("stat xwin include entry {}: {e}", path.display()))
-        })?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| SoldrError::ToolchainInstall {
+                message: format!("stat xwin include entry {}: {e}", path.display()),
+            })?;
 
         if file_type.is_dir() {
             collect_names_and_includes(&path, dir_maps, referenced)?;
@@ -530,14 +530,16 @@ fn create_xwin_file_alias(src: &Path, alias: &Path) -> Result<(), SoldrError> {
             if alias.exists() {
                 return Ok(());
             }
-            std::fs::copy(src, alias).map(|_| ()).map_err(|copy_err| {
-                SoldrError::Other(format!(
-                    "create xwin cache case alias {} -> {}: \
-                     hardlink failed: {hardlink_err}; copy failed: {copy_err}",
-                    alias.display(),
-                    src.display()
-                ))
-            })
+            std::fs::copy(src, alias)
+                .map(|_| ())
+                .map_err(|copy_err| SoldrError::ToolchainInstall {
+                    message: format!(
+                        "create xwin cache case alias {} -> {}: \
+                         hardlink failed: {hardlink_err}; copy failed: {copy_err}",
+                        alias.display(),
+                        src.display()
+                    ),
+                })
         }
     }
 }

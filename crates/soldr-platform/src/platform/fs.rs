@@ -29,3 +29,10 @@ pub mod writers {
 pub mod reflink {
     pub use kernal_api::platform::fs::reflink_file;
 }
+
+/// Construct a native `OsString` from raw Unix byte sequence on Unix hosts, or
+/// return `None` on Windows where OS strings are UTF-16 (soldr#5600).
+#[must_use]
+pub fn os_string_from_unix_bytes(bytes: &[u8]) -> Option<std::ffi::OsString> {
+    crate::platform_imp::fs::os_string_from_unix_bytes(bytes)
+}

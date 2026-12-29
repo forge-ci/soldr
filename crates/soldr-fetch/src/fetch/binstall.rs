@@ -58,15 +58,16 @@ pub fn crates_base_url_from_env() -> String {
 /// Refuse anything but `https`. `allow_loopback_http` is a test seam for
 /// loopback fixtures; production passes `false`.
 fn require_https(raw: &str, what: &str, allow_loopback_http: bool) -> Result<(), SoldrError> {
-    let parsed = url::Url::parse(raw)
-        .map_err(|e| SoldrError::Other(format!("binstall: invalid {what} `{raw}`: {e}")))?;
+    let parsed = url::Url::parse(raw).map_err(|e| SoldrError::InvalidConfiguration {
+        message: format!("binstall: invalid {what} `{raw}`: {e}"),
+    })?;
     let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     match parsed.scheme() {
         "https" => Ok(()),
         "http" if allow_loopback_http && loopback => Ok(()),
-        scheme => Err(SoldrError::Other(format!(
-            "binstall: refusing {what} `{raw}`: scheme `{scheme}` is not https"
-        ))),
+        scheme => Err(SoldrError::InvalidConfiguration {
+            message: format!("binstall: refusing {what} `{raw}`: scheme `{scheme}` is not https"),
+        }),
     }
 }
 
@@ -195,11 +196,11 @@ pub async fn try_resolve(
         Some(v) => {
             let sig_file = download_optional(&v.sig_url, "minisign signature", allow_loopback_http)
                 .await?
-                .ok_or_else(|| {
-                    SoldrError::Other(format!(
+                .ok_or_else(|| SoldrError::IntegrityVerification {
+                    message: format!(
                         "binstall: minisign: {crate_name}: declares signing but has no signature at {}",
                         v.sig_url
-                    ))
+                    ),
                 })?;
             Some(v.decode_signature(sig_file.path())?)
         }

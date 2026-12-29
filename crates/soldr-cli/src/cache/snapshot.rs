@@ -11,7 +11,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kernal_api::archive::streaming;
@@ -24,8 +24,8 @@ use crate::cache_lib::reflink_tree::{
     MaterializeReport,
 };
 use crate::cache_lib::snapshot_store::{
-    snapshot_base_dir, snapshot_bases_dir, ResolveQuery, SnapshotGcOptions, SnapshotLedger,
-    SnapshotManifest, SnapshotMatchKind, SnapshotRecord, SNAPSHOT_SCHEMA_VERSION,
+    snapshot_base_dir, snapshot_bases_dir, ResolveQuery, SnapshotGcOptions, SnapshotKeyId,
+    SnapshotLedger, SnapshotManifest, SnapshotMatchKind, SnapshotRecord, SNAPSHOT_SCHEMA_VERSION,
 };
 use crate::cli_args::{CacheSnapshotArgs, CacheSnapshotSubcommand};
 use crate::core::git::{
@@ -33,8 +33,8 @@ use crate::core::git::{
     normalize_origin_url, origin_url,
 };
 use crate::core::{
-    hex_lower, probe_toolchain_binary, read_rust_toolchain_manifest, SoldrError, SoldrPaths,
-    TargetTriple,
+    probe_toolchain_binary, read_rust_toolchain_manifest, Blake3Digest, Sha256Hex, SoldrError,
+    SoldrPaths, TargetTriple,
 };
 
 const MANIFEST_ENTRY_NAME: &str = "snapshot-manifest.json";
@@ -180,7 +180,7 @@ async fn run_capture(
     let manifest = SnapshotManifest {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         key_id: key_id.clone(),
-        compat_key: identity.compat_key.clone(),
+        compat_key: identity.compat_key,
         repo: identity.repo.clone(),
         branch: identity.branch.clone(),
         commit_sha: identity.commit_sha.clone(),
@@ -189,7 +189,7 @@ async fn run_capture(
         toolchain_hash: identity.toolchain_hash,
         target_triple: identity.target_triple,
         lockfile_hash: identity.lockfile_hash,
-        zccache_compat: backend_meta.compatibility,
+        zccache_compat: parse_snapshot_compat(&backend_meta.compatibility)?,
         zccache_version: zccache::core::VERSION.to_string(),
         zccache_entries: receipt.entries,
         zccache_outputs: receipt.outputs,
@@ -198,7 +198,7 @@ async fn run_capture(
 
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|err| SoldrError::Other(format!("serialize snapshot manifest: {err}")))?;
-    let (base_dir, _outcome) = publish_immutable_dir(&bases_dir, &key_id, |staging| {
+    let (base_dir, _outcome) = publish_immutable_dir(&bases_dir, key_id.as_str(), |staging| {
         std::fs::write(staging.join(MANIFEST_ENTRY_NAME), &manifest_bytes)?;
         soldr_platform::fs::permissions::restore_mode(
             &staging.join(MANIFEST_ENTRY_NAME),
@@ -239,8 +239,8 @@ async fn run_capture(
         CaptureJsonOutput {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
             action: "capture",
-            key_id: manifest.key_id,
-            compat_key: manifest.compat_key,
+            key_id: manifest.key_id.into_string(),
+            compat_key: manifest.compat_key.to_hex(),
             repo: manifest.repo,
             branch: manifest.branch,
             commit_sha: manifest.commit_sha,
@@ -294,9 +294,9 @@ async fn publish_capture_outputs(
             let receipt = super::snapshot_remote::publish_snapshot_archive(
                 url,
                 path,
-                &manifest.key_id,
+                manifest.key_id.as_str(),
                 &manifest.repo,
-                &manifest.compat_key,
+                &manifest.compat_key.to_hex(),
                 manifest.created_unix_ms,
             )
             .await?;
@@ -348,7 +348,9 @@ async fn select_restore_target(
 ) -> Result<Option<SelectedRestore>, SoldrError> {
     match source {
         super::snapshot_remote::ResolvedRestoreSource::AlreadyPresent { key_id, compat_key } => {
-            let _ = ledger.touch(&key_id, now_ms);
+            if let Ok(parsed_key) = SnapshotKeyId::parse(&key_id) {
+                let _ = ledger.touch(&parsed_key, now_ms);
+            }
             Ok(Some(SelectedRestore {
                 key_id,
                 compat_key,
@@ -370,8 +372,8 @@ async fn select_restore_target(
                 last_used_unix_ms: now_ms,
             })?;
             Ok(Some(SelectedRestore {
-                key_id: manifest.key_id,
-                compat_key: manifest.compat_key,
+                key_id: manifest.key_id.into_string(),
+                compat_key: manifest.compat_key.to_hex(),
                 match_kind: Some(SnapshotMatchKind::ExplicitArchive),
                 ancestor_distance: None,
             }))
@@ -397,8 +399,8 @@ async fn select_restore_target(
             };
             ledger.touch(&hit.record.manifest.key_id, now_ms)?;
             Ok(Some(SelectedRestore {
-                key_id: hit.record.manifest.key_id,
-                compat_key: hit.record.manifest.compat_key,
+                key_id: hit.record.manifest.key_id.into_string(),
+                compat_key: hit.record.manifest.compat_key.to_hex(),
                 match_kind: Some(hit.match_kind),
                 ancestor_distance: hit.ancestor_distance,
             }))
@@ -421,11 +423,12 @@ async fn run_restore(
     let bases_dir = snapshot_bases_dir(&paths);
     let now_ms = current_unix_ms();
 
+    let compat_key_hex = identity.compat_key.to_hex();
     let source = super::snapshot_remote::resolve_restore_source(
         archive,
         remote.as_deref(),
         &identity.repo,
-        &identity.compat_key,
+        &compat_key_hex,
         &bases_dir,
     )
     .await?;
@@ -442,7 +445,7 @@ async fn run_restore(
                 schema_version: SNAPSHOT_SCHEMA_VERSION,
                 action: "restore",
                 key_id: None,
-                compat_key: identity.compat_key,
+                compat_key: compat_key_hex,
                 match_kind: None,
                 ancestor_distance: None,
                 zccache_seed: "no_snapshot",
@@ -572,9 +575,10 @@ fn run_list(repo: Option<String>, json: bool) -> Result<(), SoldrError> {
     } else {
         for rec in &snapshots {
             let m = &rec.manifest;
+            let key_str = m.key_id.as_str();
             println!(
                 "{}  branch={}  commit={}  entries={}  bytes={}  repo={}",
-                &m.key_id[..12.min(m.key_id.len())],
+                &key_str[..12.min(key_str.len())],
                 if m.branch.is_empty() { "-" } else { &m.branch },
                 &m.commit_sha[..12.min(m.commit_sha.len())],
                 m.zccache_entries,
@@ -615,7 +619,11 @@ fn run_gc(
             removed_bytes: report.removed_bytes,
             kept_count: report.kept_count,
             kept_bytes: report.kept_bytes,
-            removed_keys: report.removed_keys,
+            removed_keys: report
+                .removed_keys
+                .into_iter()
+                .map(SnapshotKeyId::into_string)
+                .collect(),
             dry_run: report.dry_run,
             elapsed_ms,
         };
@@ -773,7 +781,7 @@ fn unpack_archive_into_base_if_needed(
         )));
     }
 
-    let final_base = bases_dir.join(&manifest.key_id);
+    let final_base = bases_dir.join(manifest.key_id.as_str());
     if final_base
         .join(ZCCACHE_SUBDIR)
         .join("snapshot.json")
@@ -782,7 +790,7 @@ fn unpack_archive_into_base_if_needed(
         return Ok(manifest);
     }
 
-    publish_immutable_dir(bases_dir, &manifest.key_id, |staging| {
+    publish_immutable_dir(bases_dir, manifest.key_id.as_str(), |staging| {
         std::fs::write(staging.join(MANIFEST_ENTRY_NAME), &manifest_bytes)?;
         soldr_platform::fs::permissions::restore_mode(
             &staging.join(MANIFEST_ENTRY_NAME),
@@ -849,15 +857,7 @@ fn extract_pax_mtime(
 }
 
 fn is_unsafe_tar_path(path: &Path) -> bool {
-    if path.as_os_str().is_empty() || path.is_absolute() {
-        return true;
-    }
-    path.components().any(|c| {
-        matches!(
-            c,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    })
+    crate::core::WorkspaceRelPath::parse(path).is_err()
 }
 
 struct WorkspaceIdentity {
@@ -866,10 +866,10 @@ struct WorkspaceIdentity {
     commit_sha: String,
     parent_shas: Vec<String>,
     tree_hash: String,
-    toolchain_hash: String,
+    toolchain_hash: Sha256Hex,
     target_triple: crate::core::TargetSpec,
-    lockfile_hash: String,
-    compat_key: String,
+    lockfile_hash: Option<Sha256Hex>,
+    compat_key: Sha256Hex,
 }
 
 async fn workspace_identity(workspace: &Path) -> WorkspaceIdentity {
@@ -889,12 +889,14 @@ async fn workspace_identity(workspace: &Path) -> WorkspaceIdentity {
         .unwrap_or_else(|_| crate::core::TargetSpec::from_stored("unknown"));
     let toolchain_hash = compute_toolchain_hash(workspace).await;
     let lockfile_hash = compute_lockfile_hash(workspace);
-    let zccache_compat = backend::compatibility();
-    let compat_key = compute_compat_key(
-        &toolchain_hash,
-        &target_triple,
-        &zccache_compat,
-        zccache::core::VERSION,
+    let compat_key = hash_lines(
+        b"soldr-snapshot-compat-v1\n",
+        &[
+            &toolchain_hash.to_hex(),
+            &target_triple,
+            &backend::compatibility(),
+            zccache::core::VERSION,
+        ],
     );
     WorkspaceIdentity {
         repo,
@@ -910,13 +912,10 @@ async fn workspace_identity(workspace: &Path) -> WorkspaceIdentity {
 }
 
 fn resolve_workspace(workspace: Option<PathBuf>) -> Result<PathBuf, SoldrError> {
-    match workspace {
-        Some(path) => Ok(path),
-        None => Ok(std::env::current_dir()?),
-    }
+    workspace.map_or_else(|| Ok(std::env::current_dir()?), Ok)
 }
 
-async fn compute_toolchain_hash(workspace: &Path) -> String {
+async fn compute_toolchain_hash(workspace: &Path) -> Sha256Hex {
     let mut hasher = Sha256Hasher::new();
     hasher.update(b"soldr-snapshot-toolchain-v1\n");
     if let Ok(manifest) = read_rust_toolchain_manifest(workspace) {
@@ -935,60 +934,49 @@ async fn compute_toolchain_hash(workspace: &Path) -> String {
         hasher.update(version.as_str().as_bytes());
         hasher.update(b"\n");
     }
-    hex_lower(hasher.finalize().as_bytes())
+    Sha256Hex::from_bytes(*hasher.finalize().as_bytes())
 }
 
-fn compute_lockfile_hash(workspace: &Path) -> String {
-    let lock = workspace.join("Cargo.lock");
-    match std::fs::read(&lock) {
-        Ok(bytes) => {
-            let mut hasher = Sha256Hasher::new();
-            hasher.update(&bytes);
-            hex_lower(hasher.finalize().as_bytes())
-        }
-        Err(_) => String::new(),
-    }
-}
-
-fn compute_compat_key(
-    toolchain_hash: &str,
-    target_triple: &str,
-    zccache_compat: &str,
-    zccache_version: &str,
-) -> String {
+fn compute_lockfile_hash(workspace: &Path) -> Option<Sha256Hex> {
+    let bytes = std::fs::read(workspace.join("Cargo.lock")).ok()?;
     let mut hasher = Sha256Hasher::new();
-    hasher.update(b"soldr-snapshot-compat-v1\n");
-    hasher.update(toolchain_hash.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(target_triple.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(zccache_compat.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(zccache_version.as_bytes());
-    hasher.update(b"\n");
-    hex_lower(hasher.finalize().as_bytes())
+    hasher.update(&bytes);
+    Some(Sha256Hex::from_bytes(*hasher.finalize().as_bytes()))
+}
+
+fn hash_lines(tag: &[u8], parts: &[&str]) -> Sha256Hex {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(tag);
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update(b"\n");
+    }
+    Sha256Hex::from_bytes(*hasher.finalize().as_bytes())
 }
 
 fn compute_key_id(
     repo: &str,
     commit_sha: &str,
     tree_hash: &str,
-    compat_key: &str,
+    compat_key: &Sha256Hex,
     index_digest: &str,
-) -> String {
-    let mut hasher = Sha256Hasher::new();
-    hasher.update(b"soldr-snapshot-key-v1\n");
-    hasher.update(repo.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(commit_sha.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(tree_hash.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(compat_key.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(index_digest.as_bytes());
-    hasher.update(b"\n");
-    hex_lower(hasher.finalize().as_bytes())
+) -> SnapshotKeyId {
+    SnapshotKeyId::from_sha256(hash_lines(
+        b"soldr-snapshot-key-v1\n",
+        &[
+            repo,
+            commit_sha,
+            tree_hash,
+            &compat_key.to_hex(),
+            index_digest,
+        ],
+    ))
+}
+
+fn parse_snapshot_compat(raw: &str) -> Result<Blake3Digest, SoldrError> {
+    Blake3Digest::parse_hex(raw).map_err(|err| SoldrError::InvalidConfiguration {
+        message: format!("invalid snapshot compatibility: {err}"),
+    })
 }
 
 fn current_unix_ms() -> u64 {

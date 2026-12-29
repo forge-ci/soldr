@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: u32 = 1;
-const MARKER_NAME: &str = ".soldr-dylint-library-marker-v1.json";
-const WRAPPER_IDENTITY: &str = "soldr-ci-test-dylint-library-marker-v1";
+const SCHEMA_VERSION: u32 = 2;
+const MARKER_NAME: &str = ".soldr-dylint-library-marker-v2.json";
+const WRAPPER_IDENTITY: &str = "soldr-ci-test-dylint-library-marker-v2";
 
 /// `SOLDR_DYLINT_LIBRARY_SKIP=on` enables the stage skip. Absent, or any
 /// value that is not a recognised soldr-owned "on" spelling, keeps the library
@@ -186,7 +186,7 @@ fn marker_path(inputs: &LibraryMarkerInputs) -> PathBuf {
 
 fn compute_marker(inputs: &LibraryMarkerInputs) -> Result<DylintLibraryMarker, SoldrError> {
     let mut digest = Sha256Hasher::new();
-    digest.update(b"soldr-ci-test-dylint-library-marker-v1\0");
+    digest.update(b"soldr-ci-test-dylint-library-marker-v2\0");
     hash_field(&mut digest, inputs.toolchain.channel.as_bytes());
     hash_field(&mut digest, inputs.toolchain.compiler_release.as_bytes());
     hash_field(&mut digest, inputs.toolchain.compiler_commit.as_bytes());
@@ -252,47 +252,57 @@ fn hash_driver_file(path: &Path) -> Option<String> {
 }
 
 /// The built-library payload lives under `<target_directory>/release/`
-/// (`--profile release` in the frozen plan's library stage command). Only the
-/// marker file itself is excluded from counting as payload.
+/// (`--profile release` in the frozen plan's library stage command).
+///
+/// soldr#5656: requires at least one validated compiled cdylib (`.so`/`.dylib`/`.dll`)
+/// exporting `dylint_version` — never counts `.soldr-fallback-output-scrub-v1`,
+/// arbitrary files, empty files, or symbol-less stub dylibs as a valid payload.
 fn target_has_library_payload(target_directory: &Path) -> bool {
-    fn contains_file(directory: &Path) -> bool {
+    fn contains_valid_cdylib(directory: &Path) -> bool {
         let Ok(entries) = std::fs::read_dir(directory) else {
             return false;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() && contains_file(&path) {
+            if path.is_dir() && contains_valid_cdylib(&path) {
                 return true;
             }
+            let is_cdylib_ext = matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("so" | "dylib" | "dll")
+            );
             if path.is_file()
-                && !matches!(
-                    path.file_name().and_then(|name| name.to_str()),
-                    Some(MARKER_NAME)
-                )
+                && is_cdylib_ext
+                && crate::core::ValidatedDylintLibrary::validate(&path).is_ok()
             {
                 return true;
             }
         }
         false
     }
-    contains_file(&target_directory.join("release"))
+    contains_valid_cdylib(&target_directory.join("release"))
 }
 
-/// Same key predicate as `dylint_cook.rs::semantic_input_hash`
-/// (dylint_cook.rs:617-627), kept identical on purpose -- both markers gate
-/// the same lint cdylib built with `--profile release` through the
-/// soldr wrapper, so a changed `RUSTFLAGS` (etc.) changes what gets produced
-/// even when no tracked file changed. Takes the pairs as a parameter rather
-/// than reading `std::env::vars()` internally so tests can exercise it with
-/// a synthetic environment instead of mutating process env.
+/// Deciding environment predicate for the Dylint library build stage.
+/// Includes compiler/profile/target vars plus `PKG_CONFIG*` and Soldr sysroot
+/// selection vars (`SOLDR_GNU_LINUX_SYSROOT`, `SOLDR_MUSL_LINUX_SYSROOT`,
+/// soldr#5656) so environment changes never reuse a stale marker.
 fn relevant_environment(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, String> {
     let mut environment = BTreeMap::new();
     for (key, value) in vars {
         if matches!(
             key.as_str(),
-            "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_TARGET" | "SOLDR_RUSTC_WRAPPER"
+            "RUSTFLAGS"
+                | "CARGO_ENCODED_RUSTFLAGS"
+                | "CARGO_BUILD_TARGET"
+                | "SOLDR_RUSTC_WRAPPER"
+                | "PKG_CONFIG"
+                | "SOLDR_GNU_LINUX_SYSROOT"
+                | "SOLDR_MUSL_LINUX_SYSROOT"
         ) || key.starts_with("CARGO_PROFILE_")
             || key.starts_with("CARGO_TARGET_")
+            || key.starts_with("PKG_CONFIG_")
+            || key.starts_with("HOST_PKG_CONFIG_")
         {
             environment.insert(key, value);
         }
@@ -317,15 +327,36 @@ fn environment_input_hash(
 }
 
 fn semantic_input_hash(root: &Path) -> Result<String, SoldrError> {
-    let mut entries = BTreeMap::<String, Vec<u8>>::new();
+    let mut entries = BTreeMap::<crate::core::WorkspaceRelPath, Vec<u8>>::new();
     visit_semantic_files(root, &mut |path, bytes| {
-        if let Ok(relative) = path.strip_prefix(root) {
-            entries.insert(normalize_path(relative), bytes.to_vec());
-        }
+        // soldr#5600: reject paths outside `root` or invalid/non-UTF-8/
+        // literal-backslash relative paths instead of silently dropping inputs
+        // or colliding through lossy conversion.
+        let stripped = path.strip_prefix(root).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "soldr ci-test: Dylint input {} escapes workspace root {}",
+                    path.display(),
+                    root.display()
+                ),
+            )
+        })?;
+        let rel = crate::core::WorkspaceRelPath::parse(stripped).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "soldr ci-test: non-portable Dylint input path {}: {error}",
+                    path.display()
+                ),
+            )
+        })?;
+        entries.insert(rel, bytes.to_vec());
+        Ok(())
     })?;
     let mut digest = Sha256Hasher::new();
     for (path, bytes) in entries {
-        hash_field(&mut digest, path.as_bytes());
+        hash_field(&mut digest, path.as_portable_str().as_bytes());
         hash_field(&mut digest, &bytes);
     }
     Ok(digest.finalize().to_hex())
@@ -348,9 +379,11 @@ fn semantic_input_hash(root: &Path) -> Result<String, SoldrError> {
 /// the built library, so a change there must not invalidate this marker.
 /// `target/` under each lint (local build output) is likewise never visited
 /// because nothing here descends into it.
+type SemanticFileVisitor<'a> = dyn FnMut(&Path, &[u8]) -> Result<(), SoldrError> + 'a;
+
 fn visit_semantic_files(
     root: &Path,
-    callback: &mut dyn FnMut(&Path, &[u8]),
+    callback: &mut SemanticFileVisitor<'_>,
 ) -> Result<(), SoldrError> {
     let dylints_dir = root.join("dylints");
     let mut lint_dirs: Vec<PathBuf> = match std::fs::read_dir(&dylints_dir) {
@@ -383,12 +416,9 @@ fn visit_semantic_files(
     Ok(())
 }
 
-fn include_file(path: &Path, callback: &mut dyn FnMut(&Path, &[u8])) -> Result<(), SoldrError> {
+fn include_file(path: &Path, callback: &mut SemanticFileVisitor<'_>) -> Result<(), SoldrError> {
     match std::fs::read(path) {
-        Ok(bytes) => {
-            callback(path, &bytes);
-            Ok(())
-        }
+        Ok(bytes) => callback(path, &bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(SoldrError::Other(format!(
             "soldr ci-test: cannot read {}: {error}",
@@ -399,7 +429,7 @@ fn include_file(path: &Path, callback: &mut dyn FnMut(&Path, &[u8])) -> Result<(
 
 fn visit_directory_recursive(
     directory: &Path,
-    callback: &mut dyn FnMut(&Path, &[u8]),
+    callback: &mut SemanticFileVisitor<'_>,
 ) -> Result<(), SoldrError> {
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -409,17 +439,10 @@ fn visit_directory_recursive(
             visit_directory_recursive(&path, callback)?;
         } else if kind.is_file() {
             let bytes = std::fs::read(&path)?;
-            callback(&path, &bytes);
+            callback(&path, &bytes)?;
         }
     }
     Ok(())
-}
-
-fn normalize_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn read_marker(path: &Path) -> Option<DylintLibraryMarker> {

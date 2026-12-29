@@ -100,27 +100,29 @@ impl PinnedChecksumStore {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, SoldrError> {
-        let text = std::fs::read_to_string(path).map_err(|e| {
-            SoldrError::Other(format!(
-                "failed to read {CHECKSUMS_FILE_ENV_VAR} at {}: {e}",
-                path.display()
-            ))
+        let text = std::fs::read_to_string(path).map_err(|source| SoldrError::ManifestRead {
+            kind: CHECKSUMS_FILE_ENV_VAR,
+            path: path.to_path_buf(),
+            source,
         })?;
         Self::from_toml(&text)
     }
 
     pub fn from_toml(text: &str) -> Result<Self, SoldrError> {
-        let raw: RawPinnedFile = toml::from_str(text).map_err(|e| {
-            SoldrError::Other(format!("failed to parse pinned checksums TOML: {e}"))
-        })?;
+        let raw: RawPinnedFile =
+            toml::from_str(text).map_err(|e| SoldrError::InvalidConfiguration {
+                message: format!("failed to parse pinned checksums TOML: {e}"),
+            })?;
         let mut entries = HashMap::new();
         for entry in raw.tools {
             let sha = entry.sha256.trim().to_ascii_lowercase();
             if !is_hex64(&sha) {
-                return Err(SoldrError::Other(format!(
-                    "pinned sha256 for {}@{} asset {} is not a 64-char hex string",
-                    entry.tool, entry.version, entry.asset
-                )));
+                return Err(SoldrError::IntegrityVerification {
+                    message: format!(
+                        "pinned sha256 for {}@{} asset {} is not a 64-char hex string",
+                        entry.tool, entry.version, entry.asset
+                    ),
+                });
             }
             entries.insert((entry.tool, entry.version, entry.asset), sha);
         }
@@ -179,15 +181,19 @@ pub fn verify_download(
             if expected == actual {
                 Ok(VerifyOutcome::Verified { sha256: actual })
             } else {
-                Err(SoldrError::Other(format!(
-                    "trust: pinned sha256 mismatch for {tool} v{version} asset {asset_name}\n  expected: {expected}\n  actual:   {actual}"
-                )))
+                Err(SoldrError::IntegrityVerification {
+                    message: format!(
+                        "trust: pinned sha256 mismatch for {tool} v{version} asset {asset_name}\n  expected: {expected}\n  actual:   {actual}"
+                    ),
+                })
             }
         }
         None => match mode {
-            TrustMode::Strict => Err(SoldrError::Other(format!(
-                "trust: no pinned checksum for {tool} v{version} asset {asset_name}; refusing fetch under {TRUST_MODE_ENV_VAR}=strict"
-            ))),
+            TrustMode::Strict => Err(SoldrError::IntegrityVerification {
+                message: format!(
+                    "trust: no pinned checksum for {tool} v{version} asset {asset_name}; refusing fetch under {TRUST_MODE_ENV_VAR}=strict"
+                ),
+            }),
             TrustMode::Permissive => Ok(VerifyOutcome::Unverified { sha256: actual }),
         },
     }
