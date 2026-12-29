@@ -29,12 +29,13 @@ tune on ext4 and Btrfs hosts.
   The probe and injection are soldr#3440. `SOLDR_ZCCACHE_MODE` and
   `--zccache-mode` override them (see `docs/API.md`).
 
-- **Never bypass the cache with `ZCCACHE_DISABLE=1` or `soldr --no-cache`.**
-  `ZCCACHE_DISABLE` is banned across soldr workflows, CI lanes, and worktree
-  seeding: disabling the compiler cache defeats cross-worktree artifact reuse
-  and causes full cold rebuilds across every sibling worktree. If a cache
-  delivery or filesystem capability issue occurs, fix the delivery mode or
-  probe rather than setting `ZCCACHE_DISABLE=1`.
+- **Never bypass or disable the compiler cache (`#5769`, `#5834`).**
+  Cache-disable escape hatches (including `--no-cache` workarounds) are banned
+  across soldr workflows, CI lanes, and worktree seeding: disabling the
+  compiler cache defeats cross-worktree artifact reuse and causes full cold
+  rebuilds across every sibling worktree. If a cache delivery or filesystem
+  capability issue occurs, fix the delivery mode or probe rather than bypassing
+  the cache.
 
 - **Sibling worktrees share hits.** `ZCCACHE_PATH_REMAP=auto` makes artifacts
   path-independent, so worktree B hits what worktree A compiled (soldr#352).
