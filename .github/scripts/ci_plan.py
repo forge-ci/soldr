@@ -45,7 +45,7 @@ import dataclasses
 import json
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -101,6 +101,7 @@ class AttestationVerdict(Enum):
 class PrEventAction(Enum):
     CLOSED = "closed"
     LABELED = "labeled"
+    READY_FOR_REVIEW = "ready_for_review"
     OTHER = "other"
 
 
@@ -157,6 +158,8 @@ def parse_pr_action(raw: str) -> PrEventAction:
         return PrEventAction.CLOSED
     if cleaned == PrEventAction.LABELED.value:
         return PrEventAction.LABELED
+    if cleaned == PrEventAction.READY_FOR_REVIEW.value:
+        return PrEventAction.READY_FOR_REVIEW
     return PrEventAction.OTHER
 
 
@@ -304,10 +307,13 @@ class CiPlanInput:
     ui_changed: bool = True
     pr_label: str = ""
     is_external_pr: bool = False
+    is_draft_pr: bool = False
+    pr_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class CiPlan:
+    draft_skip: bool
     docs_only: bool
     skip_lint: bool
     skip_python_tests: bool
@@ -353,6 +359,7 @@ class PlanDivergenceKind(Enum):
     UNATTESTED_DOCS_SHORTCUT = "unattested_docs_shortcut"
     BUILD_SKIPPED_ON_REQUIRED_TIER = "build_skipped_on_required_tier"
     LINT_SKIP_IN_FULL_MODE = "lint_skip_in_full_mode"
+    DRAFT_SKIP_ON_NON_PR = "draft_skip_on_non_pr"
 
 
 @dataclass(frozen=True)
@@ -395,6 +402,7 @@ class RequiredJobPlan:
     always_jobs: frozenset[str]
     intentionally_skipped_jobs: frozenset[str]
     divergences: tuple[PlanDivergence, ...]
+    draft_skip: bool = False
 
     def sorted_required_jobs(self) -> list[str]:
         return sorted(self.required_jobs)
@@ -496,8 +504,11 @@ def expected_build_linux_x64_result(
     event: CiEventKind,
     effective_docs_only: bool,
     run_build_linux_x64: bool,
+    draft_skip: bool = False,
 ) -> ExpectedJobResult:
     """Return whether Linux x64 host validation is expected to succeed or be skipped."""
+    if draft_skip and event is CiEventKind.PULL_REQUEST:
+        return ExpectedJobResult.SKIPPED
     if (
         mode is CiModeKind.MINIMAL
         and _is_path_scoped_event(event)
@@ -515,7 +526,16 @@ def _collect_intentionally_skipped(
     expected_build: ExpectedJobResult,
     uses_mq_host: bool,
     required: set[str],
+    effective_draft_skip: bool = False,
 ) -> frozenset[str]:
+    if effective_draft_skip:
+        skipped_all = (
+            set(adapter.always_jobs)
+            | set(adapter.minimal_jobs)
+            | set(adapter.docs_jobs)
+            | {LINT_JOB, HOST_JOB_SERIAL, HOST_JOB_MQ}
+        )
+        return frozenset(skipped_all - required)
     skipped: set[str] = set()
     if effective_docs_only or effective_skip_lint:
         skipped.add(LINT_JOB)
@@ -542,11 +562,25 @@ def _collect_plan_divergences(
     skip_lint: bool,
     host_build_job: str,
     required: set[str],
+    draft_skip: bool = False,
+    effective_draft_skip: bool = False,
 ) -> tuple[PlanDivergence, ...]:
     divergences: list[PlanDivergence] = []
     expected_jobs_str = ", ".join(sorted(required))
     mode_label = ci_mode_wire(mode)
     event_label = ci_event_wire(event)
+    if draft_skip and not effective_draft_skip:
+        divergences.append(
+            PlanDivergence(
+                code=PlanDivergenceKind.DRAFT_SKIP_ON_NON_PR,
+                detail=(
+                    f"planner/contract divergence: planner set draft_skip=true on "
+                    f"{event_label} ({mode_label} tier), but draft skipping is "
+                    f"limited to pull_request events; expected required jobs: "
+                    f"[{expected_jobs_str}]"
+                ),
+            )
+        )
     if docs_only and not effective_docs_only:
         code = (
             PlanDivergenceKind.UNATTESTED_DOCS_SHORTCUT
@@ -606,24 +640,29 @@ def compute_required_job_plan(
     run_build_linux_x64: bool = True,
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
+    draft_skip: bool = False,
 ) -> RequiredJobPlan:
     """Compute the canonical required-job obligation set and check planner agreement.
 
     Both `ci_summary.py` validation and report generation consume this single
     `RequiredJobPlan` so outcomes and requirements can never diverge (#5447).
     """
-    effective_docs_only = _compute_effective_docs_only(
+    effective_draft_skip = draft_skip and (event is CiEventKind.PULL_REQUEST)
+    effective_docs_only = (not effective_draft_skip) and _compute_effective_docs_only(
         mode=mode,
         event=event,
         docs_only=docs_only,
         owner_unattested=owner_unattested,
     )
-    effective_skip_lint = skip_lint and (mode is not CiModeKind.FULL)
+    effective_skip_lint = (
+        (not effective_draft_skip) and skip_lint and (mode is not CiModeKind.FULL)
+    )
     expected_build = expected_build_linux_x64_result(
         mode=mode,
         event=event,
         effective_docs_only=effective_docs_only,
         run_build_linux_x64=run_build_linux_x64,
+        draft_skip=effective_draft_skip,
     )
     uses_mq_host = _uses_direct_host_job(mode, event, skip_lint=effective_skip_lint)
     host_build_job = HOST_JOB_MQ if uses_mq_host else HOST_JOB_SERIAL
@@ -636,20 +675,26 @@ def compute_required_job_plan(
     if uses_mq_host and HOST_JOB_SERIAL in lint_and_build:
         lint_and_build = (lint_and_build - {HOST_JOB_SERIAL}) | {HOST_JOB_MQ}
 
-    required: set[str] = {"ci-mode"} | set(adapter.always_jobs)
-    if mode is CiModeKind.MINIMAL:
-        if effective_docs_only:
-            required |= adapter.docs_jobs
-        else:
-            if expected_build is ExpectedJobResult.SKIPPED:
-                lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
-            required |= lint_and_build
-    elif mode is CiModeKind.TEST:
-        required |= lint_and_build | adapter.test_jobs
-    elif mode is CiModeKind.FULL:
-        required |= (
-            lint_and_build | adapter.test_jobs | full_required_jobs | {"full-coverage"}
-        )
+    if effective_draft_skip:
+        required: set[str] = {"ci-mode"}
+    else:
+        required = {"ci-mode"} | set(adapter.always_jobs)
+        if mode is CiModeKind.MINIMAL:
+            if effective_docs_only:
+                required |= adapter.docs_jobs
+            else:
+                if expected_build is ExpectedJobResult.SKIPPED:
+                    lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
+                required |= lint_and_build
+        elif mode is CiModeKind.TEST:
+            required |= lint_and_build | adapter.test_jobs
+        elif mode is CiModeKind.FULL:
+            required |= (
+                lint_and_build
+                | adapter.test_jobs
+                | full_required_jobs
+                | {"full-coverage"}
+            )
 
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
         not uses_mq_host
@@ -670,6 +715,7 @@ def compute_required_job_plan(
         expected_build=expected_build,
         uses_mq_host=uses_mq_host,
         required=required,
+        effective_draft_skip=effective_draft_skip,
     )
     divergences = _collect_plan_divergences(
         mode=mode,
@@ -682,6 +728,8 @@ def compute_required_job_plan(
         skip_lint=skip_lint,
         host_build_job=host_build_job,
         required=required,
+        draft_skip=draft_skip,
+        effective_draft_skip=effective_draft_skip,
     )
 
     return RequiredJobPlan(
@@ -699,6 +747,7 @@ def compute_required_job_plan(
         always_jobs=adapter.always_jobs,
         intentionally_skipped_jobs=intentionally_skipped,
         divergences=divergences,
+        draft_skip=effective_draft_skip,
     )
 
 
@@ -712,6 +761,20 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     is_closed = (
         inp.event is CiEventKind.PULL_REQUEST and inp.pr_action is PrEventAction.CLOSED
     )
+    active_labels: tuple[str, ...] = (
+        (*inp.pr_labels, inp.pr_label)
+        if inp.pr_action is PrEventAction.LABELED and inp.pr_label
+        else inp.pr_labels
+    )
+    # soldr#5798 Item #11: Draft PRs skip heavy build/test/lint lanes unless
+    # they carry an explicit opt-in label (`ci-full`, `ci-test`, `ci-run-draft`).
+    # Flipping a Draft PR to Ready (`ready_for_review`) always runs full CI.
+    draft_skip = (
+        (not is_closed)
+        and (inp.event is CiEventKind.PULL_REQUEST)
+        and (inp.pr_action is not PrEventAction.READY_FOR_REVIEW)
+        and is_draft_skip_eligible(is_draft_pr=inp.is_draft_pr, pr_labels=active_labels)
+    )
     owner_unattested = inp.owner_verdict is AttestationVerdict.UNATTESTED
     pr_attested_skip = (
         inp.event is CiEventKind.PULL_REQUEST
@@ -721,14 +784,17 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # Attested lint skip is limited to minimal PR / merge_group runs; test and
     # full tiers always run hosted Lint so downstream test-tier lanes never
     # inherit a skipped lint ancestor (soldr#5446, soldr#5447, soldr#5522).
-    skip_lint = (inp.mode is CiModeKind.MINIMAL) and (
-        pr_attested_skip or queue_attested_skip
+    skip_lint = (
+        (not draft_skip)
+        and (inp.mode is CiModeKind.MINIMAL)
+        and (pr_attested_skip or queue_attested_skip)
     )
     # soldr#5634: allow `python-tests` to be satisfied by signed local owner
     # attestation ONLY on open minimal non-external PRs / trusted merge_group.
     # Pushes to main, ci-test, ci-full, schedules, dispatches, external/fork
     # PRs, and unattested PRs ALWAYS run the full hosted Python test suite.
-    skip_python_tests = (
+    # Draft PRs without opt-in labels skip the `python-tests` job altogether.
+    skip_python_tests = draft_skip or (
         (not is_closed)
         and (inp.mode is CiModeKind.MINIMAL)
         and (not inp.is_external_pr)
@@ -741,7 +807,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
 
     # Documentation-only shortcut applies only to minimal, non-unattested
     # PR / merge_group runs (never push to main, ci-test, or ci-full).
-    effective_docs_only = _compute_effective_docs_only(
+    effective_docs_only = (not draft_skip) and _compute_effective_docs_only(
         mode=inp.mode,
         event=inp.event,
         docs_only=inp.docs_only,
@@ -757,7 +823,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (inp.mode is CiModeKind.MINIMAL)
     )
 
-    if is_closed:
+    if is_closed or draft_skip:
         run_lint_docs = False
         run_lint = False
         run_build_linux_x64 = False
@@ -775,11 +841,14 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 
-    run_lint_full_steps = (inp.event is CiEventKind.PUSH) or owner_unattested
+    run_lint_full_steps = (not draft_skip) and (
+        (inp.event is CiEventKind.PUSH) or owner_unattested
+    )
     # soldr#5579 Phase 3B: external/fork PRs without a verified OIDC receipt run
     # Stage 1 sandboxed `pr-attest` on ephemeral GitHub-hosted ubuntu-24.04.
     run_pr_attest = (
         (not is_closed)
+        and (not draft_skip)
         and (inp.event is CiEventKind.PULL_REQUEST)
         and inp.is_external_pr
         and (inp.owner_verdict is not AttestationVerdict.VERIFIED)
@@ -800,6 +869,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # schedules, and dispatches keep the full ci-test DAG.
     skip_attested_lint = (
         (not is_closed)
+        and (not draft_skip)
         and (inp.mode is not CiModeKind.FULL)
         and (
             (
@@ -815,18 +885,24 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # pushes, and UI-touching PRs always compile and test the UI stack.
     headless_ci_test = (
         (not is_closed)
+        and (not draft_skip)
         and (inp.mode is not CiModeKind.FULL)
         and is_path_scoped
         and (not effective_ui_changed)
     )
     run_signed_lint = (
         (not is_closed)
+        and (not draft_skip)
         and (inp.event is CiEventKind.PUSH)
         and _is_main_ref(inp.ref)
         and (not inp.repo_private)
     )
-    run_full_e2e = (not is_closed) and (inp.mode is CiModeKind.FULL)
-    run_test_tier = (not is_closed) and (inp.mode is not CiModeKind.MINIMAL)
+    run_full_e2e = (
+        (not is_closed) and (not draft_skip) and (inp.mode is CiModeKind.FULL)
+    )
+    run_test_tier = (
+        (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
+    )
     run_macos_recovery_replay = (
         inp.event is CiEventKind.PULL_REQUEST
         and inp.pr_action is PrEventAction.LABELED
@@ -834,6 +910,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
 
     return CiPlan(
+        draft_skip=draft_skip,
         docs_only=inp.docs_only,
         skip_lint=skip_lint,
         skip_python_tests=skip_python_tests,
@@ -860,6 +937,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
 
 class PrLabel(Enum):
     MACOS_REPLAY = "macos-replay"
+    CI_FULL = "ci-full"
+    CI_TEST = "ci-test"
+    CI_RUN_DRAFT = "ci-run-draft"
     OTHER = ""
 
     @classmethod
@@ -868,6 +948,70 @@ class PrLabel(Enum):
             return cls(raw.strip())
         except ValueError:
             return cls.OTHER
+
+
+DRAFT_CI_OPT_IN_LABELS: frozenset[PrLabel] = frozenset(
+    {PrLabel.CI_FULL, PrLabel.CI_TEST, PrLabel.CI_RUN_DRAFT}
+)
+
+
+def parse_pr_labels(raw_labels: Sequence[str]) -> frozenset[PrLabel]:
+    parsed: set[PrLabel] = set()
+    for raw in raw_labels:
+        member = PrLabel.from_raw(raw)
+        if member is not PrLabel.OTHER:
+            parsed.add(member)
+    return frozenset(parsed)
+
+
+def has_draft_ci_opt_in(labels: Sequence[str]) -> bool:
+    return bool(parse_pr_labels(labels) & DRAFT_CI_OPT_IN_LABELS)
+
+
+@dataclass(frozen=True)
+class PrDraftState:
+    """Typed draft flag and label names extracted from a `pull_request` payload."""
+
+    is_draft: bool = False
+    labels: tuple[str, ...] = ()
+
+
+# stringly: edge
+def extract_pr_draft_and_labels(event: object) -> PrDraftState:
+    """Extract draft flag and label names from a GitHub `pull_request` payload."""
+    if not isinstance(event, Mapping):
+        return PrDraftState()
+    pr = cast(Mapping[str, object], event).get("pull_request")
+    if not isinstance(pr, Mapping):
+        return PrDraftState()
+    pr_map = cast(Mapping[str, object], pr)
+    is_draft = pr_map.get("draft") is True
+    raw_labels = pr_map.get("labels")
+    labels: list[str] = []
+    if isinstance(raw_labels, list):
+        for item in cast(list[object], raw_labels):
+            if isinstance(item, Mapping):
+                name = cast(Mapping[str, object], item).get("name")
+                if isinstance(name, str) and name.strip():
+                    labels.append(name.strip())
+    return PrDraftState(is_draft=is_draft, labels=tuple(labels))
+
+
+def is_draft_skip_eligible(
+    *,
+    is_draft_pr: bool,
+    pr_labels: Sequence[str],
+    resolve_label: Callable[[str], str] | None = None,
+) -> bool:
+    """Return True when a Draft PR carries no opt-in label (`ci-full`, `ci-test`, `ci-run-draft`)."""
+    if not is_draft_pr:
+        return False
+    resolved = (
+        tuple(resolve_label(label) for label in pr_labels)
+        if resolve_label is not None
+        else tuple(pr_labels)
+    )
+    return not has_draft_ci_opt_in(resolved)
 
 
 @dataclass(frozen=True)
@@ -980,6 +1124,8 @@ def evaluate_build_linux_gate(
 class EventMeta:
     pr_action: PrEventAction
     pr_label: str
+    is_draft_pr: bool = False
+    pr_labels: tuple[str, ...] = ()
 
 
 def _event_action_and_label(event_text: str) -> EventMeta:
@@ -1004,7 +1150,13 @@ def _event_action_and_label(event_text: str) -> EventMeta:
         raw_name = cast(dict[str, object], raw_label_obj).get("name")
         if isinstance(raw_name, str):
             label_name = raw_name.strip()
-    return EventMeta(action, label_name)
+    draft_state = extract_pr_draft_and_labels(event_obj)
+    return EventMeta(
+        action,
+        label_name,
+        is_draft_pr=draft_state.is_draft,
+        pr_labels=draft_state.labels,
+    )
 
 
 def _detect_path_selection(event_name: str, event_text: str) -> PathSelection:
@@ -1037,6 +1189,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--docs-only", default="")
     parser.add_argument("--rust-changed", default="")
     parser.add_argument("--ui-changed", default="")
+    parser.add_argument("--draft", default="")
     parser.add_argument("--event-name", default="")
     parser.add_argument("--event-path", default="")
     parser.add_argument("--ref", default="")
@@ -1100,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
     is_external_pr = is_fork or (
         bool(author_perm) and author_perm not in {"admin", "maintain", "write"}
     )
+    is_draft_pr = parse_bool(args.draft) if args.draft.strip() else meta.is_draft_pr
     plan = compute_ci_plan(
         CiPlanInput(
             mode=parse_ci_mode(args.mode),
@@ -1114,6 +1268,8 @@ def main(argv: list[str] | None = None) -> int:
             rust_changed=rust_changed,
             ui_changed=ui_changed,
             is_external_pr=is_external_pr,
+            is_draft_pr=is_draft_pr,
+            pr_labels=meta.pr_labels,
         )
     )
     encoded = write_typed_plan(plan, Path(out) if out else None)

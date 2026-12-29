@@ -347,6 +347,7 @@ def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(
             "required_gates": [
                 "rust/x86_64-unknown-linux-gnu/clippy",
                 "rust/all/ci-static",
+                "python/all/pyrighter",
                 "python/all/py-policy",
                 "python/all/lint-stringly",
             ],
@@ -357,6 +358,7 @@ def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(
         {
             "required_gates": [
                 "rust/all/unchanged",
+                "python/all/pyrighter",
                 "python/all/py-policy",
                 "python/all/lint-stringly",
             ],
@@ -621,3 +623,222 @@ def test_evaluate_attest_plan_probe_allows_rust_compile_cargo_subcommands(
         )
         is outcome.MISSING_PROGRAM
     )
+
+
+def test_pyrighter_probe_auto_falls_back_on_pre_5777_host_soldr_and_uses_native_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """forge-ci/soldr#5798 Item #15 (RED -> GREEN):
+    - Host soldr advertising `python/all/basedpyright` (missing `python/all/pyrighter`)
+      returns `MISSING_PYRIGHTER`, emits a crisp 1-line diagnostic note, and
+      auto-falls back cleanly to `ci/local_gate.py` fan-out when Python changed.
+    - Host soldr advertising `python/all/pyrighter` returns `SUPPORTED` and runs
+      native `soldr lint attest-plan`.
+    - When `python_changed=False`, pre-#5777 host soldr still runs native
+      `soldr lint attest-plan --python-unchanged` without falling back.
+    """
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_LEGACY_FANOUT", raising=False)
+    monkeypatch.delenv("SOLDR_PUSH_REQUIRE_ATTEST_PLAN", raising=False)
+    monkeypatch.delenv("SOLDR_REMOTE_ONLY", raising=False)
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_pyrighter_5798_test")
+    outcome = push_lint.AttestPlanProbeOutcome
+
+    pre_5777_plan = json.dumps(
+        {
+            "schema_version": 1,
+            "capabilities": ["format_reentrancy_sanctioned"],
+            "required_gates": [
+                "rust/all/unchanged",
+                "python/all/ruff-format",
+                "python/all/ruff-check",
+                "python/all/basedpyright",
+                "python/all/py-policy",
+                "python/all/lint-stringly",
+                "python/all/tests",
+            ],
+            "steps": [
+                {
+                    "gate": "python/all/basedpyright",
+                    "kind": "python_lint",
+                    "argv": ["uv", "run", "basedpyright"],
+                }
+            ],
+        }
+    )
+    post_5777_plan = json.dumps(
+        {
+            "schema_version": 1,
+            "capabilities": ["format_reentrancy_sanctioned"],
+            "required_gates": [
+                "rust/all/unchanged",
+                "python/all/ruff-format",
+                "python/all/ruff-check",
+                "python/all/pyrighter",
+                "python/all/py-policy",
+                "python/all/lint-stringly",
+                "python/all/tests",
+            ],
+            "steps": [
+                {
+                    "gate": "python/all/pyrighter",
+                    "kind": "python_lint",
+                    "argv": ["uv", "run", "pyrighter"],
+                }
+            ],
+        }
+    )
+
+    always_found = lambda _prog: "/usr/bin/uv"  # noqa: E731
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, pre_5777_plan, which=always_found, require_python_tests=True
+        )
+        is outcome.MISSING_PYRIGHTER
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0,
+            pre_5777_plan,
+            which=always_found,
+            require_python_tests=True,
+            require_pyrighter=False,
+        )
+        is outcome.SUPPORTED
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, post_5777_plan, which=always_found, require_python_tests=True
+        )
+        is outcome.SUPPORTED
+    )
+
+    # Repo detection helper honors [tool.pyrighter] vs [tool.basedpyright] vs local-gate.toml.
+    pyrighter_repo = tmp_path / "pyrighter_repo"
+    pyrighter_repo.mkdir()
+    (pyrighter_repo / "pyproject.toml").write_text(
+        "[tool.pyrighter]\ntypeCheckingMode = 'basic'\n", encoding="utf-8"
+    )
+    assert push_lint.repo_requires_pyrighter(pyrighter_repo) is True
+
+    legacy_repo = tmp_path / "legacy_repo"
+    legacy_repo.mkdir()
+    (legacy_repo / "pyproject.toml").write_text(
+        "[tool.basedpyright]\ntypeCheckingMode = 'basic'\n", encoding="utf-8"
+    )
+    assert push_lint.repo_requires_pyrighter(legacy_repo) is False
+
+    local_gate_repo = tmp_path / "local_gate_repo"
+    local_gate_repo.mkdir()
+    (local_gate_repo / "local-gate.toml").write_text(
+        '[gate.lanes.py-static]\nkeep = [".pyrighter/baseline.json"]\n',
+        encoding="utf-8",
+    )
+    assert push_lint.repo_requires_pyrighter(local_gate_repo) is True
+
+    # End-to-end run_lint: pre-#5777 host soldr auto-falls back to legacy fan-out cleanly.
+    monkeypatch.setattr(push_lint.shutil, "which", lambda _p: "/usr/bin/soldr")
+    monkeypatch.setattr(
+        push_lint,
+        "run_captured",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0, stdout=pre_5777_plan, stderr=""
+        ),
+    )
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_a, **_kw: True,
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        lambda *_a, **_kw: False,
+    )
+
+    events: list[str] = []
+    monkeypatch.setattr(
+        push_lint.local_gate,
+        "main",
+        lambda argv, *, base_ref=None: (events.append(f"guards:{base_ref}"), 0)[1],
+    )
+    monkeypatch.setattr(
+        push_lint, "run_python_lint", lambda: (events.append("py"), 0)[1]
+    )
+    monkeypatch.setattr(
+        push_lint, "run_python_tests", lambda: (events.append("pytest"), 0)[1]
+    )
+
+    def _forbid_native(*_a: object, **_kw: object) -> SimpleNamespace:
+        raise AssertionError("pre-#5777 soldr must not invoke native attest-plan")
+
+    monkeypatch.setattr(push_lint.subprocess, "run", _forbid_native)
+    assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
+    assert events == ["guards:abc1234", "py", "pytest"]
+    out_lines = [
+        line for line in capsys.readouterr().out.splitlines() if "push_lint:" in line
+    ]
+    assert len(out_lines) == 1
+    assert "python/all/pyrighter" in out_lines[0]
+    assert "ci/local_gate.py" in out_lines[0]
+
+    # When python_changed=False, pre-#5777 host soldr STILL uses native attest-plan!
+    native_unchanged_calls: list[list[str]] = []
+
+    def fake_native_unchanged(
+        cmd: list[str], *, cwd: Path, check: bool
+    ) -> SimpleNamespace:
+        native_unchanged_calls.append(cmd)
+        report_path = Path(cmd[cmd.index("--report-out") + 1])
+        report_path.write_text(
+            _make_passing_report_json(
+                {"rust/all/unchanged", "general/all/lint-policy", "python/all/tests"}
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(push_lint.subprocess, "run", fake_native_unchanged)
+    assert push_lint.run_lint("abc1234", False, root=ROOT) == 0
+    assert len(native_unchanged_calls) == 1
+    assert "--python-unchanged" in native_unchanged_calls[0]
+
+    # Host soldr WITH python/all/pyrighter uses native `soldr lint attest-plan`!
+    monkeypatch.setattr(
+        push_lint,
+        "run_captured",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0, stdout=post_5777_plan, stderr=""
+        ),
+    )
+    native_pyrighter_calls: list[list[str]] = []
+
+    def fake_native_pyrighter(
+        cmd: list[str], *, cwd: Path, check: bool
+    ) -> SimpleNamespace:
+        native_pyrighter_calls.append(cmd)
+        report_path = Path(cmd[cmd.index("--report-out") + 1])
+        report_path.write_text(
+            _make_passing_report_json(
+                {
+                    "rust/all/unchanged",
+                    "general/all/lint-policy",
+                    "python/all/ruff-format",
+                    "python/all/ruff-check",
+                    "python/all/pyrighter",
+                    "python/all/py-policy",
+                    "python/all/lint-stringly",
+                    "python/all/tests",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(push_lint.subprocess, "run", fake_native_pyrighter)
+    assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
+    assert len(native_pyrighter_calls) == 1
+    assert native_pyrighter_calls[0][:3] == ["soldr", "lint", "attest-plan"]
+    assert "--python-changed" in native_pyrighter_calls[0]

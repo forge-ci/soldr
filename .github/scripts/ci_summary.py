@@ -253,6 +253,10 @@ def _parse_raw_docs_only(needs: JsonDocument, *, fallback: bool) -> bool:
     return _parse_ci_mode_output_bool(needs, "docs_only", default=fallback)
 
 
+def _parse_draft_skip(needs: JsonDocument) -> bool:
+    return _parse_ci_mode_output_bool(needs, "draft_skip", default=False)
+
+
 # stringly: edge
 def _expected_build_wire(value: ExpectedBuildResult) -> str:
     return value.value
@@ -275,6 +279,21 @@ def _unexpected_skipped_build_failure(
         return []
     failures: list[str] = []
     for job_name in (_HOST_JOB_SERIAL, _HOST_JOB_MQ):
+        entry = needs.get(job_name)
+        if not isinstance(entry, Mapping):
+            continue
+        state = cast(Mapping[str, object], entry).get("result")
+        if state not in ("skipped", "success"):
+            failures.append(f"{job_name}: {state or 'missing'}")
+    return failures
+
+
+# stringly: edge
+def _unexpected_draft_skipped_job_failure(
+    needs: JsonDocument, *, skipped_jobs: frozenset[str]
+) -> list[str]:
+    failures: list[str] = []
+    for job_name in sorted(skipped_jobs):
         entry = needs.get(job_name)
         if not isinstance(entry, Mapping):
             continue
@@ -321,6 +340,7 @@ class SelectionInputs:
     run_build_linux_x64: bool
     owner_unattested: bool = False
     raw_docs_only: bool | None = None
+    draft_skip: bool = False
 
 
 def _parse_mode(mode: ci_mode.CiMode | str) -> ci_mode.CiMode:
@@ -338,6 +358,7 @@ def build_required_job_plan(
     event_name: str = "",
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
+    draft_skip: bool = False,
 ) -> ci_plan.RequiredJobPlan:
     """Build the ONE unified `RequiredJobPlan` shared by validation and reporting (#5447)."""
     contract = ci_plan.parse_adapter_contract(adapter.fields)
@@ -361,6 +382,7 @@ def build_required_job_plan(
         run_build_linux_x64=run_build_linux_x64,
         owner_unattested=owner_unattested,
         raw_docs_only=raw_docs_only,
+        draft_skip=draft_skip,
     )
 
 
@@ -470,8 +492,12 @@ def evaluate_summary_plan(
         selected_sha=selected_sha,
     )
     failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
+    if plan.draft_skip:
+        failures += _unexpected_draft_skipped_job_failure(
+            needs, skipped_jobs=plan.intentionally_skipped_jobs
+        )
     failures += [div.detail for div in plan.divergences]
-    if parsed_mode is ci_mode_enum.FULL:
+    if parsed_mode is ci_mode_enum.FULL and not plan.draft_skip:
         failures += ci_full_coverage.coverage_failures(
             ci_full_coverage.JsonDocument(full.as_map()),
             ci_full_coverage.JsonDocument(needs.as_map()),
@@ -497,6 +523,7 @@ def summary_failures(
     skip_lint: bool = False,
     run_build_linux_x64: bool = True,
     owner_unattested: bool = False,
+    draft_skip: bool = False,
 ) -> list[str]:
     plan = build_required_job_plan(
         adapter,
@@ -507,6 +534,7 @@ def summary_failures(
         run_build_linux_x64=run_build_linux_x64,
         event_name=event_name,
         owner_unattested=owner_unattested,
+        draft_skip=draft_skip,
     )
     return evaluate_summary_plan(
         full,
@@ -880,6 +908,7 @@ def current_selection_failures(
     selected_sha: str,
     permission: str,
     aliases: ci_mode.LabelAliases,
+    draft_skip: bool = False,
 ) -> list[str]:
     """A rerun may exceed today's requested tier, but cannot undercut it."""
     if event is None or not isinstance(event, Mapping):
@@ -903,6 +932,19 @@ def current_selection_failures(
     failures: list[str] = []
     if selected_sha.lower() != current_sha:
         failures.append("selected candidate is not the current PR head")
+    if draft_skip:
+        live_draft_state = ci_plan.extract_pr_draft_and_labels(
+            cast(Mapping[str, object], event)
+        )
+        if not ci_plan.is_draft_skip_eligible(
+            is_draft_pr=live_draft_state.is_draft,
+            pr_labels=live_draft_state.labels,
+            resolve_label=aliases.resolve,
+        ):
+            failures.append(
+                "current PR is ready for review or opted into draft CI; "
+                "cached draft-skip run cannot satisfy it"
+            )
     ranks = {
         ci_mode_enum.MINIMAL: 0,
         ci_mode_enum.TEST: 1,
@@ -1042,39 +1084,39 @@ def _write_summary_report(
             if isinstance(entry, Mapping)
             else "missing"
         )
-    report = {
-        "schema": SCHEMA,
-        "mode": inputs.mode_raw,
-        "docs_only": inputs.docs_only,
-        "event_name": inputs.event_name,
-        "author_permission": inputs.author_permission,
-        "expected_sha": inputs.expected_sha,
-        "selected_sha": inputs.selected_sha,
-        "trusted": inputs.trusted,
-        "skip_lint": inputs.skip_lint,
-        "run_build_linux_x64": inputs.run_build_linux_x64,
-        "candidate_kind": ci_summary_diagnostics.candidate_kind_wire(
-            session.candidate.kind
-        ),
-        "candidate_label": session.candidate.label(),
-        "run_url": session.run_ctx.attempt_url(),
-        "expected_build_linux_x64": _expected_build_wire(build_expected),
-        "selector_author_permission": selector_permission,
-        "current_pr_head": pr_snap.head_sha,
-        "current_pr_labels": pr_snap.labels,
-        "adapter_sha256": hashlib.sha256(session.adapter_raw).hexdigest(),
-        "manifest_sha256": hashlib.sha256(session.full_raw).hexdigest(),
-        "required_jobs": jobs,
-        "outcomes": outcomes,
-        "failures": result.failures,
-        "diagnostics": [d.to_json_obj() for d in result.diagnostics],
-        "first_cause": ci_summary_diagnostics.format_first_cause_json(
-            result.first_cause
-        ),
-        "cancelled_siblings": list(result.cancelled_siblings),
-        "infrastructure_jobs": result.infrastructure_jobs,
-        "success": not result.failures and not result.infrastructure_jobs,
-    }
+    report = _JsonMap()
+    report["schema"] = SCHEMA
+    report["mode"] = inputs.mode_raw
+    report["draft_skip"] = inputs.draft_skip
+    report["docs_only"] = inputs.docs_only
+    report["event_name"] = inputs.event_name
+    report["author_permission"] = inputs.author_permission
+    report["expected_sha"] = inputs.expected_sha
+    report["selected_sha"] = inputs.selected_sha
+    report["trusted"] = inputs.trusted
+    report["skip_lint"] = inputs.skip_lint
+    report["run_build_linux_x64"] = inputs.run_build_linux_x64
+    report["candidate_kind"] = ci_summary_diagnostics.candidate_kind_wire(
+        session.candidate.kind
+    )
+    report["candidate_label"] = session.candidate.label()
+    report["run_url"] = session.run_ctx.attempt_url()
+    report["expected_build_linux_x64"] = _expected_build_wire(build_expected)
+    report["selector_author_permission"] = selector_permission
+    report["current_pr_head"] = pr_snap.head_sha
+    report["current_pr_labels"] = pr_snap.labels
+    report["adapter_sha256"] = hashlib.sha256(session.adapter_raw).hexdigest()
+    report["manifest_sha256"] = hashlib.sha256(session.full_raw).hexdigest()
+    report["required_jobs"] = jobs
+    report["outcomes"] = outcomes
+    report["failures"] = result.failures
+    report["diagnostics"] = [d.to_json_obj() for d in result.diagnostics]
+    report["first_cause"] = ci_summary_diagnostics.format_first_cause_json(
+        result.first_cause
+    )
+    report["cancelled_siblings"] = list(result.cancelled_siblings)
+    report["infrastructure_jobs"] = result.infrastructure_jobs
+    report["success"] = not result.failures and not result.infrastructure_jobs
     session.report_path.write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
@@ -1095,6 +1137,7 @@ def _try_build_plan_for_cancelled(
             run_build_linux_x64=_parse_run_build_linux_x64(session.needs),
             event_name=session.summary_env.event_name,
             owner_unattested=_parse_owner_unattested(session.needs),
+            draft_skip=_parse_draft_skip(session.needs),
         )
     except (ValueError, TypeError, KeyError):
         return None
@@ -1146,6 +1189,7 @@ def _emit_cancelled_primary_failure(
         skip_lint=senv.skip_lint,
         run_build_linux_x64=_parse_run_build_linux_x64(session.needs),
         owner_unattested=_parse_owner_unattested(session.needs),
+        draft_skip=_parse_draft_skip(session.needs),
     )
     result = EvaluationResult(
         plan=_try_build_plan_for_cancelled(session),
@@ -1341,6 +1385,7 @@ def _evaluate_live_summary(
             selected_sha=inputs.selected_sha,
             permission=inputs.author_permission,
             aliases=aliases,
+            draft_skip=inputs.draft_skip,
         )
     plan = build_required_job_plan(
         session.adapter,
@@ -1352,6 +1397,7 @@ def _evaluate_live_summary(
         event_name=inputs.event_name,
         owner_unattested=inputs.owner_unattested,
         raw_docs_only=inputs.raw_docs_only,
+        draft_skip=inputs.draft_skip,
     )
     failures = evaluate_summary_plan(
         session.full,
@@ -1532,6 +1578,7 @@ def main() -> int:
             run_build_linux_x64=_parse_run_build_linux_x64(needs),
             owner_unattested=_parse_owner_unattested(needs),
             raw_docs_only=_parse_raw_docs_only(needs, fallback=env.docs_only),
+            draft_skip=_parse_draft_skip(needs),
         )
         try:
             result = _evaluate_live_summary(
@@ -1574,6 +1621,20 @@ def main() -> int:
             secrets=env.secrets(),
         )
         append_step_summary_markdown(env.step_summary_path, md)
+        if inputs.draft_skip and not result.failures and not result.infrastructure_jobs:
+            draft_md = (
+                "## Draft PR — heavy CI skipped\n\n"
+                "Heavy CI build/test lanes (`Linux x64`, `Python tests`, `Lint`, "
+                "cross-builds) were skipped because this PR is a Draft without an "
+                "opt-in label (`ci-run-draft`, `ci-test`, or `ci-full`).\n\n"
+                "- Mark the PR **Ready for review** (`ready_for_review`) to run full required CI.\n"
+                "- Or add label `ci-run-draft`, `ci-test`, or `ci-full` to opt in while in Draft.\n\n"
+            )
+            append_step_summary_markdown(env.step_summary_path, draft_md)
+            print(
+                "::notice::Draft PR — heavy CI lanes skipped (soldr#5798). "
+                "Mark Ready for review or add `ci-run-draft`/`ci-test`/`ci-full` to run CI."
+            )
         for failure in result.failures:
             print(f"::error::CI summary failed: {failure}")
         mq_evicted = merge_group_ref_eviction_jobs(env.event_name, result.reason_pairs)

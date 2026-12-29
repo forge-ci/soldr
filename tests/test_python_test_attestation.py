@@ -385,7 +385,9 @@ def test_ci_yml_python_tests_wires_skip_python_tests_and_keeps_sdist_hosted() ->
     ci_mode_out = ci_doc["jobs"]["ci-mode"]["outputs"]
     assert ci_mode_out["plan"] == "${{ steps.plan.outputs.plan }}"
     py_job = ci_doc["jobs"]["python-tests"]
-    assert "if" not in py_job, "python-tests must stay always-concluding for ci-summary"
+    assert py_job["if"] == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}", (
+        "python-tests may skip only on draft_skip PRs (soldr#5798)"
+    )
     assert py_job["runs-on"] == "ubuntu-24.04", (
         "python-tests must stay off saturated Rust forge-pool slots (soldr#5692)"
     )

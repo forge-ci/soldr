@@ -427,6 +427,21 @@ def test_attest_sla_evaluator_pure_within_and_breached_snapshots(
     assert slow_eval.summary_line in emitted
     assert slow_eval.warning_line in emitted
 
+    # Local prooft runs do not emit false-positive remote Dell SLA breach warnings.
+    local_slow_snap = sla.AttestTimingSnapshot(
+        mode=sla.AttestExecutionMode.LOCAL_PROOFT,
+        total_secs=210.5,
+        stages=(sla.AttestStageTiming("attest_lanes", 205.0),),
+        exit_code=0,
+    )
+    local_buf = io.StringIO()
+    local_eval = sla.emit_attest_sla_report(local_slow_snap, stream=local_buf)
+    assert local_eval.verdict is sla.SlaVerdict.NOT_APPLICABLE
+    assert local_eval.overage_secs == 0.0
+    assert local_eval.warning_line is None
+    assert "local-prooft" in local_eval.summary_line
+    assert "SLA BREACH" not in local_buf.getvalue()
+
 
 def test_push_emits_sla_warning_when_remote_offload_exceeds_120s(
     tmp_path: Path,

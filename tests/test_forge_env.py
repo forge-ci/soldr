@@ -125,13 +125,34 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
     for name in ACTIONS_CACHE_STEPS:
         body = _step_body(workflow, name)
         is_restore = name.startswith("Restore")
+        if_line = next(
+            line.strip() for line in body.splitlines() if line.strip().startswith("if:")
+        )
+        if name == "Save Dylint libraries and analysis trees (soldr#3047)":
+            # soldr#5798: one-shot content-addressed save on main (both hosted
+            # and Dell node runners) gated through dylint_trees_stage so steady-
+            # state main pushes upload 0 times and empty/incomplete pairs never save.
+            assert "github.ref == 'refs/heads/main'" in if_line, name
+            assert "steps.dylint_trees_stage.outputs.staged == 'true'" in if_line, name
+            stage_body = _step_body(
+                workflow,
+                "Stage Dylint libraries and analysis trees for Actions cache save (soldr#5798)",
+            )
+            stage_if = next(
+                line.strip()
+                for line in stage_body.splitlines()
+                if line.strip().startswith("if:")
+            )
+            assert "github.ref == 'refs/heads/main'" in stage_if
+            assert "steps.dylint_trees.outputs.cache-hit != 'true'" in stage_if
+            assert (
+                "steps.freshness_dylint_trees.outputs.cache-hit != 'true'" in stage_if
+            )
+            continue
         if is_restore:
             gate = "FORGE_SEED_ZCCACHE" if "Tier-2" in name else "FORGE_SEED_DYLINT"
         else:
             gate = "FORGE_SAVE_TO_ACTIONS"
-        if_line = next(
-            line.strip() for line in body.splitlines() if line.strip().startswith("if:")
-        )
         assert f"env.{gate} == '1'" in if_line, name
         assert (env.get(gate) == "1") == (restores if is_restore else saves), name
     for name in FRESHNESS_LOOKUP_STEPS:
@@ -2500,3 +2521,310 @@ def test_workspace_tier_decides_an_overlay_whose_upper_is_unseen(
     if not in_workspace:
         expected = runner_temp / "soldr-host-ci" / "x"
     assert Path(contract.cache_root) == expected
+
+
+# ---------------------------------------------------------------------------
+# soldr#5798 Item #14: .warm seal Dylint pair states & one-shot main save
+# ---------------------------------------------------------------------------
+
+
+def test_probe_skip_dylint_disables_seeding_and_preserves_slot_warm_seal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5798: `--skip-dylint` skips seeding/attaching and keeps `.warm` intact."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+
+    # 1) Cold slot + CLI `probe --skip-dylint`: FORGE_SEED_DYLINT=0, no attach,
+    # and release(success=True) emits zero warnings.
+    gh_env_cold = tmp_path / "env-cold"
+    rt_cold, ws_cold = tmp_path / "rt-cold", tmp_path / "ws-cold"
+    ws_cold.mkdir()
+    base_env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-11",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "merge_group",
+        "GITHUB_ENV": str(gh_env_cold),
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        for key, value in base_env.items():
+            patch.setenv(key, value)
+        assert (
+            mod.main(
+                [
+                    "probe",
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--runner-temp",
+                    str(rt_cold),
+                    "--workspace",
+                    str(ws_cold),
+                    "--skip-dylint",
+                ]
+            )
+            == 0
+        )
+    cold_kv = _read_kv(gh_env_cold)
+    assert cold_kv["FORGE_CACHE_MODE"] == "node"
+    assert cold_kv["FORGE_CACHE_WARM"] == "0"
+    assert cold_kv["FORGE_SEED_DYLINT"] == "0"
+    assert not (rt_cold / mod.DYLINT_ATTACHED).exists()
+    assert not (ws_cold / "target" / "dylint" / "libraries").exists()
+    capsys.readouterr()
+    mod.release(rt_cold, success=True)
+    assert "::warning::" not in capsys.readouterr().out
+
+    # 2) Populate & seal the slot normally, then run a second job with skip_dylint=True:
+    # slot stays warm, workspace is not symlinked, and release preserves `.warm`.
+    gh_env_seed = tmp_path / "env-seed"
+    rt_seed, ws_seed = tmp_path / "rt-seed", tmp_path / "ws-seed"
+    seed_contract = mod.probe(
+        {**base_env, "GITHUB_ENV": str(gh_env_seed)},
+        "x86_64-unknown-linux-gnu",
+        rt_seed,
+        ws_seed,
+    )
+    slot = Path(seed_contract.cache_root).parent
+    _populate_dylint_workspace(ws_seed)
+    assert mod.attach_dylint(rt_seed, ws_seed) is True
+    mod.release(rt_seed, success=True)
+    assert (slot / mod.WARM).is_file()
+    warm_before = (slot / mod.WARM).read_text(encoding="utf-8")
+
+    gh_env_warm = tmp_path / "env-warm"
+    rt_warm, ws_warm = tmp_path / "rt-warm", tmp_path / "ws-warm"
+    ws_warm.mkdir()
+    warm_contract = mod.probe(
+        {**base_env, "GITHUB_ENV": str(gh_env_warm)},
+        "x86_64-unknown-linux-gnu",
+        rt_warm,
+        ws_warm,
+        skip_dylint=True,
+    )
+    assert warm_contract.cache_warm is True
+    assert warm_contract.seed_dylint is False
+    assert not (rt_warm / mod.DYLINT_ATTACHED).exists()
+    assert not (ws_warm / "target" / "dylint" / "libraries").exists()
+    capsys.readouterr()
+    mod.release(rt_warm, success=True)
+    assert "::warning::" not in capsys.readouterr().out
+    assert (slot / mod.WARM).read_text(encoding="utf-8") == warm_before
+
+
+def test_release_empty_dylint_trees_skips_warm_seal_without_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5798: empty Dylint trees (job never ran Dylint) skip `.warm` quietly."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    node.mkdir()
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    contract = mod.probe(
+        {
+            "FORGE_NODE_CACHE": "1",
+            "SOLDR_CACHE_DIR": str(node),
+            "GITHUB_ENV": str(tmp_path / "github-env"),
+        },
+        "x",
+        rt,
+        ws,
+    )
+    slot = Path(contract.cache_root).parent
+    assert mod.attach_dylint(rt, ws) is True
+    capsys.readouterr()
+
+    mod.release(rt, success=True)
+    out = capsys.readouterr().out
+    assert "::warning::" not in out
+    assert "skipping .warm seal" in out
+    assert not (slot / mod.WARM).exists()
+
+
+def test_release_seals_warm_when_libraries_live_in_shared_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5798: `dylint_library_store` (#4030) stores libs under host-ci/dylint/libraries."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-12",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+    }
+
+    # Case 1: target populated, dylint-trees/libraries empty, shared store empty
+    # -> genuinely incomplete pair (#4661) MUST still warn and refuse .warm.
+    rt1, ws1 = tmp_path / "rt1", tmp_path / "ws1"
+    c1 = mod.probe(env, "x86_64-unknown-linux-gnu", rt1, ws1)
+    slot = Path(c1.cache_root).parent
+    assert mod.attach_dylint(rt1, ws1) is True
+    target_out = slot / "dylint-trees" / "target" / "debug"
+    target_out.mkdir(parents=True, exist_ok=True)
+    (target_out / "dep.rmeta").write_bytes(b"meta")
+    capsys.readouterr()
+    mod.release(rt1, success=True)
+    out1 = capsys.readouterr().out
+    assert "::warning::" in out1
+    assert "soldr#4661" in out1
+    assert not (slot / mod.WARM).exists()
+
+    # Case 2: target populated AND host-ci/dylint/libraries populated (soldr#4030
+    # shared store used by `ci.yml` Lint) -> seals `.warm` cleanly and next probe
+    # gets a warm hit (`FORGE_CACHE_WARM=1`, `FORGE_SEED_DYLINT=0`).
+    rt2, ws2 = tmp_path / "rt2", tmp_path / "ws2"
+    mod.probe(env, "x86_64-unknown-linux-gnu", rt2, ws2)
+    assert mod.attach_dylint(rt2, ws2) is True
+    target_out2 = slot / "dylint-trees" / "target" / "debug"
+    target_out2.mkdir(parents=True, exist_ok=True)
+    (target_out2 / "dep.rmeta").write_bytes(b"meta")
+    shared_libs = (
+        slot / "host-ci" / "dylint" / "libraries" / "nightly-2026-11-13-x86_64-deadbeef"
+    )
+    shared_libs.mkdir(parents=True, exist_ok=True)
+    (shared_libs / "libsoldr_dylints.so").write_bytes(b"elf")
+    capsys.readouterr()
+    mod.release(rt2, success=True)
+    assert "::warning::" not in capsys.readouterr().out
+    assert (slot / mod.WARM).is_file()
+
+    rt3, ws3 = tmp_path / "rt3", tmp_path / "ws3"
+    c3 = mod.probe(env, "x86_64-unknown-linux-gnu", rt3, ws3)
+    assert c3.cache_warm is True
+    assert c3.seed_dylint is False
+
+
+def test_stage_dylint_trees_materializes_symlinks_and_guards_empty_or_non_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5798: `stage --layer dylint-trees` materializes node symlinks on main
+    and refuses empty/incomplete/fork/non-main trees."""
+    mod = _load_script()
+
+    # 1) Node slot symlinks on refs/heads/main -> materialized as real dirs while
+    # keeping slot/dylint-trees intact.
+    slot = tmp_path / "slot"
+    ws_node = tmp_path / "ws-node"
+    for tree, payload in (("libraries", "lib-bytes"), ("target", "target-bytes")):
+        dst = slot / "dylint-trees" / tree / "sub"
+        dst.mkdir(parents=True)
+        (dst / "item.bin").write_text(payload, encoding="utf-8")
+        link = ws_node / "target" / "dylint" / tree
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(slot / "dylint-trees" / tree, target_is_directory=True)
+
+    out_node = tmp_path / "out-node"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GITHUB_OUTPUT", str(out_node))
+        patch.setenv("GITHUB_REF", "refs/heads/main")
+        patch.setenv("FORGE_CACHE_MODE", "node")
+        patch.setenv("FORGE_TRUST", "trusted")
+        assert (
+            mod.main(["stage", "--layer", "dylint-trees", "--workspace", str(ws_node)])
+            == 0
+        )
+    assert out_node.read_text(encoding="utf-8").strip() == "staged=true"
+    for tree, payload in (("libraries", "lib-bytes"), ("target", "target-bytes")):
+        materialized = ws_node / "target" / "dylint" / tree
+        assert materialized.is_dir() and not materialized.is_symlink()
+        assert (materialized / "sub" / "item.bin").read_text(
+            encoding="utf-8"
+        ) == payload
+        # Original node slot tree remains untouched for .warm seal.
+        assert (slot / "dylint-trees" / tree / "sub" / "item.bin").read_text(
+            encoding="utf-8"
+        ) == payload
+
+    # 2) Hosted real directories on refs/heads/main -> staged=true in place.
+    ws_hosted = tmp_path / "ws-hosted"
+    _populate_dylint_workspace(ws_hosted, "hosted-ok")
+    out_hosted = tmp_path / "out-hosted"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GITHUB_OUTPUT", str(out_hosted))
+        patch.setenv("GITHUB_REF", "refs/heads/main")
+        patch.setenv("FORGE_CACHE_MODE", "actions")
+        patch.setenv("FORGE_TRUST", "hosted")
+        assert (
+            mod.main(
+                ["stage", "--layer", "dylint-trees", "--workspace", str(ws_hosted)]
+            )
+            == 0
+        )
+    assert out_hosted.read_text(encoding="utf-8").strip() == "staged=true"
+
+    # 3) Empty / absent / half-populated trees -> staged=false (never poison cache).
+    ws_empty = tmp_path / "ws-empty"
+    ws_empty.mkdir()
+    out_empty = tmp_path / "out-empty"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GITHUB_OUTPUT", str(out_empty))
+        patch.setenv("GITHUB_REF", "refs/heads/main")
+        patch.setenv("FORGE_CACHE_MODE", "node")
+        patch.setenv("FORGE_TRUST", "trusted")
+        assert (
+            mod.main(["stage", "--layer", "dylint-trees", "--workspace", str(ws_empty)])
+            == 0
+        )
+    assert out_empty.read_text(encoding="utf-8").strip() == "staged=false"
+
+    ws_half = tmp_path / "ws-half"
+    (ws_half / "target" / "dylint" / "libraries").mkdir(parents=True)
+    (ws_half / "target" / "dylint" / "libraries" / "lib.so").write_bytes(b"elf")
+    (ws_half / "target" / "dylint" / "target").mkdir(parents=True)
+    assert mod.stage_save_dylint_trees(ws_half) is False
+
+    # 4) Non-main ref, fork trust, or cache-mode none -> staged=false.
+    for label, ref, mode, trust in (
+        ("pr-ref", "refs/pull/5805/merge", "node", "internal"),
+        ("fork", "refs/heads/main", "actions", "fork"),
+        ("disabled", "refs/heads/main", "none", "trusted"),
+    ):
+        out_guard = tmp_path / f"out-{label}"
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("GITHUB_OUTPUT", str(out_guard))
+            patch.setenv("GITHUB_REF", ref)
+            patch.setenv("FORGE_CACHE_MODE", mode)
+            patch.setenv("FORGE_TRUST", trust)
+            assert (
+                mod.main(
+                    ["stage", "--layer", "dylint-trees", "--workspace", str(ws_hosted)]
+                )
+                == 0
+            )
+        assert out_guard.read_text(encoding="utf-8").strip() == "staged=false", label
+
+    # 5) Low free space refuses materialization cleanly and leaves symlinks intact.
+    ws_tight = tmp_path / "ws-tight"
+    for tree in ("libraries", "target"):
+        link = ws_tight / "target" / "dylint" / tree
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(slot / "dylint-trees" / tree, target_is_directory=True)
+    monkeypatch.setattr(mod, "_copy_fits", lambda _src, _dst: False)
+    capsys.readouterr()
+    assert mod.stage_save_dylint_trees(ws_tight) is False
+    for tree in ("libraries", "target"):
+        assert (ws_tight / "target" / "dylint" / tree).is_symlink()

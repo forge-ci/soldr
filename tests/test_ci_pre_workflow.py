@@ -154,11 +154,9 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
         for step in mode.steps
         if step.checkout
     )
-    assert ci_policy.directory == ".ci-lint"
-    assert (
-        ci_policy.run
-        == "python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'"
-    )
+    assert ".ci-selector/.github/scripts/check_pr_python_policy.py" in ci_policy.run
+    assert "--exclude '_vender/zccache/**'" in ci_policy.run
+    assert "--baseline" not in ci_policy.run
     assert not ci_policy.continue_on_error
     assert (
         ci_verifier.run

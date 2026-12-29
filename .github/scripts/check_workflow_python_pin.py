@@ -80,6 +80,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/cache_budget_plan.py",
         ".github/scripts/cancel_superseded.py",
         ".github/scripts/check_cache_budget.py",
+        ".github/scripts/check_pr_python_policy.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
         ".github/scripts/ci_mode.py",

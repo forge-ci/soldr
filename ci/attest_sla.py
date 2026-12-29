@@ -29,6 +29,7 @@ class SlaVerdict(Enum):
 
     WITHIN_SLA = "within-sla"
     EXCEEDED_SLA = "exceeded-sla"
+    NOT_APPLICABLE = "not-applicable"
 
 
 @dataclass(frozen=True)
@@ -84,14 +85,28 @@ def evaluate_attest_sla(snapshot: AttestTimingSnapshot) -> AttestSlaEvaluation:
     """Evaluate a frozen timing snapshot against its wall-clock SLA budget."""
     total = max(0.0, snapshot.total_secs)
     sla = max(0.0, snapshot.sla_secs)
-    overage = max(0.0, total - sla)
-    exceeded = total > sla
-    verdict = SlaVerdict.EXCEEDED_SLA if exceeded else SlaVerdict.WITHIN_SLA
     slowest = (
         max(snapshot.stages, key=lambda item: item.seconds) if snapshot.stages else None
     )
     mode_label = _mode_label(snapshot.mode)
     host_suffix = f", host={snapshot.host}" if snapshot.host else ""
+    if snapshot.mode is AttestExecutionMode.LOCAL_PROOFT:
+        summary_line = (
+            f"attest-sla [{mode_label}]: total={total:.2f}s "
+            f"(exit={snapshot.exit_code}{host_suffix}) "
+            f"stages=[{_format_stages(snapshot.stages)}]"
+        )
+        return AttestSlaEvaluation(
+            verdict=SlaVerdict.NOT_APPLICABLE,
+            snapshot=snapshot,
+            overage_secs=0.0,
+            slowest_stage=slowest,
+            summary_line=summary_line,
+            warning_line=None,
+        )
+    overage = max(0.0, total - sla)
+    exceeded = total > sla
+    verdict = SlaVerdict.EXCEEDED_SLA if exceeded else SlaVerdict.WITHIN_SLA
     summary_line = (
         f"attest-sla [{mode_label}]: total={total:.2f}s "
         f"(sla={sla:.0f}s, exit={snapshot.exit_code}{host_suffix}) "

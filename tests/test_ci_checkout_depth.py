@@ -112,6 +112,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     selector = selector_step["with"]
     assert selector.get("filter") == "blob:none"
     assert set(selector["sparse-checkout"].splitlines()) == {
+        ".github/scripts/check_pr_python_policy.py",
         ".github/scripts/forge_route.py",
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
@@ -124,18 +125,22 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     }
     assert selector.get("sparse-checkout-cone-mode") is False
 
-    # soldr#5522: PR-only `.ci-head` checkout carries `*.py` strictly as data
-    # for the pinned PY-002/PY-003 scanner inside ci-mode.
-    head_step = next(
-        s for s in ci_mode_checkouts if s["with"].get("path") == ".ci-head"
+    # soldr#5798: no redundant `.ci-head` full-repo `*.py` checkout; changed
+    # Python files are read strictly as data from the primary checkout's `.git`
+    # object store by `.ci-selector/.github/scripts/check_pr_python_policy.py`.
+    assert not any(s["with"].get("path") == ".ci-head" for s in ci_mode_checkouts)
+    lint_step = next(
+        s for s in ci_mode_checkouts if s["with"].get("path") == ".ci-lint"
     )
-    assert head_step.get("if") == "${{ github.event_name == 'pull_request' }}"
-    head = head_step["with"]
-    assert head.get("ref") == "${{ github.event.pull_request.head.sha }}"
-    assert head.get("filter") == "blob:none"
-    assert head.get("persist-credentials") is False
-    assert head.get("sparse-checkout-cone-mode") is False
-    assert set(head["sparse-checkout"].splitlines()) == {"*.py", "!/_vender/zccache/"}
+    lint_with = lint_step["with"]
+    assert lint_with.get("filter") == "blob:none"
+    assert lint_with.get("persist-credentials") is False
+    assert lint_with.get("sparse-checkout-cone-mode") is False
+    assert set(lint_with["sparse-checkout"].splitlines()) == {
+        "/ci_lint/",
+        "!/ci_lint/tests/",
+    }
+    assert len(ci_mode_checkouts) == 3
 
     # soldr#5442, #5601: path-selection is retired completely; ci-mode owns
     # ci_path_policy.py via ci_plan.py without setup-uv.
@@ -149,7 +154,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
 
 
 def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -> None:
-    """soldr#5609: prevent forge-quick 256 MiB OOM & 300s timeout during proof_v3."""
+    """soldr#5609, #5798: prevent forge-quick 256 MiB OOM & 300s timeout during proof_v3."""
     steps = _job("ci.yml", "ci-mode")["steps"]
     py_idx = next(i for i, s in enumerate(steps) if s.get("id") == "python-policy")
     prep_idx = next(
@@ -167,12 +172,12 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
     assert env.get("BASE_SHA") == "${{ github.event.pull_request.base.sha }}"
     assert env.get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
     body = str(prep.get("run") or "")
-    assert "rm -rf .ci-head" in body
     assert "core.packedGitLimit 4m" in body
     assert "maintenance.auto false" in body
     assert "gc.auto 0" in body
     assert "--no-lazy-fetch cat-file --batch-check" in body
     assert "--filter=blob:none --stdin" in body
+    assert "Cargo.toml local-gate.toml ci-attestations.yml" in body
 
 
 def test_path_selection_script_runs_from_declared_sparse_checkout(
