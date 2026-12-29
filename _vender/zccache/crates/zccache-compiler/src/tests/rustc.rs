@@ -239,8 +239,27 @@ fn rustc_proc_macro_primary_output_uses_dylib_extension() {
 
 #[test]
 fn rustc_cdylib_is_non_cacheable() {
-    let result = parse_invocation("rustc", &args(&["--crate-type", "cdylib", "src/lib.rs"]));
-    assert!(matches!(result, ParsedInvocation::NonCacheable { .. }));
+    use super::super::parse_rustc::{parse_rustc_invocation_with_host, RustcHost};
+
+    // Windows link-emit cdylib without dylint-link and multi-type lib+cdylib remain non-cacheable.
+    let win = parse_rustc_invocation_with_host(
+        "rustc",
+        &args(&["--crate-type", "cdylib", "src/lib.rs"]),
+        RustcHost::Windows,
+        false,
+    );
+    assert!(matches!(win, ParsedInvocation::NonCacheable { .. }));
+    let multi = parse_invocation(
+        "rustc",
+        &args(&[
+            "--crate-type",
+            "lib",
+            "--crate-type",
+            "cdylib",
+            "src/lib.rs",
+        ]),
+    );
+    assert!(matches!(multi, ParsedInvocation::NonCacheable { .. }));
 }
 
 /// soldr#2349: this used to be `#[cfg(not(target_os = "windows"))]` because
@@ -349,7 +368,9 @@ fn rustc_dylint_cdylib_linker_matches_windows_exe_suffix() {
 /// coincidence must stay refused.
 #[test]
 fn rustc_windows_cdylib_with_non_dylint_linker_is_non_cacheable() {
-    let result = parse_invocation(
+    use super::super::parse_rustc::{parse_rustc_invocation_with_host, RustcHost};
+
+    let result = parse_rustc_invocation_with_host(
         "rustc",
         &args(&[
             "--crate-name",
@@ -363,6 +384,8 @@ fn rustc_windows_cdylib_with_non_dylint_linker_is_non_cacheable() {
             "linker=/tools/link.exe",
             "src/lib.rs",
         ]),
+        RustcHost::Windows,
+        false,
     );
     assert!(matches!(result, ParsedInvocation::NonCacheable { .. }));
 }
@@ -410,14 +433,12 @@ fn rustc_dylint_tests_tree_cdylib_is_cacheable() {
     assert!(compilation.output_file.ends_with(&expected));
 }
 
-/// zackees/soldr#3044 over-widening guard: dropping the output-tree
-/// conjunct must not make *any* cdylib cacheable. The `-C
-/// linker=dylint-link` signal is what identifies a Dylint lint library, and
-/// it is still required — a plain cdylib in an ordinary `target/release/deps`
-/// tree, with or without an unrelated linker, stays refused.
-#[cfg(not(target_os = "windows"))]
+/// soldr#5763 (T2-3): on Windows host, non-dylint cdylib links remain excluded,
+/// while on Linux/macOS sole `--crate-type=cdylib` link builds are cacheable.
 #[test]
 fn rustc_non_dylint_cdylib_without_the_dylint_linker_stays_excluded() {
+    use super::super::parse_rustc::{parse_rustc_invocation_with_host, RustcHost};
+
     for invocation in [
         vec![
             "--crate-type=cdylib",
@@ -438,10 +459,21 @@ fn rustc_non_dylint_cdylib_without_the_dylint_linker_stays_excluded() {
             "src/lib.rs",
         ],
     ] {
-        let result = parse_invocation("rustc", &args(&invocation));
+        let win = parse_rustc_invocation_with_host(
+            "rustc",
+            &args(&invocation),
+            RustcHost::Windows,
+            false,
+        );
         assert!(
-            matches!(result, ParsedInvocation::NonCacheable { .. }),
-            "cdylib without the dylint linker must stay non-cacheable: {invocation:?}"
+            matches!(win, ParsedInvocation::NonCacheable { .. }),
+            "Windows cdylib without dylint-link must stay non-cacheable: {invocation:?}"
+        );
+        let linux =
+            parse_rustc_invocation_with_host("rustc", &args(&invocation), RustcHost::Linux, false);
+        assert!(
+            matches!(linux, ParsedInvocation::Cacheable(_)),
+            "Linux sole cdylib link must be cacheable (T2-3): {invocation:?}"
         );
     }
 }
@@ -454,12 +486,6 @@ fn rustc_non_dylint_cdylib_without_the_dylint_linker_stays_excluded() {
 #[test]
 fn rustc_dylint_cdylib_requires_the_complete_narrow_shape() {
     for invocation in [
-        vec![
-            "--crate-type=cdylib",
-            "--out-dir=/tmp/target/dylint/libraries/nightly/release/deps",
-            "-Clinker=/tools/cc",
-            "src/lib.rs",
-        ],
         vec![
             "--crate-type=cdylib",
             "--out-dir=/tmp/target/dylint/libraries/nightly/release/deps",
@@ -1030,5 +1056,126 @@ fn rustc_thread_count_flags_are_cacheable_and_unkeyed() {
             panic!("{extra:?} must stay cacheable");
         };
         assert_eq!(c.unknown_flags, plain.unknown_flags, "{extra:?}");
+    }
+}
+
+/// soldr#5763 (T2-2): metadata-only `cdylib` and `dylib` invocations never
+/// invoke the linker and emit only `.rmeta` + `.d`, so they are cacheable.
+#[test]
+fn rustc_metadata_only_cdylib_and_dylib_are_cacheable() {
+    use super::super::parse_rustc::{parse_rustc_invocation_with_host, RustcHost};
+
+    for host in [RustcHost::Linux, RustcHost::Macos, RustcHost::Windows] {
+        for invocation in [
+            vec![
+                "--crate-name",
+                "iroh_relay",
+                "--crate-type",
+                "lib",
+                "--crate-type",
+                "cdylib",
+                "--emit=dep-info,metadata",
+                "-C",
+                "extra-filename=-abc123",
+                "--out-dir",
+                "/tmp/target/debug/deps",
+                "src/lib.rs",
+            ],
+            vec![
+                "--crate-name",
+                "iroh_relay",
+                "--crate-type",
+                "cdylib",
+                "--emit=dep-info,metadata",
+                "-C",
+                "extra-filename=-abc123",
+                "--out-dir",
+                "/tmp/target/debug/deps",
+                "src/lib.rs",
+            ],
+            vec![
+                "--crate-name",
+                "iroh_relay",
+                "--crate-type",
+                "dylib",
+                "--emit=dep-info,metadata",
+                "-C",
+                "extra-filename=-abc123",
+                "--out-dir",
+                "/tmp/target/debug/deps",
+                "src/lib.rs",
+            ],
+        ] {
+            let parsed = parse_rustc_invocation_with_host("rustc", &args(&invocation), host, false);
+            let ParsedInvocation::Cacheable(compilation) = parsed else {
+                panic!(
+                    "expected metadata-only cdylib/dylib to be cacheable on {host:?}: {parsed:?}"
+                );
+            };
+            assert!(
+                compilation
+                    .output_file
+                    .ends_with("libiroh_relay-abc123.rmeta"),
+                "expected rmeta output on {host:?}, got {}",
+                compilation.output_file.to_string_lossy()
+            );
+        }
+    }
+}
+
+/// soldr#5763 (T2-3): on Linux/macOS, sole `--crate-type cdylib` link builds
+/// without `-C linker=dylint-link` emit a single deterministic `.so`/`.dylib`
+/// and are cacheable, while Windows/wasm32/multi-type links remain refused.
+#[test]
+fn rustc_unix_sole_cdylib_link_without_dylint_linker_is_cacheable() {
+    use super::super::parse_rustc::{parse_rustc_invocation_with_host, RustcHost};
+
+    let base = args(&[
+        "--crate-name",
+        "ban_raw_network_access",
+        "--crate-type",
+        "cdylib",
+        "--emit=dep-info,link",
+        "--out-dir",
+        "/tmp/dylint/out",
+        "src/lib.rs",
+    ]);
+
+    for (host, expected) in [
+        (RustcHost::Linux, "libban_raw_network_access.so"),
+        (RustcHost::Macos, "libban_raw_network_access.dylib"),
+    ] {
+        let parsed = parse_rustc_invocation_with_host("rustc", &base, host, false);
+        let ParsedInvocation::Cacheable(compilation) = parsed else {
+            panic!("expected sole cdylib link to be cacheable on {host:?}: {parsed:?}");
+        };
+        assert!(
+            compilation.output_file.ends_with(expected),
+            "expected {expected} on {host:?}, got {}",
+            compilation.output_file.to_string_lossy()
+        );
+    }
+
+    // Windows host without dylint-link stays non-cacheable.
+    assert!(matches!(
+        parse_rustc_invocation_with_host("rustc", &base, RustcHost::Windows, false),
+        ParsedInvocation::NonCacheable { .. }
+    ));
+
+    // Windows/wasm32 explicit targets and multi-type `lib,cdylib` stay non-cacheable.
+    for extra in [
+        &["--target=x86_64-pc-windows-msvc"][..],
+        &["--target=wasm32-unknown-unknown"],
+        &["--crate-type=lib"],
+    ] {
+        let mut argv = base.clone();
+        argv.splice(2..2, extra.iter().map(|s| (*s).to_string()));
+        assert!(
+            matches!(
+                parse_rustc_invocation_with_host("rustc", &argv, RustcHost::Linux, false),
+                ParsedInvocation::NonCacheable { .. }
+            ),
+            "expected {extra:?} cdylib link to remain non-cacheable"
+        );
     }
 }

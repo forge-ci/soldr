@@ -129,6 +129,24 @@ fn rustc_proc_macro_filename(crate_name: &str, extra: &str, host: RustcHost) -> 
     }
 }
 
+/// Host dynamic-library file-name pattern for a Unix sole-`cdylib` link build
+/// (Linux `.so`, macOS `.dylib`; soldr#5763 T2-3).
+fn rustc_unix_cdylib_filename(
+    crate_name: &str,
+    extra: &str,
+    target: Option<&str>,
+    host: RustcHost,
+) -> String {
+    let is_apple = target
+        .map(|triple| triple.split('-').any(|part| part == "apple"))
+        .unwrap_or(host == RustcHost::Macos);
+    if is_apple {
+        format!("lib{crate_name}{extra}.dylib")
+    } else {
+        format!("lib{crate_name}{extra}.so")
+    }
+}
+
 /// Host dynamic-library file-name pattern for a Dylint lint cdylib.
 ///
 /// Windows carries no `lib` prefix (matching [`rustc_proc_macro_filename`]'s
@@ -178,6 +196,7 @@ struct RustcOutputShape<'a> {
     is_proc_macro: bool,
     is_bin: bool,
     is_dylint_cdylib: bool,
+    is_unix_cdylib: bool,
     is_staticlib: bool,
 }
 
@@ -198,6 +217,7 @@ fn rustc_primary_output_filename(shape: &RustcOutputShape<'_>) -> String {
         is_proc_macro,
         is_bin,
         is_dylint_cdylib,
+        is_unix_cdylib,
         is_staticlib,
     } = *shape;
 
@@ -221,6 +241,9 @@ fn rustc_primary_output_filename(shape: &RustcOutputShape<'_>) -> String {
     }
     if is_dylint_cdylib {
         return rustc_dylint_cdylib_filename(name, host);
+    }
+    if is_unix_cdylib {
+        return rustc_unix_cdylib_filename(name, suffix, target, host);
     }
     if is_bin {
         return rustc_bin_filename(name, suffix, target, host);
@@ -530,6 +553,18 @@ pub fn parse_rustc_plan_with_syntax(
     while i < args.len() {
         let arg = &args[i];
 
+        // Query/probe flags never produce compiled outputs and must stay uncached.
+        if matches!(
+            arg.as_str(),
+            "--print" | "--explain" | "--version" | "-V" | "--help" | "-h"
+        ) || arg.starts_with("--print=")
+            || arg.starts_with("--explain=")
+        {
+            return RustcPlan::NonCacheable {
+                reason: format!("non-compiling rustc query flag: {arg}"),
+            };
+        }
+
         // --crate-type <type> or --crate-type=<type>
         // Rustc accepts comma-separated types: --crate-type lib,rlib
         if arg == "--crate-type" {
@@ -759,15 +794,38 @@ pub fn parse_rustc_plan_with_syntax(
     // Keep the two gates in lockstep; a platform/shape carve-out here that
     // is not mirrored there re-opens the general `cdylib` exclusion's
     // safety argument on one side only.
+    // Only metadata and dep-info are produced by check-style invocations
+    // (`--test`, `cdylib`, `dylib`, etc.). No linker runs and only `.rmeta` +
+    // `.d` are emitted (soldr#5763 T2-2).
+    let metadata_check = emit_types.iter().any(|kind| kind == "metadata")
+        && emit_types
+            .iter()
+            .all(|kind| matches!(kind.as_str(), "metadata" | "dep-info"));
+
+    let is_dylint_linker = syntax.is_dylint_linker(linker.as_deref());
     let is_dylint_cdylib = crate_types == ["cdylib"]
         && target.is_none()
         && extra_filename.as_deref().is_none_or(str::is_empty)
-        && syntax.is_dylint_linker(linker.as_deref());
+        && is_dylint_linker;
+    // On Linux/macOS (where no `.dll.lib`/`.exp` import library exists and
+    // `proc-macro` dylibs are already cached identically), admit sole
+    // `--crate-type cdylib` link builds even without `-C linker=dylint-link`
+    // (soldr#5763 T2-3). Invocations explicitly passing `dylint-link` keep the
+    // strict `is_dylint_cdylib` shape so sidecar naming stays exact.
+    let is_unix_cdylib = crate_types == ["cdylib"]
+        && !is_dylint_linker
+        && match target {
+            None => matches!(host, RustcHost::Linux | RustcHost::Macos),
+            Some(triple) => triple
+                .split('-')
+                .any(|part| matches!(part, "linux" | "apple")),
+        };
 
     // Check all crate types are cacheable.
     for ct in &crate_types {
         if !(RUSTC_CACHEABLE_CRATE_TYPES.contains(&ct.as_str())
-            || ct == "cdylib" && is_dylint_cdylib)
+            || (metadata_check && matches!(ct.as_str(), "cdylib" | "dylib"))
+            || (ct == "cdylib" && (is_dylint_cdylib || is_unix_cdylib)))
         {
             return RustcPlan::NonCacheable {
                 reason: format!("non-cacheable crate type: {ct}"),
@@ -775,13 +833,6 @@ pub fn parse_rustc_plan_with_syntax(
         }
     }
 
-    // Only metadata and dep-info are produced by check-style `--test`
-    // invocations. The linked-harness policy still applies to default
-    // emits, mixed outputs, and every request that produces an executable.
-    let metadata_check = emit_types.iter().any(|kind| kind == "metadata")
-        && emit_types
-            .iter()
-            .all(|kind| matches!(kind.as_str(), "metadata" | "dep-info"));
     if is_test_harness && !cache_test_bins && !metadata_check {
         return RustcPlan::NonCacheable {
             reason: RUSTC_TEST_HARNESS_REASON.to_string(),
@@ -840,6 +891,7 @@ pub fn parse_rustc_plan_with_syntax(
         is_proc_macro,
         is_bin,
         is_dylint_cdylib,
+        is_unix_cdylib,
         is_staticlib: crate_types.iter().any(|t| t == "staticlib"),
     });
     let implicit_count = if output_file.is_some() {
