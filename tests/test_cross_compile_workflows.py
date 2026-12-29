@@ -910,7 +910,7 @@ def test_normal_gnu_lifecycle_has_no_zig_fallback() -> None:
 
     assert not (REPO_ROOT / "crates" / "soldr-cli" / "src" / "linux_cross.rs").exists()
     assert "no catalogue-backed GNU/Linux toolchain is available" in lifecycle
-    assert "abi == Some(TargetAbi::Musl)" in lifecycle
+    assert "target_triple.is_linux_musl()" in lifecycle
     assert "GNU/Linux toolchain" in prepare
     assert "GNU uses the catalogue-backed toolchain" in prepare_tests
 
