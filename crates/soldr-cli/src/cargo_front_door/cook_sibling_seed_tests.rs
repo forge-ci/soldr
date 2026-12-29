@@ -1224,14 +1224,24 @@ async fn mat02_multi_target_and_dylint_strict_relative_seeding() {
         .join("debug/build/t2_u/b1/fingerprint/lib-t2_u")
         .is_file());
 
+    assert_dylint_strict_relative_seeding(&main_wt, &fresh_wt, &t1, &cargo_home, &reg_src).await;
+}
+
+async fn assert_dylint_strict_relative_seeding(
+    main_wt: &Path,
+    fresh_wt: &Path,
+    t1: &crate::core::TargetSpec,
+    cargo_home: &Path,
+    reg_src: &Path,
+) {
     let dylint_rel = "target/lint-targets/dylint-t1";
     let dylint_dst = fresh_wt.join(dylint_rel);
     assert!(auto_seed_targets_for_workspace(
-        &fresh_wt,
+        fresh_wt,
         &dylint_dst,
-        std::slice::from_ref(&t1),
+        std::slice::from_ref(t1),
         "debug",
-        &cargo_home,
+        cargo_home,
         true
     )
     .await
@@ -1242,7 +1252,7 @@ async fn mat02_multi_target_and_dylint_strict_relative_seeding() {
         &sib_dylint.join("debug"),
         "dy_host",
         "dh1",
-        &reg_src,
+        reg_src,
         1_700_000_810,
         0,
     );
@@ -1250,16 +1260,16 @@ async fn mat02_multi_target_and_dylint_strict_relative_seeding() {
         &sib_dylint.join(t1.triple()).join("debug"),
         "dy_t1",
         "dt1",
-        &reg_src,
+        reg_src,
         1_700_000_811,
         0,
     );
     let dy = auto_seed_targets_for_workspace(
-        &fresh_wt,
+        fresh_wt,
         &dylint_dst,
-        &[t1.clone()],
+        std::slice::from_ref(t1),
         "debug",
-        &cargo_home,
+        cargo_home,
         true,
     )
     .await
@@ -1420,14 +1430,12 @@ fn mat06_workspace_root_resolution_and_symlink_target_rewrite() {
     .unwrap();
     assert_eq!(resolve_workspace_root_from_manifest(&member_manifest), ws);
 
-    #[cfg(unix)]
-    {
-        let cargo_home = tmp.path().join("cargo-home");
-        let reg_src = cargo_home.join("registry/src/index.crates.io-abc/s-1.0.0/src/lib.rs");
-        write_with_mtime(&reg_src, b"pub fn s() {}\n", 1_700_000_001, 0);
-        let (real_ws, link_ws) = (tmp.path().join("real-wt"), tmp.path().join("link-wt"));
-        fs::create_dir_all(&real_ws).unwrap();
-        std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+    let cargo_home = tmp.path().join("cargo-home");
+    let reg_src = cargo_home.join("registry/src/index.crates.io-abc/s-1.0.0/src/lib.rs");
+    write_with_mtime(&reg_src, b"pub fn s() {}\n", 1_700_000_001, 0);
+    let (real_ws, link_ws) = (tmp.path().join("real-wt"), tmp.path().join("link-wt"));
+    fs::create_dir_all(&real_ws).unwrap();
+    if crate::platform::fs::links::create(&real_ws.to_string_lossy(), &link_ws, true).is_ok() {
         let real_target = normalize_path(&real_ws).join("target");
         let out_dir = real_target.join("debug/build/s/run1/out");
         write_with_mtime(
