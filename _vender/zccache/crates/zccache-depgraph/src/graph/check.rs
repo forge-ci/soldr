@@ -10,7 +10,8 @@ use zccache_hash::ContentHash;
 
 use super::super::context::{
     compute_artifact_key_with, compute_rustc_artifact_key_with_root_with,
-    fold_rustc_env_deps_into_artifact_key, ArtifactKey, ContextKey,
+    fold_rustc_env_deps_into_artifact_key, normalize_check_metadata_compat_extern_name,
+    ArtifactKey, ContextKey,
 };
 use super::super::snapshot::now_unix_ms;
 use super::{
@@ -204,15 +205,14 @@ impl DepGraph {
             }
         }
 
-        let Some(mut current_hashes) = collect_rustc_extern_hashes(current_externs, &get_hash)
-        else {
+        let Some(current_hashes) = collect_rustc_extern_hashes(current_externs, &get_hash) else {
             return (
                 CacheVerdict::Cold,
                 "rustc metadata compatibility current extern hash missing".to_string(),
                 Some(actual_key),
             );
         };
-        let Some(mut candidate_hashes) = collect_rustc_extern_hashes(&candidate_externs, &get_hash)
+        let Some(candidate_hashes) = collect_rustc_extern_hashes(&candidate_externs, &get_hash)
         else {
             return (
                 CacheVerdict::Cold,
@@ -220,8 +220,24 @@ impl DepGraph {
                 Some(actual_key),
             );
         };
-        current_hashes.sort_by(|a, b| a.0.cmp(&b.0));
-        candidate_hashes.sort_by(|a, b| a.0.cmp(&b.0));
+        let normalize_and_sort = |hashes: Vec<(String, ContentHash)>| {
+            let mut out: Vec<(String, ContentHash)> = hashes
+                .into_iter()
+                .map(|(name, hash)| {
+                    (
+                        normalize_check_metadata_compat_extern_name(&name).into_owned(),
+                        hash,
+                    )
+                })
+                .collect();
+            out.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+            });
+            out
+        };
+        let current_hashes = normalize_and_sort(current_hashes);
+        let candidate_hashes = normalize_and_sort(candidate_hashes);
         if current_hashes != candidate_hashes {
             return (
                 CacheVerdict::Cold,
@@ -311,7 +327,8 @@ impl DepGraph {
         };
         self.checks.fetch_add(1, Ordering::Relaxed);
 
-        let rustc_externs = self.rustc_extern_inputs(&key);
+        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash);
+        let has_rustc_externs = !matches!(rustc_extern_hashes, Some(None));
         let mut entry = match self.contexts.get_mut(&key) {
             Some(e) => e,
             None => {
@@ -404,32 +421,33 @@ impl DepGraph {
 
         // Set when a recorded rustc env-dep value differs from the current one.
         let mut env_snapshot = None;
-        let artifact_key = if let Some(externs) = rustc_externs.as_deref() {
-            let Some(mut extern_hashes) = collect_rustc_extern_hashes(externs, &get_hash) else {
+        let artifact_key = match rustc_extern_hashes {
+            None => {
                 self.misses.fetch_add(1, Ordering::Relaxed);
                 return CacheVerdict::Cold;
-            };
-            let base = compute_rustc_artifact_key_with_root_with(
-                &entry.logical_key,
-                &mut file_hashes,
-                &mut extern_hashes,
-                entry.key_root.as_deref(),
-                |path, key_root| self.cached_normalize_key_path(path, key_root),
-            );
-            let mut env_hashes = collect_rustc_env_hashes(&entry.rustc_env_deps, &env_value);
-            let changed = env_hashes != entry.rustc_env_deps;
-            let folded = fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes);
-            if changed {
-                env_snapshot = Some(env_hashes);
             }
-            folded
-        } else {
-            compute_artifact_key_with(
+            Some(Some(mut extern_hashes)) => {
+                let base = compute_rustc_artifact_key_with_root_with(
+                    &entry.logical_key,
+                    &mut file_hashes,
+                    &mut extern_hashes,
+                    entry.key_root.as_deref(),
+                    |path, key_root| self.cached_normalize_key_path(path, key_root),
+                );
+                let mut env_hashes = collect_rustc_env_hashes(&entry.rustc_env_deps, &env_value);
+                let changed = env_hashes != entry.rustc_env_deps;
+                let folded = fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes);
+                if changed {
+                    env_snapshot = Some(env_hashes);
+                }
+                folded
+            }
+            Some(None) => compute_artifact_key_with(
                 &entry.logical_key,
                 &mut file_hashes,
                 entry.key_root.as_deref(),
                 |path, key_root| self.cached_normalize_key_path(path, key_root),
-            )
+            ),
         };
 
         if source_fresh {
@@ -478,7 +496,7 @@ impl DepGraph {
 
             // zccache#2275: only an extern's bytes moved. See
             // `extern_only_change`.
-            if extern_only_change(rustc_externs.is_some(), &entry) {
+            if extern_only_change(has_rustc_externs, &entry) {
                 self.set_artifact_key(key, &mut entry, Some(artifact_key));
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 return CacheVerdict::SourceChanged { artifact_key };
@@ -534,7 +552,8 @@ impl DepGraph {
         };
         self.checks.fetch_add(1, Ordering::Relaxed);
 
-        let rustc_externs = self.rustc_extern_inputs(&key);
+        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash);
+        let has_rustc_externs = !matches!(rustc_extern_hashes, Some(None));
         let mut entry = match self.contexts.get_mut(&key) {
             Some(e) => e,
             None => {
@@ -645,32 +664,33 @@ impl DepGraph {
 
         let mut rustc_env_changed = false;
         let mut env_snapshot = None;
-        let artifact_key = if let Some(externs) = rustc_externs.as_deref() {
-            let Some(mut extern_hashes) = collect_rustc_extern_hashes(externs, &get_hash) else {
+        let artifact_key = match rustc_extern_hashes {
+            None => {
                 self.misses.fetch_add(1, Ordering::Relaxed);
                 return (CacheVerdict::Cold, "rustc extern hash missing".to_string());
-            };
-            let base = compute_rustc_artifact_key_with_root_with(
-                &entry.logical_key,
-                &mut file_hashes,
-                &mut extern_hashes,
-                entry.key_root.as_deref(),
-                |path, key_root| self.cached_normalize_key_path(path, key_root),
-            );
-            let mut env_hashes = collect_rustc_env_hashes(&entry.rustc_env_deps, &env_value);
-            rustc_env_changed = env_hashes != entry.rustc_env_deps;
-            let folded = fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes);
-            if rustc_env_changed {
-                env_snapshot = Some(env_hashes);
             }
-            folded
-        } else {
-            compute_artifact_key_with(
+            Some(Some(mut extern_hashes)) => {
+                let base = compute_rustc_artifact_key_with_root_with(
+                    &entry.logical_key,
+                    &mut file_hashes,
+                    &mut extern_hashes,
+                    entry.key_root.as_deref(),
+                    |path, key_root| self.cached_normalize_key_path(path, key_root),
+                );
+                let mut env_hashes = collect_rustc_env_hashes(&entry.rustc_env_deps, &env_value);
+                rustc_env_changed = env_hashes != entry.rustc_env_deps;
+                let folded = fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes);
+                if rustc_env_changed {
+                    env_snapshot = Some(env_hashes);
+                }
+                folded
+            }
+            Some(None) => compute_artifact_key_with(
                 &entry.logical_key,
                 &mut file_hashes,
                 entry.key_root.as_deref(),
                 |path, key_root| self.cached_normalize_key_path(path, key_root),
-            )
+            ),
         };
 
         if source_fresh {
@@ -738,7 +758,7 @@ impl DepGraph {
                 );
             }
 
-            if extern_only_change(rustc_externs.is_some(), &entry) {
+            if extern_only_change(has_rustc_externs, &entry) {
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 self.set_artifact_key(key, &mut entry, Some(artifact_key));
                 return (
@@ -831,7 +851,7 @@ impl DepGraph {
         E: Fn(&str) -> Option<String>,
     {
         let key = self.resolve_instance_key(key)?;
-        let rustc_externs = self.rustc_extern_inputs(&key);
+        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash)?;
         let entry = self.contexts.get(&key)?;
 
         if entry.state == ContextState::Cold || entry.has_computed_includes {
@@ -846,7 +866,7 @@ impl DepGraph {
         }
 
         let computed =
-            self.hash_snapshot_key(&entry, rustc_externs.as_deref(), &get_hash, &env_value)?;
+            self.hash_snapshot_key(&entry, rustc_extern_hashes, &get_hash, &env_value)?;
 
         if computed == *stored_key {
             self.hits.fetch_add(1, Ordering::Relaxed);
@@ -867,7 +887,7 @@ impl DepGraph {
         env_value: impl Fn(&str) -> Option<String>,
     ) -> Option<ArtifactKey> {
         let key = self.resolve_instance_key(key)?;
-        let externs = self.rustc_extern_inputs(&key)?;
+        let extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash)??;
         let entry = self.contexts.get(&key)?;
         if entry.state == ContextState::Cold || entry.has_computed_includes {
             return None;
@@ -881,13 +901,13 @@ impl DepGraph {
         {
             return None;
         }
-        self.hash_snapshot_key(&entry, Some(&externs), &get_hash, &env_value)
+        self.hash_snapshot_key(&entry, Some(extern_hashes), &get_hash, &env_value)
     }
 
     fn hash_snapshot_key(
         &self,
         entry: &ContextEntry,
-        rustc_externs: Option<&[(String, NormalizedPath)]>,
+        rustc_extern_hashes: Option<Vec<(String, ContentHash)>>,
         get_hash: &impl Fn(&Path) -> Option<ContentHash>,
         env_value: &impl Fn(&str) -> Option<String>,
     ) -> Option<ArtifactKey> {
@@ -906,8 +926,7 @@ impl DepGraph {
             file_hashes.push((fi.as_path(), get_hash(fi)?));
         }
 
-        Some(if let Some(externs) = rustc_externs {
-            let mut extern_hashes = collect_rustc_extern_hashes(externs, get_hash)?;
+        Some(if let Some(mut extern_hashes) = rustc_extern_hashes {
             let base = compute_rustc_artifact_key_with_root_with(
                 &entry.logical_key,
                 &mut file_hashes,

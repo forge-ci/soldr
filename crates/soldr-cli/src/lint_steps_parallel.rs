@@ -20,40 +20,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const GIB: u64 = 1024 * 1024 * 1024;
-/// Finished Dylint directories of large workspaces reach 2.1 GiB (soldr#5338).
-pub(crate) const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = 3 * GIB;
-const WORKSPACE_DISK_HEADROOM_BYTES: u64 = 2 * GIB;
-const CI_MAX_CROSS_TARGETS: usize = 2;
-/// Free space from which `CI_MAX_CROSS_TARGETS` no longer applies on small
-/// hosted runners. Forge Dell and high-vCPU hosts use `disk_cap` directly
-/// instead of this threshold (soldr#5558).
-const AMPLE_CI_DISK_BYTES: u64 = 128 * GIB;
-const HIGH_VCPU_THRESHOLD: usize = 16;
-const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
+#[path = "lint_steps_parallel_policy.rs"]
+mod policy;
+use policy::{
+    apply_per_lane_cargo_build_jobs, resolve_compile_slots_for_wave, resolve_max_cross_targets,
+};
+#[cfg(test)]
+use policy::{
+    compute_max_cross_targets, compute_max_cross_targets_from_input, CrossTargetConcurrencyInput,
+    DEFAULT_HIGH_VCPU_MAX_CROSS_TARGETS, GIB,
+};
+pub(crate) use policy::{compute_per_lane_cargo_build_jobs, ESTIMATED_CROSS_TARGET_DIR_BYTES};
+
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-/// Typed cross-target concurrency policy thresholds (soldr#5122, soldr#5338,
-/// soldr#5479, soldr#5558).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CrossTargetConcurrencyPolicy {
-    pub(crate) estimated_dir_bytes: u64,
-    pub(crate) disk_headroom_bytes: u64,
-    pub(crate) ample_ci_disk_bytes: u64,
-    pub(crate) high_vcpu_threshold: usize,
-    pub(crate) ci_max_cross_targets: usize,
-    pub(crate) default_max_cross_targets: usize,
-}
-
-pub(crate) const DEFAULT_CROSS_TARGET_POLICY: CrossTargetConcurrencyPolicy =
-    CrossTargetConcurrencyPolicy {
-        estimated_dir_bytes: ESTIMATED_CROSS_TARGET_DIR_BYTES,
-        disk_headroom_bytes: WORKSPACE_DISK_HEADROOM_BYTES,
-        ample_ci_disk_bytes: AMPLE_CI_DISK_BYTES,
-        high_vcpu_threshold: HIGH_VCPU_THRESHOLD,
-        ci_max_cross_targets: CI_MAX_CROSS_TARGETS,
-        default_max_cross_targets: DEFAULT_MAX_CROSS_TARGETS,
-    };
 
 /// A completed step from a parallel wave, preserving its original index in the
 /// wave so callers can record and report steps in deterministic planned order.
@@ -147,121 +126,6 @@ fn prune_lint_targets_enabled() -> bool {
     let explicit = crate::core::EnvKey::SoldrLintPruneTargets.var().ok();
     let ci = crate::core::EnvKey::Ci.var().ok();
     should_prune_lint_targets(explicit.as_deref(), ci.as_deref())
-}
-
-/// Eagerly parsed hardware & environment snapshot for cross-target concurrency
-/// (soldr#5479, soldr#5558).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CrossTargetConcurrencyInput {
-    pub(crate) concurrency: usize,
-    pub(crate) cpu_count: usize,
-    pub(crate) available_disk_bytes: Option<u64>,
-    pub(crate) is_ci: bool,
-    pub(crate) is_forge_dell: bool,
-    pub(crate) explicit: Option<usize>,
-}
-
-/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122,
-/// soldr#5338, soldr#5479, soldr#5558) from workspace free space, CI/Dell/vCPU
-/// policy, and explicit override.
-///
-/// On a Forge Dell (whose `@soldr-gates` volume carries a 96 GiB `DISK_LIMIT`)
-/// or high-vCPU (`>= 16`) host with known free space, `disk_cap` and
-/// `concurrency` govern directly instead of gating on the `128 GiB` cliff;
-/// small hosted CI runners still require `>= 128 GiB` free to lift
-/// `CI_MAX_CROSS_TARGETS`.
-pub(crate) fn compute_max_cross_targets_from_input(input: CrossTargetConcurrencyInput) -> usize {
-    compute_max_cross_targets_with_policy(input, DEFAULT_CROSS_TARGET_POLICY)
-}
-
-pub(crate) fn compute_max_cross_targets_with_policy(
-    input: CrossTargetConcurrencyInput,
-    policy: CrossTargetConcurrencyPolicy,
-) -> usize {
-    let concurrency = input.concurrency.max(1);
-    if let Some(cap) = input.explicit.filter(|&value| value > 0) {
-        return cap.min(concurrency).max(1);
-    }
-    let has_disk_probe = input.available_disk_bytes.is_some();
-    let ample_ci_disk = input
-        .available_disk_bytes
-        .is_some_and(|bytes| bytes >= policy.ample_ci_disk_bytes);
-    let high_vcpu = input.cpu_count >= policy.high_vcpu_threshold;
-    let policy_cap =
-        if has_disk_probe && (input.is_forge_dell || high_vcpu || (input.is_ci && ample_ci_disk)) {
-            concurrency
-        } else if input.is_ci {
-            policy.ci_max_cross_targets
-        } else {
-            policy.default_max_cross_targets
-        };
-    let disk_cap = match input.available_disk_bytes {
-        Some(bytes) => {
-            let usable = bytes.saturating_sub(policy.disk_headroom_bytes);
-            usize::try_from((usable / policy.estimated_dir_bytes.max(1)).max(1))
-                .unwrap_or(usize::MAX)
-        }
-        None => policy_cap,
-    };
-    concurrency.min(policy_cap).min(disk_cap).max(1)
-}
-
-/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122)
-/// from workspace free space, CI vs local policy, and explicit override.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by lint_steps_parallel unit tests")
-)]
-pub(crate) fn compute_max_cross_targets(
-    concurrency: usize,
-    available_disk_bytes: Option<u64>,
-    is_ci: bool,
-    explicit: Option<usize>,
-) -> usize {
-    compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
-        concurrency,
-        cpu_count: 4,
-        available_disk_bytes,
-        is_ci,
-        is_forge_dell: false,
-        explicit,
-    })
-}
-
-fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Path) -> usize {
-    let explicit = crate::core::EnvKey::SoldrLintMaxCrossTargets
-        .var()
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|&value| value > 0);
-    let is_ci = crate::core::EnvKey::Ci
-        .var()
-        .ok()
-        .is_some_and(|value| crate::core::env_flag::foreign_flag_value(&value));
-    let is_forge_dell = [
-        crate::core::EnvKey::ForgeCi,
-        crate::core::EnvKey::SoldrRemoteGate,
-        crate::core::EnvKey::SoldrForgeWorkerBuild,
-    ]
-    .iter()
-    .any(|key| {
-        key.var()
-            .ok()
-            .is_some_and(|value| crate::core::env_flag::flag_value(&value))
-    });
-    let cpu_count = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4);
-    let probe = cargo_front_door::existing_filesystem_probe_path(base_target_dir);
-    let available_disk_bytes = cargo_front_door::available_space(&probe).ok();
-    compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
-        concurrency,
-        cpu_count,
-        available_disk_bytes,
-        is_ci,
-        is_forge_dell,
-        explicit,
-    })
 }
 
 fn disjoint_target_dir_for_step(step: &PlannedStep, base_target_dir: &Path) -> Option<PathBuf> {
@@ -433,6 +297,7 @@ struct WaveLaunchContext<'a> {
     concurrency: usize,
     max_cross_targets: usize,
     max_dylint_steps: usize,
+    per_lane_cargo_build_jobs: Option<usize>,
     prune_ephemeral_targets: bool,
     verbose_progress: bool,
 }
@@ -461,6 +326,11 @@ fn spawn_wave_step(
                     .command
                     .env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
             }
+            apply_per_lane_cargo_build_jobs(
+                &mut child.command,
+                args,
+                ctx.per_lane_cargo_build_jobs,
+            );
             child.command.env_key(
                 crate::core::EnvKey::SoldrAttestKeyFile,
                 child.key_file.path(),
@@ -473,9 +343,7 @@ fn spawn_wave_step(
         if let Some(target_dir) = &ephemeral_target_dir {
             standard_command.env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
         }
-        // soldr#4778: do not slice `CARGO_BUILD_JOBS` per step; any caller
-        // `CARGO_BUILD_JOBS` is inherited verbatim, and otherwise
-        // `soldr-daemon` IPC admission governs compiler concurrency.
+        apply_per_lane_cargo_build_jobs(&mut standard_command, args, ctx.per_lane_cargo_build_jobs);
         &mut standard_command
     };
     let command_line = describe_command(command);
@@ -560,62 +428,35 @@ async fn probe_wave_verdicts(
     (replayed_results, uncached_indices)
 }
 
-/// Execute a wave of independent `clippy`/`dylint` steps concurrently with
-/// bounded parallelism and file-backed output. SDK preparation runs outside
-/// the check slots, and its result is shared by both lints for the target.
-pub(crate) async fn run_parallel_wave(
+fn resolve_wave_per_lane_jobs(
     wave: &[&PlannedStep],
+    uncached_indices: &[usize],
+    concurrency: usize,
+) -> Option<usize> {
+    let uncached_cargo_steps = uncached_indices
+        .iter()
+        .filter(|&&index| matches!(wave[index], PlannedStep::Cargo { .. }))
+        .count();
+    let effective_lanes = concurrency.min(uncached_cargo_steps).max(1);
+    let explicit_cargo_jobs = crate::core::EnvKey::CargoBuildJobs.var().ok();
+    compute_per_lane_cargo_build_jobs(
+        effective_lanes,
+        resolve_compile_slots_for_wave(),
+        explicit_cargo_jobs.as_deref(),
+        &[],
+    )
+}
+
+type PendingWaveStep = (usize, Vec<String>);
+
+fn schedule_wave_preparations(
+    wave: &[&PlannedStep],
+    uncached_indices: &[usize],
     soldr: &Path,
-    cwd: &Path,
-    policy: crate::front_door_policy::FrontDoorPolicy,
-    plan: &LintPlan,
-    mut mode: WaveMode<'_>,
-) -> Result<ParallelWaveOutcome, SoldrError> {
-    let attesting = matches!(mode, WaveMode::Attestation(_));
-    let verbose_progress = matches!(
-        mode,
-        WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Verbose)
-    );
-    let concurrency = plan.lanes.max(1);
-    let base_target_dir = find_base_target_dir(cwd);
-    let max_cross_targets = resolve_max_cross_targets(concurrency, &base_target_dir);
-    let prune_ephemeral_targets = prune_lint_targets_enabled();
-    let ctx = WaveLaunchContext {
-        soldr,
-        base_target_dir: &base_target_dir,
-        policy,
-        concurrency,
-        max_cross_targets,
-        max_dylint_steps: plan.dylint,
-        prune_ephemeral_targets,
-        verbose_progress,
-    };
-
-    // soldr#5559: probe the verdict ledger in-process before provisioning
-    // targets or spawning `soldr prepare --target` / child `soldr cargo`.
-    let (replayed_results, uncached_indices) = if !attesting {
-        let pair = probe_wave_verdicts(wave, soldr, cwd, policy, verbose_progress).await;
-        if pair.1.is_empty() {
-            let mut results = pair.0;
-            results.sort_by_key(|item| item.index);
-            return Ok(ParallelWaveOutcome {
-                results,
-                failed_result_index: None,
-            });
-        }
-        crate::lint_steps::provision_before_fanout(
-            pair.1
-                .iter()
-                .filter_map(|&index| crate::lint_steps::cargo_step_args(wave[index])),
-        )?;
-        pair
-    } else {
-        (Vec::new(), (0..wave.len()).collect())
-    };
-
+    prep_enabled: bool,
+) -> (Vec<PendingWaveStep>, HashMap<String, Preparation>) {
     let mut preparations = HashMap::new();
     let host = crate::pyo3_detect::host_triple();
-    let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
     let mut pending: Vec<_> = uncached_indices
         .iter()
         .map(|&index| {
@@ -639,6 +480,67 @@ pub(crate) async fn run_parallel_wave(
         })
         .collect();
     pending.sort_by_key(|(_, targets)| !targets.is_empty());
+    (pending, preparations)
+}
+
+/// Execute a wave of independent `clippy`/`dylint` steps concurrently with
+/// bounded parallelism and file-backed output. SDK preparation runs outside
+/// the check slots, and its result is shared by both lints for the target.
+pub(crate) async fn run_parallel_wave(
+    wave: &[&PlannedStep],
+    soldr: &Path,
+    cwd: &Path,
+    policy: crate::front_door_policy::FrontDoorPolicy,
+    plan: &LintPlan,
+    mut mode: WaveMode<'_>,
+) -> Result<ParallelWaveOutcome, SoldrError> {
+    let attesting = matches!(mode, WaveMode::Attestation(_));
+    let verbose_progress = matches!(
+        mode,
+        WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Verbose)
+    );
+    let concurrency = plan.lanes.max(1);
+    let base_target_dir = find_base_target_dir(cwd);
+    let max_cross_targets = resolve_max_cross_targets(concurrency, &base_target_dir);
+    let prune_ephemeral_targets = prune_lint_targets_enabled();
+
+    // soldr#5559: probe the verdict ledger in-process before provisioning
+    // targets or spawning `soldr prepare --target` / child `soldr cargo`.
+    let (replayed_results, uncached_indices) = if !attesting {
+        let pair = probe_wave_verdicts(wave, soldr, cwd, policy, verbose_progress).await;
+        if pair.1.is_empty() {
+            let mut results = pair.0;
+            results.sort_by_key(|item| item.index);
+            return Ok(ParallelWaveOutcome {
+                results,
+                failed_result_index: None,
+            });
+        }
+        crate::lint_steps::provision_before_fanout(
+            pair.1
+                .iter()
+                .filter_map(|&index| crate::lint_steps::cargo_step_args(wave[index])),
+        )?;
+        pair
+    } else {
+        (Vec::new(), (0..wave.len()).collect())
+    };
+
+    let ctx = WaveLaunchContext {
+        soldr,
+        base_target_dir: &base_target_dir,
+        policy,
+        concurrency,
+        max_cross_targets,
+        max_dylint_steps: plan.dylint,
+        per_lane_cargo_build_jobs: resolve_wave_per_lane_jobs(wave, &uncached_indices, concurrency),
+        prune_ephemeral_targets,
+        verbose_progress,
+    };
+
+    let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
+    let (pending, mut preparations) =
+        schedule_wave_preparations(wave, &uncached_indices, soldr, prep_enabled);
     let mut outcome = run_ready_steps(
         wave,
         &ctx,

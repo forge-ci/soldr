@@ -1,18 +1,16 @@
-//! soldr#4017: a fresh checkout must reuse a *warm* equivalent-root context.
+//! soldr#4017 & soldr#5762 (`T1-3`): a fresh checkout must reuse a *warm*
+//! equivalent-root context (workspace crates rebase from a warm sibling rather
+//! than an abandoned cold one; external registry crates share one
+//! root-independent context entry across checkouts).
 //!
-//! Soldr pins `ZCCACHE_WORKTREE_ROOT` to the checkout, so a registry crate's
-//! dependency-graph context is registered once per checkout. Those instances
-//! share one logical (root-normalized) key. A fresh checkout rebases its state
-//! from an existing instance; zccache took whichever was first in the index,
-//! and after a daemon restart that order is arbitrary. One instance left
-//! `Cold` (an interrupted or failed compile in some other checkout) therefore
-//! made every new checkout inherit `Cold` and miss with `context_not_found`,
-//! even though a sibling held a valid artifact. On a real host the persisted
-//! graph held 417 logical keys mixing warm and cold instances; `itoa` missed in
-//! every new checkout while re-runs in the same path hit.
-//!
-//! The fix lives in zccache (`DepGraph::best_equivalent_candidate`, published
-//! in zccache 1.15.12 via zccache#2034); this pins it from soldr's side.
+//! Soldr pins `ZCCACHE_WORKTREE_ROOT` to the checkout. For workspace crates,
+//! each checkout registers its own instance sharing one logical
+//! (root-normalized) key; a fresh checkout rebases its state from an existing
+//! instance via `DepGraph::best_equivalent_candidate` (zccache#2034) so a
+//! `Cold` abandoned checkout cannot poison a fresh checkout while a warm
+//! sibling exists. For external registry crates outside `key_root` (`T1-3`,
+//! soldr#5762), all checkouts share one root-independent `ContextEntry`
+//! directly.
 
 use std::path::Path;
 
@@ -24,9 +22,9 @@ use zccache::hash::{hash_bytes, ContentHash};
 
 const REGISTRY_SOURCE: &str = "/registry/src/index.crates.io-0000/regdep-1.0.0/src/lib.rs";
 
-fn registry_context() -> CompileContext {
+fn context_for(source_file: NormalizedPath) -> CompileContext {
     CompileContext {
-        source_file: NormalizedPath::from(REGISTRY_SOURCE),
+        source_file,
         include_search: Default::default(),
         defines: Vec::new(),
         undefines: Vec::new(),
@@ -37,8 +35,23 @@ fn registry_context() -> CompileContext {
     }
 }
 
+fn workspace_context(checkout: &str) -> CompileContext {
+    context_for(NormalizedPath::from(
+        format!("{checkout}/src/lib.rs").as_str(),
+    ))
+}
+
+fn registry_context() -> CompileContext {
+    context_for(NormalizedPath::from(REGISTRY_SOURCE))
+}
+
 fn same_content(path: &Path) -> Option<ContentHash> {
-    Some(hash_bytes(path.to_string_lossy().as_bytes()))
+    Some(hash_bytes(
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .as_bytes(),
+    ))
 }
 
 #[test]
@@ -48,7 +61,7 @@ fn fresh_checkout_inherits_the_warm_equivalent_context_not_a_cold_one() {
     let register = |checkout: &str| {
         graph.register_rustc_with_key_and_root_result(
             logical_key,
-            registry_context(),
+            workspace_context(checkout),
             Some(NormalizedPath::from(checkout)),
             Vec::new(),
             None,
@@ -86,5 +99,53 @@ fn fresh_checkout_inherits_the_warm_equivalent_context_not_a_cold_one() {
             CacheVerdict::Hit { artifact_key } if artifact_key == artifact
         ),
         "the fresh checkout must hit the warm sibling's artifact"
+    );
+}
+
+#[test]
+fn registry_crate_shares_single_warm_context_across_checkouts() {
+    let graph = DepGraph::new();
+    let logical_key = ContextKey::from_raw([0x18; 32]);
+    let register = |checkout: &str| {
+        graph.register_rustc_with_key_and_root_result(
+            logical_key,
+            registry_context(),
+            Some(NormalizedPath::from(checkout)),
+            Vec::new(),
+            None,
+        )
+    };
+
+    let abandoned = register("/checkouts/abandoned");
+    assert_eq!(abandoned.state, ContextState::Cold);
+
+    let warm = register("/checkouts/warm");
+    assert_eq!(warm.map_key, abandoned.map_key);
+    let artifact = graph
+        .update(
+            &warm.map_key,
+            ScanResult {
+                resolved: Vec::new(),
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            same_content,
+        )
+        .expect("the warm checkout's compile updates the shared registry context");
+
+    let fresh = register("/checkouts/fresh");
+    assert_eq!(fresh.map_key, warm.map_key);
+    assert_eq!(graph.stats().context_count, 1);
+    assert_eq!(
+        fresh.state,
+        ContextState::Warm,
+        "a fresh checkout must reuse the shared warm registry context"
+    );
+    assert!(
+        matches!(
+            graph.check(&fresh.map_key, |_| true, same_content),
+            CacheVerdict::Hit { artifact_key } if artifact_key == artifact
+        ),
+        "the fresh checkout must hit the shared registry artifact"
     );
 }

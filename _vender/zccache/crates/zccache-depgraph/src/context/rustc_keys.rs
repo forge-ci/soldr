@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use zccache_hash::ContentHash;
 
-use super::{normalize_key_path, ArtifactKey, ContextKey};
+use super::{normalize_key_path, normalize_rustc_out_dir_key_path, ArtifactKey, ContextKey};
 use crate::rustc_args::RustcParsedArgs;
 
 /// Compute the artifact key for a rustc compilation.
@@ -179,7 +179,21 @@ where
     // bit-identical: same sort order, same blake3 input bytes.
     let mut indexed: Vec<(Arc<str>, ContentHash)> = file_hashes
         .iter()
-        .map(|(p, h)| (normalize(p.as_ref(), key_root), *h))
+        .map(|(p, h)| {
+            // `T1-4`: when path remapping is active (`key_root.is_some()`),
+            // normalize any Cargo `OUT_DIR` include path (`build/<pkg>[-|/]<hash>/out/<rel>`)
+            // to a canonical `\0out-dir/...` token so `target/debug`,
+            // `target/lint-targets/<lane>`, and external target dirs produce
+            // identical artifact keys.
+            let key = if key_root.is_some() {
+                normalize_rustc_out_dir_key_path(p.as_ref())
+                    .map(Arc::<str>::from)
+                    .unwrap_or_else(|| normalize(p.as_ref(), key_root))
+            } else {
+                normalize(p.as_ref(), key_root)
+            };
+            (key, *h)
+        })
         .collect();
     indexed.sort_by(|a, b| a.0.cmp(&b.0));
     extern_hashes.sort_by(|a, b| a.0.cmp(&b.0));

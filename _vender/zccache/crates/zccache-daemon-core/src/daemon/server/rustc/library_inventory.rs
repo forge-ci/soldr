@@ -213,7 +213,7 @@ pub(super) fn inputs(
                 .and_then(|name| name.to_str())
                 .ok_or("invalid Rust library filename")?;
             Ok(Some(ExternCrate {
-                name: format!("__zccache_rust_inventory__:{index}:{name}:{hash}"),
+                name: format!("__zccache_rust_inventory__:{index}:{name}"),
                 path,
             }))
         })

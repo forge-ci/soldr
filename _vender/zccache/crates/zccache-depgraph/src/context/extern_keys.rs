@@ -3,11 +3,31 @@ use std::path::Path;
 
 use zccache_core::path::normalize_for_key;
 
+use super::parse_cargo_out_dir_path;
 use crate::rustc_args::{RustcParsedArgs, NATIVE_INPUT_PREFIX};
 
 // NUL cannot appear in a real path. Keep root-relative native paths distinct
 // from literal paths and from each other across managed root categories.
 const NATIVE_LOCATION_MARKER: &str = "\0native-search-root:";
+
+/// Canonical key for a native search input located under a Cargo build-script
+/// `OUT_DIR` (`build/<pkg>[-|/]<16-hex>/out[/<rel>]`), independent of whether
+/// `CARGO_TARGET_DIR` is set, nested under `target/lint-targets/<lane>`, or
+/// nested under `dylint/target/<toolchain>/` (`T1-5` / `BS-07`).
+fn native_out_dir_location_key(path: &Path) -> Option<String> {
+    let matched = parse_cargo_out_dir_path(path)?;
+    if matched.relative.is_empty() {
+        Some(format!(
+            "{NATIVE_LOCATION_MARKER}out-dir/{}",
+            matched.unit_suffix
+        ))
+    } else {
+        Some(format!(
+            "{NATIVE_LOCATION_MARKER}out-dir/{}/{}",
+            matched.unit_suffix, matched.relative
+        ))
+    }
+}
 
 pub(super) fn extern_context_paths(
     args: &RustcParsedArgs,
@@ -37,15 +57,17 @@ pub(super) fn extern_context_paths(
                 .strip_prefix(NATIVE_INPUT_PREFIX)
                 .filter(|label| !label.starts_with("link-arg:"))
                 .and_then(|_| {
-                    [("target", target_root), ("soldr", managed_root)]
-                        .into_iter()
-                        .find_map(|(kind, root)| {
-                            let relative = path.strip_prefix(root?).ok()?;
-                            Some(format!(
-                                "{NATIVE_LOCATION_MARKER}{kind}/{}",
-                                normalize_for_key(relative)
-                            ))
-                        })
+                    native_out_dir_location_key(path).or_else(|| {
+                        [("target", target_root), ("soldr", managed_root)]
+                            .into_iter()
+                            .find_map(|(kind, root)| {
+                                let relative = path.strip_prefix(root?).ok()?;
+                                Some(format!(
+                                    "{NATIVE_LOCATION_MARKER}{kind}/{}",
+                                    normalize_for_key(relative)
+                                ))
+                            })
+                    })
                 });
             (
                 input.name.clone(),
@@ -81,9 +103,14 @@ pub(super) fn extern_path_key<'a>(
     path: &'a str,
     root: Option<&Path>,
 ) -> std::borrow::Cow<'a, str> {
-    if name.starts_with(NATIVE_INPUT_PREFIX) {
+    if let Some(label) = name.strip_prefix(NATIVE_INPUT_PREFIX) {
         if path.starts_with(NATIVE_LOCATION_MARKER) {
             return path.into();
+        }
+        if !label.starts_with("link-arg:") {
+            if let Some(out_dir_key) = native_out_dir_location_key(Path::new(path)) {
+                return out_dir_key.into();
+            }
         }
         // Under the remapped root the relative path is location-free. Outside
         // it (a registry crate's `<target>/build/<pkg>-<hash>/out`), the

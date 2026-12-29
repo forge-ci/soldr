@@ -1218,3 +1218,278 @@ fn metadata_only_transitive_inputs_distinguishes_rlib_and_linked_products() {
         );
     }
 }
+
+fn build_rlib_with_rmeta_member(rmeta_bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::from(&b"!<arch>\n"[..]);
+    let header = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        "lib.rmeta/",
+        0,
+        0,
+        0,
+        100644,
+        rmeta_bytes.len()
+    );
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(rmeta_bytes);
+    if rmeta_bytes.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+    out
+}
+
+fn build_v12_stub_metadata(crate_hash: u128, rustc_version: &str) -> Vec<u8> {
+    let ver = rustc_version.as_bytes();
+    let mut buf = Vec::with_capacity(128);
+    buf.extend_from_slice(b"rust");
+    buf.extend_from_slice(&12u32.to_be_bytes());
+    buf.extend_from_slice(&86u64.to_le_bytes());
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    buf.extend_from_slice(&crate_hash.to_le_bytes());
+    buf.push(ver.len() as u8);
+    buf.extend_from_slice(ver);
+    buf.resize(128, 0);
+    buf
+}
+
+/// soldr#5763 (T2-1 / BS-08): paired v12 stub `.rlib` + full `.rmeta` skips
+/// `-Zls=root` on `.rlib` after header verification; mismatches/unpaired fail closed.
+#[test]
+fn paired_v12_stub_rlib_and_full_rmeta_skip_zls_on_rlib_and_verify_header() {
+    let compiler = crate::test_support::find_rustc().expect("real rustc required");
+    let fixture = tempfile::tempdir().unwrap();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "leaf",
+        "#![no_std]\npub fn leaf_val() -> u32 { 7 }",
+        &["-Cextra-filename=-stubtest".into()],
+    );
+    let leaf_rmeta = fixture.path().join("libleaf-stubtest.rmeta");
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "mid",
+        "#![no_std]\npub fn mid_val() -> u32 { leaf::leaf_val() + 1 }",
+        &[
+            "-Cextra-filename=-stubtest".into(),
+            "--extern".into(),
+            format!("leaf={}", leaf_rmeta.display()),
+            "-L".into(),
+            format!("dependency={}", fixture.path().display()),
+        ],
+    );
+    let mid_rmeta: NormalizedPath = fixture.path().join("libmid-stubtest.rmeta").into();
+    let mid_rlib: NormalizedPath = fixture.path().join("libmid-stubtest.rlib").into();
+    let files = MetadataCache::new();
+    let probe = ProbeContext::for_dir(fixture.path());
+    let hash_cache = crate::daemon::server::compiler_hash::CompilerHashCache::new();
+    let compiler_hash = hash_cache
+        .get_or_hash_rustc_identity(compiler.as_path())
+        .expect("compiler hash");
+    let vv = std::process::Command::new(compiler.as_path())
+        .arg("-vV")
+        .output()
+        .expect("rustc -vV");
+    let rustc_version = String::from_utf8_lossy(&vv.stdout)
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    let mid_meta =
+        library_metadata::inspect(&compiler, compiler_hash, &mid_rmeta, &files, probe).unwrap();
+    let stub_rlib_bytes =
+        build_rlib_with_rmeta_member(&build_v12_stub_metadata(mid_meta.hash, &rustc_version));
+    std::fs::write(&mid_rlib, &stub_rlib_bytes).unwrap();
+
+    let dir: NormalizedPath = fixture.path().into();
+    let paired = [
+        ExternCrate {
+            name: "mid".into(),
+            path: mid_rlib.clone(),
+        },
+        ExternCrate {
+            name: "mid".into(),
+            path: mid_rmeta,
+        },
+    ];
+    let run = |exts: &[ExternCrate], cache: &MetadataCache| {
+        named_inputs(
+            exts,
+            std::slice::from_ref(&dir),
+            &compiler,
+            compiler_hash,
+            cache,
+            probe,
+            true,
+        )
+    };
+    let resolved = run(&paired, &files).expect("paired v12 stub .rlib + full .rmeta must succeed");
+    assert!(resolved
+        .iter()
+        .any(|i| i.path == NormalizedPath::new(&leaf_rmeta)));
+    let after_first = library_metadata::probe_count();
+    run(&paired, &files).unwrap();
+    assert_eq!(library_metadata::probe_count(), after_first);
+
+    for bad_bytes in [
+        build_rlib_with_rmeta_member(&build_v12_stub_metadata(mid_meta.hash ^ 1, &rustc_version)),
+        build_rlib_with_rmeta_member(&build_v12_stub_metadata(
+            mid_meta.hash,
+            "rustc 1.0.0-wrong (000000000 1970-01-01)",
+        )),
+        build_rlib_with_rmeta_member(b"not-valid-rustc-metadata"),
+    ] {
+        std::fs::write(&mid_rlib, &bad_bytes).unwrap();
+        assert!(run(&paired, &MetadataCache::new()).is_err());
+    }
+    std::fs::write(&mid_rlib, &stub_rlib_bytes).unwrap();
+    let unpaired = [ExternCrate {
+        name: "mid".into(),
+        path: mid_rlib,
+    }];
+    assert_eq!(
+        run(&unpaired, &MetadataCache::new()),
+        Err("rustc library contains stub metadata without CrateRoot")
+    );
+}
+
+/// soldr#5763 (T1-2): transitive `ExternCrate.name` omits `:{hash}` (disambiguating
+/// duplicate basenames with `#{n}`), keeping `logical_context_key` stable.
+#[test]
+fn mutating_transitive_rmeta_preserves_extern_name_and_logical_context_key() {
+    let compiler = crate::test_support::find_rustc().expect("real rustc required");
+    let fixture = tempfile::tempdir().unwrap();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "crate_a",
+        "#![no_std]\npub fn a() -> u32 { 1 }",
+        &["-Cextra-filename=-t12".into()],
+    );
+    let a_rmeta: NormalizedPath = fixture.path().join("libcrate_a-t12.rmeta").into();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "crate_b",
+        "#![no_std]\npub fn b() -> u32 { crate_a::a() }",
+        &[
+            "-Cextra-filename=-t12".into(),
+            "--extern".into(),
+            format!("crate_a={}", a_rmeta.display()),
+            "-L".into(),
+            format!("dependency={}", fixture.path().display()),
+        ],
+    );
+    let dir: NormalizedPath = fixture.path().into();
+    let externs = [ExternCrate {
+        name: "crate_b".into(),
+        path: fixture.path().join("libcrate_b-t12.rmeta").into(),
+    }];
+    let compiler_hash = crate::hash::hash_bytes(b"5763 t1-2 transitive name stability");
+    let probe = ProbeContext::for_dir(fixture.path());
+    let run = |cache: &MetadataCache| {
+        named_inputs(
+            &externs,
+            std::slice::from_ref(&dir),
+            &compiler,
+            compiler_hash,
+            cache,
+            probe,
+            true,
+        )
+        .unwrap()
+    };
+
+    let files1 = MetadataCache::new();
+    let r1 = run(&files1);
+    let a1 = r1.iter().find(|e| e.path == a_rmeta).unwrap();
+    assert_eq!(a1.name, format!("{INPUT_PREFIX}libcrate_a-t12.rmeta"));
+    let h1 = files1.lookup_normalized(&a_rmeta).unwrap();
+
+    // Recompile crate_a with different source (changing its .rmeta bytes and
+    // crate hash) and rebuild crate_b against it; crate_c's transitive
+    // ExternCrate.name and logical_context_key must stay identical while the
+    // content hash (and thus ArtifactKey) changes.
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "crate_a",
+        "#![no_std]\npub fn a() -> u32 { 2 }",
+        &["-Cextra-filename=-t12".into()],
+    );
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "crate_b",
+        "#![no_std]\npub fn b() -> u32 { crate_a::a() }",
+        &[
+            "-Cextra-filename=-t12".into(),
+            "--extern".into(),
+            format!("crate_a={}", a_rmeta.display()),
+            "-L".into(),
+            format!("dependency={}", fixture.path().display()),
+        ],
+    );
+    let files2 = MetadataCache::new();
+    let r2 = run(&files2);
+    let a2 = r2.iter().find(|e| e.path == a_rmeta).unwrap();
+    assert_ne!(h1, files2.lookup_normalized(&a_rmeta).unwrap());
+    assert_eq!(a1.name, a2.name);
+
+    let key_for = |resolved: &[ExternCrate]| {
+        let parsed = crate::depgraph::parse_rustc_args(
+            &[
+                "--crate-type=lib".into(),
+                "--crate-name=crate_c".into(),
+                "--emit=dep-info,metadata".into(),
+                "src/lib.rs".into(),
+            ],
+            fixture.path(),
+        );
+        let mut ctx =
+            crate::depgraph::RustcCompileContext::from_parsed_args(&parsed, &[], compiler_hash);
+        ctx.extern_crates.extend(
+            resolved
+                .iter()
+                .map(|i| (i.name.clone(), i.path.to_string_lossy().into_owned())),
+        );
+        ctx.extern_crates.sort();
+        ctx.context_key()
+    };
+    assert_eq!(key_for(&r1), key_for(&r2));
+
+    let dup = assign_transitive_extern_names(vec![
+        NormalizedPath::new("/a/libdup.rmeta"),
+        NormalizedPath::new("/b/libdup.rmeta"),
+    ])
+    .unwrap();
+    assert_eq!(dup[0].name, format!("{INPUT_PREFIX}libdup.rmeta"));
+    assert_eq!(dup[1].name, format!("{INPUT_PREFIX}libdup.rmeta#1"));
+}
+
+/// soldr#5763 (T2-8): `reverify_lookups` ignores absent unindexed `-L` dirs
+/// (`inventory: None`), while removing an indexed dir still fails closed.
+#[test]
+#[cfg(target_os = "linux")]
+fn reverify_lookups_ignores_absent_unindexed_search_directory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let valid_dir: NormalizedPath = fixture.path().join("deps").into();
+    let missing_dir: NormalizedPath = fixture.path().join("build/pkg/hash/out").into();
+    std::fs::create_dir_all(&valid_dir).unwrap();
+    std::fs::write(valid_dir.join("libchoice-exact.rmeta"), b"dep").unwrap();
+    let search = [
+        (valid_dir.clone(), indexed_names(&valid_dir)),
+        (missing_dir, None),
+    ];
+    assert!(search[0].1.is_some());
+    let selected = candidates("choice-exact", &search, false).unwrap();
+    std::fs::write(valid_dir.join("libsibling-other.rmeta"), b"sibling").unwrap();
+    let lookups = [("x86_64-unknown-linux-gnu", "choice-exact", selected)];
+    verify_search_lookups("x86_64-unknown-linux-gnu", &search, &lookups, false).unwrap();
+    std::fs::remove_dir_all(&valid_dir).unwrap();
+    assert_eq!(
+        verify_search_lookups("x86_64-unknown-linux-gnu", &search, &lookups, false),
+        Err("Rust search directory disappeared after inventory")
+    );
+}

@@ -34,6 +34,37 @@ fn staged_persist_and_materialization_report_physical_work() {
 }
 
 #[test]
+fn copy_independent_skips_reflink_syscall_when_fs_caps_reflink_is_false() {
+    // MAT-07: once fs_caps caches reflink == false for the mount (e.g. ext4),
+    // staged independent materialization must not attempt clone_staged_payload
+    // (FICLONE ioctl) on every file.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.rlib");
+    fs::write(&source, b"ext4 staged payload").unwrap();
+    let probe_dst = dir.path().join("probe.rlib");
+    let caps = crate::daemon::server::persist::fs_caps_raw(&source, &probe_dst);
+    if caps.reflink {
+        eprintln!("SKIP copy_independent_skips_reflink_syscall: host volume supports reflink");
+        return;
+    }
+
+    let before = clone_attempt_count();
+    for i in 0..8 {
+        let dst = dir.path().join(format!("out-{i}.rlib"));
+        let stats =
+            materialize_independent_with_mode(&source, &dst, MaterializationMode::Auto).unwrap();
+        assert_eq!(stats.reflink_count, 0);
+        assert_eq!(stats.copy_count, 1);
+        assert_eq!(fs::read(&dst).unwrap(), b"ext4 staged payload");
+    }
+    let after = clone_attempt_count();
+    assert_eq!(
+        after, before,
+        "copy_independent attempted clone_staged_payload despite fs_caps.reflink == false"
+    );
+}
+
+#[test]
 fn independent_materialization_faults_fall_back_or_fail_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.rlib");

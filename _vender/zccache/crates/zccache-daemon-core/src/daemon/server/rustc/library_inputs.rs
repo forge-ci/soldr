@@ -36,6 +36,10 @@ struct DirectoryInventory {
 
 type SearchDirectory = (NormalizedPath, Option<DirectoryInventory>);
 type RelocatedDirListings = [OnceLock<Result<Vec<String>, &'static str>>];
+type TripleSearchState = (
+    SearchIndex,
+    Vec<OnceLock<Result<Vec<String>, &'static str>>>,
+);
 
 /// Inverted filename index over a compile's search directories (soldr#5025).
 /// Avoids O(deps * 350+ dirs) scans on Cargo `build-dir-new-layout` builds while
@@ -125,7 +129,7 @@ fn prefer_rmeta_over_rlib(
             .iter()
             .any(|path| path.extension().is_some_and(|ext| ext == "rmeta"))
     {
-        paths.retain(|path| !path.extension().is_some_and(|ext| ext == "rlib"));
+        paths.retain(|path| path.extension().is_none_or(|ext| ext != "rlib"));
     }
     paths
 }
@@ -142,8 +146,8 @@ fn reverify_lookups<'a>(
     const CHANGED: &str = "Rust search directory changed after inventory";
     let direct: Vec<SearchDirectory> = search
         .iter()
-        .map(|(path, _)| {
-            if std::fs::metadata(path.as_path()).is_err() {
+        .map(|(path, inventory)| {
+            if inventory.is_some() && std::fs::metadata(path.as_path()).is_err() {
                 return Err("Rust search directory disappeared after inventory");
             }
             Ok((path.clone(), None))
@@ -622,6 +626,45 @@ fn search_directories(
         .collect()
 }
 
+/// Assign stable, hash-free synthetic extern names (`{INPUT_PREFIX}{filename}`,
+/// with ordinal disambiguator `#{n}` only when two distinct files share a
+/// basename; soldr#5763 T1-2). Content hashes are verified separately in
+/// `ArtifactKey` by `collect_rustc_extern_hashes`.
+fn assign_transitive_extern_names(
+    paths: Vec<NormalizedPath>,
+) -> Result<Vec<ExternCrate>, &'static str> {
+    let mut keyed: Vec<(String, NormalizedPath)> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid Rust library filename")?
+            .to_owned();
+        keyed.push((filename, path));
+    }
+    keyed.sort_by(|(left_name, left_path), (right_name, right_path)| {
+        left_name
+            .cmp(right_name)
+            .then_with(|| left_path.cmp(right_path))
+    });
+    keyed.dedup_by(|a, b| a.1 == b.1);
+
+    let mut seen_counts: HashMap<String, usize> = HashMap::new();
+    let mut result = Vec::with_capacity(keyed.len());
+    for (filename, path) in keyed {
+        let ordinal = seen_counts.entry(filename.clone()).or_insert(0);
+        let name = if *ordinal == 0 {
+            format!("{INPUT_PREFIX}{filename}")
+        } else {
+            format!("{INPUT_PREFIX}{filename}#{ordinal}")
+        };
+        *ordinal += 1;
+        result.push(ExternCrate { name, path });
+    }
+    result.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(result)
+}
+
 fn named_inputs(
     externs: &[ExternCrate],
     dirs: &[NormalizedPath],
@@ -631,30 +674,92 @@ fn named_inputs(
     probe: ProbeContext<'_>,
     metadata_only: bool,
 ) -> Result<Vec<ExternCrate>, &'static str> {
-    let mut resolved = Vec::new();
-    let roots = if externs.len() >= PARALLEL_EXTERN_THRESHOLD {
-        externs
+    // Partition root `--extern` entries: when Cargo passes both
+    // `--extern foo=.../libfoo-H.rlib` and `--extern foo=.../libfoo-H.rmeta`,
+    // inspect only the `.rmeta` via `-Zls=root` and verify the paired `.rlib`
+    // via lightweight archive + embedded metadata header checks (soldr#5763 T2-1).
+    let mut inspect_externs: Vec<&ExternCrate> = Vec::with_capacity(externs.len());
+    let mut inspect_index_by_key: HashMap<(&str, NormalizedPath), usize> =
+        HashMap::with_capacity(externs.len());
+    let mut pending_rlibs: Vec<&ExternCrate> = Vec::new();
+    for external in externs {
+        let is_rlib = external
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rlib"));
+        if is_rlib {
+            let sibling_rmeta =
+                NormalizedPath::new(external.path.as_path().with_extension("rmeta"));
+            if externs
+                .iter()
+                .any(|other| other.name == external.name && other.path == sibling_rmeta)
+            {
+                pending_rlibs.push(external);
+                continue;
+            }
+        }
+        let idx = inspect_externs.len();
+        inspect_externs.push(external);
+        inspect_index_by_key
+            .entry((external.name.as_str(), external.path.clone()))
+            .or_insert(idx);
+    }
+
+    let roots = if inspect_externs.len() >= PARALLEL_EXTERN_THRESHOLD {
+        inspect_externs
             .par_iter()
             .map(|external| {
                 library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {
-        externs
+        inspect_externs
             .iter()
             .map(|external| {
                 library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
             })
             .collect::<Result<Vec<_>, _>>()?
     };
+
+    let paired_rlibs: Vec<(&ExternCrate, usize)> = pending_rlibs
+        .into_iter()
+        .map(|rlib| {
+            let sibling_rmeta = NormalizedPath::new(rlib.path.as_path().with_extension("rmeta"));
+            let rmeta_idx = inspect_index_by_key[&(rlib.name.as_str(), sibling_rmeta)];
+            (rlib, rmeta_idx)
+        })
+        .collect();
+    if paired_rlibs.len() >= PARALLEL_EXTERN_THRESHOLD {
+        paired_rlibs.par_iter().try_for_each(|(rlib, rmeta_idx)| {
+            library_metadata::verify_paired_rlib(
+                compiler,
+                compiler_hash,
+                &rlib.path,
+                &inspect_externs[*rmeta_idx].path,
+                &roots[*rmeta_idx],
+                files,
+                probe.probe_dir,
+            )
+        })?;
+    } else {
+        for (rlib, rmeta_idx) in &paired_rlibs {
+            library_metadata::verify_paired_rlib(
+                compiler,
+                compiler_hash,
+                &rlib.path,
+                &inspect_externs[*rmeta_idx].path,
+                &roots[*rmeta_idx],
+                files,
+                probe.probe_dir,
+            )?;
+        }
+    }
+
+    let mut resolved_paths: Vec<NormalizedPath> = Vec::new();
+    let mut seen_paths: HashSet<NormalizedPath> = HashSet::new();
     let mut inspected = HashSet::new();
-    let mut searches: HashMap<
-        &str,
-        (
-            SearchIndex,
-            Vec<OnceLock<Result<Vec<String>, &'static str>>>,
-        ),
-    > = HashMap::new();
+    let mut searches: HashMap<&str, TripleSearchState> = HashMap::new();
     let mut lookups: Vec<(&str, &str, Vec<NormalizedPath>)> = Vec::new();
     for metadata in &roots {
         // Each root carries the complete closure. Workspace links often repeat
@@ -733,26 +838,13 @@ fn named_inputs(
                 {
                     super::native_inputs::require_regular_archive(path.as_path())?;
                 }
-                if resolved
-                    .iter()
-                    .any(|input: &ExternCrate| input.path == path)
-                {
+                if !seen_paths.insert(path.clone()) {
                     continue;
                 }
-                let hash = files
+                let _ = files
                     .lookup_normalized(&path)
                     .map_err(|_| "unreadable transitive Rust input")?;
-                let filename = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or("invalid Rust library filename")?;
-                // Digest identity prevents concurrent same-basename inputs
-                // sharing a dependency mapping, while preserving relocation
-                // across target directories/worktrees with identical bytes.
-                resolved.push(ExternCrate {
-                    name: format!("{INPUT_PREFIX}{filename}:{hash}"),
-                    path,
-                });
+                resolved_paths.push(path);
             }
         }
     }
@@ -761,8 +853,7 @@ fn named_inputs(
     for (triple, (search, _)) in &searches {
         verify_search_lookups(triple, &search.dirs, &lookups, metadata_only)?;
     }
-    resolved.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(resolved)
+    assign_transitive_extern_names(resolved_paths)
 }
 
 /// Pathless `--extern` names admitted by
@@ -872,7 +963,7 @@ pub(in crate::daemon::server) async fn complete_context(
             cwd: probe_cwd.as_path(),
             env: &probe_env,
         };
-        let mut sysroot_inputs = Vec::new();
+        let mut sysroot_paths = Vec::new();
         if !sysroot_names.is_empty() {
             let sysroot = library_metadata::target_directory(
                 &compiler,
@@ -882,22 +973,18 @@ pub(in crate::daemon::server) async fn complete_context(
             )?;
             for name in &sysroot_names {
                 let path = sysroot_library(name, &sysroot)?;
-                let hash = files
+                let _ = files
                     .lookup_normalized(&path)
                     .map_err(|_| "unreadable sysroot Rust library")?;
-                let filename = path
+                let _ = path
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .ok_or("invalid Rust library filename")?
-                    .to_owned();
+                    .ok_or("invalid Rust library filename")?;
                 // Rustc resolves the pathless extern in this sysroot. Shipped
                 // sysroot rlibs need not carry inspectable metadata, and the
                 // closure (std/core/alloc) is the same toolchain the compiler
                 // identity already keys, so key the selected bytes only.
-                sysroot_inputs.push(ExternCrate {
-                    name: format!("{INPUT_PREFIX}{filename}:{hash}"),
-                    path,
-                });
+                sysroot_paths.push(path);
             }
         }
         let mut resolved = if externs.is_empty() {
@@ -915,12 +1002,21 @@ pub(in crate::daemon::server) async fn complete_context(
                 metadata_only,
             )
         }?;
-        for input in sysroot_inputs {
-            if !resolved.iter().any(|known| known.path == input.path) {
-                resolved.push(input);
+        if !sysroot_paths.is_empty() {
+            if inventory_link {
+                for input in assign_transitive_extern_names(sysroot_paths)? {
+                    if !resolved.iter().any(|known| known.path == input.path) {
+                        resolved.push(input);
+                    }
+                }
+                resolved.sort_by(|left, right| left.name.cmp(&right.name));
+            } else {
+                let mut combined: Vec<NormalizedPath> =
+                    resolved.into_iter().map(|input| input.path).collect();
+                combined.extend(sysroot_paths);
+                resolved = assign_transitive_extern_names(combined)?;
             }
         }
-        resolved.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(resolved)
     })
     .await;

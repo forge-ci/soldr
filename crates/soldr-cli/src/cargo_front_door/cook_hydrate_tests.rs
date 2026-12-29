@@ -70,9 +70,10 @@ fn hydrate_rustc_version_success_forwards_and_logs_stderr() {
 /// tempdir's own `target/` (even under `ci/perf_local.py`'s exported
 /// `CARGO_TARGET_DIR=/target`) and restores prior values on drop/panic.
 /// Callers must already hold [`ENV_LOCK`].
-fn clear_target_dir_env() -> (EnvVarGuard, EnvVarGuard) {
+fn clear_target_dir_env() -> (EnvVarGuard, EnvVarGuard, EnvVarGuard) {
     (
         EnvVarGuard::remove(crate::core::EnvKey::CargoTargetDir),
+        EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTargetDir),
         EnvVarGuard::remove(crate::core::EnvKey::SoldrCookHydrateTarget),
     )
 }
@@ -464,4 +465,127 @@ fn issue_5132_resolve_profile_name_stops_at_double_dash_and_honors_r_and_cargo_p
         "ci-nextest"
     );
     assert_eq!(resolve_profile_name(&argv(&["nextest", "run"])), "test");
+}
+
+#[test]
+fn mat08_resolve_target_dir_honors_cli_target_dir_flag() {
+    let _g = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _env = clear_target_dir_env();
+    let manifest_dir = TempDir::new().unwrap();
+    let custom_target = TempDir::new().unwrap();
+    let custom_str = custom_target.path().display().to_string();
+
+    let args = vec![
+        "clippy".to_string(),
+        "--target-dir".to_string(),
+        custom_str.clone(),
+    ];
+    assert_eq!(
+        resolve_target_dir(manifest_dir.path(), &args),
+        custom_target.path()
+    );
+
+    let targeted_args = vec![
+        "clippy".to_string(),
+        format!("--target-dir={custom_str}"),
+        "--target".to_string(),
+        "aarch64-apple-darwin".to_string(),
+    ];
+    assert_eq!(
+        resolve_target_dir(manifest_dir.path(), &targeted_args),
+        custom_target.path().join("aarch64-apple-darwin")
+    );
+}
+
+#[test]
+fn mat08_cook_cache_dir_has_archives_fast_skips_empty_or_missing_dir() {
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("does-not-exist");
+    assert!(!cook_cache_dir_has_archives(&missing));
+
+    let empty = dir.path().join("cook");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert!(!cook_cache_dir_has_archives(&empty));
+
+    std::fs::write(empty.join("unrelated.txt"), b"hi").unwrap();
+    assert!(!cook_cache_dir_has_archives(&empty));
+
+    std::fs::write(empty.join("deadbeef.tar.zst"), b"zstd").unwrap();
+    assert!(cook_cache_dir_has_archives(&empty));
+}
+
+#[test]
+fn mat01_mat02_build_hydrate_plan_orders_host_before_targets_and_deduplicates() {
+    let root = Path::new("/ws/target");
+    let host = TargetTriple::X86_64_UNKNOWN_LINUX_GNU;
+    let host_spec = TargetSpec::Known(host);
+
+    // Plain host build: single host scope.
+    let plain = build_hydrate_plan(root, Some(host), &["build".into()], None);
+    assert_eq!(
+        plain,
+        vec![HydrateScope {
+            lookup_triple: host_spec.clone(),
+            extract_dir: root.to_path_buf(),
+        }]
+    );
+
+    // Single --target: host FIRST, then target.
+    let single = build_hydrate_plan(
+        root,
+        Some(host),
+        &[
+            "clippy".into(),
+            "--target".into(),
+            "aarch64-apple-darwin".into(),
+        ],
+        None,
+    );
+    assert_eq!(
+        single,
+        vec![
+            HydrateScope {
+                lookup_triple: host_spec.clone(),
+                extract_dir: root.to_path_buf(),
+            },
+            HydrateScope {
+                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_APPLE_DARWIN),
+                extract_dir: root.join("aarch64-apple-darwin"),
+            },
+        ]
+    );
+
+    // Multi --target with duplicates: host ONCE first, then each unique target in order.
+    let multi = build_hydrate_plan(
+        root,
+        Some(host),
+        &[
+            "clippy".into(),
+            "--target".into(),
+            "aarch64-unknown-linux-gnu".into(),
+            "--target=x86_64-unknown-linux-musl".into(),
+            "--target".into(),
+            "aarch64-unknown-linux-gnu".into(),
+        ],
+        None,
+    );
+    assert_eq!(
+        multi,
+        vec![
+            HydrateScope {
+                lookup_triple: host_spec,
+                extract_dir: root.to_path_buf(),
+            },
+            HydrateScope {
+                lookup_triple: TargetSpec::Known(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU),
+                extract_dir: root.join("aarch64-unknown-linux-gnu"),
+            },
+            HydrateScope {
+                lookup_triple: TargetSpec::Known(TargetTriple::X86_64_UNKNOWN_LINUX_MUSL),
+                extract_dir: root.join("x86_64-unknown-linux-musl"),
+            },
+        ]
+    );
 }

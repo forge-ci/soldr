@@ -552,66 +552,74 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
     let t_hash = std::time::Instant::now();
     let mut hash_map: HashMap<NormalizedPath, ContentHash> = pre_hashed.unwrap_or_default();
     let pre_hashed_count = hash_map.len();
-    // #955: run the parallel hash under block_in_place so a large extern
-    // set (the whole workspace, for a consolidated crate) doesn't park the
-    // tokio worker and stall the runtime under concurrent misses. See
-    // process::run_cpu_blocking.
-    crate::daemon::process::run_cpu_blocking(|| {
-        use rayon::prelude::*;
-        // Build the post-compile path list. When the pre-hash phase
-        // populated `hash_map` (either rustc's exec-phase map or the cc/cpp
-        // `pre_hashed` seed from `hash_and_verify`), skip paths
-        // already covered. Otherwise hash everything as before.
-        let post_paths: Vec<&NormalizedPath> = if pre_hashed_count > 0 {
-            std::iter::once(source_path)
-                .chain(scan_result.resolved.iter())
-                .chain(ctx.force_includes.iter())
-                .chain(rustc_extern_paths.iter())
-                .filter(|p| !hash_map.contains_key(*p))
-                .collect()
-        } else {
-            std::iter::once(source_path)
-                .chain(scan_result.resolved.iter())
-                .chain(ctx.force_includes.iter())
-                .chain(rustc_extern_paths.iter())
-                .collect()
-        };
+    // #955 & T6-10: run the parallel hash on the dedicated bounded CPU/hash
+    // Rayon pool bridged via oneshot so a large extern set neither parks Tokio
+    // workers nor leaks replacement tokio-rt-worker threads via block_in_place
+    // nor fans out across Rayon's uncapped global pool.
+    let post_paths: Vec<NormalizedPath> = if pre_hashed_count > 0 {
+        std::iter::once(source_path)
+            .chain(scan_result.resolved.iter())
+            .chain(ctx.force_includes.iter())
+            .chain(rustc_extern_paths.iter())
+            .filter(|p| !hash_map.contains_key(*p))
+            .cloned()
+            .collect()
+    } else {
+        std::iter::once(source_path)
+            .chain(scan_result.resolved.iter())
+            .chain(ctx.force_includes.iter())
+            .chain(rustc_extern_paths.iter())
+            .cloned()
+            .collect()
+    };
+    let (hashed_pairs, hash_failures) = if post_paths.is_empty() {
+        (Vec::new(), 0_u32)
+    } else {
+        let state_for_hash = Arc::clone(state_arc);
+        crate::daemon::process::run_cpu_blocking_async(move || {
+            use rayon::prelude::*;
+            let results: Vec<_> = post_paths
+                .par_iter()
+                .map(|path| {
+                    let result = hash_dependency(
+                        &state_for_hash.cache_system,
+                        &state_for_hash.pch_source_map,
+                        path,
+                        snap_clock,
+                    );
+                    (path.clone(), result)
+                })
+                .collect();
 
-        let results: Vec<_> = post_paths
-            .par_iter()
-            .map(|path| {
-                let result =
-                    hash_dependency(&state.cache_system, &state.pch_source_map, path, snap_clock);
-                ((*path).clone(), result)
-            })
-            .collect();
-
-        let mut hash_failures: u32 = 0;
-        for (path, result) in results {
-            match result {
-                Ok(h) => {
-                    hash_map.insert(path, h);
-                }
-                Err(_) => {
-                    hash_failures += 1;
+            let mut pairs = Vec::with_capacity(results.len());
+            let mut failures: u32 = 0;
+            for (path, result) in results {
+                match result {
+                    Ok(h) => pairs.push((path, h)),
+                    Err(_) => failures += 1,
                 }
             }
-        }
-        if hash_failures > 0 {
-            write_session_log(
-                &state.sessions,
-                sid,
-                &format!(
-                    "[DIAG] hash_failures: {} of {} files failed to hash for {}",
-                    hash_failures,
-                    1 + scan_result.resolved.len()
-                        + ctx.force_includes.len()
-                        + rustc_extern_paths.len(),
-                    source_path.display(),
-                ),
-            );
-        }
-    });
+            (pairs, failures)
+        })
+        .await
+    };
+    for (path, h) in hashed_pairs {
+        hash_map.insert(path, h);
+    }
+    if hash_failures > 0 {
+        write_session_log(
+            &state.sessions,
+            sid,
+            &format!(
+                "[DIAG] hash_failures: {} of {} files failed to hash for {}",
+                hash_failures,
+                1 + scan_result.resolved.len()
+                    + ctx.force_includes.len()
+                    + rustc_extern_paths.len(),
+                source_path.display(),
+            ),
+        );
+    }
     let hash_all_ns = t_hash.elapsed().as_nanos() as u64;
 
     // C/C++ staged outputs are already captured in memory above. Materialize
@@ -771,20 +779,28 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
     {
         MissArtifactStoreStats::default()
     } else if let Some(publication_guard) = begin_artifact_publication(state_arc).await {
-        // #955: the miss persist (a large rustc `.rlib` copy when it can't be
-        // hardlinked cross-volume) is synchronous; run it under block_in_place
-        // so it doesn't park the tokio worker. See process::run_cpu_blocking.
-        crate::daemon::process::run_cpu_blocking(|| {
+        // #955 & T6-10: run miss-artifact storage on the bounded CPU/blocking
+        // pool via oneshot so it neither parks Tokio workers nor leaks
+        // replacement tokio-rt-worker threads via block_in_place.
+        let state_for_store = Arc::clone(state_arc);
+        let sid_owned = *sid;
+        let materialization_mode = if is_rustc {
+            state_arc.materialization_mode(client_env)
+        } else {
+            state_arc.non_rustc_materialization_mode(client_env)
+        };
+        let context_key_owned = *context_key;
+        let source_path_owned = source_path.clone();
+        let rustc_dylint_hash_owned = rustc_dylint_input_hash.map(str::to_owned);
+        let stdout_owned = Arc::clone(&stdout);
+        let stderr_owned = Arc::clone(&stderr);
+        crate::daemon::process::run_cpu_blocking_async(move || {
             store_miss_artifact(MissArtifactStoreRequest {
-                state_arc,
-                sid,
-                materialization_mode: if is_rustc {
-                    state_arc.materialization_mode(client_env)
-                } else {
-                    state_arc.non_rustc_materialization_mode(client_env)
-                },
-                context_key,
-                source_path,
+                state_arc: &state_for_store,
+                sid: &sid_owned,
+                materialization_mode,
+                context_key: &context_key_owned,
+                source_path: &source_path_owned,
                 output_path: &compiler_output_path,
                 scan_result,
                 rustc_env_dep_values,
@@ -795,14 +811,14 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 user_depfile_persist_temp,
                 staged_persist_plan: staged_rust_persist_plan,
                 rustc_all_outputs: rustc_all_outputs.as_deref(),
-                rustc_verdict_contract: rustc_args_opt.map(|args| {
+                rustc_verdict_contract: rustc_args_owned.as_ref().map(|args| {
                     crate::depgraph::RustcVerdictContract {
-                        dylint_input_hash: rustc_dylint_input_hash,
+                        dylint_input_hash: rustc_dylint_hash_owned.as_deref(),
                         args,
                     }
                 }),
-                stdout: &stdout,
-                stderr: &stderr,
+                stdout: &stdout_owned,
+                stderr: &stderr_owned,
                 exit_code,
                 compile_start,
                 synchronous_persist,
@@ -810,6 +826,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 resource_admission,
             })
         })
+        .await
     } else {
         MissArtifactStoreStats::default()
     };

@@ -56,6 +56,7 @@ fn inventory_memo_rechecks_content_and_directory_membership() {
     )
     .unwrap()
     .unwrap();
+    let hash_before = files.lookup_normalized(&library).unwrap();
     std::fs::write(&library, b"other").unwrap();
     kernal_api::platform::fs::set_file_mtime(
         &library,
@@ -63,7 +64,8 @@ fn inventory_memo_rechecks_content_and_directory_membership() {
     )
     .unwrap();
     // Rewriting a member leaves directory membership unchanged. Its bytes must
-    // nevertheless be verified rather than trusting the membership memo.
+    // nevertheless be verified (updating the content hash for ArtifactKey)
+    // while ExternCrate.name stays hash-free (soldr#5763 T1-2).
     if has_identity {
         assert!(Arc::ptr_eq(&first, &directory(&dir).unwrap().unwrap()));
     }
@@ -76,7 +78,13 @@ fn inventory_memo_rechecks_content_and_directory_membership() {
     )
     .unwrap()
     .unwrap();
-    assert_ne!(before[0].name, after[0].name);
+    let hash_after = files.lookup_normalized(&library).unwrap();
+    assert_eq!(before[0].name, after[0].name);
+    assert_eq!(
+        before[0].name,
+        "__zccache_rust_inventory__:0:libchoice.rmeta"
+    );
+    assert_ne!(hash_before, hash_after);
 
     let second = dir.join("libearlier.rmeta");
     std::fs::write(&second, b"new candidate").unwrap();

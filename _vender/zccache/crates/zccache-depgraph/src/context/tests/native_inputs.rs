@@ -165,3 +165,70 @@ fn cargo_target_root_rebases_native_search_inputs() {
         key("warm", "target/warm", "foo-sys-2")
     );
 }
+
+/// `T1-5` / `BS-07`: `-L native=` archives under Cargo's `build/<pkg>[-|/]<hash>/out`
+/// must produce the exact same context key regardless of whether
+/// `CARGO_TARGET_DIR` is unset, set to a lint lane (`target/lint-targets/clippy`),
+/// nested under Dylint (`dylint/target/nightly-...`), or in an external target dir.
+#[test]
+fn native_out_dir_archive_keys_identically_across_target_dir_layouts() {
+    let fixture = tempfile::tempdir().unwrap();
+    let wt_a = fixture.path().join("wt-a");
+    let wt_b = fixture.path().join("wt-b");
+    let ext = fixture.path().join("ext-target");
+
+    let key_for =
+        |wt: &Path, archive: std::path::PathBuf, target_dir: Option<std::path::PathBuf>| {
+            let out_dir = target_dir
+                .as_deref()
+                .unwrap_or(&wt.join("target"))
+                .join("debug/deps");
+            let mut args = crate::parse_rustc_args(
+                &[
+                    "--crate-type=rlib".into(),
+                    "--emit=dep-info,link".into(),
+                    "--out-dir".into(),
+                    out_dir.to_string_lossy().into_owned(),
+                    "src/lib.rs".into(),
+                ],
+                wt,
+            );
+            args.externs.push(crate::ExternCrate {
+                name: format!("{}search:0:libsqlite3.a", crate::NATIVE_INPUT_PREFIX),
+                path: archive.into(),
+            });
+            let env: Vec<(String, String)> = target_dir
+                .into_iter()
+                .map(|dir| {
+                    (
+                        "CARGO_TARGET_DIR".into(),
+                        dir.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect();
+            super::super::RustcCompileContext::from_parsed_args(
+                &args,
+                &env,
+                zccache_hash::hash_bytes(b"compiler"),
+            )
+            .context_key_with_root(Some(wt))
+        };
+
+    let unit = "debug/build/libsqlite3-sys/0123456789abcdef/out/libsqlite3.a";
+    let k_unset = key_for(&wt_a, wt_a.join("target").join(unit), None);
+    let clippy_target = wt_a.join("target/lint-targets/clippy");
+    let k_clippy = key_for(&wt_a, clippy_target.join(unit), Some(clippy_target.clone()));
+    let dylint_target = wt_b.join("target/lint-targets/dylint");
+    let k_dylint = key_for(
+        &wt_b,
+        dylint_target
+            .join("dylint/target/nightly-2026-11-13")
+            .join(unit),
+        Some(dylint_target.clone()),
+    );
+    let k_external_unset = key_for(&wt_b, ext.join(unit), None);
+
+    assert_eq!(k_unset, k_clippy, "unset vs clippy CARGO_TARGET_DIR");
+    assert_eq!(k_unset, k_dylint, "unset vs nested dylint CARGO_TARGET_DIR");
+    assert_eq!(k_unset, k_external_unset, "unset vs external target dir");
+}

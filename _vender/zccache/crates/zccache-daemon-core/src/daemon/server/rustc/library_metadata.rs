@@ -46,10 +46,12 @@ struct ParsedEntry {
 type ParsedCache = HashMap<(ContentHash, ContentHash), Arc<ParsedEntry>>;
 type DirectoryCache = HashMap<(NormalizedPath, ContentHash, Option<String>), NormalizedPath>;
 type RegularArchiveCache = HashMap<ContentHash, u64>;
+type HeaderCache = HashMap<ContentHash, (Option<EmbeddedMetadataHeader>, u64)>;
 type CompilerVersionCache = HashMap<ContentHash, String>;
 static PARSED: OnceLock<Box<[State<ParsedCache>]>> = OnceLock::new();
 static DIRECTORIES: OnceLock<State<DirectoryCache>> = OnceLock::new();
 static REGULAR_ARCHIVES: OnceLock<Box<[State<RegularArchiveCache>]>> = OnceLock::new();
+static METADATA_HEADERS: OnceLock<Box<[State<HeaderCache>]>> = OnceLock::new();
 static COMPILER_VERSIONS: OnceLock<State<CompilerVersionCache>> = OnceLock::new();
 static ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
 
@@ -296,6 +298,16 @@ fn regular_archive_shard(digest: &ContentHash) -> &'static State<RegularArchiveC
     &shards[shard_index(digest)]
 }
 
+fn metadata_header_shard(digest: &ContentHash) -> &'static State<HeaderCache> {
+    let shards = METADATA_HEADERS.get_or_init(|| {
+        (0..NUM_SHARDS)
+            .map(|_| State::new(HashMap::new()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    &shards[shard_index(digest)]
+}
+
 fn component(value: &str) -> bool {
     !value.is_empty() && value.len() <= 255 && !value.contains(['/', '\\', ':'])
 }
@@ -386,9 +398,10 @@ fn probe(spec: kernal_api::SpawnSpec, compiler: &Path) -> Result<String, &'stati
     String::from_utf8(output.stdout).map_err(|_| "non-UTF8 rustc library inspection")
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct EmbeddedMetadataHeader {
     rustc_version: String,
+    crate_hash: Option<u128>,
     is_stub: bool,
 }
 
@@ -605,6 +618,7 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
             let is_stub = header_pos <= (18 + slen) as u64;
             Some(EmbeddedMetadataHeader {
                 rustc_version: rver.to_owned(),
+                crate_hash: None,
                 is_stub,
             })
         }
@@ -613,7 +627,7 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
         // [4..8]   be32(version)
         // [8..16]  le64(header_pos)
         // [16..24] le64(root_pos)  -- 0 for stub metadata without CrateRoot
-        // [24..40] 16-byte crate hash
+        // [24..40] 16-byte crate hash (little-endian u128 matching -Zls=root hash)
         // [40]     len(rustc_version) (< 128)
         // [41..]   rustc_version bytes
         11 | 12 => {
@@ -622,6 +636,7 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
             }
             let header_pos = u64::from_le_bytes(buf[8..16].try_into().ok()?);
             let root_pos = u64::from_le_bytes(buf[16..24].try_into().ok()?);
+            let crate_hash = u128::from_le_bytes(buf[24..40].try_into().ok()?);
             let slen = usize::from(*buf.get(40)?);
             if slen == 0 || slen >= 128 {
                 return None;
@@ -633,6 +648,7 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
             let is_stub = header_pos > 0 && root_pos == 0;
             Some(EmbeddedMetadataHeader {
                 rustc_version: rver.to_owned(),
+                crate_hash: Some(crate_hash),
                 is_stub,
             })
         }
@@ -745,7 +761,107 @@ pub(super) fn regular_archive(
     Ok(())
 }
 
-/// Execution context for rustc metadata/sysroot probes so rustup proxies
+fn cached_embedded_metadata_header(
+    library: &NormalizedPath,
+    digest: ContentHash,
+    probe_dir: &Path,
+) -> Result<Option<EmbeddedMetadataHeader>, &'static str> {
+    let cache = metadata_header_shard(&digest);
+    if let Some(header) = cache
+        .try_with_blocking_for(STATE_WAIT, |cache| {
+            let (header, last_used) = cache.get_mut(&digest)?;
+            *last_used = next_tick();
+            Some(header.clone())
+        })
+        .map_err(|_| CACHE_TIMEOUT)?
+    {
+        return Ok(header);
+    }
+    let (_snapshot_dir, snapshot) = snapshot(library, digest, probe_dir)?;
+    let header = extract_metadata_prefix(snapshot.as_path())
+        .and_then(|raw| parse_embedded_metadata_header(&raw));
+    cache
+        .try_with_blocking_for(STATE_WAIT, |cache| {
+            if !cache.contains_key(&digest) && cache.len() >= MAX_ENTRIES_PER_SHARD {
+                if let Some(old) = cache
+                    .iter()
+                    .min_by_key(|(_, (_, tick))| *tick)
+                    .map(|(key, _)| *key)
+                {
+                    cache.remove(&old);
+                }
+            }
+            cache.insert(digest, (header.clone(), next_tick()));
+        })
+        .map_err(|_| CACHE_TIMEOUT)?;
+    Ok(header)
+}
+
+/// Lightweight soundness check for a root `--extern` `.rlib` paired with its
+/// sibling `.rmeta` (soldr#5763 T2-1 / BS-08).
+///
+/// Validates that the `.rlib` is a regular archive, parses its embedded
+/// metadata header (without spawning `-Zls=root`, which panics on
+/// `-Z embed-metadata=no` stub `.rlib`s), and verifies `rustc_version` and
+/// (for v11/v12) the 16-byte `crate_hash` against the paired `.rmeta` and
+/// probing compiler. Fails closed on any mismatch or corruption.
+pub(super) fn verify_paired_rlib(
+    compiler: &NormalizedPath,
+    compiler_hash: ContentHash,
+    rlib: &NormalizedPath,
+    paired_rmeta: &NormalizedPath,
+    paired_metadata: &Metadata,
+    files: &MetadataCache,
+    probe_dir: &Path,
+) -> Result<(), &'static str> {
+    let rlib_digest = files
+        .lookup_normalized(rlib)
+        .map_err(|_| "unreadable Rust library")?;
+    regular_archive(rlib, rlib_digest, probe_dir)?;
+    let Some(rlib_header) = cached_embedded_metadata_header(rlib, rlib_digest, probe_dir)? else {
+        tracing::debug!(
+            event = "rustc_paired_rlib_header_invalid",
+            compiler = %compiler.display(),
+            rlib = %rlib.display(),
+            "paired rlib lacks a valid embedded metadata header; failing closed"
+        );
+        return Err("paired rlib has invalid or missing embedded metadata header");
+    };
+    if let Some(expected_version) = recorded_compiler_version(compiler_hash) {
+        if rlib_header.rustc_version != expected_version {
+            return Err("rustc library metadata compiler version mismatch");
+        }
+    }
+    if let Some(rlib_crate_hash) = rlib_header.crate_hash {
+        if rlib_crate_hash != paired_metadata.hash {
+            tracing::debug!(
+                event = "rustc_paired_rlib_hash_mismatch",
+                compiler = %compiler.display(),
+                rlib = %rlib.display(),
+                paired_rmeta = %paired_rmeta.display(),
+                "paired rlib crate hash does not match paired rmeta; failing closed"
+            );
+            return Err("paired rlib metadata crate hash mismatch");
+        }
+    }
+    if let Ok(rmeta_digest) = files.lookup_normalized(paired_rmeta) {
+        if let Some(rmeta_header) =
+            cached_embedded_metadata_header(paired_rmeta, rmeta_digest, probe_dir)?
+        {
+            if rlib_header.rustc_version != rmeta_header.rustc_version {
+                return Err("paired rlib metadata compiler version mismatch");
+            }
+            if let (Some(rlib_hash), Some(rmeta_hash)) =
+                (rlib_header.crate_hash, rmeta_header.crate_hash)
+            {
+                if rlib_hash != rmeta_hash {
+                    return Err("paired rlib metadata crate hash mismatch");
+                }
+            }
+        }
+    }
+    Ok(())
+}
 /// resolve the same toolchain as the user compile.
 #[derive(Clone, Copy)]
 pub(super) struct ProbeContext<'a> {

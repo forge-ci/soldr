@@ -14,20 +14,34 @@
 //! - Stages per unit and commits `.fingerprint/<unit>` last so an interrupted
 //!   seed leaves a valid, buildable `target/` directory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
+
+use kernal_api::log::tracing;
 
 use crate::core::SoldrError;
 
-pub(crate) use super::cook_sibling_seed_build_dir::maybe_auto_seed_from_sibling;
+pub(crate) use super::cook_sibling_seed_auto::maybe_auto_seed_from_sibling;
 #[cfg(test)]
-pub(crate) use super::cook_sibling_seed_build_dir::{auto_seed_for_workspace, AutoSeedInputs};
+pub(crate) use super::cook_sibling_seed_auto::{
+    auto_seed_for_workspace, auto_seed_targets_for_workspace, resolve_workspace_root_from_manifest,
+    AutoSeedInputs,
+};
 
 use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
+pub(super) use super::cook_sibling_seed_stage::{
+    acquire_seed_lock, cleanup_stale_staging_dirs, contains_non_target_workspace_bytes_with_finder,
+    stage_and_commit_unit, stage_single_file_from_bytes, unit_contains_sibling_workspace_path,
+    walk_regular_files_tolerant, AtomicSeedCounters, SubsliceFinder, TargetRewrite,
+};
+#[cfg(test)]
+pub(super) use super::cook_sibling_seed_stage::{
+    contains_non_target_workspace_bytes, contains_subslice,
+};
 
 /// Options for seeding a destination worktree target dir from a sibling.
 #[derive(Debug, Clone)]
@@ -63,17 +77,17 @@ pub struct SiblingSeedReport {
 }
 
 #[derive(Debug, Clone)]
-struct UnitCandidate {
+pub(super) struct UnitCandidate {
     /// Unit directory stem matching `.fingerprint/<unit_id>` (e.g. `serde-aaa111`).
-    unit_id: String,
+    pub(super) unit_id: String,
     /// Dep-info file `<deps>/<stem>.d`.
-    dep_info_path: PathBuf,
+    pub(super) dep_info_path: PathBuf,
     /// All sibling artifact files under `deps/` sharing `<stem>.*`.
-    dep_files: Vec<PathBuf>,
+    pub(super) dep_files: Vec<PathBuf>,
     /// Optional `.fingerprint/<unit_id>` directory.
-    fingerprint_dir: Option<PathBuf>,
+    pub(super) fingerprint_dir: Option<PathBuf>,
     /// Optional `build/<unit_id>` directory referenced by dep-info.
-    build_dir: Option<PathBuf>,
+    pub(super) build_dir: Option<PathBuf>,
 }
 
 /// Discover sibling git worktrees for `workspace_root` via `git worktree list --porcelain`.
@@ -139,10 +153,10 @@ pub fn seed_registry_and_git_units_from_sibling(
 /// unit commits so interrupted-seed safety is verified without signals/sleeps.
 fn seed_with_unit_hook<F>(
     opts: &SiblingSeedOptions,
-    mut before_unit_commit: F,
+    before_unit_commit: F,
 ) -> Result<SiblingSeedReport, SoldrError>
 where
-    F: FnMut(&str) -> Result<(), SoldrError>,
+    F: Fn(&str) -> Result<(), SoldrError> + Sync,
 {
     let started = Instant::now();
     let target_triple_str = opts
@@ -187,53 +201,33 @@ where
     };
 
     fs::create_dir_all(&dst_profile)?;
+    // MAT-04: acquire per-profile lock BEFORE cleaning stale staging dirs so
+    // concurrent seeders never delete another lock-holder's active staging dir.
+    let _lock = acquire_seed_lock(&dst_profile)?;
     cleanup_stale_staging_dirs(&dst_profile);
-    let _lock = acquire_seed_lock(&opts.dest_target)?;
+
+    let dest_target_norm = normalize_path(&opts.dest_target);
+    let norm_sib_str = sibling_target_norm.to_string_lossy();
+    let norm_dst_str = dest_target_norm.to_string_lossy();
+    let raw_sib_str = opts.sibling_target.to_string_lossy();
+    let target_rewrite = TargetRewrite::new(&norm_sib_str, &norm_dst_str, &raw_sib_str);
 
     let reflink_supported = AtomicBool::new(true);
     let mut report = SiblingSeedReport::default();
 
-    for dep_info_path in dep_files {
-        let sources = parse_dep_info_sources(&dep_info_path)?;
-        if sources.is_empty()
-            || !all_sources_are_registry_or_git(
-                &sources,
-                &dest_cargo_home_norm,
-                &sibling_target_norm,
-                &sibling_ws_norm,
-            )
-        {
-            report.units_skipped_first_party += 1;
-            continue;
-        }
-        let Some(candidate) = build_unit_candidate(&src_profile, &dep_info_path, &sources)? else {
-            continue;
-        };
-        if dst_profile
-            .join(".fingerprint")
-            .join(&candidate.unit_id)
-            .is_dir()
-        {
-            report.units_skipped_existing += 1;
-            continue;
-        }
-        if unit_contains_sibling_workspace_path(&candidate, &sibling_ws_norm, &sibling_target_norm)?
-        {
-            report.units_skipped_path_leak += 1;
-            continue;
-        }
-
-        stage_and_commit_unit(
-            &candidate,
+    if !dep_files.is_empty() {
+        seed_legacy_deps_units(
+            dep_files,
             &src_profile,
             &dst_profile,
-            &opts.sibling_target,
-            &opts.dest_target,
+            &sibling_ws_norm,
+            &sibling_target_norm,
+            &dest_cargo_home_norm,
+            &target_rewrite,
             &reflink_supported,
             &mut report,
-            &mut before_unit_commit,
+            &before_unit_commit,
         )?;
-        report.units_seeded += 1;
     }
 
     if has_new_build_dir {
@@ -244,14 +238,148 @@ where
             &sibling_ws_norm,
             &sibling_target_norm,
             &dest_cargo_home_norm,
+            &target_rewrite,
             &reflink_supported,
             &mut report,
-            &mut before_unit_commit,
+            &before_unit_commit,
         )?;
     }
 
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "legacy deps seeding threads profile dirs, normalized paths, rewrite config, and hook"
+)]
+fn seed_legacy_deps_units<F>(
+    dep_files: Vec<PathBuf>,
+    src_profile: &Path,
+    dst_profile: &Path,
+    sibling_ws_norm: &Path,
+    sibling_target_norm: &Path,
+    dest_cargo_home_norm: &Path,
+    target_rewrite: &TargetRewrite<'_>,
+    reflink_supported: &AtomicBool,
+    report: &mut SiblingSeedReport,
+    before_unit_commit: &F,
+) -> Result<(), SoldrError>
+where
+    F: Fn(&str) -> Result<(), SoldrError>,
+{
+    let ws_bytes = sibling_ws_norm.to_string_lossy().into_owned().into_bytes();
+    let target_bytes = sibling_target_norm
+        .to_string_lossy()
+        .into_owned()
+        .into_bytes();
+    let ws_finder = SubsliceFinder::new(&ws_bytes);
+    let shared_stage =
+        kernal_api::fs::TemporaryDirectory::in_directory(dst_profile, ".soldr-seed-stage-")?;
+    let mut dir_cache: HashMap<PathBuf, PathBuf> = HashMap::new();
+
+    for (unit_idx, dep_info_path) in dep_files.into_iter().enumerate() {
+        let unit_stage = shared_stage.path().join(format!("legacy-{unit_idx}"));
+        seed_one_legacy_dep_unit(
+            &dep_info_path,
+            src_profile,
+            dst_profile,
+            &unit_stage,
+            sibling_ws_norm,
+            sibling_target_norm,
+            dest_cargo_home_norm,
+            &ws_finder,
+            &target_bytes,
+            target_rewrite,
+            reflink_supported,
+            &mut dir_cache,
+            report,
+            before_unit_commit,
+        )?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single legacy unit seeding threads paths, cached finder/dirs, rewrite config, and hook"
+)]
+fn seed_one_legacy_dep_unit<F>(
+    dep_info_path: &Path,
+    src_profile: &Path,
+    dst_profile: &Path,
+    unit_stage: &Path,
+    sibling_ws_norm: &Path,
+    sibling_target_norm: &Path,
+    dest_cargo_home_norm: &Path,
+    ws_finder: &SubsliceFinder<'_>,
+    target_bytes: &[u8],
+    target_rewrite: &TargetRewrite<'_>,
+    reflink_supported: &AtomicBool,
+    dir_cache: &mut HashMap<PathBuf, PathBuf>,
+    report: &mut SiblingSeedReport,
+    before_unit_commit: &F,
+) -> Result<(), SoldrError>
+where
+    F: Fn(&str) -> Result<(), SoldrError>,
+{
+    let sources = match parse_dep_info_sources(dep_info_path) {
+        Ok(sources) => sources,
+        Err(err) if is_not_found_err(&err) => {
+            tracing::debug!(dep = %dep_info_path.display(), "skipping vanished sibling dep-info");
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    if sources.is_empty()
+        || !all_sources_are_registry_or_git_cached(
+            &sources,
+            dest_cargo_home_norm,
+            sibling_target_norm,
+            sibling_ws_norm,
+            dir_cache,
+        )
+    {
+        report.units_skipped_first_party += 1;
+        return Ok(());
+    }
+    let candidate = match build_unit_candidate(src_profile, dep_info_path, &sources) {
+        Ok(Some(candidate)) => candidate,
+        Ok(None) => return Ok(()),
+        Err(err) if is_not_found_err(&err) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if dst_profile
+        .join(".fingerprint")
+        .join(&candidate.unit_id)
+        .is_dir()
+    {
+        report.units_skipped_existing += 1;
+        return Ok(());
+    }
+    match unit_contains_sibling_workspace_path(&candidate, ws_finder, target_bytes) {
+        Ok(true) => {
+            report.units_skipped_path_leak += 1;
+            return Ok(());
+        }
+        Ok(false) => {}
+        Err(err) if is_not_found_err(&err) => return Ok(()),
+        Err(err) => return Err(err),
+    }
+
+    if stage_and_commit_unit(
+        &candidate,
+        src_profile,
+        dst_profile,
+        unit_stage,
+        target_rewrite,
+        reflink_supported,
+        report,
+        before_unit_commit,
+    )? {
+        report.units_seeded += 1;
+    }
+    Ok(())
 }
 
 /// CLI entrypoint for `soldr cook --from <sibling>`.
@@ -326,8 +454,26 @@ pub(super) fn resolve_profile_dir(
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "path component normalization"
+)]
+fn lexically_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 pub(super) fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    fs::canonicalize(path).unwrap_or_else(|_| lexically_normalize_path(path))
 }
 
 fn collect_dep_info_files(deps_dir: &Path) -> Result<Vec<PathBuf>, SoldrError> {
@@ -403,7 +549,11 @@ fn split_escaped_paths(rhs: &str) -> Vec<String> {
     out
 }
 
-fn infer_cargo_home_from_source(path: &Path) -> Option<PathBuf> {
+pub(super) fn is_not_found_err(err: &SoldrError) -> bool {
+    matches!(err, SoldrError::Io(io_err) if io_err.kind() == io::ErrorKind::NotFound)
+}
+
+pub(super) fn infer_cargo_home_raw(path: &Path) -> Option<String> {
     let raw = path.to_string_lossy();
     for marker in [
         "/registry/src/",
@@ -413,25 +563,47 @@ fn infer_cargo_home_from_source(path: &Path) -> Option<PathBuf> {
     ] {
         if let Some(idx) = raw.find(marker) {
             if idx > 0 {
-                return Some(normalize_path(Path::new(&raw[..idx])));
+                return Some(raw[..idx].to_owned());
             }
         }
     }
     None
 }
 
+fn infer_cargo_home_from_source_cached(
+    path: &Path,
+    dir_cache: &mut HashMap<PathBuf, PathBuf>,
+) -> Option<PathBuf> {
+    let raw = infer_cargo_home_raw(path)?;
+    let raw_path = PathBuf::from(raw);
+    if let Some(cached) = dir_cache.get(&raw_path) {
+        return Some(cached.clone());
+    }
+    let norm = normalize_path(&raw_path);
+    dir_cache.insert(raw_path, norm.clone());
+    Some(norm)
+}
+
 pub(super) fn collect_detected_cargo_homes(
     dep_files: &[PathBuf],
 ) -> Result<BTreeSet<PathBuf>, SoldrError> {
-    let mut homes = BTreeSet::new();
+    let mut raw_homes = BTreeSet::new();
     for dep in dep_files {
-        for src in parse_dep_info_sources(dep)? {
-            if let Some(home) = infer_cargo_home_from_source(&src) {
-                homes.insert(home);
+        let sources = match parse_dep_info_sources(dep) {
+            Ok(sources) => sources,
+            Err(err) if is_not_found_err(&err) => continue,
+            Err(err) => return Err(err),
+        };
+        for src in &sources {
+            if let Some(raw) = infer_cargo_home_raw(src) {
+                raw_homes.insert(raw);
             }
         }
     }
-    Ok(homes)
+    Ok(raw_homes
+        .into_iter()
+        .map(|raw| normalize_path(Path::new(&raw)))
+        .collect())
 }
 
 pub(super) fn verify_cargo_home_identity(
@@ -461,17 +633,51 @@ pub(super) fn verify_cargo_home_identity(
     Ok(())
 }
 
-pub(super) fn all_sources_are_registry_or_git(
+fn normalize_path_with_dir_cache(
+    path: &Path,
+    dir_cache: &mut HashMap<PathBuf, PathBuf>,
+) -> PathBuf {
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        if !parent.as_os_str().is_empty()
+            && !path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            if let Some(cached_parent) = dir_cache.get(parent) {
+                return cached_parent.join(file_name);
+            }
+            let norm_parent = normalize_path(parent);
+            let joined = norm_parent.join(file_name);
+            dir_cache.insert(parent.to_path_buf(), norm_parent);
+            return joined;
+        }
+    }
+    normalize_path(path)
+}
+
+pub(super) fn all_sources_are_registry_or_git_cached(
     sources: &[PathBuf],
     dest_cargo_home_norm: &Path,
     sibling_target_norm: &Path,
     sibling_ws_norm: &Path,
+    dir_cache: &mut HashMap<PathBuf, PathBuf>,
 ) -> bool {
     let mut saw_cargo_home_source = false;
     for src in sources {
-        let norm = normalize_path(src);
+        // MAT-05 lexical fast-path: skip fs::canonicalize() for normal paths
+        // already matching normalized CARGO_HOME or sibling target prefixes.
+        let has_parent_dir = src.components().any(|c| matches!(c, Component::ParentDir));
+        if !has_parent_dir {
+            if src.starts_with(dest_cargo_home_norm) {
+                saw_cargo_home_source = true;
+                continue;
+            }
+            if src.starts_with(sibling_target_norm) {
+                continue;
+            }
+        }
+        let norm = normalize_path_with_dir_cache(src, dir_cache);
         let in_cargo_home = norm.starts_with(dest_cargo_home_norm)
-            || infer_cargo_home_from_source(&norm).as_deref() == Some(dest_cargo_home_norm);
+            || infer_cargo_home_from_source_cached(&norm, dir_cache).as_deref()
+                == Some(dest_cargo_home_norm);
         if in_cargo_home {
             saw_cargo_home_source = true;
             continue;
@@ -485,6 +691,23 @@ pub(super) fn all_sources_are_registry_or_git(
         return false;
     }
     saw_cargo_home_source
+}
+
+#[cfg(test)]
+pub(super) fn all_sources_are_registry_or_git(
+    sources: &[PathBuf],
+    dest_cargo_home_norm: &Path,
+    sibling_target_norm: &Path,
+    sibling_ws_norm: &Path,
+) -> bool {
+    let mut dir_cache = HashMap::new();
+    all_sources_are_registry_or_git_cached(
+        sources,
+        dest_cargo_home_norm,
+        sibling_target_norm,
+        sibling_ws_norm,
+        &mut dir_cache,
+    )
 }
 
 fn unit_id_from_dep_stem(stem: &str) -> String {
@@ -542,289 +765,6 @@ fn build_unit_candidate(
         fingerprint_dir,
         build_dir,
     }))
-}
-
-fn unit_contains_sibling_workspace_path(
-    candidate: &UnitCandidate,
-    sibling_ws_norm: &Path,
-    sibling_target_norm: &Path,
-) -> Result<bool, SoldrError> {
-    let ws_bytes = sibling_ws_norm.to_string_lossy().into_owned().into_bytes();
-    let target_bytes = sibling_target_norm
-        .to_string_lossy()
-        .into_owned()
-        .into_bytes();
-    if ws_bytes.is_empty() {
-        return Ok(false);
-    }
-
-    for file in &candidate.dep_files {
-        if file == &candidate.dep_info_path {
-            // Dep-info files may reference sibling_target/build/<unit>/out/...
-            // which we rewrite; reject only if they contain a non-target sibling ws path.
-            let bytes = fs::read(file)?;
-            if contains_non_target_workspace_bytes(&bytes, &ws_bytes, &target_bytes) {
-                return Ok(true);
-            }
-            continue;
-        }
-        // Binary artifacts (.rlib, .rmeta, .so, .dll, etc.) must NEVER contain
-        // the sibling checkout path at all.
-        let bytes = fs::read(file)?;
-        if contains_subslice(&bytes, &ws_bytes) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-pub(super) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-pub(super) fn contains_non_target_workspace_bytes(
-    haystack: &[u8],
-    ws: &[u8],
-    target: &[u8],
-) -> bool {
-    if ws.is_empty() || ws.len() > haystack.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i + ws.len() <= haystack.len() {
-        if &haystack[i..i + ws.len()] == ws {
-            let is_target = !target.is_empty()
-                && i + target.len() <= haystack.len()
-                && &haystack[i..i + target.len()] == target;
-            if !is_target {
-                return true;
-            }
-            i += target.len();
-        } else {
-            i += 1;
-        }
-    }
-    false
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "sibling seed staging threads candidate, paths, lock, and commit callback"
-)]
-fn stage_and_commit_unit<F>(
-    candidate: &UnitCandidate,
-    src_profile: &Path,
-    dst_profile: &Path,
-    sibling_target: &Path,
-    dest_target: &Path,
-    reflink_supported: &AtomicBool,
-    report: &mut SiblingSeedReport,
-    before_unit_commit: &mut F,
-) -> Result<(), SoldrError>
-where
-    F: FnMut(&str) -> Result<(), SoldrError>,
-{
-    let stage =
-        kernal_api::fs::TemporaryDirectory::in_directory(dst_profile, ".soldr-seed-stage-")?;
-    let mut staged_moves: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let mut staged_fp_dir: Option<(PathBuf, PathBuf)> = None;
-
-    let sib_target_str = sibling_target.to_string_lossy();
-    let dst_target_str = dest_target.to_string_lossy();
-
-    // 1. Stage deps/ files
-    for src_file in &candidate.dep_files {
-        let rel = src_file
-            .strip_prefix(src_profile)
-            .map_err(|e| SoldrError::Other(e.to_string()))?;
-        let staged_path = stage.path().join(rel);
-        let final_path = dst_profile.join(rel);
-        let rewrite = src_file == &candidate.dep_info_path;
-        stage_single_file(
-            src_file,
-            &staged_path,
-            rewrite,
-            &sib_target_str,
-            &dst_target_str,
-            reflink_supported,
-            report,
-        )?;
-        staged_moves.insert(staged_path, final_path);
-    }
-
-    // 2. Stage build/<unit_id>/ files if present
-    if let Some(src_build_dir) = &candidate.build_dir {
-        for src_file in walk_regular_files(src_build_dir)? {
-            let rel = src_file
-                .strip_prefix(src_profile)
-                .map_err(|e| SoldrError::Other(e.to_string()))?;
-            let staged_path = stage.path().join(rel);
-            let final_path = dst_profile.join(rel);
-            let name = src_file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let rewrite = matches!(name, "root-output" | "output");
-            stage_single_file(
-                &src_file,
-                &staged_path,
-                rewrite,
-                &sib_target_str,
-                &dst_target_str,
-                reflink_supported,
-                report,
-            )?;
-            staged_moves.insert(staged_path, final_path);
-        }
-    }
-
-    // 3. Stage .fingerprint/<unit_id>/ directory (committed LAST for crash safety)
-    if let Some(src_fp_dir) = &candidate.fingerprint_dir {
-        let rel_dir = src_fp_dir
-            .strip_prefix(src_profile)
-            .map_err(|e| SoldrError::Other(e.to_string()))?;
-        let staged_dir = stage.path().join(rel_dir);
-        fs::create_dir_all(&staged_dir)?;
-        for src_file in walk_regular_files(src_fp_dir)? {
-            let rel = src_file
-                .strip_prefix(src_profile)
-                .map_err(|e| SoldrError::Other(e.to_string()))?;
-            let staged_path = stage.path().join(rel);
-            stage_single_file(
-                &src_file,
-                &staged_path,
-                false,
-                &sib_target_str,
-                &dst_target_str,
-                reflink_supported,
-                report,
-            )?;
-        }
-        staged_fp_dir = Some((staged_dir, dst_profile.join(rel_dir)));
-    }
-
-    // Hook fires AFTER staging and BEFORE moving any file into dest_profile.
-    // Dropping `stage` on error leaves dest_profile completely untouched for this unit.
-    before_unit_commit(&candidate.unit_id)?;
-
-    for (src, dst) in staged_moves {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(&src, &dst)?;
-    }
-    if let Some((src_dir, dst_dir)) = staged_fp_dir {
-        if let Some(parent) = dst_dir.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(&src_dir, &dst_dir)?;
-    }
-    Ok(())
-}
-
-pub(super) fn stage_single_file(
-    src: &Path,
-    dst: &Path,
-    rewrite_target_prefix: bool,
-    sib_target: &str,
-    dst_target: &str,
-    reflink_supported: &AtomicBool,
-    report: &mut SiblingSeedReport,
-) -> Result<(), SoldrError> {
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let meta = fs::metadata(src)?;
-    let src_mode = soldr_platform::fs::permissions::mode(src);
-    let src_mtime = meta
-        .modified()
-        .ok()
-        .map(zccache::core::mtime::FileTime::from_system_time);
-
-    let mut copied_via_rewrite = false;
-    if rewrite_target_prefix {
-        if let Ok(text) = fs::read_to_string(src) {
-            if text.contains(sib_target) {
-                let rewritten = text.replace(sib_target, dst_target);
-                fs::write(dst, rewritten.as_bytes())?;
-                report.files_copied += 1;
-                copied_via_rewrite = true;
-            }
-        }
-    }
-
-    if !copied_via_rewrite {
-        let did_reflink = if reflink_supported.load(Ordering::Relaxed) {
-            match soldr_platform::fs::reflink::reflink_file(src, dst) {
-                Ok(()) => {
-                    report.files_reflinked += 1;
-                    true
-                }
-                Err(_) => {
-                    reflink_supported.store(false, Ordering::Relaxed);
-                    false
-                }
-            }
-        } else {
-            false
-        };
-        if !did_reflink {
-            fs::copy(src, dst)?;
-            report.files_copied += 1;
-        }
-    }
-
-    let writable_mode = src_mode.map(|bits| (bits & 0o777) | 0o200);
-    soldr_platform::fs::permissions::restore_mode(dst, writable_mode)?;
-    if let Some(mtime) = src_mtime {
-        zccache::core::mtime::stamp_mtime(dst, mtime)?;
-    }
-    report.files_materialized += 1;
-    Ok(())
-}
-
-pub(super) fn walk_regular_files(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let ft = entry.file_type()?;
-            if ft.is_dir() {
-                dirs.push(entry.path());
-            } else if ft.is_file() {
-                files.push(entry.path());
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
-fn cleanup_stale_staging_dirs(dst_profile: &Path) {
-    let Ok(entries) = fs::read_dir(dst_profile) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with(".soldr-seed-stage-") && entry.path().is_dir() {
-            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&entry.path());
-        }
-    }
-}
-
-fn acquire_seed_lock(dest_target: &Path) -> Result<fs::File, SoldrError> {
-    fs::create_dir_all(dest_target)?;
-    let lock_path = dest_target.join(".soldr-sibling-seed.lock");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)?;
-    crate::platform::wait::lock_exclusive_for(&file, crate::platform::wait::SHORT_LOCK)
-        .map_err(|err| SoldrError::Other(format!("lock {}: {err}", lock_path.display())))?;
-    Ok(file)
 }
 
 #[cfg(test)]

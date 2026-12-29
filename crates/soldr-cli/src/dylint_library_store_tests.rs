@@ -46,7 +46,7 @@ fn package(root: &Path, name: &str, version: &str, dependencies: &str) {
     std::fs::write(root.join("src/lib.rs"), "// fixture\n").unwrap();
 }
 
-fn workspace(root: &Path) {
+pub(super) fn workspace(root: &Path) {
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"dylints/one\", \"lint-dep\", \"other\", \"leaf\"]\nresolver = \"2\"\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n"
@@ -772,7 +772,7 @@ fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
     seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
 
     let canonical_store = store.canonicalize().unwrap();
-    let expected_canonical = canonical_store.join("ban_dirs_home_dir");
+    let expected_canonical = canonical_store.join(SHARED_TARGET_DIR);
 
     // Worktree A (`--target-dir <path>`): creates canonical dir + relative link.
     let args_a = vec![
@@ -797,7 +797,7 @@ fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
     ));
     assert_eq!(
         std::fs::read_link(&link_a).unwrap(),
-        Path::new("ban_dirs_home_dir"),
+        Path::new(SHARED_TARGET_DIR),
         "alias must use a relative link inside the closure"
     );
 
@@ -826,7 +826,7 @@ fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
         .expect("re-run on already-linked variant must stay canonical");
     assert_eq!(rewritten_a_again, rewritten_a);
 
-    // Hyphenated crate name (`my-lint-<16-hex>` -> `my-lint`).
+    // Hyphenated crate name (`my-lint-<16-hex>` -> `shared`).
     let args_hyphen = vec![
         "build".to_string(),
         "--target-dir".to_string(),
@@ -837,10 +837,7 @@ fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
     ];
     let rewritten_hyphen = prepare_nested_library_target_args(&paths, &args_hyphen, true)
         .expect("hyphenated crate name must alias cleanly");
-    assert_eq!(
-        rewritten_hyphen[2],
-        canonical_store.join("my-lint").to_string_lossy()
-    );
+    assert_eq!(rewritten_hyphen[2], expected_canonical.to_string_lossy());
 }
 
 /// soldr#5243: non-closure target dirs, non-build subcommands, calls outside an
@@ -904,12 +901,12 @@ fn nested_library_build_rejects_unrelated_targets_and_escaping_canonical_links()
         "outside Dylint scope must not alias --target-dir"
     );
 
-    // A symlinked canonical `<closure>/<crate>` pointing outside the closure must be rejected.
+    // A symlinked canonical `<closure>/shared` pointing outside the closure must be rejected.
     let outside = tmp.path().join("outside-canonical");
     std::fs::create_dir_all(&outside).unwrap();
     let sentinel = outside.join("sentinel.txt");
     std::fs::write(&sentinel, b"keep").unwrap();
-    let linked_canonical = canonical_store.join("escaped_lint");
+    let linked_canonical = canonical_store.join(SHARED_TARGET_DIR);
     if crate::platform::fs::links::create(&outside.to_string_lossy(), &linked_canonical, true)
         .is_ok()
     {
@@ -935,10 +932,10 @@ fn nested_library_build_rejects_unrelated_targets_and_escaping_canonical_links()
     }
 }
 
-/// soldr#5243 follow-up: idle pre-existing real `<closure>/<crate>-<16-hex>/`
-/// directories are promoted to `<closure>/<crate>/` (scrubbing stale
+/// soldr#5243 + LINT-04 (#5767): idle pre-existing real `<closure>/<crate>-<16-hex>/`
+/// directories are promoted to `<closure>/shared/` (scrubbing stale
 /// `run-build-script-*` fingerprints) when absent, or retired in place when
-/// `<closure>/<crate>/` already exists, and replaced by relative symlinks.
+/// `<closure>/shared/` already exists, and replaced by relative symlinks.
 #[test]
 fn nested_library_build_promotes_and_retires_idle_real_variants() {
     let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
@@ -955,7 +952,7 @@ fn nested_library_build_promotes_and_retires_idle_real_variants() {
     }
     seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
     let canonical_store = store.canonicalize().unwrap();
-    let canonical_dir = canonical_store.join("ban_dirs_home_dir");
+    let canonical_dir = canonical_store.join(SHARED_TARGET_DIR);
 
     // Case A: promote idle real variant when canonical dir does not exist yet.
     let v1 = canonical_store.join("ban_dirs_home_dir-1111111111111111");
@@ -996,7 +993,7 @@ fn nested_library_build_promotes_and_retires_idle_real_variants() {
     );
     assert_eq!(
         std::fs::read_link(&v1).unwrap(),
-        Path::new("ban_dirs_home_dir")
+        Path::new(SHARED_TARGET_DIR)
     );
 
     // Case B: retire idle duplicate real variant when canonical dir already exists.
@@ -1017,7 +1014,7 @@ fn nested_library_build_promotes_and_retires_idle_real_variants() {
     assert_eq!(rewritten_v2[2], canonical_dir.to_string_lossy());
     assert_eq!(
         std::fs::read_link(&v2).unwrap(),
-        Path::new("ban_dirs_home_dir")
+        Path::new(SHARED_TARGET_DIR)
     );
     assert_eq!(
         std::fs::read(canonical_dir.join("release/libban_dirs_home_dir.so")).unwrap(),
@@ -1082,8 +1079,8 @@ fn nested_library_build_skips_active_variant_and_self_heals_internal_canonical_l
         &std::fs::symlink_metadata(&active_dir).unwrap()
     ));
 
-    // Broken internal symlink at `<closure>/<crate>` self-heals into a real canonical dir.
-    let broken_canonical = canonical_store.join("healed_lint");
+    // Broken internal symlink at `<closure>/shared` self-heals into a real canonical dir.
+    let broken_canonical = canonical_store.join(SHARED_TARGET_DIR);
     crate::platform::fs::links::create("missing_internal", &broken_canonical, true).unwrap();
     let args_healed = vec![
         "build".to_string(),
@@ -1100,14 +1097,15 @@ fn nested_library_build_skips_active_variant_and_self_heals_internal_canonical_l
     assert!(healed_meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&healed_meta));
     assert_eq!(
         std::fs::read_link(canonical_store.join("healed_lint-4444444444444444")).unwrap(),
-        Path::new("healed_lint")
+        Path::new(SHARED_TARGET_DIR)
     );
 
-    // Live internal-only symlink at `<closure>/<crate>` is unlinked without deleting its target.
+    // Live internal-only symlink at `<closure>/shared` is unlinked without deleting its target.
+    std::fs::remove_dir(&broken_canonical).unwrap();
     let internal_target = canonical_store.join("donor_dir");
     std::fs::create_dir_all(&internal_target).unwrap();
     std::fs::write(internal_target.join("keep.txt"), b"intact").unwrap();
-    let internal_canonical = canonical_store.join("internal_lint");
+    let internal_canonical = canonical_store.join(SHARED_TARGET_DIR);
     crate::platform::fs::links::create("donor_dir", &internal_canonical, true).unwrap();
     let args_internal = vec![
         "build".to_string(),
@@ -1181,7 +1179,7 @@ fn scrub_promoted_fingerprints_never_follows_symlinks() {
     ];
     let rewritten = prepare_nested_library_target_args(&paths, &args_scrub, true)
         .expect("idle real variant must promote cleanly");
-    let canonical_dir = canonical_store.join("safe_scrub");
+    let canonical_dir = canonical_store.join(SHARED_TARGET_DIR);
     assert_eq!(rewritten[2], canonical_dir.to_string_lossy());
     assert!(
         !canonical_dir
@@ -1302,7 +1300,7 @@ fn sanitize_canonical_dir_rejects_multihop_escape_and_loops() {
     std::fs::create_dir_all(&external_dir).unwrap();
     let hop = canonical_store.join("hop");
     crate::platform::fs::links::create(&external_dir.to_string_lossy(), &hop, true).unwrap();
-    let multihop_canonical = canonical_store.join("multihop_lint");
+    let multihop_canonical = canonical_store.join(SHARED_TARGET_DIR);
     crate::platform::fs::links::create("hop/missing", &multihop_canonical, true).unwrap();
     let args_multihop = vec![
         "build".to_string(),
@@ -1324,9 +1322,10 @@ fn sanitize_canonical_dir_rejects_multihop_escape_and_loops() {
         "rejected multi-hop escaping symlink must remain untouched"
     );
 
+    crate::platform::fs::links::remove(&multihop_canonical).unwrap();
     crate::platform::fs::links::create("loop_b", &canonical_store.join("loop_a"), true).unwrap();
     crate::platform::fs::links::create("loop_a", &canonical_store.join("loop_b"), true).unwrap();
-    let loop_canonical = canonical_store.join("loop_lint");
+    let loop_canonical = canonical_store.join(SHARED_TARGET_DIR);
     crate::platform::fs::links::create("loop_a", &loop_canonical, true).unwrap();
     let args_loop = vec![
         "build".to_string(),
@@ -1385,7 +1384,7 @@ fn a_failed_prune_does_not_stop_sharing() {
     let root = tmp.path().join("ws");
     workspace(&root);
     let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
-    for index in 0..6 {
+    for index in 0..(DEFAULT_STORE_KEEP as i64 + 2) {
         let key = paths.root.join(format!("dylint/libraries/key-{index}"));
         std::fs::create_dir_all(&key).unwrap();
         std::fs::write(key.join(".last-used"), []).unwrap();

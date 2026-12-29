@@ -964,3 +964,171 @@ fn width_only_splits_verdicts_with_rendered_diagnostics() {
     assert_eq!(unset.lookup(&rendered), Some(&2));
     assert_eq!(narrow.lookup(&rendered), None);
 }
+
+/// `T1-2`: `check_metadata_compat_key_with_root` normalizes transitive
+/// `__zccache_rust_library__:` extern names to their crate stem, stripping
+/// Cargo's `-<extra-filename>.<ext>` suffix and any trailing `:<hash>`.
+#[test]
+fn check_metadata_compat_normalizes_transitive_rust_library_extern_names() {
+    let mut check = make_rustc_context("/wt/src/lib.rs", "2021");
+    check.emit_types = vec!["dep-info".to_string(), "metadata".to_string()];
+    check.extern_crates = vec![
+        ("dep".into(), "/target/check/libdep-check1111111111.rmeta".into()),
+        (
+            "__zccache_rust_library__:libtrans_dep-check2222222222.rmeta:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            "/target/check/libtrans_dep-check2222222222.rmeta".into(),
+        ),
+    ];
+
+    let mut build = check.clone();
+    build.emit_types = vec![
+        "dep-info".to_string(),
+        "metadata".to_string(),
+        "link".to_string(),
+    ];
+    build.extern_crates = vec![
+        (
+            "dep".into(),
+            "/target/build/libdep-build9999999999.rlib".into(),
+        ),
+        (
+            "__zccache_rust_library__:libtrans_dep-build8888888888.rlib".into(),
+            "/target/build/libtrans_dep-build8888888888.rlib".into(),
+        ),
+    ];
+
+    assert_eq!(
+        check.check_metadata_compat_key_with_root(Some(Path::new("/wt"))),
+        build.check_metadata_compat_key_with_root(Some(Path::new("/wt"))),
+        "transitive __zccache_rust_library__ names must normalize to crate stem"
+    );
+
+    let mut different_crate = build.clone();
+    different_crate.extern_crates[1].0 =
+        "__zccache_rust_library__:libother_dep-build8888888888.rlib".into();
+    assert_ne!(
+        check.check_metadata_compat_key_with_root(Some(Path::new("/wt"))),
+        different_crate.check_metadata_compat_key_with_root(Some(Path::new("/wt"))),
+        "distinct transitive crate stems must keep distinct compat keys"
+    );
+}
+
+/// `T1-4`: `compute_rustc_artifact_key_with_root` normalizes Cargo `OUT_DIR`
+/// include paths across `target/debug`, `target/lint-targets/<lane>`, and
+/// external target dirs.
+#[test]
+fn rustc_artifact_key_normalizes_cargo_out_dir_includes_across_target_dirs() {
+    let ctx = make_rustc_context("/wt-a/src/lib.rs", "2021");
+    let ck = ctx.context_key_with_root(Some(Path::new("/wt-a")));
+    let src_hash = zccache_hash::hash_bytes(b"include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));");
+    let gen_hash = zccache_hash::hash_bytes(b"pub const X: u32 = 42;");
+
+    let key_for = |root: &str, out_file: &str| {
+        compute_rustc_artifact_key_with_root(
+            &ck,
+            &mut [
+                (NormalizedPath::from(format!("{root}/src/lib.rs")), src_hash),
+                (NormalizedPath::from(out_file), gen_hash),
+            ],
+            &mut Vec::new(),
+            Some(Path::new(root)),
+        )
+    };
+
+    let in_tree_debug = key_for(
+        "/wt-a",
+        "/wt-a/target/debug/build/demo/0123456789abcdef/out/gen.rs",
+    );
+    let in_tree_lint_lane = key_for(
+        "/wt-a",
+        "/wt-a/target/lint-targets/clippy-linux/debug/build/demo/0123456789abcdef/out/gen.rs",
+    );
+    let external_a = key_for(
+        "/wt-a",
+        "/ext-a/debug/build/demo/0123456789abcdef/out/gen.rs",
+    );
+    let external_b = key_for(
+        "/wt-b",
+        "/ext-b/debug/build/demo/0123456789abcdef/out/gen.rs",
+    );
+
+    assert_eq!(in_tree_debug, in_tree_lint_lane);
+    assert_eq!(in_tree_debug, external_a);
+    assert_eq!(external_a, external_b);
+}
+
+/// `T1-6`: `CARGO_BIN_EXE_*`, `CARGO_BIN_FILE_*`, `CARGO_CDYLIB_FILE_*`,
+/// `CARGO_STATICLIB_FILE_*`, and `CARGO_TARGET_*_RUNNER` must not split
+/// non-plain rustc (`clippy-driver`) keys across worktrees.
+#[test]
+fn clippy_integration_test_ignores_volatile_cargo_bin_and_runner_env_vars() {
+    let parsed_a = parse_rustc_args(
+        &[
+            "--emit=dep-info,metadata".to_string(),
+            "/wt-a/tests/integration.rs".to_string(),
+        ],
+        Path::new("/wt-a"),
+    );
+    let parsed_b = parse_rustc_args(
+        &[
+            "--emit=dep-info,metadata".to_string(),
+            "/wt-b/tests/integration.rs".to_string(),
+        ],
+        Path::new("/wt-b"),
+    );
+    let env_for = |wt: &str| {
+        vec![
+            ("CARGO_PKG_NAME".to_string(), "demo".to_string()),
+            (
+                "CARGO_BIN_EXE_soldr".to_string(),
+                format!("{wt}/target/debug/soldr"),
+            ),
+            (
+                "CARGO_BIN_FILE_TOOL_tool".to_string(),
+                format!("{wt}/target/debug/tool"),
+            ),
+            (
+                "CARGO_CDYLIB_FILE_LIB_lib".to_string(),
+                format!("{wt}/target/debug/libdemo.so"),
+            ),
+            (
+                "CARGO_STATICLIB_FILE_LIB_lib".to_string(),
+                format!("{wt}/target/debug/libdemo.a"),
+            ),
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER".to_string(),
+                format!("{wt}/runner"),
+            ),
+        ]
+    };
+    let key_a = RustcCompileContext::from_parsed_args_with_driver(
+        &parsed_a,
+        &env_for("/wt-a"),
+        test_compiler_hash(),
+        false,
+    )
+    .context_key_with_root(Some(Path::new("/wt-a")));
+    let key_b = RustcCompileContext::from_parsed_args_with_driver(
+        &parsed_b,
+        &env_for("/wt-b"),
+        test_compiler_hash(),
+        false,
+    )
+    .context_key_with_root(Some(Path::new("/wt-b")));
+    assert_eq!(key_a, key_b);
+}
+
+/// `T1-7`: `--remap-path-prefix` splits on the last `=` (`rsplit_once`),
+/// matching rustc when a checkout path itself contains `=`.
+#[test]
+fn remap_path_prefix_handles_equals_sign_in_checkout_path() {
+    let mut ctx_a = make_rustc_context("/tmp/wt=1/src/lib.rs", "2021");
+    ctx_a.remap_path_prefixes = vec!["/tmp/wt=1=.".to_string()];
+    let mut ctx_b = make_rustc_context("/tmp/wt=2/src/lib.rs", "2021");
+    ctx_b.remap_path_prefixes = vec!["/tmp/wt=2=.".to_string()];
+
+    assert_eq!(
+        ctx_a.context_key_with_root(Some(Path::new("/tmp/wt=1"))),
+        ctx_b.context_key_with_root(Some(Path::new("/tmp/wt=2"))),
+    );
+}

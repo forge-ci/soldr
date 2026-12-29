@@ -64,28 +64,74 @@ struct LibrarySourceIdentity {
 }
 
 /// Reconcile every declared lint library's target directories inside `store`
-/// before a publishing (`!skip_build`) Dylint invocation runs.
+/// before a publishing (`!skip_build`) Dylint invocation runs, returning
+/// pending post-build freshness stamps for invalidated or not-yet-created
+/// target directories (LINT-03, LINT-04, LINT-06 / soldr#5767).
 pub(super) fn reconcile_store_libraries(
     store: &Path,
     libraries: &[PathBuf],
     channel: &str,
     host_triple: &str,
-) {
+) -> Vec<PendingFreshnessStamp> {
+    let channel = super::normalize_store_channel(channel, host_triple);
+    let shared_dir = store.join(super::SHARED_TARGET_DIR);
     let legacy_dir = store.join(format!("{channel}-{host_triple}"));
+    let real_variant_dirs: Vec<PathBuf> = std::fs::read_dir(store)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            is_real_dir(path)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(crate::cache_lib::dylint_libraries_gc::variant_crate_name)
+                    .is_some()
+        })
+        .collect();
+
+    let mut pending = Vec::new();
     for library_dir in libraries {
         let Some(identity) = compute_source_identity(library_dir) else {
             continue;
         };
         let mut candidates = BTreeSet::new();
+        candidates.insert(shared_dir.clone());
         candidates.insert(store.join(&identity.root.pkg_name));
         candidates.insert(store.join(&identity.root.lib_name));
         candidates.insert(legacy_dir.clone());
+        for variant_dir in &real_variant_dirs {
+            if let Some(crate_name) = variant_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::cache_lib::dylint_libraries_gc::variant_crate_name)
+            {
+                let norm = crate_name.replace('-', "_");
+                if norm == identity.root.pkg_name.replace('-', "_")
+                    || norm == identity.root.lib_name.replace('-', "_")
+                {
+                    candidates.insert(variant_dir.clone());
+                }
+            }
+        }
         for target_dir in candidates {
-            if is_real_dir(&target_dir) {
-                let _ = reconcile_target_dir(&target_dir, &identity);
+            let needs_stamp = if is_real_dir(&target_dir) {
+                reconcile_target_dir(&target_dir, &identity) == ReconcileOutcome::Invalidated
+            } else {
+                std::fs::symlink_metadata(&target_dir).is_err()
+            };
+            if needs_stamp {
+                pending.push(PendingFreshnessStamp {
+                    target_dir,
+                    pkg_name: identity.root.pkg_name.clone(),
+                    lib_name: identity.root.lib_name.clone(),
+                    digest: identity.digest.clone(),
+                });
             }
         }
     }
+    pending
 }
 
 /// Post-build freshness stamp recorded during pre-build reconciliation and
@@ -107,6 +153,12 @@ impl PendingFreshnessStamp {
             return false;
         }
         let marker_path = digest_marker_path(&self.target_dir, &self.pkg_name);
+        if std::fs::read_to_string(&marker_path)
+            .ok()
+            .is_some_and(|recorded| recorded.trim() == self.digest)
+        {
+            return true;
+        }
         write_digest_marker(&self.target_dir, &marker_path, &self.digest).is_ok()
     }
 }
@@ -131,6 +183,12 @@ impl NestedLibraryBuildGuard {
             freshness_stamps,
             _store_locks: store_locks,
         }
+    }
+
+    /// Whether this guard carries pending post-build freshness stamps or held
+    /// per-store locks.
+    pub(super) fn has_work(&self) -> bool {
+        !self.freshness_stamps.is_empty() || !self._store_locks.is_empty()
     }
 
     /// Write pending `.soldr-source-digest-<pkg>` markers after a successful
@@ -160,7 +218,7 @@ pub(super) fn reconcile_nested_build(
     let Some(identity) = compute_source_identity(&library_dir) else {
         return (ReconcileOutcome::Skipped, None);
     };
-    if !dir_matches_crate(canonical_dir, &identity.root) {
+    if !is_valid_library_target_dir(canonical_dir, &identity.root) {
         return (ReconcileOutcome::Skipped, None);
     }
     let outcome = reconcile_target_dir(canonical_dir, &identity);
@@ -171,6 +229,17 @@ pub(super) fn reconcile_nested_build(
         digest: identity.digest,
     });
     (outcome, stamp)
+}
+
+fn is_valid_library_target_dir(canonical_dir: &Path, crate_names: &LibraryCrateNames) -> bool {
+    if canonical_dir.file_name() == Some(std::ffi::OsStr::new(super::SHARED_TARGET_DIR))
+        || dir_matches_crate(canonical_dir, crate_names)
+    {
+        return true;
+    }
+    canonical_dir
+        .parent()
+        .is_some_and(|parent| parent.join(".soldr-libraries").is_dir())
 }
 
 fn dir_matches_crate(canonical_dir: &Path, crate_names: &LibraryCrateNames) -> bool {

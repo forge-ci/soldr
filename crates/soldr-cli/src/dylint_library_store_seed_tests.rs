@@ -253,3 +253,112 @@ fn seed_preserves_internal_output_links_and_rejects_external_links() {
     std::fs::create_dir_all(&staging).unwrap();
     assert!(copy_tree(&source, &staging, &source, &tmp.path().join("final")).is_err());
 }
+
+/// LINT-05 (soldr#5767): `seed_store` must seed modern `cargo-dylint 6.6`
+/// per-crate and `<store>/shared` layouts (no legacy `<channel>-<triple>/`
+/// dir) and scrub `build-dir-new-layout` build-script run fingerprints while
+/// keeping compiled build-script executable fingerprints intact.
+#[test]
+fn lint_05_seed_supports_dylint_66_layout_and_scrubs_build_dir_new_layout_fingerprints() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let donor = tmp
+        .path()
+        .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-1111111111111111");
+    let release = donor.join("soldr_dylints/release");
+    let new_fp = release.join("build/zmij/80a2041b1bdbf906/fingerprint");
+    let legacy_fp = release.join(".fingerprint/dep-aaaa");
+    std::fs::create_dir_all(&new_fp).unwrap();
+    std::fs::create_dir_all(&legacy_fp).unwrap();
+    std::fs::write(release.join(".cargo-lock"), []).unwrap();
+    std::fs::write(new_fp.join("run-build-script-build-script-build"), "stale").unwrap();
+    std::fs::write(
+        new_fp.join("run-build-script-build-script-build.json"),
+        "stale",
+    )
+    .unwrap();
+    std::fs::write(new_fp.join("build-script-build-script-build"), "compiled").unwrap();
+    std::fs::write(new_fp.join("lib-zmij"), "warm-lib").unwrap();
+    std::fs::write(
+        legacy_fp.join("run-build-script-build-script-build"),
+        "stale",
+    )
+    .unwrap();
+    std::fs::write(legacy_fp.join("lib-dep"), "warm-legacy").unwrap();
+    record_libraries(&donor, &[PathBuf::from("dylints/soldr_dylints")]).unwrap();
+    std::fs::write(donor.join(".last-used"), []).unwrap();
+
+    let new = tmp
+        .path()
+        .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-2222222222222222");
+    // Pass a host-qualified channel to also verify LINT-03 canonicalization in seed_store.
+    seed_store(
+        tmp.path(),
+        &new,
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        &[PathBuf::from("dylints/soldr_dylints")],
+    )
+    .unwrap();
+
+    assert!(
+        new.is_dir(),
+        "seed_store must seed from a cargo-dylint 6.6 donor without <channel>-<triple>/"
+    );
+    let seeded_new_fp = new.join("soldr_dylints/release/build/zmij/80a2041b1bdbf906/fingerprint");
+    let seeded_legacy_fp = new.join("soldr_dylints/release/.fingerprint/dep-aaaa");
+    assert!(!seeded_new_fp
+        .join("run-build-script-build-script-build")
+        .exists());
+    assert!(!seeded_new_fp
+        .join("run-build-script-build-script-build.json")
+        .exists());
+    assert!(seeded_new_fp
+        .join("build-script-build-script-build")
+        .is_file());
+    assert!(seeded_new_fp.join("lib-zmij").is_file());
+    assert!(!seeded_legacy_fp
+        .join("run-build-script-build-script-build")
+        .exists());
+    assert!(seeded_legacy_fp.join("lib-dep").is_file());
+
+    // A Dylint 6.6 donor holding a lock on `<store>/shared/release/.cargo-lock`
+    // must be skipped cleanly instead of snapshotting a live writer.
+    let busy_donor = tmp
+        .path()
+        .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-3333333333333333");
+    let shared_release = busy_donor.join("shared/release");
+    std::fs::create_dir_all(&shared_release).unwrap();
+    std::fs::write(shared_release.join(".cargo-lock"), []).unwrap();
+    record_libraries(
+        &busy_donor,
+        &[
+            PathBuf::from("dylints/soldr_dylints"),
+            PathBuf::from("dylints/extra_lint"),
+        ],
+    )
+    .unwrap();
+    std::fs::write(busy_donor.join(".last-used"), []).unwrap();
+    let busy_lock = File::options()
+        .read(true)
+        .write(true)
+        .open(shared_release.join(".cargo-lock"))
+        .unwrap();
+    let _busy_guard = kernal_api::platform::fs::try_lock_exclusive(&busy_lock).unwrap();
+
+    let new_2 = tmp
+        .path()
+        .join("nightly-2026-11-13-x86_64-unknown-linux-gnu-4444444444444444");
+    seed_store(
+        tmp.path(),
+        &new_2,
+        "nightly-2026-11-13",
+        "x86_64-unknown-linux-gnu",
+        &[
+            PathBuf::from("dylints/soldr_dylints"),
+            PathBuf::from("dylints/extra_lint"),
+        ],
+    )
+    .unwrap();
+    assert!(new_2.join("soldr_dylints/release").is_dir());
+    assert!(!new_2.join("shared").exists());
+}

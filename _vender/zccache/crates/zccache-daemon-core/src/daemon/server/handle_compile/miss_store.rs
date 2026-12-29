@@ -371,23 +371,12 @@ fn store_rustc_outputs(
                         reason,
                         &error,
                     );
-                    // #1244: the on-disk generation and pointer are already
-                    // gone. Drop the index row too, or lookups keep resolving
-                    // a key whose payload no longer exists.
+                    // #1244 & T6-8: the on-disk generation and pointer are already
+                    // gone. Synchronously invalidate all four stores (artifact_store,
+                    // dep_graph, artifacts, fast_hit_cache) plus the async index
+                    // writer so lookups never resolve a missing blob.
                     if reason == StagedPublishFailure::Conflict {
-                        if let Err(error) = state_ref
-                            .index_writer_tx
-                            .send(IndexWriterCommand::Remove(vec![completion_key.clone()]))
-                        {
-                            tracing::warn!(
-                                %error,
-                                key = %completion_key,
-                                "failed to enqueue index removal for evicted conflicting key"
-                            );
-                        }
-                    }
-                    if reason == StagedPublishFailure::Conflict {
-                        state_ref.artifacts.remove(&completion_key);
+                        invalidate_conflicting_artifact(state_ref.as_ref(), &completion_key);
                     } else if let Some(provisional) = provisional.as_ref() {
                         remove_provisional_artifact(
                             state_ref.as_ref(),
@@ -489,6 +478,9 @@ fn store_rustc_outputs(
                 staged_publish_failure(&e).unwrap_or(StagedPublishFailure::StoreSetup);
             if synchronous_persist {
                 record_staged_publication_failure(state, failure_reason);
+            }
+            if failure_reason == StagedPublishFailure::Conflict {
+                invalidate_conflicting_artifact(state, artifact_key_hex);
             }
             stats.staged_failure_reason = Some(failure_reason.id());
             stats.rust_snapshot_error_count = stats.rust_snapshot_error_count.saturating_add(1);
@@ -668,6 +660,7 @@ fn store_single_output(
         use crate::daemon::staged_stats::{StagedBytes, StagedCounter, StagedTiming};
         let staged_publication =
             staged_artifacts_enabled() && staged_key_supported(&key_hex) && !pack_mode_enabled();
+        let mut conflict_evicted = false;
         let written = match persist_artifact_paths_with_stats(
             &artifact_dir,
             &key_hex,
@@ -721,6 +714,10 @@ fn store_single_output(
                 if staged_publication {
                     record_staged_publication_failure(state, failure_reason);
                 }
+                if failure_reason == StagedPublishFailure::Conflict {
+                    invalidate_conflicting_artifact(state, &key_hex);
+                    conflict_evicted = true;
+                }
                 false
             }
         };
@@ -732,6 +729,8 @@ fn store_single_output(
             state
                 .artifacts
                 .insert(artifact_key_hex.to_string(), cached.durable())
+        } else if conflict_evicted {
+            None
         } else {
             cached.publish(&state.artifacts, artifact_key_hex.to_string())
         };
@@ -840,6 +839,9 @@ fn store_single_output(
                 if published {
                     cached.demote_to_durable(&state_ref.artifacts, &completion_key);
                 } else {
+                    if failure == Some(StagedPublishFailure::Conflict) {
+                        invalidate_conflicting_artifact(state_ref.as_ref(), &completion_key);
+                    }
                     state_ref.shutdown_completion.fail();
                 }
             }
@@ -863,6 +865,29 @@ fn store_single_output(
         t.record_miss(src, artifact_bytes);
     });
     stats.artifact_insert_stats_ns = t_artifact_insert_stats.elapsed().as_nanos() as u64;
+}
+
+/// Synchronously invalidate a key evicted on `StagedPublishFailure::Conflict`
+/// across all four live stores (`artifact_store`, `dep_graph`, `artifacts`,
+/// `fast_hit_cache`) plus the background index writer (T6-8).
+pub(super) fn invalidate_conflicting_artifact(state: &SharedState, artifact_key_hex: &str) {
+    state.artifact_store.remove_batch(&[artifact_key_hex]);
+    let mut keys = std::collections::HashSet::with_capacity(1);
+    keys.insert(artifact_key_hex.to_string());
+    state.dep_graph.load().invalidate_artifact_keys(&keys);
+    state.artifacts.remove(artifact_key_hex);
+    state
+        .fast_hit_cache
+        .retain(|_, entry| entry.artifact_key_hex != artifact_key_hex);
+    if let Err(error) = state.index_writer_tx.send(IndexWriterCommand::Remove(vec![
+        artifact_key_hex.to_string(),
+    ])) {
+        tracing::warn!(
+            %error,
+            key = %artifact_key_hex,
+            "failed to enqueue index removal for evicted conflicting key"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -96,6 +96,7 @@ pub(super) async fn prepare_request_arguments(
         &sid,
         compiler_path,
         &effective_args,
+        rustc_injected_remap_len,
         raw_args,
         cwd,
         &mut client_env,
@@ -143,6 +144,7 @@ pub(super) async fn prepare_dylint_request(
     sid: &SessionId,
     compiler_path: &Path,
     effective_args: &[String],
+    rustc_injected_remap_len: usize,
     raw_args: &[String],
     cwd: &Path,
     client_env: &mut Option<Vec<(String, String)>>,
@@ -236,10 +238,17 @@ pub(super) async fn prepare_dylint_request(
         &format!("non-cacheable: Dylint cache disabled: {reason}"),
     );
     record_passthrough_reason(reason);
+    let direct_args = rustc_passthrough_args(
+        bypass_compiler.as_path(),
+        raw_args,
+        effective_args,
+        rustc_injected_remap_len,
+        true,
+    );
     let response = run_compiler_direct(
         state,
         &bypass_compiler,
-        raw_args,
+        direct_args.as_ref(),
         cwd,
         &state.sessions,
         sid,

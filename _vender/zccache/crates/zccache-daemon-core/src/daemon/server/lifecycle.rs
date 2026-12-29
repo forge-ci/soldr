@@ -337,6 +337,7 @@ pub(super) fn new_shared_state(
         dep_graph_load_notify: Arc::new(Notify::new()),
         depgraph_load_warning: AsyncState::new(None),
         in_flight_exec: DashMap::new(),
+        in_flight_compiles: DashMap::new(),
         pending_cache_writes: DashMap::new(),
         exec_store,
         // Never seeded from this process's environment: a lazily spawned

@@ -209,6 +209,11 @@ pub(super) fn rustc_env_dep_lookup_value(
                 return Some(candidate.to_owned());
             }
         }
+        "CLIPPY_CONF_DIR" => {
+            if let Some(candidate) = recorded.clippy_conf_dir.as_deref() {
+                return Some(candidate.to_owned());
+            }
+        }
         _ => {}
     }
     rustc_env_dep_cache_value(client_env, name, source_path, resolved_includes)
@@ -277,19 +282,21 @@ pub(super) fn target_relative_out_dir_suffix(out_dir: &Path) -> Option<String> {
 pub(super) const OUT_DIR_REMAP_TOKEN: &str = "/zccache-out-dir";
 
 /// `(physical OUT_DIR, remap destination)` for a rustc unit whose `OUT_DIR`
-/// lies outside `worktree_root` and has Cargo's shape, when path remapping is
-/// on. The physical path is what rustc sees; the destination is what lands in
-/// outputs and diagnostics instead.
+/// has Cargo's `build/<pkg>[-|/]<hash>/out` shape, when path remapping is on.
+///
+/// Applies both outside AND inside `worktree_root` (`T1-4`) so in-worktree
+/// target directories (`target/debug` vs `target/lint-targets/<lane>`) emit
+/// identical remapped `.rmeta`/`.rlib` paths when injected after `<WT>=.`.
 pub(super) fn external_out_dir_remap<'a>(
     client_env: Option<&'a [(String, String)]>,
-    worktree_root: &Path,
+    _worktree_root: &Path,
 ) -> Option<(&'a str, String)> {
     if !path_remap_auto_enabled(client_env) {
         return None;
     }
     let physical = rustc_env_dep_value(client_env, "OUT_DIR")?;
     let out_dir = Path::new(physical);
-    if !out_dir.is_absolute() || physical.contains('=') || out_dir.starts_with(worktree_root) {
+    if !out_dir.is_absolute() || physical.contains('=') {
         return None;
     }
     let suffix = target_relative_out_dir_suffix(out_dir)?;

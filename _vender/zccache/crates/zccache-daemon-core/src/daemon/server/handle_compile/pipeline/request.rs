@@ -8,13 +8,14 @@ use super::{
     prepare_request_arguments, record_context_key, record_dylint_input_hash, record_miss_reason,
     record_native_cpu_family, record_session_stat, request_cache_input_paths, run_compile_exec,
     run_compiler_direct, rust_remap_gate, rustc_env_dep_value, rustc_expected_output_paths,
-    store_successful_compile, try_depgraph_cached_hit, try_fast_hit, try_request_cache_hit,
-    wait_for_startup_depgraph_load, write_session_log, Arc, BuildContextResult, CachedHitFailure,
-    CachedHitPhases, CompileExecOutcome, CompileExecRequest, CompileExecResult, CompileRequest,
-    DependencyDiscoveryMode, DepgraphHitProbe, FastHitProbe, HashSourceOutcome, HashVerifyInput,
-    HashVerifyOutcome, NormalizedPath, OwnedCachedHitMaterializeRequest, ParsedRequestArguments,
-    ParsedSingleRequest, Path, RequestCacheHitProbe, Response, RustRemapGate, StagedCompilePlan,
-    StoreOutcomeRequest, SystemIncludesOutcome, UserDepFlags, RUST_MISS_PROFILE_ENV,
+    rustc_passthrough_args, store_successful_compile, try_depgraph_cached_hit, try_fast_hit,
+    try_request_cache_hit, wait_for_startup_depgraph_load, write_session_log, Arc,
+    BuildContextResult, CachedHitFailure, CachedHitPhases, CompileExecOutcome, CompileExecRequest,
+    CompileExecResult, CompileRequest, DependencyDiscoveryMode, DepgraphHitProbe, FastHitProbe,
+    HashSourceOutcome, HashVerifyInput, HashVerifyOutcome, NormalizedPath,
+    OwnedCachedHitMaterializeRequest, ParsedRequestArguments, ParsedSingleRequest, Path,
+    RequestCacheHitProbe, Response, RustRemapGate, StagedCompilePlan, StoreOutcomeRequest,
+    SystemIncludesOutcome, UserDepFlags, RUST_MISS_PROFILE_ENV,
 };
 
 /// Handle a Compile request: parse args, check depgraph, run compiler or return cached.
@@ -176,6 +177,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         dep_flags,
         rustc_args_opt,
         mut context_key,
+        logical_context_key,
         rustc_metadata_compat_key,
         worktree_equivalent_context,
         registered_context_state,
@@ -211,6 +213,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 dep_flags,
                 None,
                 registration.map_key,
+                registration.key,
                 None,
                 registration.rebased_from_equivalent_root,
                 registration.state,
@@ -316,6 +319,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 UserDepFlags::default(),
                 Some(rustc_args),
                 registration.map_key,
+                registration.key,
                 compat_map_key,
                 registration.rebased_from_equivalent_root,
                 registration.state,
@@ -323,7 +327,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         }
     };
     let is_rustc = rustc_args_opt.is_some();
-    record_context_key(&context_key);
+    record_context_key(&logical_context_key);
     // Make cross-worktree registration decisions visible in the existing
     // opt-in inner trace. A `context_not_found` journal reason
     // alone cannot distinguish "no equivalent context was indexed" from
@@ -413,10 +417,17 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     }) {
         HashSourceOutcome::Ready(outcome) => outcome,
         HashSourceOutcome::Fallback => {
+            let direct_args = rustc_passthrough_args(
+                compiler.as_path(),
+                args,
+                &effective_args,
+                rustc_injected_remap_len,
+                false,
+            );
             return run_compiler_direct(
                 state,
                 &compiler,
-                args,
+                direct_args.as_ref(),
                 cwd,
                 &state.sessions,
                 &sid,
@@ -467,10 +478,11 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         &state.sessions,
         &sid,
         &format!(
-            "[DIAG] depgraph_check: {} -> {} ctx={} verdict={} reason={} key_root={} path_remap={}",
+            "[DIAG] depgraph_check: {} -> {} ctx={} logical_ctx={} verdict={} reason={} key_root={} path_remap={}",
             source_path.display(),
             output_path.display(),
             &context_key.hash().to_hex()[..8],
+            &logical_context_key.hash().to_hex()[..8],
             match &verdict {
                 crate::depgraph::CacheVerdict::Hit { .. } => "Hit",
                 crate::depgraph::CacheVerdict::SourceChanged { .. } => "SourceChanged",
@@ -769,6 +781,38 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
 
     state.fast_hit_cache.remove(&context_key);
 
+    // BS-04: singleflight compile coalescing for concurrent identical misses.
+    let _coalesce_guard =
+        match super::coalesce::enter_compile_coalesce(super::coalesce::CompileCoalesceInput {
+            state,
+            sid: &sid,
+            context_key: &mut context_key,
+            hash_map: &mut hash_map,
+            source_path: &source_path,
+            output_path: &output_path,
+            cwd_path: &cwd_path,
+            ctx: &ctx,
+            compiler_path,
+            effective_args: &effective_args,
+            cwd,
+            request_cache_key_root: &request_cache_key_root,
+            client_env: client_env.as_deref(),
+            dep_flags: if is_rustc { None } else { Some(&dep_flags) },
+            is_rustc,
+            rustc_extern_paths: &rustc_extern_paths,
+            rustc_current_externs: &rustc_current_externs,
+            worktree_bound,
+            compile_start,
+            snap_clock,
+            parse_args_ns,
+            build_context_ns,
+        })
+        .await
+        {
+            super::coalesce::CompileCoalesceOutcome::Proceed(guard) => guard,
+            super::coalesce::CompileCoalesceOutcome::Hit(response) => return *response,
+        };
+
     // Cache miss — run the compiler
     write_session_log(
         &state.sessions,
@@ -846,10 +890,17 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         CompileExecResult::Error(resp) => return resp,
         CompileExecResult::Uncached => {
             drop(_pch_overlay);
+            let direct_args = rustc_passthrough_args(
+                compiler.as_path(),
+                args,
+                &effective_args,
+                rustc_injected_remap_len,
+                false,
+            );
             return run_compiler_direct(
                 state,
                 &compiler,
-                args,
+                direct_args.as_ref(),
                 cwd,
                 &state.sessions,
                 &sid,

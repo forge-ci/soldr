@@ -340,6 +340,7 @@ fn serializes_extended_fields_when_present() {
         outcome: "miss",
         compiler: "/usr/bin/rustc".to_string(),
         args: vec!["--crate-name".into(), "soldr_cli".into()],
+        args_digest: None,
         cwd: "/project".to_string(),
         env: None,
         exit_code: 0,

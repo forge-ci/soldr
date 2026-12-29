@@ -45,9 +45,10 @@ fn unset_plans_sixteen_gib_floor_without_a_visible_limit() {
     assert_plan(&low, 2, 1, &["8192 MiB", "MemAvailable"]);
 }
 
-/// forge-ci/soldr#5558: high-RAM uncapped hosts scale their default lint
-/// memory budget safely with `MemAvailable` (50% share) instead of hard-capping
-/// at 16 GiB.
+/// forge-ci/soldr#5558 + LINT-02 (#5767): high-RAM uncapped hosts scale their
+/// default lint memory budget above the 16 GiB floor while capping at a
+/// multi-worktree-safe 32 GiB ceiling unless `SOLDR_LINT_MEMORY_BUDGET_MIB` or
+/// a finite cgroup limit is explicit.
 #[test]
 fn issue_5558_high_ram_unbounded_host_scales_budget_safely_with_mem_available() {
     let host_64g_disk = planned(None, 64 * GIB, None, false);
@@ -67,16 +68,16 @@ fn issue_5558_high_ram_unbounded_host_scales_budget_safely_with_mem_available() 
     let host_128g_disk = planned(None, 128 * GIB, None, false);
     assert_plan(
         &host_128g_disk,
-        12,
-        11,
-        &["65536 MiB", "scaled default", "12 of 12", "11 Dylint"],
+        8,
+        5,
+        &["32768 MiB", "scaled default", "8 of 12", "5 Dylint"],
     );
     let host_128g_mem = planned(None, 128 * GIB, None, true);
     assert_plan(
         &host_128g_mem,
-        9,
-        7,
-        &["65536 MiB", "may be in memory", "9 of 12", "7 Dylint"],
+        4,
+        3,
+        &["32768 MiB", "may be in memory", "4 of 12", "3 Dylint"],
     );
 }
 
@@ -141,4 +142,21 @@ fn lanes_stay_serial_on_small_or_low_memory_hosts_and_scale_past_six() {
     // soldr#4778: no static cap at 6 checks; memory-bounded up to the wave.
     assert_eq!(compute_lanes(10, 64, Some(128 * GIB), false), 10);
     assert_eq!(compute_lanes(3, 64, Some(128 * GIB), false), 3);
+}
+
+/// LINT-02 (soldr#5767): an unbounded 256 GiB workstation must not let a
+/// single worktree claim 50% (128 GiB / 12 lanes / 11 Dylint) by default;
+/// default unbounded budgets cap at a multi-worktree-safe ceiling unless
+/// `SOLDR_LINT_MEMORY_BUDGET_MIB` or a finite cgroup limit is explicit.
+#[test]
+fn lint_02_unbounded_high_ram_workstation_caps_single_worktree_default_budget() {
+    let host_256g_disk = planned(None, 256 * GIB, None, false);
+    assert!(
+        host_256g_disk.lanes <= 8 && host_256g_disk.dylint <= 5,
+        "256 GiB unbounded default must cap single-worktree fan-out: {}",
+        host_256g_disk.note
+    );
+    // Explicit SOLDR_LINT_MEMORY_BUDGET_MIB still overrides upward.
+    let explicit = planned(Some("49152"), 256 * GIB, None, false);
+    assert_plan(&explicit, 12, 8, &["49152 MiB", SETTING]);
 }

@@ -95,19 +95,23 @@ fn remove_planned_artifacts(
     }
 
     let keys: Vec<&str> = removed_keys.iter().map(String::as_str).collect();
+    let removed_key_set: HashSet<String> = removed_keys.iter().cloned().collect();
     // The caller owns the publication barrier's write side. Every cache hit
     // that acquired an owned read lease has therefore finished payload
     // discovery and enqueued its access checkpoint; the subsequent Remove is
     // ordered after every such Insert. New lookups cannot acquire a lease and
     // rehydrate the entry from ArtifactStore in the gap.
     pass.artifact_store.remove_batch(&keys);
-    pass.dep_graph
-        .invalidate_artifact_keys(&removed_keys.iter().cloned().collect());
+    pass.dep_graph.invalidate_artifact_keys(&removed_key_set);
     for key in &removed_keys {
         if let Some((_, artifact)) = pass.artifacts.remove(key) {
             retired_artifacts.push(artifact);
         }
     }
+    // T6-8: invalidate fast_hit_cache inside the publication barrier so
+    // evicted keys never produce stale fast-hit lookups -> cache_blob_missing.
+    pass.fast_hit_cache
+        .retain(|_, entry| !removed_key_set.contains(&entry.artifact_key_hex));
     if let Some(tx) = pass.index_writer_tx {
         let _ = tx.send(IndexWriterCommand::Remove(removed_keys.clone()));
     }

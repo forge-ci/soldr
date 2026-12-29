@@ -50,6 +50,12 @@ impl Drop for OwnedActiveCacheRequest {
     }
 }
 
+/// Singleflight slot for an in-flight compile miss (BS-04).
+pub(super) struct InFlightCompileSlot {
+    pub(super) notify: kernal_api::async_engine::Notify,
+    pub(super) leader_context_key: ContextKey,
+}
+
 /// Shared state accessible by all connection handlers.
 pub(super) struct SharedState {
     /// Runtime-owned blocking lane for cache-hit lookup and materialization.
@@ -382,6 +388,13 @@ pub(super) struct SharedState {
     /// on the same `Notify` and re-attempt the cache lookup once it fires,
     /// guaranteeing the tool runs exactly once for the herd.
     pub(super) in_flight_exec: DashMap<String, Arc<kernal_api::async_engine::Notify>>,
+    /// In-flight compile singleflight coalescing map (BS-04).
+    ///
+    /// Keyed on `(logical_context_key, source_file_hash[, sorted_rustc_extern_hashes])`:
+    /// concurrent identical cold/miss compiles across sibling worktrees or lint
+    /// lanes share one leader compile while waiters wait on `Notify`, re-check
+    /// `dep_graph`, and materialize as cache hits.
+    pub(super) in_flight_compiles: DashMap<String, Arc<InFlightCompileSlot>>,
     /// Pending cache-write registry (issue #610, DD-025 condition 1).
     ///
     /// Keyed by `artifact_key_hex` — every cold-miss path that defers its
