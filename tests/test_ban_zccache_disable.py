@@ -17,10 +17,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SCAN_DIRS: tuple[str, ...] = (
     ".github/workflows",
+    ".github/scripts",
     "ci",
     ".claude",
     "docs",
     "crates",
+)
+
+SCAN_FILES: tuple[str, ...] = (
+    "action.yml",
+    "lint",
+)
+
+VENDORED_WORKFLOW_DIRS: tuple[str, ...] = (
+    "_vender/zccache/.github",
+    "_vender/zccache/ci/docker",
 )
 
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
@@ -42,12 +53,18 @@ ALLOWED_ZCCACHE_DISABLE_FILES: frozenset[str] = frozenset(
         # Claude shell hook blocking ZCCACHE_DISABLE + its unit tests.
         ".claude/hooks/tool_guard.py",
         ".claude/hooks/test_tool_guard.py",
+        # Historical docstring referencing the soldr#2740 env-flag parser bug
+        # (`ZCCACHE_DISABLE=off`, not `=1`).
+        ".github/scripts/env_flag_boundary.py",
         # CLI hard-rejection & child-env scrubbing + unit tests.
         "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs",
         "crates/soldr-cli/src/cargo_front_door/cargo_abort_log_tests.rs",
         "crates/soldr-cli/src/cargo_front_door/timeout_tests.rs",
+        "crates/soldr-cli/src/multicall.rs",
+        "crates/soldr-cli/src/soldr_main.rs",
         # Negative diagnostic guards asserting ZCCACHE_DISABLE is never advised.
         "crates/soldr-cli-diagnostics/src/compile_diagnostics.rs",
+        "crates/soldr-cli/src/session_transport/failure.rs",
         "crates/soldr-daemon/src/daemon/wait_heartbeat.rs",
         # Daemon spawn env filter proving ZCCACHE_DISABLE is never forwarded.
         "crates/soldr-daemon/src/daemon/lifecycle/README.md",
@@ -93,42 +110,89 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _iter_scan_targets() -> list[Path]:
+    paths: list[Path] = []
+    for rel_dir in SCAN_DIRS:
+        paths.extend(_iter_repo_files(REPO_ROOT / rel_dir))
+    for rel_file in SCAN_FILES:
+        candidate = REPO_ROOT / rel_file
+        if candidate.is_file():
+            paths.append(candidate)
+    return paths
+
+
 def test_no_zccache_disable_outside_allowlist() -> None:
     violations: list[str] = []
-    for rel_dir in SCAN_DIRS:
-        for path in _iter_repo_files(REPO_ROOT / rel_dir):
-            rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel in ALLOWED_ZCCACHE_DISABLE_FILES:
-                continue
-            text = _read_text(path)
-            if text is None or "ZCCACHE_DISABLE" not in text:
-                continue
-            for line_no, line in enumerate(text.splitlines(), 1):
-                if "ZCCACHE_DISABLE" in line:
-                    violations.append(f"{rel}:{line_no}: {line.strip()}")
+    for path in _iter_scan_targets():
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if rel in ALLOWED_ZCCACHE_DISABLE_FILES:
+            continue
+        text = _read_text(path)
+        if text is None or "ZCCACHE_DISABLE" not in text:
+            continue
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if "ZCCACHE_DISABLE" in line:
+                violations.append(f"{rel}:{line_no}: {line.strip()}")
 
     assert not violations, (
         "ZCCACHE_DISABLE is banned across workflows, scripts, skills, docs, "
-        "and non-guard sources (forge-ci/soldr#5769). Found unexpected "
+        "and non-guard sources (forge-ci/soldr#5769, #5834). Found unexpected "
         "occurrences:\n" + "\n".join(violations)
     )
 
 
 def test_no_zccache_disable_equals_one_in_workflows_scripts_skills_docs() -> None:
     violations: list[str] = []
-    for rel_dir in (".github/workflows", "ci", ".claude/skills", "docs"):
-        for path in _iter_repo_files(REPO_ROOT / rel_dir):
+    paths: list[Path] = []
+    for rel_dir in (
+        ".github/workflows",
+        ".github/scripts",
+        "ci",
+        ".claude/skills",
+        "docs",
+    ):
+        paths.extend(_iter_repo_files(REPO_ROOT / rel_dir))
+    for rel_file in SCAN_FILES:
+        candidate = REPO_ROOT / rel_file
+        if candidate.is_file():
+            paths.append(candidate)
+    for path in paths:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        text = _read_text(path)
+        if text is None:
+            continue
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if ASSIGNMENT_ONE_RE.search(line):
+                violations.append(f"{rel}:{line_no}: {line.strip()}")
+
+    assert not violations, (
+        "ZCCACHE_DISABLE=1 must never appear in workflows, scripts, action.yml, "
+        "lint, skills, or docs (forge-ci/soldr#5769, #5834):\n" + "\n".join(violations)
+    )
+
+
+def test_no_zccache_disable_equals_one_in_vendored_workflows_and_gate_scripts() -> None:
+    violations: list[str] = []
+    for rel_dir in VENDORED_WORKFLOW_DIRS:
+        root = REPO_ROOT / rel_dir
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
             rel = path.relative_to(REPO_ROOT).as_posix()
             text = _read_text(path)
             if text is None:
                 continue
             for line_no, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
                 if ASSIGNMENT_ONE_RE.search(line):
                     violations.append(f"{rel}:{line_no}: {line.strip()}")
 
     assert not violations, (
-        "ZCCACHE_DISABLE=1 must never appear in workflows, scripts, skills, "
-        "or docs (forge-ci/soldr#5769):\n" + "\n".join(violations)
+        "ZCCACHE_DISABLE=1 must not appear in vendored workflows or gate scripts "
+        "(ADV-7-01, forge-ci/soldr#5834):\n" + "\n".join(violations)
     )
 
 

@@ -27,6 +27,50 @@ const MAX_BACKFILLS_PER_HEAD: u32 = 8;
 /// running compiles drain and admit it promptly (soldr#5768, T6-9).
 const HEAVY_RESERVATION_AGE: Duration = Duration::from_secs(10);
 
+/// Persistent fairness ticket carried across host-slot retries so dropping a
+/// `Capacity` permit to wait on `HostSlotPool` never resets wait age or
+/// backfill bypass counts (soldr#5833, Adv-6.9).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WaiterTicket {
+    enqueued_at: Instant,
+    backfills_bypassed: u32,
+}
+
+impl WaiterTicket {
+    pub(crate) fn new() -> Self {
+        Self {
+            enqueued_at: Instant::now(),
+            backfills_bypassed: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_age(age: Duration, backfills_bypassed: u32) -> Self {
+        Self {
+            enqueued_at: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
+            backfills_bypassed,
+        }
+    }
+}
+
+/// Heavy compile demand entry stored in `State::heavy` (soldr#5833, Adv-6.9).
+///
+/// Clamps its unit contribution against the compile-side budget so a single
+/// admitted heavy compile whose unclamped memory share exceeds `total - resident`
+/// can never drive `held_units(state) > total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClampedHeavyDemand {
+    demand: Demand,
+}
+
+impl ClampedHeavyDemand {
+    fn units(self, total: usize, budget: usize, resident: usize) -> usize {
+        self.demand
+            .units(total, budget)
+            .min(total.saturating_sub(resident).max(1))
+    }
+}
+
 #[derive(Debug)]
 struct CompileWaiter {
     id: u64,
@@ -95,9 +139,10 @@ struct State {
     /// Units held whatever the limit is. Running compiles with a memory share
     /// are in `heavy` instead.
     held: usize,
-    /// Each keeps its memory share while the limit moves, so growth cannot
-    /// make room for units that together exceed the memory budget.
-    heavy: Vec<Demand>,
+    /// Each keeps its clamped memory share while the limit moves, so growth
+    /// cannot make room for units that together exceed the memory budget,
+    /// while clamping prevents `held_units > total` on admission (Adv-6.9).
+    heavy: Vec<ClampedHeavyDemand>,
     running: usize,
     resident: usize,
     reason: Cow<'static, str>,
@@ -329,7 +374,10 @@ impl Capacity {
     fn held_units(&self, state: &State) -> usize {
         let total = state.limit.slots() * self.units_per_slot();
         let budget = self.ceiling_units();
-        let heavy = state.heavy.iter().map(|demand| demand.units(total, budget));
+        let heavy = state
+            .heavy
+            .iter()
+            .map(|entry| entry.units(total, budget, state.resident));
         state.held + heavy.sum::<usize>()
     }
 
@@ -360,7 +408,22 @@ impl Capacity {
         if resident {
             return self.acquire_resident_permit(demand, lint).await;
         }
-        self.acquire_compile_permit(demand, session, lint).await
+        let mut ticket = WaiterTicket::new();
+        self.acquire_compile_with_ticket(demand, session, lint, &mut ticket)
+            .await
+    }
+
+    /// Acquire a compile permit while preserving fairness age and backfill
+    /// count in `ticket` across host-slot retries (soldr#5833, Adv-6.9).
+    pub(crate) async fn acquire_compile_with_ticket(
+        self: &Arc<Self>,
+        demand: impl Into<Demand>,
+        session: Option<&str>,
+        lint: bool,
+        ticket: &mut WaiterTicket,
+    ) -> Permit {
+        self.acquire_compile_permit(demand.into(), session, lint, ticket)
+            .await
     }
 
     async fn acquire_resident_permit(self: &Arc<Self>, demand: Demand, lint: bool) -> Permit {
@@ -415,6 +478,7 @@ impl Capacity {
         demand: Demand,
         session: Option<&str>,
         lint: bool,
+        ticket: &mut WaiterTicket,
     ) -> Permit {
         let session_key = session.filter(|s| !s.is_empty()).unwrap_or("").to_string();
         let (waiter_id, notify) = {
@@ -438,8 +502,8 @@ impl Capacity {
                 session: session_key.clone(),
                 lint,
                 demand,
-                enqueued_at: now,
-                backfills_bypassed: 0,
+                enqueued_at: ticket.enqueued_at,
+                backfills_bypassed: ticket.backfills_bypassed,
                 notify: notify.clone(),
             });
             self.wake_next_compile_waiter_locked(&state, now);
@@ -462,6 +526,8 @@ impl Capacity {
                         if let Some(permit) =
                             self.try_acquire_locked(&mut state, demand, false, &session_key)
                         {
+                            ticket.backfills_bypassed =
+                                state.compile_waiters[idx].backfills_bypassed;
                             self.complete_compile_waiter_locked(
                                 &mut state,
                                 waiter_id,
@@ -536,9 +602,9 @@ impl Capacity {
         {
             return None;
         }
-        let heavy = (!resident && demand.memory > 0).then_some(demand);
+        let heavy = (!resident && demand.memory > 0).then_some(ClampedHeavyDemand { demand });
         match heavy {
-            Some(demand) => state.heavy.push(demand),
+            Some(entry) => state.heavy.push(entry),
             None => state.held += units,
         }
         if resident {
@@ -625,6 +691,11 @@ impl Capacity {
             state.changed = now;
             self.wake_next_compile_waiter_locked(&state, now);
             state.wake_next_resident_waiter();
+        } else if !state.compile_waiters.is_empty() {
+            // soldr#5833 (Adv-6.9): a queued ordinary or heavy waiter may have
+            // crossed ORDINARY_PROMOTION_AGE or HEAVY_RESERVATION_AGE while
+            // limit held steady; wake the newly-selected head waiter.
+            self.wake_next_compile_waiter_locked(&state, now);
         }
     }
 }
@@ -637,7 +708,7 @@ pub(crate) struct Permit {
     /// The part of `units` counted in `State::held`.
     held: usize,
     /// The entry in `State::heavy`, for a compile with a memory share.
-    heavy: Option<Demand>,
+    heavy: Option<ClampedHeavyDemand>,
     pub full_width: bool,
     resident: bool,
     session: String,
@@ -657,9 +728,10 @@ impl Permit {
             .saturating_mul(per)
             .saturating_sub(self.capacity.held_units(&state))
             / per;
+        let has_queued = queued > 0 || !state.compile_waiters.is_empty();
         let width = [8, 4, 2]
             .into_iter()
-            .find(|&n| queued == 0 && n <= ceiling && n <= cpus && n <= free + 1)
+            .find(|&n| !has_queued && n <= ceiling && n <= cpus && n <= free + 1)
             .unwrap_or(1);
         let extra = (width - 1) * per;
         state.held += extra;

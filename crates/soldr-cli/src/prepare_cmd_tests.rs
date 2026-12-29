@@ -217,6 +217,9 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
     let _msvc = scrub_msvc_target_env();
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    // Isolate from the soldr repository's `.cargo/config.toml` (`--cfg tokio_unstable`),
+    // which `ADV-7-09` now merges into target-scoped rustflags from `current_dir()`.
+    std::env::set_current_dir(tmp.path()).expect("chdir isolated tmpdir");
     let github_env = tmp.path().join("github-env");
     let shim_dir = tmp.path().join("clang-shim");
     let llvm_bin = tmp.path().join("llvm").join("bin");

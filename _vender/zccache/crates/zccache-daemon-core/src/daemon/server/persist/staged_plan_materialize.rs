@@ -25,6 +25,22 @@ impl StagedCompilePlan {
         retirer: Option<&crate::daemon::server::PrivateRootRetirer>,
     ) -> io::Result<StagedMaterializationStats> {
         let mut stats = StagedMaterializationStats::default();
+        let unexpected = self
+            .unexpected_staged_link_outputs()
+            .map_err(|error| materialization_error(error, stats))?;
+        if !unexpected.is_empty() {
+            let names: Vec<String> = unexpected.iter().map(|p| p.display().to_string()).collect();
+            return Err(materialization_error(
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "staged compile emitted undeclared link artifact(s): {}",
+                        names.join(", ")
+                    ),
+                ),
+                stats,
+            ));
+        }
         let requested_outputs = self
             .outputs
             .iter()

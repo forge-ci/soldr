@@ -15,7 +15,7 @@ use crate::cache_lib::gc_policy::{
     DAEMON_BUILDS_FULL_AGE, DAEMON_BUILDS_MAX_ROWS, DAEMON_EVENTS_FULL_AGE, DAEMON_EVENTS_MAX_ROWS,
     DAEMON_EVENTS_SIZE_CAP,
 };
-use crate::cache_lib::sqlite_open::WalReadWriteConn;
+use crate::cache_lib::sqlite_open::{WalBoundedConn, WalReadWriteConn};
 use crate::cache_lib::state_store::{open_db, DbDomain, DbPath};
 
 /// Number of freelist pages reclaimed per idle tick via
@@ -231,11 +231,40 @@ pub fn reclaim_state_db_pages_in(
     )
 }
 
+/// Reclaim freed SQLite pages on a [`WalBoundedConn`] during idle maintenance
+/// using the default [`INCREMENTAL_VACUUM_PAGES`] and
+/// [`LEGACY_VACUUM_THRESHOLD_BYTES`] (soldr#5833).
+pub fn reclaim_bounded_db_pages_in(
+    conn: &WalBoundedConn,
+    should_yield: &dyn Fn() -> bool,
+) -> rusqlite::Result<PageReclaimReport> {
+    reclaim_pages_conn(
+        conn.as_connection(),
+        INCREMENTAL_VACUUM_PAGES,
+        LEGACY_VACUUM_THRESHOLD_BYTES,
+        should_yield,
+    )
+}
+
 /// Reclaim freed SQLite pages with explicit page and legacy-vacuum thresholds
 /// (separated so unit tests can exercise legacy `VACUUM` migration without
 /// writing >32 MiB fixtures).
 pub fn reclaim_state_db_pages_with_limits(
     conn: &WalReadWriteConn,
+    incremental_pages: u32,
+    legacy_vacuum_threshold_bytes: u64,
+    should_yield: &dyn Fn() -> bool,
+) -> rusqlite::Result<PageReclaimReport> {
+    reclaim_pages_conn(
+        conn,
+        incremental_pages,
+        legacy_vacuum_threshold_bytes,
+        should_yield,
+    )
+}
+
+fn reclaim_pages_conn(
+    conn: &Connection,
     incremental_pages: u32,
     legacy_vacuum_threshold_bytes: u64,
     should_yield: &dyn Fn() -> bool,
@@ -265,14 +294,40 @@ pub fn reclaim_state_db_pages_with_limits(
     let mut mode_after = auto_vacuum_mode;
 
     if auto_vacuum_mode != 2 && freelist_bytes > legacy_vacuum_threshold_bytes {
-        // Legacy DB created with auto_vacuum = 0 (NONE): switch to INCREMENTAL
-        // and run a one-time VACUUM so future idle ticks reclaim incrementally.
-        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
-        let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            row.get::<_, i32>(0)
+        // soldr#5833 (Adv-6.6): full `VACUUM` temporarily doubles DB disk
+        // footprint; verify >= 2x DB headroom on file-backed stores (with a
+        // conservative Btrfs metadata headroom factor) and retry transient
+        // SQLITE_BUSY rather than failing mid-tick with SQLITE_FULL or
+        // unretried SQLITE_BUSY.
+        let page_count: u64 = conn
+            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))?
+            .max(0) as u64;
+        let db_bytes = page_count.saturating_mul(page_size);
+        let has_headroom = main_db_file_path(conn).is_none_or(|db_path| {
+            let parent = db_path.parent().unwrap_or(&db_path);
+            let Ok(avail) = kernal_api::platform::resources::available_space(parent) else {
+                return true;
+            };
+            let effective_avail = if soldr_platform::fs::page_cache::is_btrfs_path(parent) {
+                avail.saturating_mul(3) / 4
+            } else {
+                avail
+            };
+            effective_avail >= db_bytes.saturating_mul(2)
         });
-        full_vacuum_ran = true;
-        mode_after = conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+        if has_headroom && !should_yield() {
+            // Legacy DB created with auto_vacuum = 0 (NONE): switch to INCREMENTAL
+            // and run a one-time VACUUM so future idle ticks reclaim incrementally.
+            crate::cache_lib::sqlite_open::retry_on_busy(
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+                || conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;"),
+            )?;
+            let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                row.get::<_, i32>(0)
+            });
+            full_vacuum_ran = true;
+            mode_after = conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+        }
     } else if auto_vacuum_mode == 2 && freelist_before > 0 && incremental_pages > 0 {
         // SQLite's `PRAGMA incremental_vacuum(N)` yields one result row per
         // reclaimed page; `execute_batch` only steps once (reclaiming 1 page).
@@ -302,6 +357,21 @@ pub fn reclaim_state_db_pages_with_limits(
         full_vacuum_ran,
         yielded: false,
     })
+}
+
+fn main_db_file_path(conn: &Connection) -> Option<std::path::PathBuf> {
+    let mut stmt = conn.prepare("PRAGMA database_list").ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    while let Ok(Some(row)) = rows.next() {
+        let name: String = row.get(1).ok()?;
+        if name == "main" {
+            let file: String = row.get(2).ok()?;
+            if !file.is_empty() {
+                return Some(std::path::PathBuf::from(file));
+            }
+        }
+    }
+    None
 }
 
 /// Domain-typed convenience wrapper opening `db_path` in its own domain `D`

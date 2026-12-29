@@ -7,6 +7,26 @@ fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
     guarded_exit(result?)
 }
 
+/// Interpret `SOLDR_CACHE_ENABLED` for front-door dispatch (`ADV-7-03`).
+///
+/// An unset OR empty/whitespace-only `SOLDR_CACHE_ENABLED=""` leaves caching
+/// enabled (preventing accidental CI YAML `SOLDR_CACHE_ENABLED: ""` from
+/// silently bypassing the cache). Explicit `0` / `false` / `off` (such as a
+/// parent `soldr --no-cache` handoff, soldr#4447) stays disabled.
+pub(crate) fn cache_enabled_for_dispatch(
+    cli_no_cache: bool,
+    env_value: Option<&std::ffi::OsStr>,
+) -> bool {
+    if cli_no_cache {
+        return false;
+    }
+    match env_value.and_then(std::ffi::OsStr::to_str) {
+        None => true,
+        Some(raw) if raw.trim().is_empty() => true,
+        Some(_) => crate::cache_lib::cache_enabled_from_env_var(env_value),
+    }
+}
+
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "only lint/cargo commands set SOLDR_LINT_PRIORITY"
@@ -15,10 +35,12 @@ fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
     // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
     // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
     // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
-    let flags = DispatchFlags::from_flags(
-        !cli.no_cache && crate::cache_lib::cache_enabled_in_current_process(),
-        cli.trust_inherited_soldr_env,
+    // ADV-7-03: an accidental empty `SOLDR_CACHE_ENABLED=""` stays enabled.
+    let cache_enabled = cache_enabled_for_dispatch(
+        cli.no_cache,
+        crate::core::EnvKey::SoldrCacheEnabled.get_os().as_deref(),
     );
+    let flags = DispatchFlags::from_flags(cache_enabled, cli.trust_inherited_soldr_env);
     let priority = match &cli.command {
         Commands::Lint { args }
             if matches!(args.first().map(String::as_str), Some("deps" | "ci")) =>

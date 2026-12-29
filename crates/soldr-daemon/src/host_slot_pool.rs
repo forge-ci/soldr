@@ -94,17 +94,23 @@ struct PollCache {
 }
 
 /// Shared coordination state between [`HostSlotPool`] and its live
-/// [`HostSlotPermit`]s (soldr#5768, T6-10).
+/// [`HostSlotPermit`]s (soldr#5768 T6-10, soldr#5833 Adv-6.7 / Adv-6.8).
 #[derive(Debug, Default)]
 struct PoolCoord {
     /// Number of OS-locked host slots currently held by THIS daemon process.
     own_held: AtomicUsize,
     /// Monotonic counter bumped every time one of THIS daemon's permits drops.
     release_epoch: AtomicU64,
-    /// Wakes one waiting task immediately when one of THIS daemon's permits drops.
-    slot_released: Notify,
+    /// Wakes one `High`/`Normal` waiter when a permit drops, isolated from
+    /// `Background` waiters so a background waiter capped below `own_held`
+    /// cannot steal a wakeup meant for an interactive waiter (Adv-6.8).
+    high_normal_released: Notify,
+    /// Wakes one `Background` waiter when a permit drops.
+    background_released: Notify,
     /// Serializes external filesystem sweeps so at most one waiter probes
-    /// `slot-NNN.lock` files at a time when saturated across daemons.
+    /// `slot-NNN.lock` files per `min_poll` window when saturated across
+    /// daemons, while allowing concurrent burst acquisitions on an idle pool
+    /// to complete sequentially in microseconds without backoff drops (Adv-6.7).
     poll_gate: Mutex<PollCache>,
     /// Total `open`+`flock` probes attempted against `slot-NNN.lock` files.
     probe_attempts: AtomicU64,
@@ -120,32 +126,56 @@ pub(crate) struct HostSlotPool {
     coord: Arc<PoolCoord>,
 }
 
-/// Held host-wide compiler slot; releases the OS file lock immediately on drop.
 #[derive(Debug)]
-pub(crate) struct HostSlotPermit {
-    lock: Option<OwnedFileLock>,
-    coord: Option<Arc<PoolCoord>>,
-    #[cfg(test)]
-    slot_index: Option<usize>,
+struct SlotReleaseGuard {
+    coord: Arc<PoolCoord>,
 }
 
-impl Drop for HostSlotPermit {
+impl Drop for SlotReleaseGuard {
     fn drop(&mut self) {
-        // Release the OS file lock BEFORE decrementing `own_held` and notifying
-        // waiters so a woken waiter immediately observes the unlocked slot.
-        drop(self.lock.take());
-        if let Some(coord) = self.coord.take() {
-            coord.own_held.fetch_sub(1, Ordering::AcqRel);
-            coord.release_epoch.fetch_add(1, Ordering::Release);
-            coord.slot_released.notify_one();
-        }
+        self.coord.own_held.fetch_sub(1, Ordering::AcqRel);
+        self.coord.release_epoch.fetch_add(1, Ordering::Release);
+        // Notify both priority channels so a Background waiter capped at 3/4
+        // capacity can never swallow a wakeup needed by a High/Normal waiter.
+        self.coord.high_normal_released.notify_one();
+        self.coord.background_released.notify_one();
     }
+}
+
+/// Held host-wide compiler slot backed by an OS-enforced exclusive file lock
+/// (soldr#5833, Adv-6.8).
+///
+/// The non-optional [`OwnedFileLock`] makes an unbacked permit unrepresentable
+/// at compile time: OS errors such as `EMFILE` or `ENOSPC` fail closed via
+/// [`PollOutcome::Unavailable`] rather than bypassing the host cap.
+/// Field drop order is strictly declaration order, so `_lock` releases the OS
+/// file lock BEFORE `_release` decrements `own_held` and notifies waiters.
+#[derive(Debug)]
+pub(crate) struct HostSlotPermit {
+    _lock: OwnedFileLock,
+    _release: SlotReleaseGuard,
+    #[cfg(test)]
+    slot_index: usize,
+}
+
+/// Typed outcome of a single non-blocking [`HostSlotPool::poll_slot`] probe
+/// (soldr#5833, Adv-6.7 / Adv-6.8).
+#[derive(Debug)]
+pub(crate) enum PollOutcome {
+    /// Acquired an OS-locked host slot.
+    Acquired(HostSlotPermit),
+    /// All visible host slots are currently held.
+    Saturated,
+    /// Pool lock directory or lock file failed with an OS error (e.g. `EMFILE`,
+    /// `ENOSPC`); callers must fail closed and retry instead of fabricating an
+    /// unbacked permit.
+    Unavailable,
 }
 
 impl HostSlotPermit {
     #[cfg(test)]
     pub(crate) fn slot_index(&self) -> Option<usize> {
-        self.slot_index
+        Some(self.slot_index)
     }
 }
 
@@ -248,10 +278,12 @@ impl HostSlotPool {
                 Ok(lock) => {
                     self.coord.own_held.fetch_add(1, Ordering::AcqRel);
                     return Ok(Some(HostSlotPermit {
-                        lock: Some(lock),
-                        coord: Some(Arc::clone(&self.coord)),
+                        _lock: lock,
+                        _release: SlotReleaseGuard {
+                            coord: Arc::clone(&self.coord),
+                        },
                         #[cfg(test)]
-                        slot_index: Some(idx),
+                        slot_index: idx,
                     }));
                 }
                 Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => continue,
@@ -261,65 +293,66 @@ impl HostSlotPool {
         Ok(None)
     }
 
-    /// One non-blocking attempt for a host slot. `None` means every slot is
-    /// busy; a pool that cannot be opened yields an unbacked permit so builds
-    /// proceed on daemon-local admission alone.
+    /// One non-blocking attempt for a host slot (soldr#5768 T6-10, soldr#5833
+    /// Adv-6.7 / Adv-6.8).
     ///
-    /// Serializes external filesystem sweeps (soldr#5768, T6-10): when this
-    /// daemon already holds `>= effective_slots` permits, or another waiter in
-    /// this daemon is already sweeping (or just observed all slots busy within
-    /// `min_poll` with no local releases), returns `None` immediately with zero
-    /// `open`/`flock` syscalls.
+    /// - Fast atomic path: if this daemon already holds `>= effective_slots`
+    ///   permits, returns [`PollOutcome::Saturated`] with zero syscalls.
+    /// - Acquires `poll_gate` (blocking, microseconds) instead of `try_lock()`,
+    ///   so a 64-way burst on an idle host acquires all 64 slots immediately
+    ///   instead of dropping `Capacity` permits into 15–60 ms backoff loops.
+    /// - When externally saturated, caches `last_full_sweep` for `min_poll` so
+    ///   subsequent waiters observe saturation in nanoseconds with zero
+    ///   `open`/`flock` syscalls.
+    /// - On OS errors (`EMFILE`, `ENOSPC`, unwritable dir), fails closed with
+    ///   [`PollOutcome::Unavailable`] rather than emitting an unbacked permit.
     pub(crate) fn poll_slot(
         &self,
         daemon_limit: usize,
         priority: AdmissionPriority,
-    ) -> Option<HostSlotPermit> {
+    ) -> PollOutcome {
         let slots = self.effective_slots(daemon_limit, priority);
         if self.coord.own_held.load(Ordering::Acquire) >= slots {
-            return None;
+            return PollOutcome::Saturated;
         }
-        let mut cache = self.coord.poll_gate.try_lock()?;
+        let mut cache = self.coord.poll_gate.lock();
+        if self.coord.own_held.load(Ordering::Acquire) >= slots {
+            return PollOutcome::Saturated;
+        }
         let epoch = self.coord.release_epoch.load(Ordering::Acquire);
         let min_poll = Self::poll_interval(priority).0;
         if let Some((at, last_slots, last_epoch)) = cache.last_full_sweep {
             if last_epoch == epoch && last_slots >= slots && at.elapsed() < min_poll {
-                return None;
+                return PollOutcome::Saturated;
             }
         }
         match self.try_acquire(slots) {
             Ok(Some(permit)) => {
                 cache.last_full_sweep = None;
-                Some(permit)
+                PollOutcome::Acquired(permit)
             }
             Ok(None) => {
                 cache.last_full_sweep = Some((Instant::now(), slots, epoch));
-                None
+                PollOutcome::Saturated
             }
             Err(error) => {
                 kernal_api::log::tracing::warn!(
                     dir = %self.dir.display(),
                     %error,
-                    "host slot pool unavailable; proceeding with daemon-local admission"
+                    "host slot pool unavailable; failing closed and retrying"
                 );
-                Some(HostSlotPermit {
-                    lock: None,
-                    coord: None,
-                    #[cfg(test)]
-                    slot_index: None,
-                })
+                PollOutcome::Unavailable
             }
         }
     }
 
-    /// Event-driven wait between busy host-slot probes (soldr#5768, T6-10).
+    /// Event-driven wait between busy host-slot probes (soldr#5768 T6-10,
+    /// soldr#5833 Adv-6.8).
     ///
-    /// Registers on `slot_released` BEFORE re-checking `own_held`, so releasing
-    /// one of this daemon's own permits wakes a single waiter immediately
-    /// without polling. When this daemon alone saturates all `effective_slots`,
-    /// waits on `slot_released` (bounded by [`OWN_SATURATED_RECHECK`]) with
-    /// zero filesystem syscalls; when another daemon holds slots, falls back to
-    /// `backoff`.
+    /// Registers on the priority-isolated release channel BEFORE re-checking
+    /// `own_held`, so releasing one of this daemon's permits wakes a waiting
+    /// `High`/`Normal` caller immediately without being intercepted by a
+    /// `Background` waiter capped below `own_held`.
     pub(crate) async fn wait_for_retry(
         &self,
         daemon_limit: usize,
@@ -328,7 +361,11 @@ impl HostSlotPool {
     ) {
         let slots = self.effective_slots(daemon_limit, priority);
         let epoch_before = self.coord.release_epoch.load(Ordering::Acquire);
-        let notified = self.coord.slot_released.notified();
+        let notify = match priority {
+            AdmissionPriority::High | AdmissionPriority::Normal => &self.coord.high_normal_released,
+            AdmissionPriority::Background => &self.coord.background_released,
+        };
+        let notified = notify.notified();
         kernal_api::rt::tokio::pin!(notified);
         notified.as_mut().enable();
         let own_held = self.coord.own_held.load(Ordering::Acquire);
@@ -362,7 +399,7 @@ impl HostSlotPool {
         let mut backoff = min_poll;
         loop {
             let limit = daemon_limit_fn();
-            if let Some(permit) = self.poll_slot(limit, priority) {
+            if let PollOutcome::Acquired(permit) = self.poll_slot(limit, priority) {
                 return permit;
             }
             self.wait_for_retry(limit, priority, backoff).await;
@@ -608,5 +645,113 @@ mod tests {
             let _ = w.await;
         }
         drop((acquired, held_by_a));
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.7): a burst of 32 concurrent callers
+    /// on an idle 32-slot host pool must acquire every slot on the FIRST
+    /// `poll_slot` call without `try_lock()` dropping callers into 15–60 ms
+    /// backoff loops.
+    #[test]
+    fn burst_ramp_up_on_idle_host_never_returns_saturated_under_gate_contention() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let pool = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(32)));
+        let barrier = Arc::new(crate::platform::wait::Barrier::new(32));
+        let mut handles = Vec::with_capacity(32);
+        for _ in 0..32 {
+            let pool = Arc::clone(&pool);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier
+                    .wait_for(crate::platform::wait::HELPER_JOIN)
+                    .expect("barrier");
+                pool.poll_slot(32, AdmissionPriority::Normal)
+            }));
+        }
+        let mut acquired = Vec::with_capacity(32);
+        for handle in handles {
+            let outcome =
+                crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                    .expect("join");
+            match outcome {
+                PollOutcome::Acquired(permit) => acquired.push(permit),
+                other @ (PollOutcome::Saturated | PollOutcome::Unavailable) => panic!(
+                    "idle 32-slot burst must acquire immediately on first poll_slot, got {other:?}"
+                ),
+            }
+        }
+        assert_eq!(acquired.len(), 32);
+        drop(acquired);
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.8): when `own_held == 8` (cap 8) and
+    /// a `Background` waiter (cap 6) is queued ahead of a `High` waiter (cap 8),
+    /// releasing 1 permit (`own_held` 8 -> 7) must wake the `High` waiter
+    /// immediately rather than losing the wakeup to `Background` and stalling
+    /// for `OWN_SATURATED_RECHECK` (250 ms).
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn high_priority_waiter_is_not_starved_by_queued_background_waiter() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let pool = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(8)));
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(pool.try_acquire(8).unwrap().expect("initial slot"));
+        }
+
+        // Enqueue Background waiter first, then High waiter.
+        let bg_waiter = {
+            let pool = Arc::clone(&pool);
+            kernal_api::rt::tokio::spawn(async move {
+                pool.acquire(|| 8, AdmissionPriority::Background).await
+            })
+        };
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
+        let high_waiter = {
+            let pool = Arc::clone(&pool);
+            kernal_api::rt::tokio::spawn(async move {
+                pool.acquire(|| 8, AdmissionPriority::High).await
+            })
+        };
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // Release 1 permit (own_held 8 -> 7): Background cannot fit (cap 6),
+        // High MUST wake well below OWN_SATURATED_RECHECK (250 ms).
+        let started = Instant::now();
+        held.pop();
+        let high_permit =
+            kernal_api::rt::tokio::time::timeout(Duration::from_millis(150), high_waiter)
+                .await
+                .expect("High waiter must wake promptly without being blocked by Background waiter")
+                .expect("high task ok");
+        assert!(
+            started.elapsed() < Duration::from_millis(150),
+            "High waiter stalled {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !bg_waiter.is_finished(),
+            "Background waiter must still stay capped at 6 while 8 permits are held"
+        );
+        bg_waiter.abort();
+        let _ = bg_waiter.await;
+        drop((high_permit, held));
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.8): OS failures creating/locking the
+    /// pool directory must fail closed (`PollOutcome::Unavailable`) rather than
+    /// returning an unbacked permit that bypasses cross-daemon host caps.
+    #[test]
+    fn unavailable_pool_dir_fails_closed_instead_of_emitting_unbacked_permit() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        // Point the pool dir at a regular file so `create_dir_all` fails.
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"file").expect("create blocker");
+        let pool = HostSlotPool::new(blocker, Some(4));
+        assert!(
+            matches!(
+                pool.poll_slot(4, AdmissionPriority::Normal),
+                PollOutcome::Unavailable
+            ),
+            "pool error must return PollOutcome::Unavailable, never an unbacked permit"
+        );
     }
 }

@@ -10,17 +10,17 @@ fn workstation() -> Target {
 }
 
 fn calm() -> HostPressure {
-    use crate::platform::host::pressure::Pressure;
+    use crate::platform::host::pressure::{MemoryBoundary, Pressure};
 
     HostPressure {
         cpu_busy: 10.0,
-        cpu: Pressure::default(),
-        memory: Pressure::default(),
-        io: Pressure::default(),
+        cpu: Some(Pressure::default()),
+        memory: Some(Pressure::default()),
+        io: Some(Pressure::default()),
         cgroup_memory: Some(Pressure::default()),
         available_bytes: Some(206 * super::super::GIB),
         effective_memory_limit_bytes: None,
-        available_is_cgroup: false,
+        memory_boundary: MemoryBoundary::UnboundedHost,
         cpu_throttled: None,
     }
 }

@@ -776,3 +776,76 @@ fn native_search_deduplicates_dirs_and_ignores_object_files() {
         .collect();
     assert_eq!(paths, vec![lib]);
 }
+
+/// `A4-05`: `-C link-arg=<OUT_DIR>/extra.o` and `-C link-arg=<worktree>/extra.o`
+/// must normalize both `ExternCrate.name` and path keys across sibling worktrees
+/// and target directories so `ContextKey` and `ArtifactKey` match (`T1-5`).
+#[test]
+fn link_arg_object_under_out_dir_and_worktree_normalizes_identically_across_worktrees() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let wt_a = temp.path().join("wt-a");
+    let wt_b = temp.path().join("wt-b");
+    let out_a = wt_a.join("target/debug/build/demo/0123456789abcdef/out");
+    let out_b = wt_b.join("target/lint-targets/clippy/debug/build/demo/0123456789abcdef/out");
+    std::fs::create_dir_all(&out_a).unwrap();
+    std::fs::create_dir_all(&out_b).unwrap();
+    let obj_out_a = relocatable_object(&out_a, "extra.o");
+    let obj_out_b = relocatable_object(&out_b, "extra.o");
+    let obj_wt_a = relocatable_object(&wt_a, "local.o");
+    let obj_wt_b = relocatable_object(&wt_b, "local.o");
+
+    let build_ctx = |wt: &Path, obj_out: &NormalizedPath, obj_wt: &NormalizedPath| {
+        let link_out = format!("link-arg={}", obj_out.display());
+        let link_wt = format!("link-arg={}", obj_wt.display());
+        let (mut args, raw) = parsed(
+            &[
+                "--crate-type=bin",
+                "--emit=dep-info,link",
+                "-C",
+                &link_out,
+                "-C",
+                &link_wt,
+                "src/main.rs",
+            ],
+            wt,
+        );
+        assert!(add_inputs(&mut args, &raw, wt));
+        let ctx = crate::depgraph::RustcCompileContext::from_parsed_args(
+            &args,
+            &[],
+            crate::hash::hash_bytes(b"rustc-a405"),
+        );
+        let ctx_key = ctx.context_key_with_root(Some(wt));
+        let mut files = vec![(wt.join("src/main.rs"), crate::hash::hash_bytes(b"main"))];
+        let mut externs: Vec<(String, crate::hash::ContentHash)> = args
+            .externs
+            .iter()
+            .map(|e| (e.name.clone(), crate::hash::hash_bytes(b"obj-bytes")))
+            .collect();
+        let art_key = crate::depgraph::context::compute_rustc_artifact_key_with_root(
+            &ctx_key,
+            &mut files,
+            &mut externs,
+            Some(wt),
+        );
+        (args, ctx_key, art_key)
+    };
+
+    let (args_a, ctx_a, art_a) = build_ctx(&wt_a, &obj_out_a, &obj_wt_a);
+    let (_args_b, ctx_b, art_b) = build_ctx(&wt_b, &obj_out_b, &obj_wt_b);
+    assert!(
+        args_a.externs.iter().any(|e| e
+            .name
+            .contains("\0out-dir/build/demo/0123456789abcdef/out/extra.o")),
+        "OUT_DIR link-arg extern name must be normalized at creation: {:?}",
+        args_a.externs
+    );
+    assert_eq!(
+        ctx_a, ctx_b,
+        "link-arg object under OUT_DIR or worktree must produce identical ContextKey across worktrees (A4-05)"
+    );
+    assert_eq!(
+        art_a, art_b,
+        "link-arg object under OUT_DIR or worktree must produce identical ArtifactKey across worktrees (A4-05)"
+    );
+}

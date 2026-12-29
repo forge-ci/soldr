@@ -678,10 +678,16 @@ fn named_inputs(
     // `--extern foo=.../libfoo-H.rlib` and `--extern foo=.../libfoo-H.rmeta`,
     // inspect only the `.rmeta` via `-Zls=root` and verify the paired `.rlib`
     // via lightweight archive + embedded metadata header checks (soldr#5763 T2-1).
-    let mut inspect_externs: Vec<&ExternCrate> = Vec::with_capacity(externs.len());
-    let mut inspect_index_by_key: HashMap<(&str, NormalizedPath), usize> =
+    //
+    // `A4-10`: when Cargo passes an unpaired stub `.rlib` (`-Z embed-metadata=no`)
+    // without `--extern foo=.../libfoo-H.rmeta`, probe an on-disk sibling `.rmeta`,
+    // inspect it, verify the `.rlib` against it, and include the sibling `.rmeta`
+    // in `resolved_paths` so its bytes are content-hashed too.
+    let mut inspect_paths: Vec<NormalizedPath> = Vec::with_capacity(externs.len());
+    let mut inspect_index_by_key: HashMap<(String, NormalizedPath), usize> =
         HashMap::with_capacity(externs.len());
-    let mut pending_rlibs: Vec<&ExternCrate> = Vec::new();
+    let mut pending_rlibs: Vec<(&ExternCrate, NormalizedPath)> = Vec::new();
+    let mut discovered_sibling_rmetas: Vec<NormalizedPath> = Vec::new();
     for external in externs {
         let is_rlib = external
             .path
@@ -695,38 +701,47 @@ fn named_inputs(
                 .iter()
                 .any(|other| other.name == external.name && other.path == sibling_rmeta)
             {
-                pending_rlibs.push(external);
+                pending_rlibs.push((external, sibling_rmeta));
+                continue;
+            }
+            if sibling_rmeta.as_path().is_file()
+                && library_metadata::is_stub_rlib(&external.path, files, probe.probe_dir)
+            {
+                let key = (external.name.clone(), sibling_rmeta.clone());
+                if !inspect_index_by_key.contains_key(&key) {
+                    let idx = inspect_paths.len();
+                    inspect_paths.push(sibling_rmeta.clone());
+                    inspect_index_by_key.insert(key, idx);
+                    discovered_sibling_rmetas.push(sibling_rmeta.clone());
+                }
+                pending_rlibs.push((external, sibling_rmeta));
                 continue;
             }
         }
-        let idx = inspect_externs.len();
-        inspect_externs.push(external);
-        inspect_index_by_key
-            .entry((external.name.as_str(), external.path.clone()))
-            .or_insert(idx);
+        let key = (external.name.clone(), external.path.clone());
+        if !inspect_index_by_key.contains_key(&key) {
+            let idx = inspect_paths.len();
+            inspect_paths.push(external.path.clone());
+            inspect_index_by_key.insert(key, idx);
+        }
     }
 
-    let roots = if inspect_externs.len() >= PARALLEL_EXTERN_THRESHOLD {
-        inspect_externs
+    let roots = if inspect_paths.len() >= PARALLEL_EXTERN_THRESHOLD {
+        inspect_paths
             .par_iter()
-            .map(|external| {
-                library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
-            })
+            .map(|path| library_metadata::inspect(compiler, compiler_hash, path, files, probe))
             .collect::<Result<Vec<_>, _>>()?
     } else {
-        inspect_externs
+        inspect_paths
             .iter()
-            .map(|external| {
-                library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
-            })
+            .map(|path| library_metadata::inspect(compiler, compiler_hash, path, files, probe))
             .collect::<Result<Vec<_>, _>>()?
     };
 
     let paired_rlibs: Vec<(&ExternCrate, usize)> = pending_rlibs
         .into_iter()
-        .map(|rlib| {
-            let sibling_rmeta = NormalizedPath::new(rlib.path.as_path().with_extension("rmeta"));
-            let rmeta_idx = inspect_index_by_key[&(rlib.name.as_str(), sibling_rmeta)];
+        .map(|(rlib, sibling_rmeta)| {
+            let rmeta_idx = inspect_index_by_key[&(rlib.name.clone(), sibling_rmeta)];
             (rlib, rmeta_idx)
         })
         .collect();
@@ -736,10 +751,10 @@ fn named_inputs(
                 compiler,
                 compiler_hash,
                 &rlib.path,
-                &inspect_externs[*rmeta_idx].path,
+                &inspect_paths[*rmeta_idx],
                 &roots[*rmeta_idx],
                 files,
-                probe.probe_dir,
+                probe,
             )
         })?;
     } else {
@@ -748,16 +763,21 @@ fn named_inputs(
                 compiler,
                 compiler_hash,
                 &rlib.path,
-                &inspect_externs[*rmeta_idx].path,
+                &inspect_paths[*rmeta_idx],
                 &roots[*rmeta_idx],
                 files,
-                probe.probe_dir,
+                probe,
             )?;
         }
     }
 
     let mut resolved_paths: Vec<NormalizedPath> = Vec::new();
     let mut seen_paths: HashSet<NormalizedPath> = HashSet::new();
+    for sibling_rmeta in discovered_sibling_rmetas {
+        if seen_paths.insert(sibling_rmeta.clone()) {
+            resolved_paths.push(sibling_rmeta);
+        }
+    }
     let mut inspected = HashSet::new();
     let mut searches: HashMap<&str, TripleSearchState> = HashMap::new();
     let mut lookups: Vec<(&str, &str, Vec<NormalizedPath>)> = Vec::new();

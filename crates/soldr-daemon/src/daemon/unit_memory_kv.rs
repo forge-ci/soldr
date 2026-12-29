@@ -75,7 +75,14 @@ impl UnitMemoryKv {
     /// Open or create the Fjall store at `dir` without auto-quarantine.
     pub fn open(dir: &Path) -> io::Result<Self> {
         ensure_process_cwd_valid(dir)?;
+        let fresh_dir = !dir.exists();
         std::fs::create_dir_all(dir)?;
+        if fresh_dir {
+            // soldr#5833 (Adv-6.1): set Btrfs FS_NOCOW_FL on a newly created
+            // dedicated Fjall KV directory so journal/SST writes inherit +C
+            // without affecting sibling reflinkable directories.
+            let _ = soldr_platform::fs::page_cache::try_set_nocow_on_empty_dir_or_file(dir);
+        }
         validate_existing_fjall_dir(dir)?;
         let dir_buf = dir.to_path_buf();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> io::Result<Self> {

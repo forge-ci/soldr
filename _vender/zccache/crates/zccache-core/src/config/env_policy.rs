@@ -17,7 +17,34 @@ pub enum EnvironmentVariableKind {
     OwnedBoolean,
     /// Enabled by default; `0` is a temporary explicit opt-out.
     DefaultOnBoolean,
+    /// Banned escape hatch: setting an enabling value (`1` / `true`) fails
+    /// closed with [`BannedEnvVarError`] (forge-ci/soldr#5769, #5834).
+    Banned,
 }
+
+/// Error returned when a banned cache-bypass environment variable (such as
+/// `ZCCACHE_DISABLE`) is set to an enabling value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannedEnvVarError {
+    /// Name of the banned environment variable.
+    pub name: &'static str,
+    /// Trimmed value observed in the environment.
+    pub value: String,
+}
+
+impl std::fmt::Display for BannedEnvVarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}={} is banned (forge-ci/soldr#5769, #5834): do not bypass the \
+             compiler cache or daemon admission gate. Unset {} and diagnose \
+             daemon or cache issues directly.",
+            self.name, self.value, self.name
+        )
+    }
+}
+
+impl std::error::Error for BannedEnvVarError {}
 
 /// One registered zccache environment variable and its documented policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +92,8 @@ pub const SOLDR_LOCK_WATCHDOG_ENV: &str = "SOLDR_LOCK_WATCHDOG";
 pub const ENVIRONMENT_VARIABLES: &[EnvironmentVariableDeclaration] = &[
     EnvironmentVariableDeclaration {
         name: ZCCACHE_DISABLE_ENV,
-        kind: EnvironmentVariableKind::OwnedBoolean,
-        help: "Bypass zccache and run the compiler directly.",
+        kind: EnvironmentVariableKind::Banned,
+        help: "Banned: setting 1 or true fails closed instead of bypassing zccache.",
     },
     EnvironmentVariableDeclaration {
         name: NO_SPAWN_ENV,
@@ -137,7 +164,6 @@ pub const ENVIRONMENT_VARIABLES: &[EnvironmentVariableDeclaration] = &[
 
 #[derive(Debug, Clone, Copy)]
 enum OwnedBoolean {
-    Disable,
     NoSpawn,
     ProbeBypass,
     CacheTestBinaries,
@@ -150,16 +176,19 @@ enum OwnedBoolean {
     LinkRetryDisable,
 }
 
-const OWNED_BOOLEAN_COUNT: usize = 11;
+const OWNED_BOOLEAN_COUNT: usize = 10;
 
 /// One flag per [`OwnedBoolean`], so a polled switch warns once per process.
 static WARNED: [AtomicBool; OWNED_BOOLEAN_COUNT] =
     [const { AtomicBool::new(false) }; OWNED_BOOLEAN_COUNT];
 
+/// One-shot diagnostic flags for risky opt-out switches (`ADV-7-04`).
+static WARNED_MTIME_FLOOR_DISABLE: AtomicBool = AtomicBool::new(false);
+static WARNED_LINK_RETRY_DISABLE: AtomicBool = AtomicBool::new(false);
+
 impl OwnedBoolean {
     const fn name(self) -> &'static str {
         match self {
-            Self::Disable => ZCCACHE_DISABLE_ENV,
             Self::NoSpawn => NO_SPAWN_ENV,
             Self::ProbeBypass => ZCCACHE_PROBE_BYPASS_ENV,
             Self::CacheTestBinaries => CACHE_TEST_BINS_ENV,
@@ -230,10 +259,23 @@ pub fn owned_env_flag_enabled(name: &str) -> bool {
     owned_flag_enabled(std::env::var(name).ok().as_deref())
 }
 
-/// True when `ZCCACHE_DISABLE` bypasses the cache for this process.
-#[must_use]
-pub fn zccache_disabled() -> bool {
-    OwnedBoolean::Disable.enabled()
+/// Pure validator for `ZCCACHE_DISABLE`: fails closed when set to an
+/// enabling value (`1` or case-insensitive `true`).
+pub fn check_zccache_disable_value(value: Option<&str>) -> Result<(), BannedEnvVarError> {
+    if owned_flag_enabled(value) {
+        return Err(BannedEnvVarError {
+            name: ZCCACHE_DISABLE_ENV,
+            value: value.unwrap_or_default().trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Fail closed when `ZCCACHE_DISABLE` is set to an enabling value in the
+/// current process environment (forge-ci/soldr#5769, #5834).
+pub fn reject_banned_zccache_disable() -> Result<(), BannedEnvVarError> {
+    let value = std::env::var(ZCCACHE_DISABLE_ENV).ok();
+    check_zccache_disable_value(value.as_deref())
 }
 
 /// True when the host forbids standalone daemon spawns via [`NO_SPAWN_ENV`].
@@ -261,9 +303,19 @@ pub fn quiet_enabled() -> bool {
 }
 
 /// True when `ZCCACHE_DISABLE_MTIME_FLOOR` asks to turn mtime floors off.
+///
+/// Emits a once-per-process warning because disabling sibling/input mtime
+/// floors exposes Cargo to `StaleDependency` rebuild cascades (`ADV-7-04`).
 #[must_use]
 pub fn mtime_floor_disable_requested() -> bool {
-    OwnedBoolean::MtimeFloorDisable.enabled()
+    let enabled = OwnedBoolean::MtimeFloorDisable.enabled();
+    if enabled && !WARNED_MTIME_FLOOR_DISABLE.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            variable = MTIME_FLOOR_DISABLE_ENV,
+            "mtime floor disabled; Cargo builds may suffer StaleDependency rebuild cascades"
+        );
+    }
+    enabled
 }
 
 /// True when `ZCCACHE_COLOCATE` opts into a same-volume cache root.
@@ -291,9 +343,19 @@ pub fn summary_verbose_enabled() -> bool {
 }
 
 /// True when `ZCCACHE_DISABLE_LINK_RETRY` opts out of lost-link retries.
+///
+/// Emits a once-per-process warning so disabling lost-link recovery is never
+/// silent (`ADV-7-04`).
 #[must_use]
 pub fn link_retry_disabled() -> bool {
-    OwnedBoolean::LinkRetryDisable.enabled()
+    let enabled = OwnedBoolean::LinkRetryDisable.enabled();
+    if enabled && !WARNED_LINK_RETRY_DISABLE.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            variable = LINK_RETRY_DISABLE_ENV,
+            "lost-link retry disabled; transient daemon restarts will fail link requests immediately"
+        );
+    }
+    enabled
 }
 
 /// True unless `ZCCACHE_NATIVE_CRASH_CAPTURE=0` temporarily opts the daemon
@@ -356,9 +418,10 @@ mod tests {
             LOCK_WATCHDOG_ENV,
             SOLDR_LOCK_WATCHDOG_ENV,
         ];
+        let banned = [ZCCACHE_DISABLE_ENV];
         assert_eq!(
             ENVIRONMENT_VARIABLES.len(),
-            OWNED_BOOLEAN_COUNT + default_on.len()
+            OWNED_BOOLEAN_COUNT + default_on.len() + banned.len()
         );
         assert!(ENVIRONMENT_VARIABLES
             .iter()
@@ -366,7 +429,13 @@ mod tests {
             .all(|declaration| declaration.kind == EnvironmentVariableKind::DefaultOnBoolean));
         assert!(ENVIRONMENT_VARIABLES
             .iter()
-            .filter(|declaration| !default_on.contains(&declaration.name))
+            .filter(|declaration| banned.contains(&declaration.name))
+            .all(|declaration| declaration.kind == EnvironmentVariableKind::Banned));
+        assert!(ENVIRONMENT_VARIABLES
+            .iter()
+            .filter(|declaration| {
+                !default_on.contains(&declaration.name) && !banned.contains(&declaration.name)
+            })
             .all(|declaration| declaration.kind == EnvironmentVariableKind::OwnedBoolean));
         assert_eq!(
             ENVIRONMENT_VARIABLES[4].kind,
@@ -377,7 +446,6 @@ mod tests {
     #[test]
     fn every_owned_accessor_name_is_registered_as_owned() {
         let accessors = [
-            OwnedBoolean::Disable,
             OwnedBoolean::NoSpawn,
             OwnedBoolean::ProbeBypass,
             OwnedBoolean::CacheTestBinaries,
@@ -398,6 +466,30 @@ mod tests {
                 }),
                 "{} is not registered",
                 accessor.name()
+            );
+        }
+    }
+
+    #[test]
+    fn zccache_disable_is_rejected_for_truthy_values() {
+        for truthy in ["1", " 1 ", "true", "TRUE", " True\n"] {
+            let err = check_zccache_disable_value(Some(truthy))
+                .expect_err("truthy ZCCACHE_DISABLE must fail closed");
+            assert_eq!(err.name, ZCCACHE_DISABLE_ENV);
+            assert!(err.to_string().contains("ZCCACHE_DISABLE"));
+            assert!(err.to_string().contains("banned"));
+        }
+        for allowed in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+        ] {
+            assert!(
+                check_zccache_disable_value(allowed).is_ok(),
+                "non-enabling value {allowed:?} must be accepted"
             );
         }
     }

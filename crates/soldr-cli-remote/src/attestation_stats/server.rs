@@ -2,15 +2,18 @@ use kernal_api::log::tracing;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use kernal_api::crypto::hmac::Sha256Key;
 use kernal_api::http_server::{Limits, Request, Response, Server as HttpServer};
 
+use crate::cache_lib::sqlite_open::WalBoundedConn;
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 
 use super::{
-    insert, open, prune, query, unix_ms, Completion, OutcomeKind, ACK_HEADER, DAY_MS, RETENTION_MS,
+    insert, open, prune_bounded, query, unix_ms, Completion, OutcomeKind, ACK_HEADER, DAY_MS,
+    RETENTION_MS,
 };
 
 #[derive(clap::Subcommand)]
@@ -28,6 +31,11 @@ pub enum AttestationCommand {
 
 struct Server {
     database: PathBuf,
+    /// Persistent bounded WAL handle reused across HTTP requests and hourly
+    /// prune ticks instead of opening/closing SQLite per call (soldr#5833,
+    /// Adv-6.4). Closed and reopened lazily on error.
+    db: soldr_platform::sync::Mutex<Option<WalBoundedConn>>,
+    db_opens: AtomicU64,
     key: Sha256Key,
     write_tag: [u8; 32],
     read_tag: [u8; 32],
@@ -45,10 +53,35 @@ impl Server {
         let key = Sha256Key::new(&seed);
         Ok(Self {
             database,
+            db: soldr_platform::sync::Mutex::new(None),
+            db_opens: AtomicU64::new(0),
             write_tag: key.sign(write.as_bytes()),
             read_tag: key.sign(read.as_bytes()),
             key,
         })
+    }
+
+    fn with_db<T>(
+        &self,
+        op: impl FnOnce(&WalBoundedConn) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let mut guard = self.db.lock();
+        if guard.is_none() {
+            let conn = open(&self.database)?;
+            self.db_opens.fetch_add(1, Ordering::Relaxed);
+            *guard = Some(conn);
+        }
+        let result = op(guard.as_ref().expect("persistent db handle initialized"));
+        if result.is_err() {
+            // Discard broken connection so the next call reopens cleanly.
+            *guard = None;
+        }
+        result
+    }
+
+    #[cfg(test)]
+    fn db_open_count(&self) -> u64 {
+        self.db_opens.load(Ordering::Relaxed)
     }
 
     fn authorized(&self, request: &Request, tag: &[u8; 32]) -> bool {
@@ -68,7 +101,9 @@ pub async fn run(command: AttestationCommand) -> io::Result<i32> {
     let read = credential(soldr_core::core::EnvKey::SoldrAttestationReadToken)?;
     let write = credential(soldr_core::core::EnvKey::SoldrAttestationWriteToken)?;
     let state = Arc::new(Server::new(database, &read, &write)?);
-    open(&state.database).map_err(io::Error::other)?;
+    state
+        .with_db(|_| Ok(()))
+        .map_err(crate::cache_lib::sqlite_open::into_io_error)?;
     retain_recent_records(Arc::clone(&state));
     let server = HttpServer::bind(listen, limits()).await?;
     eprintln!(
@@ -81,9 +116,6 @@ pub async fn run(command: AttestationCommand) -> io::Result<i32> {
     Ok(0)
 }
 
-// One open per hourly prune tick: the loop is a timer, not a work loop, and
-// holding a connection for an hour between ticks buys nothing (soldr#5148).
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn retain_recent_records(state: Arc<Server>) {
     kernal_api::rt::tokio::spawn(async move {
         let mut interval =
@@ -93,8 +125,7 @@ fn retain_recent_records(state: Arc<Server>) {
             interval.tick().await;
             let state = Arc::clone(&state);
             let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-                let db = open(&state.database)?;
-                prune(&db, unix_ms())
+                state.with_db(|db| prune_bounded(db, unix_ms()))
             })
             .await;
             if !matches!(result, Ok(Ok(()))) {
@@ -212,7 +243,7 @@ async fn accept(state: Arc<Server>, request: Request) -> Response {
         return ingestion_ack(422);
     }
     match kernal_api::rt::tokio::task::spawn_blocking(move || {
-        insert(&open(&state.database)?, &event, now)
+        state.with_db(|db| insert(db, &event, now))
     })
     .await
     {
@@ -246,8 +277,9 @@ async fn stats(state: Arc<Server>, request: Request) -> Response {
         return status(400);
     }
     match kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let database = open(&state.database).map_err(io::Error::other)?;
-        let stats = query(&database, start, end).map_err(io::Error::other)?;
+        let stats = state
+            .with_db(|database| query(database, start, end))
+            .map_err(crate::cache_lib::sqlite_open::into_io_error)?;
         serde_json::to_string(&stats).map_err(io::Error::other)
     })
     .await
@@ -446,6 +478,65 @@ mod tests {
         assert_eq!(stats["failed"], 2);
         assert_eq!(stats["command_failures"], 1);
         assert_eq!(stats["worker_faults"], 1);
+        task.abort();
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.4 / Adv-6.5): `Server` reuses one
+    /// persistent `WalBoundedConn` across repeated POST, GET, and prune calls
+    /// instead of opening/closing SQLite on every request.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn server_reuses_persistent_wal_bounded_connection_across_requests() {
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let database = scratch.path().join("reuse.sqlite");
+        let state = Arc::new(Server::new(database, "Bearer read", "Bearer write").unwrap());
+        let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), limits())
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap();
+        let route_state = Arc::clone(&state);
+        let task = kernal_api::rt::tokio::spawn(
+            server.serve(move |request| route(route_state.clone(), request)),
+        );
+        let client = Client::new(Limits::default()).unwrap();
+        let origin = format!("http://{address}");
+        let stats_url = format!("{origin}/v1/attestations/stats");
+        let completion_url = format!("{origin}/v1/attestations/completions");
+        let now = unix_ms();
+
+        for i in 0..5_u8 {
+            let body = serde_json::json!({
+                "version": 1,
+                "worker": "e640",
+                "session": format!("{i:032x}"),
+                "action": "build",
+                "target": null,
+                "exit_code": 0,
+                "timing": {"version": 1, "started_unix_ms": now - 5, "lock_ms": 0, "preparation_ms": 1,
+                           "command_ms": 4, "postprocessing_ms": 0, "worker_ms": 5, "publication_ms": 1},
+            });
+            let body = kernal_api::json::parse(body.to_string().as_bytes()).unwrap();
+            let resp = client
+                .post_json(&completion_url, &[("authorization", "Bearer write")], &body)
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 201);
+        }
+        for _ in 0..3 {
+            let resp = client
+                .execute(Request {
+                    headers: &[("authorization", "Bearer read")],
+                    ..Request::get(&stats_url)
+                })
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+        }
+        state.with_db(|db| prune_bounded(db, unix_ms())).unwrap();
+        assert_eq!(
+            state.db_open_count(),
+            1,
+            "5 POSTs + 3 GETs + prune must reuse a single persistent WalBoundedConn"
+        );
         task.abort();
     }
 }

@@ -118,10 +118,20 @@ pub(super) struct RustStepBuildInput<'a> {
     pub(super) dylint_targets: Option<&'a [DylintTarget]>,
 }
 
+#[cfg(test)]
 pub(super) fn build_rust_step_args(
     input: &RustStepBuildInput<'_>,
     profile: Option<&crate::cargo_metadata_canonical::CanonicalProfile>,
     strategy: LintMatrixStrategy,
+) -> Result<Vec<(LintStep, String, Vec<String>)>, SoldrError> {
+    build_rust_step_args_with_config_target(input, profile, strategy, None)
+}
+
+pub(super) fn build_rust_step_args_with_config_target(
+    input: &RustStepBuildInput<'_>,
+    profile: Option<&crate::cargo_metadata_canonical::CanonicalProfile>,
+    strategy: LintMatrixStrategy,
+    cargo_config_target: Option<&str>,
 ) -> Result<Vec<(LintStep, String, Vec<String>)>, SoldrError> {
     let mut compiler_scope = input.scope.to_vec();
     if input.all_features && profile.is_none() {
@@ -143,8 +153,19 @@ pub(super) fn build_rust_step_args(
 
     if let LintMatrixStrategy::OrthogonalBatched { kernal_api_changed } = strategy {
         let host = crate::pyo3_detect::host_triple();
-        let host_target_mode = profile.map_or(
-            crate::cargo_metadata_canonical::CanonicalTarget::Implicit,
+        let host_target_mode = profile.map_or_else(
+            || {
+                // ADV-7-12: when `.cargo/config.toml` sets `[build].target = "<host>"`,
+                // emit explicit `--target <host>` so lint steps match Cargo's
+                // `target/<host>/` layout and `-C metadata` hashes.
+                if cargo_config_target
+                    .is_some_and(|t| crate::target_lifecycle::target_matches_host(t, host))
+                {
+                    crate::cargo_metadata_canonical::CanonicalTarget::ExplicitHost
+                } else {
+                    crate::cargo_metadata_canonical::CanonicalTarget::Implicit
+                }
+            },
             |p| p.target,
         );
         steps.extend(attest_plan::build_worker_rust_steps(
@@ -158,7 +179,12 @@ pub(super) fn build_rust_step_args(
         return Ok(steps);
     }
 
-    let clippy = lint_clippy_args(profile, &compiler_scope, None)?;
+    let primary_target = if profile.is_none() {
+        cargo_config_target
+    } else {
+        None
+    };
+    let clippy = lint_clippy_args(profile, &compiler_scope, primary_target)?;
     steps.push((LintStep::Clippy, "clippy".to_string(), clippy));
 
     // soldr#3378: one additional Clippy pass per declared/explicit cross
@@ -230,10 +256,12 @@ pub(super) async fn resolve_builtin_rust_steps(
         layout,
         sweep,
     });
-    let steps = build_rust_step_args(
+    let cargo_config_target = crate::target_lifecycle::cargo_config_build_target(ws_root);
+    let steps = build_rust_step_args_with_config_target(
         input,
         profile.as_ref().map(|(profile, _)| profile),
         strategy,
+        cargo_config_target.as_deref(),
     )?;
     Ok(BuiltinRustPlan { steps, strategy })
 }
@@ -368,4 +396,41 @@ pub(super) fn add_all_features(scope: &mut Vec<String>) -> Result<(), SoldrError
         scope.push("--all-features".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod adv_7_12_tests {
+    use super::*;
+
+    #[test]
+    fn cargo_config_build_target_propagates_to_standard_clippy_step() {
+        let input = RustStepBuildInput {
+            scope: &[],
+            fmt_fix: false,
+            cross_dylint: false,
+            all_features: false,
+            sweep_mode: LintSweepMode::Orthogonal,
+            cross_targets: &[],
+            dylint_targets: None,
+        };
+        let steps = build_rust_step_args_with_config_target(
+            &input,
+            None,
+            LintMatrixStrategy::Standard,
+            Some("x86_64-unknown-linux-gnu"),
+        )
+        .expect("build steps");
+        let clippy = steps
+            .iter()
+            .find(|(kind, label, _)| *kind == LintStep::Clippy && label == "clippy")
+            .expect("clippy step");
+        assert!(
+            clippy
+                .2
+                .windows(2)
+                .any(|w| w == ["--target", "x86_64-unknown-linux-gnu"]),
+            "ADV-7-12: .cargo/config.toml [build].target must reach lint clippy args: {:?}",
+            clippy.2
+        );
+    }
 }

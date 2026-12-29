@@ -1179,3 +1179,133 @@ fn rustc_unix_sole_cdylib_link_without_dylint_linker_is_cacheable() {
         );
     }
 }
+
+/// `A4-03`: shared `classify_rustc_link_output_plan` classifies Unix sole-`cdylib`
+/// as `Linked(UnixCdylib)` with `requires_link_key == true` while metadata-only
+/// `cdylib` and plain `rlib` stay `requires_link_key == false`.
+#[test]
+fn classify_rustc_link_output_plan_includes_unix_sole_cdylib() {
+    use super::super::{
+        classify_rustc_link_output_plan, is_unix_sole_cdylib, RustcCacheableShape, RustcHost,
+        RustcLinkedProduct,
+    };
+
+    let cdylib = vec!["cdylib".to_string()];
+    let link_emit = vec!["dep-info".to_string(), "link".to_string()];
+    let meta_emit = vec!["dep-info".to_string(), "metadata".to_string()];
+
+    assert!(is_unix_sole_cdylib(&cdylib, false, None, RustcHost::Linux));
+    assert!(is_unix_sole_cdylib(&cdylib, false, None, RustcHost::Macos));
+    assert!(!is_unix_sole_cdylib(
+        &cdylib,
+        false,
+        None,
+        RustcHost::Windows
+    ));
+
+    let unix_plan = classify_rustc_link_output_plan(&cdylib, &link_emit, false, false, true);
+    assert_eq!(
+        unix_plan.shape,
+        RustcCacheableShape::Linked(RustcLinkedProduct::UnixCdylib)
+    );
+    assert!(unix_plan.requires_link_key);
+
+    let meta_plan = classify_rustc_link_output_plan(&cdylib, &meta_emit, false, false, true);
+    assert_eq!(meta_plan.shape, RustcCacheableShape::MetadataOnly);
+    assert!(!meta_plan.requires_link_key);
+
+    let rlib_plan =
+        classify_rustc_link_output_plan(&["rlib".to_string()], &link_emit, false, false, false);
+    assert_eq!(rlib_plan.shape, RustcCacheableShape::ArchiveOnly);
+    assert!(!rlib_plan.requires_link_key);
+}
+
+/// `A4-04`: multi-type `crate-type = ["rlib", "staticlib"]` / `["lib", "staticlib"]`
+/// declares BOTH the static archive AND the `.rlib` so staging never drops `.rlib`;
+/// multi-type links with explicit `-o` are rejected cleanly.
+#[test]
+fn rustc_multi_type_rlib_staticlib_declares_all_linked_outputs_and_rejects_explicit_o() {
+    use super::super::{
+        parse_rustc_invocation_with_host, rustc_declared_link_outputs,
+        rustc_extra_link_output_filenames, RustcHost,
+    };
+
+    let types = vec!["rlib".to_string(), "staticlib".to_string()];
+    let declared = rustc_declared_link_outputs(
+        &types,
+        "mycrate",
+        "-abc123",
+        None,
+        RustcHost::Linux,
+        false,
+        false,
+    );
+    assert_eq!(declared.primary, "libmycrate-abc123.a");
+    assert_eq!(declared.extras, vec!["libmycrate-abc123.rlib".to_string()]);
+
+    let declared_win = rustc_declared_link_outputs(
+        &types,
+        "mycrate",
+        "-abc123",
+        Some("x86_64-pc-windows-msvc"),
+        RustcHost::Windows,
+        false,
+        false,
+    );
+    assert_eq!(declared_win.primary, "mycrate-abc123.lib");
+    assert_eq!(
+        declared_win.extras,
+        vec!["libmycrate-abc123.rlib".to_string()]
+    );
+
+    // Metadata-only check emits no extra link outputs.
+    assert!(rustc_extra_link_output_filenames(
+        &types,
+        &["dep-info".to_string(), "metadata".to_string()],
+        "mycrate",
+        "-abc123",
+        None,
+        RustcHost::Linux,
+        false,
+        false,
+    )
+    .is_empty());
+
+    // Multi-type link with `--out-dir` stays cacheable, whereas `-o` is refused.
+    let with_out_dir = parse_rustc_invocation_with_host(
+        "rustc",
+        &args(&[
+            "--crate-name",
+            "mycrate",
+            "--crate-type=rlib,staticlib",
+            "--emit=dep-info,metadata,link",
+            "-C",
+            "extra-filename=-abc123",
+            "--out-dir",
+            "/tmp/out",
+            "src/lib.rs",
+        ]),
+        RustcHost::Linux,
+        false,
+    );
+    assert!(matches!(with_out_dir, ParsedInvocation::Cacheable(_)));
+
+    let with_explicit_o = parse_rustc_invocation_with_host(
+        "rustc",
+        &args(&[
+            "--crate-name",
+            "mycrate",
+            "--crate-type=rlib,staticlib",
+            "--emit=link",
+            "-o",
+            "/tmp/out/libmycrate.a",
+            "src/lib.rs",
+        ]),
+        RustcHost::Linux,
+        false,
+    );
+    assert!(matches!(
+        with_explicit_o,
+        ParsedInvocation::NonCacheable { .. }
+    ));
+}

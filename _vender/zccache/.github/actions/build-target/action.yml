@@ -758,7 +758,7 @@ runs:
         rustc_bin="$smoke_root/rustc"
         cat > "$rustc_bin" <<'SH'
         #!/usr/bin/env sh
-        exec env ZCCACHE_DISABLE=1 soldr rustc "$@"
+        exec soldr rustc "$@"
         SH
         chmod +x "$rustc_bin"
         probe="$(staging/zccache${{ inputs.binary_ext }} "$rustc_bin" -vV)"

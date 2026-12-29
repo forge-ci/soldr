@@ -371,7 +371,8 @@ def test_build_target_wrapper_smoke_routes_compiler_through_soldr() -> None:
     action = _repo_text(".github/actions/build-target/action.yml")
 
     assert 'rustc_bin="$smoke_root/rustc"' in action
-    assert 'exec env ZCCACHE_DISABLE=1 soldr rustc "$@"' in action
+    assert 'exec soldr rustc "$@"' in action
+    assert "ZCCACHE_DISABLE" not in action
     assert 'chmod +x "$rustc_bin"' in action
     assert 'probe="$(staging/zccache${{ inputs.binary_ext }} "$rustc_bin" -vV)"' in action
     assert 'rustup which --toolchain "$RELEASE_RUST_TOOLCHAIN" rustc' not in action

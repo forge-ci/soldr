@@ -148,8 +148,16 @@ pub(super) fn client_env(overrides: WrapperOverrides) -> Vec<(String, String)> {
     env
 }
 
-pub(super) fn wrapper_disabled() -> bool {
-    crate::core::config::zccache_disabled()
+/// Zero-sized witness proving the wrapper process environment contains no
+/// banned cache-bypass switches (such as `ZCCACHE_DISABLE=1`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ValidatedWrapEnv(());
+
+impl ValidatedWrapEnv {
+    pub(super) fn from_env() -> Result<Self, crate::core::config::BannedEnvVarError> {
+        crate::core::config::reject_banned_zccache_disable()?;
+        Ok(Self(()))
+    }
 }
 
 fn set_client_env(env: &mut Vec<(String, String)>, key: &str, value: String) {

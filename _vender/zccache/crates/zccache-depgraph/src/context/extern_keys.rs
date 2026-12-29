@@ -1,10 +1,43 @@
 //! Key-only paths for content-verified Rust and native library inputs.
+use std::borrow::Cow;
 use std::path::Path;
 
 use zccache_core::path::normalize_for_key;
 
-use super::parse_cargo_out_dir_path;
+use super::{
+    normalize_rustc_linker_codegen_flag, parse_cargo_out_dir_path,
+    strip_root_prefix_canonical_aware,
+};
 use crate::rustc_args::{RustcParsedArgs, NATIVE_INPUT_PREFIX};
+
+/// Normalize a synthetic `__zccache_native__:link-arg:<index>:<operand>`
+/// extern name so `OUT_DIR` and `key_root` prefixes in `{operand}` never leak
+/// worktree-specific absolute paths into `ContextKey` or `ArtifactKey` (`A4-05`).
+#[must_use]
+pub(crate) fn normalize_extern_name_for_key<'a>(
+    name: &'a str,
+    key_root: Option<&Path>,
+) -> Cow<'a, str> {
+    let Some(rest) = name
+        .strip_prefix(NATIVE_INPUT_PREFIX)
+        .and_then(|label| label.strip_prefix("link-arg:"))
+    else {
+        return Cow::Borrowed(name);
+    };
+    let Some((index, operand)) = rest.split_once(':') else {
+        return Cow::Borrowed(name);
+    };
+    let synthetic_flag = format!("link-arg={operand}");
+    let normalized_flag = normalize_rustc_linker_codegen_flag(&synthetic_flag, key_root);
+    let normalized_operand = normalized_flag.strip_prefix("link-arg=").unwrap_or(operand);
+    if normalized_operand == operand {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(format!(
+            "{NATIVE_INPUT_PREFIX}link-arg:{index}:{normalized_operand}"
+        ))
+    }
+}
 
 // NUL cannot appear in a real path. Keep root-relative native paths distinct
 // from literal paths and from each other across managed root categories.
@@ -52,25 +85,21 @@ pub(super) fn extern_context_paths(
         .iter()
         .map(|input| {
             let path = input.path.as_path();
-            let relative = input
-                .name
-                .strip_prefix(NATIVE_INPUT_PREFIX)
-                .filter(|label| !label.starts_with("link-arg:"))
-                .and_then(|_| {
-                    native_out_dir_location_key(path).or_else(|| {
-                        [("target", target_root), ("soldr", managed_root)]
-                            .into_iter()
-                            .find_map(|(kind, root)| {
-                                let relative = path.strip_prefix(root?).ok()?;
-                                Some(format!(
-                                    "{NATIVE_LOCATION_MARKER}{kind}/{}",
-                                    normalize_for_key(relative)
-                                ))
-                            })
-                    })
-                });
+            let relative = input.name.strip_prefix(NATIVE_INPUT_PREFIX).and_then(|_| {
+                native_out_dir_location_key(path).or_else(|| {
+                    [("target", target_root), ("soldr", managed_root)]
+                        .into_iter()
+                        .find_map(|(kind, root)| {
+                            let relative = path.strip_prefix(root?).ok()?;
+                            Some(format!(
+                                "{NATIVE_LOCATION_MARKER}{kind}/{}",
+                                normalize_for_key(relative)
+                            ))
+                        })
+                })
+            });
             (
-                input.name.clone(),
+                normalize_extern_name_for_key(&input.name, None).into_owned(),
                 relative.unwrap_or_else(|| path.to_string_lossy().into_owned()),
             )
         })
@@ -103,22 +132,22 @@ pub(super) fn extern_path_key<'a>(
     path: &'a str,
     root: Option<&Path>,
 ) -> std::borrow::Cow<'a, str> {
-    if let Some(label) = name.strip_prefix(NATIVE_INPUT_PREFIX) {
+    if name.strip_prefix(NATIVE_INPUT_PREFIX).is_some() {
         if path.starts_with(NATIVE_LOCATION_MARKER) {
             return path.into();
         }
-        if !label.starts_with("link-arg:") {
-            if let Some(out_dir_key) = native_out_dir_location_key(Path::new(path)) {
-                return out_dir_key.into();
-            }
+        if let Some(out_dir_key) = native_out_dir_location_key(Path::new(path)) {
+            return out_dir_key.into();
         }
         // Under the remapped root the relative path is location-free. Outside
         // it (a registry crate's `<target>/build/<pkg>-<hash>/out`), the
         // synthetic name already carries the search index and file name and
         // the bytes are content-hashed like every extern; the absolute
         // target directory would only re-key each checkout (zccache#2269).
-        if let Some(stripped) = root.and_then(|root| Path::new(path).strip_prefix(root).ok()) {
-            return normalize_for_key(stripped).into();
+        if let Some(stripped) =
+            root.and_then(|root| strip_root_prefix_canonical_aware(Path::new(path), root))
+        {
+            return normalize_for_key(&stripped).into();
         }
     }
     Path::new(path)

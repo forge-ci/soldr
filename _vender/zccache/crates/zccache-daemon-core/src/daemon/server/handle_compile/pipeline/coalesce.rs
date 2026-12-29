@@ -1,12 +1,20 @@
 //! Singleflight compile coalescing for concurrent identical misses (BS-04).
 //!
 //! Mirrors `handle_exec_coalescing.rs`: bounded, drop-safe, lost-wakeup-free
-//! singleflight coalescing keyed on `(logical_context_key, source_file_hash)`
-//! plus sorted direct extern hashes for `rustc`. The leader compiles and
-//! publishes into `dep_graph` + `artifacts`; waiters rebase from the leader's
-//! newly warmed equivalent context, re-verify inputs via `hash_and_verify`,
-//! and materialize as cache hits, falling back to compiling locally on leader
-//! failure, input divergence, or timeout.
+//! singleflight coalescing keyed on typed [`CoalesceKey`] covering
+//! `(logical_context_key, source_file_hash)` plus sorted direct extern hashes
+//! for `rustc`.
+//!
+//! Safety guarantees (`A4-01`, `A4-02`, `A4-12`):
+//! - Atomic in-place `DepGraph::rebase_cold_instance_in_place` replaces
+//!   evict+reregister, eliminating sibling-waiter races, O(N) depgraph scans,
+//!   split-brain `context_key`, and `rustc_check_metadata_compat` erasure.
+//! - RAII [`CoalesceLeaderGuard`] guarantees slot cleanup and marks the slot
+//!   `Published` vs `Abandoned` on drop/cancel/panic.
+//! - Waiters waking on `Abandoned` re-enter atomic single-leader re-election
+//!   (bounded) instead of thundering-herding N duplicate compilers.
+//! - Recursive child compiles (proc-macro / build-script spawned beneath this
+//!   daemon) bypass coalescing immediately instead of deadlocking for 120s.
 
 use super::super::super::*;
 use super::super::hit_branches::{try_depgraph_cached_hit, DepgraphHitProbe};
@@ -16,15 +24,35 @@ use dashmap::mapref::entry::Entry;
 const COMPILE_COALESCE_WAIT_ENV: &str = "ZCCACHE_COMPILE_COALESCE_WAIT_MS";
 const COMPILE_COALESCE_WAIT_DEFAULT_MS: u64 = 120_000;
 const DYLINT_CACHE_INPUT_HASH_ENV: &str = "ZCCACHE_DYLINT_CACHE_INPUT_HASH";
+const MAX_REELECTION_ATTEMPTS: usize = 2;
 
-pub(super) struct InFlightCompileGuard {
+/// RAII singleflight leader guard (`A4-02` / `A4-12`).
+///
+/// Unless [`Self::mark_published`] is called before drop, dropping the guard
+/// (normal failure, cancellation, or unwind) marks the slot `Abandoned` so
+/// waiting peers re-elect a single replacement leader rather than stamping
+/// into a thundering herd.
+pub(super) struct CoalesceLeaderGuard {
     state: Arc<SharedState>,
-    key: String,
+    key: CoalesceKey,
     slot: Arc<InFlightCompileSlot>,
+    published: bool,
 }
 
-impl Drop for InFlightCompileGuard {
+impl CoalesceLeaderGuard {
+    pub(super) fn mark_published(&mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for CoalesceLeaderGuard {
     fn drop(&mut self) {
+        let outcome = if self.published {
+            CoalesceSlotOutcome::Published
+        } else {
+            CoalesceSlotOutcome::Abandoned
+        };
+        self.slot.finish(outcome);
         // Only remove our own slot (by Arc identity) so a slow owner can never
         // displace a newer owner's entry, then wake all waiting peers.
         let removed = self
@@ -41,7 +69,7 @@ pub(super) enum CompileCoalesceOutcome {
     /// Proceed with running the compiler. Holds the singleflight owner guard
     /// when this task is the leader (`Some`), or `None` when coalescing was
     /// skipped or a waiter fell back after leader failure/divergence/timeout.
-    Proceed(Option<InFlightCompileGuard>),
+    Proceed(Option<CoalesceLeaderGuard>),
     /// A peer compiled and published the artifact; materialized as a cache hit.
     Hit(Box<Response>),
 }
@@ -56,7 +84,8 @@ pub(super) enum CoalesceWaitOutcome {
 pub(super) struct CompileCoalesceInput<'a> {
     pub(super) state: &'a Arc<SharedState>,
     pub(super) sid: &'a SessionId,
-    pub(super) context_key: &'a mut ContextKey,
+    pub(super) context_key: ContextKey,
+    pub(super) published_compat_key: Option<ContextKey>,
     pub(super) hash_map: &'a mut HashMap<NormalizedPath, ContentHash>,
     pub(super) source_path: &'a NormalizedPath,
     pub(super) output_path: &'a NormalizedPath,
@@ -86,7 +115,49 @@ fn compile_coalesce_wait_budget() -> Duration {
         .unwrap_or(Duration::from_millis(COMPILE_COALESCE_WAIT_DEFAULT_MS))
 }
 
-/// Compute the singleflight key for a compile miss:
+/// Detect whether the incoming request was spawned recursively from beneath a
+/// child of this daemon (e.g., a proc-macro, build script, or nested wrapper
+/// invoked by the in-flight leader) so it bypasses coalescing immediately
+/// instead of deadlocking for the full 120s wait budget (`A4-02`).
+pub(super) fn is_recursive_compile_descendant(
+    slot: &InFlightCompileSlot,
+    waiter_sid: &SessionId,
+    client_env: Option<&[(String, String)]>,
+) -> bool {
+    let Some(env) = client_env else {
+        return false;
+    };
+    let lookup = |name: &str| {
+        env.iter()
+            .rev()
+            .find_map(|(k, v)| (k == name).then_some(v.as_str()))
+    };
+    let daemon_pid = std::process::id();
+    let daemon_pid_str = daemon_pid.to_string();
+    if lookup(crate::daemon::lineage::ENV_DAEMON_PID) == Some(daemon_pid_str.as_str()) {
+        return true;
+    }
+    if lookup(crate::daemon::lineage::ENV_SESSION_ID)
+        .and_then(|raw| raw.parse::<SessionId>().ok())
+        .is_some_and(|env_sid| env_sid == slot.leader_session_id || env_sid == *waiter_sid)
+    {
+        return true;
+    }
+    if let Some(lineage) = lookup(crate::daemon::lineage::ENV_LINEAGE) {
+        let leader_pid_str = slot.leader_client_pid.map(|pid| pid.to_string());
+        for hop in lineage.split('>') {
+            if hop == daemon_pid_str {
+                return true;
+            }
+            if leader_pid_str.as_deref() == Some(hop) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Compute the typed singleflight [`CoalesceKey`] for a compile miss:
 /// `(logical_context_key, source_file_hash[, sorted direct rustc extern hashes])`.
 ///
 /// Returns `None` if the source file (or a direct rustc extern) cannot be
@@ -102,7 +173,7 @@ pub(super) fn compute_compile_coalesce_key(
     client_env: Option<&[(String, String)]>,
     hash_map: &mut HashMap<NormalizedPath, ContentHash>,
     snap_clock: Clock,
-) -> Option<String> {
+) -> Option<CoalesceKey> {
     let source_hash = if let Some(&existing) = hash_map.get(source_path) {
         existing
     } else {
@@ -149,14 +220,14 @@ pub(super) fn compute_compile_coalesce_key(
         }
     }
 
-    Some(hasher.finalize().to_hex())
+    Some(CoalesceKey::from_hash(hasher.finalize()))
 }
 
 /// Wait for an in-flight compile owner, closing both lost-wakeup and
 /// slot-replacement races (identical pattern to `handle_exec_coalescing.rs`).
 pub(super) async fn coalesce_wait_slot(
-    in_flight: &DashMap<String, Arc<InFlightCompileSlot>>,
-    key: &str,
+    in_flight: &DashMap<CoalesceKey, Arc<InFlightCompileSlot>>,
+    key: CoalesceKey,
     slot: Arc<InFlightCompileSlot>,
     budget: Duration,
 ) -> CoalesceWaitOutcome {
@@ -165,7 +236,7 @@ pub(super) async fn coalesce_wait_slot(
     notified.as_mut().enable();
 
     let still_ours = in_flight
-        .get(key)
+        .get(&key)
         .is_some_and(|cur| Arc::ptr_eq(cur.value(), &slot));
     if !still_ours {
         return CoalesceWaitOutcome::SlotResolved;
@@ -187,6 +258,7 @@ pub(super) async fn enter_compile_coalesce(
         state,
         sid,
         context_key,
+        published_compat_key,
         hash_map,
         source_path,
         output_path,
@@ -211,8 +283,8 @@ pub(super) async fn enter_compile_coalesce(
     let logical_context_key = state
         .dep_graph
         .load()
-        .logical_context_key(context_key)
-        .unwrap_or(*context_key);
+        .logical_context_key(&context_key)
+        .unwrap_or(context_key);
 
     let Some(coalesce_key) = compute_compile_coalesce_key(
         state,
@@ -227,62 +299,104 @@ pub(super) async fn enter_compile_coalesce(
         return CompileCoalesceOutcome::Proceed(None);
     };
 
-    let existing_slot = match state.in_flight_compiles.entry(coalesce_key.clone()) {
-        Entry::Occupied(occupied) => Arc::clone(occupied.get()),
-        Entry::Vacant(vacant) => {
-            let slot = Arc::new(InFlightCompileSlot {
-                notify: Notify::new(),
-                leader_context_key: *context_key,
-            });
-            vacant.insert(Arc::clone(&slot));
-            return CompileCoalesceOutcome::Proceed(Some(InFlightCompileGuard {
-                state: Arc::clone(state),
-                key: coalesce_key,
-                slot,
-            }));
+    let total_budget = compile_coalesce_wait_budget();
+    let wait_started = Instant::now();
+    let waiter_client_pid = session_client_pid(state, sid);
+    let mut reelections = 0usize;
+
+    let existing_slot = loop {
+        match state.in_flight_compiles.entry(coalesce_key) {
+            Entry::Vacant(vacant) => {
+                let slot = Arc::new(InFlightCompileSlot::new(
+                    context_key,
+                    *sid,
+                    waiter_client_pid,
+                ));
+                vacant.insert(Arc::clone(&slot));
+                return CompileCoalesceOutcome::Proceed(Some(CoalesceLeaderGuard {
+                    state: Arc::clone(state),
+                    key: coalesce_key,
+                    slot,
+                    published: false,
+                }));
+            }
+            Entry::Occupied(occupied) => {
+                let slot = Arc::clone(occupied.get());
+                drop(occupied);
+
+                if is_recursive_compile_descendant(&slot, sid, client_env) {
+                    write_session_log(
+                        &state.sessions,
+                        sid,
+                        &format!(
+                            "[COALESCE_BYPASS_RECURSIVE] {} -> {} key={}",
+                            source_path.display(),
+                            output_path.display(),
+                            &coalesce_key.to_hex()[..8],
+                        ),
+                    );
+                    return CompileCoalesceOutcome::Proceed(None);
+                }
+
+                let remaining = total_budget.saturating_sub(wait_started.elapsed());
+                if remaining.is_zero() {
+                    tracing::warn!(
+                        event = "in_flight_compile_wait_timeout",
+                        key = %coalesce_key,
+                        budget_ms = total_budget.as_millis() as u64,
+                        "waited past compile coalesce budget for in-flight leader; compiling own copy (BS-04)"
+                    );
+                    return CompileCoalesceOutcome::Proceed(None);
+                }
+
+                let wait_outcome = coalesce_wait_slot(
+                    &state.in_flight_compiles,
+                    coalesce_key,
+                    Arc::clone(&slot),
+                    remaining,
+                )
+                .await;
+
+                if wait_outcome == CoalesceWaitOutcome::TimedOut {
+                    tracing::warn!(
+                        event = "in_flight_compile_wait_timeout",
+                        key = %coalesce_key,
+                        budget_ms = total_budget.as_millis() as u64,
+                        "waited past compile coalesce budget for in-flight leader; compiling own copy (BS-04)"
+                    );
+                    return CompileCoalesceOutcome::Proceed(None);
+                }
+
+                if slot.outcome() == CoalesceSlotOutcome::Abandoned {
+                    // Leader was cancelled or failed without publishing an artifact.
+                    // Loop back to atomic single-leader re-election so N waiters do
+                    // not stampede into N simultaneous duplicate compilers (`A4-02`).
+                    if reelections < MAX_REELECTION_ATTEMPTS {
+                        reelections += 1;
+                        continue;
+                    }
+                    return CompileCoalesceOutcome::Proceed(None);
+                }
+
+                break slot;
+            }
         }
     };
 
-    let budget = compile_coalesce_wait_budget();
-    let wait_outcome = coalesce_wait_slot(
-        &state.in_flight_compiles,
-        &coalesce_key,
-        Arc::clone(&existing_slot),
-        budget,
-    )
-    .await;
-
-    if wait_outcome == CoalesceWaitOutcome::TimedOut {
-        tracing::warn!(
-            event = "in_flight_compile_wait_timeout",
-            key = %coalesce_key,
-            budget_ms = budget.as_millis() as u64,
-            "waited past compile coalesce budget for in-flight leader; compiling own copy (BS-04)"
-        );
-        return CompileCoalesceOutcome::Proceed(None);
-    }
-
-    // Leader finished (or dropped its slot). If this waiter belongs to a
-    // sibling worktree (distinct instance key), evict our cold/stale instance
-    // and re-register under the same logical key so dep_graph rebases from the
-    // leader's newly warmed equivalent context.
-    let worktree_rebased = if *context_key != existing_slot.leader_context_key {
-        let graph = state.dep_graph.load();
-        let key_root = graph.get_key_root(context_key);
-        graph.evict_contexts(&[*context_key]);
-        let registration = if is_rustc {
-            graph.register_rustc_with_key_and_root_result(
+    // Leader published. If this waiter belongs to a sibling worktree (distinct
+    // instance key), atomically rebase our cold/stale instance in-place without
+    // evicting it — O(1), race-free under concurrent sibling waiters, and
+    // preserving `key_root` and `rustc_check_metadata_compat` (`A4-01`).
+    let worktree_rebased = if context_key != existing_slot.leader_context_key {
+        matches!(
+            state.dep_graph.load().rebase_cold_instance_in_place(
+                context_key,
                 logical_context_key,
-                ctx.clone(),
-                key_root,
-                rustc_current_externs.to_vec(),
-                None,
-            )
-        } else {
-            graph.register_with_key_and_root_result(logical_context_key, ctx.clone(), key_root)
-        };
-        *context_key = registration.map_key;
-        registration.rebased_from_equivalent_root
+                is_rustc.then_some(rustc_current_externs),
+                published_compat_key,
+            ),
+            crate::depgraph::RebaseOutcome::Rebased | crate::depgraph::RebaseOutcome::AlreadyWarm
+        )
     } else {
         false
     };
@@ -298,10 +412,12 @@ pub(super) async fn enter_compile_coalesce(
     }) = hash_and_verify(HashVerifyInput {
         state,
         sid,
-        context_key: *context_key,
+        context_key,
         source_path,
         ctx,
         rustc_extern_paths,
+        rustc_current_externs: is_rustc.then_some(rustc_current_externs),
+        request_key_root: request_cache_key_root.as_deref(),
         client_env,
         snap_clock: recheck_clock,
     })
@@ -333,7 +449,7 @@ pub(super) async fn enter_compile_coalesce(
     match try_depgraph_cached_hit(DepgraphHitProbe {
         state,
         sid,
-        context_key: *context_key,
+        context_key,
         artifact_key_hex: &artifact_key_hex,
         source_path,
         output_path,

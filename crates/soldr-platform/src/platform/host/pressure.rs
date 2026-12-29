@@ -1,7 +1,7 @@
 //! Periodic host utilization and pressure sampling.
 
 /// Host pressure stall information as a percentage of the last ten seconds.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pressure {
     /// Time at least one task was delayed.
     pub some: f64,
@@ -65,6 +65,33 @@ fn percent(stalled_us: u64, window_us: f64) -> f64 {
     (100.0 * stalled_us as f64 / window_us).min(100.0)
 }
 
+/// Whether a finite cgroup memory cap governs this process (soldr#5833).
+///
+/// Replaces the error-prone `available_is_cgroup: bool`, which misclassified
+/// cgroup-capped containers as unbounded whenever `host MemAvailable <
+/// cgroup_headroom`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryBoundary {
+    /// No finite cgroup memory cap tighter than host RAM applies.
+    #[default]
+    UnboundedHost,
+    /// A finite cgroup `memory.max` or `memory.high` constrains this process.
+    CgroupCapped {
+        /// Governing cgroup memory limit in bytes.
+        limit_bytes: u64,
+        /// Remaining cgroup headroom (`limit - active_usage`), when readable.
+        headroom_bytes: Option<u64>,
+    },
+}
+
+impl MemoryBoundary {
+    /// True when a finite cgroup memory boundary applies.
+    #[must_use]
+    pub const fn is_cgroup_capped(self) -> bool {
+        matches!(self, Self::CgroupCapped { .. })
+    }
+}
+
 /// Immediate memory headroom reading that does not require a CPU delta.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryHeadroom {
@@ -72,33 +99,53 @@ pub struct MemoryHeadroom {
     pub available_bytes: Option<u64>,
     /// Minimum of host physical memory and the governing cgroup limit.
     pub effective_memory_limit_bytes: Option<u64>,
-    /// Whether a cgroup boundary is tighter than host availability.
-    pub available_is_cgroup: bool,
+    /// Governing memory boundary (unbounded host vs finite cgroup cap).
+    pub memory_boundary: MemoryBoundary,
 }
 
-/// CPU utilization over one sampling interval and the current PSI averages.
+impl MemoryHeadroom {
+    /// True when a finite cgroup memory boundary governs this process.
+    #[must_use]
+    pub const fn is_cgroup_capped(self) -> bool {
+        self.memory_boundary.is_cgroup_capped()
+    }
+}
+
+/// CPU utilization over one sampling interval and optional PSI averages.
+///
+/// PSI fields are `Option<Pressure>` so kernels without `CONFIG_PSI` (or
+/// containers hiding `/proc/pressure/*`) preserve CPU utilization and memory
+/// headroom telemetry instead of failing the whole sample (soldr#5833).
 #[derive(Clone, Copy, Debug)]
 pub struct HostPressure {
     /// Percent of aggregate CPU time spent executing work, including nice work.
     pub cpu_busy: f64,
-    /// CPU scheduling pressure.
-    pub cpu: Pressure,
-    /// Memory reclaim and allocation pressure.
-    pub memory: Pressure,
-    /// I/O pressure.
-    pub io: Pressure,
+    /// CPU scheduling pressure (`None` when PSI is unavailable).
+    pub cpu: Option<Pressure>,
+    /// Memory reclaim and allocation pressure (`None` when PSI is unavailable).
+    pub memory: Option<Pressure>,
+    /// I/O pressure (`None` when PSI is unavailable).
+    pub io: Option<Pressure>,
     /// Cgroup memory PSI when available.
     pub cgroup_memory: Option<Pressure>,
     /// Effective host and cgroup memory headroom.
     pub available_bytes: Option<u64>,
     /// Minimum of host physical memory and the governing cgroup limit.
     pub effective_memory_limit_bytes: Option<u64>,
-    /// Whether the cgroup is the tighter memory boundary.
-    pub available_is_cgroup: bool,
+    /// Governing memory boundary (unbounded host vs finite cgroup cap).
+    pub memory_boundary: MemoryBoundary,
     /// soldr#4937: share of the job cgroup's CFS periods that were throttled
     /// since the previous sample (0.0..=1.0). `None` without a quota or on the
     /// first sample. A throttled cgroup freezes every task in it at once.
     pub cpu_throttled: Option<f64>,
+}
+
+impl HostPressure {
+    /// True when a finite cgroup memory boundary governs this process.
+    #[must_use]
+    pub const fn is_cgroup_capped(self) -> bool {
+        self.memory_boundary.is_cgroup_capped()
+    }
 }
 
 pub(crate) type CpuTicks = (u64, u64);

@@ -260,6 +260,44 @@ pub fn read_only() { require_deref::<ReadOnlyConn>(); }
 }
 
 #[test]
+fn wal_bounded_connection_forbids_deref_and_raw_execute() {
+    assert_boundary(
+        "wal_bounded_no_deref",
+        "E0277",
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::WalReadWriteConn;
+fn require_deref<T: std::ops::Deref>() {}
+pub fn legacy_rw() { require_deref::<WalReadWriteConn>(); }
+"#,
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::WalBoundedConn;
+fn require_deref<T: std::ops::Deref>() {}
+pub fn bounded() { require_deref::<WalBoundedConn>(); }
+"#,
+    );
+    assert_boundary(
+        "wal_bounded_no_raw_execute",
+        "E0599",
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::{open_wal_bounded, WalPolicy};
+use std::{path::Path, time::Duration};
+pub fn bounded_write_txn(path: &Path) {
+    let conn = open_wal_bounded(path, Duration::from_secs(1), WalPolicy::durable_default(), |_| Ok(())).unwrap();
+    let _ = conn.write_txn(Duration::from_secs(1), |_| Ok(()));
+}
+"#,
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::{open_wal_bounded, WalPolicy};
+use std::{path::Path, time::Duration};
+pub fn bypass_write_txn(path: &Path) {
+    let conn = open_wal_bounded(path, Duration::from_secs(1), WalPolicy::durable_default(), |_| Ok(())).unwrap();
+    let _ = conn.execute_batch("PRAGMA wal_autocheckpoint = 0;");
+}
+"#,
+    );
+}
+
+#[test]
 fn read_only_connection_has_no_write_txn_method() {
     assert_boundary(
         "read_only_write_txn_method",

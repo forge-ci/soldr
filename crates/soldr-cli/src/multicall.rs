@@ -103,7 +103,24 @@ pub(crate) fn is_shim_identity(argv0: &str) -> bool {
     classify_argv0(argv0).is_some()
 }
 
+#[cfg(test)]
 pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
+    let argv0 = raw_args.first().map(String::as_str).unwrap_or("");
+    classify_argv0(argv0)?;
+    match crate::soldr_main::ValidatedProcessEnv::capture() {
+        Ok(validated) => maybe_dispatch_validated(raw_args, &validated),
+        Err(error) => {
+            eprintln!("soldr: {error}");
+            crate::exit_guard::mark_spoke();
+            Some(MulticallDispatch::Exit(1))
+        }
+    }
+}
+
+pub(crate) fn maybe_dispatch_validated(
+    raw_args: &[String],
+    validated_env: &crate::soldr_main::ValidatedProcessEnv,
+) -> Option<MulticallDispatch> {
     let argv0 = raw_args.first().map(String::as_str).unwrap_or("");
     match classify_argv0(argv0)? {
         ShimIdentity::Toolchain(tool) => {
@@ -144,7 +161,10 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             args.extend(raw_args.iter().skip(1).cloned());
             Some(MulticallDispatch::SoldrArgs(args))
         }
-        ShimIdentity::SoldrDylint => Some(MulticallDispatch::Exit(run_soldr_dylint(raw_args))),
+        ShimIdentity::SoldrDylint => Some(MulticallDispatch::Exit(run_soldr_dylint(
+            raw_args,
+            validated_env,
+        ))),
         ShimIdentity::TestCapacityRunner => {
             let mut args = vec![crate::test_capacity_runner::SHIM_NAME.to_string()];
             args.extend(raw_args.iter().skip(1).cloned());
@@ -200,9 +220,15 @@ fn classify_argv0(argv0: &str) -> Option<ShimIdentity> {
     }
 }
 
-fn run_soldr_dylint(raw_args: &[String]) -> i32 {
-    match crate::wrapper::run_rustc_wrapper(raw_args, crate::startup_profile::WrapperProfile::new())
-    {
+fn run_soldr_dylint(
+    raw_args: &[String],
+    validated_env: &crate::soldr_main::ValidatedProcessEnv,
+) -> i32 {
+    match crate::wrapper::run_rustc_wrapper_validated(
+        raw_args,
+        crate::startup_profile::WrapperProfile::new(),
+        validated_env,
+    ) {
         Ok(code) => {
             let code = normalize_exit_code(code);
             if code == 0 {
@@ -577,4 +603,80 @@ fn zccache_soldr_resolves_bare_compiler_on_path_and_preserves_explicit_paths() {
         resolve_zccache_soldr_compiler("./clang", Some(path_value.as_os_str())),
         "./clang"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn adv_7_02_multicall_shims_and_rustc_wrapper_reject_banned_zccache_disable() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::ZccacheDisable, "1");
+
+    for argv in [
+        vec![
+            "zccache-soldr".to_string(),
+            "clang".to_string(),
+            "-c".to_string(),
+        ],
+        vec![
+            "soldr-dylint".to_string(),
+            "rustc".to_string(),
+            "--version".to_string(),
+        ],
+        vec!["clang".to_string(), "--version".to_string()],
+        vec![
+            "cargo".to_string(),
+            "metadata".to_string(),
+            "--format-version".to_string(),
+            "1".to_string(),
+            "--no-deps".to_string(),
+        ],
+    ] {
+        assert_eq!(
+            maybe_dispatch(&argv),
+            Some(MulticallDispatch::Exit(1)),
+            "ADV-7-02: shim {argv:?} must hard-reject ZCCACHE_DISABLE=1"
+        );
+    }
+
+    let wrapper_err = crate::wrapper::run_rustc_wrapper(
+        &[
+            "soldr".to_string(),
+            "rustc".to_string(),
+            "--version".to_string(),
+        ],
+        crate::startup_profile::WrapperProfile::new(),
+    )
+    .expect_err("ADV-7-02: RUSTC_WRAPPER callback must hard-reject ZCCACHE_DISABLE=1");
+    assert!(
+        matches!(
+            wrapper_err,
+            crate::core::SoldrError::InvalidConfiguration { .. }
+        ),
+        "expected InvalidConfiguration, got {wrapper_err:?}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn adv_7_03_empty_soldr_cache_enabled_does_not_disable_cache() {
+    use std::ffi::OsStr;
+    assert!(crate::soldr_main::cache_enabled_for_dispatch(false, None));
+    assert!(crate::soldr_main::cache_enabled_for_dispatch(
+        false,
+        Some(OsStr::new(""))
+    ));
+    assert!(crate::soldr_main::cache_enabled_for_dispatch(
+        false,
+        Some(OsStr::new("   "))
+    ));
+    assert!(!crate::soldr_main::cache_enabled_for_dispatch(
+        false,
+        Some(OsStr::new("0"))
+    ));
+    assert!(!crate::soldr_main::cache_enabled_for_dispatch(
+        true,
+        Some(OsStr::new("1"))
+    ));
 }

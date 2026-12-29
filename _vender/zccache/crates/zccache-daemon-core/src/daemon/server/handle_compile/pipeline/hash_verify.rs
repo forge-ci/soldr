@@ -58,6 +58,13 @@ pub(super) struct HashVerifyInput<'a> {
     pub(super) source_path: &'a NormalizedPath,
     pub(super) ctx: &'a CompileContext,
     pub(super) rustc_extern_paths: &'a [NormalizedPath],
+    /// Immutable extern list for this request (`A4-08`) so concurrent
+    /// same-worktree lanes never read another lane's overwritten `rustc_externs`.
+    pub(super) rustc_current_externs: Option<&'a [(String, NormalizedPath)]>,
+    /// Current request's key root (`A4-11`) so shared `T1-3` external crates
+    /// rebase `CLIPPY_CONF_DIR`/`OUT_DIR` against THIS worktree rather than
+    /// the frozen registering worktree's `ContextEntry.key_root`.
+    pub(super) request_key_root: Option<&'a Path>,
     /// Request env — value source for rustc env-dep key folding
     /// (zccache#1021).
     pub(super) client_env: Option<&'a [(String, String)]>,
@@ -79,6 +86,8 @@ pub(super) fn hash_and_verify(input: HashVerifyInput<'_>) -> HashSourceOutcome {
         source_path,
         ctx,
         rustc_extern_paths,
+        rustc_current_externs,
+        request_key_root,
         snap_clock,
     } = input;
 
@@ -128,7 +137,12 @@ pub(super) fn hash_and_verify(input: HashVerifyInput<'_>) -> HashSourceOutcome {
     } else {
         // Resolved before the depgraph check: its callbacks run under a held
         // context guard, and a graph read from there deadlocks (zccache#1955).
-        let recorded_env_deps = recorded_root_relative_env_deps(state, &context_key, client_env);
+        let recorded_env_deps = recorded_root_relative_env_deps_for_root(
+            state,
+            &context_key,
+            client_env,
+            request_key_root,
+        );
         // A target-relative `OUT_DIR` entry may have been recorded by another
         // checkout: verify this checkout's generated files (zccache#2269).
         let rebase = |path: &Path| -> NormalizedPath {
@@ -260,8 +274,13 @@ pub(super) fn hash_and_verify(input: HashVerifyInput<'_>) -> HashSourceOutcome {
             };
             let get_hash = |p: &Path| hash_map.get(&rebase(p)).copied();
             let graph = state.dep_graph.load();
-            let result =
-                graph.check_diagnostic_with_env(&context_key, is_fresh, get_hash, env_value);
+            let result = graph.check_diagnostic_with_env_and_externs(
+                &context_key,
+                is_fresh,
+                get_hash,
+                env_value,
+                rustc_current_externs,
+            );
             let result = if matches!(
                 result.0,
                 crate::depgraph::CacheVerdict::HeadersChanged { .. }

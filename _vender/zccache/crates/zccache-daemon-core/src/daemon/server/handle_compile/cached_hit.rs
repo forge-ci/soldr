@@ -58,7 +58,7 @@ pub(super) struct CachedHitMaterializeRequest<'a> {
     pub(super) record_compilation: bool,
     pub(super) downgrade_output_metadata: bool,
     pub(super) mtime_floor_paths: Vec<NormalizedPath>,
-    pub(super) rustc_metadata_compat_outputs: Option<Vec<NormalizedPath>>,
+    pub(super) rustc_metadata_compat_outputs: Option<Vec<ExpectedRustcOutput>>,
     /// `Some` identifies a parsed rustc invocation and records whether its
     /// crate type authorizes `.rlib` delivery. `.rmeta` remains eligible for
     /// any parsed rustc invocation; `None` keeps staged outputs independent.
@@ -89,7 +89,7 @@ pub(super) struct OwnedCachedHitMaterializeRequest {
     pub(super) record_compilation: bool,
     pub(super) downgrade_output_metadata: bool,
     pub(super) mtime_floor_paths: Vec<NormalizedPath>,
-    pub(super) rustc_metadata_compat_outputs: Option<Vec<NormalizedPath>>,
+    pub(super) rustc_metadata_compat_outputs: Option<Vec<ExpectedRustcOutput>>,
     pub(super) rustc_archive_hardlink_eligible: Option<bool>,
     /// This request's resolved `ZCCACHE_MODE` (#1683).
     pub(super) materialization_mode: MaterializationMode,
@@ -277,13 +277,17 @@ pub(super) fn materialize_cached_compile_hit(
     );
     if exit_code != 0 {
         if let Some(requested_outputs) = rustc_metadata_compat_outputs.as_deref() {
+            let requested_paths: Vec<NormalizedPath> = requested_outputs
+                .iter()
+                .map(|output| output.path.clone())
+                .collect();
             stdout = Arc::new(rehydrate_staged_output_bytes(
                 stdout.as_slice(),
-                requested_outputs,
+                &requested_paths,
             ));
             stderr = Arc::new(rehydrate_staged_output_bytes(
                 stderr.as_slice(),
-                requested_outputs,
+                &requested_paths,
             ));
         }
         // A verdict is diagnostics and status, not an authorization to write
@@ -400,7 +404,7 @@ pub(super) fn materialize_cached_compile_hit(
     // build tool is looking for, leaving the user's `-MF` target absent
     // and reproducing the exact stale-incremental-build bug this fix
     // closes.
-    let provisional_staged = payloads.is_provisional_staged();
+    let delivery_kind = payloads.delivery_kind();
     let (targets, payloads_to_write, selected_names): (
         Vec<NormalizedPath>,
         Vec<CachedPayload>,
@@ -410,8 +414,8 @@ pub(super) fn materialize_cached_compile_hit(
         let mut selected_payloads = Vec::with_capacity(requested_outputs.len());
         let mut selected_names = Vec::with_capacity(requested_outputs.len());
         for requested in requested_outputs {
-            let Some(i) = rustc_compat_payload_index_for(&names, &requested) else {
-                if is_optional_rustc_sidecar_path(&requested) {
+            let Some(i) = rustc_compat_payload_index_for(&names, &requested.path) else {
+                if requested.is_optional() || is_optional_rustc_sidecar_path(&requested.path) {
                     continue;
                 }
                 write_session_log(
@@ -419,7 +423,7 @@ pub(super) fn materialize_cached_compile_hit(
                     sid,
                     &format!(
                         "[DIAG] rustc_emit_compat_missing_output: {}",
-                        requested.display()
+                        requested.path.display()
                     ),
                 );
                 return Err(missing_entry(artifact_key_hex));
@@ -432,7 +436,10 @@ pub(super) fn materialize_cached_compile_hit(
             // and physically emits `<crate>.wasm`.  Preserve that observed
             // suffix beneath the current request's directory instead of
             // turning a Wasm artifact back into an extensionless file.
-            targets.push(rustc_compat_materialization_target(&requested, &names[i]));
+            targets.push(rustc_compat_materialization_target(
+                &requested.path,
+                &names[i],
+            ));
             selected_payloads.push(payloads[i].clone());
             selected_names.push(names[i].clone());
         }
@@ -511,7 +518,7 @@ pub(super) fn materialize_cached_compile_hit(
             )
         })
         .collect::<Vec<_>>();
-    let has_staged_payload = provisional_staged
+    let has_staged_payload = matches!(delivery_kind, StagedDeliveryKind::ProvisionalStaged)
         || file_payloads.iter().any(
             |payload| matches!(payload, CachedPayload::File(path) if is_staged_artifact_path(path)),
         )
@@ -533,24 +540,29 @@ pub(super) fn materialize_cached_compile_hit(
     payloads.record_staged_pre_materialization(&state.profiler.staged);
     let mut observed_result = if file_targets.is_empty() {
         Ok(StagedMaterializationStats::default())
-    } else if provisional_staged {
-        write_provisional_payloads_par_with_mtime_floor_observed_for_state(
-            state,
-            &file_targets,
-            &file_payloads,
-            floor_paths,
-            &delivery_policies,
-            materialization_mode,
-        )
     } else {
-        write_payloads_par_with_mtime_floor_and_policies_observed_for_state(
-            state,
-            &file_targets,
-            &file_payloads,
-            floor_paths,
-            &delivery_policies,
-            materialization_mode,
-        )
+        match delivery_kind {
+            StagedDeliveryKind::ProvisionalStaged => {
+                write_provisional_payloads_par_with_mtime_floor_observed_for_state(
+                    state,
+                    &file_targets,
+                    &file_payloads,
+                    floor_paths,
+                    &delivery_policies,
+                    materialization_mode,
+                )
+            }
+            StagedDeliveryKind::DurableRegistered => {
+                write_payloads_par_with_mtime_floor_and_policies_observed_for_state(
+                    state,
+                    &file_targets,
+                    &file_payloads,
+                    floor_paths,
+                    &delivery_policies,
+                    materialization_mode,
+                )
+            }
+        }
     };
     let mut dir_unpack_failure: Option<(NormalizedPath, DirectoryUnpackFailure)> = None;
     if let Ok(observed) = &mut observed_result {
@@ -854,6 +866,9 @@ fn is_optional_rustc_sidecar_path(path: &std::path::Path) -> bool {
 }
 
 fn rustc_output_kind(path: &std::path::Path) -> Option<&'static str> {
+    if is_dylint_toolchain_sidecar_path(path) {
+        return Some("dylint-sidecar");
+    }
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("rmeta") => Some("metadata"),
         Some("d") => Some("dep-info"),

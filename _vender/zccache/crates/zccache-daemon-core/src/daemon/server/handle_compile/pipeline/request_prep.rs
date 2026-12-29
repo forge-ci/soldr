@@ -669,6 +669,15 @@ pub(super) fn invalidate_missing_depgraph_artifact(
     _evidence: &CacheBlobMissing,
 ) {
     invalidate_depgraph_artifact(state, sid, artifact_key_hex);
+    // `A4-07`: purge the dead metadata row from `state.artifacts`,
+    // `artifact_store`, and sibling worktrees' `fast_hit_cache` so the
+    // fallback compile sees `Vacant` (enabling provisional staged publication)
+    // and sibling worktrees stop looping on the missing blob.
+    state.artifacts.remove(artifact_key_hex);
+    state.artifact_store.remove(artifact_key_hex);
+    state
+        .fast_hit_cache
+        .retain(|_, entry| entry.artifact_key_hex != artifact_key_hex);
 }
 
 pub(super) fn invalidate_depgraph_artifact(
@@ -684,4 +693,62 @@ pub(super) fn invalidate_depgraph_artifact(
         sid,
         &format!("[DIAG] depgraph_invalidate_artifact: key={artifact_key_hex} cleared={cleared}"),
     );
+}
+
+#[cfg(test)]
+mod missing_artifact_invalidation_tests {
+    use super::*;
+
+    /// `A4-07`: `invalidate_missing_depgraph_artifact` must purge dead rows from
+    /// `state.artifacts`, `state.artifact_store`, and `state.fast_hit_cache` in
+    /// addition to clearing `dep_graph`.
+    #[tokio::test]
+    async fn invalidate_missing_depgraph_artifact_clears_artifacts_and_fast_hit_cache() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let server = crate::daemon::server::tests::bind_isolated_server(temp.path());
+        let state = server.state.as_ref();
+        let sid = state.sessions.create(crate::depgraph::SessionConfig {
+            client_pid: std::process::id(),
+            working_dir: temp.path().into(),
+            log_file: None,
+            track_stats: false,
+            journal_path: None,
+            profile: false,
+            private_env: Vec::new(),
+            owner_pids: Vec::new(),
+        });
+
+        let key_hex = "deadbeef".repeat(8);
+        let meta = ArtifactIndex::new(
+            vec!["libdemo.rlib".into()],
+            vec![16],
+            Arc::new(Vec::new()),
+            Arc::new(Vec::new()),
+            0,
+        );
+        state.artifacts.insert(
+            key_hex.clone(),
+            CachedArtifact::from_file_payloads(meta.clone(), Vec::new()),
+        );
+        state.artifact_store.insert(&key_hex, &meta);
+        let ctx_key = ContextKey::from_raw([0x42; 32]);
+        state.fast_hit_cache.insert(
+            ctx_key,
+            FastHitEntry {
+                clock: state.cache_system.current_clock(),
+                artifact_key_hex: key_hex.clone(),
+                cached_at: Instant::now(),
+            },
+        );
+
+        let missing = CacheBlobMissing {
+            path: state.artifact_dir.join(&key_hex),
+            error: std::io::Error::new(std::io::ErrorKind::NotFound, "missing blob"),
+        };
+        invalidate_missing_depgraph_artifact(state, &sid, &key_hex, &missing);
+
+        assert!(!state.artifacts.contains_key(&key_hex));
+        assert!(state.artifact_store.get(&key_hex).is_none());
+        assert!(!state.fast_hit_cache.contains_key(&ctx_key));
+    }
 }

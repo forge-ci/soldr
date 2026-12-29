@@ -212,3 +212,129 @@ fn lib_keys_ignore_link_args() {
         "an rlib's bytes are not linker-shaped: `-C link-arg=` must not over-key it"
     );
 }
+
+/// `A4-03` (CRITICAL WRONG-HIT MISCOMPILE): Unix sole-`cdylib` (`T2-3`) admitted
+/// without `-C linker=dylint-link` must ALWAYS hash `-C linker=` and
+/// `-C link-arg(s)=` into its cache key, while metadata-only `cdylib` checks
+/// stay linker-independent.
+#[test]
+fn unix_cdylib_keys_differ_by_link_arg_and_linker() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let compiler = tmp.path().join("rustc");
+    let source = tmp.path().join("lib.rs");
+    let linker_a = tmp.path().join("linker-mold");
+    let linker_b = tmp.path().join("linker-lld");
+    write_file(&compiler, b"fake rustc");
+    write_file(&source, b"#[no_mangle] pub extern \"C\" fn f() {}");
+    write_file(&linker_a, b"mold v1");
+    write_file(&linker_b, b"lld v2");
+    let linker_a_arg = format!("-C linker={}", linker_a.display());
+    let linker_b_arg = format!("-C linker={}", linker_b.display());
+    let cache = CompilerHashCache::new();
+
+    let base = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &["--target=x86_64-unknown-linux-gnu", "--emit=dep-info,link"],
+    );
+    let soname_v1 = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,link",
+            "-C",
+            "link-arg=-Wl,-soname,libfoo.so.1",
+        ],
+    );
+    let soname_v2 = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,link",
+            "-C",
+            "link-arg=-Wl,-soname,libfoo.so.2",
+        ],
+    );
+    let with_mold = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,link",
+            &linker_a_arg,
+        ],
+    );
+    let with_lld = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,link",
+            &linker_b_arg,
+        ],
+    );
+
+    assert_ne!(
+        base, soname_v1,
+        "Unix cdylib must hash -C link-arg= into ContextKey (A4-03)"
+    );
+    assert_ne!(
+        soname_v1, soname_v2,
+        "distinct -C link-arg= values must produce distinct cdylib ContextKeys"
+    );
+    assert_ne!(
+        with_mold, with_lld,
+        "distinct -C linker= binaries must produce distinct cdylib ContextKeys"
+    );
+    assert_ne!(
+        base, with_mold,
+        "explicit -C linker= must differ from default linker on Unix cdylib"
+    );
+
+    // Metadata-only cdylib check does not link, so -C link-arg= stays excluded.
+    let meta_base = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,metadata",
+        ],
+    );
+    let meta_link_arg = context_key_for(
+        tmp.path(),
+        &cache,
+        &compiler,
+        &source,
+        Some("cdylib"),
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "--emit=dep-info,metadata",
+            "-C",
+            "link-arg=-Wl,-soname,libfoo.so.1",
+        ],
+    );
+    assert_eq!(
+        meta_base, meta_link_arg,
+        "metadata-only cdylib check does not invoke the linker"
+    );
+}

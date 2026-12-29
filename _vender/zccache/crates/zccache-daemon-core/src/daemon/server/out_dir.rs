@@ -243,8 +243,11 @@ pub(super) fn root_relative_out_dir_value(
     if let Some(suffix) = target_relative_out_dir_suffix(out_dir) {
         return Some(format!("{TARGET_RELATIVE_OUT_DIR_PREFIX}{suffix}"));
     }
-    if let Some(relative) = key_root.and_then(|root| out_dir.strip_prefix(root).ok()) {
-        let relative = crate::core::path::normalize_for_key(relative);
+    if let Some(relative) = key_root.and_then(|root| {
+        let aliases = WorktreeRootAliases::from_path(root);
+        aliases.strip_prefix_any(out_dir)
+    }) {
+        let relative = crate::core::path::normalize_for_key(&relative);
         return (!relative.is_empty()).then(|| format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}{relative}"));
     }
     None
@@ -281,6 +284,117 @@ pub(super) fn target_relative_out_dir_suffix(out_dir: &Path) -> Option<String> {
 /// per build-script unit.
 pub(super) const OUT_DIR_REMAP_TOKEN: &str = "/zccache-out-dir";
 
+/// Validated `<from>=<to>` prefix-map pair (`ADV-7-05`, forge-ci/soldr#5834).
+///
+/// GCC/Clang split `-f*-prefix-map=OLD=NEW` on the FIRST `=`, whereas rustc
+/// splits `--remap-path-prefix=OLD=NEW` on the LAST `=` (`rsplit_once`).
+/// Separating the two constructors makes corrupt GCC/Clang `=`-bearing prefix
+/// maps unrepresentable while validating rustc remaps consistently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemapPathPrefix {
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemapPathPrefixError {
+    MissingSeparator,
+    EmptyFrom,
+    EmptyTo,
+    FromNotAbsolute,
+    FromContainsEquals,
+    ToContainsEquals,
+}
+
+impl RemapPathPrefix {
+    /// Construct a GCC/Clang `-f*-prefix-map` pair, rejecting `'='` in either
+    /// `from` or `to` because GCC/Clang split on the first `'='`.
+    pub(super) fn for_cc_prefix_map(
+        from: impl Into<String>,
+        to: impl Into<String>,
+    ) -> Result<Self, RemapPathPrefixError> {
+        let from = from.into();
+        let to = to.into();
+        if from.is_empty() {
+            return Err(RemapPathPrefixError::EmptyFrom);
+        }
+        if to.is_empty() {
+            return Err(RemapPathPrefixError::EmptyTo);
+        }
+        if !Path::new(&from).is_absolute() {
+            return Err(RemapPathPrefixError::FromNotAbsolute);
+        }
+        if from.contains('=') {
+            return Err(RemapPathPrefixError::FromContainsEquals);
+        }
+        if to.contains('=') {
+            return Err(RemapPathPrefixError::ToContainsEquals);
+        }
+        Ok(Self { from, to })
+    }
+
+    /// Parse a rustc `--remap-path-prefix=<from>=<to>` value using rustc's
+    /// last-`=` split semantics (`rsplit_once('=')`).
+    pub(super) fn parse_rustc(value: &str) -> Result<Self, RemapPathPrefixError> {
+        let Some((from, to)) = value.rsplit_once('=') else {
+            return Err(RemapPathPrefixError::MissingSeparator);
+        };
+        if from.is_empty() {
+            return Err(RemapPathPrefixError::EmptyFrom);
+        }
+        if to.is_empty() {
+            return Err(RemapPathPrefixError::EmptyTo);
+        }
+        if !Path::new(from).is_absolute() {
+            return Err(RemapPathPrefixError::FromNotAbsolute);
+        }
+        if to.contains('=') {
+            return Err(RemapPathPrefixError::ToContainsEquals);
+        }
+        Ok(Self {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    }
+
+    pub(super) fn from_path(&self) -> &Path {
+        Path::new(&self.from)
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_str(&self) -> &str {
+        &self.from
+    }
+
+    pub(super) fn to_str(&self) -> &str {
+        &self.to
+    }
+}
+
+/// Single authoritative `OUT_DIR` remap plan shared by both injection
+/// ([`external_out_dir_remap`]) and diagnostic unmapping
+/// ([`out_dir_remap_destination`]) so `=`-bearing paths never diverge
+/// asymmetrically (`ADV-7-05`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OutDirRemapPlan<'a> {
+    pub(super) physical: &'a str,
+    pub(super) remap: RemapPathPrefix,
+}
+
+impl<'a> OutDirRemapPlan<'a> {
+    pub(super) fn resolve(client_env: Option<&'a [(String, String)]>) -> Option<Self> {
+        if !path_remap_auto_enabled(client_env) {
+            return None;
+        }
+        let physical = rustc_env_dep_value(client_env, "OUT_DIR")?;
+        let out_dir = Path::new(physical);
+        let suffix = target_relative_out_dir_suffix(out_dir)?;
+        let destination = format!("{OUT_DIR_REMAP_TOKEN}/{suffix}");
+        let remap = RemapPathPrefix::for_cc_prefix_map(physical, destination).ok()?;
+        Some(Self { physical, remap })
+    }
+}
+
 /// `(physical OUT_DIR, remap destination)` for a rustc unit whose `OUT_DIR`
 /// has Cargo's `build/<pkg>[-|/]<hash>/out` shape, when path remapping is on.
 ///
@@ -291,16 +405,8 @@ pub(super) fn external_out_dir_remap<'a>(
     client_env: Option<&'a [(String, String)]>,
     _worktree_root: &Path,
 ) -> Option<(&'a str, String)> {
-    if !path_remap_auto_enabled(client_env) {
-        return None;
-    }
-    let physical = rustc_env_dep_value(client_env, "OUT_DIR")?;
-    let out_dir = Path::new(physical);
-    if !out_dir.is_absolute() || physical.contains('=') {
-        return None;
-    }
-    let suffix = target_relative_out_dir_suffix(out_dir)?;
-    Some((physical, format!("{OUT_DIR_REMAP_TOKEN}/{suffix}")))
+    let plan = OutDirRemapPlan::resolve(client_env)?;
+    Some((plan.physical, plan.remap.to_str().to_owned()))
 }
 
 /// The remap destination for this request's `OUT_DIR`, if the auto remap
@@ -308,19 +414,8 @@ pub(super) fn external_out_dir_remap<'a>(
 pub(super) fn out_dir_remap_destination(
     client_env: Option<&[(String, String)]>,
 ) -> Option<(String, String)> {
-    if !path_remap_auto_enabled(client_env) {
-        return None;
-    }
-    let physical = rustc_env_dep_value(client_env, "OUT_DIR")?;
-    let out_dir = Path::new(physical);
-    if !out_dir.is_absolute() {
-        return None;
-    }
-    let suffix = target_relative_out_dir_suffix(out_dir)?;
-    Some((
-        format!("{OUT_DIR_REMAP_TOKEN}/{suffix}"),
-        physical.to_owned(),
-    ))
+    let plan = OutDirRemapPlan::resolve(client_env)?;
+    Some((plan.remap.to_str().to_owned(), plan.physical.to_owned()))
 }
 
 /// Key spelling of an injected `OUT_DIR` remap value (`<old>=<new>`): the
@@ -328,10 +423,11 @@ pub(super) fn out_dir_remap_destination(
 /// so two checkouts with different target dirs key the same. `None` for any
 /// other remap.
 pub(super) fn out_dir_remap_key_value(value: &str) -> Option<String> {
-    let (old, new) = value.rsplit_once('=')?;
+    let remap = RemapPathPrefix::parse_rustc(value).ok()?;
+    let new = remap.to_str();
     let suffix = new.strip_prefix(OUT_DIR_REMAP_TOKEN)?.strip_prefix('/')?;
-    let old = Path::new(old);
-    (old.is_absolute() && target_relative_out_dir_suffix(old).as_deref() == Some(suffix))
+    let old = remap.from_path();
+    (target_relative_out_dir_suffix(old).as_deref() == Some(suffix))
         .then(|| format!("\0zccache-out-dir-remap={new}"))
 }
 
@@ -1245,6 +1341,61 @@ mod tests {
             fallback.as_deref(),
             Some("zccache:path-only-out-dir:serde_core-1.0.228:v1"),
             "when outputs still contain physical OUT_DIR, legacy certificate fallback remains active"
+        );
+    }
+
+    #[test]
+    fn adv_7_05_equals_in_out_dir_is_symmetric_between_inject_and_unmap() {
+        let env = vec![
+            (
+                "OUT_DIR".to_string(),
+                "/tmp/wt=1/repo/target/debug/build/demo-0123456789abcdef/out".to_string(),
+            ),
+            ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+        ];
+        assert!(
+            external_out_dir_remap(Some(&env), Path::new("/tmp/wt=1/repo")).is_none(),
+            "OUT_DIR containing '=' must not inject prefix map"
+        );
+        assert!(
+            out_dir_remap_destination(Some(&env)).is_none(),
+            "ADV-7-05: out_dir_remap_destination must agree with external_out_dir_remap on '=' paths"
+        );
+        assert_eq!(
+            RemapPathPrefix::for_cc_prefix_map("/tmp/wt=1/repo", "."),
+            Err(RemapPathPrefixError::FromContainsEquals)
+        );
+        let parsed = RemapPathPrefix::parse_rustc("/tmp/wt=1/repo=.")
+            .expect("rustc rsplit_once accepts '=' in source path");
+        assert_eq!(parsed.from_str(), "/tmp/wt=1/repo");
+        assert_eq!(parsed.to_str(), ".");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adv_7_06_root_relative_out_dir_handles_symlinked_worktree_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_root = temp.path().join("real-wt");
+        let link_root = temp.path().join("link-wt");
+        let custom_out = real_root.join("custom-out-dir");
+        std::fs::create_dir_all(&custom_out).expect("mkdir");
+        std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink");
+
+        let env = vec![
+            (
+                "OUT_DIR".to_string(),
+                std::fs::canonicalize(&custom_out)
+                    .expect("canon")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+        ];
+        let rel = root_relative_out_dir_value(Some(&env), Some(&link_root));
+        assert_eq!(
+            rel.as_deref(),
+            Some("zccache:root-relative-out-dir:v1:custom-out-dir"),
+            "ADV-7-06: canonical OUT_DIR must strip symlinked logical worktree root"
         );
     }
 }

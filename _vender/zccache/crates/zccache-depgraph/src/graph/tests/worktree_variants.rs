@@ -741,3 +741,287 @@ fn dual_root_cc_worktree_source_with_out_dir_include_hits_across_worktrees_and_h
         CacheVerdict::Hit { artifact_key } if artifact_key == art_a
     ));
 }
+
+/// `A4-08`: `DepGraph::evict_contexts` and `DepGraph::clear` must purge
+/// `rustc_extern_variants` so evicted/cleared external crates never leak or
+/// inherit stale pre-clear extern path variants.
+#[test]
+fn evict_contexts_and_clear_purge_rustc_extern_variants() {
+    let graph = DepGraph::new();
+    let logical_key = ContextKey::from_raw([0xa8; 32]);
+    let ext_ctx = CompileContext {
+        source_file: NormalizedPath::from("/cargo/registry/src/serde/src/lib.rs"),
+        include_search: IncludeSearchPaths::default(),
+        defines: Vec::new(),
+        undefines: Vec::new(),
+        flags: Vec::new(),
+        force_includes: Vec::new(),
+        unknown_flags: Vec::new(),
+        compiler_hash: hash_bytes(b"rustc-a408"),
+    };
+    let reg = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        ext_ctx.clone(),
+        Some(NormalizedPath::from("/wt-a")),
+        vec![(
+            "proc_macro2".into(),
+            NormalizedPath::from("/wt-a/target/debug/deps/libproc_macro2-111.rmeta"),
+        )],
+        None,
+    );
+    assert_eq!(graph.rustc_extern_variants_len(), 1);
+
+    graph.evict_contexts(&[reg.map_key]);
+    assert_eq!(
+        graph.rustc_extern_variants_len(),
+        0,
+        "evict_contexts must purge rustc_extern_variants"
+    );
+
+    let reg2 = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        ext_ctx,
+        Some(NormalizedPath::from("/wt-b")),
+        vec![(
+            "proc_macro2".into(),
+            NormalizedPath::from("/wt-b/target/debug/deps/libproc_macro2-222.rmeta"),
+        )],
+        None,
+    );
+    assert_eq!(graph.rustc_extern_variants_len(), 1);
+    assert_eq!(graph.rustc_extern_variant_count_for(&reg2.map_key), 1);
+
+    graph.clear();
+    assert_eq!(
+        graph.rustc_extern_variants_len(),
+        0,
+        "clear must purge rustc_extern_variants"
+    );
+}
+
+/// `A4-08`: two concurrent lanes in the SAME worktree with distinct target dirs
+/// (`target/debug/deps` vs `target/lint-targets/clippy/debug/deps`) must not
+/// clobber each other's extern path variants or cause `update_with_env` to
+/// return `None` and silently drop the compiled artifact.
+#[test]
+fn same_worktree_multi_target_dir_lanes_do_not_clobber_extern_variants_or_drop_updates() {
+    let graph = DepGraph::new();
+    let logical_key = ContextKey::from_raw([0xa9; 32]);
+    let worktree = Some(NormalizedPath::from("/wt-same"));
+    let ext_ctx = CompileContext {
+        source_file: NormalizedPath::from("/cargo/registry/src/serde/src/lib.rs"),
+        include_search: IncludeSearchPaths::default(),
+        defines: Vec::new(),
+        undefines: Vec::new(),
+        flags: Vec::new(),
+        force_includes: Vec::new(),
+        unknown_flags: Vec::new(),
+        compiler_hash: hash_bytes(b"rustc-a408-lanes"),
+    };
+    let lane1_extern = NormalizedPath::from("/wt-same/target/debug/deps/libdep-1.rmeta");
+    let lane2_extern =
+        NormalizedPath::from("/wt-same/target/lint-targets/clippy/debug/deps/libdep-1.rmeta");
+    let lane1_externs = vec![("dep".to_string(), lane1_extern.clone())];
+    let lane2_externs = vec![("dep".to_string(), lane2_extern.clone())];
+
+    let reg1 = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        ext_ctx.clone(),
+        worktree.clone(),
+        lane1_externs.clone(),
+        None,
+    );
+    let reg2 = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        ext_ctx,
+        worktree,
+        lane2_externs.clone(),
+        None,
+    );
+    assert_eq!(reg1.map_key, reg2.map_key, "shared T1-3 external context");
+    assert_eq!(
+        graph.rustc_extern_variant_count_for(&reg1.map_key),
+        2,
+        "same-worktree distinct target-dir lanes must keep separate extern variants"
+    );
+
+    // Lane 1 hashes ONLY its own target-dir extern (simulating its own request hash_map).
+    let lane1_hash = |p: &Path| {
+        if p == Path::new("/cargo/registry/src/serde/src/lib.rs") {
+            Some(hash_bytes(b"serde-src"))
+        } else if p == lane1_extern.as_path() {
+            Some(hash_bytes(b"dep-bytes"))
+        } else {
+            None
+        }
+    };
+    let art1 = graph
+        .update_with_env(
+            &reg1.map_key,
+            ScanResult {
+                resolved: Vec::new(),
+                unresolved: Vec::new(),
+                has_computed: false,
+            },
+            lane1_hash,
+            &[],
+            |_| None,
+        )
+        .expect("lane 1 update must NOT silently drop its artifact after lane 2 registered");
+
+    // And explicit request-extern check for lane 1 hits with the same artifact key.
+    let (verdict, _reason) = graph.check_diagnostic_with_env_and_externs(
+        &reg1.map_key,
+        |_| true,
+        lane1_hash,
+        |_| None,
+        Some(&lane1_externs),
+    );
+    assert!(
+        matches!(verdict, CacheVerdict::Hit { artifact_key } if artifact_key == art1),
+        "lane 1 must hit with its own externs, got {verdict:?}"
+    );
+}
+
+/// `A4-01`: atomic in-place rebasing preserves `key_root`, preserves
+/// `rustc_check_metadata_compat`, avoids eviction, and is idempotent under
+/// concurrent sibling waiters.
+#[test]
+fn rebase_cold_instance_in_place_is_idempotent_and_preserves_key_root_and_compat() {
+    let graph = DepGraph::new();
+    let logical_key = ContextKey::from_raw([0xa1; 32]);
+    let compat_key = ContextKey::from_raw([0xc1; 32]);
+    let root_a = NormalizedPath::from("/wt-coalesce-a");
+    let root_b = NormalizedPath::from("/wt-coalesce-b");
+    let externs_a = vec![(
+        "dep".to_string(),
+        NormalizedPath::from("/wt-coalesce-a/target/deps/libdep.rmeta"),
+    )];
+    let externs_b = vec![(
+        "dep".to_string(),
+        NormalizedPath::from("/wt-coalesce-b/target/deps/libdep.rmeta"),
+    )];
+
+    let reg_a = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        context("/wt-coalesce-a"),
+        Some(root_a),
+        externs_a,
+        Some(compat_key),
+    );
+    let reg_b = graph.register_rustc_with_key_and_root_result(
+        logical_key,
+        context("/wt-coalesce-b"),
+        Some(root_b.clone()),
+        externs_b.clone(),
+        Some(compat_key),
+    );
+    assert_eq!(reg_b.state, ContextState::Cold);
+
+    // Leader A compiles and warms its context.
+    let art_a = graph
+        .update(&reg_a.map_key, scan("/wt-coalesce-a"), equivalent_hash)
+        .expect("leader A warm");
+
+    // Waiter B1 rebases in place; Waiter B2 rebases concurrently right after.
+    let r1 = graph.rebase_cold_instance_in_place(
+        reg_b.map_key,
+        logical_key,
+        Some(&externs_b),
+        Some(compat_key),
+    );
+    let r2 = graph.rebase_cold_instance_in_place(
+        reg_b.map_key,
+        logical_key,
+        Some(&externs_b),
+        Some(compat_key),
+    );
+    assert_eq!(r1, super::RebaseOutcome::Rebased);
+    assert_eq!(r2, super::RebaseOutcome::AlreadyWarm);
+    assert_eq!(
+        graph.get_key_root(&reg_b.map_key),
+        Some(root_b.clone()),
+        "key_root must never become None after in-place rebase"
+    );
+    assert!(matches!(
+        graph.check(&reg_b.map_key, |_| true, equivalent_hash),
+        CacheVerdict::Hit { artifact_key } if artifact_key == art_a
+    ));
+
+    // Check-style metadata compat alias for worktree B must remain intact!
+    let compat_map_b = DepGraph::rustc_metadata_compat_map_key(
+        compat_key,
+        &NormalizedPath::from("/wt-coalesce-b/src/lib.rs"),
+        Some(&root_b),
+    );
+    let (compat_verdict, reason, actual) = graph.check_rustc_metadata_compat_diagnostic(
+        &compat_map_b,
+        &externs_b,
+        |_| true,
+        equivalent_hash,
+    );
+    assert!(
+        matches!(compat_verdict, CacheVerdict::Hit { artifact_key } if artifact_key == art_a),
+        "metadata compat alias must survive coalesce rebase: {reason}"
+    );
+    assert_eq!(actual, Some(reg_b.map_key));
+}
+
+/// `A4-11`: symlinked worktree root (`/var/wt -> /real/wt`) paired with a
+/// canonical `source_file` (`/real/wt/src/lib.rs`) must normalize as project-
+/// relative (not leaking absolute paths) and classify as worktree-local (not
+/// `"external-source"`).
+#[cfg(unix)]
+#[test]
+fn symlinked_worktree_root_normalizes_local_source_and_instance_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_wt = dir.path().join("real-wt");
+    let link_wt = dir.path().join("link-wt");
+    std::fs::create_dir_all(real_wt.join("src")).unwrap();
+    let real_src = real_wt.join("src/lib.rs");
+    std::fs::write(&real_src, "pub fn ok() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real_wt, &link_wt).unwrap();
+
+    let canonical_src = std::fs::canonicalize(&real_src).unwrap();
+    let normalized =
+        super::super::context::normalize_key_path(&canonical_src, Some(link_wt.as_path()));
+    assert_eq!(
+        normalized, "src/lib.rs",
+        "canonical source under symlinked key_root must normalize relative, not leak absolute path"
+    );
+
+    // Register two sibling symlinked worktrees pointing to distinct real dirs:
+    // both must get distinct worktree-local instance keys (not collapse into `"external-source"`).
+    let real_wt2 = dir.path().join("real-wt-2");
+    let link_wt2 = dir.path().join("link-wt-2");
+    std::fs::create_dir_all(real_wt2.join("src")).unwrap();
+    let real_src2 = real_wt2.join("src/lib.rs");
+    std::fs::write(&real_src2, "pub fn ok() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real_wt2, &link_wt2).unwrap();
+
+    let graph = DepGraph::new();
+    let logical = ContextKey::from_raw([0xa4; 32]);
+    let ctx1 = CompileContext {
+        source_file: NormalizedPath::new(&canonical_src),
+        include_search: IncludeSearchPaths::default(),
+        defines: Vec::new(),
+        undefines: Vec::new(),
+        flags: Vec::new(),
+        force_includes: Vec::new(),
+        unknown_flags: Vec::new(),
+        compiler_hash: hash_bytes(b"rustc-symlink"),
+    };
+    let reg1 =
+        graph.register_with_key_and_root_result(logical, ctx1, Some(NormalizedPath::new(&link_wt)));
+    // Verify the instance key for canonical_src + link_wt is NOT equal to an external-source key.
+    let ext_key = super::ContextInstanceKey::new(
+        logical,
+        &NormalizedPath::new(&canonical_src),
+        Some(&NormalizedPath::new(&link_wt2)),
+    )
+    .map_key();
+    assert_ne!(
+        reg1.map_key, ext_key,
+        "local source under symlinked worktree must not collapse into external-source instance key"
+    );
+}

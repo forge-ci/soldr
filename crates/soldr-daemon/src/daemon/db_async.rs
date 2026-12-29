@@ -31,17 +31,18 @@ use std::time::{Duration, Instant};
 
 use crate::cache_lib::state_db::{StateDb, StateDbError};
 use crate::cache_lib::state_store::{
-    idle_wal_checkpoint_passive_in, BuildsDomain, CookDomain, DbPath, EventsDomain, StateDbHandle,
+    idle_wal_checkpoint_passive_in, open_state_db_best_effort, open_targets_db_best_effort,
+    BuildsDomain, CookDomain, DbDomain, DbPath, EventsDomain, StateDbHandle,
 };
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
 use crate::daemon::db;
 use crate::platform::sync::Mutex;
 
-/// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on `builds.sqlite3`
-/// every N pooled operations (soldr#5768, T6-1) so sustained build-record
-/// writes stay bounded even if a long-lived reader briefly delays SQLite's
-/// built-in `wal_autocheckpoint`.
-const BUILDS_CHECKPOINT_EVERY_OPS: u64 = 64;
+/// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` every N pooled
+/// operations across all `RequestDbs` stores (soldr#5768 T6-1, soldr#5833
+/// Adv-6.5) so sustained writes stay bounded even if a long-lived reader
+/// briefly delays SQLite's built-in `wal_autocheckpoint`.
+const PERIODIC_CHECKPOINT_EVERY_OPS: u64 = 64;
 
 /// Idle connections kept per database. Handlers rarely overlap on one
 /// database; the cap bounds what a burst leaves open.
@@ -55,7 +56,7 @@ pub(crate) const IDLE_CLOSE: Duration = Duration::from_secs(30);
 pub(crate) type Opener<T, E> = fn(&Path) -> Result<T, E>;
 
 /// Periodic non-blocking maintenance hook executed on a pooled connection.
-pub(crate) type MaintenanceHook<T> = fn(&T);
+pub(crate) type MaintenanceHook<T> = fn(&T, &Path);
 
 /// Connections to one database, reused across requests.
 pub(crate) struct HandlePool<T, E> {
@@ -102,6 +103,7 @@ impl<T, E> Drop for Lease<'_, T, E> {
 }
 
 impl<T, E> HandlePool<T, E> {
+    #[cfg(test)]
     pub(crate) fn new(path: PathBuf, open: Opener<T, E>) -> Arc<Self> {
         Arc::new(Self {
             path,
@@ -149,13 +151,28 @@ impl<T, E> HandlePool<T, E> {
             if let Some((every_ops, hook)) = self.periodic_maintenance {
                 let op = self.ops_completed.fetch_add(1, Ordering::Relaxed) + 1;
                 if op.is_multiple_of(every_ops) {
-                    hook(handle);
+                    hook(handle, &self.path);
                 }
             }
         } else {
             lease.discard();
         }
         result
+    }
+
+    /// Close all currently idle connections outside the pool lock so idle
+    /// maintenance (such as WAL truncation) is never pinned by stale handles
+    /// (soldr#5833, Adv-6.3).
+    #[expect(
+        dead_code,
+        reason = "soldr#5833 Adv-6.3 idle-handle drain hook for maintenance WAL truncation"
+    )]
+    pub(crate) fn close_idle_handles(&self) {
+        let drained: Vec<_> = {
+            let mut idle = self.idle.lock();
+            std::mem::take(&mut *idle)
+        };
+        drop(drained);
     }
 
     /// Number of idle connections, for tests.
@@ -237,24 +254,84 @@ pub(crate) struct RequestDbPaths {
 
 impl RequestDbs {
     /// Pools for `paths`. Nothing opens until a request leases a connection.
+    ///
+    /// Every domain pool attaches a periodic yielding `PASSIVE` WAL checkpoint
+    /// hook (soldr#5833, Adv-6.5) so sustained activity on any store cannot
+    /// starve WAL checkpointing.
     pub(crate) fn new(paths: RequestDbPaths) -> Self {
         Self {
             builds: HandlePool::with_periodic_maintenance(
                 paths.builds.as_path().to_path_buf(),
                 open_builds,
-                BUILDS_CHECKPOINT_EVERY_OPS,
-                checkpoint_builds_passive_hook,
+                PERIODIC_CHECKPOINT_EVERY_OPS,
+                checkpoint_domain_passive_hook::<BuildsDomain>,
             ),
-            events: HandlePool::new(paths.events.as_path().to_path_buf(), open_events),
-            cook: HandlePool::new(paths.cook, crate::cache_lib::cook_index::open_handle),
-            targets: HandlePool::new(paths.targets, TargetRegistry::open),
-            cli_state: HandlePool::new(paths.cli_state, StateDb::open),
+            events: HandlePool::with_periodic_maintenance(
+                paths.events.as_path().to_path_buf(),
+                open_events,
+                PERIODIC_CHECKPOINT_EVERY_OPS,
+                checkpoint_domain_passive_hook::<EventsDomain>,
+            ),
+            cook: HandlePool::with_periodic_maintenance(
+                paths.cook,
+                crate::cache_lib::cook_index::open_handle,
+                PERIODIC_CHECKPOINT_EVERY_OPS,
+                checkpoint_domain_passive_hook::<CookDomain>,
+            ),
+            targets: HandlePool::with_periodic_maintenance(
+                paths.targets,
+                TargetRegistry::open,
+                PERIODIC_CHECKPOINT_EVERY_OPS,
+                checkpoint_targets_passive_hook,
+            ),
+            cli_state: HandlePool::with_periodic_maintenance(
+                paths.cli_state,
+                StateDb::open,
+                PERIODIC_CHECKPOINT_EVERY_OPS,
+                checkpoint_cli_state_passive_hook,
+            ),
         }
+    }
+
+    /// Drop all idle pooled connections across all 5 stores so idle WAL
+    /// truncation is not blocked by lingering pool handles (soldr#5833).
+    #[expect(
+        dead_code,
+        reason = "soldr#5833 Adv-6.3 idle-handle drain hook for maintenance WAL truncation"
+    )]
+    pub(crate) fn close_idle_handles(&self) {
+        self.builds.close_idle_handles();
+        self.events.close_idle_handles();
+        self.cook.close_idle_handles();
+        self.targets.close_idle_handles();
+        self.cli_state.close_idle_handles();
     }
 }
 
-fn checkpoint_builds_passive_hook(db: &StateDbHandle<BuildsDomain>) {
-    let _ = idle_wal_checkpoint_passive_in(db, &|| false);
+fn periodic_checkpoint_should_yield() -> bool {
+    crate::daemon::inflight_compiles::count() > 0
+}
+
+fn checkpoint_domain_passive_hook<D: DbDomain>(db: &StateDbHandle<D>, _path: &Path) {
+    let _ = idle_wal_checkpoint_passive_in(db, &periodic_checkpoint_should_yield);
+}
+
+fn checkpoint_targets_passive_hook(_registry: &TargetRegistry, path: &Path) {
+    if periodic_checkpoint_should_yield() {
+        return;
+    }
+    if let Ok(handle) = open_targets_db_best_effort(path) {
+        let _ = idle_wal_checkpoint_passive_in(&handle, &periodic_checkpoint_should_yield);
+    }
+}
+
+fn checkpoint_cli_state_passive_hook(_state_db: &StateDb, path: &Path) {
+    if periodic_checkpoint_should_yield() {
+        return;
+    }
+    if let Ok(handle) = open_state_db_best_effort(path) {
+        let _ = idle_wal_checkpoint_passive_in(&handle, &periodic_checkpoint_should_yield);
+    }
 }
 
 fn open_builds(path: &Path) -> Result<StateDbHandle<BuildsDomain>, RegistryError> {

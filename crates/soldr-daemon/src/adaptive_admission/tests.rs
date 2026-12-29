@@ -1,5 +1,12 @@
 use super::*;
-use crate::platform::host::pressure::Pressure;
+use crate::platform::host::pressure::{MemoryBoundary, Pressure};
+
+fn cgroup_cap(limit_bytes: u64, headroom_bytes: Option<u64>) -> MemoryBoundary {
+    MemoryBoundary::CgroupCapped {
+        limit_bytes,
+        headroom_bytes,
+    }
+}
 
 fn target() -> Target {
     Target::new(
@@ -14,16 +21,16 @@ fn target() -> Target {
 fn idle() -> HostPressure {
     HostPressure {
         cpu_busy: 23.0,
-        cpu: Pressure {
+        cpu: Some(Pressure {
             some: 2.0,
             full: 0.0,
-        },
-        memory: Pressure::default(),
-        io: Pressure::default(),
+        }),
+        memory: Some(Pressure::default()),
+        io: Some(Pressure::default()),
         cgroup_memory: None,
         available_bytes: Some(128 * GIB),
         effective_memory_limit_bytes: None,
-        available_is_cgroup: false,
+        memory_boundary: MemoryBoundary::UnboundedHost,
         cpu_throttled: None,
     }
 }
@@ -60,31 +67,31 @@ fn cpu_io_and_memory_pressure_shrink_without_crossing_the_floor() {
             ..idle()
         },
         HostPressure {
-            cpu: Pressure {
+            cpu: Some(Pressure {
                 some: 35.0,
                 full: 0.0,
-            },
+            }),
             ..idle()
         },
         HostPressure {
-            cpu: Pressure {
+            cpu: Some(Pressure {
                 some: 2.0,
                 full: 5.0,
-            },
+            }),
             ..idle()
         },
         HostPressure {
-            io: Pressure {
+            io: Some(Pressure {
                 some: 15.0,
                 full: 0.0,
-            },
+            }),
             ..idle()
         },
         HostPressure {
-            io: Pressure {
+            io: Some(Pressure {
                 some: 5.0,
                 full: 5.0,
-            },
+            }),
             ..idle()
         },
     ] {
@@ -101,17 +108,17 @@ fn cpu_io_and_memory_pressure_shrink_without_crossing_the_floor() {
     // soldr#4858: memory PSI shrinks toward the floor but never below it.
     for signals in [
         HostPressure {
-            memory: Pressure {
+            memory: Some(Pressure {
                 some: 5.0,
                 full: 0.0,
-            },
+            }),
             ..idle()
         },
         HostPressure {
-            memory: Pressure {
+            memory: Some(Pressure {
                 some: 2.0,
                 full: 2.0,
-            },
+            }),
             ..idle()
         },
     ] {
@@ -141,12 +148,12 @@ fn limit_stays_between_floor_and_ceiling_for_every_psi_combination() {
                     };
                     let signals = HostPressure {
                         cpu_busy,
-                        memory: p,
+                        memory: Some(p),
                         cgroup_memory: cgroup.then_some(p),
-                        io: Pressure {
+                        io: Some(Pressure {
                             some: io,
                             full: 0.0,
-                        },
+                        }),
                         ..idle()
                     };
                     for start in [1, 2, 9, 10, 11, 32, 64] {
@@ -173,7 +180,7 @@ fn a_fresh_idle_daemon_under_low_host_psi_never_leaves_the_floor() {
         full: 3.0,
     };
     let signals = HostPressure {
-        memory: psi,
+        memory: Some(psi),
         cgroup_memory: Some(psi),
         ..idle()
     };
@@ -307,7 +314,7 @@ fn cgroup_headroom_shrinks_to_the_floor_with_idle_host() {
     let mut signals = idle();
     signals.available_bytes = Some(3 * GIB);
     signals.effective_memory_limit_bytes = Some(8 * GIB);
-    signals.available_is_cgroup = true;
+    signals.memory_boundary = cgroup_cap(8 * GIB, Some(3 * GIB));
     let throttled = decide(target(), Some(signals), 20, 0);
     assert_eq!(throttled.limit.slots(), 10);
     assert_eq!(throttled.reason, "topology floor (cgroup memory headroom)");
@@ -317,7 +324,7 @@ fn cgroup_headroom_shrinks_to_the_floor_with_idle_host() {
     let mut pct_blocked = idle();
     pct_blocked.available_bytes = Some(12 * GIB);
     pct_blocked.effective_memory_limit_bytes = Some(100 * GIB);
-    pct_blocked.available_is_cgroup = true;
+    pct_blocked.memory_boundary = cgroup_cap(100 * GIB, Some(12 * GIB));
     let blocked = decide(target(), Some(pct_blocked), 10, 5);
     assert_eq!(blocked.limit.slots(), 10);
     assert!(blocked.reason.contains("cgroup memory headroom"));
@@ -328,7 +335,7 @@ fn critical_cgroup_headroom_bypasses_dwell_and_stops_at_the_floor() {
     let signals = HostPressure {
         available_bytes: Some(GIB),
         effective_memory_limit_bytes: Some(32 * GIB),
-        available_is_cgroup: true,
+        memory_boundary: cgroup_cap(32 * GIB, Some(GIB)),
         ..idle()
     };
     assert_eq!(decide(target(), Some(signals), 20, 0).limit.slots(), 10);
@@ -436,7 +443,7 @@ fn cgroup_memory_psi_is_named_in_the_decision() {
         full: 0.0,
     };
     let signals = HostPressure {
-        memory,
+        memory: Some(memory),
         cgroup_memory: Some(memory),
         ..idle()
     };
@@ -450,10 +457,10 @@ fn cgroup_memory_psi_is_named_in_the_decision() {
 #[test]
 fn heavy_io_psi_cannot_latch_below_floor_or_burst_above_it() {
     let signals = HostPressure {
-        io: Pressure {
+        io: Some(Pressure {
             some: 80.0,
             full: 70.0,
-        },
+        }),
         ..idle()
     };
     assert_eq!(decide(target(), Some(signals), 1, 5).limit.slots(), 10);
@@ -514,11 +521,11 @@ fn every_branch_lifts_a_below_floor_limit_when_memory_allows() {
             ..idle()
         }),
         Some(HostPressure {
-            io: psi(20.0, 0.0),
+            io: Some(psi(20.0, 0.0)),
             ..idle()
         }),
         Some(HostPressure {
-            memory: psi(6.0, 0.0),
+            memory: Some(psi(6.0, 0.0)),
             ..idle()
         }),
         Some(HostPressure {
@@ -651,11 +658,11 @@ fn abundant_mem_available_prevents_false_writeback_psi_floor_pinning() {
     };
     let abundant = HostPressure {
         cpu_busy: 40.0,
-        memory: writeback_psi,
+        memory: Some(writeback_psi),
         cgroup_memory: Some(writeback_psi),
         available_bytes: Some(168 * GIB),
         effective_memory_limit_bytes: Some(251 * GIB),
-        available_is_cgroup: false,
+        memory_boundary: MemoryBoundary::UnboundedHost,
         ..idle()
     };
     let grown = decide(workstation, Some(abundant), 66, 5);
@@ -672,7 +679,7 @@ fn abundant_mem_available_prevents_false_writeback_psi_floor_pinning() {
         full: 5.5,
     };
     let severe = HostPressure {
-        memory: severe_psi,
+        memory: Some(severe_psi),
         cgroup_memory: Some(severe_psi),
         ..abundant
     };
@@ -680,13 +687,13 @@ fn abundant_mem_available_prevents_false_writeback_psi_floor_pinning() {
     assert!(shrunk.limit.slots() < 100, "severe PSI must still shrink");
     assert_eq!(shrunk.reason, "cgroup memory PSI");
 
-    // Tight cgroup memory cap (`available_is_cgroup = true`) STILL honors strict PSI.
+    // Tight cgroup memory cap (`CgroupCapped`) STILL honors strict PSI.
     let cgroup_capped = HostPressure {
-        available_is_cgroup: true,
-        memory: Pressure {
+        memory_boundary: cgroup_cap(251 * GIB, Some(168 * GIB)),
+        memory: Some(Pressure {
             some: 4.5,
             full: 1.5,
-        },
+        }),
         cgroup_memory: Some(Pressure {
             some: 4.5,
             full: 1.5,
@@ -698,4 +705,173 @@ fn abundant_mem_available_prevents_false_writeback_psi_floor_pinning() {
         cgroup_shrunk.limit.slots() < 100,
         "binding cgroup memory limit must keep strict PSI thresholds"
     );
+}
+
+/// RED -> GREEN for soldr#5833 (Adv-6.10): when PSI is absent (`None` on all
+/// PSI fields), adaptive admission still grows on abundant headroom and
+/// throttles on low/critical memory headroom instead of pinning to the floor.
+#[test]
+fn missing_psi_preserves_adaptive_growth_and_memory_headroom_throttling() {
+    let no_psi_roomy = HostPressure {
+        cpu_busy: 20.0,
+        cpu: None,
+        memory: None,
+        io: None,
+        cgroup_memory: None,
+        available_bytes: Some(64 * GIB),
+        effective_memory_limit_bytes: Some(128 * GIB),
+        memory_boundary: MemoryBoundary::UnboundedHost,
+        cpu_throttled: None,
+    };
+    assert!(
+        decide(target(), Some(no_psi_roomy), 10, 5).limit.slots() > 10,
+        "absent PSI with ample headroom must still grow above floor"
+    );
+
+    let no_psi_tight = HostPressure {
+        available_bytes: Some(14 * GIB),
+        ..no_psi_roomy
+    };
+    assert_eq!(
+        decide(target(), Some(no_psi_tight), 20, 0).limit.slots(),
+        12,
+        "absent PSI must still enforce memory headroom cap (14 GiB - 2 GiB reserve = 12 slots)"
+    );
+}
+
+/// RED -> GREEN for soldr#5833 (Adv-6.9): admitting a heavy compile whose
+/// unclamped memory demand exceeds `total - resident` must NOT push
+/// `held_units > total` in `Capacity`.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn clamped_heavy_demand_never_exceeds_total_held_units() {
+    use std::sync::Arc;
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 4,
+        ceiling: 8,
+        memory: Default::default(),
+        logical_cpus: 16,
+    }));
+    // Limit = 4 slots = 8 units; resident takes 2 units -> 6 compile units left.
+    let resident = capacity.acquire(2, true).await;
+    // Heavy compile requests 100% of ceiling (16/16 -> 8 units at limit=4),
+    // clamped to 6 units (total - resident).
+    let heavy = capacity
+        .acquire_for_session_with_priority(capacity::Demand::compile(2, 16), false, None, false)
+        .await;
+    let status = capacity.status().unwrap();
+    let total_units = status.limit * status.units_per_slot;
+    assert_eq!(heavy.units, 6);
+    assert!(
+        status.held_units <= total_units,
+        "clamped heavy compile must keep held_units ({}) <= total ({total_units})",
+        status.held_units
+    );
+    drop((heavy, resident));
+    assert_eq!(capacity.status().unwrap().held_units, 0);
+}
+
+/// RED -> GREEN for soldr#5833 (Adv-6.9): `Permit::reserve_frontend` must not
+/// steal optional extra frontend workers while a compile waiter is queued in
+/// `state.compile_waiters` (e.g. a heavy compile reserving free units).
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn reserve_frontend_does_not_steal_units_from_queued_heavy_waiter() {
+    use std::sync::Arc;
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 4,
+        ceiling: 8,
+        memory: Default::default(),
+        logical_cpus: 16,
+    }));
+    // 1 running compile holds 2 of 8 units (6 free).
+    let mut running = capacity.acquire(2, false).await;
+    // Queue a heavy waiter needing all 8 units (cannot fit while `running` holds 2).
+    let queued_heavy = {
+        let capacity = Arc::clone(&capacity);
+        kernal_api::rt::tokio::spawn(async move {
+            capacity
+                .acquire_for_session_with_priority(
+                    capacity::Demand::compile(2, 16),
+                    false,
+                    Some("heavy-sess"),
+                    false,
+                )
+                .await
+        })
+    };
+    kernal_api::rt::tokio::task::yield_now().await;
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!queued_heavy.is_finished());
+
+    // Even when caller passes `queued == 0`, `reserve_frontend` observes
+    // `state.compile_waiters` is non-empty and refuses to steal extra workers.
+    assert_eq!(
+        running.reserve_frontend(8, 8, 0),
+        1,
+        "reserve_frontend must not steal units while a compile waiter is queued"
+    );
+    drop(running);
+    let heavy_permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), queued_heavy)
+        .await
+        .expect("queued heavy waiter acquires promptly")
+        .expect("task ok");
+    drop(heavy_permit);
+}
+
+/// RED -> GREEN for soldr#5833 (Adv-6.9): `WaiterTicket` preserves original
+/// `enqueued_at` age across retries so an ordinary waiter promoted past
+/// `ORDINARY_PROMOTION_AGE` beats a newly-arriving lint waiter on re-queue.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn waiter_ticket_preserves_promotion_age_across_host_slot_retries() {
+    use std::sync::Arc;
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 1,
+        ceiling: 2,
+        memory: Default::default(),
+        logical_cpus: 4,
+    }));
+    // Saturate the 1-slot (2-unit) budget.
+    let holder = capacity.acquire(2, false).await;
+
+    // An aged ordinary waiter (re-entering after a host-slot retry with a
+    // 20-second-old ticket) enqueues alongside a fresh lint waiter.
+    let aged_ordinary = {
+        let capacity = Arc::clone(&capacity);
+        kernal_api::rt::tokio::spawn(async move {
+            let mut ticket = capacity::WaiterTicket::with_age(Duration::from_secs(20), 0);
+            let permit = capacity
+                .acquire_compile_with_ticket(2, Some("ordinary"), false, &mut ticket)
+                .await;
+            (permit, ticket)
+        })
+    };
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
+    let fresh_lint = {
+        let capacity = Arc::clone(&capacity);
+        kernal_api::rt::tokio::spawn(async move {
+            let mut ticket = capacity::WaiterTicket::new();
+            capacity
+                .acquire_compile_with_ticket(2, Some("lint"), true, &mut ticket)
+                .await
+        })
+    };
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
+
+    // Release 1 slot: the aged ordinary waiter (promoted via preserved ticket
+    // age >= 15s and enqueued earlier) MUST win ahead of the fresh lint waiter.
+    drop(holder);
+    let (ordinary_permit, _ticket) =
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), aged_ordinary)
+            .await
+            .expect("aged ordinary waiter must win via preserved WaiterTicket age")
+            .expect("task ok");
+    assert!(
+        !fresh_lint.is_finished(),
+        "fresh lint waiter must wait while aged ordinary waiter holds the slot"
+    );
+    drop(ordinary_permit);
+    let lint_permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), fresh_lint)
+        .await
+        .expect("lint waiter acquires next")
+        .expect("task ok");
+    drop(lint_permit);
 }

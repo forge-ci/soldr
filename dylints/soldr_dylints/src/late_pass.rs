@@ -10,7 +10,7 @@ use std::cell::OnceCell;
 use rustc_hir::def::Res;
 use rustc_hir::def_id::LocalDefId;
 use rustc_hir::intravisit::FnKind;
-use rustc_hir::{Body, Expr, ExprKind, FnDecl, Item, LetStmt};
+use rustc_hir::{AmbigArg, Body, Expr, ExprKind, FnDecl, Item, LetStmt, Ty};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
 use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
@@ -19,7 +19,7 @@ use crate::{
     ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access, ban_raw_pid_signal,
     ban_raw_process_creation, ban_raw_std_env_consts_cmp, ban_raw_sync_primitive,
     ban_raw_target_triple_string_ops, ban_result_err_string, ban_sqlite_open_in_loop,
-    ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
+    ban_std_pathbuf, ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
     ban_tool_argv_outside_manifest, ban_unleased_remove_dir_all,
 };
 
@@ -46,6 +46,7 @@ pub(crate) fn late_lints() -> LintVec {
         ban_result_err_string::BAN_RESULT_ERR_STRING,
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
         ban_sqlite_open_in_loop::BAN_SQLITE_OPEN_IN_LOOP,
+        ban_std_pathbuf::BAN_STD_PATHBUF,
         ban_stringly_closed_set_struct_field::BAN_STRINGLY_CLOSED_SET_STRUCT_FIELD,
         ban_tool_argv_outside_manifest::BAN_TOOL_ARGV_OUTSIDE_MANIFEST,
         ban_unleased_remove_dir_all::BAN_UNLEASED_REMOVE_DIR_ALL,
@@ -131,6 +132,10 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
             is_test_crate: cx.sess().is_test_crate(),
             def_path: OnceCell::new(),
         };
+        if is_vendored_zccache_file(&ctx.file) {
+            ban_std_pathbuf::check_expr(&ctx);
+            return;
+        }
         ban_direct_rustc_wrapper_env_mutation::check_expr(&ctx);
         ban_direct_state_db_open_in_cli::check_expr(&ctx);
         ban_raw_command_new::check_expr(&ctx);
@@ -144,6 +149,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_raw_target_triple_string_ops::check_expr(&ctx);
         ban_swallowed_child_stdio::check_expr(&ctx);
         ban_sqlite_open_in_loop::check_expr(&ctx);
+        ban_std_pathbuf::check_expr(&ctx);
         ban_tool_argv_outside_manifest::check_expr(&ctx);
         ban_unleased_remove_dir_all::check_expr(&ctx);
     }
@@ -157,18 +163,46 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         span: Span,
         def_id: LocalDefId,
     ) {
+        if is_vendored_zccache_file(&normalized_filename(cx, span)) {
+            ban_std_pathbuf::check_fn(cx, kind, decl, body, span, def_id);
+            return;
+        }
         ban_result_err_string::check_fn(cx, kind, decl, body, span, def_id);
+        ban_std_pathbuf::check_fn(cx, kind, decl, body, span, def_id);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+        if is_vendored_zccache_file(&normalized_filename(cx, item.span)) {
+            ban_std_pathbuf::check_item(cx, item);
+            return;
+        }
         ban_raw_process_creation::check_item(cx, item);
         ban_result_err_string::check_item(cx, item);
+        ban_std_pathbuf::check_item(cx, item);
         ban_stringly_closed_set_struct_field::check_item(cx, item);
     }
 
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx LetStmt<'tcx>) {
+        if is_vendored_zccache_file(&normalized_filename(cx, local.span)) {
+            ban_std_pathbuf::check_local(cx, local);
+            return;
+        }
         ban_raw_sync_primitive::check_local(cx, local);
+        ban_std_pathbuf::check_local(cx, local);
     }
+
+    fn check_ty(&mut self, cx: &LateContext<'tcx>, ty: &'tcx Ty<'tcx, AmbigArg>) {
+        ban_std_pathbuf::check_ty(cx, ty);
+    }
+}
+
+/// Whether `normalized` belongs to the vendored `_vender/zccache` workspace,
+/// where only cross-workspace lints (`ban_std_pathbuf`) apply (soldr#5839).
+pub(crate) fn is_vendored_zccache_file(normalized: &str) -> bool {
+    normalized.contains("/_vender/zccache/")
+        || normalized.starts_with("_vender/zccache/")
+        || normalized.contains("/crates/zccache")
+        || normalized.starts_with("crates/zccache")
 }
 
 /// The source filename of `span`, with `\` normalized to `/`.
@@ -216,6 +250,7 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_raw_target_triple_string_ops",
     "ban_result_err_string",
     "ban_sqlite_open_in_loop",
+    "ban_std_pathbuf",
     "ban_stringly_closed_set_struct_field",
     "ban_swallowed_child_stdio",
     "ban_tool_argv_outside_manifest",
@@ -296,6 +331,14 @@ fn merged_pass_carries_every_late_lint() {
     assert!(
         pass.contains("ban_raw_sync_primitive::check_local(cx, local);"),
         "SoldrLatePass::check_local does not call ban_raw_sync_primitive"
+    );
+    assert!(
+        pass.contains("ban_std_pathbuf::check_local(cx, local);"),
+        "SoldrLatePass::check_local does not call ban_std_pathbuf"
+    );
+    assert!(
+        pass.contains("ban_std_pathbuf::check_ty(cx, ty);"),
+        "SoldrLatePass::check_ty does not call ban_std_pathbuf"
     );
 }
 

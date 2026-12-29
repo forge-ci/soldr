@@ -32,7 +32,7 @@ fn rust_plan_rewrites_output_before_spawn() {
     let _staged = enable_staged_tests();
     let temp = tempdir().unwrap();
     let output: NormalizedPath = temp.path().join("target/libx.rlib").into();
-    let plan = StagedCompilePlan::rustc(
+    let plan = StagedCompilePlan::rustc_for_paths(
         temp.path(),
         &[
             "--crate-type=rlib".into(),
@@ -89,7 +89,7 @@ fn rust_staging_paths_do_not_change_published_output_bytes() {
         let plan = {
             // Only planning reads the process-global staged-lane policy (#2098).
             let _staged = enable_staged_tests();
-            StagedCompilePlan::rustc(
+            StagedCompilePlan::rustc_for_paths(
                 &temp.path().join(format!("staging-{label}")),
                 &args,
                 &primary,
@@ -168,7 +168,7 @@ fn explicit_emit_destination_is_staged_and_mapped() {
     let _staged = enable_staged_tests();
     let temp = tempdir().unwrap();
     let output: NormalizedPath = temp.path().join("x.rlib").into();
-    let plan = StagedCompilePlan::rustc(
+    let plan = StagedCompilePlan::rustc_for_paths(
         temp.path(),
         &["--emit=link,dep-info=custom.mk".into()],
         &output,
@@ -686,7 +686,7 @@ fn compile_and_archive_rejections_keep_precise_reasons() {
     let temp = tempdir().unwrap();
     let output: NormalizedPath = temp.path().join("hello.o").into();
     assert!(matches!(
-        StagedCompilePlan::rustc(
+        StagedCompilePlan::rustc_for_paths(
             temp.path(),
             &["--emit=link=-".into()],
             &output,
@@ -696,7 +696,7 @@ fn compile_and_archive_rejections_keep_precise_reasons() {
         StagedPlanOutcome::Unsupported(StagedPlanReason::OutputToStdout)
     ));
     assert!(matches!(
-        StagedCompilePlan::rustc(
+        StagedCompilePlan::rustc_for_paths(
             temp.path(),
             &["-o".into()],
             &output,
@@ -708,7 +708,7 @@ fn compile_and_archive_rejections_keep_precise_reasons() {
     let duplicate_a: NormalizedPath = temp.path().join("one/same.rlib").into();
     let duplicate_b: NormalizedPath = temp.path().join("two/same.rlib").into();
     assert!(matches!(
-        StagedCompilePlan::rustc(
+        StagedCompilePlan::rustc_for_paths(
             temp.path(),
             &["--out-dir".into(), temp.path().display().to_string()],
             &duplicate_a,
@@ -782,7 +782,7 @@ fn planner_errors_keep_precise_reasons() {
     let blocked_root = temp.path().join("not-a-directory");
     std::fs::write(&blocked_root, b"file").unwrap();
     assert!(matches!(
-        StagedCompilePlan::rustc(
+        StagedCompilePlan::rustc_for_paths(
             &blocked_root,
             &["-o".into(), "hello.rlib".into()],
             &output,
@@ -797,7 +797,7 @@ fn planner_errors_keep_precise_reasons() {
 
     let root_output: NormalizedPath = Path::new(std::path::MAIN_SEPARATOR_STR).into();
     assert!(matches!(
-        StagedCompilePlan::rustc(
+        StagedCompilePlan::rustc_for_paths(
             temp.path(),
             &["-o".into(), root_output.to_string_lossy().into_owned()],
             &root_output,
@@ -817,7 +817,7 @@ fn output_fault_stops_partial_salvage_before_completion() {
     let temp = tempdir().unwrap();
     let archive: NormalizedPath = temp.path().join("target/libx.rlib").into();
     let metadata: NormalizedPath = temp.path().join("target/libx.rmeta").into();
-    let plan = StagedCompilePlan::rustc(
+    let plan = StagedCompilePlan::rustc_for_paths(
         temp.path(),
         &["--out-dir".into(), temp.path().display().to_string()],
         &archive,
@@ -934,9 +934,10 @@ fn rustc_optional_pdb_sidecar_skips_missing_and_materializes_present() {
     let expected = vec![primary.clone(), depfile.clone(), pdb.clone()];
 
     // Case 1: compiler produced exe + depfile, but no pdb.
-    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &expected, temp.path())
-        .unwrap()
-        .unwrap();
+    let plan =
+        StagedCompilePlan::rustc_for_paths(&staging, &args, &primary, &expected, temp.path())
+            .unwrap()
+            .unwrap();
     assert_eq!(
         plan.outputs
             .iter()
@@ -962,9 +963,10 @@ fn rustc_optional_pdb_sidecar_skips_missing_and_materializes_present() {
     plan.cleanup().unwrap();
 
     // Case 2: compiler DID emit the pdb; it must be materialized too.
-    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &expected, temp.path())
-        .unwrap()
-        .unwrap();
+    let plan =
+        StagedCompilePlan::rustc_for_paths(&staging, &args, &primary, &expected, temp.path())
+            .unwrap()
+            .unwrap();
     std::fs::write(
         plan.staged_for_requested(primary.as_path()).unwrap(),
         b"exe2",
@@ -984,6 +986,104 @@ fn rustc_optional_pdb_sidecar_skips_missing_and_materializes_present() {
         .expect("present optional pdb must materialize");
     assert_eq!(std::fs::read(primary.as_path()).unwrap(), b"exe2");
     assert_eq!(std::fs::read(pdb.as_path()).unwrap(), b"pdb-bytes");
+    plan.cleanup().unwrap();
+}
+
+/// Regression test for dylint-link 6.6.0 vs 6.2.0 under
+/// `DYLINT_BUILDING_LIBRARIES=1`: the `@<toolchain>` sidecar is declared with
+/// `StagedOutputRole::OptionalSidecar` so 6.6.0's emitted sidecar is staged
+/// (no unexpected staged entries) and materialized, while 6.2.0's omission
+/// skips cleanly on `NotFound`. When declared required, omission still fails.
+#[test]
+fn rustc_optional_dylint_sidecar_handles_660_present_and_620_absent() {
+    use crate::daemon::server::ExpectedRustcOutput;
+
+    let temp = tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let release_dir = temp.path().join("target/dylint/libraries/nightly/release");
+    let deps_dir = release_dir.join("deps");
+    let primary: NormalizedPath = deps_dir.join("libsoldr_dylints.so").into();
+    let sidecar: NormalizedPath = release_dir
+        .join("libsoldr_dylints@nightly-2026-11-13-x86_64-unknown-linux-gnu.so")
+        .into();
+    let args: Vec<String> = vec![
+        "--crate-name".into(),
+        "soldr_dylints".into(),
+        "--crate-type=cdylib".into(),
+        "--emit=link".into(),
+        "--out-dir".into(),
+        deps_dir.to_string_lossy().into_owned(),
+        "-Clinker=/tools/dylint-link".into(),
+        "src/lib.rs".into(),
+    ];
+    let optional_expected = vec![
+        ExpectedRustcOutput::required(primary.clone()),
+        ExpectedRustcOutput::optional_sidecar(sidecar.clone()),
+    ];
+
+    // Case 1 (dylint-link 6.6.0): emits both primary and @toolchain sidecar.
+    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &optional_expected, temp.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.outputs
+            .iter()
+            .find(|output| output.requested == sidecar)
+            .map(|output| output.role),
+        Some(StagedOutputRole::OptionalSidecar)
+    );
+    std::fs::write(
+        plan.staged_for_requested(primary.as_path()).unwrap(),
+        b"cdylib-660",
+    )
+    .unwrap();
+    std::fs::write(
+        plan.staged_for_requested(sidecar.as_path()).unwrap(),
+        b"sidecar-660",
+    )
+    .unwrap();
+    assert!(
+        plan.unexpected_staged_entries().unwrap().is_empty(),
+        "6.6.0 sidecar must be declared and never reported as unexpected"
+    );
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect("6.6.0 present optional sidecar must materialize");
+    assert_eq!(std::fs::read(primary.as_path()).unwrap(), b"cdylib-660");
+    assert_eq!(std::fs::read(sidecar.as_path()).unwrap(), b"sidecar-660");
+    plan.cleanup().unwrap();
+    std::fs::remove_file(primary.as_path()).unwrap();
+    std::fs::remove_file(sidecar.as_path()).unwrap();
+
+    // Case 2 (dylint-link 6.2.0): omits @toolchain sidecar under DYLINT_BUILDING_LIBRARIES=1.
+    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &optional_expected, temp.path())
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        plan.staged_for_requested(primary.as_path()).unwrap(),
+        b"cdylib-620",
+    )
+    .unwrap();
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect("6.2.0 absent optional sidecar must skip cleanly on NotFound");
+    assert_eq!(std::fs::read(primary.as_path()).unwrap(), b"cdylib-620");
+    assert!(!sidecar.exists());
+    plan.cleanup().unwrap();
+
+    // Case 3 (required sidecar): missing sidecar must still fail loudly.
+    let required_expected = vec![
+        ExpectedRustcOutput::required(primary.clone()),
+        ExpectedRustcOutput::required(sidecar.clone()),
+    ];
+    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &required_expected, temp.path())
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        plan.staged_for_requested(primary.as_path()).unwrap(),
+        b"cdylib-req",
+    )
+    .unwrap();
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect_err("missing required dylint sidecar must fail materialization");
     plan.cleanup().unwrap();
 }
 
@@ -1054,9 +1154,10 @@ fn rustc_apple_dsym_directory_is_staged_and_uplifted_preserving_tree() {
         "src/main.rs".into(),
     ];
     let expected = vec![primary.clone(), depfile.clone(), dsym.clone()];
-    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &expected, temp.path())
-        .unwrap()
-        .unwrap();
+    let plan =
+        StagedCompilePlan::rustc_for_paths(&staging, &args, &primary, &expected, temp.path())
+            .unwrap()
+            .unwrap();
     assert_eq!(
         plan.outputs
             .iter()
@@ -1097,6 +1198,140 @@ fn rustc_apple_dsym_directory_is_staged_and_uplifted_preserving_tree() {
     assert!(
         staged_dsym.join("Contents/Info.plist").is_file(),
         "staged dSYM must remain intact for detached durable publication"
+    );
+    plan.cleanup().unwrap();
+}
+
+/// `A4-04`: multi-type `crate-type = ["rlib", "staticlib"]` declares BOTH
+/// `libfoo-H.a` and `libfoo-H.rlib` in `StagedCompilePlan::rustc` so staging
+/// never discards `.rlib`, and fails loud if any undeclared link artifact is
+/// written into staging.
+#[test]
+fn staged_rustc_multi_type_rlib_staticlib_materializes_both_archive_and_rlib() {
+    let temp = tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let out_dir = temp.path().join("target/debug/deps");
+    let primary: NormalizedPath = out_dir.join("libdual-abc123.a").into();
+    let rlib: NormalizedPath = out_dir.join("libdual-abc123.rlib").into();
+    let rmeta: NormalizedPath = out_dir.join("libdual-abc123.rmeta").into();
+    let depfile: NormalizedPath = out_dir.join("dual-abc123.d").into();
+    let args: Vec<String> = vec![
+        "--crate-name".into(),
+        "dual".into(),
+        "--crate-type=rlib".into(),
+        "--crate-type=staticlib".into(),
+        "--emit=dep-info,metadata,link".into(),
+        "-C".into(),
+        "extra-filename=-abc123".into(),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+        "src/lib.rs".into(),
+    ];
+    // Simulate caller passing only primary + rmeta + depfile (omitting .rlib):
+    // `StagedCompilePlan::rustc` must expand and declare `.rlib` automatically.
+    let partial_expected = vec![primary.clone(), rmeta.clone(), depfile.clone()];
+    let plan = StagedCompilePlan::rustc_for_paths(
+        &staging,
+        &args,
+        &primary,
+        &partial_expected,
+        temp.path(),
+    )
+    .unwrap()
+    .unwrap();
+
+    let staged_primary = plan
+        .staged_for_requested(primary.as_path())
+        .expect("staticlib primary staged");
+    let staged_rlib = plan
+        .staged_for_requested(rlib.as_path())
+        .expect("rlib secondary link output must be declared in staged plan (A4-04)");
+    let staged_rmeta = plan
+        .staged_for_requested(rmeta.as_path())
+        .expect("rmeta staged");
+    let staged_depfile = plan
+        .staged_for_requested(depfile.as_path())
+        .expect("depfile staged");
+
+    std::fs::write(staged_primary.as_path(), b"staticlib-bytes").unwrap();
+    std::fs::write(staged_rlib.as_path(), b"rlib-bytes").unwrap();
+    std::fs::write(staged_rmeta.as_path(), b"rmeta-bytes").unwrap();
+    std::fs::write(staged_depfile.as_path(), b"libdual-abc123.a: src/lib.rs\n").unwrap();
+
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect("rlib+staticlib dual output materialization must succeed");
+
+    assert_eq!(
+        std::fs::read(primary.as_path()).unwrap(),
+        b"staticlib-bytes"
+    );
+    assert_eq!(
+        std::fs::read(rlib.as_path()).unwrap(),
+        b"rlib-bytes",
+        ".rlib must be materialized alongside .a, never silently dropped"
+    );
+    assert_eq!(std::fs::read(rmeta.as_path()).unwrap(), b"rmeta-bytes");
+
+    // Defense-in-depth: an undeclared `.rlib` left in staging must fail loud.
+    std::fs::write(plan.root.join("libunexpected.rlib"), b"rogue").unwrap();
+    let err = plan
+        .materialize_without_cleanup(MaterializationMode::Auto)
+        .expect_err("undeclared staged link output must fail loud");
+    assert!(
+        err.to_string().contains("undeclared link artifact"),
+        "unexpected error: {err}"
+    );
+    plan.cleanup().unwrap();
+}
+
+#[test]
+fn staged_rustc_dylint_660_optional_sidecar_passes_unexpected_link_output_guard() {
+    let temp = tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let out_dir = temp.path().join("target/release/deps");
+    let primary: NormalizedPath = out_dir.join("libsoldr_dylints.so").into();
+    let sidecar: NormalizedPath = temp
+        .path()
+        .join("target/release/libsoldr_dylints@nightly-2026-11-13-x86_64-unknown-linux-gnu.so")
+        .into();
+    let args: Vec<String> = vec![
+        "--crate-name".into(),
+        "soldr_dylints".into(),
+        "--crate-type=cdylib".into(),
+        "--emit=dep-info,link".into(),
+        "-C".into(),
+        "linker=dylint-link".into(),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+        "src/lib.rs".into(),
+    ];
+    let expected = vec![
+        crate::daemon::server::ExpectedRustcOutput::required(primary.clone()),
+        crate::daemon::server::ExpectedRustcOutput::optional_sidecar(sidecar.clone()),
+    ];
+    let plan = StagedCompilePlan::rustc(&staging, &args, &primary, &expected, temp.path())
+        .unwrap()
+        .unwrap();
+
+    let staged_primary = plan
+        .staged_for_requested(primary.as_path())
+        .expect("cdylib primary staged");
+    let staged_sidecar = plan
+        .staged_for_requested(sidecar.as_path())
+        .expect("dylint @toolchain optional sidecar staged");
+    std::fs::write(staged_primary.as_path(), b"cdylib-bytes").unwrap();
+    std::fs::write(staged_sidecar.as_path(), b"dylint-660-sidecar-bytes").unwrap();
+
+    assert!(
+        plan.unexpected_staged_link_outputs().unwrap().is_empty(),
+        "declared OptionalSidecar .so must never trip unexpected_staged_link_outputs()"
+    );
+    plan.materialize_without_cleanup(MaterializationMode::Auto)
+        .expect("dylint-link 6.6.0 emitted OptionalSidecar must materialize cleanly");
+    assert_eq!(std::fs::read(primary.as_path()).unwrap(), b"cdylib-bytes");
+    assert_eq!(
+        std::fs::read(sidecar.as_path()).unwrap(),
+        b"dylint-660-sidecar-bytes"
     );
     plan.cleanup().unwrap();
 }

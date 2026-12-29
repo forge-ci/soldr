@@ -791,7 +791,9 @@ def test_select_checks_honors_typed_rust_lint_scope_from_ci_plan(
         c.tool is runner.LintTool.DYLINT and c.target == host for c in host_only.checks
     )
     assert not any(
-        c.tool is runner.LintTool.DYLINT and c.target != host for c in host_only.checks
+        c.tool is runner.LintTool.DYLINT
+        and c.target not in (host, runner.VENDORED_ZCCACHE_TARGET)
+        for c in host_only.checks
     )
     assert any(
         c.tool is runner.LintTool.CLIPPY and c.target != host for c in host_only.checks
@@ -820,3 +822,51 @@ def test_select_checks_honors_typed_rust_lint_scope_from_ci_plan(
     )
     assert forced.skipped_count == 0
     assert len(forced.checks) == len(full.checks)
+
+
+def test_vendored_zccache_dylint_check_triggers_and_self_retires(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """soldr#5839: `_vender/zccache` gets `soldr_dylints` (`ban_std_pathbuf`)
+    enforcement whenever `_vender/zccache/Cargo.toml` exists and either
+    `_vender/zccache/**` or `dylints/soldr_dylints/**` changed (or diff is
+    unknown), and self-retires when `_vender/zccache` is unvendored."""
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+
+    # Absent manifest -> self-retired (None even when forced).
+    assert runner.vendored_zccache_dylint_check(tmp_path, None, force=True) is None
+
+    manifest = tmp_path / "_vender" / "zccache" / "Cargo.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+    # Unrelated Rust edit does not trigger vendored zccache dylint.
+    assert (
+        runner.vendored_zccache_dylint_check(tmp_path, ["crates/soldr-cli/src/lib.rs"])
+        is None
+    )
+
+    # Touching `_vender/zccache/**`, `dylints/soldr_dylints/**`, or unknown diff triggers it.
+    for changed in (
+        ["_vender/zccache/crates/zccache-core/src/lib.rs"],
+        ["dylints/soldr_dylints/src/ban_std_pathbuf.rs"],
+        None,
+    ):
+        check = runner.vendored_zccache_dylint_check(tmp_path, changed)
+        assert check is not None
+        assert check.tool is runner.LintTool.DYLINT
+        assert check.target == runner.VENDORED_ZCCACHE_TARGET
+        assert "--path" in check.command
+        assert "--no-metadata" not in check.command
+        assert "dylints/soldr_dylints" in check.command
+        assert "_vender/zccache/Cargo.toml" in check.command
+        # Must not schedule `soldr prepare --target vendored-zccache`.
+        assert runner._check_prep_deps(check, host) == ()
+
+    # select_checks includes the vendored check when `_vender/zccache/**` changes.
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    plan = runner.select_checks(
+        [host], host, tmp_path, ["_vender/zccache/crates/zccache-core/src/lib.rs"]
+    )
+    assert any(c.target == runner.VENDORED_ZCCACHE_TARGET for c in plan.checks)

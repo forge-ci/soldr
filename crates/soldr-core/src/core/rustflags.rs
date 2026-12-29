@@ -65,10 +65,139 @@ impl RustFlagItem {
         }
     }
 
-    fn is_target_feature_codegen(&self) -> bool {
-        self.codegen_option()
-            .is_some_and(|opt| opt.starts_with("target-feature="))
+    fn dedup_policy(&self) -> FlagDedupPolicy<'_> {
+        if let Some(opt) = self.codegen_option() {
+            if let Some(val) = opt.strip_prefix("link-arg=") {
+                return if is_stateful_linker_arg(val) {
+                    FlagDedupPolicy::NeverDedup
+                } else {
+                    FlagDedupPolicy::Idempotent
+                };
+            }
+            if let Some(vals) = opt.strip_prefix("link-args=") {
+                return if vals.split_whitespace().any(is_stateful_linker_arg) {
+                    FlagDedupPolicy::NeverDedup
+                } else {
+                    FlagDedupPolicy::Idempotent
+                };
+            }
+            if opt.starts_with("llvm-args=") {
+                return FlagDedupPolicy::NeverDedup;
+            }
+            let key = opt.split('=').next().unwrap_or(opt);
+            if key == "opt-level" {
+                return FlagDedupPolicy::OverrideKey(FlagOverrideKey::OptLevel);
+            }
+            return FlagDedupPolicy::OverrideKey(FlagOverrideKey::Codegen(key));
+        }
+        if let Some(opt) = self.unstable_option() {
+            let key = opt.split('=').next().unwrap_or(opt);
+            return FlagDedupPolicy::OverrideKey(FlagOverrideKey::Unstable(key));
+        }
+        if let Some(lint) = self.lint_name() {
+            return FlagDedupPolicy::OverrideKey(FlagOverrideKey::Lint(lint));
+        }
+        if self.is_cap_lints() {
+            return FlagDedupPolicy::OverrideKey(FlagOverrideKey::CapLints);
+        }
+        if self.is_short_opt_flag() {
+            return FlagDedupPolicy::OverrideKey(FlagOverrideKey::OptLevel);
+        }
+        FlagDedupPolicy::Idempotent
     }
+
+    fn lint_name(&self) -> Option<&str> {
+        match self {
+            Self::Pair { flag, value }
+                if matches!(
+                    flag.as_str(),
+                    "-A" | "-W" | "-D" | "-F" | "--allow" | "--warn" | "--deny" | "--forbid"
+                ) =>
+            {
+                Some(value.as_str())
+            }
+            Self::Single(token) => token
+                .strip_prefix("--allow=")
+                .or_else(|| token.strip_prefix("--warn="))
+                .or_else(|| token.strip_prefix("--deny="))
+                .or_else(|| token.strip_prefix("--forbid="))
+                .or_else(|| {
+                    if token.len() > 2 && matches!(&token[..2], "-A" | "-W" | "-D" | "-F") {
+                        Some(&token[2..])
+                    } else {
+                        None
+                    }
+                }),
+            Self::Pair { .. } => None,
+        }
+    }
+
+    fn is_cap_lints(&self) -> bool {
+        match self {
+            Self::Pair { flag, .. } => flag == "--cap-lints",
+            Self::Single(token) => token.starts_with("--cap-lints="),
+        }
+    }
+
+    fn is_short_opt_flag(&self) -> bool {
+        match self {
+            Self::Single(token) => matches!(
+                token.as_str(),
+                "-O" | "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz"
+            ),
+            Self::Pair { .. } => false,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FlagDedupPolicy<'a> {
+    NeverDedup,
+    OverrideKey(FlagOverrideKey<'a>),
+    Idempotent,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FlagOverrideKey<'a> {
+    OptLevel,
+    Codegen(&'a str),
+    Unstable(&'a str),
+    Lint(&'a str),
+    CapLints,
+}
+
+fn is_stateful_linker_arg(arg: &str) -> bool {
+    let check_token = |tok: &str| {
+        matches!(
+            tok,
+            "--start-group"
+                | "--end-group"
+                | "-("
+                | "-)"
+                | "--whole-archive"
+                | "--no-whole-archive"
+                | "-Bstatic"
+                | "-Bdynamic"
+                | "-dn"
+                | "-dy"
+                | "-static"
+                | "-call_shared"
+                | "--push-state"
+                | "--pop-state"
+                | "--start-lib"
+                | "--end-lib"
+                | "-all_load"
+                | "-noall_load"
+                | "-force_load"
+        ) || tok.eq_ignore_ascii_case("/WHOLEARCHIVE")
+            || tok
+                .get(.."/WHOLEARCHIVE:".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/WHOLEARCHIVE:"))
+    };
+    if let Some(wl) = arg.strip_prefix("-Wl,") {
+        return wl.split(',').any(check_token);
+    }
+    check_token(arg)
 }
 
 /// Result of attempting to strip `-Zthreads=<N>` from a [`RustFlags`] value.
@@ -231,23 +360,22 @@ impl RustFlags {
     }
 
     /// Merge `other` (higher precedence / appended later) into `self` with
-    /// flag-pair-aware deduplication.
-    ///
-    /// Exact duplicate items are skipped so merging is idempotent, while
-    /// repeated two-token flags with distinct values (`--cfg a --cfg b`,
-    /// `-L /a -L /b`, `-l foo -l bar`, `-D warnings -D unused`, `-A ...`,
-    /// `-W ...`, `-C ...`) and distinct short flags (`-O` vs `-O2`) are
-    /// always preserved intact.
+    /// flag-pair-aware deduplication that preserves rustc's last-wins
+    /// precedence and stateful linker bracket pairs (`ADV-7-09`).
     pub fn merge(&mut self, other: &RustFlags) -> &mut Self {
         for item in &other.items {
+            let policy = item.dedup_policy();
+            if matches!(policy, FlagDedupPolicy::NeverDedup) {
+                self.items.push(item.clone());
+                continue;
+            }
             if let Some(pos) = self.items.iter().rposition(|existing| existing == item) {
-                // If an intervening `target-feature=` item toggled the same
-                // setting after `pos`, keep `other`'s later override so
-                // rustc's last-wins semantics remain exact.
-                let overridden_later = item.is_target_feature_codegen()
-                    && self.items[pos + 1..]
+                let overridden_later = match &policy {
+                    FlagDedupPolicy::OverrideKey(key) => self.items[pos + 1..]
                         .iter()
-                        .any(RustFlagItem::is_target_feature_codegen);
+                        .any(|later| matches!(later.dedup_policy(), FlagDedupPolicy::OverrideKey(k) if &k == key)),
+                    FlagDedupPolicy::Idempotent | FlagDedupPolicy::NeverDedup => false,
+                };
                 if overridden_later {
                     self.items.push(item.clone());
                 }
@@ -599,5 +727,76 @@ mod tests {
         let mixed = RustFlags::from_whitespace("-Zthreads=8 -Zshare-generics=y");
         let stripped_mixed = mixed.strip_zthreads();
         assert!(stripped_mixed.has_other_z_flags);
+    }
+
+    #[test]
+    fn adv_7_09_merge_preserves_last_wins_precedence_and_linker_brackets() {
+        // Last-wins override for -C opt-level: 2 -> 0 -> 2 must keep the final 2.
+        let merged_opt = RustFlags::from_whitespace("-C opt-level=2")
+            .merged(&RustFlags::from_whitespace("-C opt-level=0"))
+            .merged(&RustFlags::from_whitespace("-C opt-level=2"));
+        assert_eq!(
+            merged_opt.to_argv(),
+            vec![
+                "-C",
+                "opt-level=2",
+                "-C",
+                "opt-level=0",
+                "-C",
+                "opt-level=2"
+            ]
+        );
+
+        // Last-wins override for lint levels: -A warnings -> -D warnings -> -A warnings.
+        let merged_lint = RustFlags::from_whitespace("-A warnings")
+            .merged(&RustFlags::from_whitespace("-D warnings"))
+            .merged(&RustFlags::from_whitespace("-A warnings"));
+        assert_eq!(
+            merged_lint.to_argv(),
+            vec!["-A", "warnings", "-D", "warnings", "-A", "warnings"]
+        );
+
+        // Stateful linker bracket pairs must NEVER be deduplicated across layers.
+        let g1 = RustFlags::from_argv([
+            "-C",
+            "link-arg=-Wl,--start-group",
+            "-l",
+            "a",
+            "-C",
+            "link-arg=-Wl,--end-group",
+        ]);
+        let g2 = RustFlags::from_argv([
+            "-C",
+            "link-arg=-Wl,--start-group",
+            "-l",
+            "b",
+            "-C",
+            "link-arg=-Wl,--end-group",
+        ]);
+        let merged_groups = g1.merged(&g2);
+        assert_eq!(
+            merged_groups.to_argv(),
+            vec![
+                "-C",
+                "link-arg=-Wl,--start-group",
+                "-l",
+                "a",
+                "-C",
+                "link-arg=-Wl,--end-group",
+                "-C",
+                "link-arg=-Wl,--start-group",
+                "-l",
+                "b",
+                "-C",
+                "link-arg=-Wl,--end-group",
+            ]
+        );
+
+        // Additive idempotent flags still deduplicate identically.
+        let sysroot = RustFlags::from_argv(["-C", "link-arg=--sysroot=/sdk"]);
+        assert_eq!(
+            sysroot.merged(&sysroot).to_argv(),
+            vec!["-C", "link-arg=--sysroot=/sdk"]
+        );
     }
 }

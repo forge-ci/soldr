@@ -526,12 +526,6 @@ pub(super) fn parse_rustc_depinfo(content: &str, source_path: &Path, cwd: &Path)
     }
 }
 
-pub(super) fn push_unique_output_path(paths: &mut Vec<NormalizedPath>, path: NormalizedPath) {
-    if !paths.iter().any(|existing| existing == &path) {
-        paths.push(path);
-    }
-}
-
 pub(super) fn rustc_depfile_output_path(
     rustc_args: &crate::depgraph::RustcParsedArgs,
     cwd: &Path,
@@ -618,33 +612,129 @@ pub(super) struct RustcOutputFile {
     pub(super) size: u64,
 }
 
-pub(super) fn rustc_expected_output_paths(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::daemon::server) enum ExpectedRustcOutputKind {
+    Required,
+    OptionalSidecar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::daemon::server) struct ExpectedRustcOutput {
+    pub(in crate::daemon::server) path: NormalizedPath,
+    pub(in crate::daemon::server) kind: ExpectedRustcOutputKind,
+}
+
+impl ExpectedRustcOutput {
+    pub(in crate::daemon::server) fn required(path: NormalizedPath) -> Self {
+        Self {
+            path,
+            kind: ExpectedRustcOutputKind::Required,
+        }
+    }
+
+    pub(in crate::daemon::server) fn optional_sidecar(path: NormalizedPath) -> Self {
+        Self {
+            path,
+            kind: ExpectedRustcOutputKind::OptionalSidecar,
+        }
+    }
+
+    pub(in crate::daemon::server) fn is_optional(&self) -> bool {
+        self.kind == ExpectedRustcOutputKind::OptionalSidecar
+    }
+}
+
+/// Whether a Dylint `<crate>@<toolchain>` library sidecar is required or
+/// optional for a `dylint-link` cdylib invocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DylintSidecarExpectation {
+    /// `dylint-link` is expected to write the `<crate>@<toolchain>` copy
+    /// (6.0.x, 6.6.0+, or 6.2.0 when `DYLINT_BUILDING_LIBRARIES` is unset/0 or
+    /// `DYLINT_LINK_ENABLE_COPY_LIBRARY` is enabled).
+    Required(NormalizedPath),
+    /// `DYLINT_BUILDING_LIBRARIES` is enabled without
+    /// `DYLINT_LINK_ENABLE_COPY_LIBRARY`: `dylint-link` 6.6.0+ unconditionally
+    /// writes the `<crate>@<toolchain>` copy whereas 6.2.0 skips it. Declaring
+    /// it as optional materializes and caches 6.6.0's copy while skipping
+    /// cleanly on `NotFound` for 6.2.0.
+    Optional(NormalizedPath),
+}
+
+#[cfg(test)]
+impl DylintSidecarExpectation {
+    pub(super) fn into_path(self) -> NormalizedPath {
+        match self {
+            Self::Required(path) | Self::Optional(path) => path,
+        }
+    }
+}
+
+/// Whether `path` names a `<crate>@<toolchain>` shared-library sidecar written
+/// by `dylint-link` (`.so` / `.dylib` / `.dll` with `@` separating crate and
+/// toolchain in the file stem).
+pub(in crate::daemon::server) fn is_dylint_toolchain_sidecar_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    if !(ext.eq_ignore_ascii_case("so")
+        || ext.eq_ignore_ascii_case("dylib")
+        || ext.eq_ignore_ascii_case("dll"))
+    {
+        return false;
+    }
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.split_once('@'))
+        .is_some_and(|(crate_part, toolchain_part)| {
+            !crate_part.is_empty() && !toolchain_part.is_empty()
+        })
+}
+
+fn push_unique_expected_output(
+    outputs: &mut Vec<ExpectedRustcOutput>,
+    candidate: ExpectedRustcOutput,
+) {
+    if !outputs
+        .iter()
+        .any(|existing| existing.path == candidate.path)
+    {
+        outputs.push(candidate);
+    }
+}
+
+pub(super) fn rustc_expected_outputs(
     rustc_args: &crate::depgraph::RustcParsedArgs,
     primary_output_path: &Path,
     cwd: &Path,
     client_env: Option<&[(String, String)]>,
-) -> Vec<NormalizedPath> {
+) -> Vec<ExpectedRustcOutput> {
     let explicit_link = rustc_args
         .explicit_emit_paths
         .iter()
         .rev()
         .find(|(kind, _)| kind == "link")
         .map(|(_, path)| path.clone());
-    let mut paths = vec![explicit_link.unwrap_or_else(|| NormalizedPath::new(primary_output_path))];
+    let mut outputs = vec![ExpectedRustcOutput::required(
+        explicit_link.unwrap_or_else(|| NormalizedPath::new(primary_output_path)),
+    )];
     for kind in &rustc_args.emit_types {
         if let Some(path) = rustc_aux_output_path(rustc_args, kind, cwd) {
-            push_unique_output_path(&mut paths, path);
+            push_unique_expected_output(&mut outputs, ExpectedRustcOutput::required(path));
         }
     }
 
-    if let Some(sidecar) = dylint_library_sidecar_output_path(
+    if let Some(sidecar) = dylint_library_sidecar_expectation(
         rustc_args,
         primary_output_path,
         cwd,
         client_env,
         HostFamily::current(),
     ) {
-        push_unique_output_path(&mut paths, sidecar);
+        let expected = match sidecar {
+            DylintSidecarExpectation::Required(path) => ExpectedRustcOutput::required(path),
+            DylintSidecarExpectation::Optional(path) => ExpectedRustcOutput::optional_sidecar(path),
+        };
+        push_unique_expected_output(&mut outputs, expected);
     }
 
     // soldr#2148. Declaring it is what gets it redirected into the staging
@@ -660,7 +750,7 @@ pub(super) fn rustc_expected_output_paths(
     // filesystem and was naturally immune).
     if msvc_target_writes_pdb(rustc_args) {
         if let Some(pdb) = msvc_pdb_sidecar_output_path(primary_output_path) {
-            push_unique_output_path(&mut paths, pdb);
+            push_unique_expected_output(&mut outputs, ExpectedRustcOutput::optional_sidecar(pdb));
         }
     }
 
@@ -681,14 +771,26 @@ pub(super) fn rustc_expected_output_paths(
     // doc comment for the full naming-risk writeup.
 
     if let Some(dwp) = linux_packed_dwarf_sidecar_output_path(rustc_args, primary_output_path) {
-        push_unique_output_path(&mut paths, dwp);
+        push_unique_expected_output(&mut outputs, ExpectedRustcOutput::required(dwp));
     }
 
     if let Some(dsym) = apple_packed_dsym_sidecar_output_path(rustc_args, primary_output_path) {
-        push_unique_output_path(&mut paths, dsym);
+        push_unique_expected_output(&mut outputs, ExpectedRustcOutput::required(dsym));
     }
 
-    paths
+    outputs
+}
+
+pub(super) fn rustc_expected_output_paths(
+    rustc_args: &crate::depgraph::RustcParsedArgs,
+    primary_output_path: &Path,
+    cwd: &Path,
+    client_env: Option<&[(String, String)]>,
+) -> Vec<NormalizedPath> {
+    rustc_expected_outputs(rustc_args, primary_output_path, cwd, client_env)
+        .into_iter()
+        .map(|output| output.path)
+        .collect()
 }
 
 /// Host OS family, threaded explicitly through the Dylint sidecar-naming
@@ -760,21 +862,20 @@ fn dylint_link_skips_toolchain_copy(
 /// the Dylint output set, without which a replayed hit would leave dylint
 /// unable to load the library it just "built".
 ///
-/// zackees/soldr#3044: the output tree is not part of the decision. See
-/// [`is_dylint_cdylib_args`] — dylint builds lint cdylibs under
-/// `dylint/libraries` *and* under `dylint/tests/<lint>/target/...`, and the
-/// adjacency check rejected the latter. Because
-/// [`dylint_cdylib_has_complete_output_identity`] treats a `None` here as
-/// "identity incomplete", that rejection is what turned a tests-tree lint
-/// compile into `uncacheable_input` daemon-side even once the wrapper
-/// accepted it.
-fn dylint_library_sidecar_output_path(
+/// `dylint-link` 6.6.0 removed `DYLINT_BUILDING_LIBRARIES`,
+/// `DYLINT_LINK_ENABLE_COPY_LIBRARY`, and `CARGO_PKG_NAME` checks — it only
+/// reads `RUSTUP_TOOLCHAIN` + `CARGO_CRATE_NAME` and unconditionally writes
+/// the `@<toolchain>` copy. When `DYLINT_BUILDING_LIBRARIES` is enabled
+/// without `DYLINT_LINK_ENABLE_COPY_LIBRARY`, we return
+/// [`DylintSidecarExpectation::Optional`] so 6.6.0's copy is staged, cached,
+/// and replayed while 6.2.0's omission still skips cleanly on `NotFound`.
+fn dylint_library_sidecar_expectation(
     rustc_args: &crate::depgraph::RustcParsedArgs,
     primary_output_path: &Path,
     cwd: &Path,
     client_env: Option<&[(String, String)]>,
     host: HostFamily,
-) -> Option<NormalizedPath> {
+) -> Option<DylintSidecarExpectation> {
     let emits_link =
         rustc_args.emit_types.is_empty() || rustc_args.emit_types.iter().any(|kind| kind == "link");
     if !emits_link || rustc_args.crate_types != ["cdylib"] {
@@ -785,16 +886,14 @@ fn dylint_library_sidecar_output_path(
         return None;
     }
     let env = client_env?;
-    if !dylint_link_writes_toolchain_copy(env) {
-        return None;
-    }
     let env_value = |name: &str| {
         env.iter()
             .find_map(|(key, value)| (key == name).then_some(value.as_str()))
     };
-    let package_name = env_value("CARGO_PKG_NAME")?.replace('-', "_");
     let crate_name = rustc_args.crate_name.as_deref()?;
-    if package_name != crate_name {
+    let matches_crate_name = env_value("CARGO_CRATE_NAME").is_some_and(|name| name == crate_name)
+        || env_value("CARGO_PKG_NAME").is_some_and(|name| name.replace('-', "_") == crate_name);
+    if !matches_crate_name {
         return None;
     }
     let toolchain = env_value("RUSTUP_TOOLCHAIN")?.trim();
@@ -821,7 +920,24 @@ fn dylint_library_sidecar_output_path(
         HostFamily::MacOs => format!("lib{crate_name}@{toolchain}.dylib"),
         HostFamily::Other => format!("lib{crate_name}@{toolchain}.so"),
     };
-    Some(sidecar_dir.join(sidecar_name).into())
+    let sidecar_path: NormalizedPath = sidecar_dir.join(sidecar_name).into();
+    if dylint_link_writes_toolchain_copy(env) {
+        Some(DylintSidecarExpectation::Required(sidecar_path))
+    } else {
+        Some(DylintSidecarExpectation::Optional(sidecar_path))
+    }
+}
+
+#[cfg(test)]
+fn dylint_library_sidecar_output_path(
+    rustc_args: &crate::depgraph::RustcParsedArgs,
+    primary_output_path: &Path,
+    cwd: &Path,
+    client_env: Option<&[(String, String)]>,
+    host: HostFamily,
+) -> Option<NormalizedPath> {
+    dylint_library_sidecar_expectation(rustc_args, primary_output_path, cwd, client_env, host)
+        .map(DylintSidecarExpectation::into_path)
 }
 
 /// `<primary>.pdb` beside a linked Windows image.
@@ -1017,7 +1133,7 @@ pub(super) fn dylint_cdylib_has_complete_output_identity(
         return true;
     }
     dylint_link_skips_toolchain_copy(rustc_args, client_env)
-        || dylint_library_sidecar_output_path(
+        || dylint_library_sidecar_expectation(
             rustc_args,
             primary_output_path,
             cwd,
@@ -1136,38 +1252,140 @@ pub(super) fn collect_rustc_output_files(
 
     outputs
 }
+/// Canonicalized filesystem worktree root (`ADV-7-06`, forge-ci/soldr#5834).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CanonicalWorktreeRoot(NormalizedPath);
+
+impl CanonicalWorktreeRoot {
+    pub(super) fn from_existing(path: &Path) -> Option<Self> {
+        std::fs::canonicalize(path)
+            .ok()
+            .map(|canon| Self(NormalizedPath::new(canon)))
+    }
+
+    pub(super) fn as_path(&self) -> &Path {
+        self.0.as_path()
+    }
+}
+
+/// Logical + optional canonical aliases of a worktree root so lexical
+/// symlink paths and canonical paths resolve consistently across
+/// `rust_remap_value_covers_root`, `rust_remap_gate`, and `out_dir.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WorktreeRootAliases {
+    logical: NormalizedPath,
+    canonical: Option<CanonicalWorktreeRoot>,
+}
+
+impl WorktreeRootAliases {
+    pub(super) fn from_path(root: &Path) -> Self {
+        let logical = NormalizedPath::new(root);
+        let canonical = CanonicalWorktreeRoot::from_existing(root)
+            .filter(|canon| !same_key_path(canon.as_path(), logical.as_path()));
+        Self { logical, canonical }
+    }
+
+    fn key_aliases(&self) -> Vec<String> {
+        let mut keys = vec![crate::core::path::normalize_for_key(self.logical.as_path())];
+        if let Some(canon) = &self.canonical {
+            keys.push(crate::core::path::normalize_for_key(canon.as_path()));
+        }
+        keys
+    }
+
+    pub(super) fn strip_prefix_any(&self, path: &Path) -> Option<PathBuf> {
+        if let Ok(rel) = path.strip_prefix(self.logical.as_path()) {
+            return Some(rel.to_path_buf());
+        }
+        if let Some(canon_root) = &self.canonical {
+            if let Ok(rel) = path.strip_prefix(canon_root.as_path()) {
+                return Some(rel.to_path_buf());
+            }
+        }
+        let canon_path = std::fs::canonicalize(path).ok()?;
+        let canon_root = self
+            .canonical
+            .as_ref()
+            .map(CanonicalWorktreeRoot::as_path)
+            .unwrap_or(self.logical.as_path());
+        canon_path
+            .strip_prefix(canon_root)
+            .ok()
+            .map(Path::to_path_buf)
+    }
+
+    fn path_covers_root(&self, old: &Path) -> bool {
+        let old_aliases = Self::from_path(old);
+        let root_keys = self.key_aliases();
+        for old_key in old_aliases.key_aliases() {
+            let old_trimmed = old_key.trim_end_matches('/');
+            let old_prefix = format!("{old_trimmed}/");
+            for root_key in &root_keys {
+                if old_key == *root_key
+                    || (!old_trimmed.is_empty() && root_key.starts_with(&old_prefix))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn path_is_inside_root(&self, path: &Path) -> bool {
+        let path_aliases = Self::from_path(path);
+        let root_keys = self.key_aliases();
+        for path_key in path_aliases.key_aliases() {
+            for root_key in &root_keys {
+                let root_prefix = format!("{}/", root_key.trim_end_matches('/'));
+                if path_key == *root_key || path_key.starts_with(&root_prefix) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn matches_same_path(&self, other: &Path) -> bool {
+        let other_aliases = Self::from_path(other);
+        let root_keys = self.key_aliases();
+        other_aliases
+            .key_aliases()
+            .iter()
+            .any(|other_key| root_keys.iter().any(|root_key| other_key == root_key))
+    }
+
+    fn overlaps_path(&self, other: &Path) -> bool {
+        let other_aliases = Self::from_path(other);
+        let root_keys = self.key_aliases();
+        for other_key in other_aliases.key_aliases() {
+            let other_trimmed = other_key.trim_end_matches('/');
+            for root_key in &root_keys {
+                let root_trimmed = root_key.trim_end_matches('/');
+                if !other_trimmed.is_empty()
+                    && (root_trimmed == other_trimmed
+                        || root_trimmed.starts_with(&format!("{other_trimmed}/"))
+                        || other_trimmed.starts_with(&format!("{root_trimmed}/")))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 pub(super) fn rust_remap_value_matches_old(value: &str, old: &Path) -> bool {
-    let Some((existing_old, _)) = value.rsplit_once('=') else {
+    let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
         return false;
     };
-    let existing_old = Path::new(existing_old);
-    existing_old.is_absolute() && same_key_path(existing_old, old)
+    WorktreeRootAliases::from_path(old).matches_same_path(remap.from_path())
 }
 
 pub(super) fn rust_remap_value_covers_root(value: &str, root: &Path) -> bool {
-    let Some((existing_old, _)) = value.rsplit_once('=') else {
+    let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
         return false;
     };
-    let existing_old = Path::new(existing_old);
-    if !existing_old.is_absolute() {
-        return false;
-    }
-    if same_key_path(existing_old, root) {
-        return true;
-    }
-    let old_key = crate::core::path::normalize_for_key(existing_old);
-    let old_trimmed = old_key.trim_end_matches('/');
-    let root_key = crate::core::path::normalize_for_key(root);
-    if !old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")) {
-        return true;
-    }
-    if let (Ok(canon_old), Ok(canon_root)) = (
-        std::fs::canonicalize(existing_old),
-        std::fs::canonicalize(root),
-    ) {
-        return same_key_path(&canon_old, &canon_root) || canon_root.starts_with(&canon_old);
-    }
-    false
+    WorktreeRootAliases::from_path(root).path_covers_root(remap.from_path())
 }
 
 /// Does any user `--remap-path-prefix` source contain `path` or lie beneath
@@ -1184,7 +1402,7 @@ fn normalize_out_dir_remaps(remaps: &mut [String]) {
 }
 
 pub(super) fn rust_args_have_remap_overlapping(args: &[String], path: &Path) -> bool {
-    let path = crate::core::path::normalize_for_key(path);
+    let target_aliases = WorktreeRootAliases::from_path(path);
     let mut values = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -1195,15 +1413,8 @@ pub(super) fn rust_args_have_remap_overlapping(args: &[String], path: &Path) -> 
         }
     }
     values.into_iter().any(|value| {
-        let Some((old, _)) = value.rsplit_once('=') else {
-            return false;
-        };
-        let old = crate::core::path::normalize_for_key(Path::new(old));
-        let old = old.trim_end_matches('/');
-        !old.is_empty()
-            && (path == old
-                || path.starts_with(&format!("{old}/"))
-                || old.starts_with(&format!("{path}/")))
+        RemapPathPrefix::parse_rustc(value)
+            .is_ok_and(|remap| target_aliases.overlaps_path(remap.from_path()))
     })
 }
 
@@ -1327,29 +1538,20 @@ pub(super) fn rust_remap_gate(
     let Some(root) = worktree_root else {
         return RustRemapGate::Missing;
     };
-    let root_key = crate::core::path::normalize_for_key(root.as_path());
-    let root_child_prefix = format!("{root_key}/");
+    let root_aliases = WorktreeRootAliases::from_path(root.as_path());
     let mut saw_malformed = false;
     let mut saw_external = false;
 
     for value in remap_path_prefixes {
-        let Some((old, _new)) = value.rsplit_once('=') else {
+        let Ok(remap) = RemapPathPrefix::parse_rustc(value) else {
             saw_malformed = true;
             continue;
         };
-        let old_path = Path::new(old);
-        if !old_path.is_absolute() {
-            saw_malformed = true;
-            continue;
-        }
-        let old_key = crate::core::path::normalize_for_key(old_path);
-        let old_trimmed = old_key.trim_end_matches('/');
-        if old_key == root_key
-            || (!old_trimmed.is_empty() && root_key.starts_with(&format!("{old_trimmed}/")))
-        {
+        let old_path = remap.from_path();
+        if root_aliases.path_covers_root(old_path) {
             return RustRemapGate::Ok;
         }
-        if !old_key.starts_with(&root_child_prefix) {
+        if !root_aliases.path_is_inside_root(old_path) {
             saw_external = true;
         }
     }
@@ -1360,6 +1562,39 @@ pub(super) fn rust_remap_gate(
         RustRemapGate::OldOutsideRoot
     } else {
         RustRemapGate::Missing
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod adv_7_06_remap_tests {
+    use super::*;
+
+    #[test]
+    fn symlinked_worktree_root_agrees_between_covers_root_and_remap_gate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_root = temp.path().join("nvme/wt=1");
+        let link_root = temp.path().join("home/wt=1");
+        std::fs::create_dir_all(&real_root).expect("mkdir real");
+        std::fs::create_dir_all(link_root.parent().unwrap()).expect("mkdir link parent");
+        std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink");
+
+        let canon_remap = format!("{}=.", std::fs::canonicalize(&real_root).unwrap().display());
+        let logical_remap = format!("{}=.", link_root.display());
+
+        // Logical worktree_root with canonical --remap-path-prefix (and vice versa).
+        assert!(rust_remap_value_covers_root(&canon_remap, &link_root));
+        assert_eq!(
+            rust_remap_gate(&[canon_remap.clone()], Some(&NormalizedPath::new(&link_root))),
+            RustRemapGate::Ok,
+            "ADV-7-06: rust_remap_gate must agree with rust_remap_value_covers_root on symlinked roots"
+        );
+        assert!(rust_remap_value_covers_root(&logical_remap, &real_root));
+        assert_eq!(
+            rust_remap_gate(&[logical_remap], Some(&NormalizedPath::new(&real_root))),
+            RustRemapGate::Ok,
+            "ADV-7-06: logical symlink remap must cover canonical worktree root"
+        );
     }
 }
 

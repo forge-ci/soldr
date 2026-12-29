@@ -40,9 +40,29 @@ fn is_host_tool_unit(args: &[String]) -> bool {
     build_script || proc_macro
 }
 
-/// Is this `link-arg(s)` value a clang-driver argument gcc would reject?
-fn incompatible(value: &str) -> bool {
-    value.starts_with("--ld-path=") || value.starts_with("-fuse-ld=")
+/// Is this `link-arg(s)` value a clang-driver argument gcc would reject, or
+/// a catalogue Linux sysroot / libuuid flag that must not leak onto system `cc`
+/// when rewriting a host tool (`ADV-7-10`)?
+fn incompatible(value: &str, strip_catalogue_sysroot: bool) -> bool {
+    if value.starts_with("--ld-path=") || value.starts_with("-fuse-ld=") {
+        return true;
+    }
+    if strip_catalogue_sysroot {
+        let normalized = value.replace('\\', "/");
+        if let Some(sysroot) = normalized.strip_prefix("--sysroot=") {
+            if sysroot.contains("/syslib/gnu-linux-toolchain/")
+                || sysroot.contains("/syslib/musl-linux-toolchain/")
+            {
+                return true;
+            }
+        }
+        if let Some(lib_dir) = normalized.strip_prefix("-L") {
+            if lib_dir.contains("/syslib/libuuid-sysroot/") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `Some(replacement)` for a codegen option of `-C link-arg=` / `link-args=`
@@ -54,9 +74,9 @@ enum LinkArgEdit {
     Replace(String),
 }
 
-fn edit_link_arg(codegen: &str) -> LinkArgEdit {
+fn edit_link_arg(codegen: &str, strip_catalogue_sysroot: bool) -> LinkArgEdit {
     if let Some(value) = codegen.strip_prefix("link-arg=") {
-        return if incompatible(value) {
+        return if incompatible(value, strip_catalogue_sysroot) {
             LinkArgEdit::Drop
         } else {
             LinkArgEdit::Keep
@@ -65,7 +85,7 @@ fn edit_link_arg(codegen: &str) -> LinkArgEdit {
     if let Some(value) = codegen.strip_prefix("link-args=") {
         let kept: Vec<&str> = value
             .split_whitespace()
-            .filter(|w| !incompatible(w))
+            .filter(|w| !incompatible(w, strip_catalogue_sysroot))
             .collect();
         let total = value.split_whitespace().count();
         return match kept.len() {
@@ -75,6 +95,37 @@ fn edit_link_arg(codegen: &str) -> LinkArgEdit {
         };
     }
     LinkArgEdit::Keep
+}
+
+fn has_catalogue_sysroot_link_arg(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let normalized = arg.replace('\\', "/");
+        (normalized.contains("--sysroot=")
+            && (normalized.contains("/syslib/gnu-linux-toolchain/")
+                || normalized.contains("/syslib/musl-linux-toolchain/")))
+            || normalized.contains("/syslib/libuuid-sysroot/")
+    })
+}
+
+fn has_linker_features_no_lld(args: &[String]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let codegen = if arg == "-C" || arg == "--codegen" {
+            iter.next().map(String::as_str)
+        } else if let Some(rest) = arg.strip_prefix("--codegen=") {
+            Some(rest)
+        } else {
+            arg.strip_prefix("-C")
+        };
+        if let Some(opt) = codegen {
+            if let Some(features) = opt.strip_prefix("linker-features=") {
+                if features.split(',').any(|f| f.trim() == "-lld") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The one triple where rustc emits `-fuse-ld=lld` on its own and where
@@ -102,6 +153,21 @@ fn target_arg(args: &[String]) -> Option<&str> {
 /// soldr's catalogue Linux GNU/musl toolchain drivers under
 /// `syslib/{gnu,musl}-linux-toolchain/.../*-gcc` (soldr#5766, BS-02 / META-07).
 /// User-chosen linkers (e.g. `/usr/bin/gcc`, `dylint-link`) are left alone.
+fn is_catalogue_linux_gcc(linker: &str) -> bool {
+    let Some(name) = Path::new(linker).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let suffix = crate::platform::executable::name::script_suffix();
+    let stem = name.strip_suffix(suffix).unwrap_or(name);
+    let normalized = linker.replace('\\', "/");
+    let is_catalogue_linux_dir = normalized.contains("/syslib/gnu-linux-toolchain/")
+        || normalized.contains("/syslib/musl-linux-toolchain/");
+    let is_catalogue_gcc = stem.ends_with("-conda-linux-gnu-gcc")
+        || stem.ends_with("-linux-musl-gcc")
+        || stem.ends_with("-linux-gnu-gcc");
+    is_catalogue_linux_dir && is_catalogue_gcc
+}
+
 fn is_soldr_managed_linker(linker: &str) -> bool {
     if crate::llvm_fetch_wait::names_managed_shim(linker) {
         return true;
@@ -117,13 +183,7 @@ fn is_soldr_managed_linker(linker: &str) -> bool {
     {
         return true;
     }
-    let normalized = linker.replace('\\', "/");
-    let is_catalogue_linux_dir = normalized.contains("/syslib/gnu-linux-toolchain/")
-        || normalized.contains("/syslib/musl-linux-toolchain/");
-    let is_catalogue_gcc = stem.ends_with("-conda-linux-gnu-gcc")
-        || stem.ends_with("-linux-musl-gcc")
-        || stem.ends_with("-linux-gnu-gcc");
-    is_catalogue_linux_dir && is_catalogue_gcc
+    is_catalogue_linux_gcc(linker)
 }
 
 /// Rewrite one host-tool link: `-C linker=` becomes `cc` (and is added when
@@ -154,6 +214,8 @@ pub(crate) fn rewrite_host_tool_link(
         return None;
     }
     let add_linker = linker.is_none();
+    let strip_catalogue_sysroot =
+        linker.is_some_and(is_catalogue_linux_gcc) || has_catalogue_sysroot_link_arg(args);
     let mut out = Vec::with_capacity(args.len());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -182,8 +244,13 @@ pub(crate) fn rewrite_host_tool_link(
         };
         let new_value = if codegen.starts_with("linker=") {
             Some(format!("linker={cc}"))
+        } else if strip_catalogue_sysroot && codegen == "link-self-contained=no" {
+            if separate {
+                iter.next();
+            }
+            continue;
         } else {
-            match edit_link_arg(codegen) {
+            match edit_link_arg(codegen, strip_catalogue_sysroot) {
                 LinkArgEdit::Keep => None,
                 LinkArgEdit::Replace(v) => Some(v),
                 LinkArgEdit::Drop => {
@@ -207,18 +274,82 @@ pub(crate) fn rewrite_host_tool_link(
     if add_linker {
         out.extend(["-C".to_string(), format!("linker={cc}")]);
     }
-    if host == RUSTC_LLD_TRIPLE && target_arg(args).is_none_or(|target| target == host) {
+    if host == RUSTC_LLD_TRIPLE
+        && target_arg(args).is_none_or(|target| target == host)
+        && !has_linker_features_no_lld(&out)
+    {
         out.extend(["-C".to_string(), "linker-features=-lld".to_string()]);
     }
     Some(out)
 }
 
-/// The first executable `cc` on `path`, or `None`.
+/// Origin of a verified system `cc` executable (`ADV-7-10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CcOrigin {
+    /// Standard system `/usr/bin/cc` present on `PATH`.
+    StandardSystem,
+    /// Executable `cc` resolved from another directory on `PATH`.
+    PathFallback,
+}
+
+/// Verified, executable system `cc` driver (`ADV-7-10`, forge-ci/soldr#5834).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedSystemCc {
+    path: PathBuf,
+    origin: CcOrigin,
+}
+
+impl VerifiedSystemCc {
+    pub(crate) fn into_path(self) -> PathBuf {
+        self.path
+    }
+
+    fn verify_executable(candidate: PathBuf, origin: CcOrigin) -> Option<Self> {
+        if !candidate.is_file() {
+            return None;
+        }
+        // Check Unix execute permission bits via the cross-platform
+        // `soldr_platform` boundary (returns `None` on Windows).
+        if let Some(mode) = crate::platform::fs::permissions::mode(&candidate) {
+            if (mode & 0o111) == 0 {
+                return None;
+            }
+        }
+        // Keep `/usr/bin/cc` stable when standard system cc is selected;
+        // canonicalize non-standard PATH entries so symlinked wrappers settle
+        // to one deterministic path.
+        let path = match origin {
+            CcOrigin::StandardSystem => candidate,
+            CcOrigin::PathFallback => std::fs::canonicalize(&candidate).unwrap_or(candidate),
+        };
+        Some(Self { path, origin })
+    }
+
+    pub(crate) fn resolve_on_path(path: Option<&OsStr>) -> Option<Self> {
+        let name = format!("cc{}", std::env::consts::EXE_SUFFIX);
+        let dirs: Vec<PathBuf> = std::env::split_paths(path?).collect();
+        // ADV-7-10: prefer standard `/usr/bin/cc` whenever `/usr/bin` appears
+        // on PATH so Nix/conda/user-local PATH ordering never splits build-script
+        // or proc-macro linker cache keys across shells.
+        if let Some(std_dir) = dirs
+            .iter()
+            .find(|dir| dir.as_path() == Path::new("/usr/bin"))
+        {
+            if let Some(verified) =
+                Self::verify_executable(std_dir.join(&name), CcOrigin::StandardSystem)
+            {
+                return Some(verified);
+            }
+        }
+        dirs.into_iter()
+            .find_map(|dir| Self::verify_executable(dir.join(&name), CcOrigin::PathFallback))
+    }
+}
+
+/// The first verified executable `cc` on `path` (preferring standard
+/// `/usr/bin/cc` when `/usr/bin` is on `path`), or `None`.
 pub(crate) fn find_cc(path: Option<&OsStr>) -> Option<PathBuf> {
-    let name = format!("cc{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(path?)
-        .map(|dir| dir.join(&name))
-        .find(|candidate| candidate.is_file())
+    VerifiedSystemCc::resolve_on_path(path).map(VerifiedSystemCc::into_path)
 }
 
 /// [`rewrite_host_tool_link`] with the system `cc` from this process's `PATH`.

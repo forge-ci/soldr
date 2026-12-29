@@ -44,6 +44,26 @@ impl CertifiedRustcDepInfo {
     }
 }
 
+/// Strip `root` from `path`, falling back to canonicalized comparison when
+/// `root` or `path` crosses a symlinked worktree boundary (`A4-11`).
+fn strip_key_root_canonical_aware(path: &Path, root: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    if !path.is_absolute() || !root.is_absolute() {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    if let Ok(rel) = path.strip_prefix(&canon_root) {
+        return Some(rel.to_path_buf());
+    }
+    let canon_path = std::fs::canonicalize(path).ok()?;
+    canon_path
+        .strip_prefix(&canon_root)
+        .ok()
+        .map(Path::to_path_buf)
+}
+
 /// Root-relative token for `CARGO_MANIFEST_DIR` when path remapping is active
 /// and the manifest directory lies at or beneath `key_root`.
 pub(super) fn root_relative_manifest_dir_value(
@@ -59,8 +79,8 @@ pub(super) fn root_relative_manifest_dir_value(
         return None;
     }
     let normalized_manifest = NormalizedPath::new(manifest_dir);
-    let relative = normalized_manifest.as_path().strip_prefix(root).ok()?;
-    let relative = crate::core::path::normalize_for_key(relative);
+    let relative = strip_key_root_canonical_aware(normalized_manifest.as_path(), root)?;
+    let relative = crate::core::path::normalize_for_key(&relative);
     let suffix = if relative.is_empty() {
         "."
     } else {
@@ -84,8 +104,8 @@ pub(super) fn root_relative_manifest_path_value(
         return None;
     }
     let normalized_manifest = NormalizedPath::new(manifest_path);
-    let relative = normalized_manifest.as_path().strip_prefix(root).ok()?;
-    let relative = crate::core::path::normalize_for_key(relative);
+    let relative = strip_key_root_canonical_aware(normalized_manifest.as_path(), root)?;
+    let relative = crate::core::path::normalize_for_key(&relative);
     (!relative.is_empty()).then(|| format!("{ROOT_RELATIVE_MANIFEST_PATH_PREFIX}{relative}"))
 }
 
@@ -130,8 +150,8 @@ pub(super) fn root_relative_clippy_conf_dir_value(
         return None;
     }
     let normalized_conf = NormalizedPath::new(conf_dir);
-    let relative = normalized_conf.as_path().strip_prefix(root).ok()?;
-    let relative = crate::core::path::normalize_for_key(relative);
+    let relative = strip_key_root_canonical_aware(normalized_conf.as_path(), root)?;
+    let relative = crate::core::path::normalize_for_key(&relative);
     let suffix = if relative.is_empty() {
         "."
     } else {
@@ -174,12 +194,30 @@ pub(super) fn recorded_root_relative_env_deps(
     context_key: &ContextKey,
     client_env: Option<&[(String, String)]>,
 ) -> RecordedRootRelativeEnvDeps {
+    recorded_root_relative_env_deps_for_root(state, context_key, client_env, None)
+}
+
+/// Like [`recorded_root_relative_env_deps`], preferring the active request's
+/// own `request_key_root` over a frozen shared `ContextEntry.key_root` (`A4-11`)
+/// so `T1-3` shared external crates rebase `CLIPPY_CONF_DIR`/`CARGO_MANIFEST_DIR`/
+/// `OUT_DIR` cleanly across sibling worktrees.
+pub(super) fn recorded_root_relative_env_deps_for_root(
+    state: &SharedState,
+    context_key: &ContextKey,
+    client_env: Option<&[(String, String)]>,
+    request_key_root: Option<&Path>,
+) -> RecordedRootRelativeEnvDeps {
     let graph = state.dep_graph.load();
     let Some(env_deps) = graph.get_rustc_env_deps(context_key) else {
         return RecordedRootRelativeEnvDeps::default();
     };
-    let key_root = graph.get_key_root(context_key);
-    let key_root_path = key_root.as_ref().map(NormalizedPath::as_path);
+    let stored_root = if request_key_root.is_none() {
+        graph.get_key_root(context_key)
+    } else {
+        None
+    };
+    let key_root_path =
+        request_key_root.or_else(|| stored_root.as_ref().map(NormalizedPath::as_path));
 
     let matches_recorded = |dep_name: &str, candidate: Option<String>| -> Option<String> {
         let candidate = candidate?;
@@ -619,5 +657,83 @@ mod tests {
         write(&tokens[1].1.join("clippy.toml"), b"msrv = \"1.86\"\n");
         let modified = root_relative_clippy_conf_dir_value(Some(&tokens[1].2), Some(&tokens[1].0));
         assert_ne!(modified, tokens[0].3);
+    }
+
+    /// `A4-11`: on a `T1-3` shared external crate whose `ContextEntry.key_root`
+    /// is frozen at Worktree A, Worktree B's lookup must rebase `CLIPPY_CONF_DIR`
+    /// against Worktree B's own `request_key_root` rather than Worktree A's.
+    #[tokio::test]
+    async fn shared_external_crate_uses_request_key_root_instead_of_frozen_entry_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let server = crate::daemon::server::tests::bind_isolated_server(temp.path());
+        let state = server.state.as_ref();
+
+        let wt_a = temp.path().join("wt-a");
+        let wt_b = temp.path().join("wt-b");
+        write(&wt_a.join("clippy.toml"), b"msrv = \"1.85\"\n");
+        write(&wt_b.join("clippy.toml"), b"msrv = \"1.85\"\n");
+
+        let env_a = vec![
+            ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+            (
+                "CLIPPY_CONF_DIR".to_string(),
+                wt_a.to_string_lossy().into_owned(),
+            ),
+        ];
+        let env_b = vec![
+            ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+            (
+                "CLIPPY_CONF_DIR".to_string(),
+                wt_b.to_string_lossy().into_owned(),
+            ),
+        ];
+        let token_a = root_relative_clippy_conf_dir_value(Some(&env_a), Some(&wt_a))
+            .expect("worktree A portable clippy token");
+        let token_hash = crate::depgraph::hash_env_dep_value(Some(&token_a));
+
+        // Register a shared external registry crate under Worktree A (freezing entry.key_root = wt_a).
+        let ext_src = temp.path().join("cargo-registry/serde/src/lib.rs");
+        write(&ext_src, b"pub fn serde() {}\n");
+        let logical = ContextKey::from_raw([0xb1; 32]);
+        let ctx = CompileContext {
+            source_file: NormalizedPath::new(&ext_src),
+            include_search: Default::default(),
+            defines: Vec::new(),
+            undefines: Vec::new(),
+            flags: Vec::new(),
+            force_includes: Vec::new(),
+            unknown_flags: Vec::new(),
+            compiler_hash: crate::hash::hash_bytes(b"clippy-a411"),
+        };
+        let reg_a = state
+            .dep_graph
+            .load()
+            .register_rustc_with_key_and_root_result(
+                logical,
+                ctx,
+                Some(NormalizedPath::new(&wt_a)),
+                Vec::new(),
+                None,
+            );
+        state
+            .dep_graph
+            .load()
+            .set_rustc_env_deps(reg_a.map_key, vec![("CLIPPY_CONF_DIR".into(), token_hash)]);
+
+        // Without request_key_root (frozen entry.key_root = wt_a), Worktree B fails strip_prefix.
+        let frozen_lookup = recorded_root_relative_env_deps(state, &reg_a.map_key, Some(&env_b));
+        assert!(frozen_lookup.clippy_conf_dir.is_none());
+
+        // With Worktree B's active request_key_root, Worktree B matches the portable token!
+        let active_lookup = recorded_root_relative_env_deps_for_root(
+            state,
+            &reg_a.map_key,
+            Some(&env_b),
+            Some(&wt_b),
+        );
+        assert_eq!(
+            active_lookup.clippy_conf_dir.as_deref(),
+            Some(token_a.as_str())
+        );
     }
 }

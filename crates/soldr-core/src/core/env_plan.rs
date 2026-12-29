@@ -200,6 +200,60 @@ fn attached_c_flag_accepts_space_continuation(token: &str) -> bool {
         || (token.starts_with('@') && token.len() > 1)
 }
 
+/// Lossless Cargo delivery form for a target-scoped `RustFlags` entry
+/// (`ADV-7-07`, forge-ci/soldr#5834).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CargoRustflagsDelivery {
+    /// Every token is whitespace-free, so `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`
+    /// preserves argv boundaries losslessly without global leakage.
+    TargetEnvVar {
+        /// Target-scoped environment key (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`).
+        key: TargetEnvKey,
+        /// Lossless whitespace-joined flag string.
+        value: String,
+    },
+    /// At least one token contains ASCII whitespace, which Cargo's
+    /// whitespace-split `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` would corrupt.
+    SpaceBearing {
+        /// Target-scoped environment key (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`).
+        key: TargetEnvKey,
+        /// Lossless `\x1f`-delimited `CARGO_ENCODED_RUSTFLAGS` value.
+        encoded_0x1f: String,
+        /// Exact argv tokens for `--config target.<triple>.rustflags=[...]`.
+        argv: Vec<String>,
+    },
+}
+
+/// Format an argv slice as a valid TOML array of basic strings
+/// (e.g. `["-C", "link-arg=--sysroot=/my dir/sdk"]`).
+#[must_use]
+pub fn format_toml_string_array(tokens: &[String]) -> String {
+    let mut out = String::from("[");
+    for (idx, token) in tokens.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push('"');
+        for ch in token.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
 /// Value stored in a [`TargetEnvPlan`] slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvPlanValue {
@@ -508,20 +562,21 @@ impl TargetEnvPlan {
         self
     }
 
+    /// Associatively merge a single typed `(key, value)` entry into `self`
+    /// without round-tripping structured flags through whitespace rendering
+    /// (`ADV-7-07`).
+    pub fn merge_entry(&mut self, key: EnvName, value: &EnvPlanValue) -> &mut Self {
+        match value {
+            EnvPlanValue::RustFlags(flags) => self.merge_rustflags(key, flags),
+            EnvPlanValue::CFlags(flags) => self.merge_cflags(key, flags),
+            EnvPlanValue::Scalar(scalar) => self.set(key, scalar.clone()),
+        }
+    }
+
     /// Associatively merge all entries from `other` into `self`.
     pub fn merge_plan(&mut self, other: &TargetEnvPlan) -> &mut Self {
         for (key, value) in &other.entries {
-            match value {
-                EnvPlanValue::RustFlags(flags) => {
-                    self.merge_rustflags(key.clone(), flags);
-                }
-                EnvPlanValue::CFlags(flags) => {
-                    self.merge_cflags(key.clone(), flags);
-                }
-                EnvPlanValue::Scalar(scalar) => {
-                    self.set(key.clone(), scalar.clone());
-                }
-            }
+            self.merge_entry(key.clone(), value);
         }
         self
     }
@@ -590,6 +645,66 @@ impl TargetEnvPlan {
             })
     }
 
+    /// Return lossless delivery plans for every `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`
+    /// entry in this plan (`ADV-7-07`).
+    #[must_use]
+    pub fn target_rustflags_deliveries(&self) -> Vec<CargoRustflagsDelivery> {
+        self.entries
+            .iter()
+            .filter_map(|(key, value)| match (key, value) {
+                (EnvName::Target(target), EnvPlanValue::RustFlags(flags))
+                    if target.family() == EnvFamily::CargoTargetRustflags =>
+                {
+                    if let Some(ws) = flags.to_whitespace_lossless() {
+                        Some(CargoRustflagsDelivery::TargetEnvVar {
+                            key: target.clone(),
+                            value: ws,
+                        })
+                    } else {
+                        Some(CargoRustflagsDelivery::SpaceBearing {
+                            key: target.clone(),
+                            encoded_0x1f: flags.to_encoded_0x1f(),
+                            argv: flags.to_argv(),
+                        })
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Authoritative merge pipeline for target-scoped Rust flags + ambient env
+    /// (`ADV-7-09`), shared by both [`Self::resolve_with_ambient`] and
+    /// [`Self::encoded_rustflags_with_ambient`] so build/prepare/env never
+    /// disagree on flag ordering or precedence:
+    ///
+    /// 1. `required` (plan's coalesced target flags, including `.cargo/config.toml`)
+    /// 2. ambient `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`
+    /// 3. ambient `CARGO_ENCODED_RUSTFLAGS` (lossless `\u{1f}`)
+    /// 4. ambient `RUSTFLAGS`
+    fn merge_target_rustflags_pipeline<F>(
+        required: &RustFlags,
+        target_key: &EnvName,
+        get_env: &F,
+    ) -> RustFlags
+    where
+        F: Fn(&EnvName) -> Option<String>,
+    {
+        let mut merged = required.clone();
+        if let Some(existing) = get_env(target_key) {
+            merged.merge(&RustFlags::from_whitespace(&existing));
+        }
+        if let Some(encoded) =
+            get_env(&EnvName::Key(EnvKey::CargoEncodedRustflags)).filter(|v| !v.is_empty())
+        {
+            merged.merge(&RustFlags::from_encoded_0x1f(&encoded));
+        }
+        if let Some(global) = get_env(&EnvName::Key(EnvKey::Rustflags)) {
+            merged.merge(&RustFlags::from_whitespace(&global));
+        }
+        merged
+    }
+
     /// Fold ambient environment variables into target-scoped flag keys using
     /// `get_env` (pure, process-env independent).
     #[must_use]
@@ -601,18 +716,7 @@ impl TargetEnvPlan {
         for (key, value) in &self.entries {
             match (flag_global_key(key), value) {
                 (Some(EnvKey::Rustflags), EnvPlanValue::RustFlags(required)) => {
-                    let mut merged = required.clone();
-                    if let Some(existing) = get_env(key) {
-                        merged.merge(&RustFlags::from_whitespace(&existing));
-                    }
-                    if let Some(encoded) = get_env(&EnvName::Key(EnvKey::CargoEncodedRustflags))
-                        .filter(|v| !v.is_empty())
-                    {
-                        merged.merge(&RustFlags::from_encoded_0x1f(&encoded));
-                    }
-                    if let Some(global) = get_env(&EnvName::Key(EnvKey::Rustflags)) {
-                        merged.merge(&RustFlags::from_whitespace(&global));
-                    }
+                    let merged = Self::merge_target_rustflags_pipeline(required, key, &get_env);
                     resolved.merge_rustflags(key.clone(), &merged);
                 }
                 (Some(global_key), EnvPlanValue::CFlags(required)) => {
@@ -634,29 +738,17 @@ impl TargetEnvPlan {
     }
 
     /// Compute Cargo's highest-precedence `CARGO_ENCODED_RUSTFLAGS` value
-    /// from the coalesced target rustflags in this plan plus ambient env, in
-    /// soldr's append order (weakest -> strongest):
-    ///
-    /// 1. ambient `CARGO_ENCODED_RUSTFLAGS` (lossless `\u{1f}`)
-    /// 2. this plan's coalesced `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`
-    /// 3. ambient `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`
-    /// 4. ambient `RUSTFLAGS`
+    /// from the coalesced target rustflags in this plan plus ambient env,
+    /// using the exact same merge order as [`Self::resolve_with_ambient`]
+    /// (`ADV-7-09`).
     #[must_use]
     pub fn encoded_rustflags_with_ambient<F>(&self, get_env: F) -> Option<String>
     where
         F: Fn(&EnvName) -> Option<String>,
     {
         let (target_key, required) = self.target_rustflags_entry()?;
-        let mut merged = get_env(&EnvName::Key(EnvKey::CargoEncodedRustflags))
-            .map(|raw| RustFlags::from_encoded_0x1f(&raw))
-            .unwrap_or_default();
-        merged.merge(required);
-        if let Some(target_ambient) = get_env(&EnvName::Target(target_key.clone())) {
-            merged.merge(&RustFlags::from_whitespace(&target_ambient));
-        }
-        if let Some(global_ambient) = get_env(&EnvName::Key(EnvKey::Rustflags)) {
-            merged.merge(&RustFlags::from_whitespace(&global_ambient));
-        }
+        let key = EnvName::Target(target_key.clone());
+        let merged = Self::merge_target_rustflags_pipeline(required, &key, &get_env);
         Some(merged.to_encoded_0x1f())
     }
 
@@ -783,5 +875,72 @@ mod tests {
             ))
             .expect("resolved cflags");
         assert_eq!(cflags.render_for(&EnvName::Key(EnvKey::Cflags)), "-O2 -O");
+    }
+
+    #[test]
+    fn adv_7_09_resolve_and_encoded_rustflags_agree_on_merge_order() {
+        let mut plan = TargetEnvPlan::new();
+        plan.set_target(
+            EnvFamily::CargoTargetRustflags,
+            "x86_64-unknown-linux-gnu",
+            "-C opt-level=2",
+        );
+        let env = |name: &EnvName| match name {
+            EnvName::Key(EnvKey::CargoEncodedRustflags) => {
+                Some("-C\u{1f}opt-level=0\u{1f}--cfg\u{1f}foo=\"a b\"".to_string())
+            }
+            EnvName::Key(EnvKey::Rustflags) => Some("-Dwarnings".to_string()),
+            EnvName::Key(_) | EnvName::Target(_) => None,
+        };
+        let resolved = plan.resolve_with_ambient(env);
+        let key =
+            EnvName::Target(EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu"));
+        let resolved_argv = resolved
+            .get_rustflags(&key)
+            .expect("resolved target rustflags")
+            .to_argv();
+        let encoded = plan
+            .encoded_rustflags_with_ambient(env)
+            .expect("encoded rustflags");
+        let encoded_argv = RustFlags::from_encoded_0x1f(&encoded).to_argv();
+        assert_eq!(
+            resolved_argv, encoded_argv,
+            "ADV-7-09: resolve_with_ambient and encoded_rustflags_with_ambient must produce identical flag order"
+        );
+        assert_eq!(
+            resolved_argv,
+            vec![
+                "-C",
+                "opt-level=2",
+                "-C",
+                "opt-level=0",
+                "--cfg",
+                "foo=\"a b\"",
+                "-Dwarnings"
+            ]
+        );
+    }
+
+    #[test]
+    fn adv_7_07_target_rustflags_delivery_detects_space_bearing_tokens() {
+        let mut plan = TargetEnvPlan::new();
+        let mut flags = RustFlags::new();
+        flags.push_pair("--remap-path-prefix", "/my wt=/src");
+        plan.merge_target_rustflags("x86_64-unknown-linux-gnu", &flags);
+        let deliveries = plan.target_rustflags_deliveries();
+        assert_eq!(deliveries.len(), 1);
+        match &deliveries[0] {
+            CargoRustflagsDelivery::SpaceBearing {
+                encoded_0x1f, argv, ..
+            } => {
+                assert_eq!(encoded_0x1f, "--remap-path-prefix\u{1f}/my wt=/src");
+                assert_eq!(argv, &vec!["--remap-path-prefix", "/my wt=/src"]);
+                assert_eq!(
+                    format_toml_string_array(argv),
+                    "[\"--remap-path-prefix\", \"/my wt=/src\"]"
+                );
+            }
+            other => panic!("expected SpaceBearing delivery, got {other:?}"),
+        }
     }
 }

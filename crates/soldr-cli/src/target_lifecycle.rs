@@ -17,6 +17,7 @@ pub(crate) mod clippy_batch;
 mod gnu_bundle;
 mod musl_bundle;
 mod plan;
+mod rustflags_apply;
 use crate::platform::sync::Mutex;
 #[cfg(test)]
 use gnu_bundle::gnu_bundle_host_message;
@@ -25,6 +26,8 @@ use musl_bundle::{decide_musl_bundle, MuslBundleDecision};
 pub(crate) use plan::plan;
 #[cfg(test)]
 use plan::plan_for_host;
+pub(crate) use rustflags_apply::target_triple_from_rustflags_key;
+use rustflags_apply::{apply_resolved_plan, cargo_config_rustflags_for_target};
 
 /// soldr#2618 — settle every rustup mutation for `target` (pinned
 /// toolchain install, `rustup target add`) sequentially, before any cargo
@@ -235,16 +238,6 @@ async fn prepare_target_with_scope(
             crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux,
             |key| key.get_os().is_some(),
         ));
-        let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
-        let mut sysroot_flags = RustFlags::new();
-        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
-        env.push((
-            EnvFamily::CargoTargetRustflags
-                .target(base)
-                .name()
-                .to_owned(),
-            sysroot_flags.to_whitespace_lossy(),
-        ));
         // soldr#3771 + ALSA/XCB overlays: layer glibc-2.17 companion syslibs
         // onto the conda sysroot (non-fatal on miss).
         gnu_bundle::apply_gnu_sysroot_overlays(paths, target_triple, &mut env, &mut prep).await;
@@ -252,6 +245,10 @@ async fn prepare_target_with_scope(
             clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
         prep.merge_raw_env(&env);
+        let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
+        let mut sysroot_flags = RustFlags::new();
+        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
+        prep.merge_target_rustflags(base, &sysroot_flags);
         add_link_self_contained_flag(&mut prep, target_triple);
     } else if musl_uses_catalogue_toolchain {
         let bundle = crate::fetch::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(base)
@@ -266,20 +263,14 @@ async fn prepare_target_with_scope(
             prep.path_dirs.push(toolchain.bin_dir.clone());
         }
         let mut env = crate::fetch::musl_linux_toolchain::env_for_target(&toolchain, base);
-        let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
-        let mut sysroot_flags = RustFlags::new();
-        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
-        env.push((
-            EnvFamily::CargoTargetRustflags
-                .target(base)
-                .name()
-                .to_owned(),
-            sysroot_flags.to_whitespace_lossy(),
-        ));
         if batch {
             clippy_batch::scope_linux_bundle_env(&mut env, target_triple);
         }
         prep.merge_raw_env(&env);
+        let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
+        let mut sysroot_flags = RustFlags::new();
+        sysroot_flags.push_link_arg(format!("--sysroot={sysroot}"));
+        prep.merge_target_rustflags(base, &sysroot_flags);
     }
     Ok(prep)
 }
@@ -460,6 +451,17 @@ pub(crate) async fn prepare_cargo_invocation(
         }
         targets = crate::dylint_target::requested_targets_for_cargo(&args)?;
     }
+    // ADV-7-12: when no CLI `--target` is present, also consult
+    // `CARGO_BUILD_TARGET` and `.cargo/config.toml` `[build].target` so
+    // Cargo builds under `target/<triple>/` receive the same target prep.
+    if targets.is_empty() {
+        let env_target = EnvKey::CargoBuildTarget.var().ok();
+        if let Some(resolved) =
+            resolve_cargo_build_target(None, env_target.as_deref(), workspace_dir.as_deref())
+        {
+            targets.push(resolved.target);
+        }
+    }
     if targets.len() > 1
         && clippy_batch::batches_multiple_targets(crate::cargo_front_door::first_cargo_subcommand(
             &args,
@@ -494,16 +496,24 @@ pub(crate) async fn prepare_cargo_invocation(
     let paths = SoldrPaths::new()?;
     let feature_args = cargo_feature_flags(&args);
     let prep = prepare_target(&paths, &target, &feature_args).await?;
+    let mut cargo_args = prep.cargo_args.clone();
     if dylint {
-        // soldr#4056 / soldr#5766: keep target rustflags target-scoped across
-        // both Hop 1 (`cargo dylint`) and Hop 2 (nested `cargo check`).
-        apply_to_process_target_scoped_in(&prep, workspace_dir.as_deref())?;
+        // soldr#4056 / soldr#5766 / ADV-7-08: keep target rustflags
+        // target-scoped across both Hop 1 (`cargo dylint`) and Hop 2 (nested
+        // `cargo check`) while clearing shadowing ambient globals.
+        cargo_args.extend(apply_to_process_target_scoped_with_cargo_args(
+            &prep,
+            workspace_dir.as_deref(),
+        )?);
     } else {
-        apply_to_process_in(&prep, workspace_dir.as_deref())?;
+        cargo_args.extend(apply_to_process_with_cargo_args(
+            &prep,
+            workspace_dir.as_deref(),
+        )?);
     }
     Ok(crate::cli_dispatch::insert_cargo_config_args(
         args,
-        &prep.cargo_args,
+        &cargo_args,
     ))
 }
 
@@ -582,14 +592,22 @@ fn cargo_operation_requires_prep(args: &[String]) -> bool {
 /// inert, because the exported encoded value already outranks it. Downstream
 /// build scripts that want to add a flag after `soldr prepare` must append to
 /// `CARGO_ENCODED_RUSTFLAGS` (see zackees/clud#732).
+#[cfg(test)]
 pub(crate) fn resolved_env(prep: &BlessedPrep) -> Vec<(String, String)> {
     resolved_env_in(prep, None)
 }
 
-fn resolved_env_in(
+pub(crate) fn resolved_env_for_workspace(
     prep: &BlessedPrep,
     workspace_dir: Option<&std::path::Path>,
 ) -> Vec<(String, String)> {
+    resolved_env_in(prep, workspace_dir)
+}
+
+fn resolved_plan_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> (TargetEnvPlan, Vec<(String, String)>) {
     let (mut plan, unknown) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
     if let Some(dir) = workspace_dir {
         let has_ambient_global = EnvKey::Rustflags
@@ -612,7 +630,7 @@ fn resolved_env_in(
                 }
                 if let Some(triple) = target_triple_from_rustflags_key(key.name()) {
                     if let Some(cfg_flags) = cargo_config_rustflags_for_target(dir, &triple) {
-                        config_merges.push((triple, RustFlags::from_whitespace(&cfg_flags)));
+                        config_merges.push((triple, cfg_flags));
                     }
                 }
             }
@@ -622,9 +640,106 @@ fn resolved_env_in(
         }
     }
     let resolved = plan.resolve_with_ambient(|name| name.var().ok());
+    (resolved, unknown)
+}
+
+fn resolved_env_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Vec<(String, String)> {
+    let (resolved, unknown) = resolved_plan_in(prep, workspace_dir);
     let mut pairs = resolved.to_pairs();
     pairs.extend(unknown);
     pairs
+}
+
+/// Source that selected a Cargo build target (`ADV-7-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CargoBuildTargetSource {
+    CliArg,
+    CargoBuildTargetEnv,
+    CargoConfigToml,
+}
+
+/// Unified resolved Cargo build target computed once from CLI `--target`,
+/// `CARGO_BUILD_TARGET`, and `.cargo/config.toml` `[build].target` (`ADV-7-12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedCargoBuildTarget {
+    pub(crate) target: String,
+    pub(crate) source: CargoBuildTargetSource,
+}
+
+/// Read `[build].target` from the nearest `.cargo/config.toml` / `.cargo/config`
+/// ancestor bounded above `user_home_dir`.
+pub(crate) fn cargo_config_build_target(start_dir: &std::path::Path) -> Option<String> {
+    let user_home = crate::core::user_home_dir()
+        .ok()
+        .map(|home| std::fs::canonicalize(&home).unwrap_or(home));
+    let current = std::fs::canonicalize(start_dir).unwrap_or_else(|_| start_dir.to_path_buf());
+    for dir in current.ancestors() {
+        if user_home
+            .as_deref()
+            .is_some_and(|home| home.starts_with(dir))
+        {
+            break;
+        }
+        for relative in [".cargo/config.toml", ".cargo/config"] {
+            let Ok(contents) = std::fs::read_to_string(dir.join(relative)) else {
+                continue;
+            };
+            let Ok(value) = toml::from_str::<toml::Value>(&contents) else {
+                continue;
+            };
+            let Some(target) = value.get("build").and_then(|b| b.get("target")) else {
+                continue;
+            };
+            match target {
+                toml::Value::String(s) if !s.trim().is_empty() => {
+                    return Some(s.trim().to_string());
+                }
+                toml::Value::Array(arr) if arr.len() == 1 => {
+                    if let Some(s) = arr[0].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        return Some(s.to_string());
+                    }
+                }
+                toml::Value::String(_)
+                | toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Boolean(_)
+                | toml::Value::Datetime(_)
+                | toml::Value::Array(_)
+                | toml::Value::Table(_) => {}
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the effective Cargo build target across CLI `--target`,
+/// `CARGO_BUILD_TARGET`, and `.cargo/config.toml` `[build].target` (`ADV-7-12`).
+pub(crate) fn resolve_cargo_build_target(
+    cli_target: Option<&str>,
+    env_target: Option<&str>,
+    start_dir: Option<&std::path::Path>,
+) -> Option<ResolvedCargoBuildTarget> {
+    if let Some(target) = cli_target.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(ResolvedCargoBuildTarget {
+            target: target.to_string(),
+            source: CargoBuildTargetSource::CliArg,
+        });
+    }
+    if let Some(target) = env_target.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(ResolvedCargoBuildTarget {
+            target: target.to_string(),
+            source: CargoBuildTargetSource::CargoBuildTargetEnv,
+        });
+    }
+    start_dir
+        .and_then(cargo_config_build_target)
+        .map(|target| ResolvedCargoBuildTarget {
+            target,
+            source: CargoBuildTargetSource::CargoConfigToml,
+        })
 }
 
 fn workspace_dir_for_cargo_args(args: &[String]) -> Option<std::path::PathBuf> {
@@ -645,47 +760,6 @@ fn workspace_dir_for_cargo_args(args: &[String]) -> Option<std::path::PathBuf> {
     std::env::current_dir().ok()
 }
 
-fn target_triple_from_rustflags_key(key: &str) -> Option<String> {
-    let segment = key
-        .strip_prefix("CARGO_TARGET_")?
-        .strip_suffix("_RUSTFLAGS")?;
-    if let Some(&canonical) = crate::core::CANONICAL_TARGETS
-        .iter()
-        .find(|triple| triple.replace('-', "_").to_ascii_uppercase() == segment)
-    {
-        return Some(canonical.to_string());
-    }
-    let lowered = segment.to_ascii_lowercase().replace('_', "-");
-    Some(if let Some(rest) = lowered.strip_prefix("x86-64-") {
-        format!("x86_64-{rest}")
-    } else {
-        lowered
-    })
-}
-
-fn cargo_config_rustflags_for_target(
-    start_dir: &std::path::Path,
-    target_triple: &str,
-) -> Option<String> {
-    let user_home = crate::core::user_home_dir()
-        .ok()
-        .map(|home| std::fs::canonicalize(&home).unwrap_or(home));
-    let current = std::fs::canonicalize(start_dir).unwrap_or_else(|_| start_dir.to_path_buf());
-    for dir in current.ancestors() {
-        if user_home
-            .as_deref()
-            .is_some_and(|home| home.starts_with(dir))
-        {
-            break;
-        }
-        let found = crate::blessed_build::cargo_config_rustflags(dir, target_triple);
-        if let Some(flags) = found.into_iter().next() {
-            return Some(flags);
-        }
-    }
-    None
-}
-
 /// Resolve every key before changing process state so an invalid plan
 /// cannot leave the caller with a partially installed toolchain.
 pub(crate) fn apply_plan_env(entries: &[(String, String)]) -> Result<(), SoldrError> {
@@ -703,27 +777,25 @@ pub(crate) fn apply_to_process_in(
     prep: &BlessedPrep,
     workspace_dir: Option<&std::path::Path>,
 ) -> Result<(), SoldrError> {
-    let has_target_rustflags = prep.env.iter().any(|(key, _)| {
-        crate::core::EnvName::parse(key).is_some_and(|name| is_target_rustflags_key(&name))
-    });
-    apply_plan_env(&resolved_env_in(prep, workspace_dir))?;
-    if has_target_rustflags {
-        // soldr#5766 (META-02 / LINT-08): keep target rustflags strictly in
-        // `CARGO_TARGET_<T>_RUSTFLAGS` instead of promoting them into global
-        // `CARGO_ENCODED_RUSTFLAGS`. Ambient `RUSTFLAGS` and
-        // `CARGO_ENCODED_RUSTFLAGS` were already folded into the target key
-        // above, so clear them so they cannot shadow `CARGO_TARGET_<T>_RUSTFLAGS`.
-        crate::core::EnvKey::CargoEncodedRustflags.remove_var();
-        crate::core::EnvKey::Rustflags.remove_var();
-    }
+    let (resolved, unknown) = resolved_plan_in(prep, workspace_dir);
+    let _ = apply_resolved_plan(&resolved, &unknown, false)?;
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
     Ok(())
 }
 
-/// Like [`apply_to_process`], but leaves `CARGO_ENCODED_RUSTFLAGS` /
-/// `RUSTFLAGS` untouched so target rustflags stay in
-/// `CARGO_TARGET_<triple>_RUSTFLAGS` and never reach a host-only cargo build
-/// (soldr#4056).
+pub(crate) fn apply_to_process_with_cargo_args(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Result<Vec<String>, SoldrError> {
+    let (resolved, unknown) = resolved_plan_in(prep, workspace_dir);
+    let extra_args = apply_resolved_plan(&resolved, &unknown, true)?;
+    crate::prepend_path_dirs_to_env(&prep.path_prefix());
+    Ok(extra_args)
+}
+
+/// Apply target-scoped environment variables (`CARGO_TARGET_<triple>_RUSTFLAGS`)
+/// and clear shadowing ambient `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` once
+/// folded into target keys (`soldr#4056`, `ADV-7-08`).
 pub(crate) fn apply_to_process_target_scoped(prep: &BlessedPrep) -> Result<(), SoldrError> {
     let cwd = std::env::current_dir().ok();
     apply_to_process_target_scoped_in(prep, cwd.as_deref())
@@ -733,9 +805,20 @@ pub(crate) fn apply_to_process_target_scoped_in(
     prep: &BlessedPrep,
     workspace_dir: Option<&std::path::Path>,
 ) -> Result<(), SoldrError> {
-    apply_plan_env(&resolved_env_in(prep, workspace_dir))?;
+    let (resolved, unknown) = resolved_plan_in(prep, workspace_dir);
+    let _ = apply_resolved_plan(&resolved, &unknown, false)?;
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
     Ok(())
+}
+
+pub(crate) fn apply_to_process_target_scoped_with_cargo_args(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Result<Vec<String>, SoldrError> {
+    let (resolved, unknown) = resolved_plan_in(prep, workspace_dir);
+    let extra_args = apply_resolved_plan(&resolved, &unknown, true)?;
+    crate::prepend_path_dirs_to_env(&prep.path_prefix());
+    Ok(extra_args)
 }
 
 pub(crate) fn insert_args_before_separator(args: &mut Vec<String>, extra: Vec<String>) {
@@ -776,9 +859,18 @@ pub(crate) fn resolve_prepare_targets(
     Ok(targets)
 }
 
+#[cfg(test)]
 pub(crate) fn encoded_rustflags_for_prep(prep: &BlessedPrep) -> Option<String> {
-    let (plan, _) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
-    plan.encoded_rustflags_with_ambient(|name| name.var().ok())
+    encoded_rustflags_for_prep_in(prep, None)
+}
+
+pub(crate) fn encoded_rustflags_for_prep_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    let (resolved, _) = resolved_plan_in(prep, workspace_dir);
+    let (_, flags) = resolved.target_rustflags_entry()?;
+    Some(flags.to_encoded_0x1f())
 }
 
 #[cfg(test)]
@@ -816,3 +908,6 @@ mod tests;
 
 #[cfg(test)]
 mod link_self_contained_tests;
+
+#[cfg(test)]
+mod adv_7_tests;

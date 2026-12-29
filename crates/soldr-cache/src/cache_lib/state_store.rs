@@ -39,12 +39,12 @@ pub const DAEMON_MMAP_SIZE_BYTES: i64 = 268_435_456;
 
 /// Upper bound on SQLite `-wal` file size retained after reset/truncation (16 MiB,
 /// soldr#5768 T6-2).
-pub const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
+pub const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = sqlite_open::WAL_JOURNAL_SIZE_LIMIT_BYTES as i64;
 
 /// Bounded non-blocking PASSIVE auto-checkpoint threshold in WAL pages
 /// (~8 MiB at SQLite's 4 KiB default page size, soldr#5768 T6-1). Keeps `-wal`
 /// bounded under sustained `build_active` writes without stalling readers.
-pub const WAL_AUTOCHECKPOINT_PAGES: i64 = 2_000;
+pub const WAL_AUTOCHECKPOINT_PAGES: i64 = sqlite_open::WAL_AUTOCHECKPOINT_PAGES as i64;
 
 /// Typed per-domain schema version bitmask stored in `PRAGMA user_version`
 /// (soldr#5096, soldr#5130).
@@ -265,11 +265,11 @@ impl<D: DbDomain> AsRef<Path> for DbPath<D> {
 }
 
 pub use crate::cache_lib::state_store_retention::{
-    reclaim_pages, reclaim_state_db_pages_in, reclaim_state_db_pages_with_limits,
-    validate_table_retention, PageReclaimReport, TableRetentionKind, TableRetentionSpec,
-    BUILDS_RETENTION_SPECS, CLI_STATE_RETENTION_SPECS, COOK_RETENTION_SPECS,
-    EVENTS_RETENTION_SPECS, INCREMENTAL_VACUUM_PAGES, LEGACY_VACUUM_THRESHOLD_BYTES,
-    TABLE_RETENTION_SPECS, TARGETS_RETENTION_SPECS,
+    reclaim_bounded_db_pages_in, reclaim_pages, reclaim_state_db_pages_in,
+    reclaim_state_db_pages_with_limits, validate_table_retention, PageReclaimReport,
+    TableRetentionKind, TableRetentionSpec, BUILDS_RETENTION_SPECS, CLI_STATE_RETENTION_SPECS,
+    COOK_RETENTION_SPECS, EVENTS_RETENTION_SPECS, INCREMENTAL_VACUUM_PAGES,
+    LEGACY_VACUUM_THRESHOLD_BYTES, TABLE_RETENTION_SPECS, TARGETS_RETENTION_SPECS,
 };
 
 /// Busy timeout for correctness-critical openers: a writer waits up to
@@ -446,31 +446,14 @@ fn apply_connection_local_pragmas(
     conn: &Connection,
     mmap_size_bytes: Option<i64>,
 ) -> rusqlite::Result<()> {
-    use soldr_platform::durability::DurabilityMode;
-    if DurabilityMode::current() == DurabilityMode::Strict {
-        conn.execute_batch(&format!(
-            "PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT_BYTES};"
-        ))?;
-    } else {
-        // soldr#5768 (T6-1, T6-2): bound WAL growth even under sustained
-        // `build_active` writes via non-blocking PASSIVE auto-checkpointing
-        // (~8 MiB) and cap retained WAL tails to 16 MiB via journal_size_limit,
-        // while keeping `NO_CKPT_ON_CLOSE` so short-lived opens never stall on
-        // close.
-        conn.execute_batch(&format!(
-            "PRAGMA synchronous=OFF; \
-             PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}; \
-             PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT_BYTES};"
-        ))?;
-        conn.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-    }
-    if let Some(mmap_bytes) = mmap_size_bytes {
-        let _ = conn.execute_batch(&format!("PRAGMA mmap_size={mmap_bytes};"));
-    }
-    Ok(())
+    // soldr#5768 (T6-1, T6-2), soldr#5833 (Adv-6.2, Adv-6.5): always enforce
+    // bounded wal_autocheckpoint, journal_size_limit, and NO_CKPT_ON_CLOSE
+    // (including under DurabilityMode::Strict), while promoting synchronous to
+    // NORMAL whenever DurabilityMode::Strict is active.
+    sqlite_open::apply_wal_bounds(
+        conn,
+        sqlite_open::WalPolicy::disposable_telemetry(mmap_size_bytes),
+    )
 }
 
 fn open_domain<D: DbDomain>(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle<D>> {
