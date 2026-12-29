@@ -60,7 +60,9 @@ class RustTable:
 
 def rust_tuple_table(path: Path, constant: str) -> RustTable:
     text = path.read_text(encoding="utf-8")
-    if re.search(rf"pub const {constant}[^=]*=\s*CatalogueSlug::ALL_TARGET_SLUGS;", text):
+    if re.search(
+        rf"pub const {constant}[^=]*=\s*CatalogueSlug::ALL_TARGET_SLUGS;", text
+    ):
         return rust_tuple_table(path.parent / "syslib_common.rs", "ALL_TARGET_SLUGS")
     if constant == "PYTHON_SYSROOT_TARGETS" and "SyslibKind::Python" in text:
         common = (path.parent / "syslib_common.rs").read_text(encoding="utf-8")
@@ -72,15 +74,23 @@ def rust_tuple_table(path: Path, constant: str) -> RustTable:
             name.lower().replace("_", "-")
             for name in re.findall(r"TargetTriple::([A-Z0-9_]+)", py_block.group(1))
         }
-        all_rows = rust_tuple_table(path.parent / "syslib_common.rs", "ALL_TARGET_SLUGS")
-        return RustTable(tuple(r for r in all_rows.rows if r.key.replace("_", "-") in allowed))
+        all_rows = rust_tuple_table(
+            path.parent / "syslib_common.rs", "ALL_TARGET_SLUGS"
+        )
+        return RustTable(
+            tuple(r for r in all_rows.rows if r.key.replace("_", "-") in allowed)
+        )
     if constant == "UV_TOOL_HOSTS" and "SyslibKind::Uv" in text:
         common = (path.parent / "syslib_common.rs").read_text(encoding="utf-8")
         assert "Self::Uv" in common and "CatalogueSlug::WindowsX64" in common
-        all_rows = rust_tuple_table(path.parent / "syslib_common.rs", "ALL_TARGET_SLUGS")
+        all_rows = rust_tuple_table(
+            path.parent / "syslib_common.rs", "ALL_TARGET_SLUGS"
+        )
         return RustTable(
             tuple(
-                TableRow(r.key, "windows-x64") if r.key == "x86_64-pc-windows-gnu" else r
+                TableRow(r.key, "windows-x64")
+                if r.key == "x86_64-pc-windows-gnu"
+                else r
                 for r in all_rows.rows
             )
         )
