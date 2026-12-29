@@ -86,9 +86,12 @@ pub use env_policy::{
     SOLDR_LOCK_WATCHDOG_ENV,
 };
 pub use materialization_mode::{
-    materialization_mode_from_client_env, materialization_mode_from_env,
-    parse_materialization_mode, InvalidMaterializationMode, MaterializationMode,
-    MaterializationTiers, MATERIALIZATION_MODE_ENV,
+    classify_linux_fs_pair, classify_reflink_error, linux_magic_never_reflinks,
+    linux_statfs_identity, materialization_mode_from_client_env, materialization_mode_from_env,
+    parse_materialization_mode, probe_reflink_domain, reflink_or_copy_clone_attempt_count,
+    CopyExtentPolicy, CopyOutcome, InvalidMaterializationMode, MaterializationMode,
+    MaterializationTiers, ReflinkDomain, ReflinkErrorClass, BTRFS_SUPER_MAGIC,
+    MATERIALIZATION_MODE_ENV,
 };
 pub use namespace::{
     daemon_namespace, daemon_namespace_label, sanitize_daemon_namespace, sanitize_ipc_component,
