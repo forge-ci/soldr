@@ -352,6 +352,158 @@ def test_degraded_weekly_scheduled_streak_exits_one() -> None:
     assert "win-gnu link smoke (2x)" in cb5.summary
 
 
+def test_newer_main_workflow_dispatch_success_clears_degraded_weekly_streak() -> None:
+    """soldr#5798: a newer passing main-branch workflow_dispatch recovery run
+    clears a stale weekly scheduled failure streak immediately."""
+    scheduled_json = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": 52297791470,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "schedule",
+                    "head_branch": "main",
+                    "head_sha": "2" * 40,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/52297791470",
+                    "created_at": "2026-12-28T12:45:28Z",
+                },
+                {
+                    "id": 50790549423,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "schedule",
+                    "head_branch": "main",
+                    "head_sha": "3" * 40,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/50790549423",
+                    "created_at": "2026-12-21T11:27:57Z",
+                },
+            ]
+        }
+    )
+    dispatch_json = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": 52372091078,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "workflow_dispatch",
+                    "head_branch": "main",
+                    "head_sha": "4" * 40,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/52372091078",
+                    "created_at": "2026-12-28T19:47:39Z",
+                }
+            ]
+        }
+    )
+    routes = [
+        _Route(
+            "dylint-cache-acceptance.yml/runs?event=schedule",
+            ph.CommandOutput(0, scheduled_json, ""),
+        ),
+        _Route(
+            "dylint-cache-acceptance.yml/runs?branch=main&event=workflow_dispatch",
+            ph.CommandOutput(0, dispatch_json, ""),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.GREEN
+    cb5 = next(
+        s for s in report.signals if s.code is ph.SignalCode.CB5_SCHEDULED_SUITES
+    )
+    assert cb5.level is ph.SignalLevel.OK
+
+
+def test_older_or_non_success_workflow_dispatch_does_not_clear_weekly_streak() -> None:
+    """Only a newer completed SUCCESS dispatch on main clears a degraded streak."""
+    scheduled_json = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": 52297791470,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "schedule",
+                    "head_branch": "main",
+                    "head_sha": "2" * 40,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/52297791470",
+                    "created_at": "2026-12-28T12:45:28Z",
+                },
+                {
+                    "id": 50790549423,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "schedule",
+                    "head_branch": "main",
+                    "head_sha": "3" * 40,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/50790549423",
+                    "created_at": "2026-12-21T11:27:57Z",
+                },
+            ]
+        }
+    )
+    dispatch_json = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": 52372091099,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "workflow_dispatch",
+                    "head_branch": "main",
+                    "head_sha": "5" * 40,
+                    "status": "completed",
+                    "conclusion": "skipped",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/52372091099",
+                    "created_at": "2026-12-28T20:00:00Z",
+                },
+                {
+                    "id": 50000000001,
+                    "name": "Dylint Cache Acceptance",
+                    "event": "workflow_dispatch",
+                    "head_branch": "main",
+                    "head_sha": "1" * 40,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "display_title": "Dylint Cache Acceptance",
+                    "html_url": "https://github.com/forge-ci/soldr/actions/runs/50000000001",
+                    "created_at": "2026-12-20T10:00:00Z",
+                },
+            ]
+        }
+    )
+    routes = [
+        _Route(
+            "dylint-cache-acceptance.yml/runs?event=schedule",
+            ph.CommandOutput(0, scheduled_json, ""),
+        ),
+        _Route(
+            "dylint-cache-acceptance.yml/runs?branch=main&event=workflow_dispatch",
+            ph.CommandOutput(0, dispatch_json, ""),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    cb5 = next(
+        s for s in report.signals if s.code is ph.SignalCode.CB5_SCHEDULED_SUITES
+    )
+    assert cb5.level is ph.SignalLevel.DEGRADED
+    assert "Dylint Cache Acceptance (2x)" in cb5.summary
+
+
 def test_degraded_cancelled_open_pr_checks_exits_one() -> None:
     routes = [
         _Route(

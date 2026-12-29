@@ -1319,6 +1319,47 @@ def evaluate_cb4_cancelled_checks(
     )
 
 
+@dataclass(frozen=True, order=True)
+class _RunSortKey:
+    """Ordered sort key for merging workflow runs newest-first."""
+
+    timestamp: float
+    run_id: int
+
+
+def merge_scheduled_and_dispatch_runs(
+    scheduled_runs: Sequence[WorkflowRun],
+    dispatch_runs: Sequence[WorkflowRun],
+) -> tuple[WorkflowRun, ...]:
+    """Merge scheduled and main-branch workflow_dispatch runs newest-first.
+
+    Only completed ``workflow_dispatch`` runs with a decisive conclusion
+    (``SUCCESS`` or an alarm conclusion) participate so a ``skipped`` or
+    in-progress manual dispatch can never falsely clear a scheduled streak.
+    """
+    eligible_dispatches = (
+        run
+        for run in dispatch_runs
+        if run.status is RunStatus.COMPLETED
+        and (
+            run.conclusion is RunConclusion.SUCCESS
+            or run.conclusion in ALARM_CONCLUSIONS
+        )
+    )
+    by_id: dict[int, WorkflowRun] = {}
+    for run in (*scheduled_runs, *eligible_dispatches):
+        by_id[run.run_id] = run
+
+    def _sort_key(run: WorkflowRun) -> _RunSortKey:
+        ts = parse_timestamp(run.created_at)
+        return _RunSortKey(
+            timestamp=ts.timestamp() if ts is not None else float("-inf"),
+            run_id=run.run_id,
+        )
+
+    return tuple(sorted(by_id.values(), key=_sort_key, reverse=True))
+
+
 def evaluate_scheduled_suites(
     histories: Sequence[ScheduledSuiteHistory],
 ) -> tuple[ScheduledSuiteReport, ...]:
@@ -1848,9 +1889,20 @@ def collect_snapshot(
             event=WorkflowEventFilter.SCHEDULE,
             per_page=10,
         )
-        scheduled_histories.append(
-            ScheduledSuiteHistory(spec=spec, runs=sched_fetch.runs)
-        )
+        runs = sched_fetch.runs
+        if consecutive_failure_streak(runs) >= _cadence_threshold(spec.cadence):
+            dispatch_fetch = _fetch_workflow_runs(
+                gh,
+                spec.workflow_file,
+                "branch=main&event=workflow_dispatch&per_page=5",
+                errors,
+                branch=GitRef("main"),
+                event=WorkflowEventFilter.WORKFLOW_DISPATCH,
+                per_page=5,
+            )
+            if dispatch_fetch.runs:
+                runs = merge_scheduled_and_dispatch_runs(runs, dispatch_fetch.runs)
+        scheduled_histories.append(ScheduledSuiteHistory(spec=spec, runs=runs))
 
     return PipelineSnapshot(
         repo=repo,
