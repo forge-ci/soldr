@@ -160,3 +160,52 @@ fn lint_02_unbounded_high_ram_workstation_caps_single_worktree_default_budget() 
     let explicit = planned(Some("49152"), 256 * GIB, None, false);
     assert_plan(&explicit, 12, 8, &["49152 MiB", SETTING]);
 }
+
+/// ADV5-09 RED -> GREEN: `wave_len == 0` must yield `lanes == 0` AND
+/// `dylint == 0` (never `dylint > lanes`), `LintPlan::new` enforces
+/// `dylint <= lanes`, `UnboundedMemoryPolicy::new` rejects inverted bounds,
+/// and 8 concurrent worktrees divide the unbounded ceiling cleanly.
+#[test]
+fn adv5_09_wave_len_zero_invariants_and_eight_worktree_memory_ceiling() {
+    assert_eq!(compute_lanes(0, 64, Some(32 * GIB), false), 0);
+    assert_eq!(compute_dylint(0, Some(32 * GIB), false), 0);
+    assert_eq!(compute_dylint(0, None, false), 0);
+
+    let empty = plan(
+        0,
+        64,
+        lint_budget(None, Some(64 * GIB), MemorySource::MemAvailable, false),
+        false,
+    );
+    assert_eq!((empty.lanes, empty.dylint), (0, 0));
+
+    let clamped = LintPlan::new(0, 5, "clamped".into());
+    assert_eq!((clamped.lanes, clamped.dylint), (0, 0));
+
+    assert!(
+        UnboundedMemoryPolicy::new(32 * GIB, 16 * GIB, 1, std::num::NonZeroU64::new(2).unwrap(),)
+            .is_none(),
+        "floor > ceiling must be rejected"
+    );
+
+    assert_eq!(
+        DEFAULT_UNBOUNDED_MEMORY_POLICY
+            .default_budget_for_free(64 * GIB)
+            .0,
+        32 * GIB
+    );
+    // 8 concurrent worktrees on an uncapped 256 GiB workstation must divide
+    // the unbounded 32 GiB ceiling so total planned RAM stays bounded (<= 32 GiB
+    // instead of 8 * 32 = 256 GiB).
+    let per_peer =
+        lint_budget_for_peers(None, Some(256 * GIB), MemorySource::MemAvailable, false, 8);
+    let bytes = per_peer.bytes.unwrap();
+    assert!(
+        bytes * 8 <= 32 * GIB,
+        "8 concurrent worktrees must stay within 32 GiB total ceiling, got {} GiB each",
+        bytes / GIB
+    );
+    let peer_plan = plan(12, 64, per_peer, false);
+    assert!(peer_plan.dylint <= peer_plan.lanes);
+    assert!(peer_plan.lanes <= 2);
+}

@@ -57,12 +57,14 @@ pub(crate) enum LibraryToolchainState {
 /// Reduce a channel to the identity the Dylint driver is keyed on: a dated
 /// nightly without its host-triple suffix. `nightly-2026-11-13-x86_64-pc-
 /// windows-msvc` and `nightly-2026-11-13` name the same driver; anything that
-/// is not a nightly (a stable `1.95.0`, say) is returned unchanged.
+/// is not a dated nightly (a stable `1.95.0` or an undated host-qualified
+/// `nightly-x86_64-unknown-linux-gnu`) is returned unchanged (`ADV5-07`).
 pub(crate) fn canonical_channel(channel: &str) -> &str {
-    channel
-        .get(..18)
-        .filter(|prefix| prefix.starts_with("nightly-"))
-        .unwrap_or(channel)
+    if is_dated_nightly(channel) {
+        &channel[..18]
+    } else {
+        channel
+    }
 }
 
 /// Classify the workspace's Dylint library toolchains in one directory scan.
@@ -617,6 +619,22 @@ mod tests {
             "nightly-2026-11-13"
         );
         assert_eq!(canonical_channel("1.95.0"), "1.95.0");
+        // ADV5-07: undated host-qualified nightlies must NOT be truncated at
+        // byte 18 into the same string ("nightly-x86_64-unk").
+        assert_eq!(
+            canonical_channel("nightly-x86_64-unknown-linux-gnu"),
+            "nightly-x86_64-unknown-linux-gnu"
+        );
+        assert_ne!(
+            canonical_channel("nightly-x86_64-unknown-linux-gnu"),
+            canonical_channel("nightly-x86_64-unknown-freebsd")
+        );
+        assert!(!crate::dylint_toolchain::is_fully_qualified_nightly(
+            "nightly-x86_64-unknown-linux-gnu"
+        ));
+        assert!(crate::dylint_toolchain::is_fully_qualified_nightly(
+            "nightly-2026-11-13-x86_64-unknown-linux-gnu"
+        ));
     }
 
     #[test]

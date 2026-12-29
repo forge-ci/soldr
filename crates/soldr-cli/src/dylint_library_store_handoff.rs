@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
 
-use super::{gc, hash_input, LibraryStoreKeyLease};
+use super::{freshness, gc, hash_input, LibraryStoreKeyLease};
 use crate::core::{CommandEnvExt as _, EnvKey};
 use crate::platform::wait::{self, WaitError};
 
@@ -51,13 +51,13 @@ impl LeaseHandoff {
     pub(crate) fn start(lease: LibraryStoreKeyLease, command: &mut Command) -> Self {
         let signal_dir = kernal_api::fs::TemporaryDirectory::new().ok();
         let signal = signal_dir.as_ref().map(|dir| dir.path().join("published"));
-        let exclusive_store = if lease.exclusive {
+        let exclusive_store = if lease.is_exclusive() {
             signal_dir.as_ref().and_then(|dir| {
                 let path = dir.path().join(EXCLUSIVE_STORE_FILE);
                 let canonical = lease
-                    .store
+                    .store_path()
                     .canonicalize()
-                    .unwrap_or_else(|_| lease.store.clone());
+                    .unwrap_or_else(|_| lease.store_path().to_path_buf());
                 std::fs::write(&path, canonical.to_string_lossy().as_bytes())
                     .ok()
                     .map(|()| path)
@@ -99,11 +99,12 @@ impl Drop for LeaseHandoff {
 }
 
 fn hold_until_taken_over(
-    lease: LibraryStoreKeyLease,
+    mut lease: LibraryStoreKeyLease,
     signal: Option<&Path>,
     exclusive_store: Option<&Path>,
     stopped: &Receiver<()>,
 ) {
+    let mut verified_handoff: Option<freshness::BuildSucceededWitness> = None;
     while matches!(
         wait::recv_for(stopped, SIGNAL_CHECK_INTERVAL),
         Err(WaitError::TimedOut(_))
@@ -113,9 +114,21 @@ fn hold_until_taken_over(
         let copied = signal
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|count| count.trim().parse::<usize>().ok());
-        if copied.is_some_and(|copied| copied >= lease.libraries) {
-            break;
+        if let Some(copied) = copied {
+            if let Some(witness) =
+                freshness::BuildSucceededWitness::from_verified_handoff(copied, lease.libraries)
+            {
+                verified_handoff = Some(witness);
+                break;
+            }
         }
+    }
+    // ADV5-05: commit pending freshness stamps ONLY when the verified hand-off
+    // proved all expected libraries were built, validated, and copied into
+    // `published/`. Failed, aborted, or SIGKILL'd builds drop the lease without
+    // ever writing `.soldr-source-digest-*`.
+    if let Some(witness) = verified_handoff {
+        let _ = lease.commit_freshness(&witness);
     }
     if let Some(path) = exclusive_store {
         let _ = std::fs::remove_file(path);
@@ -129,7 +142,9 @@ fn hold_until_taken_over(
 ///
 /// When `true`, nested `cargo build` children are already serialized under the
 /// parent's exclusive lock and must not re-acquire the same `flock` (which
-/// would self-deadlock). When `false` (standalone nested build, `--no-build`
+/// would self-deadlock). They still acquire a dedicated nested-build sub-lock
+/// (`gc::lock_nested_build`) to serialize concurrent nested builds under the
+/// same parent (`ADV5-04`). When `false` (standalone nested build, `--no-build`
 /// shared parent, or after hand-off), the nested build acquires its own
 /// exclusive per-store lock across reconcile + build + post-build digest stamp.
 pub(super) fn parent_holds_exclusive_store_lock(canonical_store: &Path) -> bool {
@@ -149,7 +164,7 @@ pub(super) fn parent_holds_exclusive_store_lock(canonical_store: &Path) -> bool 
 
 /// Library copies one check loads. They are not pruned while this lives.
 pub(crate) struct PublishedLibraries {
-    _lease: gc::LockFile,
+    _lease: gc::SharedKeyLock,
     libraries: Vec<PathBuf>,
 }
 

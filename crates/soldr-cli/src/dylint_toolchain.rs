@@ -661,12 +661,10 @@ fn qualify_toolchain_name(channel: &str) -> Result<String, SoldrError> {
 
 /// `pub(crate)` for `dylint_driver`, which derives cargo-dylint's
 /// `<nightly>-<host triple>` driver directory name from the same predicate
-/// (soldr#2945 split).
+/// (soldr#2945 split). Requires a validated dated nightly (`nightly-YYYY-MM-DD`)
+/// followed by a non-empty `-<host>` suffix (`ADV5-07`).
 pub(crate) fn is_fully_qualified_nightly(channel: &str) -> bool {
-    channel
-        .strip_prefix("nightly-")
-        .and_then(|value| value.get(10..))
-        .is_some_and(|suffix| suffix.starts_with('-') && suffix.len() > 1)
+    crate::dylint_libraries::is_dated_nightly(channel) && channel.len() > 18
 }
 
 fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, SoldrError> {

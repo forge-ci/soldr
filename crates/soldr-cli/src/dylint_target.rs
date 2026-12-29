@@ -64,15 +64,60 @@ fn parse_targets(args: &[String], strict: bool) -> Result<Vec<String>, SoldrErro
     Ok(targets)
 }
 
+/// Typestate witness proving that every requested cross-target Dylint
+/// `rust-std` is installed and verified (`ADV5-10`).
+///
+/// Producing [`DylintTargetsReady`] BEFORE acquiring `LibraryStoreKeyLease`
+/// guarantees `LibraryStoreKeyLease` is never held across `RustupHomeGuard` or
+/// daemon `acquire_resident`.
+#[must_use]
+#[derive(Debug)]
+pub(crate) struct DylintTargetsReady {
+    _private: (),
+}
+
 pub(crate) fn ensure_targets(channel: &str, targets: &[String]) -> Result<(), SoldrError> {
+    let _ready = ensure_targets_ready(channel, targets)?;
+    Ok(())
+}
+
+/// Ensure every requested target in `targets` is installed for `channel` and
+/// return a [`DylintTargetsReady`] typestate proof (`ADV5-10`).
+pub(crate) fn ensure_targets_ready(
+    channel: &str,
+    targets: &[String],
+) -> Result<DylintTargetsReady, SoldrError> {
     if targets.is_empty() {
-        return Ok(());
+        return Ok(DylintTargetsReady { _private: () });
     }
     // The Dylint child is pinned to this same home (soldr#3567, soldr#4612).
     let home = crate::dylint_rustup_home::dylint_rustup_home()?;
     ensure_targets_at(&home, channel, targets, |guard, missing| {
         crate::toolchain_lower::rustup_targets_add_for_dylint(guard, channel, missing)
-    })
+    })?;
+    Ok(DylintTargetsReady { _private: () })
+}
+
+/// Pre-ensure requested Dylint targets BEFORE acquiring `LibraryStoreKeyLease`
+/// when `channel` is already installed in `dylint_rustup_home` (`ADV5-10`).
+///
+/// When `channel` is not installed (e.g. unit tests with synthetic channel
+/// names), this is a no-op returning `Ok(None)` so it never invokes `rustup`.
+pub(crate) fn pre_ensure_targets_if_toolchain_ready(
+    channel: &str,
+    targets: &[String],
+) -> Result<Option<DylintTargetsReady>, SoldrError> {
+    if targets.is_empty() {
+        return Ok(Some(DylintTargetsReady { _private: () }));
+    }
+    let home = crate::dylint_rustup_home::dylint_rustup_home()?;
+    if !matches!(
+        dylint_toolchain_readiness_at(&home, channel),
+        DylintToolchainReadiness::Ready { .. }
+    ) {
+        return Ok(None);
+    }
+    ensure_targets_ready(channel, targets).map(Some)
 }
 
 fn target_matches_host(target: &TargetSpec, host: Option<TargetTriple>, host_raw: &str) -> bool {
