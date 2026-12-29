@@ -1,4 +1,4 @@
-"""Workflow gate complexity guard (GEN-043 / EXPR-001..007, soldr#5404, #5418).
+"""Workflow gate complexity guard (GEN-043 / EXPR-001..009, soldr#5404, #5418, #5798).
 
 Enforces the two-stage typed workflow decision budget across ALL workflows
 under `.github/workflows/*.yml` (zero workflow or job allowlist gaps):
@@ -27,6 +27,7 @@ under `.github/workflows/*.yml` (zero workflow or job allowlist gaps):
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,12 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / ".github" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import gha_workflow_ast as gha_ast  # noqa: E402
+
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ALL_WORKFLOWS: tuple[str, ...] = tuple(
     sorted(path.name for path in WORKFLOWS.glob("*.yml"))
@@ -644,3 +651,237 @@ def test_migrated_workflows_have_zero_gen043f_violations_and_zero_needs_review(
         f for f in workflow_gates.check_gen_043(REPO_ROOT) if f.path == wf_rel
     ]
     assert all_findings == [], [(f.status, f.line, f.message) for f in all_findings]
+
+
+# --- EXPR-009 / GEN-043g (AST downstream raw-event & plan-field guard) --------
+
+
+def _write_synthetic_plan(root: Path) -> None:
+    script = root / ".github" / "scripts" / "demo_plan.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        """\
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class DemoPlan:
+    run_lint: bool
+    run_full_e2e: bool
+    is_push: bool
+    is_pull_request: bool
+    expected_sha: str
+    base_sha: str
+""",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("workflow_name", ALL_WORKFLOWS)
+def test_ci_plan_workflows_satisfy_gen043g_expr009(workflow_name: str) -> None:
+    """GEN-043g / EXPR-009 (soldr#5798): zero-baseline AST guard banning raw
+    GitHub event payloads/predicates and unverified/unguarded plan accesses in
+    every downstream job of every `# ci-plan:` workflow."""
+    wf = gha_ast.parse_workflow_file(WORKFLOWS / workflow_name)
+    violations = gha_ast.check_gen043g_workflow(wf, repo_root=REPO_ROOT)
+    assert not violations, "\n".join(v.format_line() for v in violations)
+
+
+def test_expr009_rejects_raw_merge_group_and_event_name_in_downstream_env_and_if(
+    tmp_path: Path,
+) -> None:
+    """Exact ci.yml:665/666/2181 repro: reject raw `github.event.merge_group.base_sha`
+    and `github.event_name == 'push'` in downstream `env:` and `if:`."""
+    _write_synthetic_plan(tmp_path)
+    wf_text = """\
+name: CI
+on: [pull_request, push, merge_group]
+jobs:
+  # ci-plan: .github/scripts/demo_plan.py::DemoPlan
+  ci-mode:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - id: plan
+        run: echo plan
+
+  lint:
+    needs: ci-mode
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Local gate (lint lane)
+        env:
+          SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: echo lint
+
+  queue-cache-janitor:
+    needs: [ci-mode, lint]
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo janitor
+"""
+    wf = gha_ast.parse_workflow_ast(wf_text, path="ci.yml")
+    violations = gha_ast.check_gen043g_workflow(wf, repo_root=tmp_path)
+    got = [(v.job_id, v.site, v.code) for v in violations]
+    assert got == [
+        (
+            "lint",
+            "Local gate (lint lane):step.env.SOLDR_SIGNED_MAIN_LINT",
+            gha_ast.ViolationCode.RAW_EVENT_PREDICATE,
+        ),
+        (
+            "lint",
+            "Local gate (lint lane):step.env.BASE_SHA",
+            gha_ast.ViolationCode.RAW_EVENT_PAYLOAD,
+        ),
+        (
+            "queue-cache-janitor",
+            "job.if",
+            gha_ast.ViolationCode.RAW_EVENT_PREDICATE,
+        ),
+    ]
+
+
+def test_expr009_rejects_raw_pull_request_and_ref_in_downstream_with_run_and_step_if(
+    tmp_path: Path,
+) -> None:
+    """Exact auto-release.yml:1462 & ci.yml:2010/2016/2142 repro: reject raw
+    `github.event.pull_request.*`, `github.event_name ==`, `github.ref ==`, and
+    `github.ref_name !=` across downstream `env:`, `with:`, `run:`, and step `if:`."""
+    _write_synthetic_plan(tmp_path)
+    wf_text = """\
+name: Mixed
+on: [pull_request, workflow_dispatch, push]
+jobs:
+  # ci-plan: .github/scripts/demo_plan.py::DemoPlan
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - id: plan
+        run: echo plan
+
+  publish-npm:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - name: Validate immutable npm recovery release
+        if: github.event_name == 'workflow_dispatch' && inputs.npm_release_ref != ''
+        run: echo "${{ github.ref == 'refs/heads/main' }}"
+      - name: Branch check
+        if: ${{ github.ref_name != 'main' }}
+        run: echo "${{ github.event.workflow_run.id }}"
+"""
+    wf = gha_ast.parse_workflow_ast(wf_text, path="mixed.yml")
+    violations = gha_ast.check_gen043g_workflow(wf, repo_root=tmp_path)
+    got = [(v.site, v.code) for v in violations]
+    assert got == [
+        ("job.env.EXPECTED_SHA", gha_ast.ViolationCode.RAW_EVENT_PAYLOAD),
+        ("steps[0]:step.with.ref", gha_ast.ViolationCode.RAW_EVENT_PAYLOAD),
+        (
+            "Validate immutable npm recovery release:step.if",
+            gha_ast.ViolationCode.RAW_EVENT_PREDICATE,
+        ),
+        (
+            "Validate immutable npm recovery release:step.run",
+            gha_ast.ViolationCode.RAW_EVENT_PREDICATE,
+        ),
+        ("Branch check:step.if", gha_ast.ViolationCode.RAW_EVENT_PREDICATE),
+        ("Branch check:step.run", gha_ast.ViolationCode.RAW_EVENT_PAYLOAD),
+    ]
+
+
+def test_expr009_rejects_unknown_dataclass_field_and_unguarded_fromjson(
+    tmp_path: Path,
+) -> None:
+    """Reject unknown `*Plan` dataclass fields via Python AST and require `|| '{}'`
+    on `fromJSON(needs.<planner>.outputs.plan)` in `outputs:` and bridged `if:`."""
+    _write_synthetic_plan(tmp_path)
+    wf_text = """\
+name: Schema
+on: [push]
+jobs:
+  # ci-plan: .github/scripts/demo_plan.py::DemoPlan
+  ci-mode:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - id: plan
+        run: echo plan
+
+  consumer:
+    needs: ci-mode
+    if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan || '{}').nonexistent_field }}
+    runs-on: ubuntu-24.04
+    outputs:
+      leaked: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
+    steps:
+      - run: echo ok
+"""
+    wf = gha_ast.parse_workflow_ast(wf_text, path="schema.yml")
+    violations = gha_ast.check_gen043g_workflow(wf, repo_root=tmp_path)
+    got = [(v.site, v.code) for v in violations]
+    assert got == [
+        ("job.if", gha_ast.ViolationCode.UNKNOWN_PLAN_FIELD),
+        ("job.outputs.leaked", gha_ast.ViolationCode.UNGUARDED_FROMJSON_PLAN),
+    ]
+
+
+def test_expr009_allows_stage1_planners_root_jobs_top_level_and_run004_runs_on(
+    tmp_path: Path,
+) -> None:
+    """Allow top-level workflow keys, Stage-1 `# ci-plan:` jobs, standalone root
+    jobs without `needs:`, and canonical `RUN-004` `runs-on:` expressions."""
+    _write_synthetic_plan(tmp_path)
+    wf_text = """\
+name: Allowed
+run-name: ${{ github.event.pull_request.title || 'Allowed' }}
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+jobs:
+  cancel-superseded:
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    steps:
+      - run: echo cancel
+
+  # ci-plan: .github/scripts/demo_plan.py::DemoPlan
+  ci-mode:
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - id: plan
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo plan
+
+  downstream:
+    needs: ci-mode
+    if: ${{ always() && needs.ci-mode.result == 'success' && fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    outputs:
+      full: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').run_full_e2e }}
+    env:
+      EXPECTED_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').expected_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').base_sha }}
+"""
+    wf = gha_ast.parse_workflow_ast(wf_text, path="allowed.yml")
+    assert gha_ast.check_gen043g_workflow(wf, repo_root=tmp_path) == ()

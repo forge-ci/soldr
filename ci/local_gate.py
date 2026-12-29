@@ -565,6 +565,15 @@ def checks(base: str | None = None) -> list[Check]:
             (*script("_workflow_spec_dsl.py"), "--check-all"),
             Lane.GUARDS,
         ),
+        # soldr#5798 (GEN-043g / EXPR-009): line-preserving YAML + GHA
+        # expression AST guard banning raw event payloads/predicates and
+        # unverified/unguarded plan accesses in downstream jobs of # ci-plan:
+        # workflows (zero baseline).
+        Check(
+            "Workflow GEN-043g (EXPR-009) downstream raw-event AST guard",
+            (*script("gha_workflow_ast.py", "--with", "pyyaml"), "--check-all"),
+            Lane.GUARDS,
+        ),
         # soldr#5462: constitutional rule-health audit (<1.0s) enforcing tight
         # AGENTS.md budget, OKF knowledge notes, BR-6 zero-debt baseline deletion,
         # and time-boxed policy sunset dates in docs/CONSTITUTION.md.
