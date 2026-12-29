@@ -2,4 +2,4 @@
 set -euo pipefail
 
 cd /repo/tests/fixtures/cook-rematerialization
-ZCCACHE_DISABLE=1 /tools/soldr cargo generate-lockfile
+SOLDR_CACHE_DIR="/tmp/cook-remat-lock-soldr" /tools/soldr cargo generate-lockfile

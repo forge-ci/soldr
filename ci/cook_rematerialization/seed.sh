@@ -10,7 +10,7 @@ cp -a "$fixture/." "$workspace/"
 cd "$workspace"
 
 started_ns="$(date +%s%N)"
-ZCCACHE_DISABLE=1 /tools/soldr cook --release
+SOLDR_CACHE_DIR="/tmp/cook-remat-seed-soldr" /tools/soldr cook --release
 finished_ns="$(date +%s%N)"
 seed_ms="$(( (finished_ns - started_ns) / 1000000 ))"
 printf '%s\n' "$seed_ms" > /artifact/seed-ms.txt

@@ -18,17 +18,11 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         std::fs::create_dir_all(parent)?;
     }
 
-    let retry_with_zccache_disabled: Vec<&str> = ["soldr", "cargo"]
-        .into_iter()
-        .chain(args.iter().map(String::as_str))
-        .collect();
     let record = serde_json::json!({
-        // soldr#2424: v2 drops the `--no-cache` spellings. soldr#2364 deprecated
-        // and hid that flag in favour of `ZCCACHE_DISABLE=1`, and soldr#2777
-        // removed it from every printed recovery message, but this record still
-        // offered it twice: a `retry_without_cache` duplicate of
-        // `retry_with_zccache_disabled`, and a bare-argv `clean_hint`.
-        "schema_version": 2,
+        // soldr#5769: v3 removes all cache-bypass recovery suggestions and
+        // points directly at daemon diagnostics, log discovery, and targeted
+        // cargo cleanup instead.
+        "schema_version": 3,
         "event": "cargo_abort",
         "ts_ms": ended_at_ms,
         "session_id": session_id,
@@ -51,14 +45,9 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         },
         "recovery": {
             "inspect_logs": ["soldr", "logs", "paths"],
-            "retry_with_zccache_disabled": {
-                "env": { "ZCCACHE_DISABLE": "1" },
-                "argv": retry_with_zccache_disabled,
-            },
-            "clean_hint": {
-                "env": { "ZCCACHE_DISABLE": "1" },
-                "argv": ["soldr", "cargo", "clean", "-p", "<crate>"],
-            },
+            "daemon_status": ["soldr", "daemon", "status"],
+            "daemon_restart": ["soldr", "daemon", "restart"],
+            "clean_hint": ["soldr", "cargo", "clean", "-p", "<crate>"],
             "timeout_env": {
                 "cargo_wait": CARGO_WAIT_TIMEOUT_ENV_VAR,
                 "compile_reply": "SOLDR_COMPILE_REPLY_TIMEOUT_SECS",
@@ -73,49 +62,6 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
         .open(&path)?;
     writeln!(file, "{line}")?;
     Ok(path)
-}
-
-fn cargo_timeout_retry_allowed(cache_enabled_for_cargo: bool, args: &[String]) -> bool {
-    // A library timeout must fail through the managed route rather than
-    // silently recompiling its entire dependency graph with caching disabled.
-    if !cache_enabled_for_cargo
-        || env_flag_truthy(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR)
-        || crate::dylint_library_cache::is_nested_library_build(args)
-    {
-        return false;
-    }
-    matches!(
-        first_cargo_subcommand(args),
-        Some("b" | "build" | "c" | "check" | "t" | "test" | "clippy" | "d" | "doc")
-    )
-}
-
-fn retry_timed_out_cargo_without_cache(
-    args: &[String],
-    explicit_toolchain: Option<&str>,
-) -> Result<std::process::ExitStatus, SoldrError> {
-    let exe = std::env::current_exe()?;
-    let prefix = ["--no-cache".to_string(), "cargo".to_string()];
-    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-        &exe,
-    )?
-    .render_prefixed_strings(crate::core::ChildEnvPolicy::Passthrough, &prefix, args);
-    if let Some(toolchain) = explicit_toolchain {
-        command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
-    }
-    command.env_key(crate::core::EnvKey::SoldrNoCargoTimeoutRetry, "1");
-    // soldr#2739: same as the -Zthreads retry -- a fresh-pid soldr -> soldr
-    // spawn needs the edge marker. Bounded by the disable flag above.
-    command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
-    nested_cargo_guard::forward_mode_to_front_door_retry(&mut command);
-    let _signals = prepare_cargo_child(&mut command)?;
-    let mut child = debug_trace::spawn_traced(&mut command, "soldr no-cache cargo retry")
-        .map_err(|err| SoldrError::Other(format!("spawn no-cache cargo retry failed: {err}")))?;
-    // The nested soldr invocation inherits the explicit timeout that caused
-    // this retry and has recursion disabled above. The outer supervisor must
-    // not add a second, implicit deadline of its own.
-    wait_for_cargo_child(&mut child, "soldr no-cache cargo retry", None)
 }
 
 use build_session::{new_build_record, persist_build_session_end_fallback};

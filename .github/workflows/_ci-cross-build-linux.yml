@@ -730,14 +730,15 @@ jobs:
         shell: bash
         env:
           RUSTC_WRAPPER: ""
-          # soldr#3138: same reason as the bootstrap step above -- this one
-          # additionally sets ZCCACHE_DISABLE=1, so there is definitively no
-          # admission gate to rely on. Keep the cap here, not job-wide.
+          # soldr#3138: same reason as the bootstrap step above --
+          # RUSTC_WRAPPER="" leaves no admission gate to rely on. Keep the cap
+          # here, not job-wide.
           CARGO_BUILD_JOBS: "1"
           SOLDR_JOBS: "1"
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/gnu-proof-driver-soldr
         run: |
           set -euo pipefail
-          ZCCACHE_DISABLE=1 soldr cargo build --profile ci-bootstrap \
+          soldr cargo build --profile ci-bootstrap \
             --package soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
 
       # soldr#2236: prove the GNU lifecycle with a separate consumer, not

@@ -29,15 +29,15 @@ new work.
 Run these hard gates for zccache integration refactor waves:
 
 ```powershell
-soldr --no-cache cargo nextest run -p soldr-cli --test guards -E 'test(/^no_standalone_spawn_lint::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^zccache_trampoline_gate::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_wrappers::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cache::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --lib cache::session::tests
-soldr --no-cache cargo nextest run -p soldr-cli-build --lib native_cc::tests
-soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_native_cc::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_wrapper_perf::/)'
-soldr --no-cache cargo nextest run -p soldr-cli --test guards -E 'test(/^no_timed_test_guard::/)'
+soldr cargo nextest run -p soldr-cli --test guards -E 'test(/^no_standalone_spawn_lint::/)'
+soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^zccache_trampoline_gate::/)'
+soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_wrappers::/)'
+soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cache::/)'
+soldr cargo nextest run -p soldr-cli --lib cache::session::tests
+soldr cargo nextest run -p soldr-cli-build --lib native_cc::tests
+soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_native_cc::/)'
+soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_wrapper_perf::/)'
+soldr cargo nextest run -p soldr-cli --test guards -E 'test(/^no_timed_test_guard::/)'
 uv run --no-sync pytest tests/test_zccache_integration_guardrails.py tests/test_zccache_runtime_contract.py tests/test_setup_soldr_action.py tests/test_setup_soldr_exporter.py tests/test_setup_soldr_ensure_soldr.py -q
 node scripts/test-npm-package.js
 ```

@@ -359,42 +359,6 @@ fn diagnostic_capture_returns_immediately_once_the_pipe_closes() {
 }
 
 #[test]
-fn cargo_timeout_retry_policy_is_compile_like_and_cache_enabled() {
-    let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrNoCargoTimeoutRetry);
-
-    for verb in [
-        "build", "b", "check", "c", "test", "t", "clippy", "doc", "d",
-    ] {
-        assert!(
-            cargo_timeout_retry_allowed(true, &[String::from(verb)]),
-            "{verb} should be eligible for a no-cache timeout retry"
-        );
-    }
-    for verb in ["run", "r", "bench", "install", "metadata", "clean"] {
-        assert!(
-            !cargo_timeout_retry_allowed(true, &[String::from(verb)]),
-            "{verb} should not be retried automatically"
-        );
-    }
-    assert!(
-        !cargo_timeout_retry_allowed(false, &[String::from("build")]),
-        "already no-cache cargo runs should not recurse into another retry"
-    );
-}
-
-#[test]
-fn cargo_timeout_retry_policy_honors_disable_env() {
-    let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrNoCargoTimeoutRetry, "1");
-
-    assert!(
-        !cargo_timeout_retry_allowed(true, &[String::from("build")]),
-        "{CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR}=1 should disable automatic retry"
-    );
-}
-
-#[test]
 fn cargo_wait_heartbeat_distinguishes_deadline_configuration() {
     let no_deadline =
         cargo_wait_heartbeat_message("cargo diagnostic capture", Duration::from_secs(120), None);

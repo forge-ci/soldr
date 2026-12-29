@@ -101,7 +101,6 @@ use config_args::insert_cargo_global_args;
 use nested_cargo_guard::NestedCargoGuard;
 
 const CARGO_WAIT_TIMEOUT_ENV_VAR: &str = "SOLDR_CARGO_WAIT_TIMEOUT_SECS";
-const CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR: &str = "SOLDR_NO_CARGO_TIMEOUT_RETRY";
 const CARGO_WAIT_HEARTBEAT_SECS: u64 = 60;
 const KILLED_CARGO_REAP_TIMEOUT_SECS: u64 = 5;
 /// How long a Cargo child gets to act on a forwarded SIGTERM/SIGINT before

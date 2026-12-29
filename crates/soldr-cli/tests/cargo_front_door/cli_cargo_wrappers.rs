@@ -280,8 +280,40 @@ fn direct_rustc_like_commands_route_through_zccache_with_and_without_global_flag
     }
 }
 
+fn configure_direct_bypass_env(command: &mut std::process::Command, zccache_disable: bool) {
+    use soldr_cli::core::EnvKey;
+    for key in [
+        EnvKey::CargoHome,
+        EnvKey::RustupHome,
+        EnvKey::RustupToolchain,
+        EnvKey::ZccacheCacheDir,
+        EnvKey::SoldrManagedZccacheCacheDir,
+    ] {
+        command.env_remove_key(key);
+    }
+    if zccache_disable {
+        command.env_key(EnvKey::ZccacheDisable, "1");
+    } else {
+        command.env_remove_key(EnvKey::ZccacheDisable);
+    }
+}
+
+fn assert_banned_zccache_disable_rejected(output: &std::process::Output, log: &Path, tool: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && !log.exists(),
+        "{tool}: {stderr}"
+    );
+    assert!(
+        stderr.contains(soldr_cli::core::EnvKey::ZccacheDisable.name())
+            && stderr.contains("banned"),
+        "expected ban message for {tool}: {stderr}"
+    );
+}
+
 #[test]
 fn direct_rustc_like_cache_disable_modes_remain_direct() {
+    use soldr_cli::core::EnvKey;
     for tool in ["rustc", "clippy-driver"] {
         for (label, prefix_args, zccache_disable) in [
             (
@@ -296,52 +328,33 @@ fn direct_rustc_like_cache_disable_modes_remain_direct() {
             let source_path = write_rustc_like_source(&cache_root);
             let (rustup, rustc, clippy_driver, _zccache, tool_dir) =
                 install_fake_direct_rustc_like_toolchain(&log_path);
-
-            let mut args = prefix_args;
-            args.extend(["--crate-name", "direct_bypass", "--emit", "metadata,link"]);
             let mut command = isolated_soldr_command();
-            command.args(args).arg(&source_path);
             command
+                .args(prefix_args)
+                .args(["--crate-name", "direct_bypass", "--emit", "metadata,link"])
+                .arg(&source_path)
                 .current_dir(&cache_root)
-                .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-                .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-                .env_key(
-                    soldr_cli::core::EnvKey::SoldrRealClippyDriver,
-                    &clippy_driver,
-                )
-                .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
-                .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(&tool_dir))
-                .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
-                .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
-                .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
-                .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
-                .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir);
+                .env_key(EnvKey::SoldrCacheDir, &cache_root)
+                .env_key(EnvKey::SoldrTestRustcBin, &rustc)
+                .env_key(EnvKey::SoldrRealClippyDriver, &clippy_driver)
+                .env_key(EnvKey::SoldrTestRustupBin, &rustup)
+                .env_key(EnvKey::Path, prepend_to_path(&tool_dir));
+            configure_direct_bypass_env(&mut command, zccache_disable);
+            let output = command
+                .output()
+                .unwrap_or_else(|_| panic!("run direct {tool} {label}"));
             if zccache_disable {
-                command.env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1");
-            } else {
-                command.env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
+                assert_banned_zccache_disable_rejected(&output, &log_path, tool);
+                continue;
             }
-
-            let output = command.output().unwrap_or_else(|_| {
-                panic!("failed to run direct {tool} cache-disable route {label}")
-            });
-
             assert!(
                 output.status.success(),
-                "direct {tool} cache-disable route {label} failed\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
+                "direct {tool} {label} failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
-
             let log = fs::read_to_string(&log_path).expect("failed to read fake tool log");
-            assert!(
-                !log.contains("zccache wrapper"),
-                "direct {tool} cache-disable route {label} should not use zccache: {log}"
-            );
-            assert!(
-                log.lines().any(|line| line.starts_with(tool)),
-                "direct {tool} cache-disable route {label} should invoke compiler directly: {log}"
-            );
+            assert!(!log.contains("zccache wrapper"), "{log}");
+            assert!(log.lines().any(|line| line.starts_with(tool)), "{log}");
         }
     }
 }
@@ -616,6 +629,7 @@ fn embedded_rustfmt_preserves_toolchain_timeout() {
 
 #[test]
 fn rustfmt_no_cache_disable_and_version_bypass_zccache_formatter() {
+    use soldr_cli::core::EnvKey;
     for (label, prefix_args, zccache_disable, include_source) in [
         ("no-cache", vec!["--no-cache", "rustfmt"], false, true),
         ("zccache-disable", vec!["rustfmt"], true, true),
@@ -632,42 +646,24 @@ fn rustfmt_no_cache_disable_and_version_bypass_zccache_formatter() {
         }
         command
             .current_dir(&cache_root)
-            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-            .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
-            .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
-            .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
-            .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
-            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
-            .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
-            .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir);
-        if zccache_disable {
-            command.env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1");
-        } else {
-            command.env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
-        }
-
+            .env_key(EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(EnvKey::SoldrTestRustupBin, &rustup)
+            .env_key(EnvKey::Path, isolated_test_path());
+        configure_direct_bypass_env(&mut command, zccache_disable);
         let output = command
             .output()
-            .unwrap_or_else(|_| panic!("failed to run rustfmt bypass case {label}"));
-
+            .unwrap_or_else(|_| panic!("run rustfmt bypass {label}"));
+        if zccache_disable {
+            assert_banned_zccache_disable_rejected(&output, &log_path, "rustfmt");
+            continue;
+        }
         assert!(
             output.status.success(),
-            "rustfmt bypass case {label} failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            "rustfmt bypass {label} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-
-        let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
-            panic!(
-                "failed to read fake tool log for bypass case {label}: {err}\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-        });
-        assert!(
-            log.contains("rustfmt"),
-            "rustfmt should still run directly in bypass case {label}: {log}"
-        );
+        let log = fs::read_to_string(&log_path).expect("read fake tool log");
+        assert!(log.contains("rustfmt"), "bypass case {label}: {log}");
     }
 }
 
