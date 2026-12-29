@@ -522,6 +522,59 @@ def longest_first(
     return tuple(sorted(checks, key=lambda check: check_cost_rank(check, host)))
 
 
+VENDORED_ZCCACHE_MANIFEST = Path("_vender/zccache/Cargo.toml")
+VENDORED_ZCCACHE_TARGET = "vendored-zccache"
+_VENDORED_ZCCACHE_TRIGGER_PREFIXES = (
+    "_vender/zccache/",
+    "dylints/soldr_dylints/",
+)
+
+
+def vendored_zccache_dylint_check(
+    root: Path,
+    changed: list[str] | None,
+    *,
+    force: bool = False,
+) -> RustLintCheck | None:
+    """Return a Dylint check enforcing `soldr_dylints` (`ban_std_pathbuf`) over
+    `_vender/zccache` while `_vender/zccache/Cargo.toml` exists (soldr#5839).
+
+    Self-retires automatically once `_vender/zccache` is unvendored. Uses
+    `soldr_dylints` (`nightly-2026-11-13`) with `--path` (which bypasses
+    `_vender/zccache`'s own `[workspace.metadata.dylint]` metadata) to avoid
+    dual-nightly drift against `_vender/zccache/dylints/rust-toolchain.toml`.
+    """
+    if not (root / VENDORED_ZCCACHE_MANIFEST).is_file():
+        return None
+    if (
+        not force
+        and changed is not None
+        and not any(
+            path.replace("\\", "/").startswith(_VENDORED_ZCCACHE_TRIGGER_PREFIXES)
+            for path in changed
+        )
+    ):
+        return None
+    return RustLintCheck(
+        LintTool.DYLINT,
+        VENDORED_ZCCACHE_TARGET,
+        (
+            "soldr",
+            "cargo",
+            _tool_wire(LintTool.DYLINT),
+            "--path",
+            "dylints/soldr_dylints",
+            "--manifest-path",
+            VENDORED_ZCCACHE_MANIFEST.as_posix(),
+            "--",
+            "--workspace",
+            "--lib",
+            "--bins",
+        ),
+        scope=LIB_BINS_SCOPE,
+    )
+
+
 def select_checks(
     targets: list[str],
     host: str,
@@ -531,6 +584,9 @@ def select_checks(
     """Filter redundant cross-target Dylint passes on proof (soldr#3787, #4519).
 
     Host Clippy, all cross-target Clippy passes, and host Dylint always run.
+    When `_vender/zccache/Cargo.toml` exists and `_vender/zccache/**` or
+    `dylints/soldr_dylints/**` changed (or diff is unknown), also run
+    `soldr_dylints` (`ban_std_pathbuf`) against `_vender/zccache` (soldr#5839).
     """
     checks = tuple(
         rust_lint_commands(
@@ -544,8 +600,10 @@ def select_checks(
         )
     )
     checks = longest_first(checks, host)
+    vendored_check = vendored_zccache_dylint_check(root, changed)
     if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):
-        return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
+        final_checks = (*checks, vendored_check) if vendored_check else checks
+        return SelectedChecks(checks=final_checks, skip_note=None, skipped_count=0)
     if not reaches_rust_compile(changed):
         return SelectedChecks(
             checks=(),
@@ -557,7 +615,8 @@ def select_checks(
         )
     reason = skip_reason(root, changed)
     if reason is None:
-        return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
+        final_checks = (*checks, vendored_check) if vendored_check else checks
+        return SelectedChecks(checks=final_checks, skip_note=None, skipped_count=0)
     selected: list[RustLintCheck] = []
     skipped = 0
     for check in checks:
@@ -565,6 +624,8 @@ def select_checks(
             skipped += 1
             continue
         selected.append(check)
+    if vendored_check is not None:
+        selected.append(vendored_check)
     return SelectedChecks(
         checks=tuple(selected),
         skip_note=reason,
@@ -940,6 +1001,8 @@ class _DrainResult:
 
 
 def _check_prep_deps(check: RustLintCheck, host: str) -> tuple[str, ...]:
+    if check.target == VENDORED_ZCCACHE_TARGET:
+        return ()
     return tuple(t for t in (check.batch_targets or (check.target,)) if t != host)
 
 
@@ -1217,7 +1280,9 @@ def _declared_targets(manifest_path: Path) -> list[str]:
     return targets
 
 
-def run_rust_lint() -> int:
+def run_rust_lint(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    vendored_only = "--vendored-zccache" in args
     targets = _declared_targets(Path("Cargo.toml"))
     host_info = run_captured(["soldr", "rustc", "-vV"])
     if host_info.returncode:
@@ -1232,6 +1297,15 @@ def run_rust_lint() -> int:
     )
     if not host:
         raise ValueError("Soldr rustc did not report a host target")
+    if vendored_only:
+        check = vendored_zccache_dylint_check(ROOT, None, force=True)
+        if check is None:
+            print(
+                "push_rust_lint: _vender/zccache/Cargo.toml absent; skipping vendored zccache dylint",
+                flush=True,
+            )
+            return 0
+        return _run_checks((check,), host)
     changed = changed_paths(ROOT)
     plan = select_checks(targets, host, ROOT, changed)
     if plan.skip_note is not None and plan.skipped_count:
