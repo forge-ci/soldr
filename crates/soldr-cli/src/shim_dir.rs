@@ -330,7 +330,10 @@ pub(crate) fn is_soldr_trampoline(path: &Path) -> bool {
 /// hardlink path so the startup-latency work (soldr#1831/#1834) is untouched.
 /// Cost here is one `sh` fork per nested tool call, on wheel installs only.
 pub(crate) fn write_trampoline_shim(path: &Path, soldr_bin: &Path) -> Result<(), SoldrError> {
-    std::fs::write(path, trampoline_shim_body(soldr_bin)).map_err(SoldrError::Io)?;
+    {
+        let _write = crate::core::spawn_exclusion::write_exclusive();
+        std::fs::write(path, trampoline_shim_body(soldr_bin)).map_err(SoldrError::Io)?;
+    }
     // Only the exec bit is genuinely platform-specific; the platform
     // crate owns it (no-op where the filesystem has no exec bits).
     crate::platform::fs::permissions::make_executable(path).map_err(SoldrError::Io)?;
@@ -514,13 +517,13 @@ mod tests {
 
         for tool in SHIMMED_TOOLS {
             write_shim(temp.path(), tool, &cmd).expect("write shim");
-            let output = std::process::Command::new(tool)
+            let mut command = std::process::Command::new(tool);
+            command
                 .args(["/D", "/C", "exit 0"])
-                .env_key(crate::core::EnvKey::Path, temp.path())
-                .output()
-                .unwrap_or_else(|err| {
-                    panic!("Rust Command::new({tool:?}) did not find executable shim: {err}")
-                });
+                .env_key(crate::core::EnvKey::Path, temp.path());
+            let output = soldr_core::test_util::output_staged(&mut command).unwrap_or_else(|err| {
+                panic!("Rust Command::new({tool:?}) did not find executable shim: {err}")
+            });
             assert!(
                 output.status.success(),
                 "shim {tool} resolved but failed\nstdout:\n{}\nstderr:\n{}",
@@ -799,9 +802,9 @@ mod tests {
             "dylint/shims/v1 must stay under 5 MiB across EXDEV, got {bytes} bytes"
         );
         let cargo_shim = shim_tool_path(&guard.path, "cargo");
-        let out = std::process::Command::new(&cargo_shim)
-            .args(["dylint", "--all"])
-            .output()
+        let mut command = std::process::Command::new(&cargo_shim);
+        command.args(["dylint", "--all"]);
+        let out = soldr_core::test_util::output_staged(&mut command)
             .expect("execute dylint cargo trampoline");
         assert!(out.status.success());
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -810,5 +813,52 @@ mod tests {
             "{stdout}"
         );
         assert!(stdout.contains("ARGS=dylint --all"), "{stdout}");
+    }
+
+    #[test]
+    fn cross_mount_exdev_dylint_shim_dir_survives_concurrent_spawns() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let forker = {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/bin/sh")
+                        .args(["-c", "true"])
+                        .status();
+                }
+            })
+        };
+
+        let mut payload = b"#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"$0\" \"$*\"\n#".to_vec();
+        payload.resize(512 * 1024, b'a');
+        payload.push(b'\n');
+
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        for iter in 0..8 {
+            let iter_dir = temp.path().join(format!("iter-{iter}"));
+            let base = iter_dir.join("dylint/shims/v1");
+            std::fs::create_dir_all(&iter_dir).expect("iter dir");
+            let bin = iter_dir.join("soldr-dev");
+            std::fs::write(&bin, &payload).expect("write fake soldr");
+            crate::platform::fs::permissions::make_executable(&bin).unwrap();
+
+            let guard =
+                persistent_shim_dir_in_with_ops(&ExdevLinkOps, &base, &bin, DYLINT_SHIMMED_TOOLS)
+                    .expect("build exdev dylint shim dir");
+            let cargo_shim = shim_tool_path(&guard.path, "cargo");
+            let mut command = std::process::Command::new(&cargo_shim);
+            command.args(["dylint", "--all"]);
+            let out = soldr_core::test_util::output_staged(&mut command)
+                .expect("execute dylint cargo shim under concurrent spawns");
+            assert!(out.status.success());
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.contains("ARGS=dylint --all"), "{stdout}");
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        forker.join().expect("forker thread panicked");
     }
 }

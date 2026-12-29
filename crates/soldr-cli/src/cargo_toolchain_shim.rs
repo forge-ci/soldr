@@ -185,19 +185,18 @@ mod tests {
         let dir = shim_dir_for(&probe, &paths, &real).unwrap().unwrap();
         let shim = dir.join("cargo");
 
-        let restored = Command::new(&shim)
+        let mut restored_cmd = Command::new(&shim);
+        restored_cmd
             .env_remove_key(crate::core::EnvKey::RustupToolchain)
-            .args(["build", "--release"])
-            .output()
-            .unwrap();
+            .args(["build", "--release"]);
+        let restored = soldr_core::test_util::output_staged(&mut restored_cmd).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&restored.stdout),
             "nightly-2026-05-28-x86_64-unknown-linux-gnu|build --release"
         );
-        let kept = Command::new(&shim)
-            .env_key(crate::core::EnvKey::RustupToolchain, "caller-choice")
-            .output()
-            .unwrap();
+        let mut kept_cmd = Command::new(&shim);
+        kept_cmd.env_key(crate::core::EnvKey::RustupToolchain, "caller-choice");
+        let kept = soldr_core::test_util::output_staged(&mut kept_cmd).unwrap();
         assert_eq!(String::from_utf8_lossy(&kept.stdout), "caller-choice|");
     }
 }

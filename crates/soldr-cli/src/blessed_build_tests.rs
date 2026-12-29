@@ -642,10 +642,9 @@ fn cross_mount_exdev_clang_shim_is_under_5_mib_and_executable() {
     );
 
     let clang_shim = shim_dir.join("clang");
-    let out = std::process::Command::new(&clang_shim)
-        .args(["--target=x86_64-pc-windows-msvc", "-c", "probe.c"])
-        .output()
-        .expect("execute clang trampoline");
+    let mut command = std::process::Command::new(&clang_shim);
+    command.args(["--target=x86_64-pc-windows-msvc", "-c", "probe.c"]);
+    let out = soldr_core::test_util::output_staged(&mut command).expect("execute clang trampoline");
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(

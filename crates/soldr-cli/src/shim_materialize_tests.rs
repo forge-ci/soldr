@@ -683,10 +683,9 @@ mod place_file_order {
 
         assert_eq!(result.link_mode, LINK_MODE_COPY);
         assert!(std::fs::read_link(&target).is_err());
-        let out = std::process::Command::new(&target)
-            .args([PROBE, "--exact", "--nocapture", "probe-exit"])
-            .output()
-            .expect("run copied shim");
+        let mut command = std::process::Command::new(&target);
+        command.args([PROBE, "--exact", "--nocapture", "probe-exit"]);
+        let out = soldr_core::test_util::output_staged(&mut command).expect("run copied shim");
         assert_eq!(out.status.code(), Some(7));
     }
 
@@ -730,11 +729,11 @@ mod place_file_order {
 
             let hyphenated = EnvFamily::CargoBinExe.with_segment("my-bin");
             let run = |mode: &str| {
-                std::process::Command::new(&target)
+                let mut command = std::process::Command::new(&target);
+                command
                     .args([PROBE, "--exact", "--nocapture", "a b", r#"q"u'o$te"#, mode])
-                    .env_target(&hyphenated, "/x y/my-bin")
-                    .output()
-                    .expect("run shim")
+                    .env_target(&hyphenated, "/x y/my-bin");
+                soldr_core::test_util::output_staged(&mut command).expect("run shim")
             };
             let out = run("probe-exit");
             let stdout = String::from_utf8_lossy(&out.stdout);
