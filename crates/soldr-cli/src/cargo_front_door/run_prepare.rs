@@ -660,11 +660,13 @@ fn append_child_cargo_args_with_mirror(
         {
             let (leading_non_config, leading_configs) =
                 config_args::extract_config_args(&final_args[..sub]);
+            let already_present =
+                config_args::has_config_value_before_separator(&final_args[sub..], config);
+            command.args(leading_non_config).arg(&final_args[sub]);
+            if !already_present {
+                command.arg("--config").arg(config);
+            }
             command
-                .args(leading_non_config)
-                .arg(&final_args[sub])
-                .arg("--config")
-                .arg(config)
                 .args(leading_configs)
                 .args(&final_args[sub + 1..]);
             return;

@@ -529,6 +529,16 @@ jobs:
           if [[ "${{ inputs.headless }}" == "true" ]]; then
             driver_extra_args+=(--no-default-features)
           fi
+          # soldr#5798: pre-0.9.71 bootstrap soldr drops pre-subcommand
+          # `--config $FORGE_CARGO_MIRROR_CONFIG` (soldr#5688) and drops the
+          # second Linux `CARGO_TARGET_*_RUSTFLAGS` entry (`--sysroot` +
+          # `libuuid`, soldr#5770), splitting 100% of third-party zccache keys
+          # between Build ci-test driver and nextest-compile.
+          bootstrap_env_script="${RUNNER_TEMP}/bootstrap-driver-env.sh"
+          PYTHONPATH="${GITHUB_WORKSPACE}/src${PYTHONPATH:+:$PYTHONPATH}" \
+            uv run --no-project --python 3.13 python .github/scripts/bootstrap_driver_env.py \
+            --target "${{ inputs.target }}" > "$bootstrap_env_script"
+          source "$bootstrap_env_script"
           # soldr#5474 + soldr#5476: tee driver build output and record elapsed
           # seconds so check_codegen_plugin_alignment.py and
           # check_compile_cache_budget.py can read Build soldr wall time and

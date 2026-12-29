@@ -5,6 +5,21 @@ pub(super) fn has_config_arg_before_separator(args: &[String]) -> bool {
     soldr_core::cargo_args::CargoInvocation::parse(args).has_config_before_separator()
 }
 
+/// True when `args` (starting at the Cargo subcommand) already passes
+/// `--config <value>` or `--config=<value>` before `--`.
+pub(super) fn has_config_value_before_separator(
+    subcommand_and_rest: &[String],
+    value: &std::ffi::OsStr,
+) -> bool {
+    let Some(expected) = value.to_str() else {
+        return false;
+    };
+    soldr_core::cargo_args::CargoInvocation::parse(subcommand_and_rest)
+        .config_overrides
+        .iter()
+        .any(|existing| existing == expected)
+}
+
 /// Partition `args` into `(non_config_args, config_args)`, preserving order
 /// and never crossing `--`.
 pub(crate) fn extract_config_args(args: &[String]) -> (Vec<String>, Vec<String>) {
