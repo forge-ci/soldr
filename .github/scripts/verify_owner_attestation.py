@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
+import functools
 import importlib
 import importlib.util
 import json
@@ -15,7 +17,7 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -679,12 +681,221 @@ class _V3DualOutcome:
     failures: tuple[str, ...] = ()
 
 
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_GLOB_CACHE_MAXSIZE = 4096
+
+
+@dataclass(frozen=True)
+class _DomainDigestKey:
+    """Scoped cache key for `ci_lint.proof_v3.compute_domain_digest` on immutable 40-hex SHAs."""
+
+    repo: Path
+    rev: str
+    domain_def: object
+
+
+class _GlobsCacheTarget(Protocol):
+    glob_to_regex: object
+
+
+class _ProofV3CacheTarget(Protocol):
+    glob_to_regex: object
+    compute_domain_digest: object
+
+
+class _ProofPolicyLike(Protocol):
+    def jobs(self) -> Sequence[str]: ...
+
+    def required_domains_for_job(self, job: str) -> Sequence[str]: ...
+
+    def surface(self, name: str) -> object | None: ...
+
+
+def _install_proof_v3_glob_cache(proof_v3: object) -> None:
+    """Memoize `ci_lint.globs.glob_to_regex` (pure str -> Pattern) to avoid
+    recompiling ~900k regexes per `verify_owner_attestation` invocation (soldr#5798)."""
+    try:
+        globs_mod: object | None = importlib.import_module("ci_lint.globs")
+    except ModuleNotFoundError:
+        globs_mod = None
+    orig = getattr(globs_mod, "glob_to_regex", None) if globs_mod is not None else None
+    if orig is None:
+        orig = getattr(proof_v3, "glob_to_regex", None)
+    if orig is None or not callable(orig):
+        return
+    cached: object
+    if hasattr(orig, "cache_info"):
+        cached = orig
+    else:
+        cached = functools.lru_cache(maxsize=_GLOB_CACHE_MAXSIZE)(
+            cast(Callable[[str], object], orig)
+        )
+        if globs_mod is not None:
+            cast(_GlobsCacheTarget, globs_mod).glob_to_regex = cached
+    target = cast(_ProofV3CacheTarget, proof_v3)
+    if getattr(proof_v3, "glob_to_regex", None) is not cached:
+        target.glob_to_regex = cached
+
+
+@contextlib.contextmanager
+def _memoized_domain_digests(proof_v3: object) -> Generator[None, None, None]:
+    """Memoize `proof_v3.compute_domain_digest` on immutable 40-hex commit SHAs
+    for the lifetime of a single verification call (restored on exit)."""
+    orig = getattr(proof_v3, "compute_domain_digest", None)
+    if orig is None or not callable(orig):
+        yield
+        return
+    orig_fn = cast(Callable[[Path, str, object], str], orig)
+    cache: dict[_DomainDigestKey, str] = {}
+
+    def _cached_compute(repo: Path, rev: str, domain_def: object) -> str:
+        if _SHA40_RE.fullmatch(rev) is None:
+            return orig_fn(repo, rev, domain_def)
+        key = _DomainDigestKey(repo=repo.resolve(), rev=rev, domain_def=domain_def)
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        digest = orig_fn(repo, rev, domain_def)
+        cache[key] = digest
+        return digest
+
+    target = cast(_ProofV3CacheTarget, proof_v3)
+    target.compute_domain_digest = _cached_compute
+    try:
+        yield
+    finally:
+        target.compute_domain_digest = orig
+
+
+def _required_v3_domains(policy: object, *, allow_stamp: bool) -> tuple[str, ...]:
+    """Return the deduplicated domains required by the jobs verified in `ci-mode`."""
+    jobs_fn = cast(Callable[[], Sequence[str]] | None, getattr(policy, "jobs", None))
+    req_fn = cast(
+        Callable[[str], Sequence[str]] | None,
+        getattr(policy, "required_domains_for_job", None),
+    )
+    if jobs_fn is None or req_fn is None:
+        return ()
+    declared_jobs = jobs_fn()
+    checked_jobs: list[str] = ["ci.yml:lint"]
+    if allow_stamp and "ci.yml:python-tests" in declared_jobs:
+        checked_jobs.append("ci.yml:python-tests")
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for job in checked_jobs:
+        for dom in req_fn(job):
+            if dom not in seen:
+                seen.add(dom)
+                ordered.append(dom)
+    return tuple(ordered)
+
+
+def _head_claims_all_required_domains(
+    repo: Path,
+    head: str,
+    policy: object,
+    required_domains: Sequence[str],
+    proof_v3: object,
+) -> bool:
+    """Fast check: True when `head` carries `Ci-Proof:` trailers covering every required domain
+    (or any malformed `Ci-Proof:` trailer that will fail closed immediately at depth 0)."""
+    if not required_domains:
+        return False
+    git_fn = cast(Callable[..., str | None] | None, getattr(proof_v3, "_git", None))
+    parse_fn = cast(
+        Callable[[str], Sequence[object]] | None,
+        getattr(proof_v3, "parse_proof_trailers", None),
+    )
+    surface_fn = cast(
+        Callable[[str], object | None] | None, getattr(policy, "surface", None)
+    )
+    if git_fn is None or parse_fn is None or surface_fn is None:
+        return False
+    message = git_fn(repo, "log", "-1", "--format=%B", head)
+    if not message or "Ci-Proof:" not in message:
+        return False
+    covered: set[str] = set()
+    for parsed in parse_fn(message):
+        if getattr(parsed, "error", None) is not None:
+            return True
+        proof = getattr(parsed, "proof", None)
+        if proof is None:
+            continue
+        surf_name = getattr(proof, "surface", "")
+        if not isinstance(surf_name, str) or not surf_name:
+            continue
+        surf_def = surface_fn(surf_name)
+        if surf_def is None:
+            continue
+        for dom in cast(Sequence[str], getattr(surf_def, "proves_domains", ())):
+            covered.add(dom)
+    return all(dom in covered for dom in required_domains)
+
+
+@dataclass
+class _LazyLegacyDeps:
+    """Lazily resolved targets and attestation modules shared between v3 anchor & legacy fallback."""
+
+    repo: Path
+    base: str
+    head: str
+    _sorted_targets: tuple[str, ...] | None = None
+    _rust_attest_loaded: bool = False
+    _rust_attest: _RustAttestationModule | None = None
+
+    def sorted_targets(self) -> tuple[str, ...]:
+        if self._sorted_targets is None:
+            self._sorted_targets = _declared_rust_targets(
+                self.repo, self.base, self.head
+            )
+        return self._sorted_targets
+
+    def rust_attest(self) -> _RustAttestationModule | None:
+        if not self._rust_attest_loaded:
+            self._rust_attest = load_rust_attestation(self.repo, self.base).module
+            self._rust_attest_loaded = True
+        return self._rust_attest
+
+
+def _dag_satisfies_required_jobs(
+    dag: object, policy: object, *, allow_stamp: bool
+) -> bool:
+    satisfied_jobs = cast(Sequence[str], getattr(dag, "satisfied_jobs", ()))
+    declared_jobs = cast(_ProofPolicyLike, policy).jobs()
+    requires_python_tests = allow_stamp and ("ci.yml:python-tests" in declared_jobs)
+    return "ci.yml:lint" in satisfied_jobs and (
+        not requires_python_tests or "ci.yml:python-tests" in satisfied_jobs
+    )
+
+
+def _dag_is_fail_closed(dag: object) -> bool:
+    return getattr(dag, "rejected_reason", None) is not None or bool(
+        getattr(dag, "malformed", ())
+    )
+
+
+def _evaluate_v3_dag(
+    dag: object, policy: object, *, allow_stamp: bool
+) -> _V3DualOutcome:
+    if _dag_is_fail_closed(dag):
+        return _V3DualOutcome(
+            _V3DualState.FAIL_CLOSED, tuple(_format_v3_dag_failures(dag))
+        )
+    if _dag_satisfies_required_jobs(dag, policy, allow_stamp=allow_stamp):
+        return _V3DualOutcome(_V3DualState.SATISFIED)
+    if not allow_stamp:
+        failures = _format_v3_dag_failures(dag) or (
+            "proof/all/external: untrusted-auth (forged or missing external OIDC receipt)",
+        )
+        return _V3DualOutcome(_V3DualState.FAIL_CLOSED, tuple(failures))
+    return _V3DualOutcome(_V3DualState.FALLBACK_LEGACY)
+
+
 def _try_verify_v3_dual(
     repo: Path,
     base: str,
     head: str,
-    sorted_targets: Sequence[str],
-    rust_attest: _RustAttestationModule | None,
+    lazy_deps: _LazyLegacyDeps,
     *,
     allow_stamp: bool,
     expected_scope: str | None,
@@ -701,6 +912,7 @@ def _try_verify_v3_dual(
                 ("proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)",),
             )
         return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
+    _install_proof_v3_glob_cache(proof_v3)
     attest = importlib.import_module("ci_lint.attestations")
     loaded = attest.load_definition(repo, rev=base)
     if (
@@ -717,42 +929,66 @@ def _try_verify_v3_dual(
                 ),
             )
         return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
-    resolved_anchor = base_anchor
-    if resolved_anchor is None and allow_stamp:
-        resolved_anchor = _resolve_local_base_anchor(
-            repo, base, head, sorted_targets, rust_attest, proof_v3, now=now
+    policy = loaded.definition.proof_policy
+    req_domains = _required_v3_domains(policy, allow_stamp=allow_stamp)
+    required_domains_arg: tuple[str, ...] | None = req_domains or None
+
+    with _memoized_domain_digests(proof_v3):
+        # Fast path: when HEAD already declares Ci-Proof trailers covering every
+        # required domain, verify directly at HEAD without resolving origin/main
+        # base anchors (skips Cargo.toml/local-gate.toml reads and ancestor checks).
+        if (
+            base_anchor is None
+            and allow_stamp
+            and _head_claims_all_required_domains(
+                repo, head, policy, req_domains, proof_v3
+            )
+        ):
+            fast_dag = proof_v3.resolve_proofs(
+                repo,
+                base,
+                head,
+                policy,
+                legacy_definition=loaded.definition,
+                required_domains=required_domains_arg,
+                allow_stamp=allow_stamp,
+                expected_scope=expected_scope,
+                base_anchor=None,
+                external_receipts=tuple(external_receipts),
+                now=now,
+            )
+            fast_outcome = _evaluate_v3_dag(fast_dag, policy, allow_stamp=allow_stamp)
+            if fast_outcome.state in (
+                _V3DualState.SATISFIED,
+                _V3DualState.FAIL_CLOSED,
+            ):
+                return fast_outcome
+
+        resolved_anchor = base_anchor
+        if resolved_anchor is None and allow_stamp:
+            resolved_anchor = _resolve_local_base_anchor(
+                repo,
+                base,
+                head,
+                lazy_deps.sorted_targets(),
+                lazy_deps.rust_attest(),
+                proof_v3,
+                now=now,
+            )
+        dag = proof_v3.resolve_proofs(
+            repo,
+            base,
+            head,
+            policy,
+            legacy_definition=loaded.definition,
+            required_domains=required_domains_arg,
+            allow_stamp=allow_stamp,
+            expected_scope=expected_scope,
+            base_anchor=resolved_anchor,
+            external_receipts=tuple(external_receipts),
+            now=now,
         )
-    dag = proof_v3.resolve_proofs(
-        repo,
-        base,
-        head,
-        loaded.definition.proof_policy,
-        legacy_definition=loaded.definition,
-        allow_stamp=allow_stamp,
-        expected_scope=expected_scope,
-        base_anchor=resolved_anchor,
-        external_receipts=tuple(external_receipts),
-        now=now,
-    )
-    if getattr(dag, "rejected_reason", None) is not None or getattr(
-        dag, "malformed", ()
-    ):
-        return _V3DualOutcome(
-            _V3DualState.FAIL_CLOSED, tuple(_format_v3_dag_failures(dag))
-        )
-    satisfied_jobs = cast(Sequence[str], getattr(dag, "satisfied_jobs", ()))
-    declared_jobs = cast(Sequence[str], loaded.definition.proof_policy.jobs())
-    requires_python_tests = allow_stamp and ("ci.yml:python-tests" in declared_jobs)
-    if "ci.yml:lint" in satisfied_jobs and (
-        not requires_python_tests or "ci.yml:python-tests" in satisfied_jobs
-    ):
-        return _V3DualOutcome(_V3DualState.SATISFIED)
-    if not allow_stamp:
-        failures = _format_v3_dag_failures(dag) or (
-            "proof/all/external: untrusted-auth (forged or missing external OIDC receipt)",
-        )
-        return _V3DualOutcome(_V3DualState.FAIL_CLOSED, tuple(failures))
-    return _V3DualOutcome(_V3DualState.FALLBACK_LEGACY)
+    return _evaluate_v3_dag(dag, policy, allow_stamp=allow_stamp)
 
 
 class _GateDefLike(Protocol):
@@ -818,6 +1054,7 @@ def verify_external_pr(
         attest = importlib.import_module("ci_lint.attestations")
     except ModuleNotFoundError:
         return ["proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)"]
+    _install_proof_v3_glob_cache(proof_v3)
     loaded = attest.load_definition(repo, rev=base)
     if (
         loaded is None
@@ -828,38 +1065,39 @@ def verify_external_pr(
         return [
             "proof/all/external: untrusted-auth (base ci-attestations.yml lacks v3 policy)"
         ]
-    check = proof_v3.verify_external_pr_receipt_from_api(
-        repo,
-        slug,
-        head,
-        surface_name=surface_name,
-        policy=loaded.definition.proof_policy,
-        fetch=fetch,
-        token=token,
-        workflow_path=workflow_path,
-        job_name=job_name,
-        bundle_sha256=bundle_sha256,
-        bundle_payload=_claim_to_wire_payload(claimed),
-        oidc_verifier=oidc_verifier,
-        now=now,
-    )
-    if not getattr(check, "ok", False) or getattr(check, "receipt", None) is None:
-        reason = str(getattr(check, "reason", "untrusted-auth"))
-        detail = sanitize_receipt_detail(str(getattr(check, "detail", "") or ""))
-        return [
-            f"proof/all/external: {reason} ({detail})"
-            if detail
-            else f"proof/all/external: {reason}"
-        ]
-    return verify(
-        repo,
-        base,
-        head,
-        allow_stamp=False,
-        expected_scope=slug,
-        external_receipts=(check.receipt,),
-        now=now,
-    )
+    with _memoized_domain_digests(proof_v3):
+        check = proof_v3.verify_external_pr_receipt_from_api(
+            repo,
+            slug,
+            head,
+            surface_name=surface_name,
+            policy=loaded.definition.proof_policy,
+            fetch=fetch,
+            token=token,
+            workflow_path=workflow_path,
+            job_name=job_name,
+            bundle_sha256=bundle_sha256,
+            bundle_payload=_claim_to_wire_payload(claimed),
+            oidc_verifier=oidc_verifier,
+            now=now,
+        )
+        if not getattr(check, "ok", False) or getattr(check, "receipt", None) is None:
+            reason = str(getattr(check, "reason", "untrusted-auth"))
+            detail = sanitize_receipt_detail(str(getattr(check, "detail", "") or ""))
+            return [
+                f"proof/all/external: {reason} ({detail})"
+                if detail
+                else f"proof/all/external: {reason}"
+            ]
+        return verify(
+            repo,
+            base,
+            head,
+            allow_stamp=False,
+            expected_scope=slug,
+            external_receipts=(check.receipt,),
+            now=now,
+        )
 
 
 def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
@@ -968,22 +1206,12 @@ def verify(
     external_receipts: Sequence[object] = (),
     now: float | None = None,
 ) -> list[str]:
-    attest = importlib.import_module("ci_lint.attestations")
-    python = importlib.import_module("ci_lint.python_attestation")
-    python_gates = (
-        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
-        if python.python_changed(repo, base, head)
-        else (python.PYTHON_UNCHANGED,)
-    )
-    sorted_targets = _declared_rust_targets(repo, base, head)
-    rust_attest = load_rust_attestation(repo, base).module
-    python_test_attest = load_python_test_attestation(repo, base).module
+    lazy_deps = _LazyLegacyDeps(repo=repo, base=base, head=head)
     v3_outcome = _try_verify_v3_dual(
         repo,
         base,
         head,
-        sorted_targets,
-        rust_attest,
+        lazy_deps,
         allow_stamp=allow_stamp,
         expected_scope=expected_scope,
         base_anchor=base_anchor,
@@ -994,6 +1222,16 @@ def verify(
         return []
     if v3_outcome.state is _V3DualState.FAIL_CLOSED:
         return list(v3_outcome.failures)
+    attest = importlib.import_module("ci_lint.attestations")
+    python = importlib.import_module("ci_lint.python_attestation")
+    python_gates = (
+        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
+        if python.python_changed(repo, base, head)
+        else (python.PYTHON_UNCHANGED,)
+    )
+    sorted_targets = lazy_deps.sorted_targets()
+    rust_attest = lazy_deps.rust_attest()
+    python_test_attest = load_python_test_attestation(repo, base).module
     rust_gates = _select_legacy_rust_gates(
         repo, base, head, sorted_targets, rust_attest
     )
