@@ -31,6 +31,11 @@ pub(crate) fn uplift_suffixed_library(rustc_args: &[String]) {
             continue;
         };
         let dest = plan.profile_dir.join(name);
+        if let Err(err) = crate::core::ValidatedDylintLibrary::validate(&source) {
+            eprintln!("soldr-dylint: refusing to uplift invalid Dylint library ({err})");
+            let _ = std::fs::remove_file(&dest);
+            continue;
+        }
         if files_equal(&source, &dest) {
             continue;
         }
@@ -56,6 +61,13 @@ pub(crate) fn uplift_suffixed_library(rustc_args: &[String]) {
 /// exact bytes through a same-directory temp file and atomic rename ensures
 /// existing readers keep their old inode intact and upstream's equality check
 /// skips the in-place copy.
+pub(crate) fn preplace_suffixed_libraries_for_successful_build(
+    output: crate::core::SuccessfulBuildOutput<&[String]>,
+    fallback_toolchain: Option<&str>,
+) {
+    preplace_suffixed_libraries_for_library_build(output.into_inner(), fallback_toolchain);
+}
+
 pub(crate) fn preplace_suffixed_libraries_for_library_build(
     cargo_args: &[String],
     fallback_toolchain: Option<&str>,
@@ -120,6 +132,13 @@ pub(crate) fn publish_plain_libraries_as_suffixed(profile_dir: &Path, toolchain:
             continue;
         };
         let dest = profile_dir.join(suffixed_library_filename(lib_name, toolchain));
+        // soldr#5656: never publish a symbol-less stub dylib into the
+        // toolchain-suffixed path that `cargo-dylint` loads.
+        if let Err(err) = crate::core::ValidatedDylintLibrary::validate(&source) {
+            eprintln!("soldr-dylint: refusing to publish invalid Dylint library ({err})");
+            let _ = std::fs::remove_file(&dest);
+            continue;
+        }
         if files_equal(&source, &dest) {
             continue;
         }

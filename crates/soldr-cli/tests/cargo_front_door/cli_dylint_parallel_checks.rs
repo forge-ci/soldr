@@ -38,6 +38,15 @@ fn checkout(root: &Path, name: &str, source: &str) -> PathBuf {
     )
     .expect("write lint manifest");
     fs::write(lint.join("src/lib.rs"), source).expect("write lint source");
+    // soldr#5656: dylint_library_store_handoff validates every published cdylib
+    // with `ValidatedDylintLibrary` before publishing & releasing the store lock,
+    // so the fake `cargo-dylint` must copy a real ELF cdylib exporting
+    // `dylint_version` (distinguished per pass via its payload bytes).
+    fs::write(
+        lint.join("built.so"),
+        soldr_core::test_util::synthetic_elf_cdylib(true, source.as_bytes()),
+    )
+    .expect("write synthetic lint cdylib");
     project
 }
 
@@ -69,7 +78,7 @@ case "$1" in
     done
     [ -e "@ROOT@/$peer.checking" ] && echo overlap > "@ROOT@/$name.result" || echo alone > "@ROOT@/$name.result"
     library=${DYLINT_LIBS#*\"}
-    cat "${library%%\"*}" > "@ROOT@/$name.loaded"
+    cp "${library%%\"*}" "@ROOT@/$name.loaded"
     ;;
 esac
 "#
@@ -87,7 +96,7 @@ case "$1 $2" in
 esac
 release="$PWD/target/dylint/libraries/one/release"
 mkdir -p "$release"
-cp "$PWD/lints/one/src/lib.rs" "$release/.staged.$$"
+cp "$PWD/lints/one/built.so" "$release/.staged.$$"
 mv "$release/.staged.$$" "$release/@LINT@"
 DYLINT_LIBS="[\"$release/@LINT@\"]" cargo check --workspace
 "#
@@ -189,9 +198,13 @@ fn checks_sharing_a_library_store_overlap_and_load_their_own_build() {
             "overlap\n",
             "pass {name} ran its whole check while the other pass was locked out"
         );
+        let expected_lib = soldr_core::test_util::synthetic_elf_cdylib(
+            true,
+            format!("// lint of {name}\n").as_bytes(),
+        );
         assert_eq!(
-            read(&format!("{name}.loaded")),
-            format!("// lint of {name}\n"),
+            fs::read(root.join(format!("{name}.loaded"))).expect("read loaded library"),
+            expected_lib,
             "pass {name} loaded a library another pass built"
         );
     }

@@ -80,15 +80,13 @@ pub(super) fn seed_store(
     candidates.sort_by(|a, b| b.cmp(a));
     for (_, _, source) in candidates {
         // Never snapshot a live build writer. This is deliberately nonblocking.
-        let lock_path = source.join(&toolchain).join("release/.cargo-lock");
-        let Ok(lock) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(lock_path)
-        else {
+        let release_dir = source.join(&toolchain).join("release");
+        if !crate::cache_lib::cargo_lock::dir_has_any_cargo_lock(&release_dir) {
             continue;
-        };
-        let Ok(_lock_guard) = kernal_api::platform::fs::try_lock_exclusive(&lock) else {
+        }
+        let Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_lock_guard)) =
+            crate::cache_lib::cargo_lock::probe_dir_shallow(&release_dir)
+        else {
             continue;
         };
         let staging = kernal_api::fs::TemporaryDirectory::in_directory(root, ".seed-")?;
@@ -124,10 +122,9 @@ fn copy_tree(
         // state cannot be reused. Links must stay inside the source store.
         if matches!(
             name.to_str(),
-            Some(
-                ".soldr-links" | ".soldr-libraries" | ".last-used" | ".cargo-lock" | "incremental"
-            )
-        ) {
+            Some(".soldr-links" | ".soldr-libraries" | ".last-used" | "incremental")
+        ) || crate::cache_lib::cargo_lock::is_cargo_lock_file_name(&name).is_some()
+        {
             continue;
         }
         let destination = target.join(name);

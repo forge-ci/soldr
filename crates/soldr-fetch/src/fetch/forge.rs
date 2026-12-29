@@ -49,10 +49,9 @@ fn asset_name(pin: &Pin) -> (String, String) {
 
 fn verify(path: &Path, digest: &str) -> Result<(), SoldrError> {
     if sha256_of(&std::fs::read(path)?) != digest {
-        return Err(SoldrError::Other(format!(
-            "Forge plugin SHA-256 mismatch at {}",
-            path.display()
-        )));
+        return Err(SoldrError::IntegrityVerification {
+            message: format!("Forge plugin SHA-256 mismatch at {}", path.display()),
+        });
     }
     Ok(())
 }
@@ -89,10 +88,12 @@ pub async fn resolve(
         return Ok(None);
     }
     if rows.len() != 1 || rows[0].sha256 != pin.archive {
-        return Err(SoldrError::Other(format!(
-            "expected one verified Forge catalogue entry for {name} with SHA-256 {}",
-            pin.archive
-        )));
+        return Err(SoldrError::Catalogue {
+            message: format!(
+                "expected one verified Forge catalogue entry for {name} with SHA-256 {}",
+                pin.archive
+            ),
+        });
     }
     let path = archive::extract_catalogue_asset_with_pin(
         paths,

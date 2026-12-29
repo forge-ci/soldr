@@ -247,20 +247,42 @@ fn event_prune_stops_between_chunks_for_a_daemon() {
         .expect("io ok")
         .expect("free root");
     let events = crate::cache_lib::events_db(&paths);
-    seed_events(
-        &events,
-        crate::daemon::db_prune::DEFAULT_EVENT_PURGE_CHUNK + 1,
-    );
+    let total = crate::daemon::db_prune::DEFAULT_EVENT_PURGE_CHUNK + 1;
+    seed_events(&events, total);
     let arriving = paths.clone();
     let mut waiting = None;
-    crate::daemon::test_point::with(
+    let chunks_seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let chunks_seen_hook = std::sync::Arc::clone(&chunks_seen);
+    let removed = crate::daemon::test_point::with(
         move |point| {
             if point == "event_chunk" {
+                chunks_seen_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&arriving);
             }
             let _ = &waiting;
         },
         || prune_events_older_than(owner.state_db_proof(), &paths, &events, 1_000).expect("prune"),
     );
-    assert_eq!(event_count(&events), 1);
+    // One bounded tick deletes at least one sub-chunk and at most one full chunk
+    // (it may yield early when DEFAULT_IDLE_PURGE_BUDGET elapses under CPU load),
+    // then stops before starting a second chunk once a daemon announces waiting.
+    assert_eq!(
+        chunks_seen.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "prune must stop after the first chunk once a daemon is waiting"
+    );
+    let sub_chunk = crate::daemon::db_prune::DEFAULT_EVENT_SUB_CHUNK as u64;
+    let max_chunk = crate::daemon::db_prune::DEFAULT_EVENT_PURGE_CHUNK as u64;
+    assert!(
+        (sub_chunk..=max_chunk).contains(&removed),
+        "expected first chunk to remove between {sub_chunk} and {max_chunk} rows, got {removed}"
+    );
+    assert_eq!(
+        removed % sub_chunk,
+        0,
+        "expected sub-chunk multiple removed before stopping, got {removed}"
+    );
+    let remaining = event_count(&events);
+    assert_eq!(remaining, (total as u64 - removed) as i64);
+    assert!(remaining >= 1);
 }

@@ -637,12 +637,22 @@ where
             origin_url_normalized,
             branch_lineage,
         } => {
-            let key = CookKey {
+            let key = match CookKey::from_wire_fields(
                 recipe_hash,
-                target_triple: soldr_core::core::TargetSpec::from_stored(&target_triple),
-                profile,
-                channel,
-                rustc_version,
+                &target_triple,
+                &profile,
+                &channel,
+                &rustc_version,
+            ) {
+                Ok(key) => key,
+                Err(error) => {
+                    let _ = write_frame_async(
+                        &mut stream,
+                        &Response::Error(format!("invalid cook lookup key: {error}")),
+                    )
+                    .await;
+                    return Ok(());
+                }
             };
             // One pooled WAL `cook.sqlite3` handle serves the exact ->
             // fallback -> drift queries (soldr#5149), and never contends with
@@ -735,12 +745,22 @@ where
             compile_duration_ms,
             save_elapsed_ms,
         } => {
-            let key = CookKey {
+            let key = match CookKey::from_wire_fields(
                 recipe_hash,
-                target_triple: soldr_core::core::TargetSpec::from_stored(&target_triple),
-                profile,
-                channel,
-                rustc_version,
+                &target_triple,
+                &profile,
+                &channel,
+                &rustc_version,
+            ) {
+                Ok(key) => key,
+                Err(error) => {
+                    let _ = write_frame_async(
+                        &mut stream,
+                        &Response::Error(format!("invalid cook record key: {error}")),
+                    )
+                    .await;
+                    return Ok(());
+                }
             };
             let now_ms = next_cook_unix_ms();
             let entry = CookEntry {

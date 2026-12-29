@@ -704,3 +704,40 @@ fn crash_orphaned_retiring_variant_dirs_are_reaped_inside_surviving_closure() {
         "cargo-locked .retiring-* must survive"
     );
 }
+
+#[test]
+fn held_build_and_artifact_locks_protect_dylint_library_closures_without_target_lock() {
+    for kind in [
+        cargo_lock::CargoLockKind::BuildLock,
+        cargo_lock::CargoLockKind::ArtifactLock,
+    ] {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("owned"));
+        let now = SystemTime::UNIX_EPOCH + 100 * DAY;
+
+        let closure_name = "nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245540";
+        let closure = make_closure(&paths.root, closure_name, now - 10 * DAY);
+        let lock_path = closure.join("release").join(kind.file_name());
+        fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        fs::write(&lock_path, b"").unwrap();
+        age_tree(&closure, now - 10 * DAY);
+
+        let guard = try_lock_exclusive_owned(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap(),
+        )
+        .unwrap();
+
+        let report = sweep_default(&paths, now);
+        assert_eq!(report.removed, 0, "{kind}: {report:?}");
+        assert!(closure.is_dir(), "held {kind} must protect dylint closure");
+
+        drop(guard);
+        let after = sweep_default(&paths, now);
+        assert_eq!(after.removed, 1, "{kind}: {after:?}");
+        assert!(!closure.exists(), "unlocked {kind} closure must be evicted");
+    }
+}

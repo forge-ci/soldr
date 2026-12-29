@@ -136,22 +136,88 @@ impl WalReadWriteConn {
 /// Default busy timeout for correctness-critical read-write databases.
 pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Typed classification of [`rusqlite::Error`] driven by [`rusqlite::ErrorCode`]
+/// rather than fragile English message substring checks (soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqliteErrorKind {
+    /// Write or lock contention (`SQLITE_BUSY` / `SQLITE_LOCKED`).
+    Busy,
+    /// On-disk database or WAL corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB`,
+    /// or `SQLITE_ERROR` reporting a malformed database schema).
+    Corrupt,
+    /// Concurrent idempotent DDL race where another connection already added
+    /// the column (`SQLITE_ERROR` with SQLite's `duplicate column name:` diagnostic).
+    DuplicateColumn,
+    /// Any other SQLite failure.
+    Other,
+}
+
+/// Classify a [`rusqlite::Error`] by its structured [`rusqlite::ErrorCode`]
+/// (and `extended_code` where SQLite uses generic `SQLITE_ERROR` for schema
+/// diagnostics) (soldr#5753).
+pub fn classify_sqlite_error(error: &rusqlite::Error) -> SqliteErrorKind {
+    let rusqlite::Error::SqliteFailure(code, message) = error else {
+        return SqliteErrorKind::Other;
+    };
+    match code.code {
+        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked => {
+            SqliteErrorKind::Busy
+        }
+        rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase => {
+            SqliteErrorKind::Corrupt
+        }
+        rusqlite::ErrorCode::Unknown if code.extended_code == rusqlite::ffi::SQLITE_ERROR => {
+            let Some(msg) = message.as_deref() else {
+                return SqliteErrorKind::Other;
+            };
+            let lower = msg.to_ascii_lowercase();
+            if lower.starts_with("duplicate column name:") {
+                SqliteErrorKind::DuplicateColumn
+            } else if lower.starts_with("malformed database schema") {
+                SqliteErrorKind::Corrupt
+            } else {
+                SqliteErrorKind::Other
+            }
+        }
+        rusqlite::ErrorCode::InternalMalfunction
+        | rusqlite::ErrorCode::PermissionDenied
+        | rusqlite::ErrorCode::OperationAborted
+        | rusqlite::ErrorCode::OutOfMemory
+        | rusqlite::ErrorCode::ReadOnly
+        | rusqlite::ErrorCode::OperationInterrupted
+        | rusqlite::ErrorCode::SystemIoFailure
+        | rusqlite::ErrorCode::NotFound
+        | rusqlite::ErrorCode::DiskFull
+        | rusqlite::ErrorCode::CannotOpen
+        | rusqlite::ErrorCode::FileLockingProtocolFailed
+        | rusqlite::ErrorCode::SchemaChanged
+        | rusqlite::ErrorCode::TooBig
+        | rusqlite::ErrorCode::ConstraintViolation
+        | rusqlite::ErrorCode::TypeMismatch
+        | rusqlite::ErrorCode::ApiMisuse
+        | rusqlite::ErrorCode::NoLargeFileSupport
+        | rusqlite::ErrorCode::AuthorizationForStatementDenied
+        | rusqlite::ErrorCode::ParameterOutOfRange
+        | rusqlite::ErrorCode::Unknown
+        | _ => SqliteErrorKind::Other,
+    }
+}
+
 /// True for the two `rusqlite::Error` shapes SQLite uses for write
 /// contention: busy — which covers both a timed-out wait (extended code 5)
 /// and the instant WAL snapshot conflict (517) that never waits at all —
 /// and locked (a same-connection conflict, e.g. a table locked by an open
 /// statement).
 ///
-/// The single busy-detection implementation for this codebase (soldr#3290).
+/// The single busy-detection implementation for this codebase (soldr#3290, soldr#5753).
 pub fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(code, _)
-            if matches!(
-                code.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
-    )
+    classify_sqlite_error(error) == SqliteErrorKind::Busy
+}
+
+/// True when `error` is SQLite's idempotent `ALTER TABLE ... ADD COLUMN`
+/// race where a concurrent opener already added the column (soldr#5753).
+pub fn is_duplicate_column(error: &rusqlite::Error) -> bool {
+    classify_sqlite_error(error) == SqliteErrorKind::DuplicateColumn
 }
 
 /// `error.to_string()` plus, for a `SqliteFailure`, the numeric SQLite
@@ -175,35 +241,53 @@ pub fn describe_sqlite_error(error: &rusqlite::Error) -> String {
 }
 
 /// True when `error` indicates SQLite on-disk or WAL corruption rather than
-/// lock contention, permissions, or disk-full I/O errors (soldr#5084).
+/// lock contention, permissions, or disk-full I/O errors (soldr#5084, soldr#5753).
 pub fn is_corruption(error: &rusqlite::Error) -> bool {
-    let rusqlite::Error::SqliteFailure(code, message) = error else {
-        return false;
-    };
-    if matches!(
-        code.code,
-        rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-    ) {
-        return true;
+    classify_sqlite_error(error) == SqliteErrorKind::Corrupt
+}
+
+/// Typed [`std::io::Error`] payload preserving the underlying
+/// [`rusqlite::Error`] (and its [`rusqlite::ErrorCode`]) across `io::Result`
+/// boundaries while rendering the [`describe_sqlite_error`] display text
+/// (soldr#5753).
+#[derive(Debug)]
+pub struct SqliteIoError(pub rusqlite::Error);
+
+impl std::fmt::Display for SqliteIoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sqlite: {}", describe_sqlite_error(&self.0))
     }
-    if matches!(
-        code.code,
-        rusqlite::ErrorCode::DatabaseBusy
-            | rusqlite::ErrorCode::DatabaseLocked
-            | rusqlite::ErrorCode::PermissionDenied
-            | rusqlite::ErrorCode::ReadOnly
-            | rusqlite::ErrorCode::DiskFull
-            | rusqlite::ErrorCode::SystemIoFailure
-    ) {
-        return false;
+}
+
+impl std::error::Error for SqliteIoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
     }
-    let Some(msg) = message.as_deref() else {
-        return false;
-    };
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("database disk image is malformed")
-        || lower.contains("file is not a database")
-        || lower.contains("malformed database schema")
+}
+
+/// Wrap `error` as a [`std::io::Error`] without discarding its typed
+/// [`rusqlite::ErrorCode`].
+pub fn into_io_error(error: rusqlite::Error) -> std::io::Error {
+    std::io::Error::other(SqliteIoError(error))
+}
+
+/// Extract and classify a [`rusqlite::Error`] carried inside a
+/// [`std::io::Error`] created by [`into_io_error`] (or wrapping
+/// `rusqlite::Error` directly).
+pub fn classify_io_error(error: &std::io::Error) -> Option<SqliteErrorKind> {
+    let inner = error.get_ref()?;
+    if let Some(wrapped) = inner.downcast_ref::<SqliteIoError>() {
+        return Some(classify_sqlite_error(&wrapped.0));
+    }
+    if let Some(raw) = inner.downcast_ref::<rusqlite::Error>() {
+        return Some(classify_sqlite_error(raw));
+    }
+    None
+}
+
+/// True when `error` wraps a `SQLITE_BUSY` or `SQLITE_LOCKED` failure.
+pub fn is_busy_io(error: &std::io::Error) -> bool {
+    classify_io_error(error) == Some(SqliteErrorKind::Busy)
 }
 
 /// Fast lock-free pseudo-random jitter in `[base / 2, base]` to break lockstep
@@ -783,5 +867,83 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM kv WHERE k = 'keep'", [], |r| r.get(0))
             .expect("verify intact row");
         assert_eq!(kept, 1, "original database must remain intact");
+    }
+
+    #[test]
+    fn classify_sqlite_error_handles_busy_corrupt_duplicate_column_and_io_wrapper() {
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("custom non-english text".into()),
+        );
+        let locked = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
+            None,
+        );
+        let corrupt = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        );
+        let notadb = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        );
+        let malformed_schema = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some("malformed database schema (t) - near \"bogus\"".into()),
+        );
+        let unrelated_sql_err = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some("no such table: missing".into()),
+        );
+
+        assert_eq!(classify_sqlite_error(&busy), SqliteErrorKind::Busy);
+        assert_eq!(classify_sqlite_error(&locked), SqliteErrorKind::Busy);
+        assert_eq!(classify_sqlite_error(&corrupt), SqliteErrorKind::Corrupt);
+        assert_eq!(classify_sqlite_error(&notadb), SqliteErrorKind::Corrupt);
+        assert_eq!(
+            classify_sqlite_error(&malformed_schema),
+            SqliteErrorKind::Corrupt
+        );
+        assert_eq!(
+            classify_sqlite_error(&unrelated_sql_err),
+            SqliteErrorKind::Other
+        );
+        assert_eq!(
+            classify_sqlite_error(&rusqlite::Error::QueryReturnedNoRows),
+            SqliteErrorKind::Other
+        );
+
+        // Live SQLite duplicate-column DDL error is classified via SQLITE_ERROR.
+        let mem = open_in_memory_with_setup(|conn| {
+            conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, extra INTEGER);")
+        })
+        .expect("in-memory db");
+        let dup_err = mem
+            .execute_batch("ALTER TABLE t ADD COLUMN extra INTEGER;")
+            .expect_err("duplicate column must fail");
+        assert!(
+            is_duplicate_column(&dup_err),
+            "expected DuplicateColumn for live ALTER TABLE, got: {dup_err:?}"
+        );
+        assert!(!is_busy(&dup_err));
+        assert!(!is_corruption(&dup_err));
+
+        // Typed std::io::Error wrapper preserves ErrorCode without string sniffing.
+        let wrapped_busy = into_io_error(busy);
+        assert!(is_busy_io(&wrapped_busy));
+        assert_eq!(
+            classify_io_error(&wrapped_busy),
+            Some(SqliteErrorKind::Busy)
+        );
+        let wrapped_corrupt = into_io_error(corrupt);
+        assert!(!is_busy_io(&wrapped_corrupt));
+        assert_eq!(
+            classify_io_error(&wrapped_corrupt),
+            Some(SqliteErrorKind::Corrupt)
+        );
+        // Untyped string io::Error must NOT match via English text sniffing.
+        let untyped = std::io::Error::other("database is locked");
+        assert!(!is_busy_io(&untyped));
+        assert_eq!(classify_io_error(&untyped), None);
     }
 }

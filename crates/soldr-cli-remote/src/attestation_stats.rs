@@ -308,7 +308,7 @@ fn open(path: &Path) -> rusqlite::Result<crate::cache_lib::sqlite_open::WalReadW
                 let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
                 if let Err(error) = database.execute(&sql, []) {
                     // A concurrent opener may have added it since we looked.
-                    if !error.to_string().contains("duplicate column name") {
+                    if !crate::cache_lib::sqlite_open::is_duplicate_column(&error) {
                         return Err(error);
                     }
                 }

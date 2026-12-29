@@ -55,7 +55,10 @@ fn hydrate_rustc_version_success_forwards_and_logs_stderr() {
     let log = temp.path().join("small-tools.jsonl");
     let mut warn = Vec::new();
     let version = rustc_version_for_hydrate_with(&rustc, &mut warn, Some(log.clone()));
-    assert_eq!(version.as_deref(), Some("rustc 9.9.9"));
+    assert_eq!(
+        version.as_ref().map(RustcVersionLine::as_str),
+        Some("rustc 9.9.9")
+    );
     let warn = String::from_utf8(warn).unwrap();
     assert!(warn.contains("-V: MARKER_HYDRATE_OK"), "{warn}");
     let logged = std::fs::read_to_string(&log).unwrap();

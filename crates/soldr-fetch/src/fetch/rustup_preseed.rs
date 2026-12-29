@@ -146,10 +146,12 @@ async fn seed_one(
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
     let actual_sha =
         Sha256Hex::parse_ascii_case_insensitive(downloaded.sha256()).map_err(|_| {
-            SoldrError::Other(format!(
-                "downloaded archive produced malformed sha256 `{}`",
-                downloaded.sha256()
-            ))
+            SoldrError::IntegrityVerification {
+                message: format!(
+                    "downloaded archive produced malformed sha256 `{}`",
+                    downloaded.sha256()
+                ),
+            }
         })?;
     let verified = VerifiedArchive::from_verified_digest(
         downloaded.path().to_path_buf(),

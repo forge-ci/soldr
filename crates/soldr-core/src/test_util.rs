@@ -199,6 +199,190 @@ impl Drop for ScopedEnv {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Synthetic ELF / Mach-O / PE cdylib fixtures for Dylint library tests
+// (soldr#5656).
+// ---------------------------------------------------------------------------
+
+/// Build a minimal valid 64-bit little-endian ELF shared library that either
+/// exports `dylint_version` (`export_dylint_version = true`) or is a
+/// symbol-less stub (`export_dylint_version = false`), with optional trailing
+/// payload bytes (for distinct content-hash or size tests).
+#[must_use]
+pub fn synthetic_elf_cdylib(export_dylint_version: bool, extra_payload: &[u8]) -> Vec<u8> {
+    let ehsize = 64usize;
+    let shentsize = 64usize;
+    let shnum = 3usize; // null, .dynsym, .dynstr
+    let shoff = ehsize;
+    let dynsym_off = shoff + shnum * shentsize;
+    let sym_count = if export_dylint_version {
+        2usize
+    } else {
+        1usize
+    };
+    let dynsym_size = sym_count * 24;
+    let dynstr_off = dynsym_off + dynsym_size;
+    let dynstr: &[u8] = if export_dylint_version {
+        b"\0dylint_version\0"
+    } else {
+        b"\0"
+    };
+
+    let mut out = Vec::with_capacity(dynstr_off + dynstr.len() + extra_payload.len());
+    out.extend_from_slice(b"\x7fELF");
+    out.extend_from_slice(&[2, 1, 1, 0]); // 64-bit, LE, version 1
+    out.resize(16, 0);
+    out.extend_from_slice(&3u16.to_le_bytes()); // ET_DYN
+    out.extend_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    out.extend_from_slice(&1u32.to_le_bytes()); // e_version
+    out.extend_from_slice(&0u64.to_le_bytes()); // e_entry
+    out.extend_from_slice(&0u64.to_le_bytes()); // e_phoff
+    out.extend_from_slice(&(shoff as u64).to_le_bytes()); // e_shoff
+    out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+    out.extend_from_slice(&(ehsize as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // e_phentsize
+    out.extend_from_slice(&0u16.to_le_bytes()); // e_phnum
+    out.extend_from_slice(&(shentsize as u16).to_le_bytes());
+    out.extend_from_slice(&(shnum as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // e_shstrndx
+    debug_assert_eq!(out.len(), ehsize);
+
+    // Section 0: SHT_NULL
+    out.resize(out.len() + shentsize, 0);
+
+    // Section 1: SHT_DYNSYM (type 11), sh_link = 2 (.dynstr)
+    let mut dynsym_shdr = [0u8; 64];
+    dynsym_shdr[4..8].copy_from_slice(&11u32.to_le_bytes());
+    dynsym_shdr[24..32].copy_from_slice(&(dynsym_off as u64).to_le_bytes());
+    dynsym_shdr[32..40].copy_from_slice(&(dynsym_size as u64).to_le_bytes());
+    dynsym_shdr[40..44].copy_from_slice(&2u32.to_le_bytes());
+    dynsym_shdr[56..64].copy_from_slice(&24u64.to_le_bytes());
+    out.extend_from_slice(&dynsym_shdr);
+
+    // Section 2: SHT_STRTAB (type 3)
+    let mut dynstr_shdr = [0u8; 64];
+    dynstr_shdr[4..8].copy_from_slice(&3u32.to_le_bytes());
+    dynstr_shdr[24..32].copy_from_slice(&(dynstr_off as u64).to_le_bytes());
+    dynstr_shdr[32..40].copy_from_slice(&(dynstr.len() as u64).to_le_bytes());
+    out.extend_from_slice(&dynstr_shdr);
+    debug_assert_eq!(out.len(), dynsym_off);
+
+    // Symbol 0: STN_UNDEF
+    out.resize(out.len() + 24, 0);
+    if export_dylint_version {
+        let mut sym = [0u8; 24];
+        sym[0..4].copy_from_slice(&1u32.to_le_bytes()); // st_name -> "dylint_version"
+        sym[4] = (1 << 4) | 2; // STB_GLOBAL | STT_FUNC
+        sym[6..8].copy_from_slice(&1u16.to_le_bytes()); // defined in section 1
+        out.extend_from_slice(&sym);
+    }
+    debug_assert_eq!(out.len(), dynstr_off);
+    out.extend_from_slice(dynstr);
+    out.extend_from_slice(extra_payload);
+    out
+}
+
+/// Build a minimal valid 64-bit little-endian Mach-O dylib that either exports
+/// `_dylint_version` (`export_dylint_version = true`) or is a symbol-less stub
+/// (`export_dylint_version = false`, matching `nm -gU` empty from soldr#5656).
+#[must_use]
+pub fn synthetic_macho_cdylib(export_dylint_version: bool, extra_payload: &[u8]) -> Vec<u8> {
+    let header_len = 32usize;
+    let lc_symtab_len = 24usize;
+    let symoff = header_len + lc_symtab_len;
+    let nsyms = if export_dylint_version { 1u32 } else { 0u32 };
+    let stroff = symoff + (nsyms as usize) * 16;
+    let strtab: &[u8] = if export_dylint_version {
+        b"\0_dylint_version\0"
+    } else {
+        b"\0"
+    };
+
+    let mut out = Vec::with_capacity(stroff + strtab.len() + extra_payload.len());
+    out.extend_from_slice(&0xfeed_facfu32.to_le_bytes()); // MH_MAGIC_64
+    out.extend_from_slice(&0x0100_000cu32.to_le_bytes()); // CPU_TYPE_ARM64
+    out.extend_from_slice(&0u32.to_le_bytes()); // cpusubtype
+    out.extend_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+    out.extend_from_slice(&1u32.to_le_bytes()); // ncmds
+    out.extend_from_slice(&(lc_symtab_len as u32).to_le_bytes()); // sizeofcmds
+    out.extend_from_slice(&0u32.to_le_bytes()); // flags
+    out.extend_from_slice(&0u32.to_le_bytes()); // reserved
+    debug_assert_eq!(out.len(), header_len);
+
+    // LC_SYMTAB (0x2)
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(lc_symtab_len as u32).to_le_bytes());
+    out.extend_from_slice(&(symoff as u32).to_le_bytes());
+    out.extend_from_slice(&nsyms.to_le_bytes());
+    out.extend_from_slice(&(stroff as u32).to_le_bytes());
+    out.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+    debug_assert_eq!(out.len(), symoff);
+
+    if export_dylint_version {
+        out.extend_from_slice(&1u32.to_le_bytes()); // n_strx -> "_dylint_version"
+        out.push(0x0f); // N_SECT | N_EXT
+        out.push(1); // n_sect = 1
+        out.extend_from_slice(&0u16.to_le_bytes()); // n_desc
+        out.extend_from_slice(&0x1000u64.to_le_bytes()); // n_value
+    }
+    debug_assert_eq!(out.len(), stroff);
+    out.extend_from_slice(strtab);
+    out.extend_from_slice(extra_payload);
+    out
+}
+
+/// Build a minimal valid PE32+ DLL that either exports `dylint_version`
+/// (`export_dylint_version = true`) or has an empty export table
+/// (`export_dylint_version = false`).
+#[must_use]
+pub fn synthetic_pe_cdylib(export_dylint_version: bool, extra_payload: &[u8]) -> Vec<u8> {
+    let pe_off = 0x40usize;
+    let opt_size = 120usize; // PE32+ optional header with 1 data directory entry
+    let sec_off = pe_off + 4 + 20 + opt_size;
+    let edata_file_off = 0x200usize;
+    let edata_rva = 0x1000u32;
+    let edata_size = 0x100u32;
+
+    let mut out = vec![0u8; edata_file_off + (edata_size as usize) + extra_payload.len()];
+    out[0..2].copy_from_slice(b"MZ");
+    out[0x3c..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+    out[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+
+    let coff = pe_off + 4;
+    out[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
+    out[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections
+    out[coff + 16..coff + 18].copy_from_slice(&(opt_size as u16).to_le_bytes());
+
+    let opt = coff + 20;
+    out[opt..opt + 2].copy_from_slice(&0x020bu16.to_le_bytes()); // PE32+
+    out[opt + 108..opt + 112].copy_from_slice(&1u32.to_le_bytes()); // NumberOfRvaAndSizes
+    if export_dylint_version {
+        out[opt + 112..opt + 116].copy_from_slice(&edata_rva.to_le_bytes());
+        out[opt + 116..opt + 120].copy_from_slice(&edata_size.to_le_bytes());
+    }
+
+    // Section 0: .edata
+    out[sec_off..sec_off + 6].copy_from_slice(b".edata");
+    out[sec_off + 8..sec_off + 12].copy_from_slice(&edata_size.to_le_bytes());
+    out[sec_off + 12..sec_off + 16].copy_from_slice(&edata_rva.to_le_bytes());
+    out[sec_off + 16..sec_off + 20].copy_from_slice(&edata_size.to_le_bytes());
+    out[sec_off + 20..sec_off + 24].copy_from_slice(&(edata_file_off as u32).to_le_bytes());
+
+    if export_dylint_version {
+        let names_rva = edata_rva + 40;
+        let name_str_rva = edata_rva + 44;
+        out[edata_file_off + 24..edata_file_off + 28].copy_from_slice(&1u32.to_le_bytes());
+        out[edata_file_off + 32..edata_file_off + 36].copy_from_slice(&names_rva.to_le_bytes());
+        out[edata_file_off + 40..edata_file_off + 44].copy_from_slice(&name_str_rva.to_le_bytes());
+        let sym = b"dylint_version\0";
+        out[edata_file_off + 44..edata_file_off + 44 + sym.len()].copy_from_slice(sym);
+    }
+
+    let tail = edata_file_off + (edata_size as usize);
+    out[tail..tail + extra_payload.len()].copy_from_slice(extra_payload);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

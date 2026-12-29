@@ -406,7 +406,9 @@ pub fn select_from_file(all: &[AssetSpec], body: &str) -> Result<Vec<AssetSpec>,
         Ok(list) => list,
         Err(_) => {
             serde_json::from_str::<Wrapped>(body)
-                .map_err(|e| SoldrError::Other(format!("toolchain assets file: {e}")))?
+                .map_err(|e| SoldrError::InvalidConfiguration {
+                    message: format!("toolchain assets file: {e}"),
+                })?
                 .assets
         }
     };
@@ -417,10 +419,12 @@ pub fn select_from_file(all: &[AssetSpec], body: &str) -> Result<Vec<AssetSpec>,
             Some(spec) if !out.contains(spec) => out.push(spec.clone()),
             Some(_) => {}
             None => {
-                return Err(SoldrError::Other(format!(
-                    "toolchain assets file names {} {} (target {:?}), which is not in soldr's asset list",
-                    want.asset, want.version, want.target
-                )))
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "toolchain assets file names {} {} (target {:?}), which is not in soldr's asset list",
+                        want.asset, want.version, want.target
+                    ),
+                })
             }
         }
     }
@@ -429,11 +433,11 @@ pub fn select_from_file(all: &[AssetSpec], body: &str) -> Result<Vec<AssetSpec>,
 
 async fn install_one(paths: &SoldrPaths, spec: &AssetSpec) -> Result<(), SoldrError> {
     let target = spec.target.as_deref().unwrap_or(HOST_TRIPLE);
-    let kind = AssetKind::parse(&spec.asset).ok_or_else(|| {
-        SoldrError::Other(format!(
+    let kind = AssetKind::parse(&spec.asset).ok_or_else(|| SoldrError::InvalidConfiguration {
+        message: format!(
             "toolchain materialize: no installer for asset `{}`",
             spec.asset
-        ))
+        ),
     })?;
     match kind {
         AssetKind::Llvm => super::llvm::ensure_llvm_toolchain(paths).await.map(drop),
@@ -505,9 +509,9 @@ pub async fn materialize(
     specs: &[AssetSpec],
 ) -> Result<Vec<MaterializedAsset>, SoldrError> {
     if crate::core::toolchain_lower().is_some() {
-        return Err(SoldrError::Other(
-            "toolchain materialize: unset SOLDR_TOOLCHAIN_LOWER; a lower hit is used in place and nothing would be installed".into(),
-        ));
+        return Err(SoldrError::InvalidConfiguration {
+            message: "toolchain materialize: unset SOLDR_TOOLCHAIN_LOWER; a lower hit is used in place and nothing would be installed".into(),
+        });
     }
     for key in [
         crate::core::EnvKey::SoldrLlvmDir,
@@ -518,9 +522,11 @@ pub async fn materialize(
     ] {
         if key.get_os().is_some_and(|value| !value.is_empty()) {
             let var = key.name();
-            return Err(SoldrError::Other(format!(
-                "toolchain materialize: unset {var}; it redirects an asset away from the staging root"
-            )));
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "toolchain materialize: unset {var}; it redirects an asset away from the staging root"
+                ),
+            });
         }
     }
     std::fs::create_dir_all(root)?;
@@ -530,12 +536,14 @@ pub async fn materialize(
         install_one(&paths, spec).await?;
         let stamp = root.join(&spec.install_rel_path).join(&spec.stamp);
         if !stamp.is_file() {
-            return Err(SoldrError::Other(format!(
-                "toolchain materialize: {} {} installed but {} is missing",
-                spec.asset,
-                spec.version,
-                stamp.display()
-            )));
+            return Err(SoldrError::ToolchainInstall {
+                message: format!(
+                    "toolchain materialize: {} {} installed but {} is missing",
+                    spec.asset,
+                    spec.version,
+                    stamp.display()
+                ),
+            });
         }
         done.push(MaterializedAsset {
             asset: spec.asset.clone(),

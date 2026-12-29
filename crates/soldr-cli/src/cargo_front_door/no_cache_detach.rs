@@ -351,7 +351,7 @@ fn acquire_build_locks(
                     pending.push(child);
                 }
             } else if kind == ContextPathKind::RegularFile
-                && name == std::ffi::OsStr::new(".cargo-lock")
+                && crate::cache_lib::cargo_lock::is_cargo_lock_file_name(&name).is_some()
             {
                 lock_paths.push(directory.relative_path.join(name));
             }

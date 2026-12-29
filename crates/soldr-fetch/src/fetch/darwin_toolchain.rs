@@ -46,9 +46,12 @@ fn select_units(
     ].iter().map(|asset| {
         index.lookup("zackees", "soldr-toolchain", "assets", asset)
             .filter(|e| e.source_path.as_deref() == Some(asset.as_str()))
-            .cloned().ok_or_else(|| SoldrError::Other(format!(
-                "Darwin Swift requires verified catalogue unit {asset}; missing or mismatched identity (Refs #4165)"
-            )))
+            .cloned()
+            .ok_or_else(|| SoldrError::Catalogue {
+                message: format!(
+                    "Darwin Swift requires verified catalogue unit {asset}; missing or mismatched identity (Refs #4165)"
+                ),
+            })
     }).collect()
 }
 
@@ -255,10 +258,12 @@ async fn ensure_from_index(
             .as_deref()
             != Some(&identity)
         {
-            return Err(SoldrError::Other(format!(
-                "incomplete Darwin toolchain {}; move it aside and retry",
-                root.display()
-            )));
+            return Err(SoldrError::ToolchainInstall {
+                message: format!(
+                    "incomplete Darwin toolchain {}; move it aside and retry",
+                    root.display()
+                ),
+            });
         }
         validate_layout(&root, sdk)?;
         return Ok(result);
@@ -298,8 +303,10 @@ async fn ensure_from_index(
     std::fs::write(staging.path().join("darwin.cmake"), cmake_file(&result))?;
     std::fs::write(
         staging.path().join("toolchain.json"),
-        serde_json::to_vec_pretty(&result)
-            .map_err(|e| SoldrError::Other(format!("Darwin toolchain JSON: {e}")))?,
+        serde_json::to_vec_pretty(&result).map_err(|source| SoldrError::JsonSerialize {
+            context: "Darwin toolchain JSON",
+            source,
+        })?,
     )?;
     // The locked content identity is never replaced: six runner slots can keep
     // using an older closure while a new catalogue identity is being prepared.
@@ -369,27 +376,31 @@ fn validate_layout(root: &Path, sdk_version: &str) -> Result<(), SoldrError> {
     ];
     for file in required_files {
         if !root.join(&file).is_file() {
-            return Err(SoldrError::Other(format!(
-                "Darwin toolchain missing {file}"
-            )));
+            return Err(SoldrError::ToolchainInstall {
+                message: format!("Darwin toolchain missing {file}"),
+            });
         }
     }
     for dir in ["macosx", "shims", "apinotes", "swiftToCxx", "host", "clang"] {
         if !root.join("swift-resources").join(dir).is_dir() {
-            return Err(SoldrError::Other(format!(
-                "Darwin Swift resource missing {dir}"
-            )));
+            return Err(SoldrError::ToolchainInstall {
+                message: format!("Darwin Swift resource missing {dir}"),
+            });
         }
     }
     let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(
         root.join("apple/package/sdk/SDKSettings.json"),
     )?)
-    .map_err(|e| SoldrError::Other(format!("Apple SDKSettings.json: {e}")))?;
+    .map_err(|e| SoldrError::ToolchainInstall {
+        message: format!("Apple SDKSettings.json: {e}"),
+    })?;
     if settings["Version"].as_str() != Some(sdk_version) {
-        return Err(SoldrError::Other(format!(
-            "Apple SDK version mismatch: requested {sdk_version}, SDKSettings.json reports {}",
-            settings["Version"]
-        )));
+        return Err(SoldrError::ToolchainInstall {
+            message: format!(
+                "Apple SDK version mismatch: requested {sdk_version}, SDKSettings.json reports {}",
+                settings["Version"]
+            ),
+        });
     }
     Ok(())
 }

@@ -232,9 +232,9 @@ async fn bootstrap_rustup_at(
     let mut command = tool.install_command();
     let status = run_rustup_init(&mut command, &installer)?;
     if !status.success() {
-        return Err(SoldrError::Other(format!(
-            "bootstrap: rustup-init exited with status {status}"
-        )));
+        return Err(SoldrError::CommandFailed {
+            message: format!("bootstrap: rustup-init exited with status {status}"),
+        });
     }
 
     // rustup-init installs `rustup` (and shims) into `$CARGO_HOME/bin`. Copy
@@ -243,17 +243,19 @@ async fn bootstrap_rustup_at(
     // under `cargo_home` / `rustup_home`.
     let installed = cargo_home.join("bin").join(rustup_filename());
     if !installed.is_file() {
-        return Err(SoldrError::Other(format!(
-            "bootstrap: expected rustup at {} after rustup-init ran but the file is missing",
-            installed.display()
-        )));
+        return Err(SoldrError::ToolchainInstall {
+            message: format!(
+                "bootstrap: expected rustup at {} after rustup-init ran but the file is missing",
+                installed.display()
+            ),
+        });
     }
-    std::fs::copy(&installed, &rustup_path).map_err(|err| {
-        SoldrError::Other(format!(
+    std::fs::copy(&installed, &rustup_path).map_err(|err| SoldrError::ToolchainInstall {
+        message: format!(
             "bootstrap: failed to copy {} -> {}: {err}",
             installed.display(),
             rustup_path.display()
-        ))
+        ),
     })?;
 
     crate::platform::fs::permissions::make_executable(&rustup_path)?;
@@ -593,17 +595,28 @@ where
             let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|e| SoldrError::Other(format!("bootstrap: tokio init failed: {e}")))?;
+                .map_err(|e| SoldrError::ToolchainInstall {
+                    message: format!("bootstrap: tokio init failed: {e}"),
+                })?;
             crate::platform::wait::block_on_for(
                 &runtime,
                 fut,
                 crate::platform::wait::OPERATION_JOIN,
             )
-            .unwrap_or_else(|error| Err(SoldrError::Other(format!("bootstrap: {error}"))))
+            .unwrap_or_else(|error| {
+                Err(SoldrError::CommandTimedOut {
+                    message: format!("bootstrap: {error}"),
+                })
+            })
         })
-        .map_err(|e| SoldrError::Other(format!("bootstrap: spawn thread failed: {e}")))?;
-    crate::platform::wait::join_for(handle, crate::platform::wait::OPERATION_JOIN)
-        .map_err(|_| SoldrError::Other("bootstrap: worker thread panicked or overran".into()))?
+        .map_err(|e| SoldrError::ToolchainInstall {
+            message: format!("bootstrap: spawn thread failed: {e}"),
+        })?;
+    crate::platform::wait::join_for(handle, crate::platform::wait::OPERATION_JOIN).map_err(
+        |_| SoldrError::ToolchainInstall {
+            message: "bootstrap: worker thread panicked or overran".into(),
+        },
+    )?
 }
 
 #[cfg(test)]

@@ -485,70 +485,106 @@ impl AsRef<Path> for WorkspaceRoot {
 }
 
 /// A validated relative path inside a workspace: rejects empty paths, absolute
-/// paths, parent-directory traversal (`..`), and embedded NUL bytes.
+/// paths, parent-directory traversal (`..`), non-UTF-8 bytes, embedded NUL
+/// bytes, and Unix literal backslashes inside a component (soldr#4238,
+/// soldr#5600).
 ///
 /// Portable cache hashers accept `&WorkspaceRelPath` rather than arbitrary
-/// `&Path` so checkout-absolute paths cannot leak into cache keys (soldr#4238).
+/// `&Path` so checkout-absolute paths, lossy UTF-8 replacement collisions, and
+/// `a\b` vs `a/b` ambiguities cannot enter shared cache keys.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WorkspaceRelPath(PathBuf);
+pub struct WorkspaceRelPath {
+    path: PathBuf,
+    portable: String,
+}
 
 impl WorkspaceRelPath {
     /// Parse and validate a workspace-relative path.
     pub fn parse(raw: impl AsRef<Path>) -> Result<Self, ValidationError> {
         let path = raw.as_ref();
-        let display = path.to_string_lossy();
-        if display.is_empty() || display.contains('\0') {
+        // soldr#5600: reject non-UTF-8 inputs rather than silently collapsing
+        // distinct byte sequences into U+FFFD replacement characters.
+        let Some(text) = path.to_str() else {
             return Err(ValidationError::InvalidWorkspaceRelPath(
-                display.into_owned(),
+                path.display().to_string(),
             ));
+        };
+        if text.is_empty() || text.contains('\0') {
+            return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
         }
         if path.is_absolute() {
-            return Err(ValidationError::InvalidWorkspaceRelPath(
-                display.into_owned(),
-            ));
+            return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
         }
         let mut normalized = PathBuf::new();
+        let mut segments: Vec<&str> = Vec::new();
         for component in path.components() {
             match component {
-                Component::Normal(part) => normalized.push(part),
+                Component::Normal(part) => {
+                    let Some(segment) = part.to_str() else {
+                        return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
+                    };
+                    // soldr#5600: on Unix, a filename containing a literal `\`
+                    // is one component (`a\b`), whereas on Windows `\` is a
+                    // separator (`a/b`). Reject literal backslashes inside
+                    // normal components so portable keys are unambiguous.
+                    if segment.contains('\\') {
+                        return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
+                    }
+                    normalized.push(part);
+                    segments.push(segment);
+                }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(ValidationError::InvalidWorkspaceRelPath(
-                        display.into_owned(),
-                    ));
+                    return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
                 }
             }
         }
-        if normalized.as_os_str().is_empty() {
-            return Err(ValidationError::InvalidWorkspaceRelPath(
-                display.into_owned(),
-            ));
+        if segments.is_empty() {
+            return Err(ValidationError::InvalidWorkspaceRelPath(text.to_owned()));
         }
-        Ok(Self(normalized))
+        let portable = segments.join("/");
+        Ok(Self {
+            path: normalized,
+            portable,
+        })
     }
 
     #[must_use]
     pub fn as_path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    /// Exact, non-lossy forward-slash-normalized UTF-8 representation suitable
+    /// for cross-platform cache hashing.
+    #[must_use]
+    pub fn as_portable_str(&self) -> &str {
+        &self.portable
     }
 
     /// Forward-slash-normalized UTF-8 representation suitable for cross-platform
     /// cache hashing.
     #[must_use]
     pub fn to_portable_string(&self) -> String {
-        self.0.to_string_lossy().replace('\\', "/")
+        self.portable.clone()
+    }
+
+    /// Hash this portable relative path with explicit length-prefixed framing.
+    pub fn hash_portable_key(&self, hasher: &mut kernal_api::hash::Sha256Hasher) {
+        let bytes = self.portable.as_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
     }
 }
 
 impl AsRef<Path> for WorkspaceRelPath {
     fn as_ref(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl fmt::Display for WorkspaceRelPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_portable_string())
+        f.write_str(&self.portable)
     }
 }
 
@@ -639,6 +675,21 @@ mod tests {
                 WorkspaceRelPath::parse(bad).is_err(),
                 "{bad:?} must be rejected as WorkspaceRelPath"
             );
+        }
+    }
+
+    #[test]
+    fn workspace_rel_path_rejects_non_utf8_and_literal_backslash() {
+        // soldr#5600: non-UTF-8 Unix filenames must be rejected rather than
+        // colliding through lossy U+FFFD replacement.
+        if let Some(raw_a) = crate::platform::fs::os_string_from_unix_bytes(b"src/\xff.rs") {
+            let raw_b = crate::platform::fs::os_string_from_unix_bytes(b"src/\xfe.rs").unwrap();
+            assert!(WorkspaceRelPath::parse(&raw_a).is_err());
+            assert!(WorkspaceRelPath::parse(&raw_b).is_err());
+
+            // soldr#5600: a Unix filename containing a literal backslash must not
+            // collide with a slash-separated nested path.
+            assert!(WorkspaceRelPath::parse(r"src/a\b.rs").is_err());
         }
     }
 }

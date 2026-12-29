@@ -27,7 +27,9 @@ use super::binstall_template::{render, PkgFmt, Signing, TemplateVars};
 const MAX_SIG_BYTES: u64 = 64 * 1024;
 
 fn sig_err(crate_name: &str, what: impl std::fmt::Display) -> SoldrError {
-    SoldrError::Other(format!("binstall: minisign: {crate_name}: {what}"))
+    SoldrError::IntegrityVerification {
+        message: format!("binstall: minisign: {crate_name}: {what}"),
+    }
 }
 
 /// A parsed, ready-to-check `signing` declaration.

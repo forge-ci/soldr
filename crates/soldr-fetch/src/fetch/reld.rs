@@ -196,16 +196,20 @@ fn reld_bin_from_env() -> Result<Option<PathBuf>, SoldrError> {
     };
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err(SoldrError::Other(format!(
-            "{RELD_BIN_ENV_VAR} must be an absolute path, got {}",
-            path.display()
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "{RELD_BIN_ENV_VAR} must be an absolute path, got {}",
+                path.display()
+            ),
+        });
     }
     if !path.is_file() {
-        return Err(SoldrError::Other(format!(
-            "{RELD_BIN_ENV_VAR} does not name a file: {}",
-            path.display()
-        )));
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "{RELD_BIN_ENV_VAR} does not name a file: {}",
+                path.display()
+            ),
+        });
     }
     Ok(Some(path))
 }

@@ -184,9 +184,9 @@ fn assert_cook_gc_evicts_unpacked_base(
     let key = CookKey {
         recipe_hash: [0x11; 32],
         target_triple: soldr_cli::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
-        profile: "dev".into(),
-        channel: "stable".into(),
-        rustc_version: "rustc 1.0.0".into(),
+        profile: soldr_core::cargo_args::CargoProfile::Dev,
+        channel: Some(soldr_cli::core::ToolchainChannel::parse("stable").unwrap()),
+        rustc_version: soldr_cli::core::RustcVersionLine::parse("rustc 1.0.0").unwrap(),
     };
     let entry = CookEntry {
         sha256,

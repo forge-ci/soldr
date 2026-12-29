@@ -435,12 +435,12 @@ async fn fetch_managed_sdk(
     let source_path = selection.version.source_path(selection.shape);
     let entry = catalogue_entry_for_source_path(&source_path)
         .await
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!(
                 "Apple SDK {}/{} not found in the soldr-toolchain catalogue. Expected URL: {url}",
                 selection.version,
                 selection.shape.catalogue_slug()
-            ))
+            ),
         })?;
     let resolved_url = manifest_lookup::resolved_download_label(&entry);
 

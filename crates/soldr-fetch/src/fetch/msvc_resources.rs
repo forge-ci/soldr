@@ -38,10 +38,10 @@ fn select_unit(index: &ManifestIndex) -> Result<ManifestEntry, SoldrError> {
         .lookup("zackees", "soldr-toolchain", "assets", &asset)
         .filter(|entry| entry.source_path.as_deref() == Some(asset.as_str()))
         .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::Catalogue {
+            message: format!(
                 "MSVC requires verified catalogue unit {asset}; missing or mismatched identity (Refs #4167)"
-            ))
+            ),
         })
 }
 
@@ -305,10 +305,12 @@ fn validate(root: &Path, relative: &str, identity: &str) -> Result<(), SoldrErro
         None
     };
     match failed {
-        Some(check) => Err(SoldrError::Other(format!(
-            "incomplete MSVC Clang resources {}: {check}; move it aside and retry",
-            root.display()
-        ))),
+        Some(check) => Err(SoldrError::ToolchainInstall {
+            message: format!(
+                "incomplete MSVC Clang resources {}: {check}; move it aside and retry",
+                root.display()
+            ),
+        }),
         None => Ok(()),
     }
 }

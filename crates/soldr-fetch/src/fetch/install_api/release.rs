@@ -36,8 +36,10 @@ pub fn select_release_asset(
     binary_names: &[&str],
 ) -> Result<Option<ReleaseAsset>, SoldrError> {
     let target = TargetTriple::from_triple(triple)?;
-    let body: serde_json::Value = serde_json::from_str(release_json)
-        .map_err(|e| SoldrError::Other(format!("install: release JSON: {e}")))?;
+    let body: serde_json::Value =
+        serde_json::from_str(release_json).map_err(|e| SoldrError::RemoteApi {
+            message: format!("install: release JSON: {e}"),
+        })?;
     let raw = body
         .get("assets")
         .and_then(|v| v.as_array())

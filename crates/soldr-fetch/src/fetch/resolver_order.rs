@@ -124,7 +124,9 @@ pub(crate) fn ensure_api_hop_permitted(
     if order.try_api {
         return Ok(());
     }
-    Err(SoldrError::Other(format!(
-        "no resolver hop permitted for {cache_name}: the embed/live manifest hops did not resolve it and {RESOLVER_ORDER_ENV_VAR} excludes `api` (the unpinned GitHub Releases API hop)"
-    )))
+    Err(SoldrError::InvalidConfiguration {
+        message: format!(
+            "no resolver hop permitted for {cache_name}: the embed/live manifest hops did not resolve it and {RESOLVER_ORDER_ENV_VAR} excludes `api` (the unpinned GitHub Releases API hop)"
+        ),
+    })
 }

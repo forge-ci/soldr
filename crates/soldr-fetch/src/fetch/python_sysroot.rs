@@ -128,11 +128,11 @@ async fn resolve_python_version_for_slug(
     // soldr#2951: `get_or_fetch` hands back an `Arc`, which needs a binding
     // before it can be reborrowed as the `&ManifestIndex` parameter.
     let index = manifest_lookup::get_or_fetch().await;
-    newest_catalogue_version_for_slug(&index, slug).ok_or_else(|| {
-        SoldrError::Other(format!(
+    newest_catalogue_version_for_slug(&index, slug).ok_or_else(|| SoldrError::Catalogue {
+        message: format!(
             "no published Python compatibility bundle for target slug {slug}; \
              set {PYTHON_VERSION_ENV_VAR} to request an exact catalogue version"
-        ))
+        ),
     })
 }
 

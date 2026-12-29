@@ -17,9 +17,10 @@
 //! coarse filesystem mtime granularity, and `touch`/cache-restore mtime shifts
 //! cannot produce false hits.
 
-use crate::core::SoldrError;
+use crate::core::{Blake3Digest, SoldrError};
 use crate::resolve_toolchain_binary;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use soldr_core::cargo_args::CargoProfile;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
@@ -174,10 +175,10 @@ fn try_fast_path(
     }
 
     // Binary oracle: content hash, with mtime+size as fast skip-hint.
-    // An empty `binary_hash` (sidecar predates issue #342) forces the
-    // slow check so the next build upgrades the schema.
+    // `None` (sidecar predates issue #342) forces the slow check so the
+    // next build upgrades the schema.
     let mut refreshed_binary_mtime_size: Option<(i64, i64)> = None;
-    let bin_fast_skip = !sidecar_data.binary_hash.is_empty()
+    let bin_fast_skip = sidecar_data.binary_hash.is_some()
         && bin_mtime == Some(sidecar_data.binary_mtime_nanos)
         && bin_size == Some(sidecar_data.binary_size_bytes);
     if !bin_fast_skip {
@@ -190,12 +191,11 @@ fn try_fast_path(
                 ));
             }
         };
-        if sidecar_data.binary_hash.is_empty() || actual_hash != sidecar_data.binary_hash {
+        if sidecar_data.binary_hash != Some(actual_hash) {
             return FastPathOutcome::FallThrough(format!(
-                "binary {} content hash mismatch (sidecar={}, on-disk={})",
+                "binary {} content hash mismatch (sidecar={:?}, on-disk={actual_hash})",
                 binary.display(),
                 sidecar_data.binary_hash,
-                actual_hash,
             ));
         }
         if let (Some(m), Some(s)) = (bin_mtime, bin_size) {
@@ -205,8 +205,8 @@ fn try_fast_path(
 
     // Source oracle: same fast-skip-then-slow-check pattern. Self-heal
     // entries with content match but diverged mtime/size so the next
-    // invocation hits the fast path. Empty hash (legacy sidecar) is
-    // treated like a divergence — forces hash, then upgrade-on-success.
+    // invocation hits the fast path. Missing hash (`None`, legacy sidecar)
+    // is treated like a divergence — forces hash, then upgrade-on-success.
     let mut refreshed_sources: Vec<RefreshedSource> = Vec::new();
     for (idx, entry) in sidecar_data.source_files.iter().enumerate() {
         let meta = match fs::metadata(&entry.path) {
@@ -220,7 +220,7 @@ fn try_fast_path(
         };
         let mtime = mtime_nanos(&meta);
         let size = size_as_i64(&meta);
-        let fast_skip = !entry.content_hash.is_empty()
+        let fast_skip = entry.content_hash.is_some()
             && mtime == Some(entry.mtime_nanos)
             && size == Some(entry.size_bytes);
         if fast_skip {
@@ -236,9 +236,8 @@ fn try_fast_path(
                 ));
             }
         };
-        if entry.content_hash.is_empty() || actual_hash != entry.content_hash {
-            if !entry.content_hash.is_empty()
-                && actual_hash != entry.content_hash
+        if entry.content_hash != Some(actual_hash) {
+            if entry.content_hash.is_some()
                 && mtime
                     .zip(bin_mtime)
                     .is_some_and(|(source, binary)| source < binary)
@@ -246,8 +245,8 @@ fn try_fast_path(
                 return FastPathOutcome::StaleSource(path.to_path_buf());
             }
             return FastPathOutcome::FallThrough(format!(
-                "source {} content mismatch (sidecar={}, on-disk={})",
-                entry.path, entry.content_hash, actual_hash,
+                "source {} content mismatch (sidecar={:?}, on-disk={actual_hash})",
+                entry.path, entry.content_hash,
             ));
         }
         if let (Some(m), Some(s)) = (mtime, size) {
@@ -352,7 +351,7 @@ fn build_and_write_sidecar(plan: &FellThroughPlan) -> Result<PathBuf, String> {
             path: src.to_string_lossy().to_string(),
             mtime_nanos: mtime,
             size_bytes: size,
-            content_hash,
+            content_hash: Some(content_hash),
         });
     }
 
@@ -360,7 +359,7 @@ fn build_and_write_sidecar(plan: &FellThroughPlan) -> Result<PathBuf, String> {
         binary_path: binary.to_string_lossy().to_string(),
         binary_mtime_nanos: bin_mtime,
         binary_size_bytes: bin_size,
-        binary_hash: bin_hash,
+        binary_hash: Some(bin_hash),
         cargo_args_fingerprint: fingerprint,
         source_files: entries,
     };
@@ -377,8 +376,7 @@ fn build_and_write_sidecar(plan: &FellThroughPlan) -> Result<PathBuf, String> {
 pub(crate) struct ParsedRunArgs {
     pub(crate) toolchain: Option<String>,
     pub(crate) bin: Option<String>,
-    pub(crate) release: bool,
-    pub(crate) profile: Option<String>,
+    pub(crate) profile: CargoProfile,
     pub(crate) manifest_path: Option<PathBuf>,
     pub(crate) target: Option<String>,
     pub(crate) features: Vec<String>,
@@ -428,8 +426,8 @@ pub(crate) fn parse_run_args(args: &[String]) -> Option<ParsedRunArgs> {
 pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Option<ParsedRunArgs> {
     let mut toolchain: Option<String> = None;
     let mut bin: Option<String> = None;
-    let mut release = false;
-    let mut profile: Option<String> = None;
+    let mut saw_release = false;
+    let mut explicit_profile: Option<CargoProfile> = None;
     let mut manifest_path: Option<PathBuf> = None;
     let mut target: Option<String> = None;
     let mut features: Vec<String> = Vec::new();
@@ -484,11 +482,11 @@ pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Optio
     while let Some(arg) = iter.next() {
         if arg == "--" {
             // The rest are the binary's argv. Capture them so we can replay.
+            let profile = resolve_parsed_profile(saw_release, explicit_profile)?;
             let trailing: Vec<String> = iter.cloned().collect();
             return Some(ParsedRunArgs {
                 toolchain,
                 bin,
-                release,
                 profile,
                 manifest_path,
                 target,
@@ -507,9 +505,9 @@ pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Optio
                 }
                 bin = Some(value.clone());
             }
-            "--release" => release = true,
+            "--release" => saw_release = true,
             "--profile" => {
-                profile = Some(iter.next()?.clone());
+                explicit_profile = Some(CargoProfile::parse(iter.next()?)?);
             }
             "--manifest-path" => {
                 manifest_path = Some(PathBuf::from(iter.next()?));
@@ -534,7 +532,7 @@ pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Optio
                     }
                     bin = Some(value.to_string());
                 } else if let Some(value) = other.strip_prefix("--profile=") {
-                    profile = Some(value.to_string());
+                    explicit_profile = Some(CargoProfile::parse(value)?);
                 } else if let Some(value) = other.strip_prefix("--manifest-path=") {
                     manifest_path = Some(PathBuf::from(value));
                 } else if let Some(value) = other.strip_prefix("--target=") {
@@ -557,10 +555,10 @@ pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Optio
         }
     }
 
+    let profile = resolve_parsed_profile(saw_release, explicit_profile)?;
     Some(ParsedRunArgs {
         toolchain,
         bin,
-        release,
         profile,
         manifest_path,
         target,
@@ -569,6 +567,20 @@ pub(crate) fn parse_cargo_args(args: &[String], accepted_subs: &[&str]) -> Optio
         no_default_features,
         target_dir,
         trailing: Vec::new(),
+    })
+}
+
+fn resolve_parsed_profile(
+    saw_release: bool,
+    explicit_profile: Option<CargoProfile>,
+) -> Option<CargoProfile> {
+    if saw_release && explicit_profile.is_some() {
+        return None;
+    }
+    Some(match explicit_profile {
+        Some(profile) => profile,
+        None if saw_release => CargoProfile::Release,
+        None => CargoProfile::Dev,
     })
 }
 
@@ -625,19 +637,75 @@ pub(crate) use layout::{
 // Sidecar (de)serialization
 // ---------------------------------------------------------------------------
 
+mod tagged_blake3_serde {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        digest: &Blake3Digest,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format!("{HASH_PREFIX}{}", digest.to_hex()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Blake3Digest, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let hex = raw.strip_prefix(HASH_PREFIX).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "expected {HASH_PREFIX}<64-hex> digest, got {raw:?}"
+            ))
+        })?;
+        Blake3Digest::parse_hex(hex).map_err(serde::de::Error::custom)
+    }
+}
+
+mod opt_tagged_blake3_serde {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        digest: &Option<Blake3Digest>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match digest {
+            Some(digest) => tagged_blake3_serde::serialize(digest, serializer),
+            None => serializer.serialize_str(""),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Blake3Digest>, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        match raw.as_deref() {
+            None | Some("") => Ok(None),
+            Some(s) => {
+                let hex = s.strip_prefix(HASH_PREFIX).ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "expected {HASH_PREFIX}<64-hex> digest, got {s:?}"
+                    ))
+                })?;
+                Blake3Digest::parse_hex(hex)
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Sidecar {
     pub(crate) binary_path: String,
     pub(crate) binary_mtime_nanos: i64,
     pub(crate) binary_size_bytes: i64,
-    /// Content hash of the binary at sidecar-write time. Empty string
-    /// (`#[serde(default)]`) when the sidecar was written before
-    /// issue #342 added the field; the verifier treats an empty hash
-    /// as "fall through and rewrite this sidecar" so the next build
-    /// upgrades the entry.
-    #[serde(default)]
-    pub(crate) binary_hash: String,
-    pub(crate) cargo_args_fingerprint: String,
+    /// Content hash of the binary at sidecar-write time. `None` when the
+    /// sidecar was written before issue #342 added the field; the verifier
+    /// treats `None` as "fall through and rewrite this sidecar" so the next
+    /// build upgrades the entry.
+    #[serde(default, with = "opt_tagged_blake3_serde")]
+    pub(crate) binary_hash: Option<Blake3Digest>,
+    #[serde(with = "tagged_blake3_serde")]
+    pub(crate) cargo_args_fingerprint: Blake3Digest,
     #[serde(default, rename = "source_files")]
     pub(crate) source_files: Vec<SidecarSource>,
 }
@@ -647,11 +715,11 @@ pub(crate) struct SidecarSource {
     pub(crate) path: String,
     pub(crate) mtime_nanos: i64,
     pub(crate) size_bytes: i64,
-    /// Content hash of the source file at sidecar-write time. Empty
-    /// when the sidecar was written before issue #342; same upgrade
-    /// strategy as [`Sidecar::binary_hash`].
-    #[serde(default)]
-    pub(crate) content_hash: String,
+    /// Content hash of the source file at sidecar-write time. `None` when the
+    /// sidecar was written before issue #342; same upgrade strategy as
+    /// [`Sidecar::binary_hash`].
+    #[serde(default, with = "opt_tagged_blake3_serde")]
+    pub(crate) content_hash: Option<Blake3Digest>,
 }
 
 pub(crate) fn write_sidecar_atomic(path: &Path, data: &Sidecar) -> std::io::Result<()> {
@@ -698,18 +766,8 @@ struct FingerprintInputs<'a> {
     cargo_config_digest: String,
 }
 
-pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<String, SoldrError> {
-    let profile = if parsed.release {
-        "release"
-    } else if let Some(p) = parsed.profile.as_deref() {
-        if p == "dev" {
-            "debug"
-        } else {
-            p
-        }
-    } else {
-        "debug"
-    };
+pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<Blake3Digest, SoldrError> {
+    let profile = parsed.profile.target_dir_name();
 
     let manifest_path = parsed
         .manifest_path
@@ -756,7 +814,7 @@ pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<String, Sold
     let bytes = serde_json::to_vec(&inputs)
         .map_err(|err| SoldrError::Other(format!("fingerprint serialize: {err}")))?;
     let hash = zccache::hash::hash_bytes(&bytes);
-    Ok(format!("blake3:{}", hash.to_hex()))
+    Ok(Blake3Digest::from_bytes(*hash.as_bytes()))
 }
 
 static RUSTC_IDENTITY_CACHE: OnceLock<String> = OnceLock::new();
@@ -859,11 +917,10 @@ pub(crate) fn size_as_i64(meta: &fs::Metadata) -> Option<i64> {
 /// hash algorithm later without misinterpreting old digests.
 const HASH_PREFIX: &str = "blake3:";
 
-/// Streaming blake3 hash of `path`. Returns `"blake3:<hex>"` on
-/// success. Buffer size matches blake3's preferred 64 KiB chunk so
-/// hashing a 10 MB binary takes ~5–10 ms on a warm filesystem.
-pub(crate) fn compute_file_hash(path: &Path) -> std::io::Result<String> {
-    zccache::hash::hash_file(path).map(|hash| format!("{HASH_PREFIX}{}", hash.to_hex()))
+/// Streaming blake3 hash of `path`. Buffer size matches blake3's preferred
+/// 64 KiB chunk so hashing a 10 MB binary takes ~5–10 ms on a warm filesystem.
+pub(crate) fn compute_file_hash(path: &Path) -> std::io::Result<Blake3Digest> {
+    zccache::hash::hash_file(path).map(|hash| Blake3Digest::from_bytes(*hash.as_bytes()))
 }
 
 /// Pure form of the trampoline env-flag check: delegates to the shared

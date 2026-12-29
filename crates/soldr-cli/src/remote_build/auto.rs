@@ -951,7 +951,8 @@ fn publish_locked_profile(source: &ScopedDirectory, local: &ScopedDirectory) -> 
         .no_follow();
     let mut locks = Vec::new();
     // Cargo uses separate build and artifact locks on newer toolchains.
-    for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+    for kind in crate::cache_lib::cargo_lock::CargoLockKind::ALL {
+        let name = kind.file_name();
         let lock = local.open_with(name, &options)?;
         lock.try_lock().map_err(|error| {
             io::Error::other(format!(

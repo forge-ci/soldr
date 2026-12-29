@@ -81,7 +81,9 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     let mode = trust::TrustMode::from_env();
     let bin_dir = install_dir
         .parent()
-        .ok_or_else(|| SoldrError::Other("zig install dir has no parent".into()))?;
+        .ok_or_else(|| SoldrError::ToolchainInstall {
+            message: "zig install dir has no parent".into(),
+        })?;
 
     // soldr#4744: when using the built-in Zig SHA-256 pin, route extraction
     // through the host-shared extracted-tree store so distinct unscoped
@@ -233,9 +235,11 @@ fn verify_zig_download(
     if actual == expected {
         Ok(trust::VerifyOutcome::Verified { sha256: actual })
     } else {
-        Err(SoldrError::Other(format!(
-            "trust: built-in sha256 mismatch for zig v{MANAGED_ZIG_VERSION} asset {asset}\n  expected: {expected}\n  actual:   {actual}"
-        )))
+        Err(SoldrError::IntegrityVerification {
+            message: format!(
+                "trust: built-in sha256 mismatch for zig v{MANAGED_ZIG_VERSION} asset {asset}\n  expected: {expected}\n  actual:   {actual}"
+            ),
+        })
     }
 }
 
@@ -472,7 +476,7 @@ fn zig_download_url(version: &str) -> Result<(String, String), SoldrError> {
     use crate::platform::host::facts::HostOs;
 
     let Some((host_os, host_arch)) = host_zig_os_arch() else {
-        return Err(SoldrError::Other(format!(
+        return Err(SoldrError::UnsupportedPlatform(format!(
             "unsupported host for zig bootstrap: arch={} os={}",
             crate::platform::host::facts::arch(),
             crate::platform::host::facts::os(),

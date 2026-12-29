@@ -12,10 +12,18 @@ use crate::dylint_cook_tree::CookTree;
 use crate::dylint_libraries::canonical_channel;
 use crate::dylint_toolchain::DylintToolchainPlan;
 use kernal_api::hash::Sha256Hasher;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use soldr_core::cargo_args::CargoProfile;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+
+fn serialize_cargo_profile<S: Serializer>(
+    profile: &CargoProfile,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(profile.as_str())
+}
 
 const SCHEMA_VERSION: u32 = 1;
 const MARKER_NAME: &str = ".soldr-dylint-cook-v1.json";
@@ -66,15 +74,15 @@ fn ensure_cachedir_tag(target_dir: &Path) {
 const LOCK_NAME: &str = ".soldr-dylint-cook.lock";
 const WRAPPER_IDENTITY: &str = "soldr-dylint-dependency-cook-v1";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct DylintCookArgs {
     #[serde(skip)]
     json: bool,
     #[serde(skip)]
     plan_only: bool,
-    release: bool,
-    profile: Option<String>,
+    #[serde(serialize_with = "serialize_cargo_profile")]
+    profile: CargoProfile,
     target: Option<String>,
     workspace: bool,
     packages: Vec<String>,
@@ -99,6 +107,33 @@ struct DylintCookArgs {
     tree: CookTree,
     #[serde(skip)]
     target_root: Option<PathBuf>,
+}
+
+impl Default for DylintCookArgs {
+    fn default() -> Self {
+        Self {
+            json: false,
+            plan_only: false,
+            profile: CargoProfile::Dev,
+            target: None,
+            workspace: false,
+            packages: Vec::new(),
+            features: Vec::new(),
+            all_features: false,
+            no_default_features: false,
+            all_targets: false,
+            tests: false,
+            benches: false,
+            examples: false,
+            locked: false,
+            frozen: false,
+            offline: false,
+            cargo_config: Vec::new(),
+            toolchain: None,
+            tree: CookTree::default(),
+            target_root: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,8 +188,16 @@ struct DylintCookMarker {
     target_directory: String,
 }
 
+fn parse_dylint_profile(raw: &str) -> Result<CargoProfile, SoldrError> {
+    CargoProfile::parse(raw).ok_or_else(|| SoldrError::InvalidConfiguration {
+        message: "soldr dylint cook: --profile requires a non-empty name".into(),
+    })
+}
+
 fn parse_args(args: &[String]) -> Result<DylintCookArgs, SoldrError> {
     let mut parsed = DylintCookArgs::default();
+    let mut saw_release = false;
+    let mut explicit_profile: Option<CargoProfile> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -167,7 +210,7 @@ fn parse_args(args: &[String]) -> Result<DylintCookArgs, SoldrError> {
         match arg.as_str() {
             "--json" => parsed.json = true,
             "--plan-only" => parsed.plan_only = true,
-            "--release" => parsed.release = true,
+            "--release" => saw_release = true,
             "--workspace" | "--all" => parsed.workspace = true,
             "--all-features" => parsed.all_features = true,
             "--no-default-features" => parsed.no_default_features = true,
@@ -183,7 +226,9 @@ fn parse_args(args: &[String]) -> Result<DylintCookArgs, SoldrError> {
             "--target-root" => {
                 parsed.target_root = Some(PathBuf::from(next("--target-root", &mut index)?))
             }
-            "--profile" => parsed.profile = Some(next("--profile", &mut index)?),
+            "--profile" => {
+                explicit_profile = Some(parse_dylint_profile(&next("--profile", &mut index)?)?);
+            }
             "-p" | "--package" => parsed.packages.push(next("--package", &mut index)?),
             "--features" => extend_features(&mut parsed.features, &next("--features", &mut index)?),
             "--config" => parsed.cargo_config.push(next("--config", &mut index)?),
@@ -194,7 +239,7 @@ fn parse_args(args: &[String]) -> Result<DylintCookArgs, SoldrError> {
                 parsed.target_root = Some(PathBuf::from(&value[14..]))
             }
             value if value.starts_with("--profile=") => {
-                parsed.profile = Some(value[10..].to_string())
+                explicit_profile = Some(parse_dylint_profile(&value[10..])?);
             }
             value if value.starts_with("--package=") => {
                 parsed.packages.push(value[10..].to_string())
@@ -223,11 +268,16 @@ fn parse_args(args: &[String]) -> Result<DylintCookArgs, SoldrError> {
         }
         index += 1;
     }
-    if parsed.release && parsed.profile.is_some() {
+    if saw_release && explicit_profile.is_some() {
         return Err(SoldrError::Other(
             "soldr dylint cook: --release conflicts with --profile".into(),
         ));
     }
+    parsed.profile = match explicit_profile {
+        Some(profile) => profile,
+        None if saw_release => CargoProfile::Release,
+        None => CargoProfile::Dev,
+    };
     if parsed.all_features && parsed.no_default_features {
         return Err(SoldrError::Other(
             "soldr dylint cook: --all-features conflicts with --no-default-features".into(),
@@ -439,11 +489,12 @@ fn build_check_args(
     }
     result.push(args.tree.operation().into());
     result.extend(["--target-dir".into(), target_dir.display().to_string()]);
-    if args.release {
-        result.push("--release".into());
-    }
-    if let Some(profile) = &args.profile {
-        result.extend(["--profile".into(), profile.clone()]);
+    match &args.profile {
+        CargoProfile::Dev => {}
+        CargoProfile::Release => result.push("--release".into()),
+        CargoProfile::Test | CargoProfile::Bench | CargoProfile::Custom(_) => {
+            result.extend(["--profile".into(), args.profile.as_str().to_string()]);
+        }
     }
     if let Some(target) = &args.target {
         result.extend(["--target".into(), target.clone()]);
@@ -595,10 +646,7 @@ fn build_output(
         build_shape: BuildShape {
             operation: args.tree.operation(),
             tree: args.tree.name(),
-            profile: args
-                .profile
-                .clone()
-                .unwrap_or_else(|| if args.release { "release" } else { "dev" }.into()),
+            profile: args.profile.as_str().to_string(),
             target: args.target.clone(),
             workspace: args.workspace,
             packages: args.packages.clone(),

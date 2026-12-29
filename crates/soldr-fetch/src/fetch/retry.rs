@@ -22,7 +22,7 @@
 //! (a release asset that is not published *yet*). Everything else is fatal on
 //! the first try -- including [`SoldrError::ReleaseNotFound`], GitHub's 404 for
 //! a release that does not exist (soldr#3911) — in particular a sha256 mismatch is
-//! [`SoldrError::Other`]/[`SoldrError::Archive`] and must stay fatal. Retrying
+//! [`SoldrError::IntegrityVerification`]/[`SoldrError::Archive`] and must stay fatal. Retrying
 //! an integrity failure would turn a hard stop into three more chances to
 //! accept a bad artifact, which is worse than the flake this module exists to
 //! absorb.

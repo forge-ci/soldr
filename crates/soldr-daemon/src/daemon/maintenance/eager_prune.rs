@@ -314,18 +314,22 @@ pub(super) fn effective_last_build_unix(
         return newest;
     }
 
-    if let Some(ts) = file_mtime_unix(&target_dir.join(".cargo-lock")) {
-        newest = newest.max(ts);
-        if newest > cutoff {
-            return newest;
+    for kind in crate::cache_lib::cargo_lock::CargoLockKind::ALL {
+        if let Some(ts) = file_mtime_unix(&target_dir.join(kind.file_name())) {
+            newest = newest.max(ts);
+            if newest > cutoff {
+                return newest;
+            }
         }
     }
 
     for profile_root in collect_profile_roots(target_dir) {
-        if let Some(ts) = file_mtime_unix(&profile_root.join(".cargo-lock")) {
-            newest = newest.max(ts);
-            if newest > cutoff {
-                return newest;
+        for kind in crate::cache_lib::cargo_lock::CargoLockKind::ALL {
+            if let Some(ts) = file_mtime_unix(&profile_root.join(kind.file_name())) {
+                newest = newest.max(ts);
+                if newest > cutoff {
+                    return newest;
+                }
             }
         }
         let fp_dir = profile_root.join(".fingerprint");
