@@ -124,6 +124,29 @@ fn the_test_cannot_see_the_callers_soldr_state() {
 }
 
 #[test]
+fn outer_reentrancy_provenance_is_not_inherited_by_the_test() {
+    if !linux() {
+        return;
+    }
+    let output = wrapped(
+        "printf '%s|%s|%s\n' \"${IN_SOLDR_PID:-unset}\" \"${IN_SOLDR_ROLE:-unset}\" \"${SOLDR_REENTRANCY_GUARD:-unset}\"",
+        |command| {
+            command
+                .env_key(EnvKey::InSoldrPid, std::process::id().to_string())
+                .env_key(EnvKey::InSoldrRole, "front-door")
+                .env_key(EnvKey::SoldrReentrancyGuard, "strict");
+        },
+    );
+    assert!(output.status.success(), "{output:?}");
+    let line = String::from_utf8(output.stdout).expect("utf8");
+    assert_eq!(
+        line.trim(),
+        "unset|unset|strict",
+        "wrapper must scrub outer IN_SOLDR_PID/IN_SOLDR_ROLE while keeping SOLDR_REENTRANCY_GUARD"
+    );
+}
+
+#[test]
 fn sigterm_dumps_threads_and_drains_the_test_output() {
     if !linux() {
         return;

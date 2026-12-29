@@ -67,9 +67,18 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// caller's lease books instead of the ones under its private `HOME`.
 /// Likewise a runner's per-job Cargo mirror (`FORGE_CARGO_MIRROR_CONFIG`)
 /// would inject `--config <path>` into test-spawned `soldr cargo` argv.
-const OUTER_SESSION_ENVS: [EnvKey; 16] = [
+/// The outer `soldr cargo nextest` / `soldr ci-test` driver also stamps
+/// `IN_SOLDR_PID` and `IN_SOLDR_ROLE` on its own environment. A test binary
+/// models a fresh user session, not an unsanctioned re-entry beneath the outer
+/// test driver: inheriting those markers causes tests invoking `$CARGO` (the CI
+/// Cargo guard's `soldr cargo` shim) or `soldr` directly to fail under
+/// `SOLDR_REENTRANCY_GUARD=strict`, while scrubbing them keeps
+/// `SOLDR_REENTRANCY_GUARD` live for any real re-entry inside a test.
+const OUTER_SESSION_ENVS: [EnvKey; 18] = [
     EnvKey::ForgeCargoMirrorConfig,
     EnvKey::ForgeNodeCache,
+    EnvKey::InSoldrPid,
+    EnvKey::InSoldrRole,
     EnvKey::SoldrArtifactLeaseDir,
     EnvKey::SoldrBrokerService,
     EnvKey::SoldrBrokerWantedVersion,
