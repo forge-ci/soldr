@@ -1433,3 +1433,351 @@ def test_full_probe_malformed_or_incomplete_sources_are_degraded_never_green(
     assert cb3_sig.level is ph.SignalLevel.DEGRADED
     assert cb3_sig.evidence_state is ph.WorkflowProbeState.NO_APPLICABLE_RUN
     assert "dry-run" in cb3_sig.summary
+
+
+def test_parse_run_jobs_strict_preserves_runner_and_steps_with_backwards_compat() -> (
+    None
+):
+    payload = json.dumps(
+        {
+            "jobs": [
+                {
+                    "id": 101,
+                    "name": "macOS ARM64 smoke",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "html_url": "https://example.invalid/101",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "steps": [],
+                },
+                {
+                    "id": 102,
+                    "name": "Build Linux x64",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "html_url": "https://example.invalid/102",
+                    "runner_id": 42,
+                    "runner_name": "GitHub Actions 4",
+                    "steps": [{"name": "checkout"}, {"name": "build"}],
+                },
+                {
+                    "id": 103,
+                    "name": "Legacy Fixture Job",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "html_url": "https://example.invalid/103",
+                },
+            ]
+        }
+    )
+    parsed = ph.parse_run_jobs_strict(payload)
+    assert parsed.status is ph.PayloadParseStatus.OK
+    assert len(parsed.jobs) == 3
+
+    starved, assigned, legacy = parsed.jobs
+    assert starved.runner_id is None
+    assert starved.runner_name is None
+    assert starved.steps_count == 0
+
+    assert assigned.runner_id == 42
+    assert assigned.runner_name == "GitHub Actions 4"
+    assert assigned.steps_count == 2
+
+    assert legacy.runner_id is None
+    assert legacy.runner_name is None
+    assert legacy.steps_count == 0
+
+
+def test_classify_job_cancellation_variants() -> None:
+    starved_none = ph.RunJob(
+        job_id=1,
+        name="macOS ARM64 smoke",
+        status=ph.RunStatus.COMPLETED,
+        conclusion=ph.RunConclusion.CANCELLED,
+        html_url="https://example.invalid/1",
+        runner_id=None,
+        runner_name=None,
+        steps_count=0,
+    )
+    assert (
+        ph.classify_job_cancellation(starved_none)
+        is ph.CancellationKind.RUNNER_CAPACITY_STARVED
+    )
+
+    starved_zero = ph.RunJob(
+        job_id=2,
+        name="win-gnu link smoke",
+        status=ph.RunStatus.COMPLETED,
+        conclusion=ph.RunConclusion.CANCELLED,
+        html_url="https://example.invalid/2",
+        runner_id=0,
+        runner_name="",
+        steps_count=0,
+    )
+    assert (
+        ph.classify_job_cancellation(starved_zero)
+        is ph.CancellationKind.RUNNER_CAPACITY_STARVED
+    )
+
+    for sentinel_name in (
+        "CI Pre / Cache janitor",
+        "Cancel run (bootstrap failure)",
+        "cancel-superseded",
+    ):
+        sentinel_job = ph.RunJob(
+            job_id=3,
+            name=sentinel_name,
+            status=ph.RunStatus.COMPLETED,
+            conclusion=ph.RunConclusion.CANCELLED,
+            html_url="https://example.invalid/3",
+            runner_id=None,
+            runner_name=None,
+            steps_count=0,
+        )
+        assert (
+            ph.classify_job_cancellation(sentinel_job)
+            is ph.CancellationKind.SUPERSEDED_OR_SENTINEL
+        )
+
+    assigned_midflight = ph.RunJob(
+        job_id=4,
+        name="Build Linux x64",
+        status=ph.RunStatus.COMPLETED,
+        conclusion=ph.RunConclusion.CANCELLED,
+        html_url="https://example.invalid/4",
+        runner_id=19,
+        runner_name="GitHub Actions 19",
+        steps_count=3,
+    )
+    assert (
+        ph.classify_job_cancellation(assigned_midflight) is ph.CancellationKind.UNKNOWN
+    )
+
+    ran_steps_no_runner = ph.RunJob(
+        job_id=5,
+        name="Build Linux x64",
+        status=ph.RunStatus.COMPLETED,
+        conclusion=ph.RunConclusion.CANCELLED,
+        html_url="https://example.invalid/5",
+        runner_id=None,
+        runner_name=None,
+        steps_count=1,
+    )
+    assert (
+        ph.classify_job_cancellation(ran_steps_no_runner) is ph.CancellationKind.UNKNOWN
+    )
+
+    not_cancelled = ph.RunJob(
+        job_id=6,
+        name="macOS ARM64 smoke",
+        status=ph.RunStatus.COMPLETED,
+        conclusion=ph.RunConclusion.FAILURE,
+        html_url="https://example.invalid/6",
+        runner_id=None,
+        runner_name=None,
+        steps_count=0,
+    )
+    assert ph.classify_job_cancellation(not_cancelled) is ph.CancellationKind.UNKNOWN
+
+
+def test_cb4_surfaces_runner_capacity_starvation_and_stays_degraded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pure_signal = ph.evaluate_cb4_cancelled_checks(
+        [
+            ph.CancelledPrCheck(
+                pr_number=5824,
+                pr_title="feat: classify starvation",
+                check_name="E2E macOS ARM64",
+                check_run_id=77002,
+                html_url="https://github.com/forge-ci/soldr/actions/runs/77001/job/77002",
+                cancellation_kind=ph.CancellationKind.RUNNER_CAPACITY_STARVED,
+            )
+        ]
+    )
+    assert pure_signal.level is ph.SignalLevel.DEGRADED
+    assert pure_signal.cancellation_kind is ph.CancellationKind.RUNNER_CAPACITY_STARVED
+    assert "runner_capacity_starved" in pure_signal.summary
+    assert "runner capacity starvation" in pure_signal.summary.lower()
+    assert "not a main code regression" in pure_signal.summary.lower()
+
+    routes = [
+        _Route(
+            "statusCheckRollup",
+            ph.CommandOutput(
+                0,
+                _cancelled_graphql(
+                    [
+                        _CancelledCheckSpec(
+                            5824,
+                            "feat: classify starvation",
+                            "E2E macOS ARM64",
+                            "CANCELLED",
+                            77002,
+                            "https://github.com/forge-ci/soldr/actions/runs/77001/job/77002",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "actions/runs/77001/jobs",
+            ph.CommandOutput(
+                0,
+                json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "id": 77002,
+                                "name": "E2E macOS ARM64",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "html_url": "https://github.com/forge-ci/soldr/actions/runs/77001/job/77002",
+                                "runner_id": None,
+                                "runner_name": None,
+                                "steps": [],
+                            }
+                        ]
+                    }
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    code = ph.main(["--json"], runner=_make_runner(routes), clock=_fixed_clock)
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "DEGRADED"
+    cb4 = next(sig for sig in payload["signals"] if sig["code"] == "CB-4")
+    assert cb4["level"] == "DEGRADED"
+    assert cb4["cancellation_kind"] == "runner_capacity_starved"
+    assert "runner_capacity_starved" in cb4["summary"]
+    assert "not a main code regression" in cb4["summary"].lower()
+
+
+def test_cb5_surfaces_runner_capacity_starvation_and_stays_degraded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    routes = [
+        _Route(
+            "macos-recovery-replay.yml/runs?event=schedule",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            6003,
+                            "completed",
+                            "cancelled",
+                            "macOS Recovery",
+                            "https://github.com/forge-ci/soldr/actions/runs/6003",
+                        ),
+                        _RunSpec(
+                            6002,
+                            "completed",
+                            "cancelled",
+                            "macOS Recovery",
+                            "https://github.com/forge-ci/soldr/actions/runs/6002",
+                        ),
+                        _RunSpec(
+                            6001,
+                            "completed",
+                            "cancelled",
+                            "macOS Recovery",
+                            "https://github.com/forge-ci/soldr/actions/runs/6001",
+                        ),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "actions/runs/6003/jobs",
+            ph.CommandOutput(
+                0,
+                json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "id": 60031,
+                                "name": "macOS Recovery",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "html_url": "https://github.com/forge-ci/soldr/actions/runs/6003/job/60031",
+                                "runner_id": 0,
+                                "runner_name": None,
+                                "steps": [],
+                            }
+                        ]
+                    }
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    code = ph.main(["--json"], runner=_make_runner(routes), clock=_fixed_clock)
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "DEGRADED"
+    cb5 = next(sig for sig in payload["signals"] if sig["code"] == "CB-5")
+    assert cb5["level"] == "DEGRADED"
+    assert cb5["cancellation_kind"] == "runner_capacity_starved"
+    assert "runner_capacity_starved" in cb5["summary"]
+    assert "not a main code regression" in cb5["summary"].lower()
+
+    suite = next(
+        s
+        for s in payload["scheduled"]
+        if s["workflow_file"] == "macos-recovery-replay.yml"
+    )
+    assert suite["degraded"] is True
+    assert suite["cancellation_kind"] == "runner_capacity_starved"
+
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    table = ph.format_health_table(report)
+    assert "runner_capacity_starved" in table
+
+
+def test_annotations_surfaces_runner_capacity_starved_cancellation_kind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    routes = [
+        _Route(
+            "actions/runs/98766/jobs",
+            ph.CommandOutput(
+                0,
+                json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "id": 444,
+                                "name": "E2E Windows ARM64",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "html_url": "https://example.invalid/444",
+                                "runner_id": None,
+                                "runner_name": None,
+                                "steps": [],
+                            }
+                        ]
+                    }
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "check-runs/444/annotations",
+            ph.CommandOutput(0, json.dumps([]), ""),
+        ),
+    ]
+    code = ph.main(["--annotations", "98766", "--json"], runner=_make_runner(routes))
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    (ann,) = payload["annotations"]
+    assert ann["job_id"] == 444
+    assert ann["cancellation_kind"] == "runner_capacity_starved"
+    assert "runner_capacity_starved" in ann["message"]

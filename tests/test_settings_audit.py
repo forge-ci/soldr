@@ -22,7 +22,7 @@ BASELINE = json.loads((ROOT / "ci" / "repo-settings.json").read_text(encoding="u
 BASELINE_SPEC = AUDIT.parse_baseline(BASELINE)
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "settings-audit.yml"
 REPO = "forge-ci/soldr"
-EXPECTED_TOTAL_REQUIRED = 12
+EXPECTED_TOTAL_REQUIRED = 13
 
 
 def live(**overrides: object):
@@ -41,6 +41,10 @@ def live(**overrides: object):
             BASELINE["workflow_permissions"]
         ),
         f"/repos/{REPO}/branches/main/protection": None,
+        f"/repos/{REPO}/labels?per_page=100": [
+            {"name": "bug"},
+            {"name": "enhancement"},
+        ],
     }
     answers = {**defaults, **overrides}
 
@@ -222,7 +226,7 @@ def test_zero_verified_controls_never_passes_even_in_advisory_mode(
     stdout = capsys.readouterr().out
     first_line = stdout.splitlines()[0]
     assert first_line.startswith("::error title=")
-    assert "0/12" in first_line
+    assert f"0/{EXPECTED_TOTAL_REQUIRED}" in first_line
     assert "zero_coverage" in first_line
     assert "immutable_releases.enabled" in first_line
     assert "actions_permissions.sha_pinning_required" in first_line
@@ -230,7 +234,7 @@ def test_zero_verified_controls_never_passes_even_in_advisory_mode(
     assert "Read-only" in stdout
     assert "do not grant write" in stdout.lower()
     summary = summary_path.read_text(encoding="utf-8")
-    assert "0/12" in summary
+    assert f"0/{EXPECTED_TOTAL_REQUIRED}" in summary
     assert "zero_coverage" in summary
     assert "SOLDR_SETTINGS_AUDIT_TOKEN" in summary
     assert "Administration: Read-only" in summary
@@ -265,7 +269,10 @@ def test_advisory_vs_required_policy_for_partial_coverage(
     advisory_out = capsys.readouterr().out
     assert rc_advisory == 0
     assert advisory_out.splitlines()[0].startswith("::warning title=")
-    assert "11/12" in advisory_out.splitlines()[0]
+    assert (
+        f"{EXPECTED_TOTAL_REQUIRED - 1}/{EXPECTED_TOTAL_REQUIRED}"
+        in advisory_out.splitlines()[0]
+    )
     assert "immutable_releases.enabled" in advisory_out.splitlines()[0]
     assert "partial_coverage" in advisory_out.splitlines()[0]
     assert "required-mode" in summary_advisory.read_text(encoding="utf-8").lower()
@@ -282,7 +289,10 @@ def test_advisory_vs_required_policy_for_partial_coverage(
     required_out = capsys.readouterr().out
     assert rc_required == 1
     assert required_out.splitlines()[0].startswith("::error title=")
-    assert "11/12" in required_out.splitlines()[0]
+    assert (
+        f"{EXPECTED_TOTAL_REQUIRED - 1}/{EXPECTED_TOTAL_REQUIRED}"
+        in required_out.splitlines()[0]
+    )
     assert "immutable_releases.enabled" in required_out.splitlines()[0]
 
 
@@ -448,7 +458,7 @@ def test_confirmed_drift_fails_in_both_policies_and_names_drifted_controls(
         first_line = out.splitlines()[0]
         assert first_line.startswith("::error title=")
         assert "drift" in first_line
-        assert "11/12" in first_line
+        assert f"{EXPECTED_TOTAL_REQUIRED - 1}/{EXPECTED_TOTAL_REQUIRED}" in first_line
         assert "repository.allow_auto_merge" in first_line
         assert "ghp_secret_drift_token_abc" not in out
 
@@ -538,3 +548,112 @@ def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
     result = AUDIT.http_fetch("")(f"/repos/{REPO}/branches/main/protection")
     assert result is None
     assert fp.closed
+
+
+def test_baseline_declares_ci_full_forbidden_label() -> None:
+    """RED -> GREEN (#5824): ci/repo-settings.json bans the retired ci-full label."""
+    assert "forbidden_labels" in BASELINE
+    assert "ci-full" in BASELINE["forbidden_labels"]
+    controls = {c.name: c for c in BASELINE_SPEC.controls}
+    assert "forbidden_labels.ci-full" in controls
+    ctrl = controls["forbidden_labels.ci-full"]
+    assert ctrl.section is AUDIT.BaselineSection.FORBIDDEN_LABELS
+    assert ctrl.requirement is AUDIT.ControlRequirement.REQUIRED
+
+
+def test_forbidden_label_absent_passes() -> None:
+    report = AUDIT.evaluate_audit(
+        REPO,
+        BASELINE_SPEC,
+        live(),
+        policy=AUDIT.CoveragePolicy.REQUIRED,
+        credential=AUDIT.CredentialSource.SETTINGS_AUDIT_TOKEN,
+    )
+    assert report.verdict is AUDIT.AuditVerdict.CLEAN
+    assert report.exit_code == 0
+    check = next(c for c in report.checks if c.control == "forbidden_labels.ci-full")
+    assert check.outcome is AUDIT.ControlOutcome.VERIFIED
+    assert check.expected == "absent"
+    assert check.actual == "absent"
+
+
+@pytest.mark.parametrize("live_label_name", ["ci-full", "CI-Full"])
+def test_forbidden_label_present_reports_drift_case_insensitively(
+    live_label_name: str,
+) -> None:
+    with_forbidden = live(
+        **{
+            f"/repos/{REPO}/labels?per_page=100": [
+                {"name": "bug"},
+                {"name": live_label_name},
+            ]
+        }
+    )
+    (finding,) = AUDIT.audit(REPO, BASELINE_SPEC, with_forbidden)
+    assert finding.setting == "forbidden_labels.ci-full"
+    assert finding.kind is AUDIT.FindingKind.DRIFT
+    assert finding.outcome is AUDIT.ControlOutcome.DRIFT
+    assert finding.expected == "absent"
+    assert "present" in finding.actual
+
+    report = AUDIT.evaluate_audit(
+        REPO,
+        BASELINE_SPEC,
+        with_forbidden,
+        policy=AUDIT.CoveragePolicy.REQUIRED,
+        credential=AUDIT.CredentialSource.SETTINGS_AUDIT_TOKEN,
+    )
+    assert report.verdict is AUDIT.AuditVerdict.DRIFT
+    assert report.exit_code == 1
+    assert any("ci-full" in step for step in report.next_steps)
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ["ci-full", [123], [""], ["   "]],
+)
+def test_forbidden_labels_invalid_baseline_config_raises(bad_value: object) -> None:
+    bad_baseline = {**BASELINE, "forbidden_labels": bad_value}
+    with pytest.raises(AUDIT.BaselineConfigError):
+        AUDIT.parse_baseline(bad_baseline)
+
+
+def test_http_fetch_paginates_labels_link_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Paginated /labels responses still detect a forbidden label on page 2."""
+    page1_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100"
+    page2_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100&page=2"
+
+    class _FakeResponse:
+        def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+            self._body = body
+            self.headers = headers
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    def fake_urlopen(req: object, timeout: int = 30) -> _FakeResponse:
+        del timeout
+        url = str(getattr(req, "full_url", ""))
+        if url == page1_url:
+            return _FakeResponse(
+                json.dumps([{"name": "bug"}]).encode("utf-8"),
+                {"Link": f'<{page2_url}>; rel="next"'},
+            )
+        if url == page2_url:
+            return _FakeResponse(
+                json.dumps([{"name": "ci-full"}]).encode("utf-8"),
+                {},
+            )
+        raise AssertionError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    labels = AUDIT.http_fetch("")(f"/repos/{REPO}/labels?per_page=100")
+    assert labels == [{"name": "bug"}, {"name": "ci-full"}]

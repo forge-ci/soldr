@@ -62,6 +62,8 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]+\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
 )
+_NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+_MAX_PAGINATED_PAGES = 20
 
 
 class BaselineSection(Enum):
@@ -72,6 +74,7 @@ class BaselineSection(Enum):
     ACTIONS_PERMISSIONS = "actions_permissions"
     WORKFLOW_PERMISSIONS = "workflow_permissions"
     BRANCH_PROTECTED = "branch_protected"
+    FORBIDDEN_LABELS = "forbidden_labels"
 
 
 class ControlRequirement(Enum):
@@ -285,6 +288,8 @@ def _endpoint_for(section: BaselineSection, repo: str, default_branch: str) -> s
             return f"/repos/{repo}/actions/permissions/workflow"
         case BaselineSection.BRANCH_PROTECTED:
             return f"/repos/{repo}/branches/{default_branch}/protection"
+        case BaselineSection.FORBIDDEN_LABELS:
+            return f"/repos/{repo}/labels?per_page=100"
 
 
 def _failure_to_outcome(kind: FetchFailureKind) -> ControlOutcome:
@@ -320,6 +325,41 @@ def _requirement_for(
     return ControlRequirement.REQUIRED
 
 
+def _parse_forbidden_label_controls(
+    value: object,
+    optional_names: frozenset[str],
+) -> list[BaselineControl]:
+    if not isinstance(value, list):
+        raise BaselineConfigError(
+            "forbidden_labels must be a JSON array of non-empty strings"
+        )
+    section = BaselineSection.FORBIDDEN_LABELS
+    section_wire = _wire(section)
+    seen_lower: set[str] = set()
+    label_controls: list[BaselineControl] = []
+    for entry in cast(list[object], value):
+        if not isinstance(entry, str) or not entry.strip():
+            raise BaselineConfigError(
+                "forbidden_labels entries must be non-empty strings"
+            )
+        label = entry.strip()
+        lowered = label.lower()
+        if lowered in seen_lower:
+            continue
+        seen_lower.add(lowered)
+        control_name = f"{section_wire}.{label}"
+        label_controls.append(
+            BaselineControl(
+                name=control_name,
+                section=section,
+                field=label,
+                expected="absent",
+                requirement=_requirement_for(section, control_name, optional_names),
+            )
+        )
+    return label_controls
+
+
 def _parse_section_controls(
     section: BaselineSection,
     value: object,
@@ -338,6 +378,8 @@ def _parse_section_controls(
                 requirement=_requirement_for(section, section_wire, optional_names),
             )
         ]
+    if section is BaselineSection.FORBIDDEN_LABELS:
+        return _parse_forbidden_label_controls(value, optional_names)
     if not isinstance(value, Mapping):
         raise BaselineConfigError(
             f"{section_wire}: baseline section must be a JSON object"
@@ -450,37 +492,181 @@ def _classify_fetch_error(
     return Unreadable(msg, kind=FetchFailureKind.SERVICE_OUTAGE)
 
 
+def _next_link_url(headers: object) -> str | None:
+    get_header = getattr(headers, "get", None)
+    if not callable(get_header):
+        return None
+    link_val = get_header("Link")
+    if not isinstance(link_val, str):
+        return None
+    match = _NEXT_LINK_RE.search(link_val)
+    if match is None:
+        return None
+    candidate = match.group(1)
+    if not candidate.startswith("https://api.github.com/"):
+        return None
+    return candidate
+
+
+@dataclass(frozen=True)
+class _HttpJsonPage:
+    """Single decoded GitHub REST API page and optional pagination link."""
+
+    payload: object
+    next_url: str | None
+
+
+def parse_http_json_page(raw_body: str, next_url: str | None) -> _HttpJsonPage:
+    """Decode one JSON response page at the HTTP wire boundary."""
+    return _HttpJsonPage(payload=json.loads(raw_body), next_url=next_url)
+
+
+def _fetch_http_page(
+    url: str,
+    path: str,
+    headers: Mapping[str, str],
+    secrets: Sequence[str],
+) -> _HttpJsonPage:
+    request = urllib.request.Request(url, headers=dict(headers))
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw_body = response.read().decode("utf-8")
+            follow = _next_link_url(getattr(response, "headers", None))
+            return parse_http_json_page(raw_body, follow)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and path.endswith("/protection"):
+            try:
+                raw_bytes = error.read()
+            except (AttributeError, OSError):
+                raw_bytes = b""
+            finally:
+                error.close()
+            raw_body = raw_bytes.decode("utf-8", errors="replace")
+            if _is_branch_not_protected_404(raw_body):
+                return _HttpJsonPage(payload=None, next_url=None)
+        raise _classify_http_error(path, error) from error
+    except Exception as error:
+        raise _classify_fetch_error(path, error, secrets) from error
+
+
 def http_fetch(token: str) -> Fetch:
     """Create a read-only GitHub REST API fetcher with typed error mapping."""
     secrets = (token,) if token else ()
+    headers = {
+        "Accept": "application/vnd.github+json",
+        **({"Authorization": f"Bearer {token}"} if token else {}),
+    }
 
     def fetch(path: str) -> object:
-        request = urllib.request.Request(
-            f"https://api.github.com{path}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                **({"Authorization": f"Bearer {token}"} if token else {}),
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            if error.code == 404 and path.endswith("/protection"):
-                try:
-                    raw_bytes = error.read()
-                except (AttributeError, OSError):
-                    raw_bytes = b""
-                finally:
-                    error.close()
-                raw_body = raw_bytes.decode("utf-8", errors="replace")
-                if _is_branch_not_protected_404(raw_body):
-                    return None  # "Branch not protected" is a readable answer
-            raise _classify_http_error(path, error) from error
-        except Exception as error:
-            raise _classify_fetch_error(path, error, secrets) from error
+        next_url: str | None = f"https://api.github.com{path}"
+        aggregated: list[object] | None = None
+        pages = 0
+        while next_url is not None and pages < _MAX_PAGINATED_PAGES:
+            pages += 1
+            page = _fetch_http_page(next_url, path, headers, secrets)
+            if isinstance(page.payload, list):
+                page_list = cast(list[object], page.payload)
+                if aggregated is None:
+                    if page.next_url is None:
+                        return page_list
+                    aggregated = list(page_list)
+                else:
+                    aggregated.extend(page_list)
+                next_url = page.next_url
+                continue
+            return page.payload
+        return aggregated if aggregated is not None else []
 
     return fetch
+
+
+def _evaluate_forbidden_labels(
+    controls: Sequence[BaselineControl],
+    endpoint: str,
+    live_value: object,
+    secrets: Sequence[str],
+) -> list[ControlCheck]:
+    if not isinstance(live_value, list):
+        detail = redact_secrets(
+            f"{endpoint}: expected JSON array, got {type(live_value).__name__}",
+            secrets,
+        )
+        return [
+            ControlCheck(
+                control=control.name,
+                section=BaselineSection.FORBIDDEN_LABELS,
+                requirement=control.requirement,
+                outcome=ControlOutcome.SERVICE_OUTAGE,
+                expected="absent",
+                actual=detail,
+                endpoint=endpoint,
+                detail=detail,
+            )
+            for control in controls
+        ]
+
+    live_by_lower: dict[str, str] = {}
+    for entry in cast(list[object], live_value):
+        if not isinstance(entry, Mapping):
+            detail = redact_secrets(
+                f"{endpoint}: label entry is not a JSON object "
+                f"({type(entry).__name__})",
+                secrets,
+            )
+            return [
+                ControlCheck(
+                    control=control.name,
+                    section=BaselineSection.FORBIDDEN_LABELS,
+                    requirement=control.requirement,
+                    outcome=ControlOutcome.SERVICE_OUTAGE,
+                    expected="absent",
+                    actual=detail,
+                    endpoint=endpoint,
+                    detail=detail,
+                )
+                for control in controls
+            ]
+        raw_name = cast(Mapping[object, object], entry).get("name")
+        if isinstance(raw_name, str) and raw_name.strip():
+            cleaned = raw_name.strip()
+            live_by_lower[cleaned.lower()] = cleaned
+
+    results: list[ControlCheck] = []
+    for control in controls:
+        assert control.field is not None
+        matched = live_by_lower.get(control.field.lower())
+        if matched is not None:
+            actual_text = (
+                "present" if matched == control.field else f"present ({matched})"
+            )
+            results.append(
+                ControlCheck(
+                    control=control.name,
+                    section=BaselineSection.FORBIDDEN_LABELS,
+                    requirement=control.requirement,
+                    outcome=ControlOutcome.DRIFT,
+                    expected="absent",
+                    actual=redact_secrets(actual_text, secrets),
+                    endpoint=endpoint,
+                    detail=redact_secrets(
+                        f"forbidden label '{matched}' exists on repository", secrets
+                    ),
+                )
+            )
+        else:
+            results.append(
+                ControlCheck(
+                    control=control.name,
+                    section=BaselineSection.FORBIDDEN_LABELS,
+                    requirement=control.requirement,
+                    outcome=ControlOutcome.VERIFIED,
+                    expected="absent",
+                    actual="absent",
+                    endpoint=endpoint,
+                    detail="forbidden label absent",
+                )
+            )
+    return results
 
 
 def _evaluate_section_controls(
@@ -490,6 +676,8 @@ def _evaluate_section_controls(
     live_value: object,
     secrets: Sequence[str],
 ) -> list[ControlCheck]:
+    if section is BaselineSection.FORBIDDEN_LABELS:
+        return _evaluate_forbidden_labels(controls, endpoint, live_value, secrets)
     if section is BaselineSection.BRANCH_PROTECTED:
         control = controls[0]
         protected = live_value is not None
@@ -706,7 +894,18 @@ def _build_next_steps(
     checks: Sequence[ControlCheck],
 ) -> tuple[str, ...]:
     steps: list[str] = []
-    drifted = [c.control for c in checks if c.outcome is ControlOutcome.DRIFT]
+    drifted_labels = [
+        c.control
+        for c in checks
+        if c.outcome is ControlOutcome.DRIFT
+        and c.section is BaselineSection.FORBIDDEN_LABELS
+    ]
+    drifted_settings = [
+        c.control
+        for c in checks
+        if c.outcome is ControlOutcome.DRIFT
+        and c.section is not BaselineSection.FORBIDDEN_LABELS
+    ]
     denied = [
         c.control
         for c in checks
@@ -725,9 +924,15 @@ def _build_next_steps(
         if c.requirement is ControlRequirement.REQUIRED
         and c.outcome is ControlOutcome.SERVICE_OUTAGE
     ]
-    if drifted:
+    if drifted_labels:
         steps.append(
-            f"Observed drift on {', '.join(drifted)}: restore live repository "
+            f"Forbidden label(s) present ({', '.join(drifted_labels)}): delete "
+            f"the forbidden label(s) from {repo} (e.g. via `gh label delete`), "
+            "or update forbidden_labels in ci/repo-settings.json in a reviewed PR."
+        )
+    if drifted_settings:
+        steps.append(
+            f"Observed drift on {', '.join(drifted_settings)}: restore live repository "
             f"settings on {repo} to match ci/repo-settings.json, or update "
             "ci/repo-settings.json in a reviewed PR if the change was intentional."
         )
