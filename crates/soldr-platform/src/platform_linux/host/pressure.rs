@@ -1,7 +1,9 @@
 //! Linux host utilization and PSI from procfs.
 
 use super::resources::cgroup_v2_dir_from;
-use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure, StallTotals};
+use crate::host::pressure::{
+    CpuTicks, HostPressure, MemoryBoundary, MemoryHeadroom, Pressure, StallTotals,
+};
 use crate::host::resources::{meminfo_bytes, HostResourceSnapshot, CGROUP_V2_ROOT};
 use std::fs;
 use std::path::Path;
@@ -167,11 +169,19 @@ fn memory_headroom_for(cgroup: Option<&Path>, proc: &Path, cgroup_root: &Path) -
         (host, cgroup_limit) => host.or(cgroup_limit),
     };
     let available_bytes = resources.effective_available_memory_bytes();
+    let memory_boundary = match resources.cgroup_limit_bytes {
+        Some(limit_bytes) if host_total.is_none_or(|host| limit_bytes <= host) => {
+            MemoryBoundary::CgroupCapped {
+                limit_bytes,
+                headroom_bytes: resources.cgroup_headroom(),
+            }
+        }
+        _ => MemoryBoundary::UnboundedHost,
+    };
     MemoryHeadroom {
         available_bytes,
         effective_memory_limit_bytes,
-        available_is_cgroup: available_bytes.is_some()
-            && available_bytes == resources.cgroup_headroom(),
+        memory_boundary,
     }
 }
 
@@ -211,13 +221,13 @@ fn sample_at(cpu_busy: f64, proc: &Path, cgroup_root: &Path) -> Option<HostPress
     let headroom = memory_headroom_for(cgroup.as_deref(), proc, cgroup_root);
     Some(HostPressure {
         cpu_busy,
-        cpu: max_pressure(cgroup_cpu, host_psi("cpu", true))?,
-        memory: max_pressure(cgroup_memory, host_psi("memory", false))?,
-        io: max_pressure(cgroup_io, host_psi("io", false))?,
+        cpu: max_pressure(cgroup_cpu, host_psi("cpu", true)),
+        memory: max_pressure(cgroup_memory, host_psi("memory", false)),
+        io: max_pressure(cgroup_io, host_psi("io", false)),
         cgroup_memory,
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
-        available_is_cgroup: headroom.available_is_cgroup,
+        memory_boundary: headroom.memory_boundary,
         cpu_throttled: None,
     })
 }
@@ -379,7 +389,7 @@ mod cgroup_tests {
         let sampled = sample_at(10.0, &proc, &root).unwrap();
         assert_eq!(sampled.available_bytes, Some(206 * GIB));
         assert_eq!(sampled.effective_memory_limit_bytes, Some(251 * GIB));
-        assert!(!sampled.available_is_cgroup);
+        assert!(!sampled.is_cgroup_capped());
         assert_eq!(sampled.cgroup_memory.unwrap().some, 0.4);
     }
 
@@ -464,28 +474,28 @@ mod cgroup_tests {
 
         let sample = sample_at(20.0, &proc, &root).unwrap();
         // Worst of host (2, 1) and cgroup (5, 0) preserves both boundaries.
-        assert_eq!(sample.memory.some, 5.0);
-        assert_eq!(sample.memory.full, 1.0);
+        assert_eq!(sample.memory.unwrap().some, 5.0);
+        assert_eq!(sample.memory.unwrap().full, 1.0);
         assert_eq!(sample.cgroup_memory.unwrap().some, 5.0);
         assert_eq!(sample.cgroup_memory.unwrap().full, 0.0);
-        assert_eq!(sample.cpu.some, 1.0);
-        assert_eq!(sample.cpu.full, 2.0);
-        assert_eq!(sample.io.some, 3.0);
+        assert_eq!(sample.cpu.unwrap().some, 1.0);
+        assert_eq!(sample.cpu.unwrap().full, 2.0);
+        assert_eq!(sample.io.unwrap().some, 3.0);
 
         // Parent cgroup PSI is observed even when the leaf cgroup is quiet.
         fs::write(cgroup.join("memory.pressure"), psi(0, 0)).unwrap();
         fs::write(parent.join("memory.pressure"), psi(7, 2)).unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
-        assert_eq!(sample.memory.some, 7.0);
-        assert_eq!(sample.memory.full, 2.0);
+        assert_eq!(sample.memory.unwrap().some, 7.0);
+        assert_eq!(sample.memory.unwrap().full, 2.0);
         assert_eq!(sample.cgroup_memory.unwrap().some, 7.0);
         assert_eq!(sample.cgroup_memory.unwrap().full, 2.0);
 
         // Quiet cgroup hierarchy must not hide host memory pressure.
         fs::write(parent.join("memory.pressure"), psi(0, 0)).unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
-        assert_eq!(sample.memory.some, 2.0);
-        assert_eq!(sample.memory.full, 1.0);
+        assert_eq!(sample.memory.unwrap().some, 2.0);
+        assert_eq!(sample.memory.unwrap().full, 1.0);
         assert_eq!(sample.cgroup_memory.unwrap().some, 0.0);
     }
 
@@ -499,13 +509,13 @@ mod cgroup_tests {
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(500));
         assert_eq!(sample.effective_memory_limit_bytes, Some(10000));
-        assert!(sample.available_is_cgroup);
+        assert!(sample.is_cgroup_capped());
 
         // Reclaimable inactive_file is excluded from used bytes (soldr#4012).
         fs::write(cgroup.join("memory.stat"), "inactive_file 4000\n").unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(4500));
-        assert!(sample.available_is_cgroup);
+        assert!(sample.is_cgroup_capped());
 
         // Tighter memory.high governs even when memory.max is unbounded.
         fs::write(cgroup.join("memory.max"), "max").unwrap();
@@ -513,14 +523,14 @@ mod cgroup_tests {
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(2500));
         assert_eq!(sample.effective_memory_limit_bytes, Some(8000));
-        assert!(sample.available_is_cgroup);
+        assert!(sample.is_cgroup_capped());
 
         // Removing memory.high falls back to host availability when ancestors are unbounded.
         fs::write(cgroup.join("memory.high"), "max").unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(8_192_000));
         assert_eq!(sample.effective_memory_limit_bytes, Some(16_384_000));
-        assert!(!sample.available_is_cgroup);
+        assert!(!sample.is_cgroup_capped());
 
         // Finite parent limit constrains an unbounded leaf cgroup.
         fs::write(root.join("memory.max"), "90000").unwrap();
@@ -532,6 +542,59 @@ mod cgroup_tests {
         let immediate = memory_headroom_at(&proc, &root);
         assert_eq!(immediate.available_bytes, Some(2000));
         assert_eq!(immediate.effective_memory_limit_bytes, Some(90000));
-        assert!(immediate.available_is_cgroup);
+        assert!(immediate.is_cgroup_capped());
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.10): kernels without `/proc/pressure/*`
+    /// (`CONFIG_PSI=n` / `psi=0` / restricted containers) must still return a
+    /// `HostPressure` carrying `cpu_busy` and memory headroom rather than `None`.
+    #[test]
+    fn missing_proc_pressure_falls_back_to_memory_headroom_instead_of_none() {
+        let (_fixture, proc, root) = setup_fixture();
+        fs::remove_dir_all(proc.join("pressure")).unwrap();
+
+        let sample = sample_at(35.0, &proc, &root)
+            .expect("missing /proc/pressure/* must not disable headroom sampling");
+        assert_eq!(sample.cpu_busy, 35.0);
+        assert!(sample.cpu.is_none());
+        assert!(sample.memory.is_none());
+        assert!(sample.io.is_none());
+        assert_eq!(sample.available_bytes, Some(8_192_000));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(16_384_000));
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.11): inside a cgroup-capped container
+    /// (`memory.max = 32 GiB`, `cgroup_headroom = 20 GiB`) where host
+    /// `MemAvailable = 18 GiB` is temporarily tighter than cgroup headroom,
+    /// `memory_boundary` must remain `CgroupCapped` rather than flipping to
+    /// `UnboundedHost`.
+    #[test]
+    fn cgroup_capped_boundary_survives_when_host_memavailable_is_tighter() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let (_fixture, proc, root) = setup_fixture();
+        let cgroup = root.join("slice/job");
+        fs::write(
+            proc.join("meminfo"),
+            format!(
+                "MemTotal: {} kB\nMemAvailable: {} kB\n",
+                256 * GIB / 1024,
+                18 * GIB / 1024,
+            ),
+        )
+        .unwrap();
+        fs::write(cgroup.join("memory.max"), (32 * GIB).to_string()).unwrap();
+        fs::write(cgroup.join("memory.current"), (12 * GIB).to_string()).unwrap();
+
+        let sample = sample_at(25.0, &proc, &root).unwrap();
+        assert_eq!(sample.available_bytes, Some(18 * GIB));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(32 * GIB));
+        assert_eq!(
+            sample.memory_boundary,
+            MemoryBoundary::CgroupCapped {
+                limit_bytes: 32 * GIB,
+                headroom_bytes: Some(20 * GIB),
+            }
+        );
+        assert!(sample.is_cgroup_capped());
     }
 }

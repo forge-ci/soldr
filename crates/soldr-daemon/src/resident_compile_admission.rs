@@ -1,10 +1,10 @@
 //! Shared compiler capacity for cache misses and resident compiler processes.
 use crate::adaptive_admission::{
-    capacity::{Capacity, Demand, Permit},
+    capacity::{Capacity, Demand, Permit, WaiterTicket},
     codegen_cost, compile_cost, metadata_only, Target,
 };
 use crate::amalgamation::ExclusivePolicy;
-use crate::host_slot_pool::{AdmissionPriority, HostSlotPermit, HostSlotPool};
+use crate::host_slot_pool::{AdmissionPriority, HostSlotPermit, HostSlotPool, PollOutcome};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -251,7 +251,13 @@ impl ResidentCompileAdmission {
             demand,
             session,
             lint,
-            |limit| host_pool.map_or(Some(None), |pool| pool.poll_slot(limit, priority).map(Some)),
+            |limit| match host_pool {
+                None => Some(None),
+                Some(pool) => match pool.poll_slot(limit, priority) {
+                    PollOutcome::Acquired(permit) => Some(Some(permit)),
+                    PollOutcome::Saturated | PollOutcome::Unavailable => None,
+                },
+            },
             |limit, backoff| async move {
                 match host_pool {
                     Some(pool) => pool.wait_for_retry(limit, priority, backoff).await,
@@ -431,9 +437,13 @@ where
 {
     let demand = demand.into();
     let mut backoff = min_poll;
+    // soldr#5833 (Adv-6.9): preserve original `enqueued_at` and accumulated
+    // `backfills_bypassed` across host-slot retries so contention on the host
+    // pool never resets fairness age promotion or heavy reservation progress.
+    let mut ticket = WaiterTicket::new();
     loop {
         let permit = capacity
-            .acquire_for_session_with_priority(demand, false, session, lint)
+            .acquire_compile_with_ticket(demand, session, lint, &mut ticket)
             .await;
         let limit = capacity.current_limit();
         if let Some(host) = poll_host(limit) {

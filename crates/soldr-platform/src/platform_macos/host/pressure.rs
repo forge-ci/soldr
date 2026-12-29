@@ -3,7 +3,9 @@
 use super::resources::{
     available_physical_memory_bytes, mach_host_port, total_physical_memory_bytes,
 };
-use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure, StallTotals};
+use crate::host::pressure::{
+    CpuTicks, HostPressure, MemoryBoundary, MemoryHeadroom, Pressure, StallTotals,
+};
 
 pub(crate) const PRESSURE_SUPPORTED: bool = true;
 
@@ -64,7 +66,7 @@ pub(crate) fn read_memory_headroom() -> MemoryHeadroom {
     MemoryHeadroom {
         available_bytes: available_physical_memory_bytes(),
         effective_memory_limit_bytes: total_physical_memory_bytes(),
-        available_is_cgroup: false,
+        memory_boundary: MemoryBoundary::UnboundedHost,
     }
 }
 
@@ -75,13 +77,13 @@ pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPress
     let headroom = read_memory_headroom();
     Some(HostPressure {
         cpu_busy,
-        cpu: Pressure::default(),
-        memory: Pressure::default(),
-        io: Pressure::default(),
+        cpu: None,
+        memory: None,
+        io: None,
         cgroup_memory: None,
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
-        available_is_cgroup: false,
+        memory_boundary: headroom.memory_boundary,
         // macOS has no CFS bandwidth control, so no throttled share (#4939).
         cpu_throttled: None,
     })

@@ -350,7 +350,7 @@ pub struct DagGcReport {
 pub struct DagStore {
     root: PathBuf,
     chunks: ChunkStore,
-    conn: crate::cache_lib::sqlite_open::WalReadWriteConn,
+    conn: crate::cache_lib::sqlite_open::WalBoundedConn,
 }
 
 impl DagStore {
@@ -359,23 +359,14 @@ impl DagStore {
         let root = root.into();
         fs::create_dir_all(&root).map_err(|e| format!("create dag root: {e}"))?;
         let db_path = root.join("dag.sqlite3");
-        let conn = crate::cache_lib::sqlite_open::open_with_setup_or_recover(
+        let conn = crate::cache_lib::sqlite_open::open_wal_bounded_or_recover(
             &db_path,
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            crate::cache_lib::sqlite_open::WalPolicy::durable_default(),
             |conn| {
-                conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
                 let uv: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-                let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-                if uv == DAG_SCHEMA_VERSION && mode.eq_ignore_ascii_case("wal") {
+                if uv == DAG_SCHEMA_VERSION {
                     return Ok(());
-                }
-                let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
-                if page_count == 0 {
-                    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
-                }
-                if !mode.eq_ignore_ascii_case("wal") {
-                    let _switched: String =
-                        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
                 }
                 conn.execute_batch(
                     "CREATE TABLE IF NOT EXISTS blocks (
@@ -426,10 +417,10 @@ impl DagStore {
             .map_or(0, |d| d.as_millis() as i64);
         let tier = block.max_trust_tier() as i64;
         let soft_family = block.header.soft_family_key();
-        crate::cache_lib::sqlite_open::retry_write_txn(
-            &self.conn,
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |tx| {
+        self.conn
+            .write_txn(
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+                |tx| {
                 tx.execute(
                     "INSERT OR REPLACE INTO blocks
                      (block_id, repo, branch, git_commit, git_tree_id, compat_key, soft_family, trust_tier, created_ms, block_json)
@@ -582,36 +573,32 @@ impl DagStore {
     /// Delete a block and sweep any unreferenced chunks while preserving
     /// chunks still referenced by other blocks (ref-counted GC).
     pub fn delete_block_and_gc(&self, block_id: &str) -> Result<DagGcReport, String> {
-        let (candidate_chunks, removed_blocks, live) =
-            crate::cache_lib::sqlite_open::retry_write_txn(
-                &self.conn,
-                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-                |tx| {
-                    let candidate_chunks: Vec<String> = {
-                        let mut stmt = tx
-                            .prepare("SELECT chunk_blake3 FROM block_chunks WHERE block_id = ?1")?;
-                        let rows = stmt.query_map(params![block_id], |row| row.get(0))?;
-                        rows.filter_map(Result::ok).collect()
-                    };
-                    let removed_blocks =
-                        tx.execute("DELETE FROM blocks WHERE block_id = ?1", params![block_id])?;
-                    tx.execute(
-                        "DELETE FROM block_parents WHERE child_id = ?1 OR parent_id = ?1",
-                        params![block_id],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM block_chunks WHERE block_id = ?1",
-                        params![block_id],
-                    )?;
-                    let live: BTreeSet<String> = {
-                        let mut stmt =
-                            tx.prepare("SELECT DISTINCT chunk_blake3 FROM block_chunks")?;
-                        let rows = stmt.query_map([], |row| row.get(0))?;
-                        rows.filter_map(Result::ok).collect()
-                    };
-                    Ok((candidate_chunks, removed_blocks, live))
-                },
-            )
+        let (candidate_chunks, removed_blocks, live) = self
+            .conn
+            .write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+                let candidate_chunks: Vec<String> = {
+                    let mut stmt =
+                        tx.prepare("SELECT chunk_blake3 FROM block_chunks WHERE block_id = ?1")?;
+                    let rows = stmt.query_map(params![block_id], |row| row.get(0))?;
+                    rows.filter_map(Result::ok).collect()
+                };
+                let removed_blocks =
+                    tx.execute("DELETE FROM blocks WHERE block_id = ?1", params![block_id])?;
+                tx.execute(
+                    "DELETE FROM block_parents WHERE child_id = ?1 OR parent_id = ?1",
+                    params![block_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM block_chunks WHERE block_id = ?1",
+                    params![block_id],
+                )?;
+                let live: BTreeSet<String> = {
+                    let mut stmt = tx.prepare("SELECT DISTINCT chunk_blake3 FROM block_chunks")?;
+                    let rows = stmt.query_map([], |row| row.get(0))?;
+                    rows.filter_map(Result::ok).collect()
+                };
+                Ok((candidate_chunks, removed_blocks, live))
+            })
             .map_err(|e| e.to_string())?;
 
         let mut chunks_removed = 0usize;
@@ -624,11 +611,9 @@ impl DagStore {
             }
         }
         if removed_blocks > 0 {
-            let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&self.conn, &|| false);
             let _ =
-                crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&self.conn, &|| {
-                    false
-                });
+                crate::cache_lib::state_store::reclaim_bounded_db_pages_in(&self.conn, &|| false);
+            let _ = self.conn.idle_wal_checkpoint_passive(&|| false);
         }
         Ok(DagGcReport {
             blocks_removed: removed_blocks,

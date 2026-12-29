@@ -9,7 +9,10 @@
 //! ([`BrokerLease::close_connection`]), so a broker child never inherits a
 //! database handle across `spawn()`.
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use crate::cache_lib::sqlite_open::{WalBoundedConn, WalPolicy};
+#[cfg(test)]
+use rusqlite::TransactionBehavior;
+use rusqlite::{params, OptionalExtension, Transaction};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,7 +34,7 @@ pub(crate) struct LeaseDatabase {
 
 #[derive(Debug)]
 struct OpenLeaseDatabase {
-    connection: Connection,
+    connection: WalBoundedConn,
     identity: Option<LeaseFileIdentity>,
 }
 
@@ -62,7 +65,7 @@ impl LeaseDatabase {
     /// The reused connection, opened on first use and reopened when the file
     /// at `path` is no longer the one it was opened on (another contender's
     /// corruption recovery replaced it) or its identity cannot be read.
-    fn connection(&mut self, busy_timeout: Duration) -> rusqlite::Result<&mut Connection> {
+    fn connection(&mut self, busy_timeout: Duration) -> rusqlite::Result<&WalBoundedConn> {
         let current = lease_file_identity(&self.path);
         let open = match self.open.take() {
             Some(open) if current.is_some() && open.identity == current => open,
@@ -76,8 +79,8 @@ impl LeaseDatabase {
             }
         };
         let open = self.open.insert(open);
-        open.connection.busy_timeout(busy_timeout)?;
-        Ok(&mut open.connection)
+        open.connection.set_busy_timeout(busy_timeout)?;
+        Ok(&open.connection)
     }
 
     /// Close the connection; the next use reopens it.
@@ -269,7 +272,14 @@ impl BrokerLease {
             let connection = database
                 .connection(SQLITE_BUSY_TIMEOUT)
                 .map_err(|source| self.database_error(source))?;
-            self.renew_on(connection)
+            let changed = connection
+                .write_txn(Duration::ZERO, |tx| self.renew_in_tx(tx))
+                .map_err(|source| self.database_error(source))?;
+            if changed == 1 {
+                Ok(())
+            } else {
+                Err(BrokerLeaseError::Fenced)
+            }
         })
     }
 
@@ -312,26 +322,15 @@ impl BrokerLease {
         // Short BEGIN IMMEDIATE renew verifies our generation/nonce and
         // extends `expires_ms` to fence competing `BrokerLease::acquire` calls,
         // then closes the SQLite connection BEFORE executing `publish()`.
-        let mut connection = self.retry_sqlite_until(deadline, || open_database(&self.path))?;
-        let transaction = loop {
-            match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
-                Ok(transaction) => break transaction,
-                Err(source)
-                    if crate::cache_lib::state_store::is_busy(&source)
-                        && Instant::now() < deadline =>
-                {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if !remaining.is_zero() {
-                        std::thread::sleep(full_jitter().min(remaining));
-                    }
-                }
-                Err(source) => return Err(self.database_error(source)),
-            }
-        };
-        self.renew_on(&transaction)?;
-        transaction
-            .commit()
-            .map_err(|source| self.database_error(source))?;
+        let connection = self.retry_sqlite_until(deadline, || {
+            open_database_with_timeout(&self.path, SQLITE_BUSY_TIMEOUT)
+        })?;
+        let changed = self.retry_sqlite_until(deadline, || {
+            connection.write_txn(Duration::ZERO, |tx| self.renew_in_tx(tx))
+        })?;
+        if changed != 1 {
+            return Err(BrokerLeaseError::Fenced);
+        }
         drop(connection);
         publish().map_err(BrokerLeaseError::ImagePublication)
     }
@@ -379,29 +378,22 @@ impl BrokerLease {
         }
     }
 
-    fn renew_on(&self, connection: &Connection) -> Result<(), BrokerLeaseError> {
+    fn renew_in_tx(&self, tx: &Transaction<'_>) -> rusqlite::Result<usize> {
         let now = unix_now_ms();
-        let changed = connection
-            .execute(
-                "UPDATE broker_lease SET renewed_ms=?1, expires_ms=?2 \
-                 WHERE singleton=1 AND generation=?3 AND nonce=?4 \
-                 AND owner_pid=?5 AND owner_start_token=?6 AND boot_id=?7",
-                params![
-                    now,
-                    now.saturating_add(LEASE_DURATION.as_millis() as u64),
-                    self.generation,
-                    &self.nonce[..],
-                    self.owner_pid,
-                    self.owner_start_token,
-                    self.boot_id,
-                ],
-            )
-            .map_err(|source| self.database_error(source))?;
-        if changed == 1 {
-            Ok(())
-        } else {
-            Err(BrokerLeaseError::Fenced)
-        }
+        tx.execute(
+            "UPDATE broker_lease SET renewed_ms=?1, expires_ms=?2 \
+             WHERE singleton=1 AND generation=?3 AND nonce=?4 \
+             AND owner_pid=?5 AND owner_start_token=?6 AND boot_id=?7",
+            params![
+                now,
+                now.saturating_add(LEASE_DURATION.as_millis() as u64),
+                self.generation,
+                &self.nonce[..],
+                self.owner_pid,
+                self.owner_start_token,
+                self.boot_id,
+            ],
+        )
     }
 
     /// Re-read the row immediately before a mutation or process spawn.
@@ -441,11 +433,13 @@ impl BrokerLease {
         let Ok(connection) = database.connection(SQLITE_BUSY_TIMEOUT) else {
             return;
         };
-        let _ = connection.execute(
-            "UPDATE broker_lease SET expires_ms=0 WHERE singleton=1 \
-             AND generation=?1 AND nonce=?2",
-            params![self.generation, &self.nonce[..]],
-        );
+        let _ = connection.write_txn(SQLITE_BUSY_TIMEOUT, |tx| {
+            tx.execute(
+                "UPDATE broker_lease SET expires_ms=0 WHERE singleton=1 \
+                 AND generation=?1 AND nonce=?2",
+                params![self.generation, &self.nonce[..]],
+            )
+        });
     }
 
     fn database_error(&self, source: rusqlite::Error) -> BrokerLeaseError {
@@ -465,65 +459,119 @@ fn acquire_once(
     busy_timeout: Duration,
 ) -> rusqlite::Result<Option<u64>> {
     let connection = database.connection(busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let now = unix_now_ms();
-    let row = transaction
-        .query_row(
-            "SELECT generation, owner_pid, owner_start_token, boot_id, expires_ms \
-             FROM broker_lease WHERE singleton=1",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, u64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, u64>(4)?,
-                ))
-            },
-        )
-        .optional()?;
+    connection.write_txn(Duration::ZERO, |transaction| {
+        let now = unix_now_ms();
+        let row = transaction
+            .query_row(
+                "SELECT generation, owner_pid, owner_start_token, boot_id, expires_ms \
+                 FROM broker_lease WHERE singleton=1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, u32>(1)?,
+                        row.get::<_, u64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, u64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
 
-    let generation = match row {
-        None => 1,
-        Some((generation, row_owner_pid, row_owner_start_token, row_boot_id, expires_ms))
-            if row_boot_id != boot_id
-                || !process_matches(row_owner_pid, row_owner_start_token)
-                || expires_ms <= now =>
-        {
-            generation.saturating_add(1)
-        }
-        Some(_) => return Ok(None),
-    };
-    transaction.execute(
-        "INSERT INTO broker_lease(singleton, generation, nonce, owner_pid, \
-         owner_start_token, boot_id, acquired_ms, renewed_ms, expires_ms, \
-         attempt, retry_after_ms) VALUES(1, ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, 1, 0) \
-         ON CONFLICT(singleton) DO UPDATE SET generation=excluded.generation, \
-         nonce=excluded.nonce, owner_pid=excluded.owner_pid, \
-         owner_start_token=excluded.owner_start_token, boot_id=excluded.boot_id, \
-         acquired_ms=excluded.acquired_ms, renewed_ms=excluded.renewed_ms, \
-         expires_ms=excluded.expires_ms, attempt=broker_lease.attempt+1, retry_after_ms=0",
-        params![
-            generation,
-            &nonce[..],
-            owner_pid,
-            owner_start_token,
-            boot_id,
-            now,
-            now.saturating_add(LEASE_DURATION.as_millis() as u64),
-        ],
+        let generation = match row {
+            None => 1,
+            Some((generation, row_owner_pid, row_owner_start_token, row_boot_id, expires_ms))
+                if row_boot_id != boot_id
+                    || !process_matches(row_owner_pid, row_owner_start_token)
+                    || expires_ms <= now =>
+            {
+                generation.saturating_add(1)
+            }
+            Some(_) => return Ok(None),
+        };
+        transaction.execute(
+            "INSERT INTO broker_lease(singleton, generation, nonce, owner_pid, \
+             owner_start_token, boot_id, acquired_ms, renewed_ms, expires_ms, \
+             attempt, retry_after_ms) VALUES(1, ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, 1, 0) \
+             ON CONFLICT(singleton) DO UPDATE SET generation=excluded.generation, \
+             nonce=excluded.nonce, owner_pid=excluded.owner_pid, \
+             owner_start_token=excluded.owner_start_token, boot_id=excluded.boot_id, \
+             acquired_ms=excluded.acquired_ms, renewed_ms=excluded.renewed_ms, \
+             expires_ms=excluded.expires_ms, attempt=broker_lease.attempt+1, retry_after_ms=0",
+            params![
+                generation,
+                &nonce[..],
+                owner_pid,
+                owner_start_token,
+                boot_id,
+                now,
+                now.saturating_add(LEASE_DURATION.as_millis() as u64),
+            ],
+        )?;
+        Ok(Some(generation))
+    })
+}
+
+#[cfg(test)]
+fn open_database(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    let _bounded = open_database_with_timeout(path, SQLITE_BUSY_TIMEOUT)?;
+    crate::cache_lib::sqlite_open::open_read_write(path, SQLITE_BUSY_TIMEOUT)
+}
+
+fn open_database_with_timeout(
+    path: &Path,
+    busy_timeout: Duration,
+) -> rusqlite::Result<WalBoundedConn> {
+    let connection = crate::cache_lib::sqlite_open::open_wal_bounded(
+        path,
+        busy_timeout,
+        WalPolicy::durable_default(),
+        |connection| {
+            // Read-only fast path (soldr#5082): if the exact schema columns
+            // resolve cleanly, skip DDL write locks.
+            let schema_ok = connection
+                .query_row(
+                    "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
+                     boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
+                     FROM broker_lease LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()
+                .is_ok();
+            if schema_ok {
+                return Ok(());
+            }
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS broker_lease (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    generation INTEGER NOT NULL,
+                    nonce BLOB NOT NULL,
+                    owner_pid INTEGER NOT NULL,
+                    owner_start_token INTEGER NOT NULL,
+                    boot_id TEXT NOT NULL,
+                    acquired_ms INTEGER NOT NULL,
+                    renewed_ms INTEGER NOT NULL,
+                    expires_ms INTEGER NOT NULL,
+                    attempt INTEGER NOT NULL,
+                    retry_after_ms INTEGER NOT NULL
+                );",
+            )?;
+            // CREATE TABLE IF NOT EXISTS deliberately leaves an incompatible table
+            // untouched. Preparing this read turns schema drift into a recoverable
+            // open failure before a contender mutates the disposable database.
+            connection
+                .query_row(
+                    "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
+                     boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
+                     FROM broker_lease LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            Ok(())
+        },
     )?;
-    transaction.commit()?;
-    Ok(Some(generation))
-}
-
-fn open_database(path: &Path) -> rusqlite::Result<Connection> {
-    open_database_with_timeout(path, SQLITE_BUSY_TIMEOUT)
-}
-
-fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
-    let connection = crate::cache_lib::sqlite_open::open_read_write(path, busy_timeout)?;
     // Owner-only lease file. Windows ignores mode bits, so the facade
     // applies them only where they carry meaning.
     crate::platform::fs::permissions::restore_mode(path, Some(0o600)).map_err(|error| {
@@ -531,57 +579,6 @@ fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
             Some(error.to_string()),
         )
-    })?;
-    crate::cache_lib::sqlite_open::retry_on_busy(busy_timeout, || {
-        connection.pragma_update(None, "synchronous", "OFF")?;
-        // Read-only fast path (soldr#5082): if already in WAL mode and the
-        // exact schema columns resolve cleanly, skip DDL write locks.
-        let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        let schema_ok = connection
-            .query_row(
-                "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
-                 boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
-                 FROM broker_lease LIMIT 1",
-                [],
-                |_| Ok(()),
-            )
-            .optional()
-            .is_ok();
-        if mode.eq_ignore_ascii_case("wal") && schema_ok {
-            return Ok(());
-        }
-        if !mode.eq_ignore_ascii_case("wal") {
-            let _switched: String =
-                connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-        }
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS broker_lease (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                generation INTEGER NOT NULL,
-                nonce BLOB NOT NULL,
-                owner_pid INTEGER NOT NULL,
-                owner_start_token INTEGER NOT NULL,
-                boot_id TEXT NOT NULL,
-                acquired_ms INTEGER NOT NULL,
-                renewed_ms INTEGER NOT NULL,
-                expires_ms INTEGER NOT NULL,
-                attempt INTEGER NOT NULL,
-                retry_after_ms INTEGER NOT NULL
-            );",
-        )?;
-        // CREATE TABLE IF NOT EXISTS deliberately leaves an incompatible table
-        // untouched. Preparing this read turns schema drift into a recoverable
-        // open failure before a contender mutates the disposable database.
-        connection
-            .query_row(
-                "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
-                 boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
-                 FROM broker_lease LIMIT 1",
-                [],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(())
     })?;
     Ok(connection)
 }

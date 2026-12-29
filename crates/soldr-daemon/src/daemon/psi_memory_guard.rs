@@ -13,8 +13,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use soldr_platform::host::pressure::{HostPressure, PressureSampler};
+use soldr_platform::host::pressure::{
+    HostPressure, MemoryBoundary, MemoryHeadroom, Pressure, PressureSampler,
+};
 
+use crate::adaptive_admission::{
+    abundant_unbounded_memory_for, ABUNDANT_MEMORY_PSI_FULL_THRESHOLD,
+};
 use crate::daemon::maintenance::ShutdownSignal;
 use crate::zccache_embedded::{SoldrZccacheService, DEFAULT_ZCCACHE_MAX_MEMORY_BYTES};
 
@@ -37,22 +42,43 @@ pub const HEADROOM_LOW_RATIO: f64 = 0.15;
 /// Relief threshold on effective available memory ratio for hysteresis.
 pub const HEADROOM_RELIEF_RATIO: f64 = 0.25;
 
-/// Normalized inputs extracted from [`HostPressure`] (pure so unit tests can
-/// inject synthetic PSI / cgroup headroom without touching `/proc`).
+/// Relief threshold on sustained `memory.full` avg10 (%) when the
+/// writeback-PSI filter is active on an unbounded host with abundant free RAM.
+pub const ABUNDANT_PSI_MEMORY_FULL_RELIEF: f64 = 1.0;
+
+/// Normalized inputs extracted from [`HostPressure`] or [`MemoryHeadroom`]
+/// (pure so unit tests can inject synthetic PSI / cgroup headroom without
+/// touching `/proc`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PsiMemorySample {
-    pub memory_some_avg10: f64,
+    /// Memory PSI (`None` when `/proc/pressure/memory` is unavailable).
+    pub memory_psi: Option<Pressure>,
     pub available_bytes: Option<u64>,
     pub effective_limit_bytes: Option<u64>,
+    pub memory_boundary: MemoryBoundary,
 }
 
 impl PsiMemorySample {
     #[must_use]
     pub fn from_host_pressure(sample: &HostPressure) -> Self {
         Self {
-            memory_some_avg10: sample.memory.some,
+            memory_psi: sample.memory,
             available_bytes: sample.available_bytes,
             effective_limit_bytes: sample.effective_memory_limit_bytes,
+            memory_boundary: sample.memory_boundary,
+        }
+    }
+
+    /// Construct a fallback sample directly from immediate memory headroom and
+    /// optional memory PSI when full CPU+PSI sampling is unavailable
+    /// (soldr#5833, Adv-6.10).
+    #[must_use]
+    pub fn from_headroom(headroom: MemoryHeadroom, memory_psi: Option<Pressure>) -> Self {
+        Self {
+            memory_psi,
+            available_bytes: headroom.available_bytes,
+            effective_limit_bytes: headroom.effective_memory_limit_bytes,
+            memory_boundary: headroom.memory_boundary,
         }
     }
 
@@ -114,9 +140,25 @@ impl PsiMemoryController {
     }
 
     /// Evaluate one PSI + cgroup headroom sample and return the required action.
+    ///
+    /// Applies the shared writeback-PSI filter (soldr#5833, Adv-6.11): when no
+    /// binding cgroup memory cap applies and `MemAvailable >= 25%` of host RAM,
+    /// dirty-page writeback `memory.some` spikes do NOT thrash zccache RAM or
+    /// trigger `MADV_DONTNEED` storms — only sustained `memory.full >= 5%` does.
+    /// When PSI is absent (`memory_psi == None`, Adv-6.10), memory headroom
+    /// protection (`< 15%`) remains fully active.
     pub fn evaluate(&mut self, sample: PsiMemorySample) -> PsiMemoryAction {
         let ratio = sample.available_ratio();
-        let psi_high = sample.memory_some_avg10 >= PSI_MEMORY_SOME_TRIGGER;
+        let abundant_unbounded = abundant_unbounded_memory_for(
+            sample.memory_boundary,
+            sample.available_bytes,
+            sample.effective_limit_bytes,
+        );
+        let psi_high = match sample.memory_psi {
+            Some(psi) if abundant_unbounded => psi.full >= ABUNDANT_MEMORY_PSI_FULL_THRESHOLD,
+            Some(psi) => psi.some >= PSI_MEMORY_SOME_TRIGGER,
+            None => false,
+        };
         let headroom_low = ratio.is_some_and(|r| r < HEADROOM_LOW_RATIO);
 
         if psi_high || headroom_low {
@@ -129,7 +171,11 @@ impl PsiMemoryController {
             };
         }
 
-        let psi_clear = sample.memory_some_avg10 < PSI_MEMORY_SOME_RELIEF;
+        let psi_clear = match sample.memory_psi {
+            Some(psi) if abundant_unbounded => psi.full < ABUNDANT_PSI_MEMORY_FULL_RELIEF,
+            Some(psi) => psi.some < PSI_MEMORY_SOME_RELIEF,
+            None => true,
+        };
         let headroom_clear = ratio.is_none_or(|r| r >= HEADROOM_RELIEF_RATIO);
         if self.under_pressure && psi_clear && headroom_clear {
             self.under_pressure = false;
@@ -204,16 +250,28 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
         if shutdown.is_requested() {
             break;
         }
-        let Some(pressure) = sampler.sample() else {
-            continue;
+        let sample = match sampler.sample() {
+            Some(pressure) => PsiMemorySample::from_host_pressure(&pressure),
+            None => {
+                // soldr#5833 (Adv-6.10): even if full CPU+PSI sampling is
+                // unavailable, still evaluate immediate memory headroom so
+                // low-RAM / cgroup-OOM conditions always shed cache RAM.
+                let headroom = PressureSampler::sample_memory_headroom();
+                let memory_psi = PressureSampler::sample_memory_pressure();
+                if headroom.available_bytes.is_none() && memory_psi.is_none() {
+                    continue;
+                }
+                PsiMemorySample::from_headroom(headroom, memory_psi)
+            }
         };
-        let sample = PsiMemorySample::from_host_pressure(&pressure);
         let action = controller.evaluate(sample);
         if action != PsiMemoryAction::Hold {
             kernal_api::log::tracing::info!(
                 ?action,
-                psi_memory_some = sample.memory_some_avg10,
+                psi_memory_some = sample.memory_psi.map(|p| p.some),
+                psi_memory_full = sample.memory_psi.map(|p| p.full),
                 available_ratio = sample.available_ratio(),
+                cgroup_capped = sample.memory_boundary.is_cgroup_capped(),
                 "psi_memory_guard adjusting zccache RAM budget (soldr#4704)"
             );
         }
@@ -246,20 +304,37 @@ mod tests {
         let mut applied_budgets = Vec::new();
         let mut purges = 0_u32;
 
+        let cgroup_16g = MemoryBoundary::CgroupCapped {
+            limit_bytes: 16 * GIB,
+            headroom_bytes: Some(8 * GIB),
+        };
+        let cgroup_1g = MemoryBoundary::CgroupCapped {
+            limit_bytes: GIB,
+            headroom_bytes: Some(100 * MIB),
+        };
+
         // Healthy baseline -> Hold.
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 0.2,
+            memory_psi: Some(Pressure {
+                some: 0.2,
+                full: 0.0,
+            }),
             available_bytes: Some(8 * GIB),
             effective_limit_bytes: Some(16 * GIB),
+            memory_boundary: cgroup_16g,
         });
         assert_eq!(action, PsiMemoryAction::Hold);
         assert_eq!(controller.current_budget_bytes(), base);
 
-        // Synthetic PSI breach (memory.some >= 2.0) -> shrink to 192 MiB + purge.
+        // Synthetic cgroup PSI breach (memory.some >= 2.0) -> shrink to 192 MiB + purge.
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 2.5,
+            memory_psi: Some(Pressure {
+                some: 2.5,
+                full: 0.0,
+            }),
             available_bytes: Some(8 * GIB),
             effective_limit_bytes: Some(16 * GIB),
+            memory_boundary: cgroup_16g,
         });
         assert_eq!(
             action,
@@ -273,9 +348,13 @@ mod tests {
 
         // Synthetic cgroup headroom breach (< 15%) -> further shrink to 96 MiB + purge.
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 0.5,
+            memory_psi: Some(Pressure {
+                some: 0.5,
+                full: 0.0,
+            }),
             available_bytes: Some(100 * MIB),
             effective_limit_bytes: Some(GIB),
+            memory_boundary: cgroup_1g,
         });
         assert_eq!(
             action,
@@ -288,18 +367,26 @@ mod tests {
 
         // Hysteresis band (headroom 20% < 25% relief) -> Hold (no flapping).
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 0.4,
+            memory_psi: Some(Pressure {
+                some: 0.4,
+                full: 0.0,
+            }),
             available_bytes: Some(200 * MIB),
             effective_limit_bytes: Some(GIB),
+            memory_boundary: cgroup_1g,
         });
         assert_eq!(action, PsiMemoryAction::Hold);
         assert!(controller.under_pressure());
 
         // Full relief (PSI < 1.0 and headroom >= 25%) -> Restore to 384 MiB.
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 0.1,
+            memory_psi: Some(Pressure {
+                some: 0.1,
+                full: 0.0,
+            }),
             available_bytes: Some(512 * MIB),
             effective_limit_bytes: Some(GIB),
+            memory_boundary: cgroup_1g,
         });
         assert_eq!(
             action,
@@ -333,9 +420,16 @@ mod tests {
 
         let mut controller = PsiMemoryController::new(384 * MIB);
         let action = controller.evaluate(PsiMemorySample {
-            memory_some_avg10: 3.5,
+            memory_psi: Some(Pressure {
+                some: 3.5,
+                full: 0.0,
+            }),
             available_bytes: Some(100 * MIB),
             effective_limit_bytes: Some(GIB),
+            memory_boundary: MemoryBoundary::CgroupCapped {
+                limit_bytes: GIB,
+                headroom_bytes: Some(100 * MIB),
+            },
         });
         let mut new_budget = None;
         let mut purged = false;
@@ -355,6 +449,82 @@ mod tests {
         assert!(
             store.is_repo_resident("github.com/forge-ci/active-repo"),
             "active compiling repo shard must stay resident in daemon RAM"
+        );
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.11): on an unbounded host with 200 GiB
+    /// free of 256 GiB, dirty-page writeback spiking `memory.some` to 12%
+    /// (`memory.full = 1.5% < 5%`) must NOT thrash zccache RAM or trigger
+    /// `MADV_DONTNEED`, whereas severe `memory.full >= 5%` still shrinks.
+    #[test]
+    fn writeback_psi_filter_prevents_unbounded_host_ram_thrashing() {
+        let base = 384 * MIB;
+        let mut controller = PsiMemoryController::new(base);
+        let writeback_action = controller.evaluate(PsiMemorySample {
+            memory_psi: Some(Pressure {
+                some: 12.0,
+                full: 1.5,
+            }),
+            available_bytes: Some(200 * GIB),
+            effective_limit_bytes: Some(256 * GIB),
+            memory_boundary: MemoryBoundary::UnboundedHost,
+        });
+        assert_eq!(
+            writeback_action,
+            PsiMemoryAction::Hold,
+            "writeback-only memory.some spike on an unbounded 200 GiB-free host must Hold"
+        );
+        assert_eq!(controller.current_budget_bytes(), base);
+        assert_eq!(controller.purge_count(), 0);
+
+        // Severe sustained full stall (>= 5%) still shrinks and purges.
+        let severe_action = controller.evaluate(PsiMemorySample {
+            memory_psi: Some(Pressure {
+                some: 15.0,
+                full: 5.5,
+            }),
+            available_bytes: Some(200 * GIB),
+            effective_limit_bytes: Some(256 * GIB),
+            memory_boundary: MemoryBoundary::UnboundedHost,
+        });
+        assert_eq!(
+            severe_action,
+            PsiMemoryAction::ShrinkAndPurge {
+                new_budget_bytes: 192 * MIB
+            }
+        );
+    }
+
+    /// RED -> GREEN for soldr#5833 (Adv-6.10): when `/proc/pressure/memory` is
+    /// absent (`memory_psi: None`), low memory headroom (< 15%) still triggers
+    /// `ShrinkAndPurge` and restores once headroom recovers (>= 25%).
+    #[test]
+    fn missing_psi_still_enforces_memory_headroom_shrink_and_restore() {
+        let base = 384 * MIB;
+        let mut controller = PsiMemoryController::new(base);
+        let low = controller.evaluate(PsiMemorySample {
+            memory_psi: None,
+            available_bytes: Some(100 * MIB),
+            effective_limit_bytes: Some(GIB),
+            memory_boundary: MemoryBoundary::UnboundedHost,
+        });
+        assert_eq!(
+            low,
+            PsiMemoryAction::ShrinkAndPurge {
+                new_budget_bytes: 192 * MIB
+            }
+        );
+        let recovered = controller.evaluate(PsiMemorySample {
+            memory_psi: None,
+            available_bytes: Some(512 * MIB),
+            effective_limit_bytes: Some(GIB),
+            memory_boundary: MemoryBoundary::UnboundedHost,
+        });
+        assert_eq!(
+            recovered,
+            PsiMemoryAction::Restore {
+                new_budget_bytes: base
+            }
         );
     }
 }
