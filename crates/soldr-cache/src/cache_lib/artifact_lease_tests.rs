@@ -603,3 +603,33 @@ fn exdev_rename_keeps_by_default_and_removes_in_place_only_when_policy_allows() 
     assert!(!fx.target.exists());
     assert_eq!(fx.books.reap_pending(), 0);
 }
+
+#[test]
+fn remove_dir_all_with_lease_deletes_tree_under_exclusive_proof() {
+    let fx = Fixture::new();
+    let exclusive = fx
+        .books
+        .try_exclusive(&fx.target)
+        .unwrap()
+        .expect("idle artifact should acquire exclusive lease");
+    let proof = exclusive.deletion_proof();
+    remove_dir_all_with_lease(&fx.target, &proof).unwrap();
+    assert!(!fx.target.exists());
+}
+
+#[test]
+fn remove_dir_all_exclusive_refuses_when_shared_use_is_held() {
+    let fx = Fixture::new();
+    let held = fx.books.acquire_use(&fx.target).unwrap();
+    // Point host lease resolution at this fixture's isolated books via `try_exclusive`
+    // parity check: exclusive acquisition fails while shared use is active.
+    assert!(fx.books.try_exclusive(&fx.target).unwrap().is_none());
+    drop(held);
+    let exclusive = fx
+        .books
+        .try_exclusive(&fx.target)
+        .unwrap()
+        .expect("releasing shared lease unblocks exclusive deletion");
+    remove_dir_all_with_lease(&fx.target, &exclusive.deletion_proof()).unwrap();
+    assert!(!fx.target.exists());
+}

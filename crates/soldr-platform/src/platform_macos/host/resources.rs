@@ -96,8 +96,19 @@ pub(crate) fn total_physical_memory_bytes() -> Option<u64> {
     })
 }
 
+/// Typed failure when probing macOS available physical memory (soldr#5753).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MemoryProbeError {
+    /// `host_statistics64(HOST_VM_INFO64)` returned a non-success Mach code.
+    #[error("host_statistics64 failed: kern_return_t {0}")]
+    HostStatisticsFailed(libc::kern_return_t),
+    /// Reclaimable page counts summed to zero or overflowed.
+    #[error("host_statistics64 reported no reclaimable pages")]
+    NoReclaimablePages,
+}
+
 /// [`available_physical_memory_bytes`] with the reason for a `None`.
-pub fn probe_available_memory() -> Result<u64, String> {
+pub fn probe_available_memory() -> Result<u64, MemoryProbeError> {
     let host = mach_host_port();
     let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = libc::HOST_VM_INFO64_COUNT;
@@ -112,7 +123,7 @@ pub fn probe_available_memory() -> Result<u64, String> {
         )
     };
     if status != libc::KERN_SUCCESS {
-        return Err(format!("host_statistics64 failed: kern_return_t {status}"));
+        return Err(MemoryProbeError::HostStatisticsFailed(status));
     }
     // SAFETY: the successful call initialized the structure.
     let stats = unsafe { stats.assume_init() };
@@ -129,7 +140,7 @@ pub fn probe_available_memory() -> Result<u64, String> {
         .map(u64::from),
         page_size,
     )
-    .ok_or_else(|| "host_statistics64 reported no reclaimable pages".to_string())
+    .ok_or(MemoryProbeError::NoReclaimablePages)
 }
 
 /// Sum the reclaimable page classes and scale by the page size. `None` when

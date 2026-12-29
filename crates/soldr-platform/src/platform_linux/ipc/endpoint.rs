@@ -87,6 +87,8 @@ pub fn socket_path_fits(path: &Path, capacity: usize) -> bool {
 /// Historical root-local daemon endpoint: only Windows derives a
 /// user-scoped pipe name — Unix uses the filesystem path the caller
 /// computes.
-pub fn legacy_daemon_endpoint(_cache_root: &Path) -> Result<String, String> {
-    Err("legacy daemon endpoint derivation is Windows-only".into())
+pub fn legacy_daemon_endpoint(
+    _cache_root: &Path,
+) -> Result<String, crate::ipc::endpoint::LegacyDaemonEndpointError> {
+    Err(crate::ipc::endpoint::LegacyDaemonEndpointError::UnsupportedHost)
 }

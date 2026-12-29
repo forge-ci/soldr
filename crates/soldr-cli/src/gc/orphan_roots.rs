@@ -491,7 +491,7 @@ fn move_aside_if_unused(
 fn reclaim(candidate: &Candidate, ctx: &ScanContext, now: SystemTime) -> Result<(), Verdict> {
     super::reclaim_remove::step("checking");
     let aside = move_aside_if_unused(candidate, ctx, now)?;
-    let _ = std::fs::remove_dir_all(&aside);
+    let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&aside);
     if let Some((file, _)) = &candidate.record {
         root_registry::forget(file);
     }

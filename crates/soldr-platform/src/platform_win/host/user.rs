@@ -40,11 +40,10 @@ pub fn relaunch_elevated(
     args: &[String],
     helper_output_path: &Path,
     helper_output_env: &str,
-) -> Result<i32, String> {
-    let current =
-        std::env::current_exe().map_err(|e| format!("failed to resolve current binary: {e}"))?;
-    let env_name = EnvVarName::parse(helper_output_env)
-        .map_err(|e| format!("invalid helper output env name: {e}"))?;
+) -> Result<i32, crate::host::user::ElevationError> {
+    use crate::host::user::ElevationError;
+    let current = std::env::current_exe().map_err(ElevationError::CurrentExe)?;
+    let env_name = EnvVarName::parse(helper_output_env).map_err(ElevationError::InvalidEnvName)?;
     let spec = WindowsUacRelaunchSpec {
         powershell: powershell.to_path_buf(),
         executable: current,
@@ -56,7 +55,7 @@ pub fn relaunch_elevated(
     let plan = HostOpsClient::new().plan_windows_uac_relaunch(&spec);
     let output = SystemRunner::new()
         .execute(&plan)
-        .map_err(|e| format!("failed to relaunch elevated: {e}"))?;
+        .map_err(ElevationError::RelaunchFailed)?;
     Ok(output.exit_code.unwrap_or(1))
 }
 

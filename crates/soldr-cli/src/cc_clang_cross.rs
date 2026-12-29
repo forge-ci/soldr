@@ -401,7 +401,7 @@ fn write_drivers(
     // cache restore) is never in use: readers return early only on
     // `.complete`, and we hold the install lock. Replace it.
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&dir)?;
     }
     std::fs::rename(staged, &dir)?;
     let cxx = written.pop().expect("two drivers written");

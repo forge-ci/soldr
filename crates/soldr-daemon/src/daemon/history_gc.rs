@@ -116,7 +116,7 @@ pub fn publish_or_discard(archive_dir: &Path) -> std::io::Result<bool> {
         mark_history_complete(archive_dir)?;
         return Ok(true);
     }
-    match std::fs::remove_dir_all(archive_dir) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(archive_dir) {
         Ok(()) => Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -216,7 +216,7 @@ pub fn sweep_presized(
         },
         |db| db::list_builds(db, u32::MAX, None).map_err(|error| error.to_string()),
         |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
-        |path| std::fs::remove_dir_all(path),
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive,
     )
 }
 
@@ -241,7 +241,7 @@ where
         &mut size_of,
         &mut list_builds,
         &mut mark_unavailable,
-        |path| std::fs::remove_dir_all(path),
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive,
     )
 }
 

@@ -166,7 +166,7 @@ pub(super) fn daemon_gc_scan(
 /// failure count and makes the command exit non-zero for work that is done
 /// (soldr#2199).
 fn remove_target_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(dir) {
+    match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),

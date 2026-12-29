@@ -29,6 +29,6 @@ pub fn relaunch_elevated(
     _args: &[String],
     _helper_output_path: &std::path::Path,
     _helper_output_env: &str,
-) -> Result<i32, String> {
-    Err("UAC elevation is not available on this host".to_string())
+) -> Result<i32, crate::host::user::ElevationError> {
+    Err(crate::host::user::ElevationError::UnsupportedHost)
 }

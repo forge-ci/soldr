@@ -239,7 +239,7 @@ pub(super) fn prune_with_decisions(
             continue;
         }
         if !dry_run {
-            std::fs::remove_dir_all(&key)?;
+            crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&key)?;
         }
         removed.push(key);
     }

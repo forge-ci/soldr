@@ -214,7 +214,7 @@ pub fn strip_target(opts: &StripTargetOptions) -> Result<StripReport, StripError
     // soldr#4487: enforce `.cargo-lock` OS flock liveness (including nested
     // `<target>/<triple>/<profile>/.cargo-lock`) inside `strip_target` itself
     // and hold the guard across all deletions so no caller can race a live build.
-    let _cargo_locks =
+    let cargo_locks =
         match super::cargo_lock::probe(target_dir).map_err(|source| StripError::Io {
             path: target_dir.clone(),
             source,
@@ -258,8 +258,9 @@ pub fn strip_target(opts: &StripTargetOptions) -> Result<StripReport, StripError
     };
 
     if !opts.dry_run {
+        let proof = cargo_locks.deletion_proof();
         for entry in &entries {
-            delete_entry(&entry.path).map_err(|source| StripError::Io {
+            delete_entry(&entry.path, &proof).map_err(|source| StripError::Io {
                 path: entry.path.clone(),
                 source,
             })?;
@@ -605,14 +606,17 @@ fn directory_size(path: &Path) -> u64 {
     total
 }
 
-fn delete_entry(path: &Path) -> Result<(), std::io::Error> {
+fn delete_entry(
+    path: &Path,
+    proof: &super::artifact_lease::DeletionLeaseProof<'_>,
+) -> Result<(), std::io::Error> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
     if metadata.is_dir() {
-        fs::remove_dir_all(path)
+        super::artifact_lease::remove_dir_all_with_lease(path, proof)
     } else {
         fs::remove_file(path)
     }

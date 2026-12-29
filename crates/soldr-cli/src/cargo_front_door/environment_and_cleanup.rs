@@ -234,7 +234,7 @@ fn cleanup_target_incremental_dirs_after_aborted_build(target_dir: &std::path::P
         if !path.is_dir() {
             continue;
         }
-        match std::fs::remove_dir_all(&path) {
+        match crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&path) {
             Ok(()) => removed = removed.saturating_add(1),
             Err(err) => eprintln!(
                 "soldr warning: failed to remove incremental dir {} after aborted cargo build: {err}",

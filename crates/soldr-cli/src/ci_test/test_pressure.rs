@@ -352,7 +352,7 @@ impl PressureMonitor {
     }
 
     fn remove_dir(&self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+        if let Err(error) = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&self.dir) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 eprintln!(
                     "warning: soldr ci-test: could not remove {}: {error}",

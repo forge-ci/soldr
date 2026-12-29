@@ -48,7 +48,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         // Best-effort cleanup of an unpublished staging dir (failed fill).
         if self.staging.exists() {
-            let _ = std::fs::remove_dir_all(&self.staging);
+            let _ = crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&self.staging);
         }
     }
 }
@@ -75,11 +75,11 @@ pub(crate) fn begin(cache_dir: &Path) -> Result<Fill, SoldrError> {
     // Under the lock nobody else is writing here: whatever exists is a
     // crashed/stale acquisition. Removal failures must surface.
     if cache_dir.exists() {
-        std::fs::remove_dir_all(cache_dir)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(cache_dir)?;
     }
     let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
     if staging.exists() {
-        std::fs::remove_dir_all(&staging)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&staging)?;
     }
     // The `.partial` marker keeps the TTL sweep away from the staging dir.
     cache::mark_partial(&staging)?;

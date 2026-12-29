@@ -319,7 +319,7 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     // Wipe any prior install at this (tool, version, triple) so a
     // re-run is idempotent and doesn't leave a stale sidecar behind.
     if plan.install_dir.exists() {
-        std::fs::remove_dir_all(&plan.install_dir)?;
+        crate::cache_lib::artifact_lease::remove_dir_all_exclusive(&plan.install_dir)?;
     }
     std::fs::create_dir_all(&plan.install_dir)?;
     std::fs::copy(&installed, &plan.final_binary).map_err(|e| {
