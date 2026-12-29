@@ -199,8 +199,8 @@ fn plan_pyrighter_args(
     explicit_paths: &[PathBuf],
 ) -> Result<Vec<String>, SoldrError> {
     let source = if let Some(raw_url) = &pyrighter.url {
-        let wheel = WheelUrl::parse(raw_url).map_err(|err| {
-            SoldrError::Other(format!("lint: python: pyrighter invalid url: {err}"))
+        let wheel = WheelUrl::parse(raw_url).map_err(|err| SoldrError::InvalidConfiguration {
+            message: format!("lint: python: pyrighter invalid url: {err}"),
         })?;
         ToolSource::Wheel(wheel)
     } else {
@@ -243,7 +243,9 @@ fn plan_pyrighter_args(
             },
         })
         .to_utf8_args()
-        .map_err(|err| SoldrError::Other(format!("lint: Python path is not UTF-8: {err}")))
+        .map_err(|err| SoldrError::InvalidConfiguration {
+            message: format!("lint: Python path is not UTF-8: {err}"),
+        })
 }
 
 fn plan_basedpyright_args(
