@@ -2092,3 +2092,225 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
         and link.url == "https://github.com/forge-ci/soldr/actions/runs/777/job/101"
         for link in diag.links
     )
+
+
+# ---------------------------------------------------------------------------
+# soldr#5798 Item #11: Draft PR heavy-CI skip + ready_for_review trigger
+# ---------------------------------------------------------------------------
+
+
+def test_ci_yml_triggers_on_ready_for_review_and_gates_python_tests_on_draft_skip() -> (
+    None
+):
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    triggers = workflow.get("on", workflow[True])
+    pr_types = triggers["pull_request"]["types"]
+    assert "ready_for_review" in pr_types
+    assert (
+        workflow["jobs"]["python-tests"]["if"]
+        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "author_permission"),
+    [("minimal", "admin"), ("full", "read")],
+)
+def test_draft_pr_skip_produces_clean_ci_summary_when_live_pr_is_draft(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    author_permission: str,
+) -> None:
+    """Draft PR without opt-in label skips Linux x64 / Python tests / Lint and exits 0."""
+    plan_json = json.dumps(
+        {
+            "draft_skip": True,
+            "docs_only": False,
+            "skip_lint": False,
+            "skip_python_tests": True,
+            "owner_unattested": False,
+            "effective_docs_only": False,
+            "run_build_linux_x64": False,
+        }
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"mode": mode, "plan": plan_json},
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "skipped"},
+        "python-tests": {"result": "skipped"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "skipped"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "skipped"),
+        _job("Lint (docs no-op)", "skipped"),
+        _job("Python tests", "skipped"),
+        _job("Linux x64", "skipped"),
+        _job("Linux x64 (merge queue)", "skipped"),
+    ]
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        event_name="pull_request",
+        mode=mode,
+        author_permission=author_permission,
+    )
+    draft_event = {
+        "number": 5807,
+        "pull_request": {
+            "draft": True,
+            "user": {"login": "contributor"},
+            "head": {"sha": SHA},
+            "labels": [],
+        },
+    }
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: draft_event
+    )
+
+    assert SUMMARY.main() == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["success"] is True
+    assert report["draft_skip"] is True
+    assert report["required_jobs"] == ["ci-mode"]
+    assert report["expected_build_linux_x64"] == "skipped"
+    assert "Draft PR" in step_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("live_draft", "live_labels"),
+    [
+        (False, []),
+        (True, [{"name": "ci-full"}]),
+        (True, [{"name": "ci-test"}]),
+        (True, [{"name": "ci-run-draft"}]),
+    ],
+)
+def test_rerun_of_draft_skip_fails_closed_after_ready_or_opt_in_label(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    live_draft: bool,
+    live_labels: list[dict[str, str]],
+) -> None:
+    """A cached draft-skip run cannot satisfy a PR once ready_for_review or opted in."""
+    plan_json = json.dumps(
+        {
+            "draft_skip": True,
+            "docs_only": False,
+            "skip_lint": False,
+            "skip_python_tests": True,
+            "owner_unattested": False,
+            "effective_docs_only": False,
+            "run_build_linux_x64": False,
+        }
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"mode": "minimal", "plan": plan_json},
+        },
+        "lint": {"result": "skipped"},
+        "python-tests": {"result": "skipped"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "skipped"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "skipped"),
+        _job("Python tests", "skipped"),
+        _job("Linux x64", "skipped"),
+        _job("Linux x64 (merge queue)", "skipped"),
+    ]
+    report_path, _ = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        event_name="pull_request",
+        mode="minimal",
+        author_permission="admin",
+    )
+    live_event = {
+        "number": 5807,
+        "pull_request": {
+            "draft": live_draft,
+            "user": {"login": "zackees"},
+            "head": {"sha": SHA},
+            "labels": live_labels,
+        },
+    }
+    monkeypatch.setattr(
+        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: live_event
+    )
+
+    assert SUMMARY.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["success"] is False
+    assert any("draft-skip" in f for f in report["failures"]), report["failures"]
+
+
+def test_draft_pr_with_ci_full_or_ready_pr_requires_full_lanes() -> None:
+    """Draft PR with ci-full (draft_skip=False) or Ready PR still requires heavy lanes."""
+    contract = _real_contract_adapter()
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "lint": {"result": "skipped"},
+        "python-tests": {"result": "skipped"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode="full",
+        docs_only=False,
+        event_name="pull_request",
+        author_permission="admin",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        draft_skip=False,
+    )
+    assert "build-linux-x64: skipped" in failures
+    assert "python-tests: skipped" in failures
+    assert "lint: skipped" in failures
+
+
+@pytest.mark.parametrize("event_name", ["merge_group", "push", "schedule"])
+def test_non_pr_event_rejects_forged_draft_skip_in_summary(event_name: str) -> None:
+    contract = _real_contract_adapter()
+    mode = (
+        "minimal"
+        if event_name == "merge_group"
+        else ("test" if event_name == "push" else "full")
+    )
+    needs = {
+        "ci-mode": {"result": "success"},
+        "lint": {"result": "skipped"},
+        "python-tests": {"result": "skipped"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "skipped"},
+    }
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode=mode,
+        docs_only=False,
+        event_name=event_name,
+        author_permission="unknown",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        run_build_linux_x64=False,
+        draft_skip=True,
+    )
+    assert any("draft_skip=true" in f for f in failures), failures
+    assert "python-tests: skipped" in failures

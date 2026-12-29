@@ -27,8 +27,10 @@ on:
   # and windows_e2e_policy.py explicitly requires the Windows pairs on
   # every non-PR event.
   # Label changes recompute the mode against the same PR head SHA.
+  # ready_for_review triggers full required CI when a Draft PR becomes Ready;
+  # converted_to_draft cancels in-progress heavy runs via concurrency above (soldr#5798).
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled, closed]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, closed]
   # GEN-022 (forge-ci/ci.yml#405/#432): main merges through a merge queue,
   # which validates the exact merge commit. ci_mode.py already selects the
   # queue head for this event.
@@ -227,6 +229,7 @@ jobs:
           path: .ci-selector
           filter: blob:none
           sparse-checkout: |
+            .github/scripts/check_pr_python_policy.py
             .github/scripts/forge_route.py
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
@@ -242,22 +245,10 @@ jobs:
             src/soldr/_async_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # soldr#5522: on pull_request, check out PR Python sources strictly as
-      # data for the pinned PY-002/PY-003 scanner below (zero code executed
-      # from `.ci-head`; shallow blobless checkout keeps overhead minimal).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: .ci-head
-          filter: blob:none
-          sparse-checkout: |
-            *.py
-            !/_vender/zccache/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       # Pinned ci-lint checkout: used for PR Python policy + owner receipt
       # verification on pull_request and local-gate verify on non-PR runs.
+      # soldr#5798: exclude `ci_lint/tests/` at checkout time to skip ~18 MiB
+      # of test blobs over the network and keep forge-quick tmpfs headroom.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
@@ -265,18 +256,71 @@ jobs:
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
-          sparse-checkout: ci_lint
-      # soldr#5609: drop ci_lint's test suite immediately after checkout to
-      # reclaim ~18 MiB of forge-quick tmpfs headroom.
-      - name: Prune ci-lint tests
-        run: rm -rf .ci-lint/ci_lint/tests
-      # Scan PR files as data from the pinned tool checkout. The policy has
-      # zero allowances; a PR must not be able to grant itself a baseline.
+          sparse-checkout: |
+            /ci_lint/
+            !/ci_lint/tests/
+          sparse-checkout-cone-mode: false
+      # Scan PR-changed Python files strictly as data from the pinned tool
+      # checkout (soldr#5798: diff-scoped via base.sha script; zero `.ci-head`
+      # checkout and zero allowances so a PR cannot grant itself a baseline).
       - name: Check Python records and subprocess policy (PY-002, PY-003)
         id: python-policy
         if: ${{ github.event_name == 'pull_request' }}
-        working-directory: .ci-lint
-        run: python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: .ci-lint
+        run: |
+          if [ -f .ci-selector/.github/scripts/check_pr_python_policy.py ] \
+            && python3 .ci-selector/.github/scripts/check_pr_python_policy.py --help >/dev/null 2>&1; then # stdio-ok: base.sha feature probe
+            python3 .ci-selector/.github/scripts/check_pr_python_policy.py \
+              --repo . \
+              --base-sha "$BASE_SHA" \
+              --head-sha "$HEAD_SHA" \
+              --exclude '_vender/zccache/**'
+          else
+            python3 - "$BASE_SHA" "$HEAD_SHA" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          from ci_lint import globs, py_lint
+          from ci_lint.proc import run_captured
+          base, head = sys.argv[1], sys.argv[2]
+          mb = run_captured(["git", "merge-base", base, head], timeout=60)
+          diff = run_captured(["git", "diff", "--name-only", "-z", "--diff-filter=ACMRT", "--no-renames", mb.stdout.strip(), head, "--", "*.py"], timeout=60) if mb.ok and mb.stdout.strip() else None
+          if diff is not None and diff.ok:
+              raw = diff.stdout.split("\0")
+          else:
+              ls = run_captured(["git", "ls-tree", "-r", "-z", "--name-only", head], timeout=60)
+              if not ls.ok:
+                  raise SystemExit(ls.stderr or 2)
+              raw = ls.stdout.split("\0")
+          paths = sorted({p for p in raw if p and p.endswith(".py") and not globs.matches_any(p, ("_vender/zccache/**",))})
+          if not paths:
+              print("ci-lint py lint: 0 changed Python file(s) in PR diff; 0 site(s) total, 0 file(s) over baseline, 0 loose baseline entr(ies)")
+              raise SystemExit(0)
+          tree = run_captured(["git", "ls-tree", "-r", "-z", head, "--", *paths], timeout=60)
+          oids = sorted({rec.split("\t", 1)[0].split()[2] for rec in tree.stdout.split("\0") if "\t" in rec})
+          chk = run_captured(["git", "--no-lazy-fetch", "cat-file", "--batch-check"], input_text="\n".join(oids) + "\n", timeout=60)
+          miss = [ln.split()[0] for ln in chk.stdout.splitlines() if len(ln.split()) >= 2 and ln.split()[1] == "missing"]
+          if miss:
+              run_captured(["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "origin", "--filter=blob:none", "--stdin"], input_text="\n".join(miss) + "\n", timeout=60)
+          with tempfile.TemporaryDirectory(prefix="soldr-pr-py-") as tmp:
+              root = Path(tmp)
+              for rel in paths:
+                  blob = run_captured(["git", "show", f"{head}:{rel}"], timeout=60)
+                  if not blob.ok:
+                      raise SystemExit(blob.stderr or 2)
+                  dest = root / rel
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_text(blob.stdout, encoding="utf-8")
+              findings = py_lint.scan(root, py_lint.DEFAULT_RULES, paths)
+          result = py_lint.ratchet(findings, [], py_lint.DEFAULT_RULES)
+          for f in result.findings:
+              print(f"[{f.rule}] {f.path}:{f.line}: {f.text}")
+          print(f"ci-lint py lint: {len(findings)} site(s) total, {len(result.grown)} file(s) over baseline, {len(result.loose)} loose baseline entr(ies)")
+          raise SystemExit(1 if result.grown or result.loose else 0)
+          PY
+          fi
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -294,7 +338,7 @@ jobs:
           fi
       - name: Select the merge-queue priority lane
         id: priority
-        if: steps.policy.outputs.eligible == 'true'
+        if: ${{ github.event_name == 'merge_group' && steps.policy.outputs.eligible == 'true' }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8
         with:
@@ -313,18 +357,16 @@ jobs:
           else
             python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
           fi
-      # soldr#5609: reclaim `.ci-head` tmpfs (~11 MiB) once PY-002/PY-003 has
-      # finished, cap git pack/grep memory + disable auto-maintenance, and
-      # batch-prefetch missing `*.rs` blob OIDs for `BASE_SHA` and `HEAD_SHA`
-      # in one promisor pack so `ci_lint.proof_v3`'s `git grep` does not
-      # trigger 3,398 serial HTTPS promisor fetches (>200s / 230 MiB OOM).
+      # soldr#5609, #5798: cap git pack/grep memory + disable auto-maintenance,
+      # and batch-prefetch missing `HEAD_SHA` `*.rs` blobs plus base/head
+      # attestation manifests in one promisor pack so `ci_lint.proof_v3`'s
+      # `git grep` does not trigger serial HTTPS promisor fetches (>200s / OOM).
       - name: Reclaim tmpfs and prefetch Rust blobs for proof verification
         if: ${{ github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          rm -rf .ci-head
           git config --local core.packedGitWindowSize 1m
           git config --local core.packedGitLimit 4m
           git config --local pack.windowMemory 1m
@@ -333,8 +375,14 @@ jobs:
           git config --local gc.auto 0
           git config --local maintenance.auto false
           missing="$(
-            { git ls-tree -r "$BASE_SHA"; git ls-tree -r "$HEAD_SHA"; } \
-              | awk '$2 == "blob" && $4 ~ /\.rs$/ {print $3}' \
+            {
+              git ls-tree -r "$HEAD_SHA" \
+                | awk '$2 == "blob" && $4 ~ /\.rs$/ {print $3}'
+              git ls-tree "$BASE_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
+                | awk '$2 == "blob" {print $3}'
+              git ls-tree "$HEAD_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
+                | awk '$2 == "blob" {print $3}'
+            } \
               | sort -u \
               | git --no-lazy-fetch cat-file --batch-check='%(objectname) %(objecttype)' \
               | awk '$2 == "missing" {print $1}'
@@ -727,6 +775,7 @@ jobs:
   python-tests:
     name: Python tests
     needs: [ci-mode]
+    if: ${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

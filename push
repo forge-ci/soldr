@@ -51,6 +51,18 @@ EX_TEMPFAIL = 75
 BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
 PIPELINE_GUARD_SKIP_FLAGS = frozenset({"-h", "--help", "--dry-run", "--prove-only"})
 PUSH_ONLY_FLAGS = frozenset({"--local", "--pipeline-fix"})
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def _format_base_ref(remote: str, base: str) -> str:
+    cleaned = base.strip()
+    if (
+        _COMMIT_SHA_RE.fullmatch(cleaned)
+        or cleaned.startswith("refs/")
+        or cleaned.startswith(f"{remote}/")
+    ):
+        return cleaned
+    return f"{remote}/{cleaned}"
 
 
 def linter_pin(repo_root: Path) -> str:
@@ -459,7 +471,7 @@ def _can_skip_remote_for_rust_unchanged(
         return bool(
             mod.can_use_rust_unchanged(
                 root,
-                f"{remote}/{base}",
+                _format_base_ref(remote, base),
                 "HEAD",
                 check_clean=True,
                 env=environ,
@@ -595,7 +607,7 @@ def _python_inputs_changed(
     git: Callable[..., str | None] = _git_out,
 ) -> bool:
     """True when any Python source or Python lint config/baseline changed vs base."""
-    diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
+    diff = git(root, "diff", "--name-only", f"{_format_base_ref(remote, base)}...HEAD")
     if diff is None:
         return True
     status = git(root, "status", "--porcelain") or ""
@@ -712,7 +724,7 @@ def run_local_python_preflight(
     runner: Callable[[list[str]], int] = _default_run,
     git: Callable[..., str | None] = _git_out,
 ) -> int:
-    """Fail fast locally on Ruff, basedpyright 1.40.0, and PY-002/PY-003 before
+    """Fail fast locally on Ruff, pyrighter, and PY-002/PY-003 before
     offloading to Dell or pushing into CI."""
     if any(arg in BYPASS_FLAGS for arg in raw_argv):
         return 0

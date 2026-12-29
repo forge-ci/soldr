@@ -52,6 +52,7 @@ class _RunSpec:
     conclusion: str
     title: str
     url: str
+    created_at: str = "2026-12-26T18:00:00Z"
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def _runs_json(items: Sequence[_RunSpec]) -> str:
                     "conclusion": item.conclusion,
                     "display_title": item.title,
                     "html_url": item.url,
-                    "created_at": "2026-12-26T18:00:00Z",
+                    "created_at": item.created_at,
                 }
                 for item in items
             ]
@@ -570,6 +571,25 @@ def test_red_main_ci_exits_two() -> None:
 def test_red_merge_queue_two_ejections_in_24h_exits_two() -> None:
     routes = [
         _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4101,
+                            "completed",
+                            "failure",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4101",
+                            created_at="2026-12-26T15:00:00Z",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
             "REMOVED_FROM_MERGE_QUEUE_EVENT",
             ph.CommandOutput(
                 0,
@@ -586,9 +606,274 @@ def test_red_merge_queue_two_ejections_in_24h_exits_two() -> None:
     ]
     report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
     assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    assert ph.verdict_exit_code(report.verdict) == 2
     cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
     assert cb2.level is ph.SignalLevel.RED
     assert "2 merge-queue ejections in 24h" in cb2.summary
+
+
+def test_cb2_red_on_active_merge_group_failure_with_single_ejection() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4102,
+                            "completed",
+                            "failure",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4102",
+                            created_at="2026-12-26T19:00:00Z",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5410, "2026-12-26T19:05:00Z", "CHECKS_FAILED"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    assert ph.verdict_exit_code(report.verdict) == 2
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.RED
+    assert "#4102" in cb2.summary
+    assert "#5410" in cb2.summary
+
+
+def test_cb2_red_when_two_ejections_occur_after_latest_passing_merge_group() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4103,
+                            "completed",
+                            "success",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4103",
+                            created_at="2026-12-26T16:00:00Z",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5421, "2026-12-26T18:30:00Z", "MERGE_CONFLICT"),
+                        _MqEventSpec(5422, "2026-12-26T19:15:00Z", "CHECKS_FAILED"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    assert ph.verdict_exit_code(report.verdict) == 2
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.RED
+    assert "2 merge-queue ejections in 24h" in cb2.summary
+
+
+def test_cb2_recovers_from_historical_ejections_when_newer_merge_group_passes() -> None:
+    """soldr#5798: 2 prior ejections in 24h followed by a newer passing merge_group
+    run downgrade CB-2 from RED_STOP_THE_LINE to advisory DEGRADED (does not block).
+    """
+    routes = [
+        _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4104,
+                            "completed",
+                            "success",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4104",
+                            created_at="2026-12-26T18:00:00Z",
+                        ),
+                        _RunSpec(
+                            4100,
+                            "completed",
+                            "failure",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4100",
+                            created_at="2026-12-26T15:00:00Z",
+                        ),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5796, "2026-12-26T10:00:00Z", "CHECKS_FAILED"),
+                        _MqEventSpec(5797, "2026-12-26T15:00:00Z", "CHECKS_FAILED"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert ph.verdict_exit_code(report.verdict) == 1
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.DEGRADED
+    assert "recovered" in cb2.summary
+    assert "#4104" in cb2.summary
+    assert "#5796" in cb2.summary
+    assert "#5797" in cb2.summary
+
+
+def test_cb2_mixed_recovered_and_single_post_pass_ejection_is_degraded() -> None:
+    """1 prior ejection before passing run + 1 newer ejection after passing run
+    has only 1 active ejection -> DEGRADED, not RED_STOP_THE_LINE.
+    """
+    routes = [
+        _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4105,
+                            "completed",
+                            "success",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4105",
+                            created_at="2026-12-26T16:00:00Z",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5430, "2026-12-26T10:00:00Z", "CHECKS_FAILED"),
+                        _MqEventSpec(5431, "2026-12-26T18:30:00Z", "MERGE_CONFLICT"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert ph.verdict_exit_code(report.verdict) == 1
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.DEGRADED
+    assert "1 merge-queue ejection in 24h (#5431)" in cb2.summary
+    assert "1 prior recovered" in cb2.summary
+
+
+def test_cb2_fails_closed_red_when_passing_run_has_no_timestamp() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?event=merge_group",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            4106,
+                            "completed",
+                            "success",
+                            "MQ",
+                            "https://github.com/forge-ci/soldr/actions/runs/4106",
+                            created_at="",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5440, "2026-12-26T10:00:00Z", "CHECKS_FAILED"),
+                        _MqEventSpec(5441, "2026-12-26T15:00:00Z", "CHECKS_FAILED"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.RED
+
+
+def test_cb2_ignores_normal_merged_queue_removals() -> None:
+    """soldr#5798: GitHub emits RemovedFromMergeQueueEvent(reason='merged') for
+    every PR that merges cleanly through the merge queue; those are NOT ejections.
+    """
+    routes = [
+        _Route(
+            "REMOVED_FROM_MERGE_QUEUE_EVENT",
+            ph.CommandOutput(
+                0,
+                _mq_graphql(
+                    [
+                        _MqEventSpec(5796, "2026-12-26T18:10:00Z", "merged"),
+                        _MqEventSpec(5797, "2026-12-26T19:10:00Z", "MERGED"),
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    report = ph.probe_pipeline_health(runner=_make_runner(routes), clock=_fixed_clock)
+    assert report.verdict is ph.PipelineVerdict.GREEN
+    assert ph.verdict_exit_code(report.verdict) == 0
+    cb2 = next(s for s in report.signals if s.code is ph.SignalCode.CB2_MERGE_QUEUE)
+    assert cb2.level is ph.SignalLevel.OK
+    assert cb2.summary == "0 merge-queue ejections in 24h"
 
 
 def test_red_auto_release_and_duplicate_attempt_issues_exit_two() -> None:

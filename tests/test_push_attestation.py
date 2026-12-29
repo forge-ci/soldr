@@ -257,3 +257,54 @@ def test_emitted_v3_surfaces_and_dual_read_back(
         push.read_back(tmp_path, sha, {"rust/all/ci-static"}, strict=True, base=base)
         is True
     )
+
+
+def test_prune_stale_attestation_trailers_drops_stale_and_undeclared_keeps_valid() -> (
+    None
+):
+    """forge-ci/soldr#5798: amending a previously attested commit must not leave
+    stale/malformed/retired `Ci-Attestation:` trailers behind after re-attesting."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_prune_stale")
+    cur_tree = "1" * 40
+    old_tree = "2" * 40
+    cur_parent = "3" * 40
+    message = (
+        "\n".join(
+            [
+                "fix(push): amended commit",
+                "",
+                "Signed-off-by: Dev <dev@example.com>",
+                f'Ci-Attestation: {{"gate":"python/all/pyrighter","tree":"{cur_tree}","parents":["{cur_parent}"]}}',
+                f'Ci-Attestation: {{"gate":"python/all/basedpyright","tree":"{old_tree}","parents":["{cur_parent}"]}}',
+                f'Ci-Attestation: {{"gate":"rust/x86_64-unknown-linux-gnu/clippy","tree":"{old_tree}","parents":["{cur_parent}"]}}',
+                "Ci-Attestation: {malformed-json",
+                'Ci-Proof: {"v":3,"surface":"soldr-lint-python"}',
+            ]
+        )
+        + "\n"
+    )
+    res = push.prune_stale_attestation_trailers(
+        message,
+        tree=cur_tree,
+        parents=(cur_parent,),
+        valid_gates={"python/all/pyrighter"},
+        declared_gates={"python/all/pyrighter", "rust/x86_64-unknown-linux-gnu/clippy"},
+    )
+    assert res.pruned == 3
+    assert "Signed-off-by: Dev <dev@example.com>" in res.message
+    assert "python/all/pyrighter" in res.message
+    assert "Ci-Proof:" in res.message
+    assert "python/all/basedpyright" not in res.message
+    assert "rust/x86_64-unknown-linux-gnu/clippy" not in res.message
+    assert "malformed-json" not in res.message
+
+    # Already clean message -> 0 pruned and unchanged.
+    res_again = push.prune_stale_attestation_trailers(
+        res.message,
+        tree=cur_tree,
+        parents=(cur_parent,),
+        valid_gates={"python/all/pyrighter"},
+        declared_gates={"python/all/pyrighter"},
+    )
+    assert res_again.pruned == 0
+    assert res_again.message == res.message

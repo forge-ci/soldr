@@ -29,6 +29,8 @@ def _inp(
     ui_changed: bool = True,
     pr_label: str = "",
     is_external_pr: bool = False,
+    is_draft_pr: bool = False,
+    pr_labels: tuple[str, ...] = (),
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
@@ -43,6 +45,8 @@ def _inp(
         rust_changed=rust_changed,
         ui_changed=ui_changed,
         is_external_pr=is_external_pr,
+        is_draft_pr=is_draft_pr,
+        pr_labels=pr_labels,
     )
 
 
@@ -321,6 +325,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
     )
     assert set(kv) == {"plan"}
     assert json.loads(kv["plan"]) == {
+        "draft_skip": False,
         "docs_only": False,
         "skip_lint": True,
         "skip_python_tests": True,
@@ -703,3 +708,266 @@ def test_skip_python_tests_only_on_minimal_non_external_attested_pr_or_mq() -> N
         ),
     ):
         assert PLAN.compute_ci_plan(case).skip_python_tests is False, case
+
+
+@pytest.mark.parametrize("mode", ["minimal", "full"])
+@pytest.mark.parametrize("owner_verified", ["", "true", "false"])
+def test_draft_pr_without_opt_in_label_skips_heavy_ci_lanes(
+    mode: str, owner_verified: str
+) -> None:
+    """soldr#5798 Item #11: Draft PRs without opt-in labels skip heavy build/test/lint lanes."""
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="pull_request",
+            pr_action="synchronize",
+            owner_verified=owner_verified,
+            is_draft_pr=True,
+            pr_labels=("wip", "docs"),
+        )
+    )
+    assert plan.draft_skip is True
+    assert plan.skip_lint is False
+    assert plan.skip_python_tests is True
+    assert plan.effective_docs_only is False
+    assert plan.run_lint is False
+    assert plan.run_lint_docs is False
+    assert plan.run_lint_full_steps is False
+    assert plan.run_pr_attest is False
+    assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64_serial is False
+    assert plan.run_build_linux_x64_mq is False
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+    assert plan.skip_attested_lint is False
+    assert plan.headless_ci_test is False
+    assert plan.run_signed_lint is False
+    assert plan.run_full_e2e is False
+    assert plan.run_test_tier is False
+
+
+@pytest.mark.parametrize(
+    ("opt_in_label", "mode", "expected_full", "expected_test_tier"),
+    [
+        ("ci-full", "full", True, True),
+        ("ci-test", "test", False, True),
+        ("ci-run-draft", "minimal", False, False),
+    ],
+)
+def test_draft_pr_with_opt_in_label_runs_requested_lanes(
+    opt_in_label: str,
+    mode: str,
+    expected_full: bool,
+    expected_test_tier: bool,
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="pull_request",
+            pr_action="synchronize",
+            owner_verified="false",
+            is_draft_pr=True,
+            pr_labels=(opt_in_label,),
+        )
+    )
+    assert plan.draft_skip is False
+    assert plan.run_lint is True
+    assert plan.run_build_linux_x64 is True
+    assert plan.run_full_e2e is expected_full
+    assert plan.run_test_tier is expected_test_tier
+
+
+def test_ready_for_review_and_non_draft_pr_run_required_lanes() -> None:
+    ready = PLAN.compute_ci_plan(
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="ready_for_review",
+            owner_verified="true",
+            is_draft_pr=False,
+        )
+    )
+    assert ready.draft_skip is False
+    assert ready.run_build_linux_x64 is True
+    assert ready.run_build_linux_x64_mq is True
+    assert ready.run_lint_docs is True
+
+    # Defense in depth: even if a payload sets both ready_for_review and draft=true,
+    # ready_for_review never suppresses CI.
+    ready_defensive = PLAN.compute_ci_plan(
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="ready_for_review",
+            owner_verified="false",
+            is_draft_pr=True,
+        )
+    )
+    assert ready_defensive.draft_skip is False
+    assert ready_defensive.run_lint is True
+    assert ready_defensive.run_build_linux_x64 is True
+
+
+@pytest.mark.parametrize(
+    ("event", "mode"),
+    [
+        ("merge_group", "minimal"),
+        ("push", "test"),
+        ("schedule", "full"),
+        ("workflow_dispatch", "full"),
+    ],
+)
+def test_non_pr_events_never_allow_draft_skip(event: str, mode: str) -> None:
+    sched = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event=event,
+            ref="refs/heads/main" if event != "merge_group" else "refs/pull/1/merge",
+            is_draft_pr=True,
+        )
+    )
+    assert sched.draft_skip is False
+    assert sched.run_build_linux_x64 is True
+
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset({"e2e-windows-x64"}),
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.parse_ci_event(event),
+        docs_only=False,
+        run_build_linux_x64=False,
+        draft_skip=True,
+    )
+    assert req.draft_skip is False
+    assert any(
+        div.code is PLAN.PlanDivergenceKind.DRAFT_SKIP_ON_NON_PR
+        for div in req.divergences
+    ), req.divergences
+
+
+def test_cli_reads_pull_request_draft_and_opt_in_labels_from_event_json(
+    tmp_path: Path,
+) -> None:
+    draft_event = tmp_path / "draft.json"
+    draft_event.write_text(
+        json.dumps(
+            {
+                "action": "synchronize",
+                "pull_request": {"draft": True, "labels": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    draft_out = tmp_path / "draft.out"
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--owner-verified",
+                "true",
+                "--docs-only",
+                "false",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(draft_event),
+                "--ref",
+                "refs/pull/9/merge",
+                "--github-output",
+                str(draft_out),
+            ]
+        )
+        == 0
+    )
+    draft_plan = json.loads(
+        draft_out.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert draft_plan["draft_skip"] is True
+    assert draft_plan["run_build_linux_x64"] is False
+    assert draft_plan["run_build_linux_x64_mq"] is False
+    assert draft_plan["skip_python_tests"] is True
+
+    opt_in_event = tmp_path / "draft_ci_full.json"
+    opt_in_event.write_text(
+        json.dumps(
+            {
+                "action": "labeled",
+                "label": {"name": "ci-full"},
+                "pull_request": {"draft": True, "labels": [{"name": "ci-full"}]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    opt_in_out = tmp_path / "draft_ci_full.out"
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "full",
+                "--owner-verified",
+                "true",
+                "--docs-only",
+                "false",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(opt_in_event),
+                "--ref",
+                "refs/pull/9/merge",
+                "--github-output",
+                str(opt_in_out),
+            ]
+        )
+        == 0
+    )
+    opt_in_plan = json.loads(
+        opt_in_out.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert opt_in_plan["draft_skip"] is False
+    assert opt_in_plan["run_build_linux_x64"] is True
+    assert opt_in_plan["run_full_e2e"] is True
+    assert opt_in_plan["skip_python_tests"] is False
+
+
+@pytest.mark.parametrize("mode", ["minimal", "full"])
+@pytest.mark.parametrize("owner_verified", ["", "true", "false"])
+def test_planner_and_required_job_plan_agree_for_draft_pr_skip(
+    mode: str, owner_verified: str
+) -> None:
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    sched = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="pull_request",
+            owner_verified=owner_verified,
+            is_draft_pr=True,
+        )
+    )
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset({"e2e-windows-x64", "setup-soldr-action"}),
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.CiEventKind.PULL_REQUEST,
+        docs_only=sched.effective_docs_only,
+        raw_docs_only=sched.docs_only,
+        skip_lint=sched.skip_lint,
+        run_build_linux_x64=sched.run_build_linux_x64,
+        owner_unattested=sched.owner_unattested,
+        draft_skip=sched.draft_skip,
+    )
+    assert sched.draft_skip is True
+    assert req.draft_skip is True
+    assert req.divergences == ()
+    assert req.required_jobs == frozenset({"ci-mode"})
+    assert req.expected_build_linux_x64 is PLAN.ExpectedJobResult.SKIPPED
+    assert req.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+    assert {"python-tests", "lint", "build-linux-x64", "build-linux-x64-mq"} <= (
+        req.intentionally_skipped_jobs
+    )

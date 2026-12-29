@@ -1029,3 +1029,57 @@ def test_spd6_six_step_host_validation_and_double_sh_bypass() -> None:
     assert any(
         entry.get("run-wrapper") == "timeout-diagnostics-ci" for entry in ci_scripts
     )
+
+
+def test_warm_seal_skip_dylint_and_one_shot_main_dylint_trees_save_contract() -> None:
+    """soldr#5798 Item #14: skip Dylint seeding when lint is skipped, and save
+    dylint-foundation-v2 once per dylints/** hash on main (including Dell node)."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    probe = _step_body(workflow, "Probe forge environment")
+    assert (
+        'if [[ "${{ inputs.skip_attested_lint }}" == "true" && "${{ inputs.dylint_test_targets }}" != "true" ]]; then'
+        in probe
+    )
+    assert "probe_extra_args+=(--skip-dylint)" in probe
+
+    stage_step = (
+        "Stage Dylint libraries and analysis trees for Actions cache save (soldr#5798)"
+    )
+    save_step = "Save Dylint libraries and analysis trees (soldr#3047)"
+    dylint_tests_step = "Dylint on test targets (full CI, host only)"
+
+    assert workflow.count(f"- name: {stage_step}") == 1
+    assert workflow.count(f"- name: {save_step}") == 1
+    assert (
+        workflow.index(f"- name: {stage_step}")
+        < workflow.index(f"- name: {save_step}")
+        < workflow.index(f"- name: {dylint_tests_step}")
+    )
+
+    stage = _step_body(workflow, stage_step)
+    assert "id: dylint_trees_stage" in stage
+    assert (
+        "if: ${{ github.ref == 'refs/heads/main' "
+        "&& steps.dylint_trees.outputs.cache-hit != 'true' "
+        "&& steps.freshness_dylint_trees.outputs.cache-hit != 'true' }}" in stage
+    )
+    assert "forge_env.py stage --layer dylint-trees" in stage
+
+    save = _step_body(workflow, save_step)
+    assert (
+        "if: ${{ github.ref == 'refs/heads/main' "
+        "&& steps.dylint_trees_stage.outputs.staged == 'true' }}" in save
+    )
+    assert "actions/cache/save@" in save
+    assert "target/dylint/libraries" in save
+    assert "target/dylint/target" in save
+    # Key must NOT rely on steps.dylint_trees.outputs.cache-primary-key, which
+    # is empty whenever a warm Dell slot skips Restore Dylint.
+    assert "steps.dylint_trees.outputs.cache-primary-key" not in save
+    assert (
+        "key: dylint-foundation-v2-${{ inputs.target }}-"
+        "${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', "
+        "'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}"
+        in save
+    )

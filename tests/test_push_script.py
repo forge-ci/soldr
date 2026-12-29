@@ -692,6 +692,16 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
     assert rc_fail == 1
     assert len(failed_ran) == 1
 
+    # 5. Full 40-hex SHA or refs/ base is never prefixed with `<remote>/`.
+    sha_base = "a" * 40
+    sha_guards = pf.build_fast_guards(tmp_path, sha_base, "origin")
+    loc_guard = next(g for g in sha_guards if g.name == "loc_ratchet")
+    assert loc_guard.argv[-2:] == ("--base-ref", sha_base)
+    assert pf.format_base_ref("origin", "main") == "origin/main"
+    assert pf.format_base_ref("origin", "origin/main") == "origin/main"
+    assert pf.format_base_ref("origin", "refs/heads/main") == "refs/heads/main"
+    assert pf.format_base_ref("origin", sha_base) == sha_base
+
 
 def test_local_gate_rust_lane_tracks_all_four_wheel_bundle_embedded_python_files() -> (
     None
