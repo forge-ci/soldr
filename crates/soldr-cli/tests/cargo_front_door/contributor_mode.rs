@@ -11,6 +11,7 @@ struct Project {
     root: PathBuf,
     home: PathBuf,
     worktree: PathBuf,
+    _broker_guard: common::BrokerHomeGuard,
 }
 
 impl Project {
@@ -18,11 +19,12 @@ impl Project {
         let root = common::unique_temp_dir(label);
         let home = root.join("home");
         let worktree = root.join("worktree");
+        let cache = root.join("cache");
         fs::create_dir_all(&home).expect("create private home");
         fs::create_dir_all(worktree.join("src")).expect("create project");
         fs::write(
             worktree.join("Cargo.toml"),
-            "[package]\nname = \"contributor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"contributor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.dev]\ndebug = false\n",
         )
         .expect("write manifest");
         fs::write(worktree.join("src/lib.rs"), "pub fn local() {}\n").expect("write source");
@@ -37,10 +39,12 @@ impl Project {
             "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
         )
         .expect("write Git config");
+        let _broker_guard = common::BrokerHomeGuard::new(&cache, &home);
         Self {
             root,
             home,
             worktree,
+            _broker_guard,
         }
     }
 
@@ -237,6 +241,8 @@ fn write_disconnected_compile(worktree: &Path, disconnected_home: &Path) {
     // The build script itself compiles via the live broker. Route its nested
     // compiler request to an absent endpoint. This models a loss between
     // compiles with no signals and works for Unix sockets and Windows pipes.
+    let disconnected_runtime = disconnected_home.join("runtime");
+    fs::create_dir_all(&disconnected_runtime).expect("create disconnected runtime dir");
     fs::write(
         worktree.join("build.rs"),
         format!(
@@ -253,6 +259,7 @@ fn main() {{
             .env("HOME", {home:?})
             .env("USERPROFILE", {home:?})
             .env("LOCALAPPDATA", {home:?})
+            .env("XDG_RUNTIME_DIR", {runtime:?})
             .status()
             .expect("invoke compiler wrapper");
         assert!(started.elapsed() < std::time::Duration::from_secs(15),
@@ -261,7 +268,10 @@ fn main() {{
     }}
 }}
 "#,
-            home = disconnected_home.to_str().expect("UTF-8 fixture path")
+            home = disconnected_home.to_str().expect("UTF-8 fixture path"),
+            runtime = disconnected_runtime
+                .to_str()
+                .expect("UTF-8 disconnected runtime path"),
         ),
     )
     .expect("write build script");

@@ -110,14 +110,20 @@ def coalesce_rustflags(existing: str | None, prepared: str | None) -> str | None
 def _default_run_cmd(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Run ``argv`` capturing output via temporary files (PY-003, no pipe deadlock)."""
     with (
-        tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as stdout_file,
-        tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as stderr_file,
+        tempfile.TemporaryFile(
+            mode="w+t", encoding="utf-8", errors="replace"
+        ) as stdout_file,
+        tempfile.TemporaryFile(
+            mode="w+t", encoding="utf-8", errors="replace"
+        ) as stderr_file,
     ):
         completed = subprocess.run(
             argv,
             stdout=stdout_file,
             stderr=stderr_file,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         stdout_file.seek(0)

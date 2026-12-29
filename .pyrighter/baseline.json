@@ -9430,14 +9430,6 @@
                 }
             },
             {
-                "code": "reportEnumValueLeakage",
-                "range": {
-                    "startColumn": 37,
-                    "endColumn": 51,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 25,

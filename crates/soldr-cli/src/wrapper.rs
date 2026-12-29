@@ -124,6 +124,7 @@ pub(crate) fn is_build_script_probe_rustc(
     }
     let rest = &args[2..];
 
+    let mut has_emit = false;
     let mut emits_link = false;
     let mut has_cargo_unit_hash = false;
     let mut output_inside_out_dir = false;
@@ -132,11 +133,13 @@ pub(crate) fn is_build_script_probe_rustc(
         let arg = &rest[i];
         if arg == "--emit" {
             if let Some(v) = rest.get(i + 1) {
+                has_emit = true;
                 emits_link |= emit_list_contains_link(v);
                 i += 2;
                 continue;
             }
         } else if let Some(v) = arg.strip_prefix("--emit=") {
+            has_emit = true;
             emits_link |= emit_list_contains_link(v);
             i += 1;
             continue;
@@ -165,7 +168,10 @@ pub(crate) fn is_build_script_probe_rustc(
         i += 1;
     }
 
-    output_inside_out_dir && !emits_link && !has_cargo_unit_hash
+    // `rustc` defaults to `--emit=link` when `--emit` is omitted, so only
+    // invocations that explicitly request non-link output (e.g.
+    // `--emit=metadata` or `--emit=dep-info,metadata`) are non-link probes.
+    output_inside_out_dir && has_emit && !emits_link && !has_cargo_unit_hash
 }
 
 fn emit_list_contains_link(value: &str) -> bool {
