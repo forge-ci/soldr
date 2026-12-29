@@ -27,6 +27,7 @@ def _inp(
     docs_only: bool = False,
     rust_changed: bool = True,
     ui_changed: bool = True,
+    cache_invalidation_expected: bool = False,
     pr_label: str = "",
     is_external_pr: bool = False,
     is_draft_pr: bool = False,
@@ -44,6 +45,7 @@ def _inp(
         docs_only=docs_only,
         rust_changed=rust_changed,
         ui_changed=ui_changed,
+        cache_invalidation_expected=cache_invalidation_expected,
         is_external_pr=is_external_pr,
         is_draft_pr=is_draft_pr,
         pr_labels=pr_labels,
@@ -346,6 +348,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "effective_docs_only": False,
         "rust_changed": True,
         "ui_changed": True,
+        "cache_invalidation_expected": False,
         "run_lint": False,
         "run_lint_docs": True,
         "run_lint_full_steps": False,
@@ -1237,3 +1240,120 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     assert wd_plan["rust_lint_scope"] == "full_cross"
     assert wd_plan["signed_main_lint"] is False
     assert wd_plan["is_pull_request"] is False
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+def test_cache_invalidation_expected_propagates_only_when_active(event: str) -> None:
+    """soldr#5748: cache_invalidation_expected flows through CiPlan for PR/MQ/push."""
+    flagged = PLAN.compute_ci_plan(
+        _inp(
+            mode="test" if event == "push" else "minimal",
+            event=event,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            cache_invalidation_expected=True,
+        )
+    )
+    assert flagged.cache_invalidation_expected is True
+
+    normal = PLAN.compute_ci_plan(
+        _inp(
+            mode="test" if event == "push" else "minimal",
+            event=event,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            cache_invalidation_expected=False,
+        )
+    )
+    assert normal.cache_invalidation_expected is False
+
+
+def test_cache_invalidation_expected_is_false_for_schedule_dispatch_closed_or_draft() -> (
+    None
+):
+    for case in (
+        _inp(
+            mode="full",
+            event="schedule",
+            ref="refs/heads/main",
+            cache_invalidation_expected=True,
+        ),
+        _inp(
+            mode="full",
+            event="workflow_dispatch",
+            ref="refs/heads/main",
+            cache_invalidation_expected=True,
+        ),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="closed",
+            cache_invalidation_expected=True,
+        ),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            is_draft_pr=True,
+            cache_invalidation_expected=True,
+        ),
+    ):
+        assert PLAN.compute_ci_plan(case).cache_invalidation_expected is False, case
+
+
+def test_cli_auto_detects_cache_invalidation_expected_from_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {"pull_request": {"base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}}
+        ),
+        encoding="utf-8",
+    )
+
+    out_bump = tmp_path / "bump.out"
+    monkeypatch.setattr(
+        PLAN,
+        "changed_paths_for_event",
+        lambda *_args: ["Cargo.lock", "crates/soldr-cli/src/main.rs"],
+    )
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(event),
+                "--github-output",
+                str(out_bump),
+            ]
+        )
+        == 0
+    )
+    bump_plan = json.loads(
+        out_bump.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert bump_plan["cache_invalidation_expected"] is True
+
+    # Unreadable diff fails closed to cache_invalidation_expected=False.
+    out_none = tmp_path / "none.out"
+    monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(event),
+                "--github-output",
+                str(out_none),
+            ]
+        )
+        == 0
+    )
+    none_plan = json.loads(
+        out_none.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    )
+    assert none_plan["cache_invalidation_expected"] is False

@@ -70,6 +70,7 @@ class AlignmentStatus(Enum):
     DRIFT_PLUGIN_SHA256 = "drift_plugin_sha256"
     DRIFT_BACKEND = "drift_backend"
     MISSING_BOOTSTRAP = "missing_bootstrap"
+    MISSING_BOOTSTRAP_CODEGEN = "missing_bootstrap_codegen"
     MISSING_SOURCE = "missing_source"
 
 
@@ -112,6 +113,7 @@ class CodegenAlignmentCheck:
     strict: bool = False
     bootstrap_build_ran: bool = False
     expect_receipt: bool = False
+    driver_built_locally: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,7 @@ def parse_alignment_check(
     bootstrap_receipt: Path | None = None,
     source_receipt: Path | None = None,
     expect_receipt: bool = False,
+    driver_built_locally: bool = False,
 ) -> CodegenAlignmentCheck:
     """Eagerly read and parse all files into a frozen ``CodegenAlignmentCheck``."""
     bootstrap_text = _read_optional_text(bootstrap_log)
@@ -314,6 +317,7 @@ def parse_alignment_check(
         strict=strict,
         bootstrap_build_ran=bootstrap_build_ran,
         expect_receipt=effective_expect_receipt,
+        driver_built_locally=driver_built_locally,
     )
 
 
@@ -367,6 +371,24 @@ def evaluate_alignment(check: CodegenAlignmentCheck) -> AlignmentVerdict:
         )
 
     if check.bootstrap is None:
+        if check.driver_built_locally:
+            fail_closed = (
+                check.strict or check.expect_receipt or check.bootstrap_build_ran
+            )
+            return AlignmentVerdict(
+                status=AlignmentStatus.MISSING_BOOTSTRAP_CODEGEN,
+                exit_code=1 if fail_closed else 0,
+                headline=(
+                    "Forge codegen alignment check missing bootstrap codegen proof "
+                    "(driver built locally)"
+                ),
+                detail=(
+                    "Step 29 built the ci-test driver locally (--driver-built-locally), "
+                    "but neither a typed CodegenBackendReceipt nor a "
+                    "`soldr: info: codegen backend=...` line was emitted by bootstrap "
+                    "`soldr` (hiding potential pre-Forge LLVM fallback, soldr#5748)."
+                ),
+            )
         if check.expect_receipt or check.bootstrap_build_ran:
             return AlignmentVerdict(
                 status=AlignmentStatus.MISSING_BOOTSTRAP,
@@ -465,31 +487,36 @@ def evaluate_alignment(check: CodegenAlignmentCheck) -> AlignmentVerdict:
     )
 
 
+class JsonObject(dict[str, object]):
+    """Typed JSON object mapping adapter at the serialization boundary (PY-002)."""
+
+
 # stringly: edge
 def render_report_json(check: CodegenAlignmentCheck, verdict: AlignmentVerdict) -> str:
     """Serialize ``CodegenAlignmentCheck`` and ``AlignmentVerdict`` as JSON."""
 
-    def _encode(identity: CodegenIdentity | None) -> object:
+    def _encode(identity: CodegenIdentity | None) -> JsonObject | None:
         if identity is None:
             return None
-        return {
-            "backend": backend_wire(identity.backend),
-            "plugin_sha256": identity.plugin_sha256,
-            "host": identity.host,
-            "rustc_commit": identity.rustc_commit,
-            "label": identity.label,
-        }
+        return JsonObject(
+            backend=backend_wire(identity.backend),
+            plugin_sha256=identity.plugin_sha256,
+            host=identity.host,
+            rustc_commit=identity.rustc_commit,
+            label=identity.label,
+        )
 
-    payload: object = {
-        "status": status_wire(verdict.status),
-        "exit_code": verdict.exit_code,
-        "strict": check.strict,
-        "headline": verdict.headline,
-        "detail": verdict.detail,
-        "bootstrap": _encode(check.bootstrap),
-        "source": _encode(check.source),
-        "pinned_source": _encode(check.pinned_source),
-    }
+    payload = JsonObject(
+        status=status_wire(verdict.status),
+        exit_code=verdict.exit_code,
+        strict=check.strict,
+        driver_built_locally=check.driver_built_locally,
+        headline=verdict.headline,
+        detail=verdict.detail,
+        bootstrap=_encode(check.bootstrap),
+        source=_encode(check.source),
+        pinned_source=_encode(check.pinned_source),
+    )
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -497,6 +524,7 @@ def _is_drift(status: AlignmentStatus) -> bool:
     if status in (
         AlignmentStatus.DRIFT_PLUGIN_SHA256,
         AlignmentStatus.DRIFT_BACKEND,
+        AlignmentStatus.MISSING_BOOTSTRAP_CODEGEN,
     ):
         return True
     if status in (
@@ -528,6 +556,15 @@ def main(argv: list[str] | None = None) -> int:
         "--expect-receipt",
         action="store_true",
         help="fail closed (exit 1) when expected bootstrap or source codegen proof is missing",
+    )
+    parser.add_argument(
+        "--driver-built-locally",
+        action="store_true",
+        help=(
+            "mark that Step 29 built the ci-test driver locally (so missing bootstrap "
+            "codegen proof is flagged as MISSING_BOOTSTRAP_CODEGEN and fails under --strict, "
+            "rather than silently skipping as shared-driver reuse)"
+        ),
     )
     parser.add_argument(
         "--bootstrap-log",
@@ -581,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap_receipt=args.bootstrap_receipt,
         source_receipt=args.source_receipt,
         expect_receipt=bool(args.expect_receipt),
+        driver_built_locally=bool(args.driver_built_locally),
     )
     verdict = evaluate_alignment(check)
 

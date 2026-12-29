@@ -31,6 +31,8 @@ const GUARDED_PACKAGES: &[&str] = &[
 enum BuildScope {
     CliBinary,
     WorkspaceTests,
+    HeadlessCliBinary,
+    HeadlessWorkspaceTests,
 }
 
 impl BuildScope {
@@ -58,6 +60,39 @@ impl BuildScope {
                 "--locked",
                 "--offline",
                 "--workspace",
+                "--edges",
+                "normal,build,dev",
+                "--prefix",
+                "none",
+                "-f",
+                "{p}\t{f}",
+            ],
+            Self::HeadlessCliBinary => &[
+                "tree",
+                "--color",
+                "never",
+                "--locked",
+                "--offline",
+                "-p",
+                "soldr-cli",
+                "--no-default-features",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "-f",
+                "{p}\t{f}",
+            ],
+            Self::HeadlessWorkspaceTests => &[
+                "tree",
+                "--color",
+                "never",
+                "--locked",
+                "--offline",
+                "--workspace",
+                "--no-default-features",
+                "--exclude",
+                "soldr-ui",
                 "--edges",
                 "normal,build,dev",
                 "--prefix",
@@ -317,6 +352,43 @@ fn cli_binary_and_workspace_tests_resolve_identical_feature_sets() {
         divergences.is_empty(),
         "soldr#5472: resolved Cargo feature sets diverged between `build -p soldr-cli` and \
          `--workspace` test builds ({} diverging package(s)):\n{divergences:#?}",
+        divergences.len()
+    );
+}
+
+#[test]
+fn headless_cli_binary_and_workspace_tests_resolve_identical_feature_sets() {
+    let root = common::workspace_root();
+    let cli_binary = resolve_graph(&root, BuildScope::HeadlessCliBinary);
+    let workspace_tests = resolve_graph(&root, BuildScope::HeadlessWorkspaceTests);
+
+    assert!(
+        !cli_binary.contains_package_named("soldr-ui"),
+        "soldr#5748: headless CliBinary (`--no-default-features`) must not pull in `soldr-ui`"
+    );
+    assert!(
+        !workspace_tests.contains_package_named("soldr-ui"),
+        "soldr#5748: headless WorkspaceTests (`--no-default-features --exclude soldr-ui`) \
+         must not pull in `soldr-ui`"
+    );
+
+    for pkg in GUARDED_PACKAGES {
+        assert!(
+            cli_binary.contains_package_named(pkg),
+            "expected {pkg} in HeadlessCliBinary feature graph"
+        );
+        assert!(
+            workspace_tests.contains_package_named(pkg),
+            "expected {pkg} in HeadlessWorkspaceTests feature graph"
+        );
+    }
+
+    let divergences = find_feature_divergences(&cli_binary, &workspace_tests);
+    assert!(
+        divergences.is_empty(),
+        "soldr#5748: resolved headless Cargo feature sets diverged between \
+         `build -p soldr-cli --no-default-features` and \
+         `--workspace --no-default-features --exclude soldr-ui` ({} diverging package(s)):\n{divergences:#?}",
         divergences.len()
     );
 }
