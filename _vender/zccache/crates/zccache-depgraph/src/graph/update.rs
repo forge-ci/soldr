@@ -50,6 +50,25 @@ impl DepGraph {
         G: Fn(&std::path::Path) -> Option<ContentHash>,
         E: Fn(&str) -> Option<String>,
     {
+        self.update_with_env_and_externs(key, scan_result, get_hash, env_dep_names, env_value, None)
+    }
+
+    /// [`Self::update_with_env`] with an explicit immutable rustc extern list
+    /// (`A4-08`) so concurrent same-worktree multi-target-dir lanes never lose
+    /// their artifact when a sibling lane updates shared `rustc_externs`.
+    pub fn update_with_env_and_externs<G, E>(
+        &self,
+        key: &ContextKey,
+        scan_result: ScanResult,
+        get_hash: G,
+        env_dep_names: &[String],
+        env_value: E,
+        request_externs: Option<&[(String, zccache_core::NormalizedPath)]>,
+    ) -> Option<ArtifactKey>
+    where
+        G: Fn(&std::path::Path) -> Option<ContentHash>,
+        E: Fn(&str) -> Option<String>,
+    {
         let key = self.resolve_instance_key(key)?;
         // Snapshot the env-dep values the compile actually saw, replacing
         // any prior snapshot (the name set can change across compiles).
@@ -68,7 +87,8 @@ impl DepGraph {
         let t_total = profile_enabled.then(Instant::now);
 
         let t_entry = profile_enabled.then(Instant::now);
-        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash);
+        let rustc_extern_hashes =
+            self.collect_rustc_extern_hashes_for_with_override(&key, request_externs, &get_hash);
         let mut entry = self.contexts.get_mut(&key)?;
         let entry_get_ns = t_entry.map(|t| t.elapsed().as_nanos() as u64).unwrap_or(0);
 

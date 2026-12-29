@@ -655,12 +655,21 @@ fn rustc_requested_outputs(
     client_env: Option<&[(String, String)]>,
 ) -> Option<Vec<NormalizedPath>> {
     let parsed = crate::depgraph::parse_rustc_args(effective_args, cwd);
-    let outputs = crate::daemon::server::rustc_expected_output_paths(
+    let mut outputs = crate::daemon::server::rustc_expected_output_paths(
         &parsed,
         output_path.as_path(),
         cwd,
         client_env,
     );
+    for extra in crate::daemon::server::persist::rustc_extra_link_output_paths(
+        &parsed,
+        output_path.as_path(),
+        cwd,
+    ) {
+        if !outputs.contains(&extra) {
+            outputs.push(extra);
+        }
+    }
     if parsed.explicit_emit_paths.is_empty() && outputs.len() == 1 {
         return None;
     }

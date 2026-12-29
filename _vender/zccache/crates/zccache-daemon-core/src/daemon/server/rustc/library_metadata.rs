@@ -46,7 +46,7 @@ struct ParsedEntry {
 type ParsedCache = HashMap<(ContentHash, ContentHash), Arc<ParsedEntry>>;
 type DirectoryCache = HashMap<(NormalizedPath, ContentHash, Option<String>), NormalizedPath>;
 type RegularArchiveCache = HashMap<ContentHash, u64>;
-type HeaderCache = HashMap<ContentHash, (Option<EmbeddedMetadataHeader>, u64)>;
+type HeaderCache = HashMap<ContentHash, (EmbeddedHeaderParse, u64)>;
 type CompilerVersionCache = HashMap<ContentHash, String>;
 static PARSED: OnceLock<Box<[State<ParsedCache>]>> = OnceLock::new();
 static DIRECTORIES: OnceLock<State<DirectoryCache>> = OnceLock::new();
@@ -564,10 +564,33 @@ fn extract_metadata_prefix(path: &Path) -> Option<Vec<u8>> {
                 let scan_len =
                     usize::try_from(data_len.min(MAX_NON_ELF_RMETA_SCAN_BYTES as u64)).ok()?;
                 let scan = read_prefix_at(&mut file, data_start, scan_len)?;
-                let magic_pos = scan
-                    .windows(7)
-                    .position(|window| window == b"rust\x00\x00\x00")?;
-                return Some(scan[magic_pos..].to_vec());
+                // `A4-10`: scan past accidental symbol/string collisions on
+                // `b"rust\x00\x00\x00"` in Mach-O / COFF objects by picking the
+                // first candidate offset that parses as a valid or unknown-version
+                // rustc metadata header.
+                let mut fallback_unknown: Option<Vec<u8>> = None;
+                let mut offset = 0usize;
+                while offset + 7 <= scan.len() {
+                    let Some(rel) = scan[offset..]
+                        .windows(7)
+                        .position(|window| window == b"rust\x00\x00\x00")
+                    else {
+                        break;
+                    };
+                    let magic_pos = offset + rel;
+                    let candidate = &scan[magic_pos..];
+                    match parse_embedded_metadata_header(candidate) {
+                        EmbeddedHeaderParse::Valid(_) => return Some(candidate.to_vec()),
+                        EmbeddedHeaderParse::UnknownVersion(_) => {
+                            if fallback_unknown.is_none() {
+                                fallback_unknown = Some(candidate.to_vec());
+                            }
+                        }
+                        EmbeddedHeaderParse::Malformed => {}
+                    }
+                    offset = magic_pos + 1;
+                }
+                return fallback_unknown;
             }
             pos = if member_end % 2 == 1 {
                 member_end.checked_add(1)?
@@ -579,12 +602,24 @@ fn extract_metadata_prefix(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Strong-typed classification of a rustc embedded metadata header (`A4-10`).
+///
+/// Exhaustive handling ensures `UnknownVersion` (e.g. rustc metadata v13+)
+/// falls back cleanly to `-Zls=root` instead of breaking 100% of paired builds,
+/// while `Malformed` always fails closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EmbeddedHeaderParse {
+    Valid(EmbeddedMetadataHeader),
+    UnknownVersion(u32),
+    Malformed,
+}
+
 /// Parse the leading bytes of a rustc metadata blob (format versions 10..=12).
-/// Unknown future format versions return `None` so inspection falls through to
-/// `-Zls=root` instead of falsely rejecting newer compilers.
-fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> {
+/// Unknown future format versions return `UnknownVersion(v)` so callers fall
+/// through to `-Zls=root` instead of falsely rejecting newer compilers.
+fn parse_embedded_metadata_header(raw: &[u8]) -> EmbeddedHeaderParse {
     if raw.len() < 24 || &raw[0..4] != RUST_META_MAGIC {
-        return None;
+        return EmbeddedHeaderParse::Malformed;
     }
     // Shared libraries (`.so`/`.dylib`/`.dll`) wrap the metadata in a 16-byte
     // outer header (`"rust" + be32(version) + le64(payload_len)`) followed by
@@ -594,7 +629,10 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
     } else {
         raw
     };
-    let version = u32::from_be_bytes(buf[4..8].try_into().ok()?);
+    let Ok(ver_bytes) = buf[4..8].try_into() else {
+        return EmbeddedHeaderParse::Malformed;
+    };
+    let version = u32::from_be_bytes(ver_bytes);
     match version {
         // rustc 1.95..1.99:
         // [0..4]   "rust"
@@ -606,17 +644,28 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
         // `CrateHeader` immediately after `rustc_version` + 1 tag byte with no
         // encoded `CrateRoot`.
         10 => {
-            let header_pos = u64::from_le_bytes(buf[8..16].try_into().ok()?);
-            let slen = usize::from(*buf.get(16)?);
+            let Ok(hpos_bytes) = buf[8..16].try_into() else {
+                return EmbeddedHeaderParse::Malformed;
+            };
+            let header_pos = u64::from_le_bytes(hpos_bytes);
+            let Some(&slen_byte) = buf.get(16) else {
+                return EmbeddedHeaderParse::Malformed;
+            };
+            let slen = usize::from(slen_byte);
             if slen == 0 || slen >= 128 {
-                return None;
+                return EmbeddedHeaderParse::Malformed;
             }
-            let rver = std::str::from_utf8(buf.get(17..17 + slen)?).ok()?;
+            let Some(rver) = buf
+                .get(17..17 + slen)
+                .and_then(|s| std::str::from_utf8(s).ok())
+            else {
+                return EmbeddedHeaderParse::Malformed;
+            };
             if !rver.starts_with("rustc ") {
-                return None;
+                return EmbeddedHeaderParse::Malformed;
             }
             let is_stub = header_pos <= (18 + slen) as u64;
-            Some(EmbeddedMetadataHeader {
+            EmbeddedHeaderParse::Valid(EmbeddedMetadataHeader {
                 rustc_version: rver.to_owned(),
                 crate_hash: None,
                 is_stub,
@@ -632,27 +681,43 @@ fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> 
         // [41..]   rustc_version bytes
         11 | 12 => {
             if buf.len() < 42 {
-                return None;
+                return EmbeddedHeaderParse::Malformed;
             }
-            let header_pos = u64::from_le_bytes(buf[8..16].try_into().ok()?);
-            let root_pos = u64::from_le_bytes(buf[16..24].try_into().ok()?);
-            let crate_hash = u128::from_le_bytes(buf[24..40].try_into().ok()?);
-            let slen = usize::from(*buf.get(40)?);
+            let (Ok(hpos_b), Ok(rpos_b), Ok(chash_b)) = (
+                buf[8..16].try_into(),
+                buf[16..24].try_into(),
+                buf[24..40].try_into(),
+            ) else {
+                return EmbeddedHeaderParse::Malformed;
+            };
+            let header_pos = u64::from_le_bytes(hpos_b);
+            let root_pos = u64::from_le_bytes(rpos_b);
+            let crate_hash = u128::from_le_bytes(chash_b);
+            let Some(&slen_byte) = buf.get(40) else {
+                return EmbeddedHeaderParse::Malformed;
+            };
+            let slen = usize::from(slen_byte);
             if slen == 0 || slen >= 128 {
-                return None;
+                return EmbeddedHeaderParse::Malformed;
             }
-            let rver = std::str::from_utf8(buf.get(41..41 + slen)?).ok()?;
+            let Some(rver) = buf
+                .get(41..41 + slen)
+                .and_then(|s| std::str::from_utf8(s).ok())
+            else {
+                return EmbeddedHeaderParse::Malformed;
+            };
             if !rver.starts_with("rustc ") {
-                return None;
+                return EmbeddedHeaderParse::Malformed;
             }
             let is_stub = header_pos > 0 && root_pos == 0;
-            Some(EmbeddedMetadataHeader {
+            EmbeddedHeaderParse::Valid(EmbeddedMetadataHeader {
                 rustc_version: rver.to_owned(),
                 crate_hash: Some(crate_hash),
                 is_stub,
             })
         }
-        _ => None,
+        v if v >= 13 && v <= 255 => EmbeddedHeaderParse::UnknownVersion(v),
+        _ => EmbeddedHeaderParse::Malformed,
     }
 }
 
@@ -665,7 +730,7 @@ fn validate_embedded_metadata_header(
     let Some(raw) = extract_metadata_prefix(snapshot) else {
         return Ok(());
     };
-    let Some(header) = parse_embedded_metadata_header(&raw) else {
+    let EmbeddedHeaderParse::Valid(header) = parse_embedded_metadata_header(&raw) else {
         return Ok(());
     };
     if header.is_stub {
@@ -765,7 +830,7 @@ fn cached_embedded_metadata_header(
     library: &NormalizedPath,
     digest: ContentHash,
     probe_dir: &Path,
-) -> Result<Option<EmbeddedMetadataHeader>, &'static str> {
+) -> Result<EmbeddedHeaderParse, &'static str> {
     let cache = metadata_header_shard(&digest);
     if let Some(header) = cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
@@ -779,7 +844,9 @@ fn cached_embedded_metadata_header(
     }
     let (_snapshot_dir, snapshot) = snapshot(library, digest, probe_dir)?;
     let header = extract_metadata_prefix(snapshot.as_path())
-        .and_then(|raw| parse_embedded_metadata_header(&raw));
+        .map_or(EmbeddedHeaderParse::Malformed, |raw| {
+            parse_embedded_metadata_header(&raw)
+        });
     cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
             if !cache.contains_key(&digest) && cache.len() >= MAX_ENTRIES_PER_SHARD {
@@ -797,14 +864,37 @@ fn cached_embedded_metadata_header(
     Ok(header)
 }
 
+/// Whether `library` has a valid embedded metadata header that is a stub
+/// (`-Z embed-metadata=no`, no `CrateRoot`), used by `library_inputs` to probe
+/// an on-disk sibling `.rmeta` when Cargo passed an unpaired stub `.rlib` (`A4-10`).
+pub(super) fn is_stub_rlib(
+    library: &NormalizedPath,
+    files: &MetadataCache,
+    probe_dir: &Path,
+) -> bool {
+    let Ok(digest) = files.lookup_normalized(library) else {
+        return false;
+    };
+    matches!(
+        cached_embedded_metadata_header(library, digest, probe_dir),
+        Ok(EmbeddedHeaderParse::Valid(header)) if header.is_stub
+    )
+}
+
 /// Lightweight soundness check for a root `--extern` `.rlib` paired with its
-/// sibling `.rmeta` (soldr#5763 T2-1 / BS-08).
+/// sibling `.rmeta` (soldr#5763 T2-1 / BS-08 / `A4-10`).
 ///
 /// Validates that the `.rlib` is a regular archive, parses its embedded
 /// metadata header (without spawning `-Zls=root`, which panics on
 /// `-Z embed-metadata=no` stub `.rlib`s), and verifies `rustc_version` and
-/// (for v11/v12) the 16-byte `crate_hash` against the paired `.rmeta` and
-/// probing compiler. Fails closed on any mismatch or corruption.
+/// `crate_hash` against the paired `.rmeta` and probing compiler.
+///
+/// - On `UnknownVersion(v)` (rustc metadata v13+): falls back to `-Zls=root`
+///   via [`inspect`] and compares `inspected.hash == paired_metadata.hash` so
+///   future rustc metadata bumps never break paired builds.
+/// - On v10 non-stub `.rlib`s (where header lacks `crate_hash`): falls back to
+///   [`inspect`] and verifies `inspected.hash == paired_metadata.hash`.
+/// - On `Malformed` or hash/version mismatch: fails closed.
 pub(super) fn verify_paired_rlib(
     compiler: &NormalizedPath,
     compiler_hash: ContentHash,
@@ -812,41 +902,68 @@ pub(super) fn verify_paired_rlib(
     paired_rmeta: &NormalizedPath,
     paired_metadata: &Metadata,
     files: &MetadataCache,
-    probe_dir: &Path,
+    probe: ProbeContext<'_>,
 ) -> Result<(), &'static str> {
     let rlib_digest = files
         .lookup_normalized(rlib)
         .map_err(|_| "unreadable Rust library")?;
-    regular_archive(rlib, rlib_digest, probe_dir)?;
-    let Some(rlib_header) = cached_embedded_metadata_header(rlib, rlib_digest, probe_dir)? else {
-        tracing::debug!(
-            event = "rustc_paired_rlib_header_invalid",
-            compiler = %compiler.display(),
-            rlib = %rlib.display(),
-            "paired rlib lacks a valid embedded metadata header; failing closed"
-        );
-        return Err("paired rlib has invalid or missing embedded metadata header");
+    regular_archive(rlib, rlib_digest, probe.probe_dir)?;
+    let rlib_header = match cached_embedded_metadata_header(rlib, rlib_digest, probe.probe_dir)? {
+        EmbeddedHeaderParse::Valid(header) => header,
+        EmbeddedHeaderParse::UnknownVersion(version) => {
+            tracing::debug!(
+                event = "rustc_paired_rlib_unknown_version_fallback",
+                compiler = %compiler.display(),
+                rlib = %rlib.display(),
+                metadata_version = version,
+                "paired rlib uses newer metadata version; falling back to -Zls=root"
+            );
+            let inspected = inspect(compiler, compiler_hash, rlib, files, probe)?;
+            if inspected.hash != paired_metadata.hash {
+                return Err("paired rlib metadata crate hash mismatch");
+            }
+            return Ok(());
+        }
+        EmbeddedHeaderParse::Malformed => {
+            tracing::debug!(
+                event = "rustc_paired_rlib_header_invalid",
+                compiler = %compiler.display(),
+                rlib = %rlib.display(),
+                "paired rlib lacks a valid embedded metadata header; failing closed"
+            );
+            return Err("paired rlib has invalid or missing embedded metadata header");
+        }
     };
     if let Some(expected_version) = recorded_compiler_version(compiler_hash) {
         if rlib_header.rustc_version != expected_version {
             return Err("rustc library metadata compiler version mismatch");
         }
     }
-    if let Some(rlib_crate_hash) = rlib_header.crate_hash {
-        if rlib_crate_hash != paired_metadata.hash {
-            tracing::debug!(
-                event = "rustc_paired_rlib_hash_mismatch",
-                compiler = %compiler.display(),
-                rlib = %rlib.display(),
-                paired_rmeta = %paired_rmeta.display(),
-                "paired rlib crate hash does not match paired rmeta; failing closed"
-            );
-            return Err("paired rlib metadata crate hash mismatch");
+    match rlib_header.crate_hash {
+        Some(rlib_crate_hash) => {
+            if rlib_crate_hash != paired_metadata.hash {
+                tracing::debug!(
+                    event = "rustc_paired_rlib_hash_mismatch",
+                    compiler = %compiler.display(),
+                    rlib = %rlib.display(),
+                    paired_rmeta = %paired_rmeta.display(),
+                    "paired rlib crate hash does not match paired rmeta; failing closed"
+                );
+                return Err("paired rlib metadata crate hash mismatch");
+            }
         }
+        None if !rlib_header.is_stub => {
+            // v10 full rlib: header omits crate_hash, so verify via cached `-Zls=root`.
+            let inspected = inspect(compiler, compiler_hash, rlib, files, probe)?;
+            if inspected.hash != paired_metadata.hash {
+                return Err("paired rlib metadata crate hash mismatch");
+            }
+        }
+        None => {}
     }
     if let Ok(rmeta_digest) = files.lookup_normalized(paired_rmeta) {
-        if let Some(rmeta_header) =
-            cached_embedded_metadata_header(paired_rmeta, rmeta_digest, probe_dir)?
+        if let EmbeddedHeaderParse::Valid(rmeta_header) =
+            cached_embedded_metadata_header(paired_rmeta, rmeta_digest, probe.probe_dir)?
         {
             if rlib_header.rustc_version != rmeta_header.rustc_version {
                 return Err("paired rlib metadata compiler version mismatch");
@@ -1179,5 +1296,89 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// `A4-10`: `parse_embedded_metadata_header` must distinguish future rustc
+    /// metadata versions (`>= 13` -> `UnknownVersion`) from genuinely corrupt
+    /// payloads (`Malformed`), so `verify_paired_rlib` falls back to `-Zls=root`
+    /// on future compilers instead of breaking 100% of paired builds.
+    #[test]
+    fn parse_embedded_metadata_header_classifies_v13_unknown_version_vs_malformed() {
+        let mut v13 = Vec::new();
+        v13.extend_from_slice(RUST_META_MAGIC);
+        v13.extend_from_slice(&13u32.to_be_bytes());
+        v13.extend_from_slice(&[0u8; 40]);
+        assert_eq!(
+            parse_embedded_metadata_header(&v13),
+            EmbeddedHeaderParse::UnknownVersion(13)
+        );
+
+        assert_eq!(
+            parse_embedded_metadata_header(b"not-rust-magic-at-all-000000000000"),
+            EmbeddedHeaderParse::Malformed
+        );
+        assert_eq!(
+            parse_embedded_metadata_header(b"rust\x00\x00\x00\x0cshort"),
+            EmbeddedHeaderParse::Malformed
+        );
+    }
+
+    /// `A4-10`: on non-ELF targets (Mach-O/COFF), `extract_metadata_prefix` must
+    /// scan past an accidental earlier `b"rust\x00\x00\x00"` symbol/string byte
+    /// collision to find the real embedded metadata header.
+    #[test]
+    fn extract_metadata_prefix_skips_false_magic_collision_in_non_elf_rmeta() {
+        let temp = tempfile::tempdir().unwrap();
+        let rlib = temp.path().join("libcollision.rlib");
+
+        // Construct a synthetic non-ELF `lib.rmeta` member where an accidental
+        // `b"rust\x00\x00\x00\x00..."` precedes a real v12 embedded metadata header.
+        let mut rmeta_member = Vec::new();
+        rmeta_member.extend_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]); // Mach-O 64 magic
+        rmeta_member.extend_from_slice(b"symbol_prefix_rust\x00\x00\x00\x00junk_bytes");
+        // Real v12 metadata header follows:
+        let ver_str = b"rustc 1.102.0-nightly (test)";
+        rmeta_member.extend_from_slice(RUST_META_MAGIC);
+        rmeta_member.extend_from_slice(&12u32.to_be_bytes());
+        rmeta_member.extend_from_slice(&100u64.to_le_bytes()); // header_pos
+        rmeta_member.extend_from_slice(&200u64.to_le_bytes()); // root_pos != 0
+        rmeta_member.extend_from_slice(&0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128.to_le_bytes());
+        rmeta_member.push(ver_str.len() as u8);
+        rmeta_member.extend_from_slice(ver_str);
+        rmeta_member.extend_from_slice(&[0u8; 32]);
+
+        // Wrap `lib.rmeta` in a valid `!<arch>\n` ar archive.
+        let mut ar = Vec::new();
+        ar.extend_from_slice(b"!<arch>\n");
+        let header = format!(
+            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            "lib.rmeta/",
+            0,
+            0,
+            0,
+            "100644",
+            rmeta_member.len()
+        );
+        assert_eq!(header.len(), 60);
+        ar.extend_from_slice(header.as_bytes());
+        ar.extend_from_slice(&rmeta_member);
+        if rmeta_member.len() % 2 == 1 {
+            ar.push(b'\n');
+        }
+        std::fs::write(&rlib, &ar).unwrap();
+
+        let extracted = extract_metadata_prefix(&rlib)
+            .expect("must skip false magic collision and extract real v12 header");
+        match parse_embedded_metadata_header(&extracted) {
+            EmbeddedHeaderParse::Valid(header) => {
+                assert_eq!(header.rustc_version, "rustc 1.102.0-nightly (test)");
+                assert_eq!(
+                    header.crate_hash,
+                    Some(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128)
+                );
+                assert!(!header.is_stub);
+            }
+            other => panic!("expected Valid v12 header after skipping collision, got {other:?}"),
+        }
     }
 }

@@ -34,6 +34,9 @@ pub(super) struct StoreOutcomeRequest<'a> {
     /// Root the context registered under; the stored user depfile names it
     /// logically so sibling worktrees can share the entry.
     pub(super) depfile_key_root: &'a NormalizedPath,
+    /// Current request's path-remapped key root (`A4-11`), preferred over
+    /// shared `ContextEntry.key_root` for `T1-3` external crates.
+    pub(super) request_key_root: Option<&'a Path>,
     pub(super) worktree_bound: bool,
     pub(super) ctx: &'a CompileContext,
     pub(super) compilation: &'a crate::compiler::CacheableCompilation,
@@ -41,6 +44,8 @@ pub(super) struct StoreOutcomeRequest<'a> {
     pub(super) rustc_args_opt: Option<&'a crate::depgraph::RustcParsedArgs>,
     pub(super) rustc_dylint_input_hash: Option<&'a str>,
     pub(super) rustc_extern_paths: &'a [NormalizedPath],
+    /// Immutable extern list for this request (`A4-08`).
+    pub(super) rustc_current_externs: Option<&'a [(String, NormalizedPath)]>,
     /// Request env the compile ran under — the value source for rustc
     /// env-dep snapshots (zccache#1021).
     pub(super) client_env: Option<&'a [(String, String)]>,
@@ -216,6 +221,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         synchronous_persist,
         cwd_path,
         depfile_key_root,
+        request_key_root,
         worktree_bound,
         ctx,
         compilation,
@@ -223,6 +229,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         rustc_args_opt,
         rustc_dylint_input_hash,
         rustc_extern_paths,
+        rustc_current_externs,
         client_env,
         is_rustc,
         rust_profile_enabled,
@@ -474,7 +481,11 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
     };
     // Resolve env-dep values from the request env NOW (the borrow doesn't
     // survive into the store task): the compile ran under exactly this env.
-    let env_dep_key_root = state.dep_graph.load().get_key_root(context_key);
+    // Prefer this request's own key root over a frozen shared `ContextEntry.key_root`
+    // (`A4-11`) so external crates rebase against the active worktree.
+    let env_dep_key_root = request_key_root
+        .map(NormalizedPath::new)
+        .or_else(|| state.dep_graph.load().get_key_root(context_key));
     let rustc_env_dep_values: Vec<(String, Option<String>)> = rustc_env_dep_names
         .iter()
         .map(|name| {
@@ -792,6 +803,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         let context_key_owned = *context_key;
         let source_path_owned = source_path.clone();
         let rustc_dylint_hash_owned = rustc_dylint_input_hash.map(str::to_owned);
+        let rustc_current_externs_owned = rustc_current_externs.map(|ext| ext.to_vec());
         let stdout_owned = Arc::clone(&stdout);
         let stderr_owned = Arc::clone(&stderr);
         crate::daemon::process::run_cpu_blocking_async(move || {
@@ -803,6 +815,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 source_path: &source_path_owned,
                 output_path: &compiler_output_path,
                 scan_result,
+                rustc_current_externs: rustc_current_externs_owned.as_deref(),
                 rustc_env_dep_values,
                 exclusive_repo_root,
                 hash_map: &hash_map,

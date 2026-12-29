@@ -180,7 +180,7 @@ impl CompileContext {
     }
 }
 
-const RUST_LIBRARY_INPUT_PREFIX: &str = "__zccache_rust_library__:";
+pub(crate) const RUST_LIBRARY_INPUT_PREFIX: &str = "__zccache_rust_library__:";
 const CC_OUT_DIR_KEY_MARKER: &str = "\0zccache-out-dir";
 const RUSTC_OUT_DIR_KEY_MARKER: &str = "\0out-dir";
 const CC_ENV_KEY_PREFIX: &str = "zccache:env:";
@@ -424,13 +424,43 @@ pub(crate) fn normalize_check_metadata_compat_extern_name(name: &str) -> Cow<'_,
     Cow::Owned(format!("{RUST_LIBRARY_INPUT_PREFIX}{crate_stem}"))
 }
 
+/// Strip `root` from `path`, falling back to canonicalized comparison when
+/// `root` (or `path`) traverses a symlink (`A4-11`).
+///
+/// The fast lexical `strip_prefix` path performs zero filesystem syscalls.
+/// Only when lexical matching fails and both paths are absolute do we resolve
+/// symlinks via `std::fs::canonicalize`, preventing symlinked worktrees
+/// (`/var/wt1 -> /mnt/btrfs/wt1`) from leaking absolute paths or misclassifying
+/// local crates as `"external-source"`.
+#[must_use]
+pub(crate) fn strip_root_prefix_canonical_aware(
+    path: &Path,
+    root: &Path,
+) -> Option<std::path::PathBuf> {
+    if let Ok(stripped) = path.strip_prefix(root) {
+        return Some(stripped.to_path_buf());
+    }
+    if !path.is_absolute() || !root.is_absolute() {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    if let Ok(stripped) = path.strip_prefix(&canon_root) {
+        return Some(stripped.to_path_buf());
+    }
+    let canon_path = std::fs::canonicalize(path).ok()?;
+    canon_path
+        .strip_prefix(&canon_root)
+        .ok()
+        .map(Path::to_path_buf)
+}
+
 pub fn normalize_key_path(path: &Path, key_root: Option<&Path>) -> String {
     if let Some(root) = key_root {
         if let Some(out_dir_key) = normalize_cc_out_dir_key_path(path) {
             return out_dir_key;
         }
-        if let Ok(stripped) = path.strip_prefix(root) {
-            return normalize_for_key(stripped);
+        if let Some(stripped) = strip_root_prefix_canonical_aware(path, root) {
+            return normalize_for_key(&stripped);
         }
     }
 
@@ -451,7 +481,7 @@ fn normalize_remap_path_prefix_for_key(remap: &str, key_root: Option<&Path>) -> 
     if let Some(out_dir_key) = normalize_cc_out_dir_key_path(from_path) {
         return format!("{out_dir_key}={to}");
     }
-    if from_path.strip_prefix(root).is_ok() {
+    if strip_root_prefix_canonical_aware(from_path, root).is_some() {
         format!("{}={}", normalize_key_path(from_path, key_root), to)
     } else {
         remap.to_string()
@@ -1031,10 +1061,21 @@ impl RustcCompileContext {
         // `--extern a=v2.rmeta` still get different keys because the metadata
         // suffix is part of the file name.
         hasher.update(b"externs\0");
-        for (name, path) in &self.extern_crates {
+        let mut normalized_externs: Vec<(Cow<'_, str>, Cow<'_, str>)> = self
+            .extern_crates
+            .iter()
+            .map(|(name, path)| {
+                (
+                    extern_keys::normalize_extern_name_for_key(name, key_root),
+                    extern_path_key(name, path, key_root),
+                )
+            })
+            .collect();
+        normalized_externs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (name, path_key) in &normalized_externs {
             hasher.update(name.as_bytes());
             hasher.update(b"=");
-            hasher.update(extern_path_key(name, path, key_root).as_bytes());
+            hasher.update(path_key.as_bytes());
             hasher.update(b"\0");
         }
 

@@ -181,6 +181,67 @@ pub(in crate::daemon::server) struct StagedCompilePlan {
     pub(in crate::daemon::server) materialized_metadata: Vec<NormalizedPath>,
 }
 
+/// Additional linked output paths produced by multi-`--crate-type` rustc
+/// invocations (`A4-04`), e.g. `libfoo-H.rlib` alongside `libfoo-H.a` for
+/// `crate-type = ["rlib", "staticlib"]` or `["lib", "staticlib"]`.
+pub(in crate::daemon::server) fn rustc_extra_link_output_paths(
+    rustc_args: &crate::depgraph::RustcParsedArgs,
+    primary_output_path: &Path,
+    cwd: &Path,
+) -> Vec<NormalizedPath> {
+    if rustc_args.crate_types.len() <= 1 {
+        return Vec::new();
+    }
+    let is_dylint_linker = rustc_args
+        .linker
+        .as_ref()
+        .and_then(|linker| linker.file_stem())
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("dylint-link"));
+    let host = crate::compiler::RustcHost::current();
+    let is_dylint_cdylib = rustc_args.crate_types == ["cdylib"]
+        && rustc_args.target.is_none()
+        && rustc_args
+            .extra_filename
+            .as_deref()
+            .is_none_or(str::is_empty)
+        && is_dylint_linker;
+    let is_unix_cdylib = crate::compiler::is_unix_sole_cdylib(
+        &rustc_args.crate_types,
+        is_dylint_linker,
+        rustc_args.target.as_deref(),
+        host,
+    );
+    let suffix = if rustc_args.out_dir.is_some() || rustc_args.output_file.is_some() {
+        rustc_args.extra_filename.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let extras = crate::compiler::rustc_extra_link_output_filenames(
+        &rustc_args.crate_types,
+        &rustc_args.emit_types,
+        rustc_args.effective_crate_name(),
+        suffix,
+        rustc_args.target.as_deref(),
+        host,
+        is_dylint_cdylib,
+        is_unix_cdylib,
+    );
+    if extras.is_empty() {
+        return Vec::new();
+    }
+    let out_dir = rustc_args
+        .out_dir
+        .as_deref()
+        .or_else(|| primary_output_path.parent())
+        .unwrap_or(cwd);
+    let out_dir = absolute(out_dir, cwd);
+    extras
+        .into_iter()
+        .map(|name| out_dir.join(name))
+        .collect()
+}
+
 impl StagedCompilePlan {
     #[cfg(test)]
     pub(in crate::daemon::server) fn for_test(
@@ -229,8 +290,18 @@ impl StagedCompilePlan {
 
         let result = (|| -> Result<StagedPlanOutcome<Self>, StagedPlanError> {
             let mut primary = absolute(primary_output, cwd);
-            let mut outputs = Vec::with_capacity(expected_outputs.len());
-            for requested in expected_outputs {
+            let mut combined_expected: Vec<NormalizedPath> = expected_outputs.to_vec();
+            let parsed_rustc = crate::depgraph::parse_rustc_args(args, cwd);
+            for extra in rustc_extra_link_output_paths(&parsed_rustc, primary.as_path(), cwd) {
+                if !combined_expected
+                    .iter()
+                    .any(|existing| absolute(existing, cwd) == extra)
+                {
+                    combined_expected.push(extra);
+                }
+            }
+            let mut outputs = Vec::with_capacity(combined_expected.len());
+            for requested in &combined_expected {
                 let requested = absolute(requested, cwd);
                 let file_name = requested
                     .file_name()
@@ -772,6 +843,44 @@ impl StagedCompilePlan {
             .iter()
             .find(|output| output.requested.as_path() == requested)
             .map(|output| output.staged.clone())
+    }
+
+    /// Detect any undeclared Rust link/metadata artifacts left inside the
+    /// staging root (`A4-04`) so multi-crate-type builds can never silently
+    /// discard an emitted `.rlib`/`.a`/`.so`/`.dylib` during materialization.
+    pub(in crate::daemon::server) fn unexpected_staged_link_outputs(
+        &self,
+    ) -> io::Result<Vec<NormalizedPath>> {
+        let is_rust_plan = self.outputs.iter().any(|output| {
+            output
+                .requested
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "rlib" | "rmeta" | "a" | "so" | "dylib" | "dll" | "lib"
+                    )
+                })
+        });
+        if !is_rust_plan {
+            return Ok(Vec::new());
+        }
+        let mut unexpected = self
+            .unexpected_staged_entries()?
+            .into_iter()
+            .filter(|path| {
+                path.as_path().is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            matches!(ext, "rlib" | "rmeta" | "a" | "so" | "dylib")
+                        })
+            })
+            .collect::<Vec<_>>();
+        unexpected.sort();
+        Ok(unexpected)
     }
 
     pub(in crate::daemon::server) fn unexpected_staged_entries(

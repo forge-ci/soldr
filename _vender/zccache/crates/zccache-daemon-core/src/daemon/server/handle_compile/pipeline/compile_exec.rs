@@ -216,7 +216,18 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
     }
 
     let expected_outputs = if let Some(rustc_args) = rustc_args_opt {
-        rustc_expected_output_paths(rustc_args, output_path, cwd_path, client_env.as_deref())
+        let mut outputs =
+            rustc_expected_output_paths(rustc_args, output_path, cwd_path, client_env.as_deref());
+        for extra in crate::daemon::server::persist::rustc_extra_link_output_paths(
+            rustc_args,
+            output_path.as_path(),
+            cwd_path.as_path(),
+        ) {
+            if !outputs.contains(&extra) {
+                outputs.push(extra);
+            }
+        }
+        outputs
     } else {
         vec![output_path.clone()]
     };
