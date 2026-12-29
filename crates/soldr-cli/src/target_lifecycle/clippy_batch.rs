@@ -74,8 +74,7 @@ pub(crate) fn apply_clippy_batch_prep_in(
         batch.cargo_args.extend(prep.cargo_args.iter().cloned());
     }
     batch.env = batch_plan.to_pairs();
-    let space_bearing_args =
-        apply_to_process_target_scoped_with_cargo_args(&batch, workspace_dir)?;
+    let space_bearing_args = apply_to_process_target_scoped_with_cargo_args(&batch, workspace_dir)?;
     batch.cargo_args.extend(space_bearing_args);
     Ok(crate::cli_dispatch::insert_cargo_config_args(
         args,

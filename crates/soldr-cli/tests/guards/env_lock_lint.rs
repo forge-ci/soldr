@@ -252,6 +252,13 @@ const PRODUCTION_ENV_WRITERS: &[(&str, &str)] = &[
          exclusive Rust flags before dispatching the production build; this is child-process \
          setup, not a test fixture mutating ambient state",
     ),
+    (
+        "crates/soldr-cli/src/target_lifecycle/rustflags_apply.rs",
+        "apply_resolved_plan (split from target_lifecycle.rs under the 1,000-line ceiling) \
+         installs target-scoped RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS before dispatching the \
+         production build; tests in adv_7_tests.rs and target_lifecycle/tests.rs hold \
+         TEST_PROCESS_ENV_LOCK",
+    ),
 ];
 
 #[test]

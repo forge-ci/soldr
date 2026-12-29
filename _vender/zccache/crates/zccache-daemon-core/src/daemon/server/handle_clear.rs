@@ -189,10 +189,7 @@ fn clear_on_blocking_lane(state: &SharedState, bound: std::time::Duration) -> Re
                 Ok(None) => {}
                 Err(error) => {
                     return Response::Error {
-                        message: format!(
-                            "Clear retirement of {} failed: {error}",
-                            dir.display()
-                        ),
+                        message: format!("Clear retirement of {} failed: {error}", dir.display()),
                     };
                 }
             }
@@ -251,8 +248,8 @@ fn clear_on_blocking_lane(state: &SharedState, bound: std::time::Duration) -> Re
         on_disk_bytes_freed =
             on_disk_bytes_freed.saturating_add(sweep_detached_clear_dir(&detached_dir));
     }
-    on_disk_bytes_freed =
-        on_disk_bytes_freed.saturating_add(sweep_stale_clear_retired_dirs(state.cache_dir.as_path()));
+    on_disk_bytes_freed = on_disk_bytes_freed
+        .saturating_add(sweep_stale_clear_retired_dirs(state.cache_dir.as_path()));
     if let Some(depgraph_parent) = depgraph_file_path_for_cache_dir(&state.cache_dir).parent() {
         on_disk_bytes_freed =
             on_disk_bytes_freed.saturating_add(sweep_stale_clear_retired_dirs(depgraph_parent));

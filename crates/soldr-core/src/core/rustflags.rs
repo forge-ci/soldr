@@ -122,9 +122,7 @@ impl RustFlagItem {
                 .or_else(|| token.strip_prefix("--deny="))
                 .or_else(|| token.strip_prefix("--forbid="))
                 .or_else(|| {
-                    if token.len() > 2
-                        && matches!(&token[..2], "-A" | "-W" | "-D" | "-F")
-                    {
+                    if token.len() > 2 && matches!(&token[..2], "-A" | "-W" | "-D" | "-F") {
                         Some(&token[2..])
                     } else {
                         None
@@ -739,7 +737,14 @@ mod tests {
             .merged(&RustFlags::from_whitespace("-C opt-level=2"));
         assert_eq!(
             merged_opt.to_argv(),
-            vec!["-C", "opt-level=2", "-C", "opt-level=0", "-C", "opt-level=2"]
+            vec![
+                "-C",
+                "opt-level=2",
+                "-C",
+                "opt-level=0",
+                "-C",
+                "opt-level=2"
+            ]
         );
 
         // Last-wins override for lint levels: -A warnings -> -D warnings -> -A warnings.
@@ -789,6 +794,9 @@ mod tests {
 
         // Additive idempotent flags still deduplicate identically.
         let sysroot = RustFlags::from_argv(["-C", "link-arg=--sysroot=/sdk"]);
-        assert_eq!(sysroot.merged(&sysroot).to_argv(), vec!["-C", "link-arg=--sysroot=/sdk"]);
+        assert_eq!(
+            sysroot.merged(&sysroot).to_argv(),
+            vec!["-C", "link-arg=--sysroot=/sdk"]
+        );
     }
 }

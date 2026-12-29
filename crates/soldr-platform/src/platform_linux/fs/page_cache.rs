@@ -116,7 +116,7 @@ mod tests {
     fn nocow_helper_is_safe_on_empty_files_dirs_non_empty_files_and_missing_paths() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let empty_dir = dir.path().join("db_dir");
-        std::fs::create_dir(&empty_dir).expect("mkdir");
+        std::fs::create_dir_all(&empty_dir).expect("mkdir");
         let empty_file = empty_dir.join("empty.sqlite3");
         std::fs::File::create(&empty_file).expect("create empty");
         let non_empty = empty_dir.join("populated.sqlite3");

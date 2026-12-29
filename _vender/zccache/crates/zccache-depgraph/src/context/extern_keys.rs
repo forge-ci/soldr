@@ -29,9 +29,7 @@ pub(crate) fn normalize_extern_name_for_key<'a>(
     };
     let synthetic_flag = format!("link-arg={operand}");
     let normalized_flag = normalize_rustc_linker_codegen_flag(&synthetic_flag, key_root);
-    let normalized_operand = normalized_flag
-        .strip_prefix("link-arg=")
-        .unwrap_or(operand);
+    let normalized_operand = normalized_flag.strip_prefix("link-arg=").unwrap_or(operand);
     if normalized_operand == operand {
         Cow::Borrowed(name)
     } else {
@@ -87,22 +85,19 @@ pub(super) fn extern_context_paths(
         .iter()
         .map(|input| {
             let path = input.path.as_path();
-            let relative = input
-                .name
-                .strip_prefix(NATIVE_INPUT_PREFIX)
-                .and_then(|_| {
-                    native_out_dir_location_key(path).or_else(|| {
-                        [("target", target_root), ("soldr", managed_root)]
-                            .into_iter()
-                            .find_map(|(kind, root)| {
-                                let relative = path.strip_prefix(root?).ok()?;
-                                Some(format!(
-                                    "{NATIVE_LOCATION_MARKER}{kind}/{}",
-                                    normalize_for_key(relative)
-                                ))
-                            })
-                    })
-                });
+            let relative = input.name.strip_prefix(NATIVE_INPUT_PREFIX).and_then(|_| {
+                native_out_dir_location_key(path).or_else(|| {
+                    [("target", target_root), ("soldr", managed_root)]
+                        .into_iter()
+                        .find_map(|(kind, root)| {
+                            let relative = path.strip_prefix(root?).ok()?;
+                            Some(format!(
+                                "{NATIVE_LOCATION_MARKER}{kind}/{}",
+                                normalize_for_key(relative)
+                            ))
+                        })
+                })
+            });
             (
                 normalize_extern_name_for_key(&input.name, None).into_owned(),
                 relative.unwrap_or_else(|| path.to_string_lossy().into_owned()),

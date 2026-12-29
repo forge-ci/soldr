@@ -230,6 +230,51 @@ pub fn purge_mimalloc_pages() {
     let _report = zccache::mimalloc_pprof::purge_all(true);
 }
 
+fn sample_for_guard(sampler: &mut PressureSampler) -> Option<PsiMemorySample> {
+    if let Some(pressure) = sampler.sample() {
+        return Some(PsiMemorySample::from_host_pressure(&pressure));
+    }
+    // soldr#5833 (Adv-6.10): even if full CPU+PSI sampling is unavailable,
+    // still evaluate immediate memory headroom so low-RAM / cgroup-OOM
+    // conditions always shed cache RAM.
+    let headroom = PressureSampler::sample_memory_headroom();
+    let memory_psi = PressureSampler::sample_memory_pressure();
+    if headroom.available_bytes.is_none() && memory_psi.is_none() {
+        return None;
+    }
+    Some(PsiMemorySample::from_headroom(headroom, memory_psi))
+}
+
+fn evaluate_and_apply_tick(
+    controller: &mut PsiMemoryController,
+    compile_service: &SoldrZccacheService,
+    sample: PsiMemorySample,
+) {
+    let action = controller.evaluate(sample);
+    if action != PsiMemoryAction::Hold {
+        kernal_api::log::tracing::info!(
+            ?action,
+            psi_memory_some = sample.memory_psi.map(|p| p.some),
+            psi_memory_full = sample.memory_psi.map(|p| p.full),
+            available_ratio = sample.available_ratio(),
+            cgroup_capped = sample.memory_boundary.is_cgroup_capped(),
+            "psi_memory_guard adjusting zccache RAM budget (soldr#4704)"
+        );
+    }
+    let evicted = apply_action_with_kv(
+        action,
+        |budget| compile_service.set_max_memory_bytes(budget),
+        || compile_service.evict_coldest_kv_shard(None),
+        purge_mimalloc_pages,
+    );
+    if let Some(repo) = evicted {
+        kernal_api::log::tracing::info!(
+            evicted_repo = %repo,
+            "psi_memory_guard evicted coldest Fjall repo shard (soldr#4705)"
+        );
+    }
+}
+
 /// Long-running daemon task polling Linux PSI + cgroup headroom every 2s.
 /// Exits immediately on non-Linux hosts where `PressureSampler` is unsupported.
 pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<ShutdownSignal>) {
@@ -250,42 +295,8 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
         if shutdown.is_requested() {
             break;
         }
-        let sample = match sampler.sample() {
-            Some(pressure) => PsiMemorySample::from_host_pressure(&pressure),
-            None => {
-                // soldr#5833 (Adv-6.10): even if full CPU+PSI sampling is
-                // unavailable, still evaluate immediate memory headroom so
-                // low-RAM / cgroup-OOM conditions always shed cache RAM.
-                let headroom = PressureSampler::sample_memory_headroom();
-                let memory_psi = PressureSampler::sample_memory_pressure();
-                if headroom.available_bytes.is_none() && memory_psi.is_none() {
-                    continue;
-                }
-                PsiMemorySample::from_headroom(headroom, memory_psi)
-            }
-        };
-        let action = controller.evaluate(sample);
-        if action != PsiMemoryAction::Hold {
-            kernal_api::log::tracing::info!(
-                ?action,
-                psi_memory_some = sample.memory_psi.map(|p| p.some),
-                psi_memory_full = sample.memory_psi.map(|p| p.full),
-                available_ratio = sample.available_ratio(),
-                cgroup_capped = sample.memory_boundary.is_cgroup_capped(),
-                "psi_memory_guard adjusting zccache RAM budget (soldr#4704)"
-            );
-        }
-        let evicted = apply_action_with_kv(
-            action,
-            |budget| compile_service.set_max_memory_bytes(budget),
-            || compile_service.evict_coldest_kv_shard(None),
-            purge_mimalloc_pages,
-        );
-        if let Some(repo) = evicted {
-            kernal_api::log::tracing::info!(
-                evicted_repo = %repo,
-                "psi_memory_guard evicted coldest Fjall repo shard (soldr#4705)"
-            );
+        if let Some(sample) = sample_for_guard(&mut sampler) {
+            evaluate_and_apply_tick(&mut controller, &compile_service, sample);
         }
     }
 }

@@ -236,10 +236,7 @@ pub(in crate::daemon::server) fn rustc_extra_link_output_paths(
         .or_else(|| primary_output_path.parent())
         .unwrap_or(cwd);
     let out_dir = absolute(out_dir, cwd);
-    extras
-        .into_iter()
-        .map(|name| out_dir.join(name))
-        .collect()
+    extras.into_iter().map(|name| out_dir.join(name)).collect()
 }
 
 impl StagedCompilePlan {
@@ -317,9 +314,8 @@ impl StagedCompilePlan {
                     .iter()
                     .any(|existing| absolute(&existing.path, cwd) == extra)
                 {
-                    combined_expected.push(
-                        crate::daemon::server::ExpectedRustcOutput::required(extra),
-                    );
+                    combined_expected
+                        .push(crate::daemon::server::ExpectedRustcOutput::required(extra));
                 }
             }
             let mut outputs = Vec::with_capacity(combined_expected.len());
@@ -897,9 +893,7 @@ impl StagedCompilePlan {
                     && path
                         .extension()
                         .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| {
-                            matches!(ext, "rlib" | "rmeta" | "a" | "so" | "dylib")
-                        })
+                        .is_some_and(|ext| matches!(ext, "rlib" | "rmeta" | "a" | "so" | "dylib"))
             })
             .collect::<Vec<_>>();
         unexpected.sort();

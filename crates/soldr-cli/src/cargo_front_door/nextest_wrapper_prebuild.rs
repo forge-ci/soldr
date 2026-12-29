@@ -50,9 +50,7 @@ impl CargoLockMode {
                 _ => {}
             }
         }
-        if frozen {
-            Self::Frozen
-        } else if locked && offline {
+        if frozen || (locked && offline) {
             Self::Frozen
         } else if locked {
             Self::Locked
@@ -300,7 +298,8 @@ fn plan_prebuild_with_mirror(
             }
         })
         .unwrap_or_else(|| cwd.to_path_buf());
-    let workspace_root = canonicalize_existing_prefix(&find_nextest_wrapper_workspace(&search_start)?);
+    let workspace_root =
+        canonicalize_existing_prefix(&find_nextest_wrapper_workspace(&search_start)?);
     let canonical_cwd = canonicalize_existing_prefix(cwd);
 
     let target_dir_raw = parsed
@@ -647,17 +646,14 @@ mod tests {
         .expect("write config.toml");
 
         let link_ws = tmp.path().join("link-ws");
-        let ws_under_test = if crate::platform::fs::links::create(
-            &real_ws.to_string_lossy(),
-            &link_ws,
-            true,
-        )
-        .is_ok()
-        {
-            link_ws
-        } else {
-            real_ws.clone()
-        };
+        let ws_under_test =
+            if crate::platform::fs::links::create(&real_ws.to_string_lossy(), &link_ws, true)
+                .is_ok()
+            {
+                link_ws
+            } else {
+                real_ws.clone()
+            };
 
         let plan = plan_prebuild_with_mirror(
             &s(&["nextest", "run", "--locked", "-p", "soldr-cli", "--lib"]),

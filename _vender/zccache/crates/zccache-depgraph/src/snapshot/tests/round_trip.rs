@@ -701,13 +701,8 @@ fn rustc_check_metadata_compat_and_zero_extern_leaf_survive_snapshot_and_increme
     // Zero-extern leaf rustc crate (e.g. cfg-if / build.rs).
     let ctx_leaf = make_ctx("/src/leaf_zero_extern.rs");
     let key_leaf = ctx_leaf.context_key();
-    let reg_leaf = graph.register_rustc_with_key_and_root_result(
-        key_leaf,
-        ctx_leaf,
-        None,
-        Vec::new(),
-        None,
-    );
+    let reg_leaf =
+        graph.register_rustc_with_key_and_root_result(key_leaf, ctx_leaf, None, Vec::new(), None);
     let leaf_art = graph
         .update(
             &reg_leaf.map_key,

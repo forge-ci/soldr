@@ -29,10 +29,7 @@ impl StagedCompilePlan {
             .unexpected_staged_link_outputs()
             .map_err(|error| materialization_error(error, stats))?;
         if !unexpected.is_empty() {
-            let names: Vec<String> = unexpected
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect();
+            let names: Vec<String> = unexpected.iter().map(|p| p.display().to_string()).collect();
             return Err(materialization_error(
                 io::Error::new(
                     io::ErrorKind::InvalidData,

@@ -414,5 +414,8 @@ fn adv_7_10_rewrite_is_idempotent_and_strips_leaked_catalogue_sysroot() {
         1,
         "ADV-7-10: linker-features=-lld must not be duplicated: {out:?}"
     );
-    assert!(out.iter().any(|a| a == "link-arg=-Wl,--as-needed"), "{out:?}");
+    assert!(
+        out.iter().any(|a| a == "link-arg=-Wl,--as-needed"),
+        "{out:?}"
+    );
 }

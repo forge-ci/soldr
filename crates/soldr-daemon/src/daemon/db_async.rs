@@ -163,7 +163,10 @@ impl<T, E> HandlePool<T, E> {
     /// Close all currently idle connections outside the pool lock so idle
     /// maintenance (such as WAL truncation) is never pinned by stale handles
     /// (soldr#5833, Adv-6.3).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[expect(
+        dead_code,
+        reason = "soldr#5833 Adv-6.3 idle-handle drain hook for maintenance WAL truncation"
+    )]
     pub(crate) fn close_idle_handles(&self) {
         let drained: Vec<_> = {
             let mut idle = self.idle.lock();
@@ -292,7 +295,10 @@ impl RequestDbs {
 
     /// Drop all idle pooled connections across all 5 stores so idle WAL
     /// truncation is not blocked by lingering pool handles (soldr#5833).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[expect(
+        dead_code,
+        reason = "soldr#5833 Adv-6.3 idle-handle drain hook for maintenance WAL truncation"
+    )]
     pub(crate) fn close_idle_handles(&self) {
         self.builds.close_idle_handles();
         self.events.close_idle_handles();

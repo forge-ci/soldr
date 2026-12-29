@@ -223,6 +223,7 @@
       "modules": [
         "alias_error_surface_guard",
         "async_tool_boundary_guard",
+        "ban_std_pathbuf_ratchet",
         "canonical_targets_parity",
         "canonical_targets_sync",
         "cli_ci_test",

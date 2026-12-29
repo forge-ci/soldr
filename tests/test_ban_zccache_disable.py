@@ -144,7 +144,13 @@ def test_no_zccache_disable_outside_allowlist() -> None:
 def test_no_zccache_disable_equals_one_in_workflows_scripts_skills_docs() -> None:
     violations: list[str] = []
     paths: list[Path] = []
-    for rel_dir in (".github/workflows", ".github/scripts", "ci", ".claude/skills", "docs"):
+    for rel_dir in (
+        ".github/workflows",
+        ".github/scripts",
+        "ci",
+        ".claude/skills",
+        "docs",
+    ):
         paths.extend(_iter_repo_files(REPO_ROOT / rel_dir))
     for rel_file in SCAN_FILES:
         candidate = REPO_ROOT / rel_file

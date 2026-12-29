@@ -935,8 +935,7 @@ fn maintain_disk_artifacts_with_barrier(
     let (remaining_rust_plan, expired_rust_plan_reclaimed) =
         sweep_rust_plan_entries(artifact_dir, now, false);
     rust_plan_bytes = remaining_rust_plan;
-    artifact_bytes_reclaimed =
-        artifact_bytes_reclaimed.saturating_add(expired_rust_plan_reclaimed);
+    artifact_bytes_reclaimed = artifact_bytes_reclaimed.saturating_add(expired_rust_plan_reclaimed);
     match detach_orphaned_staged_paths_for(artifact_dir, Duration::from_secs(2)) {
         Ok((_, detached)) => {
             artifact_bytes_reclaimed = detached

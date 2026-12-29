@@ -545,8 +545,11 @@ mod tests {
             );
 
             let inc_next = dir.path().join("with_next.c");
-            std::fs::write(&inc_next, b"#include_next <stdlib.h>\nint g(void) { return 0; }\n")
-                .unwrap();
+            std::fs::write(
+                &inc_next,
+                b"#include_next <stdlib.h>\nint g(void) { return 0; }\n",
+            )
+            .unwrap();
             assert_eq!(
                 classify_invocation(
                     "clang",

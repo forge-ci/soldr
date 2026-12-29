@@ -890,12 +890,11 @@ mod tests {
                 Some("-C\u{1f}opt-level=0\u{1f}--cfg\u{1f}foo=\"a b\"".to_string())
             }
             EnvName::Key(EnvKey::Rustflags) => Some("-Dwarnings".to_string()),
-            _ => None,
+            EnvName::Key(_) | EnvName::Target(_) => None,
         };
         let resolved = plan.resolve_with_ambient(env);
-        let key = EnvName::Target(
-            EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu"),
-        );
+        let key =
+            EnvName::Target(EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu"));
         let resolved_argv = resolved
             .get_rustflags(&key)
             .expect("resolved target rustflags")

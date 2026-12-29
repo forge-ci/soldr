@@ -266,10 +266,8 @@ struct NormalizedLinkerOperand(String);
 impl NormalizedLinkerOperand {
     fn from_raw(operand: &str) -> Self {
         let synthetic_flag = format!("link-arg={operand}");
-        let normalized = crate::depgraph::context::normalize_rustc_linker_codegen_flag(
-            &synthetic_flag,
-            None,
-        );
+        let normalized =
+            crate::depgraph::context::normalize_rustc_linker_codegen_flag(&synthetic_flag, None);
         let value = normalized
             .strip_prefix("link-arg=")
             .unwrap_or(operand)
@@ -306,7 +304,10 @@ fn add_link_arg_files(
             }
             let normalized = NormalizedLinkerOperand::from_raw(operand);
             inputs.push(ExternCrate {
-                name: format!("{NATIVE_INPUT_PREFIX}link-arg:{index}:{}", normalized.as_str()),
+                name: format!(
+                    "{NATIVE_INPUT_PREFIX}link-arg:{index}:{}",
+                    normalized.as_str()
+                ),
                 path,
             });
         }

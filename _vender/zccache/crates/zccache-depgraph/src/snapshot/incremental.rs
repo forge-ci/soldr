@@ -184,12 +184,11 @@ pub(super) fn load_committed(
     };
     let contexts = replay(view, legacy)?;
     let ttl_ms = u64::try_from(opts.ttl.as_millis()).unwrap_or(u64::MAX);
-    let (mut contexts, expired): (Vec<_>, Vec<_>) =
-        contexts.into_values().partition(|context| {
-            opts.now_unix_ms
-                .saturating_sub(context.last_accessed_unix_ms)
-                <= ttl_ms
-        });
+    let (mut contexts, expired): (Vec<_>, Vec<_>) = contexts.into_values().partition(|context| {
+        opts.now_unix_ms
+            .saturating_sub(context.last_accessed_unix_ms)
+            <= ttl_ms
+    });
     for ctx in &mut contexts {
         super::persistence::restore_compacted_context_snapshot(ctx);
     }

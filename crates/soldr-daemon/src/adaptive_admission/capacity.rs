@@ -51,16 +51,6 @@ impl WaiterTicket {
             backfills_bypassed,
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn enqueued_at(&self) -> Instant {
-        self.enqueued_at
-    }
-
-    #[cfg(test)]
-    pub(crate) fn backfills_bypassed(&self) -> u32 {
-        self.backfills_bypassed
-    }
 }
 
 /// Heavy compile demand entry stored in `State::heavy` (soldr#5833, Adv-6.9).

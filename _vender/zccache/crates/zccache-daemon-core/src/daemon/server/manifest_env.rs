@@ -216,7 +216,8 @@ pub(super) fn recorded_root_relative_env_deps_for_root(
     } else {
         None
     };
-    let key_root_path = request_key_root.or_else(|| stored_root.as_ref().map(NormalizedPath::as_path));
+    let key_root_path =
+        request_key_root.or_else(|| stored_root.as_ref().map(NormalizedPath::as_path));
 
     let matches_recorded = |dep_name: &str, candidate: Option<String>| -> Option<String> {
         let candidate = candidate?;
@@ -730,6 +731,9 @@ mod tests {
             Some(&env_b),
             Some(&wt_b),
         );
-        assert_eq!(active_lookup.clippy_conf_dir.as_deref(), Some(token_a.as_str()));
+        assert_eq!(
+            active_lookup.clippy_conf_dir.as_deref(),
+            Some(token_a.as_str())
+        );
     }
 }

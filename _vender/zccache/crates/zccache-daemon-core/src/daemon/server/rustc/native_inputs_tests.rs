@@ -834,10 +834,9 @@ fn link_arg_object_under_out_dir_and_worktree_normalizes_identically_across_work
     let (args_a, ctx_a, art_a) = build_ctx(&wt_a, &obj_out_a, &obj_wt_a);
     let (_args_b, ctx_b, art_b) = build_ctx(&wt_b, &obj_out_b, &obj_wt_b);
     assert!(
-        args_a
-            .externs
-            .iter()
-            .any(|e| e.name.contains("\0out-dir/build/demo/0123456789abcdef/out/extra.o")),
+        args_a.externs.iter().any(|e| e
+            .name
+            .contains("\0out-dir/build/demo/0123456789abcdef/out/extra.o")),
         "OUT_DIR link-arg extern name must be normalized at creation: {:?}",
         args_a.externs
     );

@@ -1214,13 +1214,8 @@ fn classify_rustc_link_output_plan_includes_unix_sole_cdylib() {
     assert_eq!(meta_plan.shape, RustcCacheableShape::MetadataOnly);
     assert!(!meta_plan.requires_link_key);
 
-    let rlib_plan = classify_rustc_link_output_plan(
-        &["rlib".to_string()],
-        &link_emit,
-        false,
-        false,
-        false,
-    );
+    let rlib_plan =
+        classify_rustc_link_output_plan(&["rlib".to_string()], &link_emit, false, false, false);
     assert_eq!(rlib_plan.shape, RustcCacheableShape::ArchiveOnly);
     assert!(!rlib_plan.requires_link_key);
 }

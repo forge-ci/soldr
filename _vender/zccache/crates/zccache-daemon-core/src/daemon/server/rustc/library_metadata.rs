@@ -1342,7 +1342,8 @@ mod tests {
         rmeta_member.extend_from_slice(&12u32.to_be_bytes());
         rmeta_member.extend_from_slice(&100u64.to_le_bytes()); // header_pos
         rmeta_member.extend_from_slice(&200u64.to_le_bytes()); // root_pos != 0
-        rmeta_member.extend_from_slice(&0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128.to_le_bytes());
+        rmeta_member
+            .extend_from_slice(&0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128.to_le_bytes());
         rmeta_member.push(ver_str.len() as u8);
         rmeta_member.extend_from_slice(ver_str);
         rmeta_member.extend_from_slice(&[0u8; 32]);

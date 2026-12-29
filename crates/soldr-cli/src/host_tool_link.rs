@@ -304,11 +304,6 @@ impl VerifiedSystemCc {
         self.path
     }
 
-    #[cfg(test)]
-    pub(crate) fn origin(&self) -> CcOrigin {
-        self.origin
-    }
-
     fn verify_executable(candidate: PathBuf, origin: CcOrigin) -> Option<Self> {
         if !candidate.is_file() {
             return None;
@@ -336,7 +331,10 @@ impl VerifiedSystemCc {
         // ADV-7-10: prefer standard `/usr/bin/cc` whenever `/usr/bin` appears
         // on PATH so Nix/conda/user-local PATH ordering never splits build-script
         // or proc-macro linker cache keys across shells.
-        if let Some(std_dir) = dirs.iter().find(|dir| dir.as_path() == Path::new("/usr/bin")) {
+        if let Some(std_dir) = dirs
+            .iter()
+            .find(|dir| dir.as_path() == Path::new("/usr/bin"))
+        {
             if let Some(verified) =
                 Self::verify_executable(std_dir.join(&name), CcOrigin::StandardSystem)
             {

@@ -674,7 +674,7 @@ mod tests {
                     .expect("join");
             match outcome {
                 PollOutcome::Acquired(permit) => acquired.push(permit),
-                other => panic!(
+                other @ (PollOutcome::Saturated | PollOutcome::Unavailable) => panic!(
                     "idle 32-slot burst must acquire immediately on first poll_slot, got {other:?}"
                 ),
             }

@@ -161,9 +161,10 @@ pub(crate) fn maybe_dispatch_validated(
             args.extend(raw_args.iter().skip(1).cloned());
             Some(MulticallDispatch::SoldrArgs(args))
         }
-        ShimIdentity::SoldrDylint => {
-            Some(MulticallDispatch::Exit(run_soldr_dylint(raw_args, validated_env)))
-        }
+        ShimIdentity::SoldrDylint => Some(MulticallDispatch::Exit(run_soldr_dylint(
+            raw_args,
+            validated_env,
+        ))),
         ShimIdentity::TestCapacityRunner => {
             let mut args = vec![crate::test_capacity_runner::SHIM_NAME.to_string()];
             args.extend(raw_args.iter().skip(1).cloned());
@@ -613,8 +614,16 @@ fn adv_7_02_multicall_shims_and_rustc_wrapper_reject_banned_zccache_disable() {
     let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::ZccacheDisable, "1");
 
     for argv in [
-        vec!["zccache-soldr".to_string(), "clang".to_string(), "-c".to_string()],
-        vec!["soldr-dylint".to_string(), "rustc".to_string(), "--version".to_string()],
+        vec![
+            "zccache-soldr".to_string(),
+            "clang".to_string(),
+            "-c".to_string(),
+        ],
+        vec![
+            "soldr-dylint".to_string(),
+            "rustc".to_string(),
+            "--version".to_string(),
+        ],
         vec!["clang".to_string(), "--version".to_string()],
         vec![
             "cargo".to_string(),
@@ -632,12 +641,19 @@ fn adv_7_02_multicall_shims_and_rustc_wrapper_reject_banned_zccache_disable() {
     }
 
     let wrapper_err = crate::wrapper::run_rustc_wrapper(
-        &["soldr".to_string(), "rustc".to_string(), "--version".to_string()],
+        &[
+            "soldr".to_string(),
+            "rustc".to_string(),
+            "--version".to_string(),
+        ],
         crate::startup_profile::WrapperProfile::new(),
     )
     .expect_err("ADV-7-02: RUSTC_WRAPPER callback must hard-reject ZCCACHE_DISABLE=1");
     assert!(
-        matches!(wrapper_err, crate::core::SoldrError::InvalidConfiguration { .. }),
+        matches!(
+            wrapper_err,
+            crate::core::SoldrError::InvalidConfiguration { .. }
+        ),
         "expected InvalidConfiguration, got {wrapper_err:?}"
     );
 }

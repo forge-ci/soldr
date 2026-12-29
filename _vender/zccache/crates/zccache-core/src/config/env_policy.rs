@@ -479,7 +479,14 @@ mod tests {
             assert!(err.to_string().contains("ZCCACHE_DISABLE"));
             assert!(err.to_string().contains("banned"));
         }
-        for allowed in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("no")] {
+        for allowed in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+        ] {
             assert!(
                 check_zccache_disable_value(allowed).is_ok(),
                 "non-enabling value {allowed:?} must be accepted"

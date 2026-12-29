@@ -124,6 +124,31 @@ pub(super) fn explicit_cargo_home_binary(tool: &str) -> Option<PathBuf> {
     RealToolchainBinary::resolve_in_bin_dir(&bin_dir, tool).map(RealToolchainBinary::into_path_buf)
 }
 
+/// Default Cargo registry storage for a resolved toolchain build.
+pub(crate) fn build_cargo_home(start_dir: Option<&Path>) -> Option<(PathBuf, &'static str)> {
+    if let Some(explicit) = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home {
+        return Some((explicit.into(), "explicit"));
+    }
+    if scope::current_scope().is_some() {
+        let paths = SoldrPaths::new().ok()?;
+        return Some((crate::fetch::managed_cargo_home(&paths), "scope"));
+    }
+    // Headless invocations can supply a Soldr state root without a user home.
+    let Ok(home) = crate::core::user_home_dir() else {
+        let paths = SoldrPaths::new().ok()?;
+        return Some((crate::fetch::managed_cargo_home(&paths), "managed"));
+    };
+    // Cargo reads project config using its own config search. Only an
+    // ancestor with a .cargo/bin is a project-local home. The search stops
+    // before inspecting the user's home, which is host state.
+    if let Some(project_bin) =
+        start_dir.and_then(|dir| super::find_ancestor_dir_bounded(dir, ".cargo/bin", Some(&home)))
+    {
+        return Some((project_bin.parent()?.to_path_buf(), "project"));
+    }
+    Some((home.join(".cargo"), "host"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,12 +171,8 @@ mod tests {
 
         // Case 1: symlink `~/.cargo/bin/rustc -> /usr/bin/rustup` (no rustup in cargo_bin).
         let sym_rustc = cargo_bin.join(format!("rustc{exe_suffix}"));
-        if crate::platform::fs::links::create(
-            &distro_rustup.to_string_lossy(),
-            &sym_rustc,
-            false,
-        )
-        .is_ok()
+        if crate::platform::fs::links::create(&distro_rustup.to_string_lossy(), &sym_rustc, false)
+            .is_ok()
         {
             let _home = crate::EnvVarGuard::set(crate::core::EnvKey::CargoHome, &cargo_home);
             let _reg = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrRegistryCargoHome);
@@ -180,29 +201,4 @@ mod tests {
             assert_eq!(explicit_cargo_home_binary("rustc"), None);
         }
     }
-}
-
-/// Default Cargo registry storage for a resolved toolchain build.
-pub(crate) fn build_cargo_home(start_dir: Option<&Path>) -> Option<(PathBuf, &'static str)> {
-    if let Some(explicit) = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home {
-        return Some((explicit.into(), "explicit"));
-    }
-    if scope::current_scope().is_some() {
-        let paths = SoldrPaths::new().ok()?;
-        return Some((crate::fetch::managed_cargo_home(&paths), "scope"));
-    }
-    // Headless invocations can supply a Soldr state root without a user home.
-    let Ok(home) = crate::core::user_home_dir() else {
-        let paths = SoldrPaths::new().ok()?;
-        return Some((crate::fetch::managed_cargo_home(&paths), "managed"));
-    };
-    // Cargo reads project config using its own config search. Only an
-    // ancestor with a .cargo/bin is a project-local home. The search stops
-    // before inspecting the user's home, which is host state.
-    if let Some(project_bin) =
-        start_dir.and_then(|dir| super::find_ancestor_dir_bounded(dir, ".cargo/bin", Some(&home)))
-    {
-        return Some((project_bin.parent()?.to_path_buf(), "project"));
-    }
-    Some((home.join(".cargo"), "host"))
 }

@@ -38,7 +38,6 @@
     "crates/soldr-cli/src/lint_attest.rs": 1,
     "crates/soldr-cli/src/lint_checks.rs": 1,
     "crates/soldr-cli/src/replay_nextest.rs": 1,
-    "crates/soldr-cli/src/session_transport/failure.rs": 1,
     "crates/soldr-cli/src/wheel_cmd.rs": 1,
     "crates/soldr-core/src/cargo_args.rs": 1,
     "src/soldr/setup_soldr_exporter.py": 3

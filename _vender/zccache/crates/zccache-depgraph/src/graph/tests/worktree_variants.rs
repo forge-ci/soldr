@@ -1011,11 +1011,8 @@ fn symlinked_worktree_root_normalizes_local_source_and_instance_key() {
         unknown_flags: Vec::new(),
         compiler_hash: hash_bytes(b"rustc-symlink"),
     };
-    let reg1 = graph.register_with_key_and_root_result(
-        logical,
-        ctx1,
-        Some(NormalizedPath::new(&link_wt)),
-    );
+    let reg1 =
+        graph.register_with_key_and_root_result(logical, ctx1, Some(NormalizedPath::new(&link_wt)));
     // Verify the instance key for canonical_src + link_wt is NOT equal to an external-source key.
     let ext_key = super::ContextInstanceKey::new(
         logical,
