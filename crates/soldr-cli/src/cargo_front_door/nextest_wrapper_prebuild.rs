@@ -32,20 +32,23 @@ pub(super) struct PrebuildPlan {
     target: Option<String>,
     target_dir: PathBuf,
     manifest_path: Option<PathBuf>,
+    config_args: Vec<String>,
 }
 
 impl PrebuildPlan {
     fn render_command(&self, cargo: &Path, working_dir: Option<&Path>) -> std::process::Command {
         let packages = [WRAPPER_PACKAGE.to_string()];
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                wrapper: crate::core::WrapperEnvAction::Inherit,
-                scrub_cache_lifecycle: false,
+        let mut command = crate::core::tools::cargo::Cargo::with_options(
+            crate::core::tools::cargo::CargoOptions {
+                executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+                env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                    wrapper: crate::core::WrapperEnvAction::Inherit,
+                    scrub_cache_lifecycle: false,
+                },
+                working_dir,
+                ..crate::core::tools::cargo::CargoOptions::default()
             },
-            working_dir,
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
+        )
         .render_request(crate::core::tools::cargo::CargoRequest::Build(
             crate::core::tools::cargo::BuildRequest {
                 package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
@@ -56,7 +59,9 @@ impl PrebuildPlan {
                 manifest_path: self.manifest_path.as_deref(),
                 ..crate::core::tools::cargo::BuildRequest::default()
             },
-        ))
+        ));
+        command.args(&self.config_args);
+        command
     }
 }
 
@@ -78,11 +83,14 @@ pub(super) fn ensure_prebuilt_if_needed(
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let env_target_dir = command_env_or_process(command, crate::core::EnvKey::CargoTargetDir);
     let env_target = command_env_or_process(command, crate::core::EnvKey::CargoBuildTarget);
-    let Some(plan) = plan_prebuild(
+    let mirror_config =
+        command_env_or_process(command, crate::core::EnvKey::ForgeCargoMirrorConfig);
+    let Some(plan) = plan_prebuild_with_mirror(
         &prepared.args,
         &cwd,
         env_target_dir.as_deref(),
         env_target.as_deref(),
+        mirror_config.as_deref(),
     ) else {
         return Ok(());
     };
@@ -129,11 +137,33 @@ fn command_env_or_process(
 }
 
 /// Pure planner for unit tests and production dispatch.
+#[cfg(test)]
 pub(super) fn plan_prebuild(
     args: &[String],
     cwd: &Path,
     env_target_dir: Option<&str>,
     env_target: Option<&str>,
+) -> Option<PrebuildPlan> {
+    let mirror_config = crate::core::EnvKey::ForgeCargoMirrorConfig
+        .var()
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    plan_prebuild_with_mirror(
+        args,
+        cwd,
+        env_target_dir,
+        env_target,
+        mirror_config.as_deref(),
+    )
+}
+
+fn plan_prebuild_with_mirror(
+    args: &[String],
+    cwd: &Path,
+    env_target_dir: Option<&str>,
+    env_target: Option<&str>,
+    mirror_config: Option<&str>,
 ) -> Option<PrebuildPlan> {
     let parsed = ParsedCargoInvocation::parse(args);
     if !parsed.is_executing_nextest_run() {
@@ -174,11 +204,35 @@ pub(super) fn plan_prebuild(
     }
     profile_dir.push(profile_dir_name);
 
+    // soldr#5766 (META-06): forward FORGE_CARGO_MIRROR_CONFIG and any Cargo
+    // `--config` overrides from the nextest invocation onto the wrapper
+    // prebuild (all placed post-subcommand, mirror first so caller overrides
+    // win, matching `append_child_cargo_args_with_mirror` / soldr#5688).
+    let pre_separator_end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let (_, forwarded_configs) = super::extract_config_args(&args[..pre_separator_end]);
+    let mut config_args = Vec::new();
+    if let Some(mirror) = mirror_config.map(str::trim).filter(|s| !s.is_empty()) {
+        let already_present = forwarded_configs
+            .windows(2)
+            .any(|w| w[0] == "--config" && w[1] == mirror)
+            || forwarded_configs
+                .iter()
+                .any(|arg| arg.strip_prefix("--config=") == Some(mirror));
+        if !already_present {
+            config_args.push("--config".to_string());
+            config_args.push(mirror.to_string());
+        }
+    }
+    config_args.extend(forwarded_configs);
+
     let wrapper_path = profile_dir.join(WRAPPER_PACKAGE);
     let profile_name = cargo_profile.as_str().to_string();
     let manifest_path = parsed.manifest_path.as_deref().map(PathBuf::from);
     let packages = [WRAPPER_PACKAGE.to_string()];
-    let build_args = crate::core::tools::cargo::Cargo::ambient()
+    let mut build_args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
         .rendered_args(crate::core::tools::cargo::CargoRequest::Build(
             crate::core::tools::cargo::BuildRequest {
                 package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
@@ -193,6 +247,7 @@ pub(super) fn plan_prebuild(
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    build_args.extend(config_args.iter().cloned());
 
     Some(PrebuildPlan {
         wrapper_path,
@@ -202,6 +257,7 @@ pub(super) fn plan_prebuild(
         target: triple.map(str::to_owned),
         target_dir,
         manifest_path,
+        config_args,
     })
 }
 
@@ -379,6 +435,71 @@ mod tests {
         assert_eq!(
             bench_plan.wrapper_path,
             tmp.path().join("target/release/soldr-nextest-wrapper")
+        );
+    }
+
+    // soldr#5766 (META-06): nextest wrapper prebuild must forward `--config`
+    // overrides from the prepared nextest invocation and `FORGE_CARGO_MIRROR_CONFIG`
+    // so prebuild and `nextest run` share identical Cargo config / registry sources.
+    #[test]
+    fn meta_06_prebuild_forwards_config_overrides_and_mirror_config() {
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        seed_workspace(tmp.path());
+        let mirror = tmp.path().join("forge-mirror.toml");
+        let _mirror_guard =
+            crate::EnvVarGuard::set(crate::core::EnvKey::ForgeCargoMirrorConfig, &mirror);
+
+        let lzma_cfg = "target.x86_64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]";
+        let plan = plan_prebuild(
+            &s(&[
+                "nextest",
+                "run",
+                "--config",
+                lzma_cfg,
+                "-p",
+                "soldr-cli",
+                "--lib",
+            ]),
+            tmp.path(),
+            None,
+            None,
+        )
+        .expect("plan");
+
+        let mirror_str = mirror.to_string_lossy();
+        assert!(
+            plan.build_args
+                .windows(2)
+                .any(|w| w == ["--config", mirror_str.as_ref()]),
+            "META-06: prebuild build_args missing FORGE_CARGO_MIRROR_CONFIG: {:?}",
+            plan.build_args
+        );
+        assert!(
+            plan.build_args
+                .windows(2)
+                .any(|w| w == ["--config", lzma_cfg]),
+            "META-06: prebuild build_args dropped --config override: {:?}",
+            plan.build_args
+        );
+        let rendered_args: Vec<String> = plan
+            .render_command(Path::new("cargo"), Some(tmp.path()))
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            rendered_args
+                .windows(2)
+                .any(|w| w == ["--config", mirror_str.as_ref()]),
+            "META-06: render_command missing FORGE_CARGO_MIRROR_CONFIG: {rendered_args:?}"
+        );
+        assert!(
+            rendered_args
+                .windows(2)
+                .any(|w| w == ["--config", lzma_cfg]),
+            "META-06: render_command dropped --config override: {rendered_args:?}"
         );
     }
 }

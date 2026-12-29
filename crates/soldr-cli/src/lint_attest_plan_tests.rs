@@ -687,7 +687,14 @@ fn worker_rust_steps_use_orthogonal_clippy_declarative_dylint_and_linux_batching
     let dylint_targets = [DylintTarget::Lib, DylintTarget::Bins];
 
     // With cross_dylint = false (#3787 skip): host clippy, host dylint, and orthogonal batched cross clippy only.
-    let skipped_steps = build_worker_rust_steps(host, &cross, Some(&dylint_targets), false, false);
+    let skipped_steps = build_worker_rust_steps(
+        host,
+        &cross,
+        Some(&dylint_targets),
+        false,
+        false,
+        crate::cargo_metadata_canonical::CanonicalTarget::Implicit,
+    );
     assert_eq!(skipped_steps[0].0, LintStep::Clippy);
     assert_eq!(skipped_steps[0].1, "clippy");
     assert_eq!(skipped_steps[1].0, LintStep::Dylint);
@@ -710,8 +717,18 @@ fn worker_rust_steps_use_orthogonal_clippy_declarative_dylint_and_linux_batching
     assert!(linux_batch.2.contains(&"soldr-platform".to_owned()));
     assert!(!linux_batch.2.contains(&"--all-targets".to_owned()));
 
-    // With cross_dylint = true: secondary targets use orthogonal -p soldr-platform --lib and Linux batching.
-    let full_dylint = build_worker_rust_steps(host, &cross, Some(&dylint_targets), true, false);
+    // With cross_dylint = true and CanonicalTarget::ExplicitHost (META-04):
+    // host steps include `--target <host>` and secondary targets use orthogonal batching.
+    let full_dylint = build_worker_rust_steps(
+        host,
+        &cross,
+        Some(&dylint_targets),
+        true,
+        false,
+        crate::cargo_metadata_canonical::CanonicalTarget::ExplicitHost,
+    );
+    assert!(full_dylint[0].2.windows(2).any(|w| w == ["--target", host]));
+    assert!(full_dylint[1].2.windows(2).any(|w| w == ["--target", host]));
     assert!(full_dylint
         .iter()
         .any(|(k, label, args)| *k == LintStep::Dylint
@@ -1075,5 +1092,86 @@ fn format_local_step_carries_sanctioned_lint_extra_edge() {
             .get_envs()
             .any(|(k, _)| k == crate::core::EnvKey::SoldrInternalLintExtra.name()),
         "non-Format local steps must not receive SOLDR_INTERNAL_LINT_EXTRA"
+    );
+}
+
+// soldr#5766 (META-04): when `[workspace.metadata.soldr.cargo]` declares
+// `target = "explicit-host"`, host Clippy and host Dylint steps in the
+// attestation plan must pass `--target <host>` (matching `ci-test`/`nextest`/`build`)
+// so host lint has zero canonical-profile target drift and shares `-C metadata`.
+#[test]
+fn meta_04_plan_passes_explicit_host_target_when_workspace_declares_explicit_host() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    write_nine_target_workspace(dir.path());
+    let manifest_path = dir.path().join("Cargo.toml");
+    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
+    manifest.push_str(
+        "\n[workspace.metadata.soldr.cargo]\n\
+         packages = \"workspace\"\n\
+         features = []\n\
+         default-features = true\n\
+         dev-targets = true\n\
+         target = \"explicit-host\"\n\
+         clippy-args = [\"-D\", \"warnings\"]\n\
+         unify = \"auto\"\n",
+    );
+    fs::write(&manifest_path, manifest).unwrap();
+
+    let host = "x86_64-unknown-linux-gnu";
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions::default(),
+        ordered,
+        false,
+        scope::RustPlanDecision::Compile {
+            cross_dylint_skip_reason: None,
+            kernal_api_changed: false,
+        },
+    )
+    .unwrap();
+
+    let host_clippy = plan
+        .steps
+        .iter()
+        .find(|s| s.gate == format!("rust/{host}/clippy"))
+        .expect("host clippy step");
+    assert!(
+        host_clippy.argv.windows(2).any(|w| w == ["--target", host]),
+        "META-04: host clippy must pass --target {host} under target = \"explicit-host\": {:?}",
+        host_clippy.argv
+    );
+
+    let host_dylint = plan
+        .steps
+        .iter()
+        .find(|s| s.gate == format!("rust/{host}/dylint"))
+        .expect("host dylint step");
+    assert!(
+        host_dylint.argv.windows(2).any(|w| w == ["--target", host]),
+        "META-04: host dylint must pass --target {host} under target = \"explicit-host\": {:?}",
+        host_dylint.argv
+    );
+
+    let (profile, _) = crate::cargo_metadata_canonical::profile_from(dir.path())
+        .unwrap()
+        .expect("canonical profile");
+    let selection = crate::cargo_front_door::canonical::Selection::from_args(
+        crate::cargo_front_door::canonical::CompilingVerb::Clippy,
+        &host_clippy.argv,
+        &[],
+    );
+    let drift = selection.drift(&profile);
+    assert!(
+        !drift.iter().any(|d| d.field == "target"),
+        "META-04: host clippy must have zero target drift against canonical profile: {drift:?}"
+    );
+
+    // Passing evidence still authorizes cleanly under attestation_v2.
+    let report = evaluate_plan_report(&plan, expand_evidence(&plan));
+    assert!(
+        report.authorized,
+        "explicit-host plan must authorize cleanly: {report:?}"
     );
 }

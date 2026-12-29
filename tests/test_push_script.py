@@ -101,6 +101,18 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
     for check in plan:
         args = check.command
         assert args[:3] == ("soldr", "cargo", check.tool.value)
+        # soldr#5766 (META-04): root Cargo.toml declares target = "explicit-host",
+        # so both host and cross Clippy/Dylint passes include `--target <triple>`.
+        index = args.index("--target")
+        assert args[index + 1] == check.target
+
+    implicit_plan = list(
+        runner.rust_lint_commands(
+            [windows, host, mac], host, explicit_host_target=False
+        )
+    )
+    for check in implicit_plan:
+        args = check.command
         if check.target == host:
             assert "--target" not in args
         else:

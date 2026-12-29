@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use crate::blessed_build::BlessedPrep;
 use crate::core::{
-    Env, EnvFamily, EnvKey, Os, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan, TargetSpec,
-    TargetTriple,
+    is_target_rustflags_key, Env, EnvFamily, EnvKey, Os, RustFlags, SoldrError, SoldrPaths,
+    TargetEnvPlan, TargetSpec, TargetTriple,
 };
 use crate::prepare_cmd::classify_target;
 
@@ -487,7 +487,9 @@ pub(crate) async fn prepare_cargo_invocation(
     if !cargo_operation_requires_prep(&args) {
         return Ok(args);
     }
-    let dylint = crate::cargo_front_door::first_cargo_subcommand(&args) == Some("dylint");
+    let dylint = crate::cargo_front_door::first_cargo_subcommand(&args) == Some("dylint")
+        || crate::dylint_toolchain::active_scope_channel().is_some();
+    let workspace_dir = workspace_dir_for_cargo_args(&args);
     let mut targets: Vec<_> = crate::cli_dispatch::cargo_target_options(&args)
         .map(|(_, target)| target.to_owned())
         .collect();
@@ -513,7 +515,7 @@ pub(crate) async fn prepare_cargo_invocation(
             }
             preps.push(prepare_target_with_scope(&paths, target, &feature_args, true).await?);
         }
-        return clippy_batch::apply_clippy_batch_prep(args, &preps);
+        return clippy_batch::apply_clippy_batch_prep_in(args, &preps, workspace_dir.as_deref());
     }
     let Some(target) = targets.into_iter().next() else {
         // A native host invocation (no `--target`) -- every `soldr lint
@@ -531,15 +533,12 @@ pub(crate) async fn prepare_cargo_invocation(
     let paths = SoldrPaths::new()?;
     let feature_args = cargo_feature_flags(&args);
     let prep = prepare_target(&paths, &target, &feature_args).await?;
-    if crate::cargo_front_door::first_cargo_subcommand(&args) == Some("dylint") {
-        // soldr#4056: cargo-dylint first builds the lint library for the
-        // host with no `--target`, where a process-global
-        // `CARGO_ENCODED_RUSTFLAGS` reaches host build scripts. Keep the
-        // target's rustflags target-scoped; only the nested `--target`
-        // check reads them.
-        apply_to_process_target_scoped(&prep)?;
+    if dylint {
+        // soldr#4056 / soldr#5766: keep target rustflags target-scoped across
+        // both Hop 1 (`cargo dylint`) and Hop 2 (nested `cargo check`).
+        apply_to_process_target_scoped_in(&prep, workspace_dir.as_deref())?;
     } else {
-        apply_to_process(&prep)?;
+        apply_to_process_in(&prep, workspace_dir.as_deref())?;
     }
     Ok(crate::cli_dispatch::insert_cargo_config_args(
         args,
@@ -623,11 +622,107 @@ fn cargo_operation_requires_prep(args: &[String]) -> bool {
 /// build scripts that want to add a flag after `soldr prepare` must append to
 /// `CARGO_ENCODED_RUSTFLAGS` (see zackees/clud#732).
 pub(crate) fn resolved_env(prep: &BlessedPrep) -> Vec<(String, String)> {
-    let (plan, unknown) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
+    resolved_env_in(prep, None)
+}
+
+fn resolved_env_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Vec<(String, String)> {
+    let (mut plan, unknown) = TargetEnvPlan::from_raw_entries_lossy(&prep.env);
+    if let Some(dir) = workspace_dir {
+        let has_ambient_global = EnvKey::Rustflags
+            .var()
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            || EnvKey::CargoEncodedRustflags
+                .var()
+                .ok()
+                .is_some_and(|v| !v.is_empty());
+        if !has_ambient_global {
+            let mut config_merges: Vec<(String, RustFlags)> = Vec::new();
+            for (key, _) in plan.iter() {
+                if !is_target_rustflags_key(key) {
+                    continue;
+                }
+                let has_ambient_target = key.var().ok().is_some_and(|v| !v.trim().is_empty());
+                if has_ambient_target {
+                    continue;
+                }
+                if let Some(triple) = target_triple_from_rustflags_key(key.name()) {
+                    if let Some(cfg_flags) = cargo_config_rustflags_for_target(dir, &triple) {
+                        config_merges.push((triple, RustFlags::from_whitespace(&cfg_flags)));
+                    }
+                }
+            }
+            for (triple, flags) in config_merges {
+                plan.merge_rustflags(EnvFamily::CargoTargetRustflags.target(&triple), &flags);
+            }
+        }
+    }
     let resolved = plan.resolve_with_ambient(|name| name.var().ok());
     let mut pairs = resolved.to_pairs();
     pairs.extend(unknown);
     pairs
+}
+
+fn workspace_dir_for_cargo_args(args: &[String]) -> Option<std::path::PathBuf> {
+    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    if let Some(manifest) = parsed.manifest_path.as_deref() {
+        let path = std::path::Path::new(manifest);
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(parent) = parent {
+            return Some(if parent.is_absolute() {
+                parent.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                    .join(parent)
+            });
+        }
+    }
+    std::env::current_dir().ok()
+}
+
+fn target_triple_from_rustflags_key(key: &str) -> Option<String> {
+    let segment = key
+        .strip_prefix("CARGO_TARGET_")?
+        .strip_suffix("_RUSTFLAGS")?;
+    if let Some(&canonical) = crate::core::CANONICAL_TARGETS
+        .iter()
+        .find(|triple| triple.replace('-', "_").to_ascii_uppercase() == segment)
+    {
+        return Some(canonical.to_string());
+    }
+    let lowered = segment.to_ascii_lowercase().replace('_', "-");
+    Some(if let Some(rest) = lowered.strip_prefix("x86-64-") {
+        format!("x86_64-{rest}")
+    } else {
+        lowered
+    })
+}
+
+fn cargo_config_rustflags_for_target(
+    start_dir: &std::path::Path,
+    target_triple: &str,
+) -> Option<String> {
+    let user_home = crate::core::user_home_dir()
+        .ok()
+        .map(|home| std::fs::canonicalize(&home).unwrap_or(home));
+    let current = std::fs::canonicalize(start_dir).unwrap_or_else(|_| start_dir.to_path_buf());
+    for dir in current.ancestors() {
+        if user_home
+            .as_deref()
+            .is_some_and(|home| home.starts_with(dir))
+        {
+            break;
+        }
+        let found = crate::blessed_build::cargo_config_rustflags(dir, target_triple);
+        if let Some(flags) = found.into_iter().next() {
+            return Some(flags);
+        }
+    }
+    None
 }
 
 /// Resolve every key before changing process state so an invalid plan
@@ -639,10 +734,25 @@ pub(crate) fn apply_plan_env(entries: &[(String, String)]) -> Result<(), SoldrEr
 }
 
 pub(crate) fn apply_to_process(prep: &BlessedPrep) -> Result<(), SoldrError> {
-    let encoded_rustflags = encoded_rustflags_for_prep(prep);
-    apply_plan_env(&resolved_env(prep))?;
-    if let Some(encoded) = encoded_rustflags {
-        crate::core::EnvKey::CargoEncodedRustflags.set_var(encoded);
+    let cwd = std::env::current_dir().ok();
+    apply_to_process_in(prep, cwd.as_deref())
+}
+
+pub(crate) fn apply_to_process_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Result<(), SoldrError> {
+    let has_target_rustflags = prep.env.iter().any(|(key, _)| {
+        crate::core::EnvName::parse(key).is_some_and(|name| is_target_rustflags_key(&name))
+    });
+    apply_plan_env(&resolved_env_in(prep, workspace_dir))?;
+    if has_target_rustflags {
+        // soldr#5766 (META-02 / LINT-08): keep target rustflags strictly in
+        // `CARGO_TARGET_<T>_RUSTFLAGS` instead of promoting them into global
+        // `CARGO_ENCODED_RUSTFLAGS`. Ambient `RUSTFLAGS` and
+        // `CARGO_ENCODED_RUSTFLAGS` were already folded into the target key
+        // above, so clear them so they cannot shadow `CARGO_TARGET_<T>_RUSTFLAGS`.
+        crate::core::EnvKey::CargoEncodedRustflags.remove_var();
         crate::core::EnvKey::Rustflags.remove_var();
     }
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
@@ -654,7 +764,15 @@ pub(crate) fn apply_to_process(prep: &BlessedPrep) -> Result<(), SoldrError> {
 /// `CARGO_TARGET_<triple>_RUSTFLAGS` and never reach a host-only cargo build
 /// (soldr#4056).
 pub(crate) fn apply_to_process_target_scoped(prep: &BlessedPrep) -> Result<(), SoldrError> {
-    apply_plan_env(&resolved_env(prep))?;
+    let cwd = std::env::current_dir().ok();
+    apply_to_process_target_scoped_in(prep, cwd.as_deref())
+}
+
+pub(crate) fn apply_to_process_target_scoped_in(
+    prep: &BlessedPrep,
+    workspace_dir: Option<&std::path::Path>,
+) -> Result<(), SoldrError> {
+    apply_plan_env(&resolved_env_in(prep, workspace_dir))?;
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
     Ok(())
 }

@@ -15,6 +15,7 @@ use soldr_cli_build::tools::uv::{
 use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion, WheelUrl};
 
 use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind, PY_DIRS};
+use crate::cargo_metadata_canonical::CanonicalTarget;
 use crate::core::TargetTriple;
 
 fn build_clippy_argv(
@@ -59,6 +60,7 @@ fn build_dylint_argv(
 pub(crate) struct RustCompilePlanInputs<'a> {
     pub(crate) ordered: &'a [String],
     pub(crate) host: &'a str,
+    pub(crate) host_target_mode: CanonicalTarget,
     pub(crate) full: bool,
     pub(crate) kernal_api_changed: bool,
     pub(crate) dylint_ws_scope: &'a scope::CargoScope,
@@ -111,6 +113,9 @@ fn push_clippy_steps(
     collector: &mut RankedCollector,
 ) {
     let host_scope = scope::CargoScope::all_targets();
+    let explicit_host = inputs.host_target_mode == CanonicalTarget::ExplicitHost;
+    let host_targets = [inputs.host.to_owned()];
+    let host_target_slice: &[String] = if explicit_host { &host_targets } else { &[] };
     collector.push(
         scope::cost_rank(scope::RustLintTool::Clippy, &host_scope, true),
         AttestPlanStep {
@@ -119,7 +124,7 @@ fn push_clippy_steps(
             label: "clippy".into(),
             tool: scope::RustLintTool::Clippy.wire().into(),
             target: inputs.host.to_owned(),
-            argv: build_clippy_argv(&host_scope, &[], false),
+            argv: build_clippy_argv(&host_scope, host_target_slice, explicit_host),
             covered_gates: Vec::new(),
         },
     );
@@ -178,6 +183,9 @@ fn push_dylint_steps(
     collector: &mut RankedCollector,
     proof_covered_gates: &mut Vec<String>,
 ) {
+    let explicit_host = inputs.host_target_mode == CanonicalTarget::ExplicitHost;
+    let host_targets = [inputs.host.to_owned()];
+    let host_target_slice: &[String] = if explicit_host { &host_targets } else { &[] };
     collector.push(
         scope::cost_rank(scope::RustLintTool::Dylint, inputs.dylint_ws_scope, true),
         AttestPlanStep {
@@ -186,7 +194,12 @@ fn push_dylint_steps(
             label: "dylint".into(),
             tool: scope::RustLintTool::Dylint.wire().into(),
             target: inputs.host.to_owned(),
-            argv: build_dylint_argv(inputs.dylint_ws_scope, inputs.dylint_ws_flags, &[], false),
+            argv: build_dylint_argv(
+                inputs.dylint_ws_scope,
+                inputs.dylint_ws_flags,
+                host_target_slice,
+                explicit_host,
+            ),
             covered_gates: Vec::new(),
         },
     );
