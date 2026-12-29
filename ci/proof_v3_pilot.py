@@ -114,6 +114,20 @@ _SOLDR_RUST_EXTRA_INPUTS: tuple[str, ...] = (
     "ci/push_rust_lint.py",
     "ci/rust_attestation.py",
 )
+_SOLDR_RUST_PLATFORM_INPUTS: tuple[str, ...] = (
+    "crates/soldr-platform/**",
+    "crates/soldr-fetch/src/fetch/*_sysroot.rs",
+    "crates/soldr-fetch/src/fetch/*_toolchain*.rs",
+    "crates/soldr-cli/src/target_lifecycle/**",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+)
+_SOLDR_RUST_UI_INPUTS: tuple[str, ...] = ("crates/soldr-ui/**",)
+_SOLDR_WHEEL_PACKAGING_INPUTS: tuple[str, ...] = (
+    "pyproject.toml",
+    "src/soldr/**",
+    "crates/soldr-cli/src/wheel_*.rs",
+)
 
 
 class ProofAuthKind(Enum):
@@ -128,6 +142,9 @@ class DomainId(Enum):
     """Declared input domains in `soldr`'s `ci-attestations.yml`."""
 
     RUST_WORKSPACE = "rust_workspace"
+    RUST_PLATFORM = "rust_platform"
+    RUST_UI = "rust_ui"
+    WHEEL_PACKAGING = "wheel_packaging"
     PYTHON_STATIC = "python_static"
     PYTHON_TESTS = "python_tests"
     WORKFLOWS = "workflows"
@@ -585,6 +602,12 @@ def _embedded_rust_paths(
     return _extract_embedded_from_batch(raw_out, matched, tracked)
 
 
+def _matches_any_glob(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(
+        path == pat or _glob_to_regex(pat).match(path) is not None for pat in patterns
+    )
+
+
 def _matches_rust_workspace(path: str, embedded: frozenset[str]) -> bool:
     posix = PurePosixPath(path)
     if posix.suffix == ".rs" or posix.name in _MANDATORY_RUST_INPUTS:
@@ -593,36 +616,54 @@ def _matches_rust_workspace(path: str, embedded: frozenset[str]) -> bool:
         return True
     if path in embedded:
         return True
-    return any(
-        path == pat or _glob_to_regex(pat).match(path) is not None
-        for pat in _SOLDR_RUST_EXTRA_INPUTS
+    return _matches_any_glob(path, _SOLDR_RUST_EXTRA_INPUTS)
+
+
+def _matches_python_static(path: str) -> bool:
+    posix = PurePosixPath(path)
+    return (
+        posix.suffix in (".py", ".pyi")
+        or path in _MANDATORY_PYTHON_INPUTS
+        or posix.name in _MANDATORY_PYTHON_INPUTS
     )
+
+
+def _matches_docs(path: str) -> bool:
+    posix = PurePosixPath(path)
+    return (
+        posix.suffix == ".md"
+        or path.startswith("docs/")
+        or posix.name.startswith(("README", "LICENSE"))
+    )
+
+
+_CUSTOM_DOMAIN_GLOBS: Mapping[DomainId, tuple[str, ...]] = {
+    DomainId.RUST_PLATFORM: _SOLDR_RUST_PLATFORM_INPUTS,
+    DomainId.RUST_UI: _SOLDR_RUST_UI_INPUTS,
+    DomainId.WHEEL_PACKAGING: _SOLDR_WHEEL_PACKAGING_INPUTS,
+}
 
 
 def _path_in_domain_offline(
     path: str, domain: DomainId, embedded_rust: frozenset[str]
 ) -> bool:
-    if path in _OWNER_FIXED_SURFACES or domain is DomainId.REPO_ALL:
+    if path in _OWNER_FIXED_SURFACES:
         return True
-    if domain is DomainId.RUST_WORKSPACE:
-        return _matches_rust_workspace(path, embedded_rust)
-    if domain is DomainId.PYTHON_STATIC:
-        posix = PurePosixPath(path)
-        return (
-            posix.suffix in (".py", ".pyi")
-            or path in _MANDATORY_PYTHON_INPUTS
-            or posix.name in _MANDATORY_PYTHON_INPUTS
-        )
-    if domain is DomainId.PYTHON_TESTS:
-        return python_test_attestation.is_python_test_input(path)
-    if domain is DomainId.DOCS:
-        posix = PurePosixPath(path)
-        return (
-            posix.suffix == ".md"
-            or path.startswith("docs/")
-            or posix.name.startswith(("README", "LICENSE"))
-        )
-    return path.startswith((".github/workflows/", ".github/actions/"))
+    match domain:
+        case DomainId.REPO_ALL:
+            return True
+        case DomainId.RUST_WORKSPACE:
+            return _matches_rust_workspace(path, embedded_rust)
+        case DomainId.RUST_PLATFORM | DomainId.RUST_UI | DomainId.WHEEL_PACKAGING:
+            return _matches_any_glob(path, _CUSTOM_DOMAIN_GLOBS[domain])
+        case DomainId.PYTHON_STATIC:
+            return _matches_python_static(path)
+        case DomainId.PYTHON_TESTS:
+            return python_test_attestation.is_python_test_input(path)
+        case DomainId.DOCS:
+            return _matches_docs(path)
+        case DomainId.WORKFLOWS:
+            return path.startswith((".github/workflows/", ".github/actions/"))
 
 
 def _try_import_proof_v3() -> _ProofV3Module | None:
@@ -632,6 +673,17 @@ def _try_import_proof_v3() -> _ProofV3Module | None:
         return None
 
 
+def _digest_domain_entries_offline(
+    entries: tuple[_TreeBlob, ...], domain: DomainId, embedded: frozenset[str]
+) -> str:
+    hasher = hashlib.sha256()
+    hasher.update(f"ci-proof-domain-v3\n{domain_id_wire(domain)}\n".encode())
+    for entry in entries:
+        if _path_in_domain_offline(entry.path, domain, embedded):
+            hasher.update(f"{entry.filemode} {entry.blob_sha} {entry.path}\n".encode())
+    return hasher.hexdigest()[:DIGEST_HEX]
+
+
 def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> str:
     entries = _ls_tree(repo, rev)
     embedded: frozenset[str] = (
@@ -639,12 +691,7 @@ def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> st
         if domain is DomainId.RUST_WORKSPACE
         else frozenset()
     )
-    hasher = hashlib.sha256()
-    hasher.update(f"ci-proof-domain-v3\n{domain_id_wire(domain)}\n".encode())
-    for entry in entries:
-        if _path_in_domain_offline(entry.path, domain, embedded):
-            hasher.update(f"{entry.filemode} {entry.blob_sha} {entry.path}\n".encode())
-    return hasher.hexdigest()[:DIGEST_HEX]
+    return _digest_domain_entries_offline(entries, domain, embedded)
 
 
 def compute_domain_digest(
@@ -664,6 +711,77 @@ def compute_domain_digest(
             if dom_def is not None:
                 return proof_v3.compute_domain_digest(repo, rev, dom_def)
     return _compute_domain_digest_offline(repo, rev, domain)
+
+
+DomainDigestInput = Mapping[str, str] | Sequence[DomainDigestRecord]
+
+
+def compute_domain_digests(
+    repo: Path,
+    rev: str,
+    *,
+    domains: Sequence[DomainId] = tuple(DomainId),
+    policy_rev: str | None = None,
+) -> tuple[DomainDigestRecord, ...]:
+    """Compute canonical 32-hex digests for the requested v3 domains at `rev`."""
+    ordered = tuple(sorted(domains, key=domain_id_wire))
+    proof_v3 = _try_import_proof_v3()
+    if proof_v3 is not None:
+        attest = importlib.import_module("ci_lint.attestations")
+        loaded = attest.load_definition(repo, rev=policy_rev or rev)
+        if (
+            loaded is not None
+            and loaded.definition is not None
+            and loaded.definition.proof_policy is not None
+        ):
+            policy = loaded.definition.proof_policy
+            out: list[DomainDigestRecord] = []
+            for dom in ordered:
+                name = domain_id_wire(dom)
+                dom_def = policy.domain(name)
+                digest = (
+                    proof_v3.compute_domain_digest(repo, rev, dom_def)
+                    if dom_def is not None
+                    else _compute_domain_digest_offline(repo, rev, dom)
+                )
+                out.append(DomainDigestRecord(domain=name, digest=digest))
+            return tuple(out)
+    entries = _ls_tree(repo, rev)
+    embedded: frozenset[str] = (
+        _embedded_rust_paths(repo, rev, entries)
+        if DomainId.RUST_WORKSPACE in ordered
+        else frozenset()
+    )
+    return tuple(
+        DomainDigestRecord(
+            domain=domain_id_wire(dom),
+            digest=_digest_domain_entries_offline(entries, dom, embedded),
+        )
+        for dom in ordered
+    )
+
+
+def diff_domains(
+    base_digests: DomainDigestInput,
+    head_digests: DomainDigestInput,
+) -> tuple[str, ...]:
+    """Return sorted domain names whose digests differ between base and head.
+
+    Fail-closed: includes modified domains as well as any domain missing on
+    either side so proof-gap scheduling never silently drops an unverified domain.
+    """
+    base_map: Mapping[str, str] = (
+        base_digests
+        if isinstance(base_digests, Mapping)
+        else {item.domain: item.digest for item in base_digests}
+    )
+    head_map: Mapping[str, str] = (
+        head_digests
+        if isinstance(head_digests, Mapping)
+        else {item.domain: item.digest for item in head_digests}
+    )
+    all_names = sorted(set(base_map) | set(head_map))
+    return tuple(name for name in all_names if base_map.get(name) != head_map.get(name))
 
 
 def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:

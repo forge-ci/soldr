@@ -79,6 +79,22 @@ def test_local_gate_toml_does_not_repeat_the_pin() -> None:
     )
 
 
+def test_ci_toml_does_not_declare_ci_full_tag() -> None:
+    """soldr#5826: ci-full tag is retired from ci.toml while remaining tags
+    and [gate.trust] fail-closed verification stay intact."""
+    ci_doc = tomllib.loads((ROOT / "ci.toml").read_text(encoding="utf-8"))
+    tags = ci_doc["tags"]
+    assert isinstance(tags, dict)
+    assert "ci-full" not in tags
+    assert {"ci-cache-save", "no-test", "release"}.issubset(set(tags))
+
+    local_gate_text = (ROOT / "local-gate.toml").read_text(encoding="utf-8")
+    assert "banned" in local_gate_text.lower() or "rejected" in local_gate_text.lower()
+    trust = tomllib.loads(local_gate_text)["gate"]["trust"]
+    assert trust["mode"] == "enforce"
+    assert trust["surfaces"]
+
+
 def test_ci_lint_ref_rejects_malformed_linter(tmp_path: Path) -> None:
     bad = tmp_path / "ci.toml"
     bad.write_text('linter = "zackees/ci.yml@main"\n', encoding="utf-8")

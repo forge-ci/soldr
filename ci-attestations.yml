@@ -131,6 +131,27 @@ domains:
     include-mandatory: docs
   repo_all:
     include-mandatory: repo-all
+  # Fine-grained additive v3 domains (forge-ci/soldr#5826) for proof-gap
+  # scheduling without breaking existing domains or surfaces.
+  rust_platform:
+    include-mandatory: custom
+    inputs:
+      - crates/soldr-platform/**
+      - crates/soldr-fetch/src/fetch/*_sysroot.rs
+      - crates/soldr-fetch/src/fetch/*_toolchain*.rs
+      - crates/soldr-cli/src/target_lifecycle/**
+      - Cargo.lock
+      - rust-toolchain.toml
+  rust_ui:
+    include-mandatory: custom
+    inputs:
+      - crates/soldr-ui/**
+  wheel_packaging:
+    include-mandatory: custom
+    inputs:
+      - pyproject.toml
+      - src/soldr/**
+      - crates/soldr-cli/src/wheel_*.rs
 
 surfaces:
   soldr-lint-rust:
