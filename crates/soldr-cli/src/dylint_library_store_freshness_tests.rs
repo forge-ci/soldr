@@ -142,7 +142,9 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
     }
     link_libraries_dir(&target_b, &store).unwrap();
     link_libraries_dir(&target_c, &store).unwrap();
-    seed::record_libraries(&store, &[PathBuf::from("dylints/soldr_dylints")]).unwrap();
+    let lock = gc::lock_key(&store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/soldr_dylints")], &lock).unwrap();
+    drop(lock);
 
     // Worktree A builds and commits its post-build freshness stamp after outputs land.
     let args_a = nested_build_args(&lint_a, &target_a, "soldr_dylints-1111111111111111");
@@ -353,7 +355,9 @@ fn invalidation_never_follows_symlinks_into_external_dirs() {
         "--manifest-path".to_string(),
         lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
     ];
-    let (outcome, stamp) = reconcile_nested_build(&target_dir, &args);
+    let lock = gc::lock_key(&target_dir).unwrap();
+    let (outcome, stamp) =
+        reconcile_nested_build(&target_dir, &args, StoreWriteProof::Exclusive(&lock));
     assert_eq!(outcome, ReconcileOutcome::Invalidated);
     assert!(stamp.is_some());
     assert!(
@@ -401,7 +405,9 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
         return; // host cannot create directory links
     }
     link_libraries_dir(&target_b, &store).unwrap();
-    seed::record_libraries(&store, &[PathBuf::from("dylints/tiny_lint")]).unwrap();
+    let lock = gc::lock_key(&store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/tiny_lint")], &lock).unwrap();
+    drop(lock);
 
     let run_cargo = |manifest: &Path, target_dir: &str| {
         let mut cmd = crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe)
@@ -487,8 +493,12 @@ fn failed_or_aborted_build_never_leaves_false_fresh_digest_marker() {
         lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
     ];
 
+    let lock = gc::lock_key(&target_dir).unwrap();
+    let proof = StoreWriteProof::Exclusive(&lock);
+    let witness = BuildSucceededWitness::for_test();
+
     // Pre-build reconcile invalidates and must NOT stamp the digest marker.
-    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args);
+    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_1, ReconcileOutcome::Invalidated);
     let stamp_1 = stamp_1.expect("invalidated reconcile must return a pending post-build stamp");
     assert!(
@@ -499,14 +509,14 @@ fn failed_or_aborted_build_never_leaves_false_fresh_digest_marker() {
     // Simulate an aborted/failed build: marker is still absent, and calling
     // commit without any built `.so`/`.dylib`/`.dll` must refuse to stamp.
     assert!(
-        !stamp_1.commit_if_artifact_present(),
+        !stamp_1.commit_with_proof(&witness, proof),
         "must not stamp digest when no compiled cdylib artifact exists"
     );
     assert!(!marker.exists());
 
     // Subsequent reconcile after aborted build must still trigger Invalidated
     // (never a false Fresh).
-    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args);
+    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_2, ReconcileOutcome::Invalidated);
     let stamp_2 = stamp_2.expect("subsequent reconcile after failed build must stay pending");
 
@@ -514,12 +524,12 @@ fn failed_or_aborted_build_never_leaves_false_fresh_digest_marker() {
     // reconcile reports Fresh.
     populate_fake_compiled_outputs(&target_dir, "abort_lint", "abort_lint", b"v1", 2_000);
     assert!(
-        stamp_2.commit_if_artifact_present(),
+        stamp_2.commit_with_proof(&witness, proof),
         "post-build stamp must succeed when compiled cdylib is present"
     );
     assert!(marker.is_file());
 
-    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args);
+    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_3, ReconcileOutcome::Fresh);
     assert!(stamp_3.is_none());
 
@@ -530,7 +540,7 @@ fn failed_or_aborted_build_never_leaves_false_fresh_digest_marker() {
         target_dir.join("release/libabort_lint@nightly-2026-11-13-x86_64-unknown-linux-gnu.so"),
     )
     .unwrap();
-    let (outcome_4, stamp_4) = reconcile_nested_build(&target_dir, &args);
+    let (outcome_4, stamp_4) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_4, ReconcileOutcome::Invalidated);
     assert!(stamp_4.is_some());
     assert!(!marker.exists());
@@ -565,7 +575,9 @@ fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
         return; // host cannot create directory links (unprivileged Windows)
     }
     link_libraries_dir(&target_b, &store).unwrap();
-    seed::record_libraries(&store, &[PathBuf::from("dylints/lock_lint")]).unwrap();
+    let lock = gc::lock_key(&store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/lock_lint")], &lock).unwrap();
+    drop(lock);
 
     let args_a = nested_build_args(&lint_a, &target_a, "lock_lint-1111111111111111");
     let args_b = nested_build_args(&lint_b, &target_b, "lock_lint-2222222222222222");
@@ -629,7 +641,11 @@ fn symbol_less_stub_dylib_is_rejected_by_freshness_reconcile_and_never_stamped()
         lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
     ];
 
-    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args);
+    let lock = gc::lock_key(&target_dir).unwrap();
+    let proof = StoreWriteProof::Exclusive(&lock);
+    let witness = BuildSucceededWitness::for_test();
+
+    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_1, ReconcileOutcome::Invalidated);
     let stamp_1 = stamp_1.expect("pending stamp");
 
@@ -638,7 +654,7 @@ fn symbol_less_stub_dylib_is_rejected_by_freshness_reconcile_and_never_stamped()
     let stub_path = release_dir.join("libstub_lint@nightly-2026-11-13-aarch64-apple-darwin.dylib");
     std::fs::write(&stub_path, &stub).unwrap();
     assert!(
-        !stamp_1.commit_if_artifact_present(),
+        !stamp_1.commit_with_proof(&witness, proof),
         "soldr#5656: symbol-less stub dylib must never be stamped fresh"
     );
 
@@ -646,7 +662,7 @@ fn symbol_less_stub_dylib_is_rejected_by_freshness_reconcile_and_never_stamped()
     // invalidate the stub dylib instead of treating it as Fresh.
     let marker = target_dir.join(".soldr-source-digest-stub_lint");
     std::fs::write(&marker, &stamp_1.digest).unwrap();
-    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args);
+    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(
         outcome_2,
         ReconcileOutcome::Invalidated,
@@ -659,8 +675,8 @@ fn symbol_less_stub_dylib_is_rejected_by_freshness_reconcile_and_never_stamped()
     // and produces `Fresh` on the next reconcile.
     let valid = soldr_core::test_util::synthetic_macho_cdylib(true, b"valid");
     std::fs::write(&stub_path, &valid).unwrap();
-    assert!(stamp_2.unwrap().commit_if_artifact_present());
-    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args);
+    assert!(stamp_2.unwrap().commit_with_proof(&witness, proof));
+    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args, proof);
     assert_eq!(outcome_3, ReconcileOutcome::Fresh);
     assert!(stamp_3.is_none());
 }
@@ -712,7 +728,7 @@ fn lint_06_legacy_and_unaliased_store_dirs_stamp_freshness_and_multi_repo_gc_kee
 
     let target = tmp.path().join("target");
     let build_args = vec!["dylint".to_string(), "--all".to_string()];
-    let Some(lease_1) = share_library_build(
+    let Some(mut lease_1) = share_library_build(
         &paths,
         &ws,
         Some(&target),
@@ -727,7 +743,10 @@ fn lint_06_legacy_and_unaliased_store_dirs_stamp_freshness_and_multi_repo_gc_kee
         crate::pyo3_detect::host_triple()
     ));
     populate_fake_compiled_outputs(&legacy_dir, "legacy_lint", "legacy_lint", b"v1-so", 2_000);
-    // Dropping the exclusive lease after build outputs land must stamp `.soldr-source-digest-legacy_lint`.
+    // ADV5-05: explicit BuildSucceededWitness commits `.soldr-source-digest-legacy_lint`
+    // (dropping the lease without a witness must NOT stamp).
+    let witness = BuildSucceededWitness::for_test();
+    assert!(lease_1.commit_freshness(&witness) >= 1);
     drop(lease_1);
 
     assert!(
@@ -787,14 +806,17 @@ fn lint_04_and_06_shared_target_dir_isolates_per_crate_freshness_and_stamps_non_
     if link_libraries_dir(&target, &store).is_err() {
         return;
     }
+    let lock = gc::lock_key(&store).unwrap();
     seed::record_libraries(
         &store,
         &[
             PathBuf::from("dylints/lint_alpha"),
             PathBuf::from("dylints/lint_beta"),
         ],
+        &lock,
     )
     .unwrap();
+    drop(lock);
 
     // Both libraries alias to `<store>/shared` and stamp independent digests.
     let args_a = nested_build_args(&lint_a, &target, "lint_alpha-1111111111111111");

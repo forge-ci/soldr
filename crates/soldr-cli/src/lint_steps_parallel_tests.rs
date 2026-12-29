@@ -1030,8 +1030,8 @@ fn lint_02_parallel_lanes_bound_per_lane_cargo_build_jobs_and_respect_overrides(
     );
     assert_eq!(
         compute_per_lane_cargo_build_jobs(12, 16, None, &plain_args),
-        Some(2),
-        "per-lane jobs must keep a floor of 2"
+        Some(1),
+        "ADV5-09: per-lane jobs may drop to 1 instead of oversubscribing compile slots"
     );
     assert_eq!(
         compute_per_lane_cargo_build_jobs(8, 64, Some("16"), &plain_args),
@@ -1095,4 +1095,61 @@ fn lint_02_parallel_lanes_bound_per_lane_cargo_build_jobs_and_respect_overrides(
         }),
         12
     );
+}
+
+/// ADV5-09 + ADV5-10 RED -> GREEN: host compile cap + 8-worktree division,
+/// empty wave zero-panic safety, and refcounted `InProcessBuildGuard`.
+#[test]
+fn adv5_09_and_10_compile_slots_empty_wave_and_refcounted_build_guard() {
+    // 8 worktrees on 16 cores -> 2 slots per worktree; with SOLDR_HOST_MAX_PARALLEL_COMPILES=8 -> 1 slot.
+    assert_eq!(resolve_compile_slots_from_inputs(None, None, 16, 8), 2);
+    assert_eq!(resolve_compile_slots_from_inputs(None, Some(8), 64, 8), 1);
+    assert_eq!(
+        resolve_compile_slots_from_inputs(Some(12), Some(8), 64, 1),
+        8
+    );
+
+    // Per-lane CARGO_BUILD_JOBS drops to 1 under contention instead of oversubscribing.
+    let args = vec!["clippy".to_string(), "--workspace".to_string()];
+    assert_eq!(
+        compute_per_lane_cargo_build_jobs(4, 2, None, &args),
+        Some(1)
+    );
+
+    // Empty wave with `LintPlan::new(0, 0, ..)` returns cleanly without panic.
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let empty_plan = LintPlan::new(0, 0, "empty".into());
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = rt
+        .block_on(run_parallel_wave(
+            &[],
+            Path::new("soldr"),
+            tmp.path(),
+            crate::front_door_policy::FrontDoorPolicy::default(),
+            &empty_plan,
+            WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet),
+        ))
+        .unwrap();
+    assert!(outcome.results.is_empty());
+    assert_eq!(outcome.failed_result_index, None);
+
+    // Refcounted `InProcessBuildGuard` keeps `build_active` true until the LAST
+    // concurrent guard drops.
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let g1 = InProcessBuildGuard::acquire();
+    assert!(crate::cache_lib::build_active::is_active());
+    let g2 = InProcessBuildGuard::acquire();
+    assert!(InProcessBuildGuard::active_count() >= 2);
+    drop(g1);
+    assert!(
+        crate::cache_lib::build_active::is_active(),
+        "ADV5-10: dropping first of two guards must NOT clear build_active"
+    );
+    drop(g2);
+    if InProcessBuildGuard::active_count() == 0 {
+        assert!(!crate::cache_lib::build_active::is_active());
+    }
 }

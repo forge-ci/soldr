@@ -27,13 +27,50 @@ use policy::{
 };
 #[cfg(test)]
 use policy::{
-    compute_max_cross_targets, compute_max_cross_targets_from_input, CrossTargetConcurrencyInput,
+    compute_max_cross_targets, compute_max_cross_targets_from_input,
+    resolve_compile_slots_from_inputs, CrossTargetConcurrencyInput,
     DEFAULT_HIGH_VCPU_MAX_CROSS_TARGETS, GIB,
 };
 pub(crate) use policy::{compute_per_lane_cargo_build_jobs, ESTIMATED_CROSS_TARGET_DIR_BYTES};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// Refcounted in-process active-build guard backed by [`AtomicUsize`]
+/// (`ADV5-10`).
+///
+/// Replaces bare boolean toggles so concurrent in-process callers never
+/// prematurely clear `build_active` while sibling steps are still running.
+static IN_PROCESS_BUILD_REFCOUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[must_use]
+pub(crate) struct InProcessBuildGuard {
+    _private: (),
+}
+
+impl InProcessBuildGuard {
+    pub(crate) fn acquire() -> Self {
+        let prev = IN_PROCESS_BUILD_REFCOUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if prev == 0 {
+            crate::cache_lib::build_active::set(true);
+        }
+        Self { _private: () }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_count() -> usize {
+        IN_PROCESS_BUILD_REFCOUNT.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for InProcessBuildGuard {
+    fn drop(&mut self) {
+        let prev = IN_PROCESS_BUILD_REFCOUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if prev == 1 {
+            crate::cache_lib::build_active::set(false);
+        }
+    }
+}
 /// A completed step from a parallel wave, preserving its original index in the
 /// wave so callers can record and report steps in deterministic planned order.
 pub(crate) struct ParallelStepResult {
@@ -494,6 +531,13 @@ pub(crate) async fn run_parallel_wave(
     plan: &LintPlan,
     mut mode: WaveMode<'_>,
 ) -> Result<ParallelWaveOutcome, SoldrError> {
+    if wave.is_empty() {
+        return Ok(ParallelWaveOutcome {
+            results: Vec::new(),
+            failed_result_index: None,
+        });
+    }
+    let _in_process_guard = InProcessBuildGuard::acquire();
     let attesting = matches!(mode, WaveMode::Attestation(_));
     let verbose_progress = matches!(
         mode,
@@ -832,7 +876,9 @@ fn read_output_file(mut file: File) -> Vec<u8> {
 
 fn cancel_active_siblings(active: &mut Vec<RunningStep>, ctx: &WaveLaunchContext<'_>) {
     for running in active.iter_mut() {
-        let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
+        if matches!(running.child.try_wait(), Ok(None)) {
+            let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
+        }
         if let Err(err) =
             crate::platform::wait::wait_for(&mut running.child, crate::platform::wait::PROBE)
         {

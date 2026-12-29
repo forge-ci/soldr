@@ -34,7 +34,57 @@ pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 4] = [
 
 #[path = "lint_attest_scope_rules.rs"]
 mod rules;
-pub(crate) use rules::{is_rust_compile_input, is_rust_input, RustLaneRules};
+pub(crate) use rules::{
+    classify_rust_input, is_rust_compile_input, is_rust_input, RustInputClassification,
+    RustLaneRules,
+};
+
+/// Sweep mode controlling whether cross-target Dylint skips may be proved
+/// (`ADV5-11`). `SweepMode::Full` (e.g. `SOLDR_PUSH_RUST_LINT_FULL=1` or
+/// `SOLDR_PUSH_RUST_LINT_NO_SKIP=1`) cannot construct a [`CrossDylintSkipProof`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SweepMode {
+    Incremental,
+    Full,
+}
+
+impl SweepMode {
+    pub(crate) const fn from_env_cfg(env_cfg: &AttestPlanEnvConfig) -> Self {
+        if env_cfg.full_sweep || env_cfg.no_skip {
+            Self::Full
+        } else {
+            Self::Incremental
+        }
+    }
+}
+
+/// Strong-type proof authorizing a cross-target Dylint skip (`ADV5-11`).
+///
+/// Constructible ONLY via [`Self::try_prove`], which requires BOTH a
+/// [`VerifiedBase`] AND [`SweepMode::Incremental`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CrossDylintSkipProof {
+    reason: String,
+}
+
+impl CrossDylintSkipProof {
+    pub(crate) fn try_prove(
+        root: &Path,
+        changed: &[String],
+        rules: Option<&RustLaneRules>,
+        _verified_base: &VerifiedBase,
+        sweep: SweepMode,
+    ) -> Option<Self> {
+        if sweep == SweepMode::Full {
+            return None;
+        }
+        cross_dylint_skip_reason(root, changed, rules).map(|reason| Self { reason })
+    }
+
+    pub(crate) fn into_reason(self) -> String {
+        self.reason
+    }
+}
 
 const PLATFORM_CRATE: &str = "soldr-platform";
 const KERNAL_API_CRATE: &str = "kernal-api";
@@ -547,9 +597,11 @@ fn workspace_crate_names(root: &Path) -> Option<BTreeSet<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// Mirror `ci/cross_dylint.py::skip_reason` (soldr#3787): skip cross-target
-/// Dylint only on proof that every Rust-compiling change lives in a non-platform
-/// workspace crate and touches neither `Cargo.toml` nor `build.rs`.
+/// Mirror `ci/cross_dylint.py::skip_reason` (soldr#3787, `ADV5-11`): skip
+/// cross-target Dylint only on proof that every Rust-compiling change is
+/// platform-neutral (no `soldr-platform`, no `Cargo.toml`, no `build.rs`, no
+/// `crates/*/build/**`, no custom `[package].build` script, and no
+/// target-conditional `#[cfg(...)]`).
 pub(crate) fn cross_dylint_skip_reason(
     root: &Path,
     changed: &[String],
@@ -561,18 +613,15 @@ pub(crate) fn cross_dylint_skip_reason(
     let crates = workspace_crate_names(root)?;
     let mut touched = BTreeSet::new();
     for path in changed {
-        if !is_rust_compile_input(path, rules) {
-            continue;
+        match classify_rust_input(root, path, &crates, rules) {
+            RustInputClassification::NonRust | RustInputClassification::PolicyGateOnly => {
+                continue;
+            }
+            RustInputClassification::CompileTargetSensitive => return None,
+            RustInputClassification::CompilePlatformNeutral { crate_name } => {
+                touched.insert(crate_name);
+            }
         }
-        let parts: Vec<&str> = path.split('/').collect();
-        if parts.len() < 3 || parts[0] != "crates" || !crates.contains(parts[1]) {
-            return None;
-        }
-        let file_name = *parts.last()?;
-        if parts[1] == PLATFORM_CRATE || file_name == "Cargo.toml" || file_name == "build.rs" {
-            return None;
-        }
-        touched.insert(parts[1].to_owned());
     }
     if touched.is_empty() {
         return Some(
@@ -678,7 +727,8 @@ pub(crate) fn decide_rust_plan_from_inputs(
     env_cfg: &AttestPlanEnvConfig,
 ) -> RustPlanDecision {
     let kernal_api_changed = changed.iter().any(|p| p.starts_with(KERNAL_API_PREFIX));
-    if !env_cfg.full_sweep && !env_cfg.no_skip {
+    let sweep = SweepMode::from_env_cfg(env_cfg);
+    if sweep == SweepMode::Incremental {
         let zero_rust_inputs = changed.iter().all(|path| !is_rust_input(path, rules));
         if zero_rust_inputs {
             if let Some(verified) = verified_base {
@@ -689,11 +739,13 @@ pub(crate) fn decide_rust_plan_from_inputs(
             }
         }
     }
-    let cross_dylint_skip_reason = if env_cfg.no_skip {
-        None
-    } else {
-        cross_dylint_skip_reason(root, changed, rules)
-    };
+    // ADV5-11: cross-Dylint skip requires BOTH `SweepMode::Incremental`
+    // (honoring `SOLDR_PUSH_RUST_LINT_FULL=1` and `NO_SKIP=1`) AND a
+    // `VerifiedBase` proof (failing closed on unverified detached-HEAD bases).
+    let cross_dylint_skip_reason = verified_base
+        .as_ref()
+        .and_then(|base| CrossDylintSkipProof::try_prove(root, changed, rules, base, sweep))
+        .map(CrossDylintSkipProof::into_reason);
     RustPlanDecision::Compile {
         cross_dylint_skip_reason,
         kernal_api_changed,
@@ -769,12 +821,9 @@ pub(crate) async fn decide_rust_plan_async(
         return fallback;
     };
     let rules = RustLaneRules::load(root);
-    let verified_base = if !env_cfg.full_sweep
-        && !env_cfg.no_skip
-        && changed
-            .iter()
-            .all(|path| !is_rust_input(path, rules.as_ref()))
-    {
+    // ADV5-11: verify base trust for BOTH `UnchangedFastPath` and
+    // `CrossDylintSkipProof` whenever running incrementally.
+    let verified_base = if SweepMode::from_env_cfg(&env_cfg) == SweepMode::Incremental {
         match rules.as_ref() {
             Some(r) => {
                 verify_base_trust_with_git(

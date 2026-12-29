@@ -23,9 +23,9 @@ const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 /// / ample-disk CI (LINT-02 / soldr#5767).
 pub(super) const DEFAULT_HIGH_VCPU_MAX_CROSS_TARGETS: usize = 8;
 /// Floor for per-lane `CARGO_BUILD_JOBS` when running multiple concurrent lint
-/// lanes so N parallel Cargo children do not spawn N * cpus wrapper processes
-/// (LINT-02 / soldr#5767).
-const MIN_PER_LANE_CARGO_BUILD_JOBS: usize = 2;
+/// lanes so N parallel Cargo children do not oversubscribe the host across
+/// multiple worktrees (`ADV5-09`).
+const MIN_PER_LANE_CARGO_BUILD_JOBS: usize = 1;
 
 /// Typed cross-target concurrency policy thresholds (soldr#5122, soldr#5338,
 /// soldr#5479, soldr#5558, LINT-02 / soldr#5767).
@@ -167,11 +167,14 @@ pub(super) fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Pa
     })
 }
 
-/// Bound per-lane `CARGO_BUILD_JOBS` to `max(2, compile_slots / active_lanes)`
-/// so N concurrent Cargo processes do not spawn `N * cpus` blocked
-/// `soldr-dylint` / `rustc` wrapper children. Returns `None` for single-lane
-/// waves or when the caller explicitly set `CARGO_BUILD_JOBS` or passed `-j` /
-/// `--jobs`.
+/// Compute the per-lane `CARGO_BUILD_JOBS` cap for a parallel lint wave
+/// (LINT-02 / soldr#5767, `ADV5-09`).
+///
+/// When `active_lanes > 1`, bounds each concurrent Cargo child to
+/// `max(1, compile_slots / active_lanes)` so N concurrent Cargo processes do
+/// not spawn `N * cpus` blocked `soldr-dylint` / `rustc` wrapper children even
+/// under 8-worktree host contention. Returns `None` for single-lane waves or
+/// when the caller explicitly set `CARGO_BUILD_JOBS` or passed `-j` / `--jobs`.
 pub(crate) fn compute_per_lane_cargo_build_jobs(
     active_lanes: usize,
     compile_slots: usize,
@@ -210,17 +213,39 @@ fn has_explicit_jobs_arg(args: &[String]) -> bool {
     false
 }
 
-pub(super) fn resolve_compile_slots_for_wave() -> usize {
-    if let Ok(raw) = crate::core::EnvKey::SoldrJobs.var() {
-        if let Ok(jobs) = raw.trim().parse::<usize>() {
-            if jobs > 0 {
-                return jobs;
-            }
-        }
+/// Pure host-cap + multi-worktree compile slot resolver (`ADV5-09`).
+///
+/// Honors `SOLDR_HOST_MAX_PARALLEL_COMPILES`, `SOLDR_JOBS`, and active peer
+/// build leases so 8 concurrent worktrees divide host compile slots cleanly.
+pub(crate) fn resolve_compile_slots_from_inputs(
+    soldr_jobs: Option<usize>,
+    host_max_parallel: Option<usize>,
+    cpus: usize,
+    active_peers: usize,
+) -> usize {
+    let mut host_cap = soldr_jobs.filter(|&v| v > 0).unwrap_or(cpus.max(1));
+    if let Some(cap) = host_max_parallel.filter(|&v| v > 0) {
+        host_cap = host_cap.min(cap);
     }
-    std::thread::available_parallelism()
+    (host_cap / active_peers.max(1)).max(1)
+}
+
+pub(super) fn resolve_compile_slots_for_wave() -> usize {
+    let soldr_jobs = crate::core::EnvKey::SoldrJobs
+        .var()
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&jobs| jobs > 0);
+    let host_max_parallel = crate::core::EnvKey::SoldrHostMaxParallelCompiles
+        .var()
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&cap| cap > 0);
+    let cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .unwrap_or(4);
+    let active_peers = crate::lint_memory::active_peer_worktrees();
+    resolve_compile_slots_from_inputs(soldr_jobs, host_max_parallel, cpus, active_peers)
 }
 
 pub(super) fn apply_per_lane_cargo_build_jobs(

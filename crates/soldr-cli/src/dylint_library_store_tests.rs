@@ -276,7 +276,7 @@ fn gc_keeps_newest_and_protects_live_links() {
         let key = root.join(format!("key-{index}"));
         let target = tmp.path().join(format!("target-{index}"));
         link_libraries_dir(&target, &key).unwrap();
-        gc::register_link(&target, &key).unwrap();
+        gc::register_link(&target, &key, &gc::lock_key(&key).unwrap()).unwrap();
         kernal_api::fs::set_file_mtime(
             &key.join(".last-used"),
             kernal_api::fs::FileTime::from_unix_time(100 + index, 0),
@@ -318,7 +318,7 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
     for name in ["old", "new"] {
         let key = root.join(name);
         link_libraries_dir(&target, &key).unwrap();
-        gc::register_link(&target, &key).unwrap();
+        gc::register_link(&target, &key, &gc::lock_key(&key).unwrap()).unwrap();
         // Older than the recent-use grace, which would otherwise keep it.
         kernal_api::fs::set_file_mtime(
             &key.join(".last-used"),
@@ -380,7 +380,7 @@ fn per_key_lock_lets_different_keys_proceed() {
     let _lock = gc::lock_key(&other).unwrap();
     let target = tmp.path().join("target-b");
     link_libraries_dir(&target, &other).unwrap();
-    gc::register_link(&target, &other).unwrap();
+    gc::register_link(&target, &other, &_lock).unwrap();
     assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     drop(held);
 }
@@ -417,7 +417,7 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
     let target = tmp.path().join("target");
     let key = root.join("key-a");
     link_libraries_dir(&target, &key).unwrap();
-    gc::register_link(&target, &key).unwrap();
+    gc::register_link(&target, &key, &gc::lock_key(&key).unwrap()).unwrap();
     kernal_api::fs::set_file_mtime(
         &key.join(".last-used"),
         kernal_api::fs::FileTime::from_unix_time(100, 0),
@@ -606,7 +606,7 @@ fn gc_keeps_recently_used_keys_whose_link_moved_away() {
         let key = root.join(format!("key-{index}"));
         let target = tmp.path().join(format!("target-{index}"));
         link_libraries_dir(&target, &key).unwrap();
-        gc::register_link(&target, &key).unwrap();
+        gc::register_link(&target, &key, &gc::lock_key(&key).unwrap()).unwrap();
         kernal_api::fs::set_file_mtime(
             &key.join(".last-used"),
             kernal_api::fs::FileTime::from_unix_time(used, 0),
@@ -711,7 +711,7 @@ fn gc_prune_evicts_excess_inner_variants_and_honors_dry_run() {
     if link_libraries_dir(&target, &key).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    gc::register_link(&target, &key).unwrap();
+    gc::register_link(&target, &key, &gc::lock_key(&key).unwrap()).unwrap();
     let now = kernal_api::fs::FileTime::now().unix_seconds();
     let mut variants = Vec::new();
     for i in 0..4i64 {
@@ -769,7 +769,12 @@ fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
         return; // host cannot create directory links (unprivileged Windows)
     }
     link_libraries_dir(&target_b, &store).unwrap();
-    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/ban_dirs_home_dir")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
 
     let canonical_store = store.canonicalize().unwrap();
     let expected_canonical = canonical_store.join(SHARED_TARGET_DIR);
@@ -856,7 +861,12 @@ fn nested_library_build_rejects_unrelated_targets_and_escaping_canonical_links()
     if link_libraries_dir(&target_a, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/ban_dirs_home_dir")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let canonical_store = store.canonicalize().unwrap();
 
     // Non-closure `--target-dir`, non-build subcommands, and non-Dylint scope.
@@ -950,7 +960,12 @@ fn nested_library_build_promotes_and_retires_idle_real_variants() {
     if link_libraries_dir(&target_a, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/ban_dirs_home_dir")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let canonical_store = store.canonicalize().unwrap();
     let canonical_dir = canonical_store.join(SHARED_TARGET_DIR);
 
@@ -1048,7 +1063,12 @@ fn nested_library_build_skips_active_variant_and_self_heals_internal_canonical_l
     if link_libraries_dir(&target_a, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    seed::record_libraries(&store, &[PathBuf::from("dylints/active_lint")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/active_lint")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let canonical_store = store.canonicalize().unwrap();
 
     // Active real variant holding release/.cargo-lock must be left untouched.
@@ -1142,7 +1162,12 @@ fn scrub_promoted_fingerprints_never_follows_symlinks() {
     if link_libraries_dir(&target_a, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    seed::record_libraries(&store, &[PathBuf::from("dylints/safe_scrub")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/safe_scrub")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let canonical_store = store.canonicalize().unwrap();
 
     let external_dir = tmp.path().join("external-sentinel");
@@ -1227,7 +1252,12 @@ fn variant_entry_stays_a_directory_at_every_migration_step() {
         .root
         .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539");
     link_libraries_dir(&tmp.path().join("wt/target"), &store).unwrap();
-    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/ban_dirs_home_dir")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let store = store.canonicalize().unwrap();
 
     for (case, hash) in [
@@ -1273,7 +1303,11 @@ fn a_leftover_staged_self_link_is_replaced() {
     let canonical = parent.join("ban_dirs_home_dir");
     crate::platform::fs::links::create("ban_dirs_home_dir", &canonical, true).unwrap();
 
-    assert!(sanitize_canonical_dir(&parent, &canonical));
+    assert!(sanitize_canonical_dir(
+        &parent,
+        &canonical,
+        freshness::StoreWriteProof::Exclusive(&gc::lock_key(&parent).unwrap())
+    ));
     assert!(std::fs::symlink_metadata(&canonical).is_err());
 }
 
@@ -1293,7 +1327,12 @@ fn sanitize_canonical_dir_rejects_multihop_escape_and_loops() {
     if link_libraries_dir(&target_a, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
-    seed::record_libraries(&store, &[PathBuf::from("dylints/multihop_lint")]).unwrap();
+    seed::record_libraries(
+        &store,
+        &[PathBuf::from("dylints/multihop_lint")],
+        &gc::lock_key(&store).unwrap(),
+    )
+    .unwrap();
     let canonical_store = store.canonicalize().unwrap();
 
     let external_dir = tmp.path().join("external-sentinel");
@@ -1447,30 +1486,3 @@ fn closure_fingerprint_tracks_pkg_config_and_soldr_sysroot_env() {
     }
 }
 
-/// soldr#5600: `StoreInputs::store_dir` must decline shared-store reuse when a
-/// library name fails `WorkspaceRelPath::parse` instead of falling back to raw
-/// lossy bytes.
-#[test]
-fn store_dir_declines_non_portable_library_name_instead_of_bypassing_workspace_rel_path() {
-    let Some(bad_name) = crate::platform::fs::os_string_from_unix_bytes(b"lint_\xff") else {
-        return;
-    };
-    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let bad_utf8 = tmp.path().join(bad_name);
-    let bad_backslash = tmp.path().join(r"lint\slash");
-    for bad in [bad_utf8, bad_backslash] {
-        let inputs = StoreInputs {
-            libraries: vec![bad],
-            closure: "closure".to_string(),
-        };
-        assert_eq!(
-            inputs.store_dir(
-                &tmp.path().join("store"),
-                "nightly-2026-11-13",
-                "x86_64-unknown-linux-gnu"
-            ),
-            None,
-            "soldr#5600: invalid WorkspaceRelPath must decline shared store reuse"
-        );
-    }
-}

@@ -167,3 +167,57 @@ fn lint_04_closure_libraries_share_single_zccache_worktree_root() {
         );
     }
 }
+
+/// ADV5-07 RED -> GREEN: a directory literally named `"shared"` outside a
+/// closure store (no `.soldr-libraries` in parent) must NOT be stripped to its
+/// parent, and `apply_compile_root` must canonicalize symlinked worktree roots
+/// so `CARGO_MANIFEST_DIR` matches across symlinks.
+#[test]
+fn adv5_07_non_store_shared_dir_preserved_and_symlinked_worktree_remaps() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let plain_shared = tmp.path().join("workspace/shared");
+    std::fs::create_dir_all(&plain_shared).unwrap();
+    assert_eq!(
+        shared_closure_worktree_root(&plain_shared),
+        plain_shared,
+        "ADV5-07: arbitrary 'shared' directory outside a closure store must not be stripped"
+    );
+
+    let real_ws = tmp.path().join("real-worktree");
+    let lint_dir = real_ws.join("dylints/demo");
+    std::fs::create_dir_all(&lint_dir).unwrap();
+    let symlink_ws = tmp.path().join("symlink-worktree");
+    if crate::platform::fs::links::create(&real_ws.to_string_lossy(), &symlink_ws, true).is_err() {
+        return;
+    }
+    let canon_ws = real_ws.canonicalize().unwrap();
+    let canon_lint = lint_dir.canonicalize().unwrap();
+    let mut env = vec![
+        SessionEnvVar {
+            key: BUILDING_LIBRARIES.into(),
+            value: "1".into(),
+        },
+        SessionEnvVar {
+            key: SOURCE_ROOT.into(),
+            value: symlink_ws.to_string_lossy().into_owned(),
+        },
+        SessionEnvVar {
+            key: "CARGO_MANIFEST_DIR".into(),
+            value: canon_lint.to_string_lossy().into_owned(),
+        },
+        SessionEnvVar {
+            key: "ZCCACHE_PATH_REMAP".into(),
+            value: "auto".into(),
+        },
+        SessionEnvVar {
+            key: "ZCCACHE_WORKTREE_ROOT".into(),
+            value: tmp.path().join("store").to_string_lossy().into_owned(),
+        },
+    ];
+    apply_compile_root(&mut env);
+    assert_eq!(
+        Path::new(&env[4].value),
+        canon_ws.as_path(),
+        "ADV5-07: symlinked SOURCE_ROOT must match canonicalized CARGO_MANIFEST_DIR"
+    );
+}
