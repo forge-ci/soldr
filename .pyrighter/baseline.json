@@ -5528,24 +5528,16 @@
             {
                 "code": "reportDictRecord",
                 "range": {
+                    "startColumn": 23,
+                    "endColumn": 1,
+                    "lineCount": 3
+                }
+            },
+            {
+                "code": "reportDictRecord",
+                "range": {
                     "startColumn": 13,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 41,
-                    "endColumn": 76,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 41,
+                    "endColumn": 36,
                     "lineCount": 1
                 }
             },
@@ -7182,24 +7174,32 @@
             {
                 "code": "reportDictRecord",
                 "range": {
-                    "startColumn": 12,
-                    "endColumn": 32,
-                    "lineCount": 1
+                    "startColumn": 23,
+                    "endColumn": 1,
+                    "lineCount": 3
                 }
             },
             {
-                "code": "reportTupleRecord",
+                "code": "reportDictRecord",
                 "range": {
-                    "startColumn": 37,
-                    "endColumn": 61,
+                    "startColumn": 12,
+                    "endColumn": 35,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportDictRecord",
                 "range": {
-                    "startColumn": 66,
-                    "endColumn": 83,
+                    "startColumn": 15,
+                    "endColumn": 44,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportDictRecord",
+                "range": {
+                    "startColumn": 9,
+                    "endColumn": 29,
                     "lineCount": 1
                 }
             },
@@ -7207,7 +7207,7 @@
                 "code": "reportDictRecord",
                 "range": {
                     "startColumn": 18,
-                    "endColumn": 35,
+                    "endColumn": 38,
                     "lineCount": 1
                 }
             },
