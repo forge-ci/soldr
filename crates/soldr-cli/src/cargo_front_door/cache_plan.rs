@@ -4,9 +4,20 @@ use crate::core::{SoldrError, SoldrPaths};
 use crate::native_cc;
 use crate::zccache::{prepare_rustc_wrapper_plan, RustcWrapperPlan};
 
-pub(crate) struct CargoCachePlan {
-    cache_enabled_for_cargo: bool,
-    rustc_wrapper: Option<RustcWrapperPlan>,
+/// Exhaustive compile-cache plan for a child `cargo` invocation (`ST-20`,
+/// forge-ci/soldr#5834).
+///
+/// Encoding the three valid states as an enum makes contradictory combinations
+/// such as `(cache_enabled_for_cargo: false, rustc_wrapper: Some(_))`
+/// unrepresentable at compile time.
+pub(crate) enum CargoCachePlan {
+    /// Caching is disabled (`--no-cache` or explicit `SOLDR_CACHE_ENABLED=0`).
+    CacheDisabled,
+    /// Caching is enabled, but this subcommand does not compile (e.g. `fmt`,
+    /// `metadata`) and therefore attaches no broker route or `RUSTC_WRAPPER`.
+    EnabledNonCompiling,
+    /// Caching is enabled and a concrete [`RustcWrapperPlan`] was resolved.
+    EnabledWithWrapper(RustcWrapperPlan),
 }
 
 /// Handle to an in-flight wrapper-plan preparation, kicked off at the
@@ -18,7 +29,10 @@ pub(crate) struct CargoCachePlan {
 /// cargo command. On the warm path the inner future resolves immediately.
 pub(crate) enum CargoCachePlanPrefetch {
     /// Caching disabled — no fetch was scheduled.
-    Disabled,
+    CacheDisabled,
+    /// Caching enabled for a pure non-compiling subcommand — no daemon
+    /// attachment was scheduled.
+    EnabledNonCompiling,
     /// Caching enabled — a background task is resolving the wrapper plan.
     Pending(kernal_api::rt::tokio::task::JoinHandle<Result<RustcWrapperPlan, SoldrError>>),
 }
@@ -34,8 +48,11 @@ impl CargoCachePlanPrefetch {
         paths: &SoldrPaths,
         cargo_args: &[String],
     ) -> Self {
-        if !cache_enabled_for_cargo || !subcommand_kind.attaches_to_daemon() {
-            return Self::Disabled;
+        if !cache_enabled_for_cargo {
+            return Self::CacheDisabled;
+        }
+        if !subcommand_kind.attaches_to_daemon() {
+            return Self::EnabledNonCompiling;
         }
         // soldr#2188: once per build, before any crate compiles. Recorded
         // rather than printed so it replays at a failure too -- the moment it
@@ -55,13 +72,27 @@ impl CargoCachePlanPrefetch {
 }
 
 impl CargoCachePlan {
+    fn cache_enabled_for_cargo(&self) -> bool {
+        match self {
+            Self::CacheDisabled => false,
+            Self::EnabledNonCompiling | Self::EnabledWithWrapper(_) => true,
+        }
+    }
+
+    fn rustc_wrapper(&self) -> Option<&RustcWrapperPlan> {
+        match self {
+            Self::EnabledWithWrapper(plan) => Some(plan),
+            Self::CacheDisabled | Self::EnabledNonCompiling => None,
+        }
+    }
+
     /// soldr#2545: the effective wrapper identity this plan applies, for the
     /// build log. `None` when no plan was prepared (cache disabled before
     /// planning); `Some` with `effective: None` when the plan explicitly
     /// cleared the wrapper.
     pub(crate) fn wrapper_identity(&self) -> Option<crate::build_log::WrapperIdentity> {
         use crate::wrapper_identity::WrapperOrigin;
-        let plan = self.rustc_wrapper.as_ref()?;
+        let plan = self.rustc_wrapper()?;
         Some(match plan {
             RustcWrapperPlan::ManagedZccache(managed) => crate::build_log::WrapperIdentity {
                 effective: Some(managed.wrapper_path.clone()),
@@ -79,8 +110,7 @@ impl CargoCachePlan {
     }
 
     pub(crate) fn uses_managed_zccache(&self) -> bool {
-        self.rustc_wrapper
-            .as_ref()
+        self.rustc_wrapper()
             .is_some_and(RustcWrapperPlan::is_managed_zccache)
     }
 
@@ -94,34 +124,40 @@ impl CargoCachePlan {
         cache_enabled_for_cargo: bool,
         prefetch: CargoCachePlanPrefetch,
     ) -> Result<Self, SoldrError> {
-        let rustc_wrapper = match prefetch {
-            CargoCachePlanPrefetch::Disabled => None,
-            CargoCachePlanPrefetch::Pending(handle) => match handle.await {
-                Ok(result) => Some(result?),
+        match (cache_enabled_for_cargo, prefetch) {
+            (false, CargoCachePlanPrefetch::CacheDisabled) => Ok(Self::CacheDisabled),
+            (true, CargoCachePlanPrefetch::EnabledNonCompiling) => Ok(Self::EnabledNonCompiling),
+            (true, CargoCachePlanPrefetch::Pending(handle)) => match handle.await {
+                Ok(result) => Ok(Self::EnabledWithWrapper(result?)),
                 Err(join_err) => {
                     if join_err.is_panic() {
                         std::panic::resume_unwind(join_err.into_panic());
                     }
-                    return Err(SoldrError::Other(format!(
+                    Err(SoldrError::Other(format!(
                         "zccache prefetch task was cancelled before completion: {join_err}"
-                    )));
+                    )))
                 }
             },
-        };
-        Ok(Self {
-            cache_enabled_for_cargo,
-            rustc_wrapper,
-        })
+            (false, CargoCachePlanPrefetch::Pending(handle)) => {
+                handle.abort();
+                Err(SoldrError::InvalidConfiguration {
+                    message: "contradictory CargoCachePlan state: cache disabled with a pending wrapper prefetch".to_string(),
+                })
+            }
+            (false, CargoCachePlanPrefetch::EnabledNonCompiling)
+            | (true, CargoCachePlanPrefetch::CacheDisabled) => {
+                Err(SoldrError::InvalidConfiguration {
+                    message: "contradictory CargoCachePlan state between cache_enabled_for_cargo and prefetch".to_string(),
+                })
+            }
+        }
     }
 
     /// Caching disabled, no wrapper. The aborted-run cleanup path resolves
     /// its target directory from the cargo args, so this is all it needs.
     #[cfg(test)]
     pub(crate) fn for_test_without_wrapper() -> Self {
-        Self {
-            cache_enabled_for_cargo: false,
-            rustc_wrapper: None,
-        }
+        Self::CacheDisabled
     }
 
     pub(crate) fn apply_to_command(
@@ -131,10 +167,10 @@ impl CargoCachePlan {
     ) -> Result<(), SoldrError> {
         command.env_key(
             crate::core::EnvKey::SoldrCacheEnabled,
-            crate::cache_lib::cache_enabled_env_value(self.cache_enabled_for_cargo),
+            crate::cache_lib::cache_enabled_env_value(self.cache_enabled_for_cargo()),
         );
 
-        if let Some(wrapper) = self.rustc_wrapper.as_ref() {
+        if let Some(wrapper) = self.rustc_wrapper() {
             wrapper.apply_to_command(command)?;
             if wrapper.session().is_some() {
                 // soldr#1368: native C/C++ caching wraps CC/CXX with the
@@ -212,9 +248,7 @@ impl CargoCachePlan {
     }
 
     pub(crate) fn zccache_session(&self) -> Option<&BuildCacheSession> {
-        self.rustc_wrapper
-            .as_ref()
-            .and_then(RustcWrapperPlan::session)
+        self.rustc_wrapper().and_then(RustcWrapperPlan::session)
     }
 }
 
@@ -272,10 +306,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _native = EnvGuard::set(crate::core::EnvKey::SoldrNativeCache, "0");
         let mut command = std::process::Command::new("cargo");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(managed_wrapper_plan()),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(managed_wrapper_plan());
 
         plan.apply_to_command(&mut command, Some("x86_64-unknown-linux-gnu"))
             .expect("apply cache plan");
@@ -331,10 +362,7 @@ mod tests {
         let _cc = EnvGuard::remove(crate::core::EnvKey::Cc);
         let _cxx = EnvGuard::remove(crate::core::EnvKey::Cxx);
         let mut command = std::process::Command::new("cargo");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(managed_wrapper_plan()),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(managed_wrapper_plan());
 
         plan.apply_to_command(&mut command, Some("x86_64-unknown-linux-gnu"))
             .expect("apply cache plan");
@@ -358,10 +386,7 @@ mod tests {
             "C:\\soldr\\mingw\\bin\\g++.exe",
         );
         let mut command = std::process::Command::new("cargo");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(managed_wrapper_plan()),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(managed_wrapper_plan());
 
         plan.apply_to_command(&mut command, Some("x86_64-pc-windows-gnu"))
             .expect("apply cache plan");
@@ -396,13 +421,10 @@ mod tests {
             "/old/cache",
         );
         command.env_key(crate::core::EnvKey::ZccacheSessionId, "old-session");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(RustcWrapperPlan::Custom {
-                wrapper: OsString::from("sccache"),
-                sccache_dir: Some(std::path::PathBuf::from("/tmp/sccache")),
-            }),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(RustcWrapperPlan::Custom {
+            wrapper: OsString::from("sccache"),
+            sccache_dir: Some(std::path::PathBuf::from("/tmp/sccache")),
+        });
         assert!(!plan.uses_managed_zccache());
 
         plan.apply_to_command(&mut command, None)
@@ -432,10 +454,7 @@ mod tests {
         command.env_key(crate::core::EnvKey::RustcWrapper, "old-wrapper");
         crate::core::env::seed_stale_wrapper_for_test(&mut command);
         command.env_key(crate::core::EnvKey::ZccacheSessionId, "old-session");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(RustcWrapperPlan::Disabled),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(RustcWrapperPlan::Disabled);
         assert!(!plan.uses_managed_zccache());
 
         plan.apply_to_command(&mut command, None)
@@ -467,10 +486,7 @@ mod tests {
         );
         let mut command = std::process::Command::new("cargo");
         command.env_key(crate::core::EnvKey::RustcWrapper, "old-wrapper");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: true,
-            rustc_wrapper: Some(RustcWrapperPlan::Disabled),
-        };
+        let plan = CargoCachePlan::EnabledWithWrapper(RustcWrapperPlan::Disabled);
 
         plan.apply_to_command(&mut command, Some("x86_64-pc-windows-gnu"))
             .expect("apply cache plan");
@@ -492,10 +508,7 @@ mod tests {
     fn non_cacheable_plan_marks_cache_disabled_without_touching_wrapper() {
         let mut command = std::process::Command::new("cargo");
         command.env_key(crate::core::EnvKey::RustcWrapper, "inherited-wrapper");
-        let plan = CargoCachePlan {
-            cache_enabled_for_cargo: false,
-            rustc_wrapper: None,
-        };
+        let plan = CargoCachePlan::CacheDisabled;
 
         plan.apply_to_command(&mut command, None)
             .expect("apply cache plan");
@@ -525,7 +538,7 @@ mod tests {
 
         let prefetch = CargoCachePlanPrefetch::start(true, kind, &paths, &args);
         assert!(
-            matches!(prefetch, CargoCachePlanPrefetch::Disabled),
+            matches!(prefetch, CargoCachePlanPrefetch::EnabledNonCompiling),
             "non-compiling subcommands must not spawn broker/daemon prefetch"
         );
 
@@ -533,6 +546,7 @@ mod tests {
         let plan = runtime
             .block_on(CargoCachePlan::finalize(true, prefetch))
             .expect("finalize bypassed cache plan");
+        assert!(matches!(plan, CargoCachePlan::EnabledNonCompiling));
         assert!(!plan.uses_managed_zccache());
         assert!(plan.zccache_session().is_none());
 
@@ -553,6 +567,33 @@ mod tests {
             ),
             None,
             "non-compiling subcommands must not attach a broker route"
+        );
+    }
+
+    #[test]
+    fn st_20_contradictory_finalize_state_is_rejected() {
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
+        let err = runtime
+            .block_on(CargoCachePlan::finalize(
+                false,
+                CargoCachePlanPrefetch::EnabledNonCompiling,
+            ))
+            .err()
+            .expect("contradictory cache_enabled=false + EnabledNonCompiling must fail");
+        assert!(
+            matches!(err, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration, got {err:?}"
+        );
+        let err_rev = runtime
+            .block_on(CargoCachePlan::finalize(
+                true,
+                CargoCachePlanPrefetch::CacheDisabled,
+            ))
+            .err()
+            .expect("contradictory cache_enabled=true + CacheDisabled must fail");
+        assert!(
+            matches!(err_rev, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration, got {err_rev:?}"
         );
     }
 }

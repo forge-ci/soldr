@@ -259,7 +259,17 @@ fn cc_is_found_on_the_given_path_only() {
     assert_eq!(find_cc(Some(path.as_os_str())), None);
     let file = dir.join(format!("cc{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&file, "").unwrap();
-    assert_eq!(find_cc(Some(path.as_os_str())), Some(file));
+    // ADV-7-10: on Unix a non-executable `cc` file must be rejected.
+    if crate::platform::fs::permissions::mode(&file).is_some() {
+        assert_eq!(
+            find_cc(Some(path.as_os_str())),
+            None,
+            "ADV-7-10: non-executable cc must be skipped"
+        );
+        crate::platform::fs::permissions::make_executable(&file).unwrap();
+    }
+    let expected = std::fs::canonicalize(&file).unwrap_or(file);
+    assert_eq!(find_cc(Some(path.as_os_str())), Some(expected));
     assert_eq!(find_cc(None), None);
 }
 
@@ -358,4 +368,51 @@ fn bs_02_catalogue_gnu_linker_and_cc_shim_normalize_to_system_cc() {
         ),
         None
     );
+}
+
+#[test]
+fn adv_7_10_rewrite_is_idempotent_and_strips_leaked_catalogue_sysroot() {
+    const CONDA_GCC: &str = "/home/u/.soldr/bin/syslib/gnu-linux-toolchain/\
+        gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/bin/x86_64-conda-linux-gnu-gcc";
+    let argv = args(&[
+        "rustc",
+        "--crate-name",
+        "build_script_build",
+        "--crate-type",
+        "bin",
+        "--emit=dep-info,link",
+        "-C",
+        &format!("linker={CONDA_GCC}"),
+        "-C",
+        "link-arg=--sysroot=/home/u/.soldr/bin/syslib/gnu-linux-toolchain/gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/sysroot",
+        "-C",
+        "link-arg=-L/home/u/.soldr/bin/syslib/libuuid-sysroot/2.40/linux-x64-gnu/lib",
+        "-C",
+        "link-self-contained=no",
+        "-C",
+        "linker-features=-lld",
+        "-C",
+        "link-arg=-Wl,--as-needed",
+    ]);
+
+    let out = rewrite_host_tool_link(&argv, cc().as_deref(), X86_LINUX)
+        .expect("catalogue gcc host tool must rewrite");
+    assert!(
+        !out.iter().any(|a| a.contains("--sysroot=")),
+        "ADV-7-10: leaked catalogue --sysroot must be stripped on system cc: {out:?}"
+    );
+    assert!(
+        !out.iter().any(|a| a.contains("libuuid-sysroot")),
+        "ADV-7-10: leaked catalogue libuuid -L must be stripped on system cc: {out:?}"
+    );
+    assert!(
+        !out.iter().any(|a| a.contains("link-self-contained=no")),
+        "ADV-7-10: link-self-contained=no must be stripped alongside catalogue sysroot: {out:?}"
+    );
+    assert_eq!(
+        out.iter().filter(|a| *a == "linker-features=-lld").count(),
+        1,
+        "ADV-7-10: linker-features=-lld must not be duplicated: {out:?}"
+    );
+    assert!(out.iter().any(|a| a == "link-arg=-Wl,--as-needed"), "{out:?}");
 }

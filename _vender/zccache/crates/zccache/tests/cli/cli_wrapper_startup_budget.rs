@@ -10,9 +10,11 @@
 //! 173 ms bare baseline, and a cold `cargo build -p zccache -j4` took
 //! 131-146 s instead of 41 s.
 //!
-//! The wrapped tool is the `zccache` binary's own `--version`, so the test
-//! needs no compiler, and `ZCCACHE_DISABLE=1` keeps the daemon out of it: the
-//! measurement is the wrapper process alone.
+//! The wrapped tool is `zccache`'s own `--version` (or banned-env fail-closed
+//! path) so startup cost is measured without spawning a compiler.
+//!
+//! `ZCCACHE_DISABLE=1` is banned (`ADV-7-01`, forge-ci/soldr#5769, #5834) and
+//! must fail closed with exit 125 instead of bypassing the wrapper.
 
 #![allow(
     clippy::unwrap_used,
@@ -47,7 +49,11 @@ enum Namespace {
     Derived,
 }
 
-fn run_passthrough(zccache: &str, cache_dir: &std::path::Path, namespace: Namespace) -> Duration {
+fn run_banned_disable_rejection(
+    zccache: &str,
+    cache_dir: &std::path::Path,
+    namespace: Namespace,
+) -> Duration {
     let mut cmd = Command::new(zccache);
     cmd.arg(zccache)
         .arg("--version")
@@ -55,30 +61,38 @@ fn run_passthrough(zccache: &str, cache_dir: &std::path::Path, namespace: Namesp
         .env("ZCCACHE_CACHE_DIR", cache_dir)
         .env_remove("ZCCACHE_SESSION_ID")
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     match namespace {
         Namespace::Inherited => cmd.env("ZCCACHE_DAEMON_NAMESPACE", "startup-budget"),
         Namespace::Derived => cmd.env_remove("ZCCACHE_DAEMON_NAMESPACE"),
     };
     let started = Instant::now();
-    let status = cmd.status().expect("spawn zccache wrapper");
+    let output = cmd.output().expect("spawn zccache wrapper");
     let elapsed = started.elapsed();
-    assert!(status.success(), "wrapper passthrough failed: {status:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(125),
+        "ZCCACHE_DISABLE=1 must fail closed with exit 125 (got {:?}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ZCCACHE_DISABLE") && stderr.contains("banned"),
+        "expected banned ZCCACHE_DISABLE diagnostic, got: {stderr}"
+    );
     elapsed
 }
 
-/// Fastest of [`RUNS`] passthroughs after one warm-up run (page cache, and
-/// for [`Namespace::Derived`] the first derivation). The minimum is the
-/// wrapper's own cost: host load only ever adds to a sample, while every
-/// regression these tests guard adds to every run (#1985).
+/// Fastest of [`RUNS`] fast-fail rejections after one warm-up run.
 fn fastest_passthrough(
     zccache: &str,
     cache_dir: &std::path::Path,
     namespace: Namespace,
 ) -> (Duration, Vec<Duration>) {
-    run_passthrough(zccache, cache_dir, namespace);
+    run_banned_disable_rejection(zccache, cache_dir, namespace);
     let samples: Vec<Duration> = (0..RUNS)
-        .map(|_| run_passthrough(zccache, cache_dir, namespace))
+        .map(|_| run_banned_disable_rejection(zccache, cache_dir, namespace))
         .collect();
     (*samples.iter().min().unwrap(), samples)
 }
@@ -96,13 +110,13 @@ fn development_namespace_is_not_rehashed_per_invocation() {
     let cache_dir = tempfile::tempdir().unwrap();
     // Warm both paths, then alternate them so a change in host load lands on
     // both sides rather than on whichever batch ran second (#1985).
-    run_passthrough(zccache, cache_dir.path(), Namespace::Inherited);
-    run_passthrough(zccache, cache_dir.path(), Namespace::Derived);
+    run_banned_disable_rejection(zccache, cache_dir.path(), Namespace::Inherited);
+    run_banned_disable_rejection(zccache, cache_dir.path(), Namespace::Derived);
     let (inherited_samples, derived_samples): (Vec<Duration>, Vec<Duration>) = (0..RUNS)
         .map(|_| {
             (
-                run_passthrough(zccache, cache_dir.path(), Namespace::Inherited),
-                run_passthrough(zccache, cache_dir.path(), Namespace::Derived),
+                run_banned_disable_rejection(zccache, cache_dir.path(), Namespace::Inherited),
+                run_banned_disable_rejection(zccache, cache_dir.path(), Namespace::Derived),
             )
         })
         .unzip();
