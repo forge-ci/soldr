@@ -357,15 +357,16 @@ jobs:
           else
             python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
           fi
-      # soldr#5609, #5798: cap git pack/grep memory + disable auto-maintenance,
+      # soldr#5609, #5798, #5809: cap git pack/grep memory + disable auto-maintenance,
       # and batch-prefetch missing `HEAD_SHA` `*.rs` blobs plus base/head
-      # attestation manifests in one promisor pack so `ci_lint.proof_v3`'s
-      # `git grep` does not trigger serial HTTPS promisor fetches (>200s / OOM).
+      # attestation manifests and workflow YAMLs in one promisor pack so
+      # `ci_lint.proof_v3`'s `git grep` and `load_workflows_at` do not trigger
+      # serial HTTPS promisor fetches (>60-200s / OOM) on PR or merge_group.
       - name: Reclaim tmpfs and prefetch Rust blobs for proof verification
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
           git config --local core.packedGitWindowSize 1m
           git config --local core.packedGitLimit 4m
@@ -378,10 +379,16 @@ jobs:
             {
               git ls-tree -r "$HEAD_SHA" \
                 | awk '$2 == "blob" && $4 ~ /\.rs$/ {print $3}'
-              git ls-tree "$BASE_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
+              git ls-tree -r "$HEAD_SHA" .github/workflows \
                 | awk '$2 == "blob" {print $3}'
               git ls-tree "$HEAD_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
                 | awk '$2 == "blob" {print $3}'
+              if [ -n "${BASE_SHA:-}" ]; then
+                git ls-tree -r "$BASE_SHA" .github/workflows \
+                  | awk '$2 == "blob" {print $3}'
+                git ls-tree "$BASE_SHA" Cargo.toml local-gate.toml ci-attestations.yml \
+                  | awk '$2 == "blob" {print $3}'
+              fi
             } \
               | sort -u \
               | git --no-lazy-fetch cat-file --batch-check='%(objectname) %(objecttype)' \
@@ -790,6 +797,10 @@ jobs:
   # soldr#5692: route Python tests off heavy Rust `forge-pool` Dell slots onto
   # ephemeral `ubuntu-24.04` (matching `pr-attest` above; pytest + apt ripgrep +
   # maturin sdist exceed `forge-quick`'s 256 MiB / allowlist envelope under RUN-004).
+  # Intentionally absent from `local-gate.toml` `[gate.trust].skip` because the
+  # PyPI sdist packaging step stays hosted on every non-draft run; heavy pytest /
+  # ripgrep steps skip via `CiPlan.skip_python_tests` on attested minimal PRs and
+  # trusted `merge_group` runs (soldr#5634, #5809).
   python-tests:
     name: Python tests
     needs: [ci-mode]

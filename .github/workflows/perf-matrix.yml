@@ -209,7 +209,6 @@ jobs:
       platforms: ${{ steps.parse.outputs.platforms }}
       fixtures:  ${{ steps.parse.outputs.fixtures }}
       scenarios: ${{ steps.parse.outputs.scenarios }}
-      source:    ${{ steps.parse.outputs.source }}
     steps:
       - name: Parse scope
         id: parse
@@ -293,7 +292,6 @@ jobs:
           echo "platforms=${PLAT}" >> "$GITHUB_OUTPUT"
           echo "fixtures=${FIX}"   >> "$GITHUB_OUTPUT"
           echo "scenarios=${SCEN}" >> "$GITHUB_OUTPUT"
-          echo "source=${SOURCE}"  >> "$GITHUB_OUTPUT"
 
   build-soldr:
     # Observed max 6.0 min across 20 runs, so ~7x headroom. soldr#1978 item 8.

@@ -345,4 +345,21 @@ fn build_script_feature_probes_are_classified_non_cacheable() {
         "src/lib.rs",
     ]);
     assert!(!is_build_script_probe_rustc(&nested_cargo, Some(out_dir)));
+
+    // Nested rustc compile into OUT_DIR without `--emit` defaults to emitting
+    // `link` (e.g. an rlib built from build.rs) and must stay routed through
+    // the broker/zccache (soldr#5798 contributor_mode regression).
+    let default_link_nested = wrapper_argv(&[
+        "--crate-name",
+        "nested",
+        "--crate-type",
+        "lib",
+        "src/lib.rs",
+        "--out-dir",
+        "/target/debug/build/thiserror-123/out",
+    ]);
+    assert!(!is_build_script_probe_rustc(
+        &default_link_nested,
+        Some(out_dir)
+    ));
 }

@@ -68,15 +68,15 @@ def test_macos_recovery_replay_decision(event: str, label: str, expected: str) -
 @pytest.mark.parametrize(
     ("raw_mode", "fixture", "expected_slug", "expected_cold", "expected_sqlite"),
     [
-        ("warm-only", "medium", "warm-only", "false", "false"),
-        ("purge-and-cold", "sqlite-link", "purge-and-cold", "true", "true"),
-        ("Warm build only", "medium", "warm-only", "false", "false"),
+        ("warm-only", "medium", "warm-only", False, False),
+        ("purge-and-cold", "sqlite-link", "purge-and-cold", True, True),
+        ("Warm build only", "medium", "warm-only", False, False),
         (
             "Purge cache and run cold build before warm build",
             "sqlite-link",
             "purge-and-cold",
-            "true",
-            "true",
+            True,
+            True,
         ),
     ],
 )
@@ -84,20 +84,21 @@ def test_perf_cold_warm_plan(
     raw_mode: str,
     fixture: str,
     expected_slug: str,
-    expected_cold: str,
-    expected_sqlite: str,
+    expected_cold: bool,
+    expected_sqlite: bool,
 ) -> None:
-    _assert_entries(
-        PLAN.decide_perf_cold_warm(
-            run_mode=PLAN.parse_perf_run_mode(raw_mode),
-            fixture=PLAN.parse_perf_fixture(fixture),
-        ),
-        {
-            "run_mode_slug": expected_slug,
-            "run_cold": expected_cold,
-            "install_sqlite_deps": expected_sqlite,
-        },
+    entries = PLAN.decide_perf_cold_warm(
+        run_mode=PLAN.parse_perf_run_mode(raw_mode),
+        fixture=PLAN.parse_perf_fixture(fixture),
     )
+    assert len(entries) == 1
+    assert entries[0].key == "plan"
+    payload = json.loads(entries[0].value)
+    assert payload == {
+        "run_mode_slug": expected_slug,
+        "run_cold": expected_cold,
+        "install_sqlite_deps": expected_sqlite,
+    }
 
 
 @pytest.mark.parametrize(

@@ -26,7 +26,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import NoReturn, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -271,16 +271,45 @@ def decide_macos_recovery_replay(
 # --- perf-cold-warm.yml -------------------------------------------------------
 
 
+class _PerfColdWarmPlanWire(TypedDict):
+    run_mode_slug: str
+    run_cold: bool
+    install_sqlite_deps: bool
+
+
+@dataclass(frozen=True)
+class PerfColdWarmPlan:
+    """Typed JSON plan emitted by `perf-cold-warm.yml`'s `plan` job (GEN-043f)."""
+
+    run_mode_slug: PerfRunMode
+    run_cold: bool
+    install_sqlite_deps: bool
+
+    # pyrighter: edge
+    def to_plan_json(self) -> str:
+        wire: _PerfColdWarmPlanWire = {
+            "run_mode_slug": self.run_mode_slug.value,
+            "run_cold": self.run_cold,
+            "install_sqlite_deps": self.install_sqlite_deps,
+        }
+        return json.dumps(wire, separators=(",", ":"), ensure_ascii=True)
+
+
+def build_perf_cold_warm_plan(
+    *, run_mode: PerfRunMode, fixture: PerfFixture
+) -> PerfColdWarmPlan:
+    return PerfColdWarmPlan(
+        run_mode_slug=run_mode,
+        run_cold=run_mode is PerfRunMode.PURGE_AND_COLD,
+        install_sqlite_deps=fixture is PerfFixture.SQLITE_LINK,
+    )
+
+
 def decide_perf_cold_warm(
     *, run_mode: PerfRunMode, fixture: PerfFixture
 ) -> tuple[OutputEntry, ...]:
-    run_cold = run_mode is PerfRunMode.PURGE_AND_COLD
-    install_sqlite_deps = fixture is PerfFixture.SQLITE_LINK
-    return (
-        OutputEntry("run_mode_slug", run_mode.value),
-        OutputEntry("run_cold", bool_wire(run_cold)),
-        OutputEntry("install_sqlite_deps", bool_wire(install_sqlite_deps)),
-    )
+    plan = build_perf_cold_warm_plan(run_mode=run_mode, fixture=fixture)
+    return (OutputEntry("plan", plan.to_plan_json()),)
 
 
 @dataclass(frozen=True)
