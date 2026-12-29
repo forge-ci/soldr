@@ -23,6 +23,28 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 mod scan;
 pub(crate) use scan::*;
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "path component normalization"
+)]
+pub(crate) fn lexically_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| lexically_normalize_path(path))
+}
+
 /// Strong newtype for Cargo's target profile **directory** name under
 /// `target/[<triple>/]<profile_dir>` (`"debug"`, `"release"`, or custom).
 ///
@@ -126,6 +148,10 @@ impl WorktreeRoot {
         Self(path.into())
     }
 
+    pub fn from_normalized(path: &crate::core::NormalizedPath) -> Self {
+        Self(path.as_path().to_path_buf())
+    }
+
     pub fn as_path(&self) -> &Path {
         &self.0
     }
@@ -142,6 +168,10 @@ pub struct SiblingTargetDir(PathBuf);
 impl SiblingTargetDir {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self(path.into())
+    }
+
+    pub fn from_normalized(path: &crate::core::NormalizedPath) -> Self {
+        Self(path.as_path().to_path_buf())
     }
 
     pub fn as_path(&self) -> &Path {
@@ -162,6 +192,10 @@ impl DestTargetDir {
         Self(path.into())
     }
 
+    pub fn from_normalized(path: &crate::core::NormalizedPath) -> Self {
+        Self(path.as_path().to_path_buf())
+    }
+
     pub fn as_path(&self) -> &Path {
         &self.0
     }
@@ -178,6 +212,10 @@ pub struct CargoHomeDir(PathBuf);
 impl CargoHomeDir {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self(path.into())
+    }
+
+    pub fn from_normalized(path: &crate::core::NormalizedPath) -> Self {
+        Self(path.as_path().to_path_buf())
     }
 
     pub fn as_path(&self) -> &Path {
@@ -292,14 +330,14 @@ impl SeedProfileLockGuard {
     /// Commit staged unit files (`out/`/`deps/`/`build/`/`run/`) first and the
     /// fingerprint directory LAST, refusing symlink escapes and never clobbering
     /// already-existing destination files (`ADV3-03`, `ADV3-10`, `ST-12`).
-    pub(crate) fn commit_unit_moves(
+    pub(crate) fn commit_unit_moves<P: AsRef<Path>>(
         &self,
-        staged_moves: &BTreeMap<PathBuf, PathBuf>,
+        staged_moves: &BTreeMap<P, P>,
         staged_fp: Option<(&Path, &Path)>,
     ) -> Result<UnitCommitResult, SoldrError> {
         // Pre-validate every destination path inside dst_profile before moving anything.
         for dst in staged_moves.values() {
-            ensure_safe_dest_path(&self.dst_profile, dst)?;
+            ensure_safe_dest_path(&self.dst_profile, dst.as_ref())?;
         }
         if let Some((_, dst_fp)) = staged_fp {
             ensure_safe_dest_path(&self.dst_profile, dst_fp)?;
@@ -312,6 +350,8 @@ impl SeedProfileLockGuard {
 
         // Move non-fingerprint outputs first without clobbering existing files.
         for (src, dst) in staged_moves {
+            let src = src.as_ref();
+            let dst = dst.as_ref();
             if let Some(parent) = dst.parent() {
                 ensure_safe_dest_ancestors(&self.dst_profile, parent)?;
                 fs::create_dir_all(parent)?;

@@ -88,7 +88,8 @@ fn valid_part_tail_response(
 pub(super) fn downloaded_from_partial(
     partial: &Path,
 ) -> Result<super::super::stream_download::DownloadedAsset, SoldrError> {
-    let mut temp = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut temp =
+        kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root_normalized())?;
     std::io::copy(&mut std::fs::File::open(partial)?, &mut temp)?;
     temp.flush()?;
     let (sha256, bytes) = sha256_file(partial)?;

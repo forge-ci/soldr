@@ -22,10 +22,10 @@
 //! consumers resolve `<alsa/asoundlib.h>` and `-lasound` against glibc 2.17
 //! while recording `DT_NEEDED: libasound.so.2` for runtime host audio plugins.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
-use crate::core::{SoldrError, SoldrPaths};
+use super::syslib_common::{ensure_bundle_normalized, CatalogueBundle, CatalogueSlug, SyslibKind};
+use crate::core::{NormalizedPath, SoldrError, SoldrPaths};
 
 pub const MANAGED_ALSA_VERSION: &str = "1.2.13";
 
@@ -42,11 +42,11 @@ pub fn asset_url_for(version: &str, slug: &str) -> String {
 pub async fn ensure_alsa_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
-) -> Result<PathBuf, SoldrError> {
+) -> Result<NormalizedPath, SoldrError> {
     let slug = SyslibKind::Alsa
         .slug_for_triple(target_triple)
         .ok_or_else(|| SyslibKind::Alsa.unsupported_platform_error("target", target_triple))?;
-    ensure_bundle(
+    ensure_bundle_normalized(
         paths,
         CatalogueBundle::new(SyslibKind::Alsa, MANAGED_ALSA_VERSION, slug),
     )
@@ -65,14 +65,19 @@ pub async fn ensure_alsa_sysroot(
 pub fn overlay_env(env: &mut Vec<(String, String)>, target_triple: &str, root: &Path) {
     let target_u = target_triple.replace('-', "_");
     let target_upper = target_u.to_ascii_uppercase();
-    let include = format!("-isystem {}", root.join("include").display());
+    let root = NormalizedPath::new(root);
+    let include = format!("-isystem {}", root.join("include").as_path().display());
     let lib_dir = root.join("lib");
     let link = format!(
         "-C link-arg=-L{} -C link-arg=-Wl,-rpath-link,{}",
-        lib_dir.display(),
-        lib_dir.display()
+        lib_dir.as_path().display(),
+        lib_dir.as_path().display()
     );
-    let pkgconfig = lib_dir.join("pkgconfig").to_string_lossy().into_owned();
+    let pkgconfig = lib_dir
+        .join("pkgconfig")
+        .as_path()
+        .to_string_lossy()
+        .into_owned();
     append_flag(env, &format!("CFLAGS_{target_u}"), &include);
     append_flag(env, &format!("CXXFLAGS_{target_u}"), &include);
     append_flag(

@@ -692,6 +692,23 @@ pub fn remove_inherited_where(
     }
 }
 
+/// Remove every environment variable from `command` — both overrides already
+/// queued on `command` and inherited process variables — whose `(name, value)`
+/// matches `predicate`.
+pub fn remove_env_where(command: &mut Command, mut predicate: impl FnMut(&OsStr, &OsStr) -> bool) {
+    let from_command: Vec<OsString> = command
+        .get_envs()
+        .filter_map(|(name, value)| {
+            let value = value?;
+            predicate(name, value).then(|| name.to_os_string())
+        })
+        .collect();
+    for name in from_command {
+        command.env_remove(name);
+    }
+    remove_inherited_where(command, predicate);
+}
+
 /// [`snapshot_vars_os`] as UTF-8 pairs: like `std::env::vars()`, it panics
 /// on a non-Unicode name or value.
 #[must_use]

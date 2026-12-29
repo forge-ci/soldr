@@ -3,7 +3,7 @@
 pub mod manifest;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::core::tools::async_transport::AsyncCommandPolicy;
 use crate::core::tools::rustup::ToolchainSelector;
 use crate::core::tools::{ToolManifest as _, ToolchainHomePolicy};
-use crate::core::{SoldrError, WrapperEnvAction};
+use crate::core::{NormalizedPath, SoldrError, WrapperEnvAction};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CargoExecutable<'a> {
@@ -175,7 +175,7 @@ pub struct MetadataRequest {
     pub format: MetadataFormat,
     pub no_deps: bool,
     pub offline: OfflinePolicy,
-    pub manifest_path: Option<PathBuf>,
+    pub manifest_path: Option<NormalizedPath>,
     pub filter_platforms: Vec<String>,
     pub features: FeatureSelection,
     pub config_overrides: Vec<CargoConfigOverride>,
@@ -209,7 +209,7 @@ impl MetadataRequest {
             format: MetadataFormat::V1,
             no_deps: true,
             offline,
-            manifest_path: parsed.manifest_path,
+            manifest_path: parsed.manifest_path.map(NormalizedPath::from),
             filter_platforms: parsed.filter_platforms,
             features: FeatureSelection {
                 all_features: parsed.features.all_features,

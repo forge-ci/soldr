@@ -272,6 +272,43 @@ pub(super) fn plan_prebuild(
     )
 }
 
+fn collect_forwarded_config_overrides(
+    forwarded_configs: &[String],
+    mirror_config: Option<&str>,
+) -> Vec<crate::core::tools::cargo::CargoConfigOverride> {
+    let mut config_overrides = Vec::new();
+    let mut forwarded_values = Vec::new();
+    let mut idx = 0;
+    while idx < forwarded_configs.len() {
+        let token = &forwarded_configs[idx];
+        if token == "--config" {
+            if let Some(value) = forwarded_configs.get(idx + 1) {
+                forwarded_values.push(value.as_str());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(value) = token.strip_prefix("--config=") {
+            forwarded_values.push(value);
+        }
+        idx += 1;
+    }
+    if let Some(mirror) = mirror_config.map(str::trim).filter(|s| !s.is_empty()) {
+        if !forwarded_values.contains(&mirror) {
+            if let Ok(parsed_override) =
+                crate::core::tools::cargo::CargoConfigOverride::parse(mirror)
+            {
+                config_overrides.push(parsed_override);
+            }
+        }
+    }
+    for value in forwarded_values {
+        if let Ok(parsed_override) = crate::core::tools::cargo::CargoConfigOverride::parse(value) {
+            config_overrides.push(parsed_override);
+        }
+    }
+    config_overrides
+}
+
 fn plan_prebuild_with_mirror(
     args: &[String],
     cwd: &Path,
@@ -337,37 +374,7 @@ fn plan_prebuild_with_mirror(
         .position(|arg| arg == "--")
         .unwrap_or(args.len());
     let (_, forwarded_configs) = super::extract_config_args(&args[..pre_separator_end]);
-    let mut config_overrides = Vec::new();
-    let mut forwarded_values = Vec::new();
-    let mut idx = 0;
-    while idx < forwarded_configs.len() {
-        let token = &forwarded_configs[idx];
-        if token == "--config" {
-            if let Some(value) = forwarded_configs.get(idx + 1) {
-                forwarded_values.push(value.as_str());
-                idx += 2;
-                continue;
-            }
-        } else if let Some(value) = token.strip_prefix("--config=") {
-            forwarded_values.push(value);
-        }
-        idx += 1;
-    }
-    if let Some(mirror) = mirror_config.map(str::trim).filter(|s| !s.is_empty()) {
-        let already_present = forwarded_values.contains(&mirror);
-        if !already_present {
-            if let Ok(parsed_override) =
-                crate::core::tools::cargo::CargoConfigOverride::parse(mirror)
-            {
-                config_overrides.push(parsed_override);
-            }
-        }
-    }
-    for value in forwarded_values {
-        if let Ok(parsed_override) = crate::core::tools::cargo::CargoConfigOverride::parse(value) {
-            config_overrides.push(parsed_override);
-        }
-    }
+    let config_overrides = collect_forwarded_config_overrides(&forwarded_configs, mirror_config);
 
     let wrapper_path = profile_dir.join(WRAPPER_PACKAGE);
     let profile_name = cargo_profile.as_str().to_string();
@@ -449,9 +456,10 @@ mod tests {
     fn scoped_nextest_run_plans_prebuild_for_default_test_profile() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         seed_workspace(tmp.path());
-        let plan = plan_prebuild(
+        let plan = plan_prebuild_with_mirror(
             &s(&["nextest", "run", "-p", "soldr-cli", "--lib"]),
             tmp.path(),
+            None,
             None,
             None,
         )

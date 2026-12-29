@@ -25,9 +25,10 @@
 //! sometimes shared outside the machine that produced it, so it must never
 //! carry environment secrets.
 
+use crate::core::NormalizedPath;
 use crate::platform::sync::Mutex;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,7 +49,7 @@ pub(crate) struct InflightCompile {
 /// [`snapshot()`] time from `started_at_ms` so the registry never needs a
 /// background updater.
 struct Entry {
-    owning_root: Option<PathBuf>,
+    owning_root: Option<NormalizedPath>,
     unit_key: Option<String>,
     crate_name: Option<String>,
     started_at_ms: i64,
@@ -92,15 +93,15 @@ pub(crate) fn register(unit_key: Option<String>, crate_name: Option<String>) -> 
 /// maintenance (`state_db_purge`) yields only for compiles running against
 /// its own root rather than unrelated in-process roots (soldr#5798).
 pub(crate) fn register_for_root(
-    owning_root: PathBuf,
+    owning_root: impl AsRef<Path>,
     unit_key: Option<String>,
     crate_name: Option<String>,
 ) -> InflightGuard {
-    register_inner(Some(owning_root), unit_key, crate_name)
+    register_inner(Some(NormalizedPath::new(owning_root)), unit_key, crate_name)
 }
 
 fn register_inner(
-    owning_root: Option<PathBuf>,
+    owning_root: Option<NormalizedPath>,
     unit_key: Option<String>,
     crate_name: Option<String>,
 ) -> InflightGuard {
@@ -129,10 +130,11 @@ pub(crate) fn count() -> usize {
 
 /// How many compiles are currently registered for `owning_root` (soldr#5798).
 pub(crate) fn count_for_root(owning_root: &Path) -> usize {
+    let target = NormalizedPath::new(owning_root);
     REGISTRY
         .lock()
         .values()
-        .filter(|entry| entry.owning_root.as_deref() == Some(owning_root))
+        .filter(|entry| entry.owning_root.as_ref() == Some(&target))
         .count()
 }
 
@@ -170,6 +172,8 @@ fn unix_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// The registry is process-global and nextest/libtest run every test in

@@ -171,46 +171,64 @@ pub(super) fn resolve_volume_aware_limits(
     ))
 }
 
+fn count_live_roots_in_inventory(
+    targets_db: &std::path::Path,
+    my_vol: Option<&str>,
+    seen_roots: &mut std::collections::HashSet<std::path::PathBuf>,
+) -> usize {
+    if !targets_db.exists() {
+        return 0;
+    }
+    let Ok(inventory) =
+        crate::cache_lib::target_inventory::TargetInventory::open_best_effort(targets_db)
+    else {
+        return 0;
+    };
+    let Ok(entries) = inventory.list_private_roots() else {
+        return 0;
+    };
+    let mut live_same_vol = 0usize;
+    for entry in entries {
+        if !seen_roots.insert(entry.root_path.clone()) {
+            continue;
+        }
+        if my_vol.is_some()
+            && soldr_platform::fs::volume::identity(&entry.root_path).as_deref() != my_vol
+        {
+            continue;
+        }
+        let sibling_paths = crate::core::SoldrPaths::with_root(entry.root_path);
+        if crate::daemon::lifecycle::claimed_process_live(&sibling_paths).is_some() {
+            live_same_vol = live_same_vol.saturating_add(1);
+        }
+    }
+    live_same_vol
+}
+
 /// Count live isolated `soldr` daemon roots sharing the same filesystem volume
 /// as `paths.root` by probing active route claims across known private roots
 /// (always >= 1).
 pub(super) fn count_active_volume_daemons(paths: &crate::core::SoldrPaths) -> usize {
     let my_vol = soldr_platform::fs::volume::identity(&paths.root);
-    let mut targets_paths = vec![crate::cache_lib::targets_db_path(paths)];
-    if let Ok(default_root) = crate::core::user_home_dir().map(|home| home.join(".soldr")) {
-        if default_root != paths.root {
+    let primary_targets_db = crate::cache_lib::targets_db_path(paths);
+    let home_targets_db = crate::core::user_home_dir()
+        .map(|home| home.join(".soldr"))
+        .ok()
+        .filter(|default_root| default_root != &paths.root)
+        .map(|default_root| {
             let home_paths = crate::core::SoldrPaths::with_root(default_root);
-            targets_paths.push(crate::cache_lib::targets_db_path(&home_paths));
-        }
-    }
+            crate::cache_lib::targets_db_path(&home_paths)
+        });
     let mut seen_roots = std::collections::HashSet::new();
     seen_roots.insert(paths.root.clone());
-    let mut live_same_vol = 0usize;
-    for targets_db in targets_paths {
-        if !targets_db.exists() {
-            continue;
-        }
-        let Ok(inventory) =
-            crate::cache_lib::target_inventory::TargetInventory::open_best_effort(&targets_db)
-        else {
-            continue;
-        };
-        let Ok(entries) = inventory.list_private_roots() else {
-            continue;
-        };
-        for entry in entries {
-            if !seen_roots.insert(entry.root_path.clone()) {
-                continue;
-            }
-            if my_vol.is_some() && soldr_platform::fs::volume::identity(&entry.root_path) != my_vol
-            {
-                continue;
-            }
-            let sibling_paths = crate::core::SoldrPaths::with_root(entry.root_path);
-            if crate::daemon::lifecycle::claimed_process_live(&sibling_paths).is_some() {
-                live_same_vol = live_same_vol.saturating_add(1);
-            }
-        }
+    let mut live_same_vol =
+        count_live_roots_in_inventory(&primary_targets_db, my_vol.as_deref(), &mut seen_roots);
+    if let Some(home_db) = home_targets_db.as_deref() {
+        live_same_vol = live_same_vol.saturating_add(count_live_roots_in_inventory(
+            home_db,
+            my_vol.as_deref(),
+            &mut seen_roots,
+        ));
     }
     live_same_vol.saturating_add(1)
 }

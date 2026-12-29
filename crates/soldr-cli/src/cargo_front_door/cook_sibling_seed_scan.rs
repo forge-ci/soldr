@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use super::PathAliases;
 
@@ -516,26 +516,4 @@ pub(crate) fn json_escape_str(s: &str) -> String {
 
 fn dep_info_escape_path(s: &str) -> String {
     s.replace(' ', "\\ ")
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "path component normalization"
-)]
-pub(crate) fn lexically_normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| lexically_normalize_path(path))
 }

@@ -31,9 +31,19 @@ pub(crate) struct ToolchainPlan {
     pub(crate) archiver: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum PlatformPlanKind {
+    WindowsSdk,
+    AppleSdk,
+    GnuLinuxSysroot,
+    MuslLinuxSysroot,
+    MingwSysroot,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct PlatformPlan {
-    pub(crate) kind: &'static str,
+    pub(crate) kind: PlatformPlanKind,
     pub(crate) provider: &'static str,
     pub(crate) identity: String,
     pub(crate) root_env: Option<&'static str>,
@@ -72,7 +82,7 @@ pub(super) fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, Sol
                     archiver: "llvm-lib",
                 },
                 PlatformPlan {
-                    kind: "windows-sdk",
+                    kind: PlatformPlanKind::WindowsSdk,
                     provider: "soldr-toolchain",
                     identity: format!("windows-msvc/{target}"),
                     root_env: Some(EnvKey::XwinCacheDir.name()),
@@ -109,7 +119,7 @@ pub(super) fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, Sol
                     archiver: "llvm-ar",
                 },
                 PlatformPlan {
-                    kind: "apple-sdk",
+                    kind: PlatformPlanKind::AppleSdk,
                     provider: "soldr-toolchain",
                     identity: format!("apple-darwin/{target}"),
                     root_env: Some(EnvKey::Sdkroot.name()),
@@ -146,7 +156,7 @@ pub(super) fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, Sol
                     archiver: "managed ar",
                 },
                 PlatformPlan {
-                    kind: "gnu-linux-sysroot",
+                    kind: PlatformPlanKind::GnuLinuxSysroot,
                     provider: "soldr-toolchain",
                     identity: format!(
                         "gnu-linux-toolchain/{}/{target}",
@@ -174,7 +184,7 @@ pub(super) fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, Sol
                     archiver: "managed ar",
                 },
                 PlatformPlan {
-                    kind: "musl-linux-sysroot",
+                    kind: PlatformPlanKind::MuslLinuxSysroot,
                     provider: "soldr-toolchain",
                     identity: format!(
                         "musl-linux-toolchain/{}/{target}",
@@ -202,7 +212,7 @@ pub(super) fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, Sol
                     archiver: "ar",
                 },
                 PlatformPlan {
-                    kind: "mingw-sysroot",
+                    kind: PlatformPlanKind::MingwSysroot,
                     provider: "soldr-toolchain",
                     identity: format!("windows-gnu/{target}"),
                     root_env: Some("MINGW_W64_GCC_ROOT"),

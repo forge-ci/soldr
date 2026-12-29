@@ -56,7 +56,7 @@ fn fd_is_btrfs(fd: std::os::fd::RawFd) -> bool {
     }
     // SAFETY: `fstatfs` returned 0 so `stat` is initialized.
     let stat = unsafe { stat.assume_init() };
-    (stat.f_type as u64) == BTRFS_SUPER_MAGIC
+    u64::try_from(stat.f_type).is_ok_and(|magic| magic == BTRFS_SUPER_MAGIC)
 }
 
 pub(crate) fn is_btrfs_path(path: &Path) -> bool {

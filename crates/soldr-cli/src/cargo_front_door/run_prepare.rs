@@ -548,6 +548,11 @@ fn build_child_cargo_command(spec: &ChildCargoSpec<'_>) -> Result<BuiltChildCarg
     if spec.dylint_plan.is_some() {
         if !spec.dylint_dependency_cook {
             crate::dylint_library_cache::propagate_building_libraries_env(&mut command, args, true);
+            if crate::dylint_library_cache::is_nested_library_build_with_scope(args, true) {
+                crate::dylint_library_cache::scrub_target_toolchain_env_for_library_build(
+                    &mut command,
+                );
+            }
         }
         if let Ok(paths) = SoldrPaths::new() {
             let caller_home = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home;

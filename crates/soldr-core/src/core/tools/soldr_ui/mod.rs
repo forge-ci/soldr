@@ -6,7 +6,7 @@
 
 mod manifest;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::core::tools::async_transport::{
     execute_command_async, AsyncCommandOutcome, AsyncCommandPolicy, CancellationToken, OutputLimits,
 };
 use crate::core::tools::ToolManifest as _;
-use crate::core::SoldrError;
+use crate::core::{NormalizedPath, SoldrError};
 
 pub use manifest::SoldrUiRequest;
 use manifest::{validate_executable, SoldrUiManifest};
@@ -25,7 +25,7 @@ pub const DEFAULT_UI_COMMAND_DEADLINE: Duration = Duration::from_secs(35);
 /// Typed async client for `soldr-ui`'s bounded `soldr` subprocess calls.
 #[derive(Debug, Clone)]
 pub struct SoldrUiTool {
-    executable: PathBuf,
+    executable: NormalizedPath,
     deadline: Duration,
     output_limits: OutputLimits,
     cancellation: Option<CancellationToken>,
@@ -33,11 +33,11 @@ pub struct SoldrUiTool {
 
 impl SoldrUiTool {
     /// Construct a `SoldrUiTool` bound to the canonical `soldr` executable path.
-    pub fn new(executable: impl Into<PathBuf>) -> Result<Self, SoldrError> {
-        let executable = executable.into();
-        validate_executable(&executable)?;
+    pub fn new(executable: impl AsRef<Path>) -> Result<Self, SoldrError> {
+        let raw = executable.as_ref();
+        validate_executable(raw)?;
         Ok(Self {
-            executable,
+            executable: NormalizedPath::new(raw),
             deadline: DEFAULT_UI_COMMAND_DEADLINE,
             output_limits: OutputLimits::default(),
             cancellation: None,
@@ -100,6 +100,8 @@ impl SoldrUiTool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::core::tools::async_transport::{CleanupState, TerminationReason};
 

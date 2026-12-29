@@ -574,7 +574,9 @@ fn detect_workspace_pyo3(
     } else {
         None
     };
-    let manifest_path = soldr_core::cargo_args::CargoInvocation::parse(args).manifest_path;
+    let manifest_path = soldr_core::cargo_args::CargoInvocation::parse(args)
+        .manifest_path
+        .map(crate::core::NormalizedPath::from);
     let mut command =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),

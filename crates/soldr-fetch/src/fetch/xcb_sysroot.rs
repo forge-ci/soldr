@@ -14,10 +14,10 @@
 //! `libXdmcp` 1.1.5, built inside manylinux2014 so every symbol retains the
 //! glibc 2.17 floor).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::syslib_common::{ensure_bundle, CatalogueBundle, CatalogueSlug, SyslibKind};
-use crate::core::{SoldrError, SoldrPaths};
+use super::syslib_common::{ensure_bundle_normalized, CatalogueBundle, CatalogueSlug, SyslibKind};
+use crate::core::{NormalizedPath, SoldrError, SoldrPaths};
 
 pub const MANAGED_XCB_VERSION: &str = "1.17.0";
 
@@ -34,11 +34,11 @@ pub fn asset_url_for(version: &str, slug: &str) -> String {
 pub async fn ensure_xcb_sysroot(
     paths: &SoldrPaths,
     target_triple: &str,
-) -> Result<PathBuf, SoldrError> {
+) -> Result<NormalizedPath, SoldrError> {
     let slug = SyslibKind::Xcb
         .slug_for_triple(target_triple)
         .ok_or_else(|| SyslibKind::Xcb.unsupported_platform_error("target", target_triple))?;
-    ensure_bundle(
+    ensure_bundle_normalized(
         paths,
         CatalogueBundle::new(SyslibKind::Xcb, MANAGED_XCB_VERSION, slug),
     )

@@ -291,7 +291,7 @@ fn build_canonical_metadata_command(
             crate::core::tools::cargo::MetadataRequest {
                 no_deps: true,
                 offline: offline_policy,
-                manifest_path: Some(manifest.to_path_buf()),
+                manifest_path: Some(crate::core::NormalizedPath::new(manifest)),
                 config_overrides,
                 ..crate::core::tools::cargo::MetadataRequest::default()
             },

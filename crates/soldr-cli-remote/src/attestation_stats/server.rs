@@ -125,6 +125,10 @@ fn retain_recent_records(state: Arc<Server>) {
             interval.tick().await;
             let state = Arc::clone(&state);
             let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                // `Server::with_db` reuses the persistent `WalBoundedConn`
+                // opened once in `run()` and only reopens lazily on error
+                // (soldr#5833).
+                #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
                 state.with_db(|db| prune_bounded(db, unix_ms()))
             })
             .await;

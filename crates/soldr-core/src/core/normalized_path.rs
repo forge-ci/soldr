@@ -105,6 +105,45 @@ impl NormalizedPath {
         Self::new(self.path.join(segment))
     }
 
+    /// Canonicalize `path` on disk when possible, falling back to lexical
+    /// normalization when the path does not exist or cannot be canonicalized.
+    #[must_use]
+    pub fn canonicalize_or_new(path: impl AsRef<Path>) -> Self {
+        let raw = path.as_ref();
+        match std::fs::canonicalize(raw) {
+            Ok(canonical) => Self::new(canonical),
+            Err(_) => Self::new(raw),
+        }
+    }
+
+    /// Canonicalize `path` on disk, returning an I/O error if it fails.
+    pub fn try_canonicalize(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        std::fs::canonicalize(path).map(Self::new)
+    }
+
+    /// Read a symbolic link target as a [`NormalizedPath`].
+    pub fn read_link(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        std::fs::read_link(path).map(Self::new)
+    }
+
+    /// Return the current working directory as a [`NormalizedPath`].
+    pub fn current_dir() -> std::io::Result<Self> {
+        std::env::current_dir().map(Self::new)
+    }
+
+    /// Strip `base` prefix from this normalized path.
+    pub fn strip_prefix(
+        &self,
+        base: impl AsRef<Path>,
+    ) -> Result<Self, std::path::StripPrefixError> {
+        self.path.strip_prefix(base).map(Self::new)
+    }
+
+    /// Return the current user's home directory as a [`NormalizedPath`].
+    pub fn user_home_dir() -> Result<Self, crate::core::SoldrError> {
+        crate::core::user_home_dir().map(Self::from)
+    }
+
     /// Derive a strictly validated [`WorkspaceRelPath`] relative to `root`.
     pub fn relative_to(&self, root: &WorkspaceRoot) -> Result<WorkspaceRelPath, ValidationError> {
         root.relative_path(&self.path)

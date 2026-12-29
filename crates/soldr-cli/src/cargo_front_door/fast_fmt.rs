@@ -245,6 +245,7 @@ fn run_edition_check(
             .chunks(chunk_size)
             .map(|chunk| {
                 scope.spawn(move || -> Result<i32, SoldrError> {
+                    let chunk_paths: Vec<&Path> = chunk.iter().map(PathBuf::as_path).collect();
                     let mut command = crate::core::tools::rustfmt::RustfmtTool::with_options(
                         crate::core::tools::rustfmt::RustfmtOptions {
                             executable: crate::core::tools::rustfmt::RustfmtExecutable::Path(
@@ -257,7 +258,7 @@ fn run_edition_check(
                     .plan_command(
                         crate::core::tools::rustfmt::RustfmtRequest::CheckFiles {
                             flags: check_flags,
-                            files: chunk,
+                            files: &chunk_paths,
                         },
                     );
                     crate::binaries::apply_resolved_toolchain_homes(&mut command, rustfmt);

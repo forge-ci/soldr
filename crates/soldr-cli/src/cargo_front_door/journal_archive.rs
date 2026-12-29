@@ -108,7 +108,7 @@ fn count_complete_session_compile_journal_tail_entries(
     }
     let mut count = 0_u64;
     for (slice_path, offset) in slices {
-        let Ok(mut file) = std::fs::File::open(&slice_path) else {
+        let Ok(mut file) = std::fs::File::open(slice_path.as_path()) else {
             continue;
         };
         if file.seek(SeekFrom::Start(offset)).is_err() {
@@ -145,12 +145,12 @@ fn count_complete_session_compile_journal_tail_entries(
 /// Resolve the ordered `(path, start_offset)` slices covering `[start_offset..EOF]`
 /// across zccache's 50 MiB global journal rotation (`compile_journal.jsonl.<ts>`
 /// or `compile_journal.jsonl.1`, soldr#5768 T6-3).
-fn journal_tail_slices(source: &Path, start_offset: u64) -> Vec<(PathBuf, u64)> {
+fn journal_tail_slices(source: &Path, start_offset: u64) -> Vec<(crate::core::NormalizedPath, u64)> {
     let current_len = std::fs::metadata(source).map(|m| m.len()).ok();
     if let Some(len) = current_len {
         if len >= start_offset {
             return if len > start_offset {
-                vec![(source.to_path_buf(), start_offset)]
+                vec![(crate::core::NormalizedPath::new(source), start_offset)]
             } else {
                 Vec::new()
             };
@@ -162,25 +162,30 @@ fn journal_tail_slices(source: &Path, start_offset: u64) -> Vec<(PathBuf, u64)> 
     if let (Some(parent), Some(base_name)) =
         (source.parent(), source.file_name().and_then(|n| n.to_str()))
     {
+        let parent_norm = crate::core::NormalizedPath::new(parent);
         let prefix = format!("{base_name}.");
-        let mut rotated: Vec<(std::time::SystemTime, String, PathBuf, u64)> =
-            std::fs::read_dir(parent)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().to_str()?.to_string();
-                    if !name.starts_with(&prefix) {
-                        return None;
-                    }
-                    let meta = entry.metadata().ok()?;
-                    if !meta.is_file() {
-                        return None;
-                    }
-                    let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
-                    Some((mtime, name, entry.path(), meta.len()))
-                })
-                .collect();
+        let mut rotated: Vec<(
+            std::time::SystemTime,
+            String,
+            crate::core::NormalizedPath,
+            u64,
+        )> = std::fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_string();
+                if !name.starts_with(&prefix) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                Some((mtime, name.clone(), parent_norm.join(&name), meta.len()))
+            })
+            .collect();
         rotated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if let Some(start_idx) = rotated
             .iter()
@@ -195,7 +200,7 @@ fn journal_tail_slices(source: &Path, start_offset: u64) -> Vec<(PathBuf, u64)> 
         }
     }
     if current_len.is_some_and(|len| len > 0) {
-        slices.push((source.to_path_buf(), 0));
+        slices.push((crate::core::NormalizedPath::new(source), 0));
     }
     slices
 }
@@ -310,13 +315,13 @@ fn archive_session_compile_journal_tail(
     }
 
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    let dest = archive_dir.join(file_name);
+    let dest = crate::core::NormalizedPath::new(archive_dir).join(file_name);
     let mut writer: Option<std::io::BufWriter<std::fs::File>> = None;
     let mut wrote_any = false;
     let total_slices = slices.len();
 
     for (slice_idx, (slice_path, offset)) in slices.into_iter().enumerate() {
-        let Ok(mut file) = std::fs::File::open(&slice_path) else {
+        let Ok(mut file) = std::fs::File::open(slice_path.as_path()) else {
             continue;
         };
         if file.seek(SeekFrom::Start(offset)).is_err() {
@@ -371,7 +376,7 @@ fn archive_session_compile_journal_tail(
     if let Some(mut out) = writer {
         let _ = out.flush();
     }
-    let archived = wrote_any.then(|| dest.display().to_string());
+    let archived = wrote_any.then(|| dest.as_path().display().to_string());
     (archived, sorted_miss_reasons(counts))
 }
 

@@ -218,7 +218,12 @@ fn render_metadata(cmd: &mut Command, req: &MetadataRequest) {
         }
     }
     push_offline(cmd, req.offline);
-    push_manifest_path(cmd, req.manifest_path.as_deref());
+    push_manifest_path(
+        cmd,
+        req.manifest_path
+            .as_ref()
+            .map(crate::core::NormalizedPath::as_path),
+    );
     for platform in &req.filter_platforms {
         if !platform.is_empty() {
             cmd.args(["--filter-platform", platform.as_str()]);
@@ -415,7 +420,7 @@ mod tests {
             format: MetadataFormat::V1,
             no_deps: true,
             offline: OfflinePolicy::OfflineLocked,
-            manifest_path: Some(std::path::PathBuf::from("/repo/Cargo.toml")),
+            manifest_path: Some(crate::core::NormalizedPath::new("/repo/Cargo.toml")),
             filter_platforms: vec!["aarch64-unknown-linux-gnu".into()],
             features: FeatureSelection {
                 all_features: false,
@@ -744,7 +749,7 @@ mod tests {
             ..CargoOptions::default()
         });
         let cmd = manifest.render(CargoRequest::Metadata(MetadataRequest {
-            manifest_path: Some(std::path::PathBuf::from(
+            manifest_path: Some(crate::core::NormalizedPath::new(
                 "/tmp/ws with spaces/-member/Cargo.toml",
             )),
             config_overrides: vec![CargoConfigOverride::parse("/tmp/cfg dir/extra.toml").unwrap()],

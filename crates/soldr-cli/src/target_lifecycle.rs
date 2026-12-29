@@ -439,6 +439,12 @@ pub(crate) async fn prepare_cargo_invocation(
     if !cargo_operation_requires_prep(&args) {
         return Ok(args);
     }
+    if crate::dylint_library_cache::is_nested_library_build(&args) {
+        // Dylint lint libraries are host-native `rustc_private` cdylibs linked
+        // via `dylint-link` -> system `cc`; never inject catalogue target
+        // sysroot / `-C link-self-contained=no` flags into them.
+        return Ok(args);
+    }
     let dylint = crate::cargo_front_door::first_cargo_subcommand(&args) == Some("dylint")
         || crate::dylint_toolchain::active_scope_channel().is_some();
     let workspace_dir = workspace_dir_for_cargo_args(&args);

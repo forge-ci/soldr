@@ -8,13 +8,13 @@
 
 mod manifest;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
 use crate::core::tools::async_transport::{AsyncCommandPolicy, CancellationToken, OutputLimits};
 use crate::core::tools::ToolManifest as _;
-use crate::core::SoldrError;
+use crate::core::{NormalizedPath, SoldrError};
 
 use manifest::{validate_path, PerfManifest, PerfRequest};
 pub use manifest::{PerfRecordSpec, PerfScriptSpec};
@@ -24,7 +24,7 @@ const DEFAULT_PERF_TIMEOUT: Duration = Duration::from_secs(5);
 /// Typed client for Linux `perf record` and `perf script`.
 #[derive(Debug, Clone)]
 pub struct PerfTool {
-    perf_bin: PathBuf,
+    perf_bin: NormalizedPath,
     deadline: Duration,
     output_limits: OutputLimits,
     cancellation: Option<CancellationToken>,
@@ -32,11 +32,11 @@ pub struct PerfTool {
 
 impl PerfTool {
     /// Construct a `PerfTool` targeting `perf_bin`.
-    pub fn new(perf_bin: impl Into<PathBuf>) -> Result<Self, SoldrError> {
-        let perf_bin = perf_bin.into();
-        validate_path("perf binary path", &perf_bin)?;
+    pub fn new(perf_bin: impl AsRef<Path>) -> Result<Self, SoldrError> {
+        let raw = perf_bin.as_ref();
+        validate_path("perf binary path", raw)?;
         Ok(Self {
-            perf_bin,
+            perf_bin: NormalizedPath::new(raw),
             deadline: DEFAULT_PERF_TIMEOUT,
             output_limits: OutputLimits::default(),
             cancellation: None,

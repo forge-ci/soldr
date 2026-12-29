@@ -606,4 +606,3 @@ crates/soldr-platform/src/platform_win/host/user.rs
 crates/soldr-platform/src/platform_win/ipc/endpoint.rs
 crates/soldr-platform/src/platform_win/process/inspect.rs
 crates/soldr-ui/src/lib.rs
-crates/soldr-ui/src/process.rs

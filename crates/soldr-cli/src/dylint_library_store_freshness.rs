@@ -329,13 +329,13 @@ impl PendingFreshnessStamp {
             return false;
         }
         let marker_path = digest_marker_path(&self.target_dir, &self.pkg_name);
-        if std::fs::read_to_string(&marker_path)
+        if std::fs::read_to_string(marker_path.as_path())
             .ok()
             .is_some_and(|recorded| recorded.trim() == self.digest)
         {
             return true;
         }
-        write_digest_marker(&self.target_dir, &marker_path, &self.digest).is_ok()
+        write_digest_marker(&self.target_dir, marker_path.as_path(), &self.digest).is_ok()
     }
 }
 

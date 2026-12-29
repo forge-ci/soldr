@@ -706,8 +706,9 @@ fn resolve_dest_target_root_honors_cli_target_dir_over_manifest_default() {
         super::super::cook_sibling_seed_build_dir::resolve_dest_target_root_with_inputs(
             &manifest_dir,
             &split_inputs,
-        ),
-        custom_target
+        )
+        .as_path(),
+        custom_target.as_path()
     );
     let eq_inputs = crate::core::cargo_target_dir::CargoTargetDirInputs {
         cwd: manifest_dir.clone(),
@@ -723,8 +724,9 @@ fn resolve_dest_target_root_honors_cli_target_dir_over_manifest_default() {
         super::super::cook_sibling_seed_build_dir::resolve_dest_target_root_with_inputs(
             &manifest_dir,
             &eq_inputs,
-        ),
-        custom_target
+        )
+        .as_path(),
+        custom_target.as_path()
     );
 }
 
@@ -1384,7 +1386,10 @@ fn mat06_workspace_root_resolution_and_symlink_target_rewrite() {
         "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    assert_eq!(resolve_workspace_root_from_manifest(&member_manifest), ws);
+    assert_eq!(
+        resolve_workspace_root_from_manifest(&member_manifest).as_path(),
+        ws.as_path()
+    );
 
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/s-1.0.0/src/lib.rs");

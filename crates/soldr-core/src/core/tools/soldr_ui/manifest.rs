@@ -5,12 +5,14 @@
 //! `render` is pure and side-effect-free.
 
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use crate::core::tools::ToolManifest;
-use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand, SoldrError};
+use crate::core::{
+    ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand, NormalizedPath, SoldrError,
+};
 
 /// Closed set of `soldr` CLI invocations allowed from `soldr-ui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,12 +59,12 @@ impl SoldrUiRequest {
 }
 
 pub(super) struct SoldrUiManifest {
-    executable: PathBuf,
+    executable: NormalizedPath,
     deadline: Duration,
 }
 
 impl SoldrUiManifest {
-    pub(super) fn new(executable: PathBuf, deadline: Duration) -> Self {
+    pub(super) fn new(executable: NormalizedPath, deadline: Duration) -> Self {
         Self {
             executable,
             deadline,
@@ -82,7 +84,8 @@ impl ToolManifest for SoldrUiManifest {
     }
 
     fn render(&self, request: SoldrUiRequest) -> Command {
-        let mut cmd = ManagedCommand::new(&self.executable, ChildEnvPolicy::Probe).into_command();
+        let mut cmd =
+            ManagedCommand::new(self.executable.as_path(), ChildEnvPolicy::Probe).into_command();
         cmd.env_key(EnvKey::SoldrInternalUiCommand, "1");
         match request {
             SoldrUiRequest::StatusJson => {
@@ -171,7 +174,7 @@ mod tests {
 
     #[test]
     fn golden_render_every_soldr_ui_request_and_probe_env_policy() {
-        let exe = PathBuf::from("/Applications/Soldr App/bin/soldr");
+        let exe = NormalizedPath::new("/Applications/Soldr App/bin/soldr");
         let manifest = SoldrUiManifest::new(exe.clone(), Duration::from_secs(35));
         let limit = NonZeroU32::new(5).expect("non-zero");
         let cases: &[(SoldrUiRequest, &[&str], &str)] = &[
@@ -242,7 +245,7 @@ mod tests {
 
         for (req, expected_args, expected_label) in cases {
             let cmd = manifest.render(*req);
-            assert_eq!(cmd.get_program(), exe.as_os_str());
+            assert_eq!(cmd.get_program(), exe.as_path().as_os_str());
             assert_eq!(args_of(&cmd), *expected_args);
             assert_eq!(req.display_label(), *expected_label);
             let envs = env_map(&cmd);

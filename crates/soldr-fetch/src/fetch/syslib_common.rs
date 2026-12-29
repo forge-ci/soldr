@@ -619,6 +619,16 @@ pub async fn ensure_bundle(
     .await
 }
 
+/// Typed [`ensure_bundle`] returning a [`crate::core::NormalizedPath`].
+pub async fn ensure_bundle_normalized(
+    paths: &SoldrPaths,
+    bundle: CatalogueBundle<'_>,
+) -> Result<crate::core::NormalizedPath, SoldrError> {
+    ensure_bundle(paths, bundle)
+        .await
+        .map(crate::core::NormalizedPath::from)
+}
+
 /// Materialize a syslib bundle on disk and return the sysroot root.
 ///
 /// Compatibility wrapper over [`ensure_bundle`] that classifies `lib` through

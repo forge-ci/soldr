@@ -683,6 +683,14 @@ impl StageCommandFactory {
                 // Publish the stamped copy even on a cache hit with no link step.
                 command.env_key(crate::core::EnvKey::DylintBuildingLibraries, "1");
             }
+            if stage.name.starts_with("dylint-library-") || stage.name.starts_with("dylint-test-") {
+                // Isolate host lint-library builds and UI tests from any outer
+                // target-lifecycle `CARGO_TARGET_*_RUSTFLAGS` / catalogue
+                // sysroot env so `dylint-link` links against the host toolchain.
+                crate::dylint_library_cache::scrub_target_toolchain_env_for_library_build(
+                    &mut command,
+                );
+            }
             // UI tests run via lightweight compiletest_rs against the prebuilt
             // `dylint-library` cdylib when available (soldr#5466).
             if stage.name.starts_with("dylint-test-") {

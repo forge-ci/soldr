@@ -151,8 +151,8 @@ pub use scope::{
 pub use storage_kind::{SoldrStorageKind, StorageAccountingEntry};
 pub use target_triple::{Arch, Env, Os, TargetTriple, CANONICAL_TARGET_TRIPLES};
 pub use temp::{
-    ensure_temp_root, ensure_temp_root_for, replace_file_with_dir, temp_root, temp_root_for,
-    SOLDR_TMPDIR_ENV_VAR,
+    ensure_temp_root, ensure_temp_root_for, ensure_temp_root_normalized, replace_file_with_dir,
+    temp_root, temp_root_for, SOLDR_TMPDIR_ENV_VAR,
 };
 pub use toolchain_channel::{ToolchainChannel, ToolchainChannelError};
 pub use toolchain_channels::{

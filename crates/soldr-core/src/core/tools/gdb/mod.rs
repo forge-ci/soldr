@@ -4,13 +4,13 @@
 
 mod manifest;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
 use crate::core::tools::async_transport::{AsyncCommandPolicy, CancellationToken, OutputLimits};
 use crate::core::tools::ToolManifest as _;
-use crate::core::SoldrError;
+use crate::core::{NormalizedPath, SoldrError};
 
 pub use manifest::GdbBatchBacktraceSpec;
 use manifest::{validate_binary_path, GdbManifest, GdbRequest};
@@ -20,7 +20,7 @@ const DEFAULT_GDB_TIMEOUT: Duration = Duration::from_secs(12);
 /// Typed client for non-interactive `gdb` batch backtrace dumps.
 #[derive(Debug, Clone)]
 pub struct GdbTool {
-    gdb_bin: PathBuf,
+    gdb_bin: NormalizedPath,
     deadline: Duration,
     output_limits: OutputLimits,
     cancellation: Option<CancellationToken>,
@@ -28,11 +28,11 @@ pub struct GdbTool {
 
 impl GdbTool {
     /// Construct a `GdbTool` targeting `gdb_bin`.
-    pub fn new(gdb_bin: impl Into<PathBuf>) -> Result<Self, SoldrError> {
-        let gdb_bin = gdb_bin.into();
-        validate_binary_path(&gdb_bin)?;
+    pub fn new(gdb_bin: impl AsRef<Path>) -> Result<Self, SoldrError> {
+        let raw = gdb_bin.as_ref();
+        validate_binary_path(raw)?;
         Ok(Self {
-            gdb_bin,
+            gdb_bin: NormalizedPath::new(raw),
             deadline: DEFAULT_GDB_TIMEOUT,
             output_limits: OutputLimits::default(),
             cancellation: None,
