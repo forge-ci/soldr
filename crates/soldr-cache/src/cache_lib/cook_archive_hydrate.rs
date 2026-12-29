@@ -435,26 +435,14 @@ pub(super) enum PlaceOutcome {
 }
 
 pub(super) fn place_temp_no_clobber(tmp_path: &Path, dst: &Path) -> io::Result<PlaceOutcome> {
-    match fs::hard_link(tmp_path, dst) {
-        Ok(()) => {
-            let _ = fs::remove_file(tmp_path);
-            Ok(PlaceOutcome::Placed)
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(PlaceOutcome::AlreadyExisted),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            if fs::symlink_metadata(dst).is_ok() {
-                return Ok(PlaceOutcome::AlreadyExisted);
-            }
-            fs::rename(tmp_path, dst)?;
-            Ok(PlaceOutcome::Placed)
-        }
-        Err(err) => Err(err),
+    // soldr#4382: never call `hard_link` into a Cargo `target/` tree; callers
+    // hold the destination hydrate lock, so checking `symlink_metadata(dst)`
+    // before atomic `rename(2)` preserves `nlink == 1` unconditionally.
+    if fs::symlink_metadata(dst).is_ok() {
+        return Ok(PlaceOutcome::AlreadyExisted);
     }
+    fs::rename(tmp_path, dst)?;
+    Ok(PlaceOutcome::Placed)
 }
 
 pub(super) fn unique_sibling_temp(dst: &Path, tag: &str) -> TempFileGuard {
