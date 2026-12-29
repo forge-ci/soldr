@@ -195,32 +195,45 @@ pub fn value() -> u32 {
 "#,
     );
     // A dependent of the include-only crate: it misses whenever gen-dep's
-    // rlib differs between worktrees.
+    // rlib differs between worktrees. Needs no build script of its own.
     write_vendored_with(
         vendor,
         "gen-user",
         "pub fn doubled() -> u32 {\n    gen_dep::value() * 2\n}\n",
         "\n[dependencies]\ngen-dep = \"0.1.0\"\n",
+        false,
     );
 }
 
 fn write_vendored(vendor: &Path, name: &str, lib: &str) {
-    write_vendored_with(vendor, name, lib, "");
+    write_vendored_with(vendor, name, lib, "", true);
 }
 
-fn write_vendored_with(vendor: &Path, name: &str, lib: &str, dependencies: &str) {
+fn write_vendored_with(
+    vendor: &Path,
+    name: &str,
+    lib: &str,
+    dependencies: &str,
+    with_build_script: bool,
+) {
     let dir = vendor.join(name);
     fs::create_dir_all(dir.join("src")).expect("create vendored src");
+    let build_field = if with_build_script {
+        "build = \"build.rs\"\n"
+    } else {
+        ""
+    };
     fs::write(
         dir.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n{dependencies}"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{build_field}{dependencies}"
         ),
     )
     .expect("write vendored manifest");
-    fs::write(
-        dir.join("build.rs"),
-        r#"fn main() {
+    if with_build_script {
+        fs::write(
+            dir.join("build.rs"),
+            r#"fn main() {
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     std::fs::write(
         std::path::Path::new(&out).join("generated.rs"),
@@ -230,8 +243,9 @@ fn write_vendored_with(vendor: &Path, name: &str, lib: &str, dependencies: &str)
     println!("cargo:rerun-if-changed=build.rs");
 }
 "#,
-    )
-    .expect("write vendored build.rs");
+        )
+        .expect("write vendored build.rs");
+    }
     fs::write(dir.join("src").join("lib.rs"), lib).expect("write vendored lib.rs");
     fs::write(dir.join(".cargo-checksum.json"), CHECKSUM).expect("write checksum");
 }
@@ -248,6 +262,14 @@ fn write_app(repo: &Path, vendor: &Path) {
 name = "out_dir_app"
 version = "0.1.0"
 edition = "2021"
+
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.dev.build-override]
+debug = false
+incremental = false
 
 [dependencies]
 gen-dep = "0.1.0"
@@ -284,6 +306,13 @@ pub(crate) fn soldr_cargo_check(
         .args(["cargo", "check", "--offline"])
         .current_dir(worktree)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_dir)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            cache_dir.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
         .env_key(soldr_cli::core::EnvKey::Home, home)
         .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         // Keep the caller's toolchain; the isolated home has no rustup state.
@@ -545,7 +574,8 @@ impl RegistryHomeFixture {
         fs::write(
             app.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{}",
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [profile.dev]\ndebug = false\nincremental = false\n{}",
                 if registry.is_some() {
                     "\n[dependencies]\ndep = \"1.0.0\"\n"
                 } else {
@@ -575,6 +605,11 @@ impl RegistryHomeFixture {
             .current_dir(&app)
             .env_key(soldr_cli::core::EnvKey::Path, path)
             .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.state)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrToolchainStore,
+                self.state.join("toolchain-store"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
             .env_key(soldr_cli::core::EnvKey::Home, &self.home)
             .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home)
             .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")

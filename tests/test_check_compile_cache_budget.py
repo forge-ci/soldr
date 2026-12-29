@@ -33,10 +33,14 @@ _MOD = _load_budget_module()
 BudgetMode = _MOD.BudgetMode
 BudgetReason = _MOD.BudgetReason
 BudgetStatus = _MOD.BudgetStatus
+CacheExemptionReason = _MOD.CacheExemptionReason
+CacheWarmthState = _MOD.CacheWarmthState
 CompileBudgetPolicy = _MOD.CompileBudgetPolicy
 CompileCacheSnapshot = _MOD.CompileCacheSnapshot
+derive_cache_warmth = _MOD.derive_cache_warmth
 evaluate_compile_cache_budget = _MOD.evaluate_compile_cache_budget
 format_verdict_console = _MOD.format_verdict_console
+format_verdict_json = _MOD.format_verdict_json
 format_verdict_markdown = _MOD.format_verdict_markdown
 parse_cli_args = _MOD.parse_cli_args
 parse_compile_cache_snapshot = _MOD.parse_compile_cache_snapshot
@@ -113,38 +117,61 @@ def test_job_160834942598_regression_warns_non_fatally_in_report_only_mode() -> 
     assert "::warning title=Compile Cache Budget::" in console
 
 
-def test_warm_under_60s_and_98_pct_hit_rate_passes_in_enforce_mode() -> None:
-    """Healthy warm Linux x64 snapshot (<60s wall, 98% hit rate, aligned plugin) passes."""
-    snapshot = CompileCacheSnapshot(
+def test_warm_under_60s_and_99_pct_hit_rate_passes_in_enforce_mode() -> None:
+    """soldr#5748: >= 99.0% (990/10) passes in ENFORCE mode while 98.9% (989/11) fails."""
+    passing = CompileCacheSnapshot(
         build_soldr_wall_seconds=16.0,
         nextest_compile_wall_seconds=26.5,
-        third_party_hits=784,
-        third_party_misses=16,
+        third_party_hits=990,
+        third_party_misses=10,
         context_not_found_count=12,
         bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
         source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
         mode=BudgetMode.ENFORCE,
+        cache_warmth=CacheWarmthState.WARM_NODE_SLOT,
     )
-    verdict = evaluate_compile_cache_budget(snapshot, CompileBudgetPolicy())
+    pass_verdict = evaluate_compile_cache_budget(passing, CompileBudgetPolicy())
 
-    assert verdict.status is BudgetStatus.PASS
-    assert verdict.exit_code == 0
-    assert verdict.reasons == (BudgetReason.OK,)
-    assert verdict.findings == ()
-    assert snapshot.third_party_hit_rate_pct == 98.0
-    assert snapshot.total_compile_wall_seconds == 42.5
+    assert pass_verdict.status is BudgetStatus.PASS
+    assert pass_verdict.exit_code == 0
+    assert pass_verdict.reasons == (BudgetReason.OK,)
+    assert pass_verdict.findings == ()
+    assert passing.third_party_hit_rate_pct == 99.0
+    assert passing.total_compile_wall_seconds == 42.5
+
+    failing = CompileCacheSnapshot(
+        build_soldr_wall_seconds=16.0,
+        nextest_compile_wall_seconds=26.5,
+        third_party_hits=989,
+        third_party_misses=11,
+        context_not_found_count=12,
+        bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+        source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+        mode=BudgetMode.ENFORCE,
+        cache_warmth=CacheWarmthState.WARM_NODE_SLOT,
+    )
+    fail_verdict = evaluate_compile_cache_budget(failing, CompileBudgetPolicy())
+    assert fail_verdict.status is BudgetStatus.FAIL
+    assert fail_verdict.exit_code == 1
+    assert fail_verdict.reasons == (BudgetReason.LOW_HIT_RATE,)
+    console = "\n".join(format_verdict_console(fail_verdict))
+    assert "::error title=Compile Cache Budget::" in console
+    assert "98.9%" in console
 
 
 def test_individual_violation_reasons_trigger_independently() -> None:
     """Each violation enum fires cleanly in isolation without false positives."""
     policy = CompileBudgetPolicy()
+    assert policy.min_third_party_hit_rate_pct == 99.0
+    assert policy.max_context_not_found == 25
+    assert policy.max_infra_errors == 0
 
     only_hit_rate = evaluate_compile_cache_budget(
         CompileCacheSnapshot(
             build_soldr_wall_seconds=15.0,
             nextest_compile_wall_seconds=20.0,
-            third_party_hits=90,
-            third_party_misses=10,
+            third_party_hits=989,
+            third_party_misses=11,
             context_not_found_count=10,
             bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
             source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
@@ -158,8 +185,8 @@ def test_individual_violation_reasons_trigger_independently() -> None:
         CompileCacheSnapshot(
             build_soldr_wall_seconds=35.0,
             nextest_compile_wall_seconds=30.0,
-            third_party_hits=980,
-            third_party_misses=20,
+            third_party_hits=990,
+            third_party_misses=10,
             context_not_found_count=5,
             bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
             source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
@@ -173,8 +200,8 @@ def test_individual_violation_reasons_trigger_independently() -> None:
         CompileCacheSnapshot(
             build_soldr_wall_seconds=15.0,
             nextest_compile_wall_seconds=20.0,
-            third_party_hits=980,
-            third_party_misses=20,
+            third_party_hits=990,
+            third_party_misses=10,
             context_not_found_count=5,
             bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
             source_plugin_sha256=SOURCE_PLUGIN_SHA,
@@ -188,9 +215,9 @@ def test_individual_violation_reasons_trigger_independently() -> None:
         CompileCacheSnapshot(
             build_soldr_wall_seconds=15.0,
             nextest_compile_wall_seconds=20.0,
-            third_party_hits=980,
-            third_party_misses=20,
-            context_not_found_count=51,
+            third_party_hits=990,
+            third_party_misses=10,
+            context_not_found_count=26,
             bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
             source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
             mode=BudgetMode.ENFORCE,
@@ -198,6 +225,25 @@ def test_individual_violation_reasons_trigger_independently() -> None:
         policy,
     )
     assert only_context_spike.reasons == (BudgetReason.CONTEXT_NOT_FOUND_SPIKE,)
+
+    only_infra_error = evaluate_compile_cache_budget(
+        CompileCacheSnapshot(
+            build_soldr_wall_seconds=15.0,
+            nextest_compile_wall_seconds=20.0,
+            third_party_hits=995,
+            third_party_misses=5,
+            context_not_found_count=5,
+            bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            mode=BudgetMode.ENFORCE,
+            infra_errors=1,
+            compiler_probe_errors=27,
+        ),
+        policy,
+    )
+    assert only_infra_error.status is BudgetStatus.FAIL
+    assert only_infra_error.exit_code == 1
+    assert only_infra_error.reasons == (BudgetReason.ZCCACHE_INFRA_ERROR,)
 
 
 def test_eager_parser_builds_snapshot_from_journal_json_and_logs(
@@ -371,3 +417,282 @@ def test_alignment_json_supplies_bootstrap_sha_without_masking_llvm(
     snap_llvm = parse_compile_cache_snapshot(cli_llvm).snapshot
     assert snap_llvm.bootstrap_plugin_sha256 is None
     assert snap_llvm.source_plugin_sha256 == SOURCE_PLUGIN_SHA
+
+
+def test_nextest_compile_parser_ignores_indented_stage3_mock_lines(
+    tmp_path: Path,
+) -> None:
+    """soldr#5748: indented Stage 3 mock line never clobbers or fakes Stage 2 timing."""
+    ci_test_log = tmp_path / "ci-test.log"
+    ci_test_log.write_text(
+        (
+            "soldr ci-test: stage `nextest-compile` completed in 164541 ms\n"
+            "    10.90 soldr ci-test: stage `nextest-compile` completed in 6 ms\n"
+        ),
+        encoding="utf-8",
+    )
+    cli = parse_cli_args(["--ci-test-log", str(ci_test_log)])
+    snap = parse_compile_cache_snapshot(cli).snapshot
+    assert snap.nextest_compile_wall_seconds == 164.541
+
+    # Indented mock line alone must NOT masquerade as Stage 2 timing.
+    mock_only_log = tmp_path / "mock-only.log"
+    mock_only_log.write_text(
+        "    10.90 soldr ci-test: stage `nextest-compile` completed in 6 ms\n",
+        encoding="utf-8",
+    )
+    cli_mock = parse_cli_args(["--ci-test-log", str(mock_only_log)])
+    snap_mock = parse_compile_cache_snapshot(cli_mock).snapshot
+    assert snap_mock.nextest_compile_wall_seconds is None
+
+    # Isolated --compile-stage-log takes precedence over combined --ci-test-log.
+    stage_log = tmp_path / "ci-test-compile.log"
+    stage_log.write_text(
+        "soldr ci-test: stage `nextest-compile` completed in 42500 ms\n",
+        encoding="utf-8",
+    )
+    cli_stage = parse_cli_args(
+        [
+            "--compile-stage-log",
+            str(stage_log),
+            "--ci-test-log",
+            str(ci_test_log),
+        ]
+    )
+    snap_stage = parse_compile_cache_snapshot(cli_stage).snapshot
+    assert snap_stage.nextest_compile_wall_seconds == 42.5
+
+
+def test_infra_errors_vs_compiler_probe_errors_and_warmth_exemptions(
+    tmp_path: Path,
+) -> None:
+    """soldr#5748: benign probes pass; infra_errors always fail; cold/diff exemptions warn explicitly."""
+    policy = CompileBudgetPolicy()
+
+    # 27 benign autocfg compiler probe errors (exit_code > 0) with 0 infra errors PASS.
+    probes_ok = evaluate_compile_cache_budget(
+        CompileCacheSnapshot(
+            build_soldr_wall_seconds=15.0,
+            nextest_compile_wall_seconds=20.0,
+            third_party_hits=990,
+            third_party_misses=10,
+            context_not_found_count=0,
+            bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            mode=BudgetMode.ENFORCE,
+            infra_errors=0,
+            compiler_probe_errors=27,
+            cache_warmth=CacheWarmthState.WARM_NODE_SLOT,
+        ),
+        policy,
+    )
+    assert probes_ok.status is BudgetStatus.PASS
+    assert probes_ok.exit_code == 0
+
+    # 50% hit rate on COLD_SEED_SLOT in ENFORCE mode downgrades to explicit WARN + exit 0.
+    cold_warn = evaluate_compile_cache_budget(
+        CompileCacheSnapshot(
+            build_soldr_wall_seconds=90.0,
+            nextest_compile_wall_seconds=120.0,
+            third_party_hits=500,
+            third_party_misses=500,
+            context_not_found_count=200,
+            bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            mode=BudgetMode.ENFORCE,
+            infra_errors=0,
+            compiler_probe_errors=27,
+            cache_warmth=CacheWarmthState.COLD_SEED_SLOT,
+        ),
+        policy,
+    )
+    assert cold_warn.status is BudgetStatus.WARN
+    assert cold_warn.exit_code == 0
+    assert cold_warn.exemption_reasons == (CacheExemptionReason.COLD_CACHE_SLOT,)
+    assert BudgetReason.LOW_HIT_RATE in cold_warn.reasons
+    cold_console = "\n".join(format_verdict_console(cold_warn))
+    assert "WARN" in cold_console
+    assert "cold_cache_slot" in cold_console
+    assert "::warning title=Compile Cache Budget::" in cold_console
+    assert "::error title=Compile Cache Budget::" not in cold_console
+
+    # 50% hit rate when cache_invalidation_expected=True downgrades to explicit WARN + exit 0.
+    diff_warn = evaluate_compile_cache_budget(
+        CompileCacheSnapshot(
+            build_soldr_wall_seconds=40.0,
+            nextest_compile_wall_seconds=40.0,
+            third_party_hits=500,
+            third_party_misses=500,
+            context_not_found_count=100,
+            bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            mode=BudgetMode.ENFORCE,
+            infra_errors=0,
+            cache_warmth=CacheWarmthState.WARM_NODE_SLOT,
+            cache_invalidation_expected=True,
+        ),
+        policy,
+    )
+    assert diff_warn.status is BudgetStatus.WARN
+    assert diff_warn.exit_code == 0
+    assert diff_warn.exemption_reasons == (
+        CacheExemptionReason.DEPS_OR_TOOLCHAIN_CHANGED,
+    )
+    diff_console = "\n".join(format_verdict_console(diff_warn))
+    assert "deps_or_toolchain_changed" in diff_console
+    assert "::error title=Compile Cache Budget::" not in diff_console
+
+    # infra_errors=1 ALWAYS fails in ENFORCE mode even on COLD_SEED_SLOT or dep bump.
+    for warmth, inv in (
+        (CacheWarmthState.COLD_SEED_SLOT, False),
+        (CacheWarmthState.WARM_NODE_SLOT, True),
+        (CacheWarmthState.COLD_SEED_SLOT, True),
+    ):
+        infra_fail = evaluate_compile_cache_budget(
+            CompileCacheSnapshot(
+                build_soldr_wall_seconds=90.0,
+                nextest_compile_wall_seconds=90.0,
+                third_party_hits=500,
+                third_party_misses=500,
+                context_not_found_count=200,
+                bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+                source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+                mode=BudgetMode.ENFORCE,
+                infra_errors=1,
+                compiler_probe_errors=27,
+                cache_warmth=warmth,
+                cache_invalidation_expected=inv,
+            ),
+            policy,
+        )
+        assert infra_fail.status is BudgetStatus.FAIL
+        assert infra_fail.exit_code == 1
+        assert BudgetReason.ZCCACHE_INFRA_ERROR in infra_fail.reasons
+        console = "\n".join(format_verdict_console(infra_fail))
+        assert "::error title=Compile Cache Budget::[zccache_infra_error]" in console
+        payload = json.loads(format_verdict_json(infra_fail))
+        assert payload["snapshot"]["infra_errors"] == 1
+        assert payload["snapshot"]["compiler_probe_errors"] == 27
+
+    # WARM_ACTIONS_SEED enforces >= 99% strictly when no diff invalidation.
+    actions_fail = evaluate_compile_cache_budget(
+        CompileCacheSnapshot(
+            build_soldr_wall_seconds=15.0,
+            nextest_compile_wall_seconds=20.0,
+            third_party_hits=989,
+            third_party_misses=11,
+            context_not_found_count=5,
+            bootstrap_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            source_plugin_sha256=BOOTSTRAP_PLUGIN_SHA,
+            mode=BudgetMode.ENFORCE,
+            cache_warmth=CacheWarmthState.WARM_ACTIONS_SEED,
+            cache_invalidation_expected=False,
+        ),
+        policy,
+    )
+    assert actions_fail.status is BudgetStatus.FAIL
+    assert actions_fail.exit_code == 1
+
+    # Summary JSON parses errors.infra_errors and errors.compiler_probe_errors.
+    summary_json = tmp_path / "compile-journal-analysis.json"
+    summary_json.write_text(
+        json.dumps(
+            {
+                "third_party": {"hits": 995, "misses": 5},
+                "cost": {"third_party_miss_records": 5},
+                "miss_reasons": {"context_not_found": 2},
+                "errors": {
+                    "total": 28,
+                    "infra_errors": 1,
+                    "compiler_probe_errors": 27,
+                    "other_errors": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli = parse_cli_args(
+        [
+            "--summary-json",
+            str(summary_json),
+            "--cache-warmth",
+            "cold_seed_slot",
+            "--cache-invalidation-expected",
+            "true",
+            "--enforce",
+        ]
+    )
+    snap = parse_compile_cache_snapshot(cli).snapshot
+    assert snap.infra_errors == 1
+    assert snap.compiler_probe_errors == 27
+    assert snap.cache_warmth is CacheWarmthState.COLD_SEED_SLOT
+    assert snap.cache_invalidation_expected is True
+    assert evaluate_compile_cache_budget(snap, cli.policy).exit_code == 1
+
+    # Empty string (e.g. unset/base.sha workflow fallback) parses safely as False.
+    cli_empty = parse_cli_args(["--cache-invalidation-expected", ""])
+    assert cli_empty.cache_invalidation_expected is False
+
+
+def test_derive_cache_warmth_never_depends_on_forge_cache_warm() -> None:
+    """soldr#5748: warmth derives strictly from FORGE_CACHE_MODE, FORGE_SEED_ZCCACHE, cache-matched-key."""
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="node",
+            forge_seed_zccache="0",
+            cache_matched_key="",
+        )
+        is CacheWarmthState.WARM_NODE_SLOT
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="node",
+            forge_seed_zccache="1",
+            cache_matched_key="zccache-unit-v1-x86_64-unknown-linux-gnu-abc-123",
+        )
+        is CacheWarmthState.WARM_ACTIONS_SEED
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="actions",
+            forge_seed_zccache="1",
+            cache_matched_key="zccache-unit-v1-x86_64-unknown-linux-gnu-abc-123",
+        )
+        is CacheWarmthState.WARM_ACTIONS_SEED
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="node",
+            forge_seed_zccache="1",
+            cache_matched_key="",
+        )
+        is CacheWarmthState.COLD_SEED_SLOT
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="actions",
+            forge_seed_zccache="1",
+            cache_matched_key="",
+        )
+        is CacheWarmthState.COLD_SEED_SLOT
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="none",
+            forge_seed_zccache="0",
+            cache_matched_key="ignored",
+        )
+        is CacheWarmthState.COLD_SEED_SLOT
+    )
+    assert (
+        derive_cache_warmth(
+            forge_cache_mode="",
+            forge_seed_zccache="",
+            cache_matched_key="",
+        )
+        is CacheWarmthState.COLD_SEED_SLOT
+    )
+
+    # Guard against accidentally reading FORGE_CACHE_WARM in the script.
+    script_text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "EnvKey.FORGE_CACHE_WARM" not in script_text

@@ -29,6 +29,7 @@ def test_docs_only_pr_skips_expensive_jobs() -> None:
         "docs_only=true",
         "rust_changed=false",
         "ui_changed=false",
+        "cache_invalidation_expected=false",
     )
 
 
@@ -37,10 +38,12 @@ def test_docs_only_merge_group_sets_docs_only_and_rust_changed_false() -> None:
     assert outputs.docs_only is True
     assert outputs.rust_changed is False
     assert outputs.ui_changed is False
+    assert outputs.cache_invalidation_expected is False
     assert outputs.output_lines() == (
         "docs_only=true",
         "rust_changed=false",
         "ui_changed=false",
+        "cache_invalidation_expected=false",
     )
 
 
@@ -62,10 +65,12 @@ def test_non_rust_merge_group_and_pr_skip_rust_build_but_keep_lint() -> None:
         assert outputs.docs_only is False, event
         assert outputs.rust_changed is False, event
         assert outputs.ui_changed is False, event
+        assert outputs.cache_invalidation_expected is False, event
         assert outputs.output_lines() == (
             "docs_only=false",
             "rust_changed=false",
             "ui_changed=false",
+            "cache_invalidation_expected=false",
         )
 
 
@@ -81,6 +86,7 @@ def test_smoke_paths_do_not_emit_obsolete_job_selectors() -> None:
         "docs_only=false",
         "rust_changed=true",
         "ui_changed=false",
+        "cache_invalidation_expected=false",
     )
 
 
@@ -326,4 +332,60 @@ def test_cli_writes_docs_only_and_rust_changed_outputs(
         "docs_only=false",
         "rust_changed=false",
         "ui_changed=false",
+        "cache_invalidation_expected=false",
     ]
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+@pytest.mark.parametrize(
+    "invalidation_path",
+    [
+        "Cargo.lock",
+        "dylints/soldr_dylints/Cargo.lock",
+        "dylints/nested/sub/Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "dylints/soldr_dylints/rust-toolchain.toml",
+        "crates/soldr-fetch/src/fetch/forge-pins.json",
+        ".cargo/config.toml",
+        ".cargo/config",
+    ],
+)
+def test_cache_invalidation_paths_set_cache_invalidation_expected(
+    event: str, invalidation_path: str
+) -> None:
+    outputs = MODULE.select(event, ["crates/soldr-cli/src/main.rs", invalidation_path])
+    assert outputs.cache_invalidation_expected is True, (event, invalidation_path)
+    if event == "push":
+        assert outputs.docs_only is False
+        assert outputs.rust_changed is True
+        assert outputs.ui_changed is True
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+@pytest.mark.parametrize(
+    "normal_path",
+    [
+        "crates/soldr-cli/src/main.rs",
+        "crates/soldr-cli/Cargo.toml",
+        "dylints/soldr_dylints/Cargo.toml",
+        "dylints/soldr_dylints/src/lib.rs",
+        "docs/API.md",
+        ".github/scripts/check_compile_cache_budget.py",
+    ],
+)
+def test_non_invalidation_paths_keep_cache_invalidation_expected_false(
+    event: str, normal_path: str
+) -> None:
+    outputs = MODULE.select(event, [normal_path])
+    assert outputs.cache_invalidation_expected is False, (event, normal_path)
+
+
+def test_cache_invalidation_fails_closed_false_on_schedule_dispatch_or_missing_diff() -> (
+    None
+):
+    for event in ("schedule", "workflow_dispatch", ""):
+        assert MODULE.select(event, ["Cargo.lock"]).cache_invalidation_expected is False
+    for event in ("pull_request", "merge_group", "push"):
+        assert MODULE.select(event, None).cache_invalidation_expected is False
+        assert MODULE.select(event, []).cache_invalidation_expected is False

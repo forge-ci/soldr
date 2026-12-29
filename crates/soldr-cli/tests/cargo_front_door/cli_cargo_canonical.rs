@@ -509,6 +509,11 @@ impl ManagedLintCanonicalFixture {
                 soldr_cli::core::EnvKey::SoldrCacheDir,
                 self.root.join("soldr-cache"),
             )
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrToolchainStore,
+                self.root.join("soldr-cache").join("toolchain-store"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &self.cargo)
             .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &self.rustc)
             .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &self.rustup)

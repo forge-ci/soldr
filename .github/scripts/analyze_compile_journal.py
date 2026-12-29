@@ -507,6 +507,23 @@ class Totals:
 
 
 @dataclass(frozen=True)
+class ErrorStats:
+    """Breakdown of `outcome == "error"` records (`summary.errors`, soldr#5748).
+
+    `infra_errors` counts `outcome == ERROR` with `exit_code is not None and
+    exit_code < 0` (zccache internal sentinel `-1` or signal-killed `< 0`).
+    `compiler_probe_errors` counts `outcome == ERROR` with `exit_code is not
+    None and exit_code > 0` (benign `build.rs` / `autocfg` feature probes).
+    `other_errors` counts `outcome == ERROR` with `exit_code is None` or `0`.
+    """
+
+    total: int = 0
+    infra_errors: int = 0
+    compiler_probe_errors: int = 0
+    other_errors: int = 0
+
+
+@dataclass(frozen=True)
 class Summary:
     """The full analysis result; `to_dict()` is the JSON payload."""
 
@@ -514,6 +531,7 @@ class Summary:
     inputs: InputsInfo = field(default_factory=InputsInfo)
     totals: Totals = field(default_factory=Totals)
     outcomes: list[NamedCount] = field(default_factory=list)
+    errors: ErrorStats = field(default_factory=ErrorStats)
     miss_reasons: list[NamedCount] = field(default_factory=list)
     first_party: PartyStats = field(default_factory=PartyStats)
     third_party: ThirdPartyStats = field(default_factory=ThirdPartyStats)
@@ -1450,6 +1468,30 @@ def _read_lockfiles(paths: list[Path]) -> set[str]:
     return names
 
 
+def _compute_errors(records: list[Record]) -> ErrorStats:
+    """Split `outcome == "error"` records into infra vs compiler probe errors (soldr#5748)."""
+    total = 0
+    infra_errors = 0
+    compiler_probe_errors = 0
+    other_errors = 0
+    for record in records:
+        if record.outcome is not JournalOutcome.ERROR:
+            continue
+        total += 1
+        if record.exit_code is not None and record.exit_code < 0:
+            infra_errors += 1
+        elif record.exit_code is not None and record.exit_code > 0:
+            compiler_probe_errors += 1
+        else:
+            other_errors += 1
+    return ErrorStats(
+        total=total,
+        infra_errors=infra_errors,
+        compiler_probe_errors=compiler_probe_errors,
+        other_errors=other_errors,
+    )
+
+
 def _build_summary(
     *,
     journal_files: list[Path],
@@ -1466,6 +1508,7 @@ def _build_summary(
     outcomes: Counter[str] = Counter(
         r.outcome_label for r in records if r.outcome_label
     )
+    errors = _compute_errors(records)
     miss_reasons: Counter[str] = Counter(r.miss_cause for r in records if r.miss_cause)
     trees: Counter[str] = Counter(r.tree for r in records)
 
@@ -1507,6 +1550,7 @@ def _build_summary(
             unclassified=unclassified_count,
         ),
         outcomes=_named_counts(outcomes),
+        errors=errors,
         miss_reasons=_named_counts(miss_reasons),
         first_party=first_party_stats,
         third_party=third_party_stats,
@@ -1637,6 +1681,12 @@ def render_text(summary: Summary, top: int = 10, verbose: bool = False) -> str: 
     _section(lines, "outcomes")
     for entry in summary.outcomes:
         lines.append(f"  {entry.name}: {entry.count}")
+    if summary.errors.total > 0:
+        lines.append(
+            f"  error breakdown: infra_errors={summary.errors.infra_errors} "
+            f"compiler_probe_errors={summary.errors.compiler_probe_errors} "
+            f"other_errors={summary.errors.other_errors}"
+        )
 
     _section(lines, "miss reasons")
     for entry in summary.miss_reasons:

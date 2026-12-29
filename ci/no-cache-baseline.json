@@ -1,0 +1,48 @@
+{
+  "schema": "soldr-no-cache-baseline-v1",
+  "note": "Zero-slack bidirectional + version-gated baseline of legacy `--no-cache` and `SOLDR_CACHE_ENABLED=0` sites in non-test production/CI files (#5675). Never add new sites; remove sites and shrink this baseline with `uv run --no-project --python 3.13 python .github/scripts/no_cache_ratchet.py --update-baseline`.",
+  "version_caps": [
+    {
+      "at_version": "0.9.71",
+      "scope": "rust_core",
+      "max_total": 0,
+      "reason": "Remove --no-cache from core Rust functionality and silent fallbacks (#5675 Layer 3)",
+      "retire_at": "0.9.72"
+    },
+    {
+      "at_version": "0.9.72",
+      "scope": "all",
+      "max_total": 0,
+      "reason": "Burn down remaining non-test CI/release/smoke --no-cache sites to zero (#5675 Layer 4)",
+      "retire_at": "0.9.73"
+    }
+  ],
+  "files": {
+    ".github/scripts/build_release_wheel.py": 1,
+    ".github/scripts/docker_linux_cross_smoke.py": 1,
+    ".github/scripts/native_release_build.py": 1,
+    ".github/scripts/win_gnu_link_smoke.py": 2,
+    ".github/scripts/windows-msys-default-msvc.sh": 1,
+    ".github/workflows/_ci-cross-build-linux.yml": 1,
+    ".github/workflows/baseline-zero-deps.yml": 2,
+    ".github/workflows/setup-soldr-action.yml": 1,
+    "ci/cli_partition.py": 2,
+    "ci/cxx_stdlib_pin_acceptance.sh": 1,
+    "ci/win_wheel_local.py": 1,
+    "crates/soldr-cli-build/src/tools/soldr/manifest.rs": 2,
+    "crates/soldr-cli/src/broker_spawn_allowlist.rs": 1,
+    "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs": 1,
+    "crates/soldr-cli/src/cargo_front_door/history_and_timeout.rs": 1,
+    "crates/soldr-cli/src/cargo_front_door/run.rs": 2,
+    "crates/soldr-cli/src/cargo_front_door/run_finish.rs": 1,
+    "crates/soldr-cli/src/ci_test/plan.rs": 1,
+    "crates/soldr-cli/src/cli_dispatch.rs": 1,
+    "crates/soldr-cli/src/lint_attest.rs": 1,
+    "crates/soldr-cli/src/lint_checks.rs": 1,
+    "crates/soldr-cli/src/replay_nextest.rs": 1,
+    "crates/soldr-cli/src/session_transport/failure.rs": 1,
+    "crates/soldr-cli/src/wheel_cmd.rs": 1,
+    "crates/soldr-core/src/cargo_args.rs": 1,
+    "src/soldr/setup_soldr_exporter.py": 3
+  }
+}

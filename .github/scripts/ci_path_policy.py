@@ -45,6 +45,7 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 class PathEventKind(Enum):
     PULL_REQUEST = "pull_request"
     MERGE_GROUP = "merge_group"
+    PUSH = "push"
     OTHER = "other"
 
 
@@ -58,6 +59,8 @@ def parse_path_event(raw: str) -> PathEventKind:
         return PathEventKind.PULL_REQUEST
     if cleaned == PathEventKind.MERGE_GROUP.value:
         return PathEventKind.MERGE_GROUP
+    if cleaned == PathEventKind.PUSH.value:
+        return PathEventKind.PUSH
     return PathEventKind.OTHER
 
 
@@ -136,6 +139,27 @@ UI_COUPLED_EXACT_PATHS: frozenset[str] = frozenset(
         "crates/soldr-cli/src/cli_args.rs",
         "crates/soldr-cli/src/cli_args_tests.rs",
         "crates/soldr-cli/src/reentrancy_guard_tests.rs",
+    }
+)
+
+
+# Exact paths that legitimately invalidate third-party zccache keys or
+# compiler/codegen toolchain identity (soldr#5748). Stored lowercase because
+# `is_cache_invalidation_path` compares against `normalized(path).lower()`.
+CACHE_INVALIDATION_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "cargo.lock",
+        "cargo.toml",
+        "rust-toolchain.toml",
+        "crates/soldr-fetch/src/fetch/forge-pins.json",
+        ".cargo/config.toml",
+        ".cargo/config",
+    }
+)
+DYLINT_CACHE_INVALIDATION_FILENAMES: frozenset[str] = frozenset(
+    {
+        "cargo.lock",
+        "rust-toolchain.toml",
     }
 )
 
@@ -236,6 +260,26 @@ def is_ui_coupled_path(path: str) -> bool:
     return norm in UI_COUPLED_EXACT_PATHS or norm.startswith(UI_COUPLED_PREFIXES)
 
 
+def is_cache_invalidation_path(path: str) -> bool:
+    """Return True iff *path* legitimately invalidates warm third-party zccache keys (soldr#5748).
+
+    True ONLY for root `Cargo.lock`, `dylints/**/Cargo.lock`, root `Cargo.toml`,
+    root `rust-toolchain.toml`, `dylints/**/rust-toolchain.toml`,
+    `crates/soldr-fetch/src/fetch/forge-pins.json`, and `.cargo/config.toml` /
+    `.cargo/config`.
+    """
+
+    norm = normalized(path).lower()
+    if not norm:
+        return False
+    if norm in CACHE_INVALIDATION_EXACT_PATHS:
+        return True
+    return (
+        norm.startswith("dylints/")
+        and PurePosixPath(norm).name in DYLINT_CACHE_INVALIDATION_FILENAMES
+    )
+
+
 @dataclass(frozen=True)
 class PathSelection:
     """Job-level selections, emitted as ``name=value`` output lines."""
@@ -243,12 +287,14 @@ class PathSelection:
     docs_only: bool
     rust_changed: bool = True
     ui_changed: bool = True
+    cache_invalidation_expected: bool = False
 
     def output_lines(self) -> tuple[str, ...]:
         return (
             f"docs_only={str(self.docs_only).lower()}",
             f"rust_changed={str(self.rust_changed).lower()}",
             f"ui_changed={str(self.ui_changed).lower()}",
+            f"cache_invalidation_expected={str(self.cache_invalidation_expected).lower()}",
         )
 
 
@@ -263,12 +309,30 @@ def select(event_name: str, changed_paths: list[str] | None) -> PathSelection:
 
     event_kind = parse_path_event(event_name)
     if event_kind is PathEventKind.OTHER or not changed_paths:
-        return PathSelection(docs_only=False, rust_changed=True, ui_changed=True)
+        return PathSelection(
+            docs_only=False,
+            rust_changed=True,
+            ui_changed=True,
+            cache_invalidation_expected=False,
+        )
+    cache_invalidation_expected = any(
+        is_cache_invalidation_path(path) for path in changed_paths
+    )
+    if event_kind is PathEventKind.PUSH:
+        return PathSelection(
+            docs_only=False,
+            rust_changed=True,
+            ui_changed=True,
+            cache_invalidation_expected=cache_invalidation_expected,
+        )
     docs_only = all(is_docs_only_path(path) for path in changed_paths)
     rust_changed = not all(is_non_rust_only_path(path) for path in changed_paths)
     ui_changed = any(is_ui_coupled_path(path) for path in changed_paths)
     return PathSelection(
-        docs_only=docs_only, rust_changed=rust_changed, ui_changed=ui_changed
+        docs_only=docs_only,
+        rust_changed=rust_changed,
+        ui_changed=ui_changed,
+        cache_invalidation_expected=cache_invalidation_expected,
     )
 
 
@@ -434,14 +498,35 @@ def parse_merge_group_range(event_text: str) -> PullRequestRange | None:
     return PullRequestRange(base_sha=base_sha, head_sha=head_sha)
 
 
+def parse_push_range(event_text: str) -> PullRequestRange | None:
+    """Read the before/after SHAs from a push webhook payload."""
+
+    if not event_text:
+        return None
+    try:
+        parsed: object = json.loads(event_text)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    payload = cast(dict[str, object], parsed)
+    base_sha = _nonempty_sha(payload.get("before"))
+    head_sha = _nonempty_sha(payload.get("after"))
+    if base_sha is None or head_sha is None or set(base_sha) == {"0"}:
+        return None
+    return PullRequestRange(base_sha=base_sha, head_sha=head_sha)
+
+
 def parse_diff_range(event_name: str, event_text: str) -> PullRequestRange | None:
-    """Read the base/head SHAs for a pull_request or merge_group webhook payload."""
+    """Read the base/head SHAs for a pull_request, merge_group, or push payload."""
 
     event_kind = parse_path_event(event_name)
     if event_kind is PathEventKind.PULL_REQUEST:
         return parse_pull_request_range(event_text)
     if event_kind is PathEventKind.MERGE_GROUP:
         return parse_merge_group_range(event_text)
+    if event_kind is PathEventKind.PUSH:
+        return parse_push_range(event_text)
     return None
 
 
@@ -449,7 +534,9 @@ def _git_client() -> GitClient:
     return GitClient(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT))
 
 
-def pull_request_paths(pull_request: PullRequestRange | None) -> list[str] | None:
+def pull_request_paths(
+    pull_request: PullRequestRange | None, *, triple_dot: bool = True
+) -> list[str] | None:
     if pull_request is None:
         return None
     try:
@@ -457,7 +544,7 @@ def pull_request_paths(pull_request: PullRequestRange | None) -> list[str] | Non
             _git_client().diff_paths(
                 Revision(pull_request.base_sha),
                 DiffRevision(Revision(pull_request.head_sha)),
-                triple_dot=True,
+                triple_dot=triple_dot,
                 nul_terminated=False,
                 no_renames=False,
                 diff_filter=DiffFilter.ALL_CHANGES,
@@ -475,12 +562,14 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
         return None
     diff_range = parse_diff_range(event_name, event_text)
     if diff_range is not None:
-        paths = pull_request_paths(diff_range)
+        paths = pull_request_paths(
+            diff_range, triple_dot=(event_kind is not PathEventKind.PUSH)
+        )
         if paths is not None:
             return paths
-    if event_kind is PathEventKind.MERGE_GROUP:
-        # Fallback when merge_group.base_sha is absent or unreachable on a
-        # merge commit: diff against first parent; fail closed if git fails.
+    if event_kind in (PathEventKind.MERGE_GROUP, PathEventKind.PUSH):
+        # Fallback when base_sha/before is absent or unreachable on a
+        # merge/push commit: diff against first parent; fail closed if git fails.
         try:
             return list(
                 _git_client().diff_paths(

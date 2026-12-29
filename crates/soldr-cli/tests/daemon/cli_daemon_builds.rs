@@ -46,7 +46,7 @@ fn direct_sock(root: &Path) -> PathBuf {
 }
 
 fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process::Output {
-    let mut cmd = Command::new(common::soldr_bin());
+    let mut cmd = common::isolated_soldr_command();
     common::isolated_daemon::configure_isolated_daemon_client(
         &mut cmd,
         &soldr_daemon_bin(),
@@ -56,6 +56,11 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         .env_key(soldr_cli::core::EnvKey::Home, home_root)
         .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, home_root.join("cargo"))
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            home_root.join("rustup"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
         .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
     cmd.output().expect("run soldr")
@@ -64,7 +69,6 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
 struct DaemonProc {
     child: Option<Child>,
     cache_root: PathBuf,
-    home_root: PathBuf,
 }
 
 impl DaemonProc {
@@ -84,29 +88,25 @@ impl DaemonProc {
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_log));
         let mut child = cmd.spawn().expect("spawn soldr-daemon");
-        // Cold target-run hosts may hash several large test images before
-        // this daemon can publish its route. The profile serializes this
-        // binary, and this deadline remains below the per-test backstop.
+        // Dial the daemon's private control endpoint directly in-process
+        // instead of spawning `soldr daemon status --json` every 50 ms.
+        let sock = direct_sock(cache_root);
         let deadline = Instant::now() + Duration::from_secs(90);
-        let pid_file = cache_root
-            .join("cache")
-            .join("soldr-daemon")
-            .join("broker-route-claim.pb");
         let mut ready = false;
         while Instant::now() < deadline {
-            if pid_file.exists() {
-                let status = run_soldr(&["daemon", "status", "--json"], cache_root, home_root);
-                if status.status.success()
-                    && serde_json::from_slice::<Value>(&status.stdout)
-                        .ok()
-                        .and_then(|body| body["running"].as_bool())
-                        .unwrap_or(false)
-                {
-                    ready = true;
-                    break;
-                }
+            if let Some(status) = child.try_wait().ok().flatten() {
+                panic!(
+                    "isolated daemon exited before becoming ready (status: {status}) under {}\n{}",
+                    cache_root.display(),
+                    std::fs::read_to_string(cache_root.join("daemon-stderr.log"))
+                        .unwrap_or_default()
+                );
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if client::status_direct(&sock).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
         }
         if !ready {
             let _ = child.kill();
@@ -119,7 +119,6 @@ impl DaemonProc {
         Self {
             child: Some(child),
             cache_root: cache_root.to_path_buf(),
-            home_root: home_root.to_path_buf(),
         }
     }
 }
@@ -127,13 +126,17 @@ impl DaemonProc {
 impl Drop for DaemonProc {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = run_soldr(&["daemon", "stop"], &self.cache_root, &self.home_root);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
+            let sock = direct_sock(&self.cache_root);
+            // If the socket is already removed or the daemon is gone, kill
+            // immediately rather than burning a 2s wait on a hidden socket.
+            if client::shutdown_direct(&sock).is_ok() {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
             let _ = child.kill();
             let _ = child.wait();

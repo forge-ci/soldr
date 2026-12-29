@@ -22,6 +22,7 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 |---|---|---|
 | `pr-stack-land` | Pushing PRs or stacked rollups into the merge queue (never admin-merge) | [SKILL.md](.claude/skills/pr-stack-land/SKILL.md) |
 | `pr-wait-fast` | Waiting on PR checks and failing fast on first red lane | [SKILL.md](.claude/skills/pr-wait-fast/SKILL.md) |
+| `soldr-ci-sentinel` | Periodic CI-jam detection, single-owner unjam fixes, and MQ-eviction rebound | [SKILL.md](.claude/skills/soldr-ci-sentinel/SKILL.md) |
 | `soldr-release` | Cutting, verifying, or recovering a `soldr` release end to end | [SKILL.md](.claude/skills/soldr-release/SKILL.md) |
 | `verify` | Verifying Soldr CLI target lifecycle changes via public CLI | [SKILL.md](.claude/skills/verify/SKILL.md) |
 | `cargo-cache-internals` | Auditing Cargo `.global-cache` / `.fingerprint/` / `.d` / Soldr cache parity | [SKILL.md](docs/skills/cargo-cache-internals/SKILL.md) |

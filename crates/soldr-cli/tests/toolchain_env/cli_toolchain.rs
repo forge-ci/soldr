@@ -1056,14 +1056,10 @@ fn expected_shim_path(dir: &Path, tool: &str) -> PathBuf {
 }
 
 fn assert_native_shim_matches_soldr(shim: &Path, soldr_bin: &Path, tool: &str) {
-    let shim_bytes =
-        fs::read(shim).unwrap_or_else(|err| panic!("read {tool} shim {}: {err}", shim.display()));
-    let soldr_bytes = fs::read(soldr_bin)
-        .unwrap_or_else(|err| panic!("read soldr binary {}: {err}", soldr_bin.display()));
-    assert_eq!(
-        shim_bytes,
-        soldr_bytes,
-        "{tool} shim should be a native multicall copy/hardlink of {}",
+    assert!(
+        common::files_equal(shim, soldr_bin),
+        "{tool} shim {} should be a native multicall copy/hardlink of {}",
+        shim.display(),
         soldr_bin.display()
     );
 }
@@ -1324,10 +1320,10 @@ fn toolchain_link_force_overwrites_user_modified_shim() {
     let soldr_bin = expected_toolchain_link_source_soldr_bin();
     for tool in ["cargo", "rustfmt", "clippy-driver", "rustc", "rustdoc"] {
         let path = expected_shim_path(&shim_dir, tool);
-        let body = fs::read(&path).expect("read shim");
+        let len = fs::metadata(&path).expect("stat shim").len();
         assert_ne!(
-            body,
-            b"USER CUSTOM".to_vec(),
+            len,
+            b"USER CUSTOM".len() as u64,
             "--force must overwrite {tool} shim (still USER CUSTOM)"
         );
         assert_native_shim_matches_soldr(&path, &soldr_bin, tool);
