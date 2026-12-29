@@ -190,3 +190,158 @@ fn a_retried_part_is_quiet_under_machine_readable_output() {
         "{stderr}"
     );
 }
+
+/// soldr#5858: attempt 1 uses a tighter header deadline than retries so a
+/// blackholed Fastly/CDN edge fails over twice as fast without shrinking
+/// valid retries.
+#[test]
+fn attempt_one_uses_shorter_header_timeout_and_retries_escalate() {
+    use super::super::catalogue_lookup::{
+        CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT, MANIFEST_FETCH_TIMEOUT,
+    };
+
+    assert_eq!(
+        CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT,
+        Duration::from_secs(15)
+    );
+    assert_eq!(MANIFEST_FETCH_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(
+        part_retry::header_timeout(1),
+        CATALOGUE_PART_FIRST_ATTEMPT_HEADER_TIMEOUT
+    );
+    for attempt in [2, 3, 4] {
+        assert_eq!(
+            part_retry::header_timeout(attempt),
+            MANIFEST_FETCH_TIMEOUT,
+            "attempt {attempt} must escalate to MANIFEST_FETCH_TIMEOUT"
+        );
+    }
+
+    let custom = part_retry::PartHeaderTimeouts {
+        first_attempt: Duration::from_millis(100),
+        retry_attempt: Duration::from_millis(500),
+    };
+    assert_eq!(custom.for_attempt(1), Duration::from_millis(100));
+    assert_eq!(custom.for_attempt(2), Duration::from_millis(500));
+    assert_eq!(custom.for_attempt(3), Duration::from_millis(500));
+}
+
+struct BlackholeRun {
+    result: Result<(), String>,
+    requests: usize,
+    pauses: Vec<Duration>,
+    elapsed: Duration,
+}
+
+/// Fetch one part from a mock server that blackholes attempt 1 headers (holds
+/// the socket open without replying) and replies to attempt 2 after
+/// `attempt_two_delay`.
+fn run_blackholed_attempt_one(
+    header_timeouts: part_retry::PartHeaderTimeouts,
+    attempt_two_delay: Duration,
+) -> BlackholeRun {
+    let _no_mirror = MirrorEnv::unset();
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let clock = Arc::new(FakeClock::default());
+        let requests = Arc::new(SyncMutex::new(0usize));
+        let server_requests = requests.clone();
+        let server = kernal_api::rt::tokio::spawn(async move {
+            let mut blackholed_sockets = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = [0; 2048];
+                let _ = socket.read(&mut request).await;
+                let attempt = {
+                    let mut count = server_requests.lock();
+                    *count += 1;
+                    *count
+                };
+                if attempt == 1 {
+                    // Blackhole headers: keep the TCP socket open without writing.
+                    blackholed_sockets.push(socket);
+                    continue;
+                }
+                if !attempt_two_delay.is_zero() {
+                    kernal_api::rt::tokio::time::sleep(attempt_two_delay).await;
+                }
+                let response =
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd";
+                let _ = socket.write_all(response).await;
+            }
+        });
+        let cache = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        std::fs::create_dir_all(cache.path().join("parts")).expect("parts dir");
+        let sha256 = Sha256Hasher::digest(b"abcd")
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let part = Part {
+            number: 1,
+            size_bytes: 4,
+            sha256,
+            urls: vec![format!("http://{address}/part")],
+        };
+        let started = std::time::Instant::now();
+        let result =
+            materialize_catalogue_parts_with(cache.path(), &[part], clock.clone(), header_timeouts)
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string());
+        let elapsed = started.elapsed();
+        server.abort();
+        let requests = *requests.lock();
+        let pauses = clock.pauses.lock().clone();
+        BlackholeRun {
+            result,
+            requests,
+            pauses,
+            elapsed,
+        }
+    })
+}
+
+#[test]
+fn blackholed_attempt_one_headers_recover_quickly_on_attempt_two() {
+    let run = run_blackholed_attempt_one(
+        part_retry::PartHeaderTimeouts {
+            first_attempt: Duration::from_millis(150),
+            retry_attempt: Duration::from_millis(2_000),
+        },
+        Duration::from_millis(10),
+    );
+    assert_eq!(run.result, Ok(()));
+    assert_eq!(run.requests, 2);
+    assert_eq!(run.pauses.len(), 1);
+    assert!(
+        run.elapsed < Duration::from_millis(1_500),
+        "attempt 1 should time out at the short 150ms deadline, not the 2000ms retry deadline; took {:?}",
+        run.elapsed
+    );
+}
+
+#[test]
+fn attempt_two_escalates_to_longer_retry_header_timeout() {
+    let run = run_blackholed_attempt_one(
+        part_retry::PartHeaderTimeouts {
+            first_attempt: Duration::from_millis(150),
+            retry_attempt: Duration::from_millis(2_000),
+        },
+        // Longer than first_attempt (150ms), well within retry_attempt (2000ms).
+        Duration::from_millis(350),
+    );
+    assert_eq!(run.result, Ok(()));
+    assert_eq!(run.requests, 2);
+    assert_eq!(run.pauses.len(), 1);
+    assert!(
+        run.elapsed < Duration::from_millis(1_800),
+        "attempt 1 should time out at 150ms and attempt 2 should finish near 350ms; took {:?}",
+        run.elapsed
+    );
+}
