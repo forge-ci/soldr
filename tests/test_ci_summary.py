@@ -2813,3 +2813,35 @@ def test_runner_capacity_cancelled_is_classified_distinctly_and_stays_fail_close
     assert "Runner-capacity cancellations" in step_md
     assert "macos-15-intel" in step_md
     assert "gh run rerun 58270001 --failed" in step_md
+
+
+def test_ci_mode_failure_reports_upstream_job_failure_not_unknown_empty_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When `ci-mode` fails before emitting `outputs.plan`, report `ci-mode` failure clearly."""
+    needs = {
+        "ci-mode": {"result": "failure", "outputs": {}},
+        "lint": {"result": "skipped"},
+        "python-tests": {"result": "skipped"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    report_path, _step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=[_job("CI mode", "failure")],
+        mode="",
+        run_id="58720001",
+    )
+    assert SUMMARY.main() == 1
+    out = capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["success"] is False
+    assert any(
+        "upstream job 'ci-mode' concluded 'failure' before emitting outputs.plan" in f
+        for f in report["failures"]
+    ), report["failures"]
+    assert "unknown CI mode" not in out
+    assert not any("unknown CI mode" in f for f in report["failures"])

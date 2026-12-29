@@ -61,12 +61,12 @@ impl CargoLockMode {
         }
     }
 
-    fn as_args(self) -> &'static [&'static str] {
+    fn as_offline_policy(self) -> crate::core::tools::cargo::OfflinePolicy {
         match self {
-            Self::Default => &[],
-            Self::Locked => &["--locked"],
-            Self::Frozen => &["--frozen"],
-            Self::Offline => &["--offline"],
+            Self::Default => crate::core::tools::cargo::OfflinePolicy::Online,
+            Self::Locked => crate::core::tools::cargo::OfflinePolicy::Locked,
+            Self::Frozen => crate::core::tools::cargo::OfflinePolicy::Frozen,
+            Self::Offline => crate::core::tools::cargo::OfflinePolicy::Offline,
         }
     }
 }
@@ -82,37 +82,34 @@ pub(super) struct PrebuildPlan {
     target_dir: PathBuf,
     manifest_path: Option<PathBuf>,
     lock_mode: CargoLockMode,
-    config_args: Vec<String>,
+    config_overrides: Vec<crate::core::tools::cargo::CargoConfigOverride>,
 }
 
 impl PrebuildPlan {
     fn render_command(&self, cargo: &Path, working_dir: Option<&Path>) -> std::process::Command {
         let packages = [WRAPPER_PACKAGE.to_string()];
-        let mut command = crate::core::tools::cargo::Cargo::with_options(
-            crate::core::tools::cargo::CargoOptions {
-                executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-                env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                    wrapper: crate::core::WrapperEnvAction::Inherit,
-                    scrub_cache_lifecycle: false,
-                },
-                working_dir,
-                ..crate::core::tools::cargo::CargoOptions::default()
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::Inherit,
+                scrub_cache_lifecycle: false,
             },
-        )
+            working_dir,
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
         .render_request(crate::core::tools::cargo::CargoRequest::Build(
             crate::core::tools::cargo::BuildRequest {
                 package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
                 target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
                 target: self.target.as_deref(),
                 profile: crate::core::tools::cargo::BuildProfile::Named(&self.profile_name),
+                offline: self.lock_mode.as_offline_policy(),
                 target_dir: Some(&self.target_dir),
                 manifest_path: self.manifest_path.as_deref(),
+                config_overrides: &self.config_overrides,
                 ..crate::core::tools::cargo::BuildRequest::default()
             },
-        ));
-        command.args(self.lock_mode.as_args());
-        command.args(&self.config_args);
-        command
+        ))
     }
 
     /// True when the prebuilt wrapper is missing or older than any source/manifest
@@ -340,42 +337,59 @@ fn plan_prebuild_with_mirror(
         .position(|arg| arg == "--")
         .unwrap_or(args.len());
     let (_, forwarded_configs) = super::extract_config_args(&args[..pre_separator_end]);
-    let mut config_args = Vec::new();
+    let mut config_overrides = Vec::new();
+    let mut forwarded_values = Vec::new();
+    let mut idx = 0;
+    while idx < forwarded_configs.len() {
+        let token = &forwarded_configs[idx];
+        if token == "--config" {
+            if let Some(value) = forwarded_configs.get(idx + 1) {
+                forwarded_values.push(value.as_str());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(value) = token.strip_prefix("--config=") {
+            forwarded_values.push(value);
+        }
+        idx += 1;
+    }
     if let Some(mirror) = mirror_config.map(str::trim).filter(|s| !s.is_empty()) {
-        let already_present = forwarded_configs
-            .windows(2)
-            .any(|w| w[0] == "--config" && w[1] == mirror)
-            || forwarded_configs
-                .iter()
-                .any(|arg| arg.strip_prefix("--config=") == Some(mirror));
+        let already_present = forwarded_values.contains(&mirror);
         if !already_present {
-            config_args.push("--config".to_string());
-            config_args.push(mirror.to_string());
+            if let Ok(parsed_override) =
+                crate::core::tools::cargo::CargoConfigOverride::parse(mirror)
+            {
+                config_overrides.push(parsed_override);
+            }
         }
     }
-    config_args.extend(forwarded_configs);
+    for value in forwarded_values {
+        if let Ok(parsed_override) = crate::core::tools::cargo::CargoConfigOverride::parse(value) {
+            config_overrides.push(parsed_override);
+        }
+    }
 
     let wrapper_path = profile_dir.join(WRAPPER_PACKAGE);
     let profile_name = cargo_profile.as_str().to_string();
     let manifest_path = parsed.manifest_path.as_deref().map(PathBuf::from);
     let packages = [WRAPPER_PACKAGE.to_string()];
-    let mut build_args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
+    let build_args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
         .rendered_args(crate::core::tools::cargo::CargoRequest::Build(
             crate::core::tools::cargo::BuildRequest {
                 package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
                 target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
                 target: triple,
                 profile: crate::core::tools::cargo::BuildProfile::Named(&profile_name),
+                offline: lock_mode.as_offline_policy(),
                 target_dir: Some(&target_dir),
                 manifest_path: manifest_path.as_deref(),
+                config_overrides: &config_overrides,
                 ..crate::core::tools::cargo::BuildRequest::default()
             },
         ))
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    build_args.extend(lock_mode.as_args().iter().map(|s| (*s).to_string()));
-    build_args.extend(config_args.iter().cloned());
 
     Some(PrebuildPlan {
         wrapper_path,
@@ -387,7 +401,7 @@ fn plan_prebuild_with_mirror(
         target_dir,
         manifest_path,
         lock_mode,
-        config_args,
+        config_overrides,
     })
 }
 

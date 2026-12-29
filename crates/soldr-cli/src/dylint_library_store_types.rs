@@ -103,9 +103,8 @@ fn observe_installed_floating_compiler(channel: &str, triple: &str) -> Option<(S
     } else {
         None
     }?;
-    let mut cmd = crate::core::ManagedCommand::new(&candidate, crate::core::ChildEnvPolicy::Probe)
-        .into_command();
-    cmd.arg("-vV");
+    let mut cmd = crate::core::tools::rustc::Rustc::new(&candidate)
+        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
     let output =
         crate::core::command_output_with_timeout(&mut cmd, "dylint floating abi probe").ok()?;
     if !output.status.success() {

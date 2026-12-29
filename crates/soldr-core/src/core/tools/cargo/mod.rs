@@ -232,6 +232,7 @@ pub struct BuildRequest<'a> {
     pub target_dir: Option<&'a Path>,
     pub manifest_path: Option<&'a Path>,
     pub message_format: Option<MessageFormat>,
+    pub config_overrides: &'a [CargoConfigOverride],
 }
 
 impl BuildRequest<'_> {

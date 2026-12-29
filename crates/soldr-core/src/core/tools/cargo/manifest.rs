@@ -245,6 +245,9 @@ fn render_build(cmd: &mut Command, req: &BuildRequest<'_>) {
     push_features(cmd, &req.features);
     push_offline(cmd, req.offline);
     push_message_format(cmd, req.message_format);
+    for kv in req.config_overrides {
+        cmd.args(["--config", kv.as_str()]);
+    }
 }
 
 fn render_check(cmd: &mut Command, req: &CheckRequest<'_>) {

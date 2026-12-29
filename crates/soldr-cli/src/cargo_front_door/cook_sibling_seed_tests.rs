@@ -761,30 +761,19 @@ fn auto_inputs<'a>(
     }
 }
 
-fn init_git_repo_with_worktree(main_wt: &Path, fresh_wt: Option<&Path>, lock_contents: &str) {
+async fn init_git_repo_with_worktree(main_wt: &Path, fresh_wt: Option<&Path>, lock_contents: &str) {
     fs::create_dir_all(main_wt).unwrap();
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd).args(args);
-        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    run_git(main_wt, &["init", "-b", "main"]);
-    run_git(main_wt, &["config", "user.email", "test@example.com"]);
-    run_git(main_wt, &["config", "user.name", "Test"]);
+    let repo = soldr_core::core::tools::git::fixture::Fixture(main_wt);
+    repo.init().await;
     fs::write(
         main_wt.join("Cargo.toml"),
         "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
     )
     .unwrap();
     fs::write(main_wt.join("Cargo.lock"), lock_contents).unwrap();
-    run_git(main_wt, &["add", "."]);
-    run_git(main_wt, &["commit", "-m", "init"]);
+    repo.commit("init").await;
     if let Some(wt) = fresh_wt {
-        run_git(
-            main_wt,
-            &["worktree", "add", "-b", "fresh", wt.to_str().unwrap()],
-        );
+        repo.worktree_add_branch("fresh", wt).await;
     }
 }
 
@@ -811,7 +800,7 @@ fn write_bd_unit(profile_dir: &Path, pkg: &str, hash: &str, reg_src: &Path, secs
 async fn mat01_target_triple_seeds_host_profile_before_target_profile() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (main_wt, fresh_wt) = (tmp.path().join("repo-main"), tmp.path().join("repo-fresh"));
-    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n");
+    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n").await;
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/proc_mac-1.0.0/src/lib.rs");
     write_with_mtime(&reg_src, b"pub fn proc_mac() {}\n", 1_700_000_001, 0);
@@ -1012,16 +1001,10 @@ async fn mat06_cargo_lock_matching_sibling_beats_larger_stale_sibling() {
         tmp.path().join("repo-stale"),
         tmp.path().join("repo-fresh"),
     );
-    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n# matching\n");
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(&main_wt)
-        .args(["worktree", "add", "-b", "stale", stale_wt.to_str().unwrap()]);
-    assert!(
-        crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10))
-            .unwrap()
-            .status
-            .success()
-    );
+    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n# matching\n").await;
+    soldr_core::core::tools::git::fixture::Fixture(&main_wt)
+        .worktree_add_branch("stale", &stale_wt)
+        .await;
     fs::write(stale_wt.join("Cargo.lock"), "version = 4\n# stale-old\n").unwrap();
 
     let cargo_home = tmp.path().join("cargo-home");
@@ -1061,7 +1044,7 @@ async fn mat06_cargo_lock_matching_sibling_beats_larger_stale_sibling() {
 async fn mat06_self_target_seeds_lint_target_without_sibling_worktrees() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let solo_wt = tmp.path().join("repo-solo");
-    init_git_repo_with_worktree(&solo_wt, None, "version = 4\n");
+    init_git_repo_with_worktree(&solo_wt, None, "version = 4\n").await;
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/own-1.0.0/src/lib.rs");
     write_with_mtime(&reg_src, b"pub fn own() {}\n", 1_700_000_001, 0);
@@ -1088,7 +1071,7 @@ async fn mat06_self_target_seeds_lint_target_without_sibling_worktrees() {
 async fn mat06_idempotent_top_up_seeds_new_units_when_sibling_has_more() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (main_wt, fresh_wt) = (tmp.path().join("repo-main"), tmp.path().join("repo-fresh"));
-    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n");
+    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n").await;
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/top-1.0.0/src/lib.rs");
     write_with_mtime(&reg_src, b"pub fn top() {}\n", 1_700_000_001, 0);
@@ -1132,7 +1115,7 @@ async fn mat06_idempotent_top_up_seeds_new_units_when_sibling_has_more() {
 async fn mat02_multi_target_and_dylint_strict_relative_seeding() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (main_wt, fresh_wt) = (tmp.path().join("repo-main"), tmp.path().join("repo-fresh"));
-    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n");
+    init_git_repo_with_worktree(&main_wt, Some(&fresh_wt), "version = 4\n").await;
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/dep-1.0.0/src/lib.rs");
     write_with_mtime(&reg_src, b"pub fn dep() {}\n", 1_700_000_001, 0);

@@ -668,15 +668,8 @@ async fn adv3_19_auto_seed_rejects_mismatched_cargo_lock_and_toolchain_and_survi
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (main_wt, fresh_wt) = (tmp.path().join("repo-main"), tmp.path().join("repo-fresh"));
     fs::create_dir_all(&main_wt).unwrap();
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd).args(args);
-        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    run_git(&main_wt, &["init", "-b", "main"]);
-    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
-    run_git(&main_wt, &["config", "user.name", "Test"]);
+    let repo = soldr_core::core::tools::git::fixture::Fixture(&main_wt);
+    repo.init().await;
     fs::write(
         main_wt.join("Cargo.toml"),
         "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
@@ -688,12 +681,8 @@ async fn adv3_19_auto_seed_rejects_mismatched_cargo_lock_and_toolchain_and_survi
         "[toolchain]\nchannel = \"1.94.1\"\n",
     )
     .unwrap();
-    run_git(&main_wt, &["add", "."]);
-    run_git(&main_wt, &["commit", "-m", "init"]);
-    run_git(
-        &main_wt,
-        &["worktree", "add", "-b", "fresh", fresh_wt.to_str().unwrap()],
-    );
+    repo.commit("init").await;
+    repo.worktree_add_branch("fresh", &fresh_wt).await;
 
     let cargo_home = tmp.path().join("cargo-home");
     let reg_src = cargo_home.join("registry/src/index.crates.io-abc/dep-1.0.0/src/lib.rs");

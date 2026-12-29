@@ -2036,6 +2036,51 @@ def _audit_and_enrich(
     )
 
 
+_JobResultWire = NewType("_JobResultWire", str)
+
+
+class _CiModeNeedEntry(TypedDict, total=False):
+    """Wire shape of the `needs.ci-mode` entry at the summary boundary."""
+
+    result: _JobResultWire | None
+
+
+def parse_ci_mode_upstream_failure(needs: JsonDocument, mode_input: str) -> str | None:
+    """Return a clear diagnostic when `ci-mode` failed before emitting `outputs.plan`."""
+    if mode_input.strip():
+        return None
+    selector = needs.get("ci-mode")
+    if not isinstance(selector, Mapping):
+        return None
+    raw_result = cast(_CiModeNeedEntry, selector).get("result")
+    if not isinstance(raw_result, str) or not raw_result.strip():
+        return None
+    if parse_job_conclusion(raw_result) is _JobConclusion.SUCCESS:
+        return None
+    return (
+        f"upstream job 'ci-mode' concluded '{raw_result}' before emitting "
+        "outputs.plan (inspect the CI mode job logs)"
+    )
+
+
+def _fallback_pr_banned_failures(
+    session: SummarySession,
+    *,
+    event_name: str,
+    trigger_event: JsonDocument | None,
+    current_event: JsonDocument | None,
+) -> list[str]:
+    try:
+        return _collect_pr_banned_failures(
+            adapter=session.adapter,
+            event_name=event_name,
+            trigger_event=trigger_event,
+            current_event=current_event,
+        )
+    except (ValueError, TypeError, KeyError):
+        return []
+
+
 def main() -> int:
     global _active_deadline
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2095,34 +2140,17 @@ def main() -> int:
             draft_skip=_parse_draft_skip(needs),
             planned_lanes=parse_planned_lanes(needs),
         )
-        try:
-            result = _evaluate_live_summary(
+        upstream_ci_mode_failure = parse_ci_mode_upstream_failure(needs, env.mode_input)
+        if upstream_ci_mode_failure is not None:
+            fallback_bans = _fallback_pr_banned_failures(
                 session,
-                inputs=inputs,
+                event_name=env.event_name,
                 trigger_event=event_doc,
                 current_event=current_event,
-                deadline=deadline,
             )
-        except (ValueError, TypeError, KeyError) as error:
-            safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
-                str(error), secrets=env.secrets()
-            )
-            fallback_bans: list[str] = []
-            try:
-                fallback_bans = _collect_pr_banned_failures(
-                    adapter=session.adapter,
-                    event_name=env.event_name,
-                    trigger_event=event_doc,
-                    current_event=current_event,
-                )
-            except (ValueError, TypeError, KeyError):
-                fallback_bans = []
             result = EvaluationResult(
                 plan=None,
-                failures=[
-                    *fallback_bans,
-                    f"invalid CI contract or selection: {safe_err}",
-                ],
+                failures=[*fallback_bans, upstream_ci_mode_failure],
                 infrastructure_jobs=[],
                 diagnostics=[],
                 reason_pairs=(),
@@ -2131,6 +2159,39 @@ def main() -> int:
                 cancellation_note="",
                 policy_failures=tuple(fallback_bans),
             )
+        else:
+            try:
+                result = _evaluate_live_summary(
+                    session,
+                    inputs=inputs,
+                    trigger_event=event_doc,
+                    current_event=current_event,
+                    deadline=deadline,
+                )
+            except (ValueError, TypeError, KeyError) as error:
+                safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
+                    str(error), secrets=env.secrets()
+                )
+                fallback_bans = _fallback_pr_banned_failures(
+                    session,
+                    event_name=env.event_name,
+                    trigger_event=event_doc,
+                    current_event=current_event,
+                )
+                result = EvaluationResult(
+                    plan=None,
+                    failures=[
+                        *fallback_bans,
+                        f"invalid CI contract or selection: {safe_err}",
+                    ],
+                    infrastructure_jobs=[],
+                    diagnostics=[],
+                    reason_pairs=(),
+                    first_cause=None,
+                    cancelled_siblings=(),
+                    cancellation_note="",
+                    policy_failures=tuple(fallback_bans),
+                )
 
         _write_summary_report(
             session,
@@ -2161,14 +2222,14 @@ def main() -> int:
                 "## Draft PR — heavy CI skipped\n\n"
                 "Heavy CI build/test lanes (`Linux x64`, `Python tests`, `Lint`, "
                 "cross-builds) were skipped because this PR is a Draft without an "
-                "opt-in label (`ci-run-draft`, `ci-test`, or `ci-full`).\n\n"
+                "opt-in label (`ci-run-draft` or `ci-test`).\n\n"
                 "- Mark the PR **Ready for review** (`ready_for_review`) to run full required CI.\n"
-                "- Or add label `ci-run-draft`, `ci-test`, or `ci-full` to opt in while in Draft.\n\n"
+                "- Or add label `ci-run-draft` or `ci-test` to opt in while in Draft.\n\n"
             )
             append_step_summary_markdown(env.step_summary_path, draft_md)
             print(
                 "::notice::Draft PR — heavy CI lanes skipped (soldr#5798). "
-                "Mark Ready for review or add `ci-run-draft`/`ci-test`/`ci-full` to run CI."
+                "Mark Ready for review or add `ci-run-draft`/`ci-test` to run CI."
             )
         for failure in result.failures:
             print(f"::error::CI summary failed: {failure}")
