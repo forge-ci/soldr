@@ -5,6 +5,7 @@ use super::registry::CiRule;
 use super::scan::ScannedFile;
 use soldr_core::core::env::EnvKey;
 use soldr_core::core::env_flag::{flag_value, is_off_value};
+use soldr_core::core::NormalizedPath;
 
 pub(super) struct ManagedDefaults;
 
@@ -661,7 +662,7 @@ pub(super) fn local_configs<'a>(
     root: &std::path::Path,
     files: impl Iterator<Item = &'a ScannedFile>,
 ) -> Vec<ScannedFile> {
-    let Ok(root) = root.canonicalize() else {
+    let Ok(root) = NormalizedPath::try_canonicalize(root) else {
         return Vec::new();
     };
     let mut paths = std::collections::BTreeSet::new();
@@ -690,12 +691,17 @@ pub(super) fn local_configs<'a>(
     paths
         .into_iter()
         .filter_map(|path| {
-            let path = root.join(path).canonicalize().ok()?;
-            let relative = path.strip_prefix(&root).ok()?.to_str()?.replace('\\', "/");
+            let path = NormalizedPath::try_canonicalize(root.join(path)).ok()?;
+            let relative = path
+                .strip_prefix(&root)
+                .ok()?
+                .as_path()
+                .to_str()?
+                .replace('\\', "/");
             if matches!(
                 relative.as_str(),
                 ".cargo/config.toml" | ".cargo/config" | ".config/nextest.toml"
-            ) || !path.is_file()
+            ) || !path.as_path().is_file()
             {
                 return None;
             }
