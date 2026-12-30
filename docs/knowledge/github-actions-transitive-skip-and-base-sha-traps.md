@@ -34,3 +34,9 @@ Two silent GitHub Actions hazards repeatedly break CI gates and ratchets:
 - [`tests/test_workflow_gate_expressions.py`](../../tests/test_workflow_gate_expressions.py) enforces `EXPR-001..004` (including `EXPR-003` banning unguarded `always()` with `>= 2` `needs:`).
 - [`tests/test_local_gate.py`](../../tests/test_local_gate.py) verifies `--base-ref <sha>` forwarding into `Lane.GUARDS`.
 - [`docs/CI_MODES.md`](../CI_MODES.md) documents `ci_plan.py`, `CI summary`, and trusted base-SHA checkout rules.
+
+## Roll out the selector before changing shared build inputs
+
+[PR #5892](https://github.com/forge-ci/soldr/pull/5892) changed both the planner and workspace manifests. The [protected base planner](https://github.com/forge-ci/soldr/actions/runs/52689016594/job/163061183635) verified the writer and reported minimal mode with `run_full_e2e=false`. Yet the manifests activated every cross-build family. Eight target archives and a wheel occupied nine upload slots at once.
+
+Replay both planner revisions against the actual diff before pushing a routing change. Inspect the individual job flags and required summary jobs. Land a small scheduler change first when the protected base would otherwise start a matrix. A rerun uses the same base. Keep the reviewed selector as the trust boundary. The shared-manifest regression lives in [test_ci_plan.py](../../tests/test_ci_plan.py).

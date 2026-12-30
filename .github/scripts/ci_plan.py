@@ -1097,13 +1097,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
     )
 
-    # Deterministic per-target-family scope (soldr#5821/#5822): applies on open
-    # non-draft-skipped pull_request events; merge_group stays fast host-only
-    # and full mode forces every target family on with clean-room full replay
-    # (`selector_domains=""`).
+    # A minimal PR's changed paths describe impact, not permission to start
+    # the platform matrix (#5892). Keep full validation on its explicit tier.
     scope = (
         normalize_target_scope(inp.target_scope)
-        if (not is_closed and not draft_skip and inp.event is CiEventKind.PULL_REQUEST)
+        if (
+            not is_closed
+            and not draft_skip
+            and inp.event is CiEventKind.PULL_REQUEST
+            and inp.mode is not CiModeKind.MINIMAL
+        )
         else TargetScopePlan()
     )
     run_linux_gnu_e2e = (
@@ -1230,7 +1233,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # ci-test, full mode, or any active target-family / wheel / smoke lane.
     skip_rust_build = (
         is_path_scoped
-        and (not effective_rust_changed)
+        and (not effective_rust_changed or trusted_writer_pr_attested)
         and (not has_stage3_e2e)
         and (inp.mode is CiModeKind.MINIMAL)
     )
