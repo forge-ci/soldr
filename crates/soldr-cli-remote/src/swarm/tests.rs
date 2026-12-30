@@ -216,3 +216,22 @@ fn sequential_window_prioritizes_earliest_gap_even_when_retries_arrive_out_of_or
     }
     assert_eq!(work.next().unwrap().index, 8);
 }
+
+#[test]
+fn paired_origin_work_stays_inside_the_first_missing_window() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let (block, _) = make_block(&src, b"abcdefghijklmnop", 1);
+    let mut work = Sequential::default();
+    for piece in &block.manifest.chunks {
+        work.queue(piece);
+    }
+    for i in [1, 3, 5, 7] {
+        let piece = work.owned(PairSide::Odd).unwrap();
+        assert_eq!(piece.index, i);
+        work.start(piece);
+        work.finish(piece);
+    }
+    assert!(work.owned(PairSide::Odd).is_none());
+    assert_eq!(work.owned(PairSide::Even).unwrap().index, 0);
+}
