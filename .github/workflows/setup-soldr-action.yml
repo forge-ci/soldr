@@ -99,6 +99,13 @@ jobs:
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: uv run --no-project --python 3.13 python ci/reclaim_runner_disk.py --require-gib 20
 
+      # The CLI integration tests invoke soldr cook in an isolated cache.
+      # A Dell runner may have neither clang nor a catalogued LLVM fallback.
+      - name: Ensure native build tools (clang, lld)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash .github/scripts/ensure_linux_build_tools.sh
+
       - name: Smoke-test install.sh (soldr#2131)
         shell: bash
         run: |
