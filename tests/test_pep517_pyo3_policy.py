@@ -1332,13 +1332,10 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
         )
         for color in ("never", "always"):
             with self.subTest(color=color):
-                env = (
-                    clean
-                    if color == "never"
-                    else _env.child_env(clean, values={EnvKey.CARGO_TERM_COLOR: color})
-                )
+                values = {} if color == "never" else {EnvKey.CARGO_TERM_COLOR: color}
                 self.backend._run_pep517_streaming(
-                    [sys.executable, "-u", "-c", code], env=env
+                    [sys.executable, "-u", "-c", code],
+                    env=_env.child_env(clean, values=values),
                 )
                 emitted = json.loads(marker.read_text())
                 self.assertEqual(emitted["CARGO_TERM_PROGRESS_WHEN"], "never")
