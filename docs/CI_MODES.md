@@ -2,9 +2,9 @@
 
 ## Compile proof on pull requests and in the merge queue
 
-[The fleet decision](https://github.com/forge-ci/ci.yml/issues/799) reserves product builds for nightly and exact-SHA release validation. Every PR, including a fork or a labeled PR, every merge group and every ordinary push skips Linux, macOS and Windows product builds. This includes test binaries, cross-builds, bootstrap executables, wheel packaging, native replay and smoke jobs. CI mode and path classification cannot override the event gate.
+[The fleet decision](https://github.com/forge-ci/ci.yml/issues/799) reserves product builds for nightly and exact-SHA release validation. Every PR, including a fork or a labeled PR, and every ordinary push skips Linux, macOS and Windows product builds. This includes test binaries, cross-builds, bootstrap executables, wheel packaging, native replay and smoke jobs. CI mode and path classification cannot override the event gate.
 
-For Rust changes, cross-target Clippy and Dylint through `soldr lint` provide compile proof. Trusted `Ci-Proof:` receipts covering the plan satisfy the gate. Missing or invalid proof runs hosted lint with the installed driver. Forks do not inherit writer trust. Lint checks compilation without proving final linking or runtime behavior. Nightly and release jobs own those checks.
+For Rust changes, cross-target Clippy and Dylint through `soldr lint` provide compile proof. Trusted `Ci-Proof:` receipts covering the plan satisfy the gate. Missing or invalid proof runs hosted lint with the installed driver. Forks do not inherit writer trust. Lint checks compilation without proving final linking or runtime behavior. Nightly and release jobs verify linking and runtime behavior across platforms.
 
 ### `ci-full` PR Ban Policy
 
@@ -112,7 +112,9 @@ See [`QUALITY_POLICIES.md`](QUALITY_POLICIES.md) and
 
 ## Fast merge queue: deferred full matrix
 
-The merge queue validates proof and policy for the merge group. The host and target product jobs stay skipped. Required lint and Python checks must still pass or have an authorized skip.
+Soldr has a host-test exception to the fleet default. Every merge group, including docs-only and attested changes, must pass the Linux x64 build, unit and integration tests with Nextest, and the full Python suite. These jobs start in parallel after planning. A verified attestation can satisfy lint only. Hosted Rust lint fallback uses the host toolchain only.
+
+Cross-compilation tests, native macOS and Windows jobs, wheels, and platform smoke tests stay in the nightly and exact-SHA release cycles.
 
 The single required context is `CI summary`. Besides the tier contract it
 lists every job of its own run attempt through the Actions API and fails on any

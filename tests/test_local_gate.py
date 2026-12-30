@@ -634,6 +634,19 @@ def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
     assert "Compiling noisy-crate" not in printed
 
 
+def test_merge_group_fallback_only_checks_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    assert (
+        GATE.main(["--lane", "lint", "--rust-lint-scope", "full_cross", "--list"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "soldr lint rust --check --host-only --only clippy --only dylint" in out
+    assert "--cross-dylint" not in out
+    assert "ci/push_rust_lint.py" not in out
+
+
 def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

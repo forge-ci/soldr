@@ -23,8 +23,9 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
 
 - **`ci.yml`** — The single pull-request and `merge_group` entry point, plus
   `push` to `main`, nightly full matrix (`schedule`), and exact-SHA release
-  validation (`workflow_dispatch` with `candidate_sha`). PRs, merge groups and main pushes use lint proof
-  without product builds. Only scheduled and release runs build products.
+  validation (`workflow_dispatch` with `candidate_sha`). PRs and main pushes use lint proof
+  without product builds. Every merge group builds and tests Linux x64 with
+  Nextest and runs all Python tests. Nightly and release runs cover all platforms.
   See [CI modes](../../docs/CI_MODES.md).
 - **`target-replay.yml`** — Manual `workflow_dispatch` workflow for ad-hoc
   single-target cross-build and native replay on a branch or commit (replaces

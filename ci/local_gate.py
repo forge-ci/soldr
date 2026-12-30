@@ -1458,7 +1458,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
                     "lint",
                     "rust",
                     "--check",
-                    "--cross-dylint",
+                    "--host-only"
+                    if event is GitHubEvent.MERGE_GROUP
+                    else "--cross-dylint",
                     "--only",
                     "clippy",
                     "--only",

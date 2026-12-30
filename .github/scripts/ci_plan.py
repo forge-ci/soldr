@@ -1114,17 +1114,15 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         )
     )
     # soldr#5634, #5821: decouple Python test attestation reuse from target
-    # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) and
-    # trusted minimal merge_group. Pushes to main, full mode, schedules,
+    # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) only.
+    # Merge groups, pushes to main, full mode, schedules,
     # dispatches, external/fork PRs, and unattested PRs ALWAYS run full pytest.
     # Draft PRs without opt-in labels skip the `python-tests` job altogether.
     skip_python_tests = draft_skip or (
         (not is_closed)
         and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
-        and (
-            pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
-        )
+        and pr_attested_skip
     )
 
     is_path_scoped = _is_path_scoped_event(inp.event)
@@ -1153,9 +1151,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
 
     run_lint_docs = not (is_closed or draft_skip) and (skip_lint or effective_docs_only)
     run_lint = not (is_closed or draft_skip or run_lint_docs)
-    run_build_linux_x64 = product_validation and not effective_docs_only
-    run_build_linux_x64_serial = run_build_linux_x64
-    run_build_linux_x64_mq = False
+    run_build_linux_x64_serial = product_validation and not effective_docs_only
+    run_build_linux_x64_mq = inp.event is CiEventKind.MERGE_GROUP
+    run_build_linux_x64 = run_build_linux_x64_serial or run_build_linux_x64_mq
     run_lint_full_steps = run_lint
     run_pr_attest = (
         (not is_closed)
@@ -1216,7 +1214,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         (not is_closed) and (not draft_skip) and (inp.event is CiEventKind.PUSH)
     )
     run_queue_cache_janitor = inp.event is CiEventKind.PUSH
-    if run_lint or inp.mode is CiModeKind.FULL:
+    if inp.event is CiEventKind.MERGE_GROUP:
+        rust_lint_scope = RustLintScope.HOST_ONLY
+    elif run_lint or inp.mode is CiModeKind.FULL:
         rust_lint_scope = RustLintScope.FULL_CROSS
     elif inp.rust_lint_scope is not None:
         rust_lint_scope = inp.rust_lint_scope

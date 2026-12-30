@@ -36,8 +36,8 @@ on:
   # queue head for this event.
   merge_group:
     types: [checks_requested]
-  # forge-ci/ci.yml#799. PR, merge queue and main pushes use cross-target
-  # lint proof. Only nightly and exact-SHA release runs build products.
+  # forge-ci/ci.yml#799. PRs and main pushes use lint proof. Soldr also
+  # tests Linux x64 on merge groups. Nightly and release runs cover all targets.
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -750,8 +750,8 @@ jobs:
   # maturin sdist exceed `forge-quick`'s 256 MiB / allowlist envelope under RUN-004).
   # Intentionally absent from `local-gate.toml` `[gate.trust].skip` because the
   # PyPI sdist packaging step stays hosted on every non-draft run; heavy pytest /
-  # ripgrep steps skip via `CiPlan.skip_python_tests` on attested minimal PRs and
-  # trusted `merge_group` runs (soldr#5634, #5809).
+  # ripgrep steps skip via `CiPlan.skip_python_tests` on attested PRs only.
+  # Every merge group runs the full Python suite.
   python-tests:
     name: Python tests
     needs: [ci-mode]
@@ -845,10 +845,8 @@ jobs:
       # ever logged "Artifact not found". The host builds its driver from
       # source, which is what the fallback did anyway.
 
-  # soldr#5442, soldr#5560: minimal `merge_group` runs (parallel with Lint)
-  # and attested minimal PRs (`skip_lint == true`, where Lint is skipped)
-  # start Linux x64 directly after `ci-mode` (and `ci-summary` still requires
-  # the planned lint/lint-docs and host-validation verdict).
+  # Every merge group tests the Linux host in parallel with Python.
+  # Attestation can cover lint only. Platform tests stay in nightly and release CI.
   build-linux-x64-mq:
     name: Linux x64 (merge queue)
     needs: [ci-mode]
