@@ -220,14 +220,11 @@ fn peer_budget(lanes: &[Lane]) -> Duration {
         })
 }
 
-async fn restore(
+fn missing_pieces<'a>(
     store: &ChunkStore,
-    block: &CacheBlock,
-    lanes: &mut Vec<Lane>,
-    peers: impl std::future::Future<Output = Vec<Lane>>,
+    block: &'a CacheBlock,
     report: &mut Report,
-) -> io::Result<()> {
-    let start = Instant::now();
+) -> Sequential<'a> {
     let mut seen = HashSet::new();
     let mut work = Sequential::default();
     for piece in &block.manifest.chunks {
@@ -240,6 +237,18 @@ async fn restore(
             work.queue(piece);
         }
     }
+    work
+}
+
+async fn restore(
+    mut work: Sequential<'_>,
+    store: &ChunkStore,
+    block: &CacheBlock,
+    lanes: &mut Vec<Lane>,
+    peers: impl std::future::Future<Output = Vec<Lane>>,
+    report: &mut Report,
+) -> io::Result<()> {
+    let start = Instant::now();
     tokio::pin!(peers);
     let mut discovering = true;
     let mut pending = FuturesUnordered::new();
@@ -534,11 +543,8 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
 async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Result<Report> {
     let block = &plan.block;
     let mut report = Report::default();
-    let local = block
-        .manifest
-        .chunks
-        .iter()
-        .all(|p| read_verified(store.chunks(), p).is_ok());
+    let work = missing_pieces(store.chunks(), block, &mut report);
+    let local = work.missing.is_empty();
     let mut lanes = Vec::new();
     let mut leases = Vec::new();
     let (publish, receive) = tokio::sync::oneshot::channel();
@@ -596,6 +602,7 @@ async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Re
                 report.local_pieces = block.manifest.chunks.len();
             } else {
                 restore(
+                    work,
                     store.chunks(),
                     block,
                     &mut lanes,

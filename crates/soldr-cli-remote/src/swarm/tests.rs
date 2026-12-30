@@ -94,9 +94,17 @@ async fn swarm_recovers_on_another_authorized_peer_and_rejects_replay() {
             .unwrap();
         let mut lanes = vec![lane(failing, Locality::Lan), lane(good, Locality::Region)];
         let mut report = Report::default();
-        restore(&dst, &block, &mut lanes, async { Vec::new() }, &mut report)
-            .await
-            .unwrap();
+        let work = missing_pieces(&dst, &block, &mut report);
+        restore(
+            work,
+            &dst,
+            &block,
+            &mut lanes,
+            async { Vec::new() },
+            &mut report,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.reassigned, 1);
         assert_eq!(report.rejected_pieces, 0);
         assert_eq!(report.peer_bytes, data.len() as u64);
