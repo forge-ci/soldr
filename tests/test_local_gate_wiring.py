@@ -136,6 +136,8 @@ def test_hosted_attestation_uses_installed_soldr() -> None:
     lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
     steps = {step.get("name"): step for step in lint["steps"]}
     setup = steps["Install Soldr for lint"]
+    for suffix in ("URL", "SHA256", "VERSION"):
+        assert setup["env"][f"SETUP_SOLDR_SOLDR_{suffix}"] == ""
     assert setup["with"]["prebuild-deps"] == "none"
     assert not any("soldr cargo build" in step.get("run", "") for step in lint["steps"])
     gate = steps["Rust lint (Clippy, Dylint and Cargo policy)"]

@@ -225,10 +225,10 @@ def test_all_active_setup_soldr_pins_share_one_uniform_sha() -> None:
     - Hermetic PR tests enforce that every active `setup-soldr` call site
       (including `/cleanup`, `/cook`, `/s3-save`) pins a full 40-hex SHA and
       that zero split pins exist across `.github/workflows/*.y*ml`.
-    - Live upstream alignment against `zackees/setup-soldr@refs/tags/v0` is
+    - Live upstream alignment against `zackees/setup-soldr@refs/tags/dev` is
       checked out-of-band by `.github/scripts/verify_setup_soldr_pin.py` in
       `.github/workflows/setup-soldr-action.yml` (`Verify setup-soldr pin
-      matches v0`) so unrelated PRs never flake when upstream tags move.
+      matches dev`) so unrelated PRs never flake when upstream tags move.
     """
     pins = _active_setup_soldr_pins(WORKFLOWS)
     assert len(pins) >= 20, f"expected >=20 active setup-soldr pins, found {len(pins)}"
