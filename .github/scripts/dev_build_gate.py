@@ -380,10 +380,18 @@ class GhClient:
             return None
         return _parse_release_view(completed.stdout)
 
+    @staticmethod
+    def _asset_manifest(repo: str) -> AsyncGitHubManifest:
+        # Run 52736518443 timed out after uploading only the checksum files.
+        # Leave five minutes of the 15-minute publish job for setup and checks.
+        return AsyncGitHubManifest(
+            AsyncGhOptions(repo=RepoSlug.parse(repo), deadline_secs=600.0)
+        )
+
     async def download_asset(
         self, repo: str, tag: str, pattern: str, workdir: Path
     ) -> None:
-        plan = self._manifest(repo).render_read(
+        plan = self._asset_manifest(repo).render_read(
             DownloadReleaseAssetRequest(
                 tag=TagName(tag),
                 pattern=AssetPattern(pattern),
@@ -405,7 +413,7 @@ class GhClient:
         *,
         built_by: str,
     ) -> None:
-        plan = self._manifest(repo).render_mutation(
+        plan = self._asset_manifest(repo).render_mutation(
             CreateReleaseRequest(
                 tag=TagName(tag),
                 title=f"soldr dev build {sha[:12]}",
@@ -430,7 +438,7 @@ class GhClient:
     async def upload_release_assets(
         self, repo: str, tag: str, files: Sequence[str]
     ) -> None:
-        plan = self._manifest(repo).render_mutation(
+        plan = self._asset_manifest(repo).render_mutation(
             UploadReleaseAssetsRequest(
                 tag=TagName(tag),
                 assets=tuple(Path(f) for f in files),
