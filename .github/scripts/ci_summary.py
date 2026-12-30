@@ -687,6 +687,7 @@ def _event_mode_policy_failures(
     *,
     trusted: bool,
     skip_lint: bool = False,
+    verified_main: bool = False,
 ) -> list[str]:
     ci_mode_enum = ci_mode.CiMode
     failures: list[str] = []
@@ -721,7 +722,14 @@ def _event_mode_policy_failures(
         and parsed_mode in (ci_mode_enum.MINIMAL, ci_mode_enum.TEST)
         and parsed_permission in _WRITER_PERMISSIONS
     )
-    if (trusted or skip_lint) and not (trusted_pr or trusted_queue):
+    main_reuse = (
+        parsed_event is _GitHubEvent.PUSH
+        and parsed_mode is ci_mode_enum.TEST
+        and verified_main
+        and skip_lint
+        and not trusted
+    )
+    if (trusted or skip_lint) and not (trusted_pr or trusted_queue or main_reuse):
         failures.append(
             "attested skip is limited to a writer's PR (minimal or test) or merge queue"
         )
@@ -754,10 +762,12 @@ def evaluate_summary_plan(
         parsed_mode,
         trusted=trusted,
         skip_lint=requested_skip_lint,
+        verified_main=plan.skip_lint
+        and parse_ci_mode_output_bool(needs, "run_signed_reused_lint", default=False),
     )
     # An attestation-only Python job can report success without running pytest.
     if (
-        plan.event is ci_plan.CiEventKind.MERGE_GROUP
+        plan.event in (ci_plan.CiEventKind.MERGE_GROUP, ci_plan.CiEventKind.PUSH)
         and parse_ci_mode_output_bool(needs, "skip_python_tests", default=False)
         and _PYTHON_JOB in plan.required_jobs
     ):

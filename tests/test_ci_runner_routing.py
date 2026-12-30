@@ -63,6 +63,7 @@ EXPECTED = {
         "lint-pool": CI_ROUTED_QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": CI_ROUTED,
+        "signed-reused-lint": CI_ROUTED,
         "python-tests": "ubuntu-24.04",
         "windows-e2e-policy": CI_ROUTED_QUICK,
         "e2e-cross-bootstrap-soldr": CI_ROUTED,

@@ -97,6 +97,7 @@ class CiJobId(Enum):
     LINT_POOL = "lint-pool"
     LINT = "lint"
     SIGNED_LINT = "signed-lint"
+    SIGNED_REUSED_LINT = "signed-reused-lint"
     PR_ATTEST = "pr-attest"
     PYTHON_TESTS = "python-tests"
     BUILD_LINUX_X64 = "build-linux-x64"
@@ -730,6 +731,7 @@ _JOB_DISPLAY_NAMES: dict[CiJobId | LegacyCiJobId, str] = {
     CiJobId.LINT_POOL: "Select Lint runner",
     CiJobId.LINT_DOCS: "Lint (docs no-op)",
     CiJobId.SIGNED_LINT: "Signed lint attestations",
+    CiJobId.SIGNED_REUSED_LINT: "Sign verified queue lint receipts",
     CiJobId.PR_ATTEST: "pr-attest",
     CiJobId.PYTHON_TESTS: "Python tests",
     LegacyCiJobId.GATE_BUILD_LINUX_X64: "Gate Linux x64",
@@ -790,6 +792,7 @@ _JOB_PREREQUISITES: dict[CiJobId, tuple[CiJobId | LegacyCiJobId, ...]] = {
     CiJobId.LINT: (CiJobId.CI_MODE, LegacyCiJobId.ROUTE, CiJobId.LINT_POOL),
     CiJobId.LINT_POOL: (CiJobId.CI_MODE,),
     CiJobId.SIGNED_LINT: (CiJobId.CI_MODE, CiJobId.LINT),
+    CiJobId.SIGNED_REUSED_LINT: (CiJobId.CI_MODE,),
     CiJobId.LINT_DOCS: (CiJobId.CI_MODE,),
     CiJobId.PR_ATTEST: (CiJobId.CI_MODE,),
     CiJobId.PYTHON_TESTS: (CiJobId.CI_MODE,),

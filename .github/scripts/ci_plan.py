@@ -110,6 +110,7 @@ class GateReason(Enum):
     NOT_APPLICABLE = ""
     TRUSTED = "trusted"
     SURFACE_CHANGED = "surface-changed"
+    POST_MERGE = "not-pull-request"
     AUDIT = "audit-sample"
     UNREADABLE = "queue-unreadable"
     OTHER = "other"
@@ -498,6 +499,7 @@ class CiPlanInput:
     owner_verdict: AttestationVerdict
     gate_skip_lint: bool
     docs_only: bool
+    main_verified: bool = False
     tests_verified: bool = False
     gate_reason: GateReason = GateReason.NOT_APPLICABLE
     lint_pool_eligible: bool = False
@@ -543,6 +545,7 @@ class CiPlan:
     skip_attested_lint: bool
     headless_ci_test: bool
     run_signed_lint: bool
+    run_signed_reused_lint: bool
     run_full_e2e: bool
     run_test_tier: bool
     run_e2e_bootstrap: bool
@@ -1038,9 +1041,12 @@ def compute_required_job_plan(
     if (
         effective_skip_lint
         and skip_python_job
-        and event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+        and event
+        in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP, CiEventKind.PUSH)
     ):
         required.discard("python-tests")
+    if effective_skip_lint and event is CiEventKind.PUSH:
+        required.add("signed-reused-lint")
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
         not uses_mq_host
     )
@@ -1121,6 +1127,11 @@ def _decision_reasons(
         lint = python = DecisionReason.INACTIVE
     elif inp.mode is CiModeKind.FULL:
         lint = python = DecisionReason.FULL
+    elif inp.event is CiEventKind.PUSH and skip_lint:
+        lint = DecisionReason.EXACT_PROOF
+        python = (
+            DecisionReason.PYTHON_PROOF if skip_python else DecisionReason.NEED_PROOF
+        )
     elif inp.event not in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
         lint = python = DecisionReason.POLICY
     else:
@@ -1193,6 +1204,14 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
     )
     queue_attested_skip = _queue_lint_proven(inp)
+    main_attested_skip = (
+        inp.event is CiEventKind.PUSH
+        and inp.mode is CiModeKind.TEST
+        and _is_main_ref(inp.ref)
+        and not inp.repo_private
+        and inp.main_verified
+        and inp.gate_reason is GateReason.POST_MERGE
+    )
     # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
     # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
     # completely once CI mode verifies the receipt. `build-linux-x64` depends
@@ -1204,7 +1223,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (not draft_skip)
         and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
-        and (pr_attested_skip or queue_attested_skip)
+        and (pr_attested_skip or queue_attested_skip or main_attested_skip)
     )
     # A lint-only receipt cannot replace pytest or the packaging guard.
     skip_python_job = skip_lint and inp.tests_verified
@@ -1264,9 +1283,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # - Trusted writer PR (minimal, target-scoped, or ci-test) with verified
     #   owner attestation (`trusted_writer_pr_attested`), attested merge_group
     #   (`skip_lint`), or hosted full `Lint` (`owner_unattested`).
-    # - Push to main (non-full): hosted `Lint` runs `run_lint_full_steps=True`
-    #   and `build-linux-x64` (`needs: [ci-mode, lint]`) starts only after it
-    #   succeeds, so re-running Step 1 (`5m 31s`) inside Linux x64 is redundant.
+    # - A main push either verifies all signable checks against its merged
+    #   writer and queue run or requires hosted lint before signing.
     # Protected workflow edits require a separate host Lint check. CI summary
     # requires its success, so do not repeat it in the queue test job.
     skip_attested_lint = (
@@ -1278,6 +1296,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
                 inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
                 and (skip_lint or trusted_writer_pr_attested or owner_unattested)
             )
+            or (inp.event is CiEventKind.PUSH and skip_lint)
             or (
                 inp.event in (CiEventKind.PUSH, CiEventKind.MERGE_GROUP)
                 and run_lint
@@ -1354,7 +1373,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         expected_lint_result=expected_lint_result,
         skip_attested_lint=skip_attested_lint,
         headless_ci_test=headless_ci_test,
-        run_signed_lint=run_signed_lint,
+        run_signed_lint=run_signed_lint and not skip_lint,
+        run_signed_reused_lint=run_signed_lint and skip_lint,
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,
         run_e2e_bootstrap=run_e2e_bootstrap,
@@ -1646,6 +1666,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
     parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
+    parser.add_argument("--main-verified", default="false")
     parser.add_argument("--tests-verified", default="false")
     parser.add_argument("--gate-reason", default="")
     parser.add_argument("--lint-pool-eligible", default="false")
@@ -1781,6 +1802,7 @@ def main(argv: list[str] | None = None) -> int:
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
             tests_verified=parse_bool(args.tests_verified),
+            main_verified=parse_bool(args.main_verified),
             gate_reason=next(
                 (reason for reason in GateReason if reason.value == args.gate_reason),
                 GateReason.OTHER,

@@ -1015,7 +1015,7 @@ def test_exact_writer_queue_proofs_and_guard_coverage(
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(payload))
     monkeypatch.setenv("GITHUB_TOKEN", "test")
 
-    def current(*_args: object) -> object:
+    def current(*_args: object):
         return {
             "pull_request": {
                 "head": {"sha": head, "repo": {"full_name": "forge-ci/soldr"}},
@@ -1047,6 +1047,85 @@ def test_exact_writer_queue_proofs_and_guard_coverage(
     monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "read")
     assert verify() == jobs.Coverage()
     monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "write")
+    if merge_method:
+        _git(repo, "update-ref", "refs/remotes/origin/main", queue)
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+        monkeypatch.setenv("GITHUB_SHA", queue)
+        event = {
+            "repository": {"full_name": "forge-ci/soldr"},
+            "ref": "refs/heads/main",
+            "before": base,
+            "after": queue,
+            "deleted": False,
+            "forced": False,
+            "created": False,
+        }
+        payload.write_text(json.dumps(event), encoding="utf-8")
+        pr = current()["pull_request"]
+        pr["base"]["sha"] = base
+        pr.update(
+            number=42,
+            state="closed",
+            merge_commit_sha=queue,
+            merged_at="2026-12-30T07:09:50Z",
+        )
+        run = {
+            "repository": event["repository"],
+            "path": ".github/workflows/ci.yml",
+            "event": "merge_group",
+            "conclusion": "success",
+            "head_sha": queue,
+            "head_branch": f"gh-readonly-queue/main/pr-42-{base}",
+        }
+        pulls = [pr]
+        monkeypatch.setattr(
+            jobs,
+            "_api",
+            lambda path, _: pulls
+            if path.startswith("commits/")
+            else {"workflow_runs": [run]},
+        )
+
+        def pushed(reason="not-pull-request", protected=True):
+            return jobs.verify_jobs(
+                repo, base, queue, trust_reason=reason, protected_main=protected
+            )
+
+        # The fixture contains v3 proofs but no concrete signing gates.
+        assert pushed() == jobs.Coverage()
+        monkeypatch.setattr(jobs, "_signable", lambda *_: True)
+        assert pushed() == jobs.Coverage(True, True)
+        assert not pushed(protected=False).lint
+        assert not pushed(reason="audit-sample").lint
+        monkeypatch.setattr(trust, "audit_sampled", lambda *_: True)
+        assert not pushed().lint
+        monkeypatch.setattr(trust, "audit_sampled", lambda *_: False)
+        monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "read")
+        assert not pushed().lint
+        monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "write")
+        for data, key, invalid in (
+            (pr, "merged_at", None),
+            (pr, "merge_commit_sha", head),
+            (pr, "state", "open"),
+            (pr, "labels", [{"name": "ci-full"}]),
+            (pr["base"], "sha", head),
+            (pr["head"], "sha", base),
+            (pr["head"]["repo"], "full_name", "fork/soldr"),
+            (run, "head_branch", "main"),
+            (run, "head_sha", head),
+            (run, "conclusion", "failure"),
+            (run, "event", "pull_request"),
+        ):
+            with monkeypatch.context() as patch:
+                patch.setitem(data, key, invalid)
+                assert not pushed().lint
+        pulls.append(pr)
+        assert not pushed().lint
+        pulls.pop()
+        payload.write_text(json.dumps({**event, "forced": True}), encoding="utf-8")
+        assert not pushed().lint
+
     # A newer PR with a different tree cannot lend receipts to an old queue job.
     head = base
     assert verify() == jobs.Coverage()

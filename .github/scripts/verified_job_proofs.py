@@ -57,6 +57,7 @@ class _Head(TypedDict):
 
 
 class _Base(TypedDict):
+    sha: str
     repo: _Repo
     ref: str
 
@@ -145,10 +146,19 @@ def _coverage(repo: Path, base: str, head: str, *, queue: bool) -> Coverage:
         and {"repo_all", "rust_workspace", "python_static"}.issubset(s.domains)
         for s in valid
     )
-    tests = lint and any(
-        s.surface == _TESTS_SURFACE
-        and _TESTS_DOMAIN in cast(tuple[str, ...], s.domains)
-        for s in valid
+    test_surface = policy.definition.proof_policy.surface(_TESTS_SURFACE)
+    tests = (
+        lint
+        and bool(
+            test_surface
+            and "ci.yml:python-tests" in cast(tuple[str, ...], test_surface.proves_jobs)
+            and "python/all/pytest" in cast(tuple[str, ...], test_surface.proves_gates)
+        )
+        and any(
+            s.surface == _TESTS_SURFACE
+            and _TESTS_DOMAIN in cast(tuple[str, ...], s.domains)
+            for s in valid
+        )
     )
     if tests:
         tests = bool(
@@ -206,9 +216,168 @@ def _queue_writer(repo: Path, base: str, head: str) -> str | None:
     return pr_head
 
 
+_MAIN: Final = "refs/heads/main"
+_QUEUE_WORKFLOW: Final = ".github/workflows/ci.yml"
+_QUEUE_EVENT: Final = "merge_group"
+_CLOSED: Final = "closed"
+_SUCCESS: Final = "success"
+_PUSH: Final = "push"
+_POST_MERGE: Final = "not-pull-request"
+_LANES: Final = frozenset({"rust", "py-static"})
+_COMPONENTS: Final = frozenset(
+    {"python/all/pyrighter", "python/all/ruff-check", "python/all/ruff-format"}
+)
+_MARKERS: Final = frozenset(
+    {"rust/all/unchanged", "python/all/unchanged", "python/all/static"}
+)
+
+
+def _api(path: str, token: str) -> object:
+    owner = importlib.import_module("verify_owner_attestation")
+    status, payload = owner.github_api_fetch(
+        f"https://api.github.com/repos/{_SCOPE}/{path}", token
+    )
+    if status != 200:
+        raise ValueError("GitHub provenance unavailable")
+    return payload
+
+
+class _Push(TypedDict):
+    ref: str
+    repository: _Repo
+    before: str
+    after: str
+    forced: bool
+    deleted: bool
+    created: bool
+
+
+class _Merged(_Pull):
+    number: int
+    state: str
+    merged_at: str
+    merge_commit_sha: str
+
+
+class _Run(TypedDict):
+    event: str
+    path: str
+    conclusion: str
+    head_branch: str
+    head_sha: str
+    repository: _Repo
+
+
+class _Runs(TypedDict):
+    workflow_runs: list[_Run]
+
+
+def _merged_writer(repo: Path, base: str, head: str) -> str | None:
+    """Require the actual merged PR and a successful single-PR queue run at this SHA."""
+    event = cast(
+        _Push, importlib.import_module("ci_lint.local_gate_cli")._event_payload()
+    )
+    if (
+        _env.get(EnvKey.GITHUB_REF) != _MAIN
+        or _env.get(EnvKey.GITHUB_SHA) != head
+        or event["ref"] != _MAIN
+        or event["repository"]["full_name"] != _SCOPE
+        or event["before"] != base
+        or event["after"] != head
+        or event["forced"] is not False
+        or event["deleted"] is not False
+        or event["created"] is not False
+        or _git(repo, "merge-base", head, "refs/remotes/origin/main") != head
+    ):
+        return None
+    token = _env.require(EnvKey.GITHUB_TOKEN)
+    pulls = cast(list[_Merged], _api(f"commits/{head}/pulls?per_page=2", token))
+    if len(pulls) != 1:
+        return None
+    pull = pulls[0]
+    writer = pull["head"]["sha"]
+    if (
+        pull["state"] != _CLOSED
+        or not pull["merged_at"]
+        or pull["merge_commit_sha"] != head
+        or pull["base"]["ref"] != _QUEUE_BASE
+        or pull["base"]["repo"]["full_name"] != _SCOPE
+        or pull["base"]["sha"] != base
+        or pull["head"]["repo"]["full_name"] != _SCOPE
+        or not _SHA.fullmatch(writer)
+        or any(label["name"] == _FULL_LABEL for label in pull["labels"])
+        or _git(repo, "show", "-s", "--format=%P", head).split() != [base, writer]
+        or _git(repo, "rev-parse", f"{head}^{{tree}}")
+        != _git(repo, "rev-parse", f"{writer}^{{tree}}")
+    ):
+        return None
+    mode = importlib.import_module("ci_mode")
+    if (
+        mode.lookup_author_permission({"pull_request": pull}, _SCOPE, token)
+        not in _WRITER_PERMISSIONS
+    ):
+        return None
+    # Query public run metadata without granting the selector access to
+    # Actions caches. A rate limit or missing record retains hosted lint.
+    runs = cast(
+        _Runs,
+        _api(
+            f"actions/workflows/ci.yml/runs?event=merge_group&head_sha={head}&status=success&per_page=2",
+            "",
+        ),
+    )
+    branch = f"gh-readonly-queue/main/pr-{pull['number']}-{base}"
+    if not any(
+        run["repository"]["full_name"] == _SCOPE
+        and run["path"] == _QUEUE_WORKFLOW
+        and run["event"] == _QUEUE_EVENT
+        and run["head_branch"] == branch
+        and run["head_sha"] == head
+        and run["conclusion"] == _SUCCESS
+        for run in runs["workflow_runs"]
+    ):
+        return None
+    return writer
+
+
+def _signable(repo: Path, base: str, writer: str) -> bool:
+    """Require every non-marker lane check signed by ci/push_prooft.py on main."""
+    attest = importlib.import_module("ci_lint.attestations")
+    loaded = attest.load_definition(repo, rev=base, lanes=None)
+    if loaded.findings or not loaded.definition:
+        return False
+    definition = loaded.definition
+    required = {g.path for g in definition.gates if g.lane in _LANES} - _MARKERS
+    # python/all/static is the aggregate of these three concrete gates.
+    lint_gates = _COMPONENTS | {"general/all/lint-policy", "rust/all/ci-static"}
+    policy = definition.proof_policy
+    surface = policy.surface(_LOCAL_GATE_SURFACE) if policy else None
+    if (
+        not surface
+        or _LINT_JOB not in surface.proves_jobs
+        or not lint_gates <= set(surface.proves_gates)
+        or not lint_gates <= required
+    ):
+        return False
+    receipts = attest.verify_commit(
+        repo,
+        writer,
+        replace(definition, proof_policy=None),
+        max_age_hours={age.lane: age.max_age_hours for age in definition.lane_max_ages},
+    )
+    return not receipts.malformed and required <= {
+        s.gate for s in receipts.statuses if s.state == attest.VALID
+    }
+
+
 # stringly: edge (pinned GATE-008 decision and GitHub event)
 def verify_jobs(
-    repo: Path, base: str, head: str, *, trust_reason: str | None = None
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    trust_reason: str | None = None,
+    protected_main: bool = False,
 ) -> Coverage:
     """PR callers must already have verified a same-repository writer."""
     if (
@@ -219,8 +388,15 @@ def verify_jobs(
         return Coverage()
     queue = trust_reason is not None
     event = _env.get(EnvKey.GITHUB_EVENT_NAME)
-    if queue and (
-        event != "merge_group" or trust_reason not in {"trusted", "surface-changed"}
+    push = event == _PUSH
+    if push and (not protected_main or trust_reason != _POST_MERGE):
+        return Coverage()
+    if (
+        not push
+        and queue
+        and (
+            event != "merge_group" or trust_reason not in {"trusted", "surface-changed"}
+        )
     ):
         return Coverage()
     if not queue and event != "pull_request":
@@ -228,12 +404,20 @@ def verify_jobs(
     try:
         if _git(repo, "rev-parse", "HEAD") != head:
             return Coverage()
+        if push:
+            writer = _merged_writer(repo, base, head)
+            if not writer or not _signable(repo, base, writer):
+                return Coverage()
+            # Reuse the queue's deterministic audit draw on the writer receipt.
+            return _coverage(repo, base, writer, queue=True)
         writer = _queue_writer(repo, base, head) if queue else head
         return _coverage(repo, base, writer, queue=queue) if writer else Coverage()
     except (
         ImportError,
         OSError,
         KeyError,
+        AttributeError,
+        IndexError,
         ValueError,
         TypeError,
         SyntaxError,
@@ -248,12 +432,14 @@ def verify_jobs(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trust-reason", default="")
+    parser.add_argument("--protected-main", choices=("true", "false"), default="false")
     args = parser.parse_args()
     result = verify_jobs(
         Path.cwd(),
         _env.require(EnvKey.BASE_SHA),
         _env.require(EnvKey.HEAD_SHA),
         trust_reason=args.trust_reason,
+        protected_main=args.protected_main == "true",
     )
     with Path(_env.require(EnvKey.GITHUB_OUTPUT)).open("a", encoding="utf-8") as out:
         print(f"verified={str(result.lint).lower()}", file=out)

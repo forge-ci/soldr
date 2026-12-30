@@ -3015,3 +3015,23 @@ def test_routine_ci_rejects_skipped_validation_even_with_stale_build_flags(
             assert failures == expected
         else:
             assert f"{skipped}: skipped" in failures
+
+
+def test_main_reuse_requires_successful_signed_merge_receipt():
+    jobs = {
+        **passing(),
+        "lint": {"result": "skipped"},
+        "signed-reused-lint": {"result": "success"},
+    }
+    needs = {
+        **jobs,
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"plan": json.dumps({"run_signed_reused_lint": True})},
+        },
+    }
+    inputs = {"mode": "test", "event_name": "push", "skip_lint": True}
+    assert check(needs, **inputs) == []
+    unsigned = {**needs, "signed-reused-lint": {"result": "skipped"}}
+    assert "signed-reused-lint: skipped" in check(unsigned, **inputs)
+    assert check(jobs, **inputs)
