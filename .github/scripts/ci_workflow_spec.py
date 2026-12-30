@@ -162,7 +162,6 @@ def build_contract() -> CiWorkflowContract:
     run_lint_docs = CI_PLAN.field(lambda p: p.run_lint_docs)
     run_lint_full_steps = CI_PLAN.field(lambda p: p.run_lint_full_steps)
     skip_python_job = CI_PLAN.field(lambda p: p.skip_python_job)
-    draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
     run_signed_lint = CI_PLAN.field(lambda p: p.run_signed_lint)
     run_pr_attest = CI_PLAN.field(lambda p: p.run_pr_attest)
     run_build_serial = CI_PLAN.field(lambda p: p.run_build_linux_x64_serial)
@@ -241,7 +240,7 @@ def build_contract() -> CiWorkflowContract:
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.PYTHON_TESTS),
-                when_plan(and_expr(not_expr(draft_skip), not_expr(skip_python_job))),
+                when_plan(not_expr(skip_python_job)),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64), when_plan(run_build_serial)

@@ -544,7 +544,7 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
         "fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e"
         in _job_block(ci, "e2e-macos-x64-build")
     )
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job_block(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in _job_block(
         ci, "e2e-macos-arm64-build"
     )
     assert "fast-build" not in _job_block(ci, "e2e-macos-x64-build")
@@ -698,7 +698,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # producer runs AFTER the host (stage 3), so the host always takes the
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in producer_header
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap" in producer_header
     assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
     assert re.search(r"(?m)^    needs: \[ci-mode\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
@@ -759,7 +759,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
     # downstream build-backend replay remains separate from this matrix.
     assert '"name":"macos-arm64"' not in block
     assert '"name":"windows-x64"' in block
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in block
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_pep517_smoke" in block
     assert "fromJSON('[" in block
 
     replay = (WORKFLOWS / "macos-recovery-replay.yml").read_text(encoding="utf-8")

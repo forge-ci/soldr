@@ -656,7 +656,7 @@ def test_expensive_smokes_run_only_on_smoke_gates_or_full_mode_on_candidate_sha(
         job = _job(name)
         assert "needs: [ci-mode, build-linux-x64]" in job
         assert "fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates" in job
-        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in job
+        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" not in job
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
         workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
         triggers = workflow.split("on:\n", 1)[1].split("permissions:", 1)[0]
