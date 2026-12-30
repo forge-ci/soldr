@@ -300,6 +300,7 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
     monkeypatch.setattr(
         push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: False
     )
+    monkeypatch.setattr(push_lint, "check_rustfmt", lambda: 0)
     monkeypatch.setattr(push_lint.local_gate, "main", lambda *_a, **_kw: 0)
     monkeypatch.setattr(push_lint, "run_python_lint", lambda: 0)
 
