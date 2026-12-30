@@ -156,7 +156,7 @@ fn set_stage(slot: &mut Option<CiTestStageGroup>, raw: &str) -> Result<(), Soldr
     }
     let parsed = CiTestStageGroup::parse(raw).ok_or_else(|| SoldrError::InvalidConfiguration {
         message: format!(
-            "soldr ci-test: unknown --stage {raw:?}; expected one of: lint, compile, unit-tests, integration-tests, policy"
+            "soldr ci-test: unknown --stage {raw:?}; expected one of: lint, compile, unit-tests, integration-tests, tests, policy"
         ),
     })?;
     *slot = Some(parsed);
@@ -181,6 +181,7 @@ fn validate_stage_flags(
             stage,
             CiTestStageGroup::UnitTests
                 | CiTestStageGroup::IntegrationTests
+                | CiTestStageGroup::Tests
                 | CiTestStageGroup::Policy
         )
     {
@@ -400,6 +401,7 @@ mod tests {
             ("compile", CiTestStageGroup::Compile),
             ("unit-tests", CiTestStageGroup::UnitTests),
             ("integration-tests", CiTestStageGroup::IntegrationTests),
+            ("tests", CiTestStageGroup::Tests),
             ("policy", CiTestStageGroup::Policy),
         ] {
             let split = parse(&strings(&["--stage", raw])).unwrap();
@@ -421,7 +423,7 @@ mod tests {
             .to_string()
             .contains("conflicts with --skip-attested-lint"));
 
-        for no_run_invalid in ["unit-tests", "integration-tests", "policy"] {
+        for no_run_invalid in ["unit-tests", "integration-tests", "tests", "policy"] {
             let err = parse(&strings(&["--stage", no_run_invalid, "--no-run"])).unwrap_err();
             assert!(err.to_string().contains("--no-run is incompatible"));
         }

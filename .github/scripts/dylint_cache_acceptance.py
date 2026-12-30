@@ -27,13 +27,13 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncDockerClient,
     AsyncDockerError,
     AsyncDockerOptions,
+    AsyncGitClient,
+    AsyncGitOptions,
     ContainerCopyPath,
     ContainerName,
     ContainerPath,
     DockerEnvVar,
     DockerExecRequest,
-    GitClient,
-    GitOptions,
     HostCopyPath,
     OptionalLocks,
     OutputLimits,
@@ -820,14 +820,14 @@ async def _run_acceptance_docker_async(
         )
 
 
-def _acceptance() -> int:
+async def _acceptance() -> int:
     mode_raw = env_get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
     mode = parse_acceptance_mode(mode_raw)
     if mode is None:
         print(f"error: unsupported Dylint acceptance mode: {mode_raw}", file=sys.stderr)
         return 5
-    common = GitClient(
-        ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    common = await AsyncGitClient(
+        ROOT, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
     ).git_common_dir(absolute=True)
     source_root = (
         common.parent if common is not None and common.name == ".git" else ROOT
@@ -867,10 +867,8 @@ def _acceptance() -> int:
     shutil.rmtree(diagnostics, ignore_errors=True)
     diagnostics.mkdir(parents=True, exist_ok=True)
     try:
-        run_result = asyncio.run(
-            _run_acceptance_docker_async(
-                runner_container, workdir, mode_raw, diagnostics
-            )
+        run_result = await _run_acceptance_docker_async(
+            runner_container, workdir, mode_raw, diagnostics
         )
         if run_result.returncode != 0:
             return run_result.returncode
@@ -893,7 +891,7 @@ def main() -> int:
     mounted, so nothing else would reclaim them.
     """
     try:
-        return _acceptance()
+        return asyncio.run(_acceptance())
     finally:
         subprocess.run(
             [sys.executable, str(ROOT / "ci" / "perf_local.py"), "--job-end"],

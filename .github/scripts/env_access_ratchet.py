@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import hashlib
 import re
 import sys
@@ -61,11 +62,11 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
     DiffFilter,
     DiffHead,
     DiffStatusKind,
-    GitClient,
-    GitError,
     LsFilesScope,
     RepoRelPath,
     Revision,
@@ -354,13 +355,13 @@ class InventoryRow:
     count: int
 
 
-def _git() -> GitClient:
-    return GitClient(Path.cwd())
+def _git() -> AsyncGitClient:
+    return AsyncGitClient(Path.cwd())
 
 
-def changed_files(base: str) -> list[ChangedFile]:
+async def changed_files(base: str) -> list[ChangedFile]:
     """Every added/modified/renamed file, with its base path when it has one."""
-    entries = _git().diff_name_status(
+    entries = await _git().diff_name_status(
         Revision(base),
         DiffHead(),
         detect_renames=True,
@@ -387,33 +388,35 @@ def read_worktree(path: str) -> str | None:
         return None
 
 
-def read_at_ref(ref: str, path: str) -> str | None:
+async def read_at_ref(ref: str, path: str) -> str | None:
     try:
-        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
-    except (GitError, ValueError):
+        blob = await _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (AsyncGitError, ValueError):
         return None
     if blob is None:
         return None
     return blob.decode("utf-8", errors="replace")
 
 
-def evaluate(base_ref: str, base_sha: str | None = None) -> Evaluation:
-    base = resolve_base(base_ref, base_sha)
+async def evaluate(base_ref: str, base_sha: str | None = None) -> Evaluation:
+    base = await resolve_base(base_ref, base_sha)
     growth: list[Growth] = []
-    files = changed_files(base)
+    files = await changed_files(base)
     for changed in files:
         path, base_path = changed.path, changed.base_path
         after = count(path, read_worktree(path))
         before = (
-            0 if base_path is None else count(base_path, read_at_ref(base, base_path))
+            0
+            if base_path is None
+            else count(base_path, await read_at_ref(base, base_path))
         )
         if after > before:
             growth.append(Growth(path, base_path, before, after))
     return Evaluation(growth, len(files))
 
 
-def inventory() -> list[InventoryRow]:
-    tracked = _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
+async def inventory() -> list[InventoryRow]:
+    tracked = await _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
     rows: list[InventoryRow] = []
     for path in tracked:
         if not is_scanned(path):
@@ -425,7 +428,7 @@ def inventory() -> list[InventoryRow]:
     return rows
 
 
-def main(argv: list[str] | None = None) -> int:
+async def _main_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -434,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", dest="list_all", action="store_true")
     args = parser.parse_args(argv)
 
-    rows = inventory()
+    rows = await inventory()
     if args.list_all or rows or not (args.base_ref or args.base_sha):
         for path in FIXTURE_SHA256:
             source = read_worktree(path)
@@ -451,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        result = evaluate(args.base_ref or "origin/main", args.base_sha)
+        result = await evaluate(args.base_ref or "origin/main", args.base_sha)
     except NoMergeBase:
         print(
             f"env_access_ratchet: zero raw sites, no merge base with {args.base_ref} "
@@ -467,6 +470,10 @@ def main(argv: list[str] | None = None) -> int:
     for item in growth:
         print(f"  - {item.describe()}", file=sys.stderr)
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

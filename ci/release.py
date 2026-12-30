@@ -35,6 +35,7 @@ comments are the timestamped state transitions.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import re
@@ -56,16 +57,17 @@ for _p in (ROOT / "src", ROOT / "ci"):
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- source-relative bootstrap
+    AsyncCommandTransport,
+    AsyncGhOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitHubError,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    AsyncGitOptions,
+    AsyncGitRemoteClient,
     CommitId,
-    GhOptions,
-    GitClient,
-    GitError,
-    GitHubError,
-    GitHubMutationClient,
-    GitHubReadClient,
-    GitOptions,
     GitRef,
-    GitRemoteClient,
     IssueNumber,
     IssueStateFilter,
     IssueSummary,
@@ -80,7 +82,8 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap
     WorkflowEventFilter,
     WorkflowFile,
     WorkflowInput,
-    from_completed_process_runner,
+    async_transport_from_completed_process_runner,
+    default_async_transport,
 )
 
 from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap
@@ -265,33 +268,41 @@ def default_runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     return run_captured(list(argv), capture_output=True, text=True, check=False)
 
 
-def _git_client(run: Runner) -> GitClient:
-    return GitClient(
+def _transport_for(run: Runner) -> AsyncCommandTransport:
+    return (
+        default_async_transport
+        if run is default_runner
+        else async_transport_from_completed_process_runner(run)
+    )
+
+
+def _git_client(run: Runner) -> AsyncGitClient:
+    return AsyncGitClient(
         ROOT,
-        GitOptions(locks=OptionalLocks.GIT_DEFAULT),
-        transport=from_completed_process_runner(run),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=_transport_for(run),
     )
 
 
-def _git_remote_client(run: Runner) -> GitRemoteClient:
-    return GitRemoteClient(
+def _git_remote_client(run: Runner) -> AsyncGitRemoteClient:
+    return AsyncGitRemoteClient(
         ROOT,
-        GitOptions(locks=OptionalLocks.GIT_DEFAULT),
-        transport=from_completed_process_runner(run),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=_transport_for(run),
     )
 
 
-def _gh_read_client(run: Runner) -> GitHubReadClient:
-    return GitHubReadClient(
-        GhOptions(repo=RepoSlug.parse(REPO)),
-        transport=from_completed_process_runner(run),
+def _gh_read_client(run: Runner) -> AsyncGitHubReadClient:
+    return AsyncGitHubReadClient(
+        AsyncGhOptions(repo=RepoSlug.parse(REPO)),
+        transport=_transport_for(run),
     )
 
 
-def _gh_mutation_client(run: Runner) -> GitHubMutationClient:
-    return GitHubMutationClient(
-        GhOptions(repo=RepoSlug.parse(REPO)),
-        transport=from_completed_process_runner(run),
+def _gh_mutation_client(run: Runner) -> AsyncGitHubMutationClient:
+    return AsyncGitHubMutationClient(
+        AsyncGhOptions(repo=RepoSlug.parse(REPO)),
+        transport=_transport_for(run),
     )
 
 
@@ -310,21 +321,27 @@ def _job_to_gate_wire(job: JobRecord) -> _GateJobWire:
     )
 
 
-def validate_sha(sha: str, run: Runner) -> None:
+async def validate_sha_async(sha: str, run: Runner) -> None:
     if not SHA.fullmatch(sha):
         raise ReleaseError("candidate SHA must be a full 40-character lowercase commit")
     try:
-        is_anc = _git_client(run).is_ancestor(Revision(sha), Revision("origin/main"))
-    except GitError as exc:
+        is_anc = await _git_client(run).is_ancestor(
+            Revision(sha), Revision("origin/main")
+        )
+    except AsyncGitError as exc:
         raise ReleaseError(str(exc)) from exc
     if not is_anc:
         raise ReleaseError(f"{sha} is not reachable from origin/main (fetch first?)")
 
 
-def version_at(sha: str, run: Runner) -> str:
+def validate_sha(sha: str, run: Runner) -> None:
+    asyncio.run(validate_sha_async(sha, run))
+
+
+async def version_at_async(sha: str, run: Runner) -> str:
     try:
-        raw = _git_client(run).show_text(Revision(sha), RepoRelPath("Cargo.toml"))
-    except GitError as exc:
+        raw = await _git_client(run).show_text(Revision(sha), RepoRelPath("Cargo.toml"))
+    except AsyncGitError as exc:
         raise ReleaseError(str(exc)) from exc
     if raw is None:
         raise ReleaseError(f"failed to read Cargo.toml at {sha}")
@@ -347,13 +364,23 @@ def version_at(sha: str, run: Runner) -> str:
     return version
 
 
-def tagged_sha(tag: str, run: Runner) -> str | None:
+def version_at(sha: str, run: Runner) -> str:
+    return asyncio.run(version_at_async(sha, run))
+
+
+async def tagged_sha_async(tag: str, run: Runner) -> str | None:
     """The commit `tag` points at on origin, or None when it does not exist."""
     try:
-        oid = _git_remote_client(run).ls_remote_tag(RemoteName("origin"), TagName(tag))
-    except (GitError, ValueError) as exc:
+        oid = await _git_remote_client(run).ls_remote_tag(
+            RemoteName("origin"), TagName(tag)
+        )
+    except (AsyncGitError, ValueError) as exc:
         raise ReleaseError(str(exc)) from exc
     return oid.value if oid is not None else None
+
+
+def tagged_sha(tag: str, run: Runner) -> str | None:
+    return asyncio.run(tagged_sha_async(tag, run))
 
 
 # stringly: edge
@@ -366,15 +393,15 @@ def _map_run_conclusion(conclusion: object) -> RunConclusion:
     return parse_run_conclusion(getattr(conclusion, "value", ""))
 
 
-def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
+async def ci_full_runs_async(sha: str, run: Runner) -> list[CiRun]:
     """`CI full <sha>` workflow_dispatch runs of ci.yml, newest first."""
     try:
-        summaries = _gh_read_client(run).list_workflow_runs(
+        summaries = await _gh_read_client(run).list_workflow_runs(
             WorkflowFile(CI_WORKFLOW),
             event=WorkflowEventFilter.WORKFLOW_DISPATCH,
             limit=50,
         )
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         raise ReleaseError(str(exc)) from exc
     return [
         CiRun(
@@ -388,7 +415,11 @@ def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
     ]
 
 
-def ci_run_proves(ci: CiRun, run: Runner) -> bool:
+def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
+    return asyncio.run(ci_full_runs_async(sha, run))
+
+
+async def ci_run_proves_async(ci: CiRun, run: Runner) -> bool:
     """Same acceptance as auto-release's release_full_ci_gate.py: a green run,
     or one held back only by non-gating jobs (the ci-pre Cache janitor)."""
     if ci.status is RunStatus.COMPLETED and ci.conclusion is RunConclusion.SUCCESS:
@@ -396,10 +427,14 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
     if ci.conclusion not in (RunConclusion.EMPTY, RunConclusion.CANCELLED):
         return False
     try:
-        jobs = _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
-    except GitHubError as exc:
+        jobs = await _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
+    except AsyncGitHubError as exc:
         raise ReleaseError(str(exc)) from exc
     return GATE.jobs_prove_full_ci([_job_to_gate_wire(job) for job in jobs])
+
+
+def ci_run_proves(ci: CiRun, run: Runner) -> bool:
+    return asyncio.run(ci_run_proves_async(ci, run))
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -414,14 +449,14 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
     return parsed
 
 
-def _run_jobs(ci: CiRun, run: Runner) -> tuple[JobRecord, ...]:
+async def _run_jobs_async(ci: CiRun, run: Runner) -> tuple[JobRecord, ...]:
     try:
-        return _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
-    except GitHubError as exc:
+        return await _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
+    except AsyncGitHubError as exc:
         raise ReleaseError(str(exc)) from exc
 
 
-def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
+async def ci_run_is_dead_async(ci: CiRun, run: Runner, now: datetime) -> bool:
     """A non-completed run that can never prove the SHA (soldr#4624).
 
     Declared dead when:
@@ -433,7 +468,7 @@ def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
     A `CI full` run older than 6h whose jobs are actively `in_progress` with
     zero failures is NOT falsely declared dead.
     """
-    jobs = _run_jobs(ci, run)
+    jobs = await _run_jobs_async(ci, run)
     if any(
         _map_run_conclusion(job.conclusion) in _FAILED_JOB_CONCLUSIONS for job in jobs
     ):
@@ -463,15 +498,19 @@ def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
     return False
 
 
-def check_main_ci_green(run: Runner) -> None:
+def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
+    return asyncio.run(ci_run_is_dead_async(ci, run, now))
+
+
+async def check_main_ci_green_async(run: Runner) -> None:
     """Refuse when the latest completed push run of `ci.yml` on `main` is red."""
     try:
-        push_runs = _gh_read_client(run).list_workflow_runs(
+        push_runs = await _gh_read_client(run).list_workflow_runs(
             WorkflowFile(CI_WORKFLOW),
             event=WorkflowEventFilter.PUSH,
             limit=10,
         )
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         raise ReleaseError(f"cannot check main CI health: {exc}") from exc
     for item in push_runs:
         if _map_run_status(item.status) is not RunStatus.COMPLETED:
@@ -484,6 +523,10 @@ def check_main_ci_green(run: Runner) -> None:
             f"{conclusion.value!r}; fix main first (Stop-the-Line) or pass "
             "--allow-red-main"
         )
+
+
+def check_main_ci_green(run: Runner) -> None:
+    asyncio.run(check_main_ci_green_async(run))
 
 
 def check_registry_preflights(
@@ -533,7 +576,7 @@ def check_registry_preflights(
         )
 
 
-def find_competing_attempts(
+async def find_competing_attempts_async(
     version: str, sha: str, run: Runner
 ) -> tuple[IssueSummary, ...]:
     """Open `release attempt v<version> @ <other_sha>` issues for another SHA."""
@@ -542,22 +585,28 @@ def find_competing_attempts(
     gh_read = _gh_read_client(run)
     seen: dict[int, IssueSummary] = {}
     try:
-        for item in gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
+        for item in await gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
             if item.title.startswith(prefix) and item.title != own_title:
                 seen[item.number] = item
-        for item in gh_read.list_issues(
+        for item in await gh_read.list_issues(
             state=IssueStateFilter.OPEN,
             limit=None,
             search=f'"{prefix.strip()}" in:title',
         ):
             if item.title.startswith(prefix) and item.title != own_title:
                 seen[item.number] = item
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         raise ReleaseError(str(exc)) from exc
     return tuple(seen[num] for num in sorted(seen))
 
 
-def close_superseded_attempts(
+def find_competing_attempts(
+    version: str, sha: str, run: Runner
+) -> tuple[IssueSummary, ...]:
+    return asyncio.run(find_competing_attempts_async(version, sha, run))
+
+
+async def close_superseded_attempts_async(
     issue_numbers: Sequence[int], version: str, sha: str, run: Runner
 ) -> None:
     """Close superseded open `release attempt` issues for `version`."""
@@ -567,9 +616,119 @@ def close_superseded_attempts(
     comment = f"Superseded by release attempt `v{version} @ {sha[:12]}` (`{sha}`)."
     try:
         for number in issue_numbers:
-            gh_mut.close_issue(IssueNumber(number), comment=comment)
-    except (GitHubError, ValueError) as exc:
+            await gh_mut.close_issue(IssueNumber(number), comment=comment)
+    except (AsyncGitHubError, ValueError) as exc:
         raise ReleaseError(str(exc)) from exc
+
+
+def close_superseded_attempts(
+    issue_numbers: Sequence[int], version: str, sha: str, run: Runner
+) -> None:
+    asyncio.run(close_superseded_attempts_async(issue_numbers, version, sha, run))
+
+
+async def _preflight_competing_issues_async(
+    version: str,
+    sha: str,
+    run: Runner,
+    *,
+    tag_absent: bool,
+    allow_red_main: bool,
+    supersede: bool,
+    probes: PreflightProbes | None,
+) -> tuple[int, ...]:
+    if not allow_red_main:
+        await check_main_ci_green_async(run)
+    check_registry_preflights(
+        version,
+        tag_absent=tag_absent,
+        probes=probes or DEFAULT_PROBES,
+    )
+    competing = await find_competing_attempts_async(version, sha, run)
+    if not competing:
+        return ()
+    if not supersede:
+        listed = ", ".join(f"#{item.number} ({item.title})" for item in competing)
+        raise ReleaseError(
+            f"competing open release attempt issue(s) exist for v{version}: "
+            f"{listed}; close them or pass --supersede"
+        )
+    return tuple(item.number for item in competing)
+
+
+async def _find_proving_or_running_ci_async(
+    sha: str,
+    version: str,
+    run: Runner,
+    now: datetime,
+    superseded_issues: tuple[int, ...],
+) -> Plan:
+    runs = await ci_full_runs_async(sha, run)
+    for candidate_run in runs:
+        if await ci_run_proves_async(candidate_run, run):
+            return Plan(
+                version,
+                PlanAction.DISPATCH_RELEASE,
+                str(candidate_run.run_id),
+                superseded_issues=superseded_issues,
+            )
+    for candidate_run in runs:
+        if candidate_run.status is not RunStatus.COMPLETED and not (
+            await ci_run_is_dead_async(candidate_run, run, now)
+        ):
+            return Plan(
+                version,
+                PlanAction.WAIT_FOR_CI,
+                str(candidate_run.run_id),
+                superseded_issues=superseded_issues,
+            )
+    return Plan(
+        version,
+        PlanAction.DISPATCH_CI,
+        "",
+        superseded_issues=superseded_issues,
+    )
+
+
+async def plan_start_async(
+    sha: str,
+    run: Runner,
+    now: datetime | None = None,
+    *,
+    allow_red_main: bool = False,
+    skip_preflight: bool = False,
+    supersede: bool = False,
+    probes: PreflightProbes | None = None,
+) -> Plan:
+    await validate_sha_async(sha, run)
+    version = await version_at_async(sha, run)
+    tag = f"v{version}"
+    existing = await tagged_sha_async(tag, run)
+    if existing is not None and existing != sha:
+        raise ReleaseError(
+            f"{tag} already tags {existing}, not {sha}; a released version is never "
+            "moved -- bump the version for a new candidate"
+        )
+    superseded_issues = (
+        ()
+        if skip_preflight
+        else await _preflight_competing_issues_async(
+            version,
+            sha,
+            run,
+            tag_absent=(existing is None),
+            allow_red_main=allow_red_main,
+            supersede=supersede,
+            probes=probes,
+        )
+    )
+    return await _find_proving_or_running_ci_async(
+        sha,
+        version,
+        run,
+        now or datetime.now(timezone.utc),
+        superseded_issues,
+    )
 
 
 def plan_start(
@@ -582,72 +741,20 @@ def plan_start(
     supersede: bool = False,
     probes: PreflightProbes | None = None,
 ) -> Plan:
-    validate_sha(sha, run)
-    version = version_at(sha, run)
-    tag = f"v{version}"
-    existing = tagged_sha(tag, run)
-    if existing is not None and existing != sha:
-        raise ReleaseError(
-            f"{tag} already tags {existing}, not {sha}; a released version is never "
-            "moved -- bump the version for a new candidate"
+    return asyncio.run(
+        plan_start_async(
+            sha,
+            run,
+            now=now,
+            allow_red_main=allow_red_main,
+            skip_preflight=skip_preflight,
+            supersede=supersede,
+            probes=probes,
         )
-
-    superseded_issues: tuple[int, ...] = ()
-    if not skip_preflight:
-        if not allow_red_main:
-            check_main_ci_green(run)
-        check_registry_preflights(
-            version,
-            tag_absent=(existing is None),
-            probes=probes or DEFAULT_PROBES,
-        )
-        competing = find_competing_attempts(version, sha, run)
-        if competing:
-            if not supersede:
-                listed = ", ".join(
-                    f"#{item.number} ({item.title})" for item in competing
-                )
-                raise ReleaseError(
-                    f"competing open release attempt issue(s) exist for v{version}: "
-                    f"{listed}; close them or pass --supersede"
-                )
-            superseded_issues = tuple(item.number for item in competing)
-
-    runs = ci_full_runs(sha, run)
-    passed = next((r for r in runs if ci_run_proves(r, run)), None)
-    if passed is not None:
-        return Plan(
-            version,
-            PlanAction.DISPATCH_RELEASE,
-            str(passed.run_id),
-            superseded_issues=superseded_issues,
-        )
-    current = now or datetime.now(timezone.utc)
-    running = next(
-        (
-            r
-            for r in runs
-            if r.status is not RunStatus.COMPLETED
-            and not ci_run_is_dead(r, run, current)
-        ),
-        None,
-    )
-    if running is not None:
-        return Plan(
-            version,
-            PlanAction.WAIT_FOR_CI,
-            str(running.run_id),
-            superseded_issues=superseded_issues,
-        )
-    return Plan(
-        version,
-        PlanAction.DISPATCH_CI,
-        "",
-        superseded_issues=superseded_issues,
     )
 
 
-def execute(
+async def execute_async(
     plan: Plan,
     sha: str,
     run: Runner,
@@ -670,7 +777,7 @@ def execute(
                 dispatch_inputs.append(
                     WorkflowInput("promote_run_id", promote_run_id.strip())
                 )
-            gh_mut.dispatch_workflow(
+            await gh_mut.dispatch_workflow(
                 WorkflowFile(RELEASE_WORKFLOW),
                 GitRef("main"),
                 inputs=tuple(dispatch_inputs),
@@ -684,14 +791,33 @@ def execute(
                 f"full CI run {plan.detail} for {sha} is still running; "
                 "run `start` again once it succeeds"
             )
-        gh_mut.dispatch_workflow(
+        await gh_mut.dispatch_workflow(
             WorkflowFile(CI_WORKFLOW),
             GitRef("main"),
             inputs=(WorkflowInput("candidate_sha", CommitId(sha).value),),
         )
-    except (GitHubError, ValueError) as exc:
+    except (AsyncGitHubError, ValueError) as exc:
         raise ReleaseError(str(exc)) from exc
     return f"dispatched full CI for v{plan.version} at {sha}; run `start` again once it succeeds"
+
+
+def execute(
+    plan: Plan,
+    sha: str,
+    run: Runner,
+    *,
+    macos_arm64_runner: str = "",
+    promote_run_id: str = "",
+) -> str:
+    return asyncio.run(
+        execute_async(
+            plan,
+            sha,
+            run,
+            macos_arm64_runner=macos_arm64_runner,
+            promote_run_id=promote_run_id,
+        )
+    )
 
 
 def attempt_title(version: str, sha: str) -> str:
@@ -722,7 +848,7 @@ def attempt_directive(version: str, sha: str, targets: list[str]) -> str:
     )
 
 
-def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
+async def find_or_open_attempt_async(version: str, sha: str, run: Runner) -> int:
     """The open attempt issue for (version, SHA), opened when there is none."""
     title = attempt_title(version, sha)
     gh_read = _gh_read_client(run)
@@ -730,21 +856,25 @@ def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
     # GitHub Search (`--search`), whose indexing lag can miss a freshly opened
     # attempt and otherwise create duplicates.
     try:
-        for item in gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
+        for item in await gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
             if item.title == title:
                 return item.number
-        for item in gh_read.list_issues(
+        for item in await gh_read.list_issues(
             state=IssueStateFilter.OPEN, limit=None, search=f'"{title}" in:title'
         ):
             if item.title == title:
                 return item.number
-        created = _gh_mutation_client(run).create_issue(
+        created = await _gh_mutation_client(run).create_issue(
             title=title,
             body=attempt_directive(version, sha, release_targets()),
         )
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         raise ReleaseError(str(exc)) from exc
     return created.value
+
+
+def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
+    return asyncio.run(find_or_open_attempt_async(version, sha, run))
 
 
 class ReleaseTargetStatus(Enum):
@@ -792,14 +922,18 @@ def release_targets() -> list[str]:
     return targets
 
 
-def record_transition(issue: int, message: str, run: Runner) -> None:
+async def record_transition_async(issue: int, message: str, run: Runner) -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        _gh_mutation_client(run).comment_issue(
+        await _gh_mutation_client(run).comment_issue(
             IssueNumber(issue), f"`{stamp}` {message}"
         )
-    except (GitHubError, ValueError) as exc:
+    except (AsyncGitHubError, ValueError) as exc:
         raise ReleaseError(str(exc)) from exc
+
+
+def record_transition(issue: int, message: str, run: Runner) -> None:
+    asyncio.run(record_transition_async(issue, message, run))
 
 
 # stringly: edge
@@ -807,12 +941,12 @@ def _format_ci_run(ci: CiRun) -> str:
     return f"full CI run {ci.run_id}: {ci.status.value} {ci.conclusion.value}".rstrip()
 
 
-def status(sha: str, run: Runner) -> str:
-    validate_sha(sha, run)
-    version = version_at(sha, run)
+async def status_async(sha: str, run: Runner) -> str:
+    await validate_sha_async(sha, run)
+    version = await version_at_async(sha, run)
     tag = f"v{version}"
-    existing = tagged_sha(tag, run)
-    runs = ci_full_runs(sha, run)
+    existing = await tagged_sha_async(tag, run)
+    runs = await ci_full_runs_async(sha, run)
     lines = [f"candidate {sha} -> {tag}"]
     lines.append(f"tag: {'absent' if existing is None else existing}")
     if not runs:
@@ -822,7 +956,24 @@ def status(sha: str, run: Runner) -> str:
     return "\n".join(lines)
 
 
-def main(
+def status(sha: str, run: Runner) -> str:
+    return asyncio.run(status_async(sha, run))
+
+
+class _ReleaseCliCommand(Enum):
+    STATUS = "status"
+    START = "start"
+
+
+# stringly: edge
+def _parse_cli_command(raw: str) -> _ReleaseCliCommand:
+    for member in _ReleaseCliCommand:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unknown release command: {raw!r}")
+
+
+async def _main_async(
     argv: list[str] | None = None,
     run: Runner = default_runner,
     *,
@@ -859,7 +1010,7 @@ def main(
         help="Pass promote_run_id=<id> to auto-release.yml to promote verified artifacts without rebuilding",
     )
     args = parser.parse_args(argv)
-    command = cast(str, args.command)
+    command = _parse_cli_command(cast(str, args.command))
     sha = cast(str, args.sha)
     allow_red_main = cast(bool, args.allow_red_main)
     skip_preflight = cast(bool, args.skip_preflight)
@@ -867,10 +1018,10 @@ def main(
     macos_arm64_runner = cast(str, args.macos_arm64_runner)
     promote_run_id = cast(str, args.promote_run_id)
     try:
-        if command == "status":
-            print(status(sha, run))
+        if command is _ReleaseCliCommand.STATUS:
+            print(await status_async(sha, run))
         else:
-            plan = plan_start(
+            plan = await plan_start_async(
                 sha,
                 run,
                 allow_red_main=allow_red_main,
@@ -879,23 +1030,32 @@ def main(
                 probes=probes,
             )
             if plan.superseded_issues:
-                close_superseded_attempts(
+                await close_superseded_attempts_async(
                     plan.superseded_issues, plan.version, sha, run
                 )
-            issue = find_or_open_attempt(plan.version, sha, run)
-            message = execute(
+            issue = await find_or_open_attempt_async(plan.version, sha, run)
+            message = await execute_async(
                 plan,
                 sha,
                 run,
                 macos_arm64_runner=macos_arm64_runner,
                 promote_run_id=promote_run_id,
             )
-            record_transition(issue, message, run)
+            await record_transition_async(issue, message, run)
             print(f"{message} (attempt #{issue})")
     except ReleaseError as error:
         print(f"release: refused: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def main(
+    argv: list[str] | None = None,
+    run: Runner = default_runner,
+    *,
+    probes: PreflightProbes | None = None,
+) -> int:
+    return asyncio.run(_main_async(argv, run=run, probes=probes))
 
 
 if __name__ == "__main__":

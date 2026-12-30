@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -24,24 +25,28 @@ def _load_push_lint(monkeypatch: pytest.MonkeyPatch) -> Any:
     ):
         monkeypatch.delenv(key, raising=False)
     mod = load_script_module(ROOT / "ci" / "push_lint.py", "soldr_push_lint_test")
-    monkeypatch.setattr(mod, "soldr_supports_attest_plan", lambda _root, **_kw: False)
+    monkeypatch.setattr(
+        mod,
+        "soldr_supports_attest_plan",
+        AsyncMock(side_effect=lambda _root, **_kw: False),
+    )
     monkeypatch.setattr(
         mod.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_args, **_kwargs: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         mod.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_args, **_kwargs: True,
+        AsyncMock(return_value=True),
     )
 
     def _forbid_subprocess(*args: object, **kwargs: object) -> Any:
         raise AssertionError(
-            f"unexpected real subprocess.run in push_lint unit test: {args!r} {kwargs!r}"
+            f"unexpected real Soldr client in push_lint unit test: {args!r} {kwargs!r}"
         )
 
-    monkeypatch.setattr(mod.subprocess, "run", _forbid_subprocess)
+    monkeypatch.setattr(mod, "AsyncSoldrClient", _forbid_subprocess)
     return mod
 
 
@@ -51,9 +56,13 @@ def test_push_lint_skips_rust_when_policy_guards_fail(
     mod = _load_push_lint(monkeypatch)
     rust_calls: list[str] = []
 
-    monkeypatch.setattr(mod.local_gate, "main", lambda *_a, **_kw: 1)
-    monkeypatch.setattr(mod, "run_python_lint", lambda: 0)
-    monkeypatch.setattr(mod, "run_rust_lint", lambda: (rust_calls.append("rust"), 0)[1])
+    monkeypatch.setattr(mod.local_gate, "main_async", AsyncMock(return_value=1))
+    monkeypatch.setattr(mod, "run_python_lint", AsyncMock(return_value=0))
+    monkeypatch.setattr(
+        mod,
+        "run_rust_lint_async",
+        AsyncMock(side_effect=lambda: (rust_calls.append("rust"), 0)[1]),
+    )
 
     assert mod.run_lint("abc123", python_changed=True) == 1
     assert rust_calls == []
@@ -65,9 +74,13 @@ def test_push_lint_skips_rust_when_python_lint_fails(
     mod = _load_push_lint(monkeypatch)
     rust_calls: list[str] = []
 
-    monkeypatch.setattr(mod.local_gate, "main", lambda *_a, **_kw: 0)
-    monkeypatch.setattr(mod, "run_python_lint", lambda: 2)
-    monkeypatch.setattr(mod, "run_rust_lint", lambda: (rust_calls.append("rust"), 0)[1])
+    monkeypatch.setattr(mod.local_gate, "main_async", AsyncMock(return_value=0))
+    monkeypatch.setattr(mod, "run_python_lint", AsyncMock(return_value=2))
+    monkeypatch.setattr(
+        mod,
+        "run_rust_lint_async",
+        AsyncMock(side_effect=lambda: (rust_calls.append("rust"), 0)[1]),
+    )
 
     assert mod.run_lint("abc123", python_changed=True) == 2
     assert rust_calls == []
@@ -79,9 +92,17 @@ def test_push_lint_skips_rust_when_guards_fail_and_python_unchanged(
     mod = _load_push_lint(monkeypatch)
     called: list[str] = []
 
-    monkeypatch.setattr(mod.local_gate, "main", lambda *_a, **_kw: 1)
-    monkeypatch.setattr(mod, "run_python_lint", lambda: (called.append("python"), 0)[1])
-    monkeypatch.setattr(mod, "run_rust_lint", lambda: (called.append("rust"), 0)[1])
+    monkeypatch.setattr(mod.local_gate, "main_async", AsyncMock(return_value=1))
+    monkeypatch.setattr(
+        mod,
+        "run_python_lint",
+        AsyncMock(side_effect=lambda: (called.append("python"), 0)[1]),
+    )
+    monkeypatch.setattr(
+        mod,
+        "run_rust_lint_async",
+        AsyncMock(side_effect=lambda: (called.append("rust"), 0)[1]),
+    )
 
     assert mod.run_lint("abc123", python_changed=False) == 1
     assert called == []
@@ -105,9 +126,11 @@ def test_push_lint_runs_rust_after_fast_checks_pass(
         order.append("rust")
         return 0
 
-    monkeypatch.setattr(mod.local_gate, "main", fake_guards)
-    monkeypatch.setattr(mod, "run_python_lint", fake_python)
-    monkeypatch.setattr(mod, "run_rust_lint", fake_rust)
+    monkeypatch.setattr(
+        mod.local_gate, "main_async", AsyncMock(side_effect=fake_guards)
+    )
+    monkeypatch.setattr(mod, "run_python_lint", AsyncMock(side_effect=fake_python))
+    monkeypatch.setattr(mod, "run_rust_lint_async", AsyncMock(side_effect=fake_rust))
 
     assert mod.run_lint("abc123", python_changed=True) == 0
     assert order[-1] == "rust"
@@ -127,14 +150,18 @@ def test_push_lint_fail_fast_isolated_from_ambient_remote_and_attest_env(
     mod = _load_push_lint(monkeypatch)
     rust_calls: list[str] = []
 
-    monkeypatch.setattr(mod.local_gate, "main", lambda *_a, **_kw: 0)
-    monkeypatch.setattr(mod, "run_python_lint", lambda: 2)
-    monkeypatch.setattr(mod, "run_rust_lint", lambda: (rust_calls.append("rust"), 0)[1])
+    monkeypatch.setattr(mod.local_gate, "main_async", AsyncMock(return_value=0))
+    monkeypatch.setattr(mod, "run_python_lint", AsyncMock(return_value=2))
+    monkeypatch.setattr(
+        mod,
+        "run_rust_lint_async",
+        AsyncMock(side_effect=lambda: (rust_calls.append("rust"), 0)[1]),
+    )
 
     assert mod.run_lint("abc123", python_changed=True) == 2
     assert rust_calls == []
 
-    monkeypatch.setattr(mod, "run_python_lint", lambda: 0)
+    monkeypatch.setattr(mod, "run_python_lint", AsyncMock(return_value=0))
     assert mod.run_lint("abc123", python_changed=True) == 0
     assert rust_calls == ["rust"]
 
@@ -199,3 +226,19 @@ def test_local_gate_runs_exclusive_checks_when_parallel_checks_pass(
 
     assert code == 0
     assert marker.read_text(encoding="utf-8") == "ran"
+
+
+def test_legacy_fanout_awaits_local_gate_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the real lane wrappers inside the push event loop."""
+    mod = _load_push_lint(monkeypatch)
+    gate = AsyncMock(return_value=0)
+    monkeypatch.setattr(mod.local_gate, "main_async", gate)
+
+    assert (
+        mod.run_lint("abc123", True, with_python_tests=True, rust_unchanged=True) == 0
+    )
+    assert [call.args[0] for call in gate.await_args_list] == [
+        ["--lane", "guards"],
+        ["--lane", "py-static"],
+        ["--lane", "python-tests"],
+    ]

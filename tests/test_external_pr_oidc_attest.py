@@ -32,6 +32,7 @@ Verifies every SEC-002, GATE-008, GATE-019, and single-PR-workflow invariant:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -318,10 +319,12 @@ def test_pr_attest_receipt_emits_data_only_and_rejects_dirty_worktree(
     # RED: dirty worktree post-lint MUST fail closed.
     (repo / "src" / "soldr" / "cli.py").write_text("# mutated during lint\n")
     with pytest.raises(ValueError, match="clean worktree"):
-        mod.build_receipt(
-            repo,
-            head_sha=head,
-            surfaces=(mod.LintSurface.SOLDR_LINT_PYTHON,),
+        asyncio.run(
+            mod.build_receipt(
+                repo,
+                head_sha=head,
+                surfaces=(mod.LintSurface.SOLDR_LINT_PYTHON,),
+            )
         )
 
 
@@ -488,18 +491,20 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="tampered receipt: claimed head_tree"):
-        mod.sign_pr_attestation(
-            repo,
-            repo_slug="forge-ci/soldr",
-            run_id=42,
-            head_sha=fork_sha,
-            receipt_path=spoofed_tree,
-            out_dir=tmp_path / "out_spoof",
-            fetch=fake_fetch,
-            token="tok",
-            fetch_remote=False,
-            signing_module=_FakeSigningModule(),
-            signer=_FakeSigner(),
+        asyncio.run(
+            mod.sign_pr_attestation(
+                repo,
+                repo_slug="forge-ci/soldr",
+                run_id=42,
+                head_sha=fork_sha,
+                receipt_path=spoofed_tree,
+                out_dir=tmp_path / "out_spoof",
+                fetch=fake_fetch,
+                token="tok",
+                fetch_remote=False,
+                signing_module=_FakeSigningModule(),
+                signer=_FakeSigner(),
+            )
         )
 
     # RED 2: Fork artifact claiming stage=test surface (`soldr-ci-test`) MUST fail closed (GATE-019)!
@@ -515,18 +520,20 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="GATE-019"):
-        mod.sign_pr_attestation(
-            repo,
-            repo_slug="forge-ci/soldr",
-            run_id=42,
-            head_sha=fork_sha,
-            receipt_path=test_surf,
-            out_dir=tmp_path / "out_test_surf",
-            fetch=fake_fetch,
-            token="tok",
-            fetch_remote=False,
-            signing_module=_FakeSigningModule(),
-            signer=_FakeSigner(),
+        asyncio.run(
+            mod.sign_pr_attestation(
+                repo,
+                repo_slug="forge-ci/soldr",
+                run_id=42,
+                head_sha=fork_sha,
+                receipt_path=test_surf,
+                out_dir=tmp_path / "out_test_surf",
+                fetch=fake_fetch,
+                token="tok",
+                fetch_remote=False,
+                signing_module=_FakeSigningModule(),
+                signer=_FakeSigner(),
+            )
         )
 
     # RED 3: Fork artifact claiming bogus domain digest MUST fail closed!
@@ -543,18 +550,20 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="tampered receipt: claimed digest"):
-        mod.sign_pr_attestation(
-            repo,
-            repo_slug="forge-ci/soldr",
-            run_id=42,
-            head_sha=fork_sha,
-            receipt_path=bad_digest,
-            out_dir=tmp_path / "out_bad_digest",
-            fetch=fake_fetch,
-            token="tok",
-            fetch_remote=False,
-            signing_module=_FakeSigningModule(),
-            signer=_FakeSigner(),
+        asyncio.run(
+            mod.sign_pr_attestation(
+                repo,
+                repo_slug="forge-ci/soldr",
+                run_id=42,
+                head_sha=fork_sha,
+                receipt_path=bad_digest,
+                out_dir=tmp_path / "out_bad_digest",
+                fetch=fake_fetch,
+                token="tok",
+                fetch_remote=False,
+                signing_module=_FakeSigningModule(),
+                signer=_FakeSigner(),
+            )
         )
 
     # GREEN: Valid unprivileged receipt signs cleanly while working tree stays on `main`!
@@ -573,19 +582,21 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         encoding="utf-8",
     )
     signer = _FakeSigner()
-    outcome = mod.sign_pr_attestation(
-        repo,
-        repo_slug="forge-ci/soldr",
-        run_id=42,
-        head_sha=fork_sha,
-        receipt_path=good_receipt,
-        out_dir=tmp_path / "out_good",
-        fetch=fake_fetch,
-        token="tok",
-        fetch_remote=False,
-        signing_module=_FakeSigningModule(),
-        signer=signer,
-        now=1_800_000_000,
+    outcome = asyncio.run(
+        mod.sign_pr_attestation(
+            repo,
+            repo_slug="forge-ci/soldr",
+            run_id=42,
+            head_sha=fork_sha,
+            receipt_path=good_receipt,
+            out_dir=tmp_path / "out_good",
+            fetch=fake_fetch,
+            token="tok",
+            fetch_remote=False,
+            signing_module=_FakeSigningModule(),
+            signer=signer,
+            now=1_800_000_000,
+        )
     )
     # Working tree NEVER moved off `main`!
     assert _git(repo, "rev-parse", "HEAD") == main_sha
@@ -625,56 +636,64 @@ def test_verify_owner_attestation_unified_gate008_contributor_dispatch(
     _git(repo, "commit", "-qm", "contrib change")
     head_raw = _git(repo, "rev-parse", "HEAD")
     now = int(time.time())
-    emitted = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(
-            pilot.SurfaceId.SOLDR_LOCAL_GATE,
-            pilot.SurfaceId.SOLDR_PYTHON_TESTS,
-        ),
-        secs=9,
-        head=head_raw,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(
+                pilot.SurfaceId.SOLDR_LOCAL_GATE,
+                pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+            ),
+            secs=9,
+            head=head_raw,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
     head = emitted.head_sha
     head_tree = _git(repo, "rev-parse", f"{head}^{{tree}}")
 
     # Trusted writer (not zackees — any repo writer!) succeeds with local stamp.
-    writer_res = verifier.verify_contributor_pr(
-        repo,
-        base,
-        head,
-        author_permission="write",
-        is_fork=False,
-        repo_slug="forge-ci/soldr",
-        now=now,
+    writer_res = asyncio.run(
+        verifier.verify_contributor_pr(
+            repo,
+            base,
+            head,
+            author_permission="write",
+            is_fork=False,
+            repo_slug="forge-ci/soldr",
+            now=now,
+        )
     )
     assert writer_res.trust is verifier.ContributorTrust.WRITER
     assert writer_res.verified is True
 
     # Fork PR even from an admin/write login MUST reject local stamp (allow_stamp=False)!
-    fork_res = verifier.verify_contributor_pr(
-        repo,
-        base,
-        head,
-        author_permission="write",
-        is_fork=True,
-        repo_slug="forge-ci/soldr",
-        now=now,
+    fork_res = asyncio.run(
+        verifier.verify_contributor_pr(
+            repo,
+            base,
+            head,
+            author_permission="write",
+            is_fork=True,
+            repo_slug="forge-ci/soldr",
+            now=now,
+        )
     )
     assert fork_res.trust is verifier.ContributorTrust.EXTERNAL
     assert fork_res.verified is False
 
     # External non-writer (`read` / `none`) MUST reject local stamp!
-    ext_no_api = verifier.verify_contributor_pr(
-        repo,
-        base,
-        head,
-        author_permission="read",
-        is_fork=False,
-        repo_slug="forge-ci/soldr",
-        now=now,
+    ext_no_api = asyncio.run(
+        verifier.verify_contributor_pr(
+            repo,
+            base,
+            head,
+            author_permission="read",
+            is_fork=False,
+            repo_slug="forge-ci/soldr",
+            now=now,
+        )
     )
     assert ext_no_api.trust is verifier.ContributorTrust.EXTERNAL
     assert ext_no_api.verified is False
@@ -714,19 +733,21 @@ def test_verify_owner_attestation_unified_gate008_contributor_dispatch(
             ),
         }
     )
-    ext_verified = verifier.verify_contributor_pr(
-        repo,
-        base,
-        head,
-        author_permission="none",
-        is_fork=True,
-        repo_slug="forge-ci/soldr",
-        token="tok",
-        fetch=lambda u, _t: (
-            api_replies.get(u, _ApiReply(404, {})).status,
-            api_replies.get(u, _ApiReply(404, {})).body,
-        ),
-        now=now,
+    ext_verified = asyncio.run(
+        verifier.verify_contributor_pr(
+            repo,
+            base,
+            head,
+            author_permission="none",
+            is_fork=True,
+            repo_slug="forge-ci/soldr",
+            token="tok",
+            fetch=lambda u, _t: (
+                api_replies.get(u, _ApiReply(404, {})).status,
+                api_replies.get(u, _ApiReply(404, {})).body,
+            ),
+            now=now,
+        )
     )
     assert ext_verified.trust is verifier.ContributorTrust.EXTERNAL
     assert ext_verified.verified is True

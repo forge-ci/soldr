@@ -529,16 +529,11 @@ fn pep517_fallback_key(target: &TargetSpec, injection: &LinkerInjection) -> Opti
     let rustc = crate::core::EnvKey::Rustc
         .get_os()
         .unwrap_or_else(|| OsStr::new("rustc").to_os_string());
-    let mut command = crate::core::tools::rustc::Rustc::from_os_str(&rustc)
-        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
-    let rustc_output =
-        crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
-    if !rustc_output.status.success() {
-        return None;
-    }
-    let rustc_identity = crate::core::tools::rustc::RustcVerboseVersion::parse(
-        &String::from_utf8_lossy(&rustc_output.stdout),
+    let rustc_identity = crate::cli_runtime::drive_sync_tool(
+        crate::core::tools::rustc::Rustc::from_os_str(&rustc).verbose_version(),
+        crate::platform::wait::PROBE.saturating_add(std::time::Duration::from_secs(5)),
     )
+    .ok()?
     .ok()?;
 
     let mut hasher = Sha256Hasher::new();

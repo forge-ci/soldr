@@ -7,7 +7,8 @@ fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
     guarded_exit(result?)
 }
 
-/// Interpret `SOLDR_CACHE_ENABLED` for front-door dispatch (`ADV-7-03`).
+/// Normal invocations always use the cache (#5675). Interpret the legacy
+/// environment toggle only inside a test harness (`ADV-7-03`).
 ///
 /// An unset OR empty/whitespace-only `SOLDR_CACHE_ENABLED=""` leaves caching
 /// enabled (preventing accidental CI YAML `SOLDR_CACHE_ENABLED: ""` from
@@ -17,6 +18,9 @@ pub(crate) fn cache_enabled_for_dispatch(
     cli_no_cache: bool,
     env_value: Option<&std::ffi::OsStr>,
 ) -> bool {
+    if !crate::cli_cache_policy::test_cache_opt_out_allowed() {
+        return true;
+    }
     if cli_no_cache {
         return false;
     }

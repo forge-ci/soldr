@@ -15,27 +15,38 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
-import subprocess
+import asyncio
 import sys
 from enum import Enum
 from pathlib import Path
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (
     Path(__file__).resolve().parent,
-    Path(__file__).resolve().parents[2] / "src",
+    _BOOT_ROOT / "src",
+    _BOOT_ROOT / "ci",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandTransport,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    AsyncUvClient,
+    AsyncUvError,
+    RequirementSpec,
+    SoldrVersionJsonRequest,
+    SoldrVersionRequest,
+    StdioMode,
+    UvPipInstallRequest,
+    UvVenvRequest,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     normalized_release_version,
     version_json_status,
-)
-
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
 )
 
 
@@ -96,48 +107,60 @@ def version_json_problem(output: str, expected_version: str) -> str | None:
     return None
 
 
-def run_cli(command: list[str]) -> str:
-    try:
-        completed = run_captured(command, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as error:
-        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
-        stdout = error.stdout.strip() if isinstance(error.stdout, str) else ""
-        diagnostic = stderr or stdout or str(error)
-        raise WheelSmokeError(
-            f"wheel CLI probe failed ({' '.join(command)}):\n{diagnostic}"
-        ) from error
-    return completed.stdout
-
-
-def smoke_wheel(*, expected_version: str, dist: Path, venv: Path) -> None:
+async def smoke_wheel_async(
+    *,
+    expected_version: str,
+    dist: Path,
+    venv: Path,
+    uv_transport: AsyncCommandTransport | None = None,
+    soldr_transport: AsyncCommandTransport | None = None,
+) -> None:
     wheels = collect_wheels(dist)
-    subprocess.run(["uv", "venv", str(venv)], check=True)
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(venv),
-            *(str(wheel) for wheel in wheels),
-        ],
-        check=True,
-    )
-    soldr = console_script(venv)
+    uv = AsyncUvClient(transport=uv_transport)
+    try:
+        await uv.venv(UvVenvRequest(venv_dir=venv), stdio_mode=StdioMode.INHERIT)
+        await uv.pip_install(
+            UvPipInstallRequest(
+                python=venv,
+                requirements=tuple(RequirementSpec(str(wheel)) for wheel in wheels),
+            ),
+            stdio_mode=StdioMode.INHERIT,
+        )
+    except AsyncUvError as error:
+        raise WheelSmokeError(f"wheel install failed: {error}") from error
 
-    version_output = run_cli([str(soldr), "--version"])
+    soldr_path = console_script(venv)
+    soldr = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(soldr_path)),
+        transport=soldr_transport,
+    )
+    try:
+        version_res = await soldr.execute(SoldrVersionRequest(), check=True)
+    except AsyncSoldrError as error:
+        raise WheelSmokeError(f"wheel CLI probe failed ({error})") from error
+    version_output = version_res.stdout
     problem = version_problem(version_output)
     if problem:
         raise WheelSmokeError(problem)
     print(f"wheel smoke test — soldr --version output: {version_output.strip()}")
 
-    json_output = run_cli([str(soldr), "version", "--json"])
+    try:
+        json_res = await soldr.execute(SoldrVersionJsonRequest(), check=True)
+    except AsyncSoldrError as error:
+        raise WheelSmokeError(f"wheel CLI probe failed ({error})") from error
+    json_output = json_res.stdout
     problem = version_json_problem(
         json_output, normalized_release_version(expected_version)
     )
     if problem:
         raise WheelSmokeError(problem)
     print(f"wheel smoke test — soldr version --json output: {json_output.strip()}")
+
+
+def smoke_wheel(*, expected_version: str, dist: Path, venv: Path) -> None:
+    asyncio.run(
+        smoke_wheel_async(expected_version=expected_version, dist=dist, venv=venv)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -150,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         smoke_wheel(
             expected_version=args.expected_version, dist=args.dist, venv=args.venv
         )
-    except (OSError, subprocess.CalledProcessError, WheelSmokeError) as error:
+    except (OSError, WheelSmokeError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

@@ -23,9 +23,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
     DiffHead,
-    GitClient,
-    GitError,
     HeadState,
     Revision,
     WorktreeState,
@@ -183,7 +183,7 @@ def resolve_merge_group_base_sha(env: Mapping[str, str] | None = None) -> str | 
     )
 
 
-def resolve_push_before_sha(
+async def resolve_push_before_sha(
     root: Path, env: Mapping[str, str] | None = None
 ) -> str | None:
     """Resolve `before` SHA from GitHub push event payload if a valid ancestor."""
@@ -200,14 +200,15 @@ def resolve_push_before_sha(
     if before is None or not _is_full_commit_sha(before) or set(before) == {"0"}:
         return None
     try:
-        git = GitClient(root)
-        resolved = git.rev_parse(Revision(before))
+        git = AsyncGitClient(root)
+        resolved = await git.rev_parse(Revision(before))
         return (
             resolved
-            if git.merge_base(Revision(resolved), Revision("HEAD")).value == resolved
+            if (await git.merge_base(Revision(resolved), Revision("HEAD"))).value
+            == resolved
             else None
         )
-    except (GitError, ValueError, OSError):
+    except (AsyncGitError, ValueError, OSError):
         return None
 
 
@@ -292,26 +293,29 @@ def reverse_dependency_closure(root: Path, seeds: tuple[str, ...]) -> set[str]:
     return {n for n in names if dependency_closure(root, (n,)) & set(seeds)}
 
 
-def _is_detached_head(root: Path) -> bool:
+async def _is_detached_head(root: Path) -> bool:
     try:
-        return GitClient.for_attestation(root).head_state() is HeadState.DETACHED
-    except (GitError, OSError):
+        return (
+            await AsyncGitClient.for_attestation(root).head_state()
+            is HeadState.DETACHED
+        )
+    except (AsyncGitError, OSError):
         return False
 
 
-def _resolve_merge_base(root: Path, candidates: tuple[str, ...]) -> str | None:
-    git = GitClient.for_attestation(root)
+async def _resolve_merge_base(root: Path, candidates: tuple[str, ...]) -> str | None:
+    git = AsyncGitClient.for_attestation(root)
     for ref in candidates:
         try:
-            base = git.merge_base(Revision(ref), Revision("HEAD")).value
-        except (GitError, ValueError, OSError):
+            base = (await git.merge_base(Revision(ref), Revision("HEAD"))).value
+        except (AsyncGitError, ValueError, OSError):
             continue
         if base:
             return base
     return None
 
 
-def changed_paths(
+async def changed_paths(
     root: Path,
     *,
     config: BaseRefConfig | None = None,
@@ -320,21 +324,23 @@ def changed_paths(
     """Paths changed between merge-base(configured base, HEAD) and HEAD, or None
     when that is undeterminable or the tree is dirty (soldr#5479)."""
     cfg = config if config is not None else BaseRefConfig.from_env(env)
-    git = GitClient.for_attestation(root)
+    git = AsyncGitClient.for_attestation(root)
     try:
-        if git.worktree_state() is not WorktreeState.CLEAN:
+        if await git.worktree_state() is not WorktreeState.CLEAN:
             return None
-    except (GitError, OSError):
+    except (AsyncGitError, OSError):
         return None
-    detached = _is_detached_head(root)
-    base = _resolve_merge_base(root, candidate_base_refs(cfg, detached_head=detached))
+    detached = await _is_detached_head(root)
+    base = await _resolve_merge_base(
+        root, candidate_base_refs(cfg, detached_head=detached)
+    )
     if base is None:
         return None
     try:
         return list(
-            git.diff_paths(
+            await git.diff_paths(
                 Revision(base), DiffHead(), nul_terminated=False, no_renames=True
             )
         )
-    except (GitError, ValueError, OSError):
+    except (AsyncGitError, ValueError, OSError):
         return None

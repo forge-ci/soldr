@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import subprocess
 import sys
@@ -28,12 +29,12 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
     DiffFilter,
     DiffHead,
     DiffRevision,
-    GitClient,
-    GitError,
-    GitOptions,
     OptionalLocks,
     Revision,
 )
@@ -935,16 +936,16 @@ def parse_push_after_sha(event_text: str) -> str | None:
     return parse_event_shas(event_text).push_after
 
 
-def resolve_head_parent_sha() -> str:
+async def resolve_head_parent_sha() -> str:
     """Resolve `HEAD^` to a full commit SHA, or empty string if unavailable."""
     try:
-        return _git_client().rev_parse(Revision("HEAD^")).strip()
-    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+        return (await _git_client().rev_parse(Revision("HEAD^"))).strip()
+    except (AsyncGitError, ValueError, OSError, subprocess.CalledProcessError):
         return ""
 
 
 # stringly: edge
-def resolve_diff_base_sha(event_name: str, event_text: str) -> str:
+async def resolve_diff_base_sha(event_name: str, event_text: str) -> str:
     """Resolve the authoritative diff base SHA once across all CI events (GEN-043g).
 
     Order: `pull_request.base.sha` | `merge_group.base_sha` | `push.before`
@@ -960,7 +961,7 @@ def resolve_diff_base_sha(event_name: str, event_text: str) -> str:
     elif cleaned == "push":
         if push_before := parse_push_before_sha(event_text):
             return push_before
-    return resolve_head_parent_sha()
+    return await resolve_head_parent_sha()
 
 
 def parse_pull_request_range(event_text: str) -> PullRequestRange | None:
@@ -1042,18 +1043,18 @@ def parse_diff_range(event_name: str, event_text: str) -> PullRequestRange | Non
     return None
 
 
-def _git_client() -> GitClient:
-    return GitClient(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT))
+def _git_client() -> AsyncGitClient:
+    return AsyncGitClient(Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT))
 
 
-def pull_request_paths(
+async def pull_request_paths(
     pull_request: PullRequestRange | None, *, triple_dot: bool = True
 ) -> list[str] | None:
     if pull_request is None:
         return None
     try:
         return list(
-            _git_client().diff_paths(
+            await _git_client().diff_paths(
                 Revision(pull_request.base_sha),
                 DiffRevision(Revision(pull_request.head_sha)),
                 triple_dot=triple_dot,
@@ -1062,11 +1063,11 @@ def pull_request_paths(
                 diff_filter=DiffFilter.ALL_CHANGES,
             )
         )
-    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+    except (AsyncGitError, ValueError, OSError, subprocess.CalledProcessError):
         return None
 
 
-def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | None:
+async def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | None:
     """Resolve changed paths for path-scoped events; None fails closed."""
 
     event_kind = parse_path_event(event_name)
@@ -1074,7 +1075,7 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
         return None
     diff_range = parse_diff_range(event_name, event_text)
     if diff_range is not None:
-        paths = pull_request_paths(
+        paths = await pull_request_paths(
             diff_range, triple_dot=(event_kind is not PathEventKind.PUSH)
         )
         if paths is not None:
@@ -1084,7 +1085,7 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
         # merge/push commit: diff against first parent; fail closed if git fails.
         try:
             return list(
-                _git_client().diff_paths(
+                await _git_client().diff_paths(
                     Revision("HEAD^1"),
                     DiffHead(),
                     triple_dot=False,
@@ -1093,21 +1094,21 @@ def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | Non
                     diff_filter=DiffFilter.ALL_CHANGES,
                 )
             )
-        except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+        except (AsyncGitError, ValueError, OSError, subprocess.CalledProcessError):
             return None
     return None
 
 
-def changed_paths_for_push(
+async def changed_paths_for_push(
     event_text: str, *, diff_base_sha: str = ""
 ) -> list[str] | None:
     """Resolve changed paths for a `push` event against `diff_base_sha`..`HEAD`."""
-    base = diff_base_sha.strip() or resolve_diff_base_sha("push", event_text)
+    base = diff_base_sha.strip() or await resolve_diff_base_sha("push", event_text)
     if not base or base == ZERO_SHA:
         return None
     try:
         return list(
-            _git_client().diff_paths(
+            await _git_client().diff_paths(
                 Revision(base),
                 DiffHead(),
                 triple_dot=False,
@@ -1116,12 +1117,12 @@ def changed_paths_for_push(
                 diff_filter=DiffFilter.ALL_CHANGES,
             )
         )
-    except (GitError, ValueError, OSError, subprocess.CalledProcessError):
+    except (AsyncGitError, ValueError, OSError, subprocess.CalledProcessError):
         return None
 
 
 # stringly: edge
-def changed_paths_for_diff(
+async def changed_paths_for_diff(
     event_name: str, event_text: str, *, diff_base_sha: str = ""
 ) -> list[str] | None:
     """Resolve changed paths across `pull_request`, `merge_group`, and `push` (GEN-043g).
@@ -1130,9 +1131,9 @@ def changed_paths_for_diff(
     """
     cleaned = event_name.strip().lower()
     if cleaned in ("pull_request", "merge_group"):
-        return changed_paths_for_event(event_name, event_text)
+        return await changed_paths_for_event(event_name, event_text)
     if cleaned == "push":
-        return changed_paths_for_push(event_text, diff_base_sha=diff_base_sha)
+        return await changed_paths_for_push(event_text, diff_base_sha=diff_base_sha)
     return None
 
 
@@ -1148,7 +1149,8 @@ def main() -> int:
         else ""
     )
     outputs = select(
-        args.event_name, changed_paths_for_event(args.event_name, event_text)
+        args.event_name,
+        asyncio.run(changed_paths_for_event(args.event_name, event_text)),
     )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")

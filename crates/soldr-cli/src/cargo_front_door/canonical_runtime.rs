@@ -1,5 +1,4 @@
 //! Profile enforcement before verdict replay, tool bootstrap or compilation.
-use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -9,10 +8,7 @@ use soldr_platform::sync::Mutex;
 use crate::cargo_metadata_canonical::{
     profile_from, CanonicalEnforce, CanonicalPackages, CanonicalProfile, CanonicalUnify,
 };
-use crate::core::{
-    command_output_with_timeout, read_rust_toolchain_manifest_from_ancestors, SoldrError,
-    TargetTriple,
-};
+use crate::core::{read_rust_toolchain_manifest_from_ancestors, SoldrError, TargetTriple};
 
 use super::canonical::{self, CompilingVerb, Drift, Selection};
 
@@ -209,14 +205,18 @@ fn members(
     if let Some(members) = cache.lock().get(&key).cloned() {
         return Ok(members);
     }
-    let mut command = build_canonical_metadata_command(&cargo, manifest, channel, &globals);
-    let output = command_output_with_timeout(&mut command, "canonical cargo workspace metadata")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "canonical cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
+    let (request, overlay) = build_canonical_metadata_probe(&cargo, manifest, channel, &globals);
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: true,
+            },
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
     #[derive(serde::Deserialize)]
     struct Metadata {
         packages: Vec<Package>,
@@ -225,8 +225,28 @@ fn members(
     struct Package {
         name: String,
     }
-    let metadata: Metadata = serde_json::from_slice(&output.stdout)
-        .map_err(|e| SoldrError::Other(format!("canonical cargo metadata: {e}")))?;
+    let metadata: Metadata = crate::cli_runtime::drive_sync_tool(
+        client.metadata_json(request),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "canonical cargo workspace metadata".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        crate::core::tools::cargo::CargoToolError::Run(run_err) => run_err,
+        crate::core::tools::cargo::CargoToolError::Exit { stderr, .. } => {
+            SoldrError::Other(format!("canonical cargo metadata failed: {stderr}"))
+        }
+        crate::core::tools::cargo::CargoToolError::MalformedMetadata(e) => {
+            SoldrError::Other(format!("canonical cargo metadata: {e}"))
+        }
+        crate::core::tools::cargo::CargoToolError::InvalidOutput(reason) => {
+            SoldrError::CommandFailed {
+                message: format!("canonical cargo metadata: {reason}"),
+            }
+        }
+    })?;
     let members = crate::cargo_metadata_canonical::sorted(
         metadata.packages.into_iter().map(|p| p.name).collect(),
     );
@@ -234,12 +254,15 @@ fn members(
     Ok(members)
 }
 
-fn build_canonical_metadata_command(
+fn build_canonical_metadata_probe(
     cargo: &Path,
     manifest: &Path,
     channel: Option<&str>,
     globals: &[String],
-) -> std::process::Command {
+) -> (
+    crate::core::tools::cargo::MetadataRequest,
+    crate::core::tools::ToolEnvOverlay,
+) {
     let mut offline = false;
     let mut locked = false;
     let mut frozen = false;
@@ -279,32 +302,22 @@ fn build_canonical_metadata_command(
     } else {
         crate::core::tools::cargo::OfflinePolicy::Online
     };
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
-                scrub_rustflags: true,
-            },
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest {
-                no_deps: true,
-                offline: offline_policy,
-                manifest_path: Some(crate::core::NormalizedPath::new(manifest)),
-                config_overrides,
-                ..crate::core::tools::cargo::MetadataRequest::default()
-            },
-        ));
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(
-        &mut command,
+    let request = crate::core::tools::cargo::MetadataRequest {
+        no_deps: true,
+        offline: offline_policy,
+        manifest_path: Some(crate::core::NormalizedPath::new(manifest)),
+        config_overrides,
+        ..crate::core::tools::cargo::MetadataRequest::default()
+    };
+    let mut overlay = crate::binaries::resolved_toolchain_home_env(cargo, None);
+    crate::toolchain_dir_name::carry_toolchain_into_env(
+        &mut overlay,
         manifest.parent().unwrap_or(Path::new(".")),
     );
     if let Some(channel) = channel {
-        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
+        overlay.set_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    command
+    (request, overlay)
 }
 
 fn metadata_globals(args: &[String]) -> Vec<String> {
@@ -410,28 +423,35 @@ mod tests {
     }
 
     #[test]
-    fn canonical_metadata_probe_scrubs_wrappers_rustflags_and_porcelain() {
-        let cmd = build_canonical_metadata_command(
+    fn canonical_metadata_probe_renders_no_deps_manifest_and_channel() {
+        let (request, overlay) = build_canonical_metadata_probe(
             Path::new("/usr/bin/cargo"),
             Path::new("/tmp/Cargo.toml"),
-            None,
-            &[],
+            Some("1.100.1"),
+            &["--offline".to_string(), "--locked".to_string()],
         );
-        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
-        for key in [
-            crate::core::EnvKey::RustcWrapper,
-            crate::core::EnvKey::RustcWorkspaceWrapper,
-            crate::core::EnvKey::CargoEncodedRustflags,
-            crate::core::EnvKey::Rustflags,
-            crate::core::EnvKey::SoldrPorcelain,
-        ] {
-            assert_eq!(
-                envs.get(std::ffi::OsStr::new(key.name())),
-                Some(&None),
-                "canonical cargo metadata probe must remove {}",
-                key.name()
-            );
-        }
+        let args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Metadata(request))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--locked",
+                "--manifest-path",
+                "/tmp/Cargo.toml",
+            ]
+        );
+        assert_eq!(
+            overlay.explicit(crate::core::EnvKey::RustupToolchain),
+            Some(Some(std::ffi::OsStr::new("1.100.1")))
+        );
     }
 
     #[test]

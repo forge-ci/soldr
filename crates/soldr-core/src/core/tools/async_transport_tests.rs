@@ -425,3 +425,47 @@ fn missing_program_and_nonzero_exit_are_distinct() {
         assert_eq!(outcome.partial.cleanup, CleanupState::NotNeeded);
     });
 }
+
+#[test]
+fn deadline_preserves_ready_output_without_waiting_or_exceeding_limits() {
+    single_thread_rt().block_on(async {
+        let policy =
+            AsyncCommandPolicy::new(Duration::from_secs(1)).with_output_limits(OutputLimits {
+                max_stdout_bytes: 4,
+                max_stderr_bytes: 512,
+                read_chunk_bytes: 256,
+            });
+        let deadline = tokio::time::Instant::now() - Duration::from_secs(1);
+        let mut buffers = DrainBuffers::new();
+        let reason = drain_pipes_concurrently(
+            Some(&b"abcdef"[..]),
+            Some(&[b'e'; 512][..]),
+            &mut buffers,
+            &policy,
+            deadline,
+        )
+        .await;
+        assert_eq!(reason, Some(TerminationReason::TimedOut));
+        assert_eq!(buffers.stdout, b"abcd");
+        assert_eq!(buffers.stdout_state, PipeDrainState::Truncated);
+        assert_eq!(buffers.stderr, [b'e'; 256]);
+        assert_eq!(buffers.stderr_state, PipeDrainState::Partial);
+
+        // Both ends remain open. No read can complete, and the timeout
+        // must return on the very first poll without a second timer.
+        let (reader, writer) = tokio::io::duplex(1);
+        let mut idle = DrainBuffers::new();
+        let mut drain = std::pin::pin!(drain_pipes_concurrently(
+            Some(reader),
+            Some(writer),
+            &mut idle,
+            &policy,
+            deadline,
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert_eq!(
+            std::future::Future::poll(drain.as_mut(), &mut context),
+            std::task::Poll::Ready(Some(TerminationReason::TimedOut))
+        );
+    });
+}

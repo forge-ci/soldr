@@ -20,16 +20,32 @@ other host is refused rather than having system directories deleted.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import shutil
-import subprocess
 import sys
 from enum import Enum
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    SafeAbsolutePath,
+    StdioMode,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
+
 
 # Preinstalled runner-image toolsets this lane never touches. Rust, uv and
 # PowerShell (the lane's pwsh steps) are deliberately absent.
@@ -80,9 +96,17 @@ def remove_dir(path: str) -> None:
         return
     # Root-owned image directories: sudo is passwordless on hosted runners.
     # Child output streams straight to the job log (no pipe capture).
-    result = subprocess.run(
-        ["sudo", "rm", "-rf", "--one-file-system", path], check=False
-    )
+    try:
+        result = asyncio.run(
+            _make_binary_host_client().sudo_rm_tree_one_fs(
+                SafeAbsolutePath(path),
+                stdio_mode=StdioMode.INHERIT,
+                check=False,
+            )
+        )
+    except AsyncBinaryHostError as exc:
+        sys.stderr.write(f"reclaim: rm {path} failed ({exc})\n")
+        return
     if result.returncode != 0:
         sys.stderr.write(f"reclaim: rm {path} failed ({result.returncode})\n")
     else:
@@ -103,8 +127,16 @@ def main(argv: list[str] | None = None) -> int:
     before = free_gib(volume)
     print(f"reclaim: {volume} free before = {before:.2f} GiB")
     # Attribute image and restored build/cache bytes without deleting useful state.
+    client = _make_binary_host_client()
     for candidate in ("/usr/share", "/usr/local/lib", "/opt", str(volume)):
-        subprocess.run(["du", "-sh", candidate], check=False)
+        try:
+            asyncio.run(
+                client.disk_usage_summary(
+                    Path(candidate), stdio_mode=StdioMode.INHERIT, check=False
+                )
+            )
+        except AsyncBinaryHostError as exc:
+            sys.stderr.write(f"reclaim: du {candidate} failed ({exc})\n")
     for path in RECLAIM_DIRS:
         remove_dir(path)
     after = free_gib(volume)

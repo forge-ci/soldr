@@ -6,6 +6,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -514,7 +515,12 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_event",
-        lambda *_args: [".claude/skills/foo/SKILL.md", "tests/test_foo.py"],
+        AsyncMock(
+            side_effect=lambda *_args: [
+                ".claude/skills/foo/SKILL.md",
+                "tests/test_foo.py",
+            ]
+        ),
     )
     rc = PLAN.main(
         [
@@ -539,7 +545,9 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
 
     # Unknown changes are treated as Rust changes. The queue builds either way.
     out_closed = tmp_path / "closed.out"
-    monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
+    monkeypatch.setattr(
+        PLAN, "changed_paths_for_event", AsyncMock(side_effect=lambda *_args: None)
+    )
     rc = PLAN.main(
         [
             "--mode",
@@ -1185,7 +1193,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_push",
-        lambda *_a, **_kw: ["crates/soldr-daemon/src/lib.rs"],
+        AsyncMock(side_effect=lambda *_a, **_kw: ["crates/soldr-daemon/src/lib.rs"]),
     )
     assert (
         PLAN.main(
@@ -1226,7 +1234,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     monkeypatch.setitem(
         PLAN.resolve_diff_base_sha.__globals__,
         "resolve_head_parent_sha",
-        lambda: parent_sha,
+        AsyncMock(return_value=parent_sha),
     )
     assert (
         PLAN.main(
@@ -1262,7 +1270,12 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_event",
-        lambda *_a: [".github/workflows/ci.yml", "tests/test_ci_plan.py"],
+        AsyncMock(
+            side_effect=lambda *_a: [
+                ".github/workflows/ci.yml",
+                "tests/test_ci_plan.py",
+            ]
+        ),
     )
     assert (
         PLAN.main(
@@ -1418,7 +1431,9 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_event",
-        lambda *_args: ["Cargo.lock", "crates/soldr-cli/src/main.rs"],
+        AsyncMock(
+            side_effect=lambda *_args: ["Cargo.lock", "crates/soldr-cli/src/main.rs"]
+        ),
     )
     assert (
         PLAN.main(
@@ -1442,7 +1457,9 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
 
     # Unreadable diff fails closed to cache_invalidation_expected=False.
     out_none = tmp_path / "none.out"
-    monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
+    monkeypatch.setattr(
+        PLAN, "changed_paths_for_event", AsyncMock(side_effect=lambda *_args: None)
+    )
     assert (
         PLAN.main(
             [
@@ -1583,7 +1600,7 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_event",
-        lambda *_args: ["crates/soldr-cli/src/alsa_sysroot.rs"],
+        AsyncMock(side_effect=lambda *_args: ["crates/soldr-cli/src/alsa_sysroot.rs"]),
     )
 
     out_with = tmp_path / "with_classifier.out"

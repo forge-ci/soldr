@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 ROOT = Path(__file__).resolve().parents[1]
 NINE_TARGETS = [
@@ -89,19 +92,23 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(
-        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+        push_lint, "soldr_supports_attest_plan", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_run(list(plan.argv), cwd=cast(Path, plan.cwd), check=False),
+    )
     code = push_lint.run_lint("abc1234", python_changed, root=ROOT)
     assert code == 0
     assert len(calls) == 1
@@ -129,19 +136,25 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(
-        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+        push_lint, "soldr_supports_attest_plan", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_missing)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_missing(
+            list(plan.argv), cwd=cast(Path, plan.cwd), check=False
+        ),
+    )
     assert push_lint.run_lint("abc1234", False, root=ROOT) == 1
 
     # 2. Python test failure -> non-zero exit code blocks stamping.
@@ -149,7 +162,13 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         assert "--with-python-tests" in cmd
         return SimpleNamespace(returncode=1)
 
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_py_test_fail)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_py_test_fail(
+            list(plan.argv), cwd=cast(Path, plan.cwd), check=False
+        ),
+    )
     assert push_lint.run_lint("abc1234", True, root=ROOT, with_python_tests=True) == 1
 
 
@@ -164,31 +183,42 @@ def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
 
     events: list[str] = []
     monkeypatch.setattr(
-        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: False
+        push_lint, "soldr_supports_attest_plan", AsyncMock(return_value=False)
     )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         push_lint.local_gate,
-        "main",
-        lambda argv, *, base_ref=None: (events.append(f"guards:{base_ref}"), 0)[1],
+        "main_async",
+        AsyncMock(
+            side_effect=lambda argv, *, base_ref=None: (
+                events.append(f"guards:{base_ref}"),
+                0,
+            )[1]
+        ),
     )
     monkeypatch.setattr(
-        push_lint, "run_python_lint", lambda: (events.append("py"), 0)[1]
+        push_lint,
+        "run_python_lint",
+        AsyncMock(side_effect=lambda: (events.append("py"), 0)[1]),
     )
     monkeypatch.setattr(
-        push_lint, "run_rust_lint", lambda: (events.append("rust"), 0)[1]
+        push_lint,
+        "run_rust_lint_async",
+        AsyncMock(side_effect=lambda: (events.append("rust"), 0)[1]),
     )
     monkeypatch.setattr(
-        push_lint, "run_python_tests", lambda: (events.append("pytest"), 0)[1]
+        push_lint,
+        "run_python_tests",
+        AsyncMock(side_effect=lambda: (events.append("pytest"), 0)[1]),
     )
 
     assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
@@ -247,19 +277,21 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
                 PYTHON_UNCHANGED=py_unchanged,
             ),
         )
-        monkeypatch.setattr(push_lint, "fetch_base", lambda _rem, _br: "b" * 40)
+        monkeypatch.setattr(
+            push_lint, "fetch_base_async", AsyncMock(return_value="b" * 40)
+        )
         monkeypatch.setattr(
             push_lint.rust_attestation,
             "can_use_rust_unchanged",
-            lambda *_a, **_kw: False,
+            AsyncMock(return_value=False),
         )
         monkeypatch.setattr(
             push_lint.python_test_attestation,
             "can_use_python_tests_unchanged",
-            lambda *_a, **_kw: not changed,
+            AsyncMock(return_value=not changed),
         )
-        monkeypatch.setattr(push_lint, "check_rustfmt", lambda: 0)
-        monkeypatch.setattr(push_lint, "run_lint", lambda _base, _changed, **_kw: 0)
+        monkeypatch.setattr(push_lint, "check_rustfmt", AsyncMock(return_value=0))
+        monkeypatch.setattr(push_lint, "run_lint_async", AsyncMock(return_value=0))
 
     # Dirty tree before run -> refused.
     install_stubs(FakeRepo(["a" * 40], [False]), changed=False)
@@ -309,19 +341,23 @@ def test_run_lint_rust_unchanged_fast_path_skips_rust_targets(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(
-        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+        push_lint, "soldr_supports_attest_plan", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: True,
+        AsyncMock(return_value=True),
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_run(list(plan.argv), cwd=cast(Path, plan.cwd), check=False),
+    )
     code = push_lint.run_lint(
         "abc1234", False, root=ROOT, rust_unchanged=True, remote_only=True
     )
@@ -457,43 +493,40 @@ def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(
 
     monkeypatch.setattr(push_lint.shutil, "which", always_found)
     # New soldr with stderr delegation notice -> True.
-    monkeypatch.setattr(
-        push_lint,
-        "run_captured",
+    _mock_probe(
+        monkeypatch,
         make_fake_run(
             0,
             new_compile_json,
             "soldr: delegating to newer global soldr v0.9.71 at /usr/bin/soldr\n",
         ),
     )
-    assert push_lint.soldr_supports_attest_plan(tmp_path) is True
+    assert asyncio.run(push_lint.soldr_supports_attest_plan(tmp_path)) is True
 
     # Stale 0.9.70 soldr with stderr delegation notice -> False (fail closed).
-    monkeypatch.setattr(
-        push_lint,
-        "run_captured",
+    _mock_probe(
+        monkeypatch,
         make_fake_run(
             0,
             stale_0970_json,
             "soldr: delegating to newer global soldr v0.9.70 at /usr/bin/soldr\n",
         ),
     )
-    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+    assert asyncio.run(push_lint.soldr_supports_attest_plan(tmp_path)) is False
 
     # Corrupt JSON on stdout -> False (fail closed, never True).
-    monkeypatch.setattr(
-        push_lint,
-        "run_captured",
+    _mock_probe(
+        monkeypatch,
         make_fake_run(0, "not-json{", ""),
     )
-    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+    assert asyncio.run(push_lint.soldr_supports_attest_plan(tmp_path)) is False
 
     # Missing binary (OSError) -> False (fail closed).
     def _missing(*_args: object, **_kwargs: object) -> SimpleNamespace:
         raise FileNotFoundError("soldr")
 
-    monkeypatch.setattr(push_lint, "run_captured", _missing)
-    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+    fake_tool_transport(monkeypatch, "soldr", _missing)
+    assert asyncio.run(push_lint.soldr_supports_attest_plan(tmp_path)) is False
 
 
 def test_evaluate_attest_plan_probe_allows_rust_compile_cargo_subcommands(
@@ -740,9 +773,8 @@ def test_pyrighter_probe_auto_falls_back_on_pre_5777_host_soldr_and_uses_native_
 
     # End-to-end run_lint: pre-#5777 host soldr auto-falls back to legacy fan-out cleanly.
     monkeypatch.setattr(push_lint.shutil, "which", lambda _p: "/usr/bin/soldr")
-    monkeypatch.setattr(
-        push_lint,
-        "run_captured",
+    _mock_probe(
+        monkeypatch,
         lambda *_a, **_kw: SimpleNamespace(
             returncode=0, stdout=pre_5777_plan, stderr=""
         ),
@@ -750,31 +782,36 @@ def test_pyrighter_probe_auto_falls_back_on_pre_5777_host_soldr_and_uses_native_
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
-        lambda *_a, **_kw: True,
+        AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
 
     events: list[str] = []
     monkeypatch.setattr(
         push_lint.local_gate,
-        "main",
-        lambda argv, *, base_ref=None: (events.append(f"guards:{base_ref}"), 0)[1],
+        "main_async",
+        AsyncMock(
+            side_effect=lambda argv, *, base_ref=None: (
+                events.append(f"guards:{base_ref}"),
+                0,
+            )[1]
+        ),
     )
     monkeypatch.setattr(
-        push_lint, "run_python_lint", lambda: (events.append("py"), 0)[1]
+        push_lint,
+        "run_python_lint",
+        AsyncMock(side_effect=lambda: (events.append("py"), 0)[1]),
     )
     monkeypatch.setattr(
-        push_lint, "run_python_tests", lambda: (events.append("pytest"), 0)[1]
+        push_lint,
+        "run_python_tests",
+        AsyncMock(side_effect=lambda: (events.append("pytest"), 0)[1]),
     )
 
-    def _forbid_native(*_a: object, **_kw: object) -> SimpleNamespace:
-        raise AssertionError("pre-#5777 soldr must not invoke native attest-plan")
-
-    monkeypatch.setattr(push_lint.subprocess, "run", _forbid_native)
     assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
     assert events == ["guards:abc1234", "py", "pytest"]
     out_lines = [
@@ -800,19 +837,18 @@ def test_pyrighter_probe_auto_falls_back_on_pre_5777_host_soldr_and_uses_native_
         )
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_native_unchanged)
+    _mock_probe(
+        monkeypatch,
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0, stdout=pre_5777_plan, stderr=""
+        ),
+        fake_native_unchanged,
+    )
     assert push_lint.run_lint("abc1234", False, root=ROOT) == 0
     assert len(native_unchanged_calls) == 1
     assert "--python-unchanged" in native_unchanged_calls[0]
 
     # Host soldr WITH python/all/pyrighter uses native `soldr lint attest-plan`!
-    monkeypatch.setattr(
-        push_lint,
-        "run_captured",
-        lambda *_a, **_kw: SimpleNamespace(
-            returncode=0, stdout=post_5777_plan, stderr=""
-        ),
-    )
     native_pyrighter_calls: list[list[str]] = []
 
     def fake_native_pyrighter(
@@ -837,8 +873,33 @@ def test_pyrighter_probe_auto_falls_back_on_pre_5777_host_soldr_and_uses_native_
         )
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_native_pyrighter)
+    _mock_probe(
+        monkeypatch,
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0, stdout=post_5777_plan, stderr=""
+        ),
+        fake_native_pyrighter,
+    )
     assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
     assert len(native_pyrighter_calls) == 1
     assert native_pyrighter_calls[0][:3] == ["soldr", "lint", "attest-plan"]
     assert "--python-changed" in native_pyrighter_calls[0]
+
+
+def _mock_probe(monkeypatch, runner, native=None):
+    def dispatch(plan):
+        if "--explain-plan" in plan.argv:
+            return runner(
+                list(plan.argv),
+                cwd=cast(Path, plan.cwd),
+                capture_stdout=True,
+                capture_stderr=True,
+                text=True,
+                check=False,
+                timeout=plan.policy.deadline_secs,
+            )
+        if native is not None:
+            return native(list(plan.argv), cwd=cast(Path, plan.cwd), check=False)
+        raise AssertionError(f"unexpected tool plan: {plan.argv}")
+
+    fake_tool_transport(monkeypatch, "soldr", dispatch)

@@ -169,6 +169,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         }
         ban_result_err_string::check_fn(cx, kind, decl, body, span, def_id);
         ban_std_pathbuf::check_fn(cx, kind, decl, body, span, def_id);
+        ban_tool_argv_outside_manifest::check_fn(cx, kind, decl, body, span, def_id);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {

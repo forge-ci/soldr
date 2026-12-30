@@ -403,3 +403,27 @@ fn ruff_checks_auto_fix_vs_check_only_and_flag_overrides() {
         3
     );
 }
+
+#[test]
+fn pyproject_can_pin_a_newer_ruff_for_repo_specific_rules() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let path = root.path().join("pyproject.toml");
+    let config = RuffLintConfig::default();
+    assert_eq!(
+        ruff_pin(root.path(), &config)
+            .unwrap()
+            .version()
+            .to_string(),
+        config.version
+    );
+    std::fs::write(&path, "[tool.soldr.lint.ruff]\nversion = '0.17.8'\n").unwrap();
+    assert_eq!(
+        ruff_pin(root.path(), &config)
+            .unwrap()
+            .version()
+            .to_string(),
+        "0.17.8"
+    );
+    std::fs::write(&path, "[tool.soldr.lint.ruff]\nversion = '>=0.16'\n").unwrap();
+    assert!(ruff_pin(root.path(), &config).is_err());
+}

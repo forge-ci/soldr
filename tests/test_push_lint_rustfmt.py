@@ -4,14 +4,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,7 +26,7 @@ class _PushLintModule(Protocol):
 
     def main(self) -> int: ...
 
-    def check_rustfmt(self) -> int: ...
+    async def check_rustfmt(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -173,24 +175,34 @@ def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
         assert check_clean is True
         return True
 
-    monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
     monkeypatch.setattr(
-        push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+        push_lint, "fetch_base_async", AsyncMock(side_effect=fake_fetch_base)
+    )
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        AsyncMock(side_effect=fake_rust_unchanged),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        fake_py_tests_unchanged,
+        AsyncMock(side_effect=fake_py_tests_unchanged),
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
-    monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_run(list(plan.argv), cwd=cast(Path, plan.cwd), check=False),
+    )
+    monkeypatch.setattr(
+        push_lint, "run_lint_async", AsyncMock(side_effect=fake_run_lint)
+    )
 
     assert push_lint.main() == fmt_status
     expected = ["rustfmt"] if fmt_status else ["rustfmt", "lint", "stamp"]
     assert events == expected
 
 
-def test_main_requires_ci_policy_on_rust_unchanged_fast_path(
+def test_main_checks_ci_policy_on_rust_unchanged_fast_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     push_lint = _load_push_lint(monkeypatch, "push_lint_unchanged_fmt_test")
@@ -209,16 +221,8 @@ def test_main_requires_ci_policy_on_rust_unchanged_fast_path(
         return True
 
     def policy_check(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
-        assert cmd == [
-            "soldr",
-            "lint",
-            "rust",
-            "--check",
-            "--host-only",
-            "--only",
-            "fmt",
-        ]
-        events.append("ci-policy")
+        assert cmd[-6:] == ["lint", "rust", "--check", "--host-only", "--only", "fmt"]
+        events.append("policy")
         return _FakeResult(returncode=0)
 
     def fake_run_lint(
@@ -239,20 +243,32 @@ def test_main_requires_ci_policy_on_rust_unchanged_fast_path(
         assert check_clean is True
         return True
 
-    monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
     monkeypatch.setattr(
-        push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+        push_lint, "fetch_base_async", AsyncMock(side_effect=fake_fetch_base)
+    )
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        AsyncMock(side_effect=fake_rust_unchanged),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        fake_py_tests_unchanged,
+        AsyncMock(side_effect=fake_py_tests_unchanged),
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", policy_check)
-    monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: policy_check(
+            list(plan.argv), cwd=cast(Path, plan.cwd), check=False
+        ),
+    )
+    monkeypatch.setattr(
+        push_lint, "run_lint_async", AsyncMock(side_effect=fake_run_lint)
+    )
 
     assert push_lint.main() == 0
-    assert events == ["ci-policy", "lint", "stamp"]
+    assert events == ["policy", "lint", "stamp"]
     assert stamped == [
         [
             "general/all/lint-policy",
@@ -271,7 +287,11 @@ def test_missing_soldr_fails_closed_with_a_message(
     def no_soldr(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
         raise FileNotFoundError(2, "No such file or directory", cmd[0])
 
-    monkeypatch.setattr(push_lint.subprocess, "run", no_soldr)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: no_soldr(list(plan.argv), cwd=cast(Path, plan.cwd), check=False),
+    )
 
-    assert push_lint.check_rustfmt() == 127
+    assert asyncio.run(push_lint.check_rustfmt()) == 127
     assert "soldr is not on PATH" in capsys.readouterr().err

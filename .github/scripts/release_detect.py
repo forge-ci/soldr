@@ -37,6 +37,7 @@ explicitly, since loading this file by path gets no such entry.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import sys
@@ -51,7 +52,7 @@ for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci
         sys.path.insert(0, str(_p))
 
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitRemoteClient,
+    AsyncGitRemoteClient,
     RefSpec,
     RemoteName,
 )
@@ -266,8 +267,8 @@ def _render(value: object) -> str:
     return str(value)
 
 
-def tag_exists(version: str) -> bool:
-    return GitRemoteClient(REPO_ROOT).ls_remote_ref_exists(
+async def tag_exists(version: str) -> bool:
+    return await AsyncGitRemoteClient(REPO_ROOT).ls_remote_ref_exists(
         RemoteName("origin"), RefSpec(version), tags_only=True
     )
 
@@ -314,7 +315,7 @@ def truthy(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
-def collect_state(force_pypi_publish: bool) -> ReleaseState:
+async def collect_state(force_pypi_publish: bool) -> ReleaseState:
     cargo_version = derive_workspace_version(
         (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     )
@@ -327,7 +328,7 @@ def collect_state(force_pypi_publish: bool) -> ReleaseState:
         cargo_version=cargo_version,
         npm_package_name=npm.name,
         npm_package_version=npm.version,
-        tag_exists=tag_exists(version),
+        tag_exists=await tag_exists(version),
         github=github_release_state(fetch_release_json(version), expected),
         pypi_latest=pypi.latest,
         pypi_file_count=pypi.file_count,
@@ -346,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        state = collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH)))
+        state = asyncio.run(collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH))))
     except DetectionError as error:
         print(str(error), file=sys.stderr)
         return 1

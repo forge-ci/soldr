@@ -10,7 +10,9 @@
 
 mod build_flags;
 
-pub(crate) use build_flags::{apply_driver_build_rustflags, disable_parallel_frontend_in_cache};
+pub(crate) use build_flags::{
+    apply_driver_build_rustflags_env, disable_parallel_frontend_in_cache,
+};
 
 use crate::core::CommandEnvExt as _;
 use serde::Deserialize;

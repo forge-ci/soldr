@@ -115,7 +115,7 @@ jobs:
           uv run --no-project --python 3.13 --with pytest python -m pytest \
             tests/test_install_sh_smoke.py -q
 
-      - name: Verify setup-soldr pin matches v0
+      - name: Verify setup-soldr pin matches dev
         shell: bash
         # Non-blocking: a stale pin warns visibly in the PR checks list
         # (the step turns yellow) but does not fail the job. We'll handle
@@ -132,15 +132,16 @@ jobs:
             .github/scripts/verify_setup_soldr_pin.py
           status=$?
           if [[ $status -ne 0 ]]; then
-            echo "::warning title=setup-soldr pin stale::Pin in .github/workflows/setup-soldr-action.yml does not match v0 — non-blocking; bump out-of-band."
+            echo "::warning title=setup-soldr pin stale::Pin in .github/workflows/setup-soldr-action.yml does not match dev — non-blocking; bump out-of-band."
             exit $status
           fi
 
       - id: setup
-        # This is zackees/setup-soldr@v0 pinned to a full SHA
+        # This is zackees/setup-soldr@dev pinned to a full SHA
         # because this repository's ruleset requires SHA-pinned actions.
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           cache: true
@@ -224,7 +225,7 @@ jobs:
         run: date +%s > "${{ runner.temp }}/dogfood-zccache-restored-at"
 
       - name: Stop setup-soldr builder cache before dogfood build
-        uses: zackees/setup-soldr/cleanup@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr/cleanup@ba33200475ec848f809e1ca3e278e8c40513d0cc
 
       - name: Build through soldr
         shell: pwsh

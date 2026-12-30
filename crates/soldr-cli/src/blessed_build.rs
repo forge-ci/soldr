@@ -16,14 +16,11 @@
 //!
 //! Linux GNU/musl preparation is layered on by `target_lifecycle`.
 
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-
-use crate::core::CommandEnvExt as _;
 use crate::core::{
     EnvFamily, EnvKey, EnvName, RustFlags, SoldrError, SoldrPaths, TargetEnvPlan, TargetSpec,
     TargetTriple,
 };
+use std::path::{Path, PathBuf};
 
 pub(crate) mod darwin_arch;
 mod links_provider;
@@ -501,33 +498,7 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
         })?;
     let home = crate::toolchain::effective_rustup_home();
     // soldr#4836: under the lock of the home this child mutates.
-    let status = crate::toolchain_funnel::with_command_home_lock(
-        home,
-        "rustup component add llvm-tools-preview",
-        |guard| {
-            let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-                guard,
-                None,
-                crate::core::tools::rustup::MutationRequest::ComponentAdd {
-                    toolchain: selector,
-                    component,
-                },
-            );
-            crate::core::apply_implicit_toolchain_homes(&mut command, None);
-            command.env_key(crate::core::EnvKey::RustupHome, guard.home());
-            crate::rustup_origin::route(&mut command);
-            // reason: only stdout is discarded; rustup reports progress and every error on
-            // stderr, which stays attached to the terminal, and the exit status is checked.
-            #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
-            command.stdout(Stdio::null());
-            crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-                .map_err(|error| {
-                    SoldrError::Other(format!(
-                        "unable to provision dsymutil: failed to invoke rustup: {error}"
-                    ))
-                })
-        },
-    )?;
+    let status = provision_llvm_tools_preview(&rustup, home, selector, component)?;
     if status.success() {
         if let Some(path) = find_dsymutil_in_rustup() {
             if let Some(parent) = path.parent() {
@@ -543,6 +514,39 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
          to a compatible dsymutil executable."
             .into(),
     ))
+}
+
+fn provision_llvm_tools_preview(
+    rustup: &Path,
+    home: Option<PathBuf>,
+    selector: Option<crate::core::tools::rustup::ToolchainSelector<'_>>,
+    component: crate::core::tools::rustup::RustupComponent<'_>,
+) -> Result<std::process::ExitStatus, SoldrError> {
+    let desc = "rustup component add llvm-tools-preview";
+    crate::toolchain_funnel::with_command_home_lock(home, desc, |guard| {
+        let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+        crate::core::apply_implicit_toolchain_homes(&mut overlay, None);
+        crate::rustup_origin::route_env(&mut overlay);
+        let stream_cfg =
+            crate::core::tools::async_transport::StreamWatchdogConfig::forward_discard_stdout(
+                desc,
+                "toolchain-prepare",
+                crate::core::InstallerWatchdogConfig::from_env(
+                    crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+                ),
+            );
+        let req = crate::core::tools::rustup::MutationRequest::ComponentAdd {
+            toolchain: selector,
+            component,
+        };
+        crate::cli_runtime::drive_rustup_watched(rustup, &overlay, guard, None, req, &stream_cfg)
+            .map(|outcome| outcome.status)
+            .map_err(|error| {
+                SoldrError::Other(format!(
+                    "unable to provision dsymutil: failed to invoke rustup: {error}"
+                ))
+            })
+    })
 }
 
 fn find_dsymutil_in_rustup() -> Option<PathBuf> {

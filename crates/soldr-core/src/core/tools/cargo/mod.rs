@@ -1,18 +1,26 @@
 //! Typed Cargo requests and decoded metadata responses.
 
-pub mod manifest;
+mod manifest;
+
+pub(in crate::core::tools) use manifest::{
+    push_features, push_offline, push_package_scope, push_target_filter, render_gc_clean_args,
+};
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::{ExitStatus, Output};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::normalized_path::NormalizedPath;
+use crate::core::tools::async_transport::{
+    AsyncCommandPolicy, AsyncCommandStream, CancellationToken, StreamWatchdogConfig,
+    WatchdogOutcome,
+};
 use crate::core::tools::rustup::ToolchainSelector;
-use crate::core::tools::{ToolManifest as _, ToolchainHomePolicy};
-use crate::core::{NormalizedPath, SoldrError, WrapperEnvAction};
+use crate::core::tools::{ToolEnvOverlay, ToolManifest as _, ToolchainHomePolicy};
+use crate::core::{SoldrError, WrapperEnvAction};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CargoExecutable<'a> {
@@ -60,6 +68,7 @@ pub struct CargoOptions<'a> {
     pub env_kind: CargoEnvKind<'a>,
     pub working_dir: Option<&'a Path>,
     pub homes: ToolchainHomePolicy<'a>,
+    pub env_overlay: Option<&'a ToolEnvOverlay>,
     pub toolchain: Option<ToolchainInvocation<'a>>,
     pub rustc_override: Option<&'a Path>,
     pub deadline: CargoDeadline,
@@ -367,6 +376,7 @@ pub enum CargoToolError {
     Run(SoldrError),
     Exit { status: ExitStatus, stderr: String },
     MalformedMetadata(serde_json::Error),
+    InvalidOutput(&'static str),
 }
 
 impl std::fmt::Display for CargoToolError {
@@ -381,6 +391,7 @@ impl std::fmt::Display for CargoToolError {
                 }
             }
             Self::MalformedMetadata(error) => write!(f, "malformed cargo metadata JSON: {error}"),
+            Self::InvalidOutput(reason) => write!(f, "malformed cargo output: {reason}"),
         }
     }
 }
@@ -389,6 +400,7 @@ impl std::error::Error for CargoToolError {}
 
 pub struct Cargo<'a> {
     manifest: manifest::Manifest<'a>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<'a> Cargo<'a> {
@@ -406,26 +418,39 @@ impl<'a> Cargo<'a> {
     pub fn with_options(options: CargoOptions<'a>) -> Self {
         Self {
             manifest: manifest::Manifest::new(options),
+            cancellation: None,
         }
     }
 
-    pub fn render_request(&self, request: CargoRequest<'_>) -> Command {
-        self.manifest.render(request)
+    #[must_use]
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
     }
 
     pub fn rendered_args(&self, request: CargoRequest<'_>) -> Vec<OsString> {
         manifest::rendered_args(&self.manifest.render(request))
     }
 
+    fn policy(&self) -> AsyncCommandPolicy {
+        let mut policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        if let Some(token) = &self.cancellation {
+            policy = policy.with_cancellation(token.clone());
+        }
+        policy
+    }
+
+    async fn execute_captured(&self, request: CargoRequest<'_>) -> Result<Output, CargoToolError> {
+        let policy = self.policy();
+        crate::core::tools::execute_async(&self.manifest, request, &policy)
+            .await
+            .map_err(CargoToolError::Run)
+    }
+
     pub async fn metadata_raw(&self, request: MetadataRequest) -> Result<Vec<u8>, CargoToolError> {
-        let policy = AsyncCommandPolicy::new(self.manifest.deadline());
-        let output = crate::core::tools::execute_async(
-            &self.manifest,
-            CargoRequest::Metadata(request),
-            &policy,
-        )
-        .await
-        .map_err(CargoToolError::Run)?;
+        let output = self
+            .execute_captured(CargoRequest::Metadata(request))
+            .await?;
         if !output.status.success() {
             return Err(CargoToolError::Exit {
                 status: output.status,
@@ -441,6 +466,122 @@ impl<'a> Cargo<'a> {
     ) -> Result<T, CargoToolError> {
         let bytes = self.metadata_raw(request).await?;
         serde_json::from_slice(&bytes).map_err(CargoToolError::MalformedMetadata)
+    }
+
+    pub async fn locate_project(
+        &self,
+        request: LocateProjectRequest,
+    ) -> Result<NormalizedPath, CargoToolError> {
+        let output = self
+            .execute_captured(CargoRequest::LocateProject(request))
+            .await?;
+        if !output.status.success() {
+            return Err(CargoToolError::Exit {
+                status: output.status,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+        let stdout = std::str::from_utf8(&output.stdout)
+            .map_err(|_| CargoToolError::InvalidOutput("non-UTF-8 stdout from locate-project"))?;
+        let trimmed = stdout.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Err(CargoToolError::InvalidOutput(
+                "cargo locate-project emitted an empty path",
+            ));
+        }
+        Ok(NormalizedPath::new(trimmed))
+    }
+
+    pub async fn build(&self, request: BuildRequest<'_>) -> Result<Output, CargoToolError> {
+        self.execute_captured(CargoRequest::Build(request)).await
+    }
+
+    pub async fn build_status(
+        &self,
+        request: BuildRequest<'_>,
+    ) -> Result<ExitStatus, CargoToolError> {
+        let policy = self.policy();
+        crate::core::tools::execute_status_async(
+            &self.manifest,
+            CargoRequest::Build(request),
+            &policy,
+        )
+        .await
+        .map_err(CargoToolError::Run)
+    }
+
+    pub async fn build_stream(
+        &self,
+        request: BuildRequest<'_>,
+    ) -> Result<AsyncCommandStream, CargoToolError> {
+        crate::core::tools::spawn_streaming(
+            &self.manifest,
+            CargoRequest::Build(request),
+            self.policy(),
+        )
+        .map_err(CargoToolError::Run)
+    }
+
+    pub async fn build_watched(
+        &self,
+        request: BuildRequest<'_>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, CargoToolError> {
+        crate::core::tools::execute_watched(
+            &self.manifest,
+            CargoRequest::Build(request),
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(CargoToolError::Run)
+    }
+
+    pub async fn install(&self, request: InstallRequest<'_>) -> Result<Output, CargoToolError> {
+        self.execute_captured(CargoRequest::Install(request)).await
+    }
+
+    pub async fn install_stream(
+        &self,
+        request: InstallRequest<'_>,
+    ) -> Result<AsyncCommandStream, CargoToolError> {
+        crate::core::tools::spawn_streaming(
+            &self.manifest,
+            CargoRequest::Install(request),
+            self.policy(),
+        )
+        .map_err(CargoToolError::Run)
+    }
+
+    pub async fn install_watched(
+        &self,
+        request: InstallRequest<'_>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, CargoToolError> {
+        crate::core::tools::execute_watched(
+            &self.manifest,
+            CargoRequest::Install(request),
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(CargoToolError::Run)
+    }
+
+    pub async fn fetch(&self, request: FetchRequest<'_>) -> Result<Output, CargoToolError> {
+        self.execute_captured(CargoRequest::Fetch(request)).await
+    }
+
+    pub async fn fetch_stream(
+        &self,
+        request: FetchRequest<'_>,
+    ) -> Result<AsyncCommandStream, CargoToolError> {
+        crate::core::tools::spawn_streaming(
+            &self.manifest,
+            CargoRequest::Fetch(request),
+            self.policy(),
+        )
+        .map_err(CargoToolError::Run)
     }
 }
 
@@ -528,10 +669,183 @@ mod tests {
                     assert_eq!(status.code(), Some(101));
                     assert!(stderr.contains("offline failure"));
                 }
-                other @ (CargoToolError::Run(_) | CargoToolError::MalformedMetadata(_)) => {
+                other @ (CargoToolError::Run(_)
+                | CargoToolError::MalformedMetadata(_)
+                | CargoToolError::InvalidOutput(_)) => {
                     panic!("expected Exit, got {other:?}")
                 }
             }
+        });
+    }
+
+    #[test]
+    fn locate_project_build_install_and_fetch_execute_async_with_cancel_and_exit_errors() {
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let locate_ok = crate::core::tool_output::write_fake_tool(
+                dir.path(),
+                "fake-cargo-locate",
+                "/workspace/Cargo.toml",
+                "",
+                0,
+            );
+            let located = Cargo::new(&locate_ok)
+                .locate_project(LocateProjectRequest::WORKSPACE_PLAIN)
+                .await
+                .unwrap();
+            assert_eq!(located.as_path(), Path::new("/workspace/Cargo.toml"));
+
+            let locate_empty = crate::core::tool_output::write_fake_tool(
+                dir.path(),
+                "fake-cargo-locate-empty",
+                "",
+                "",
+                0,
+            );
+            assert!(matches!(
+                Cargo::new(&locate_empty)
+                    .locate_project(LocateProjectRequest::WORKSPACE_PLAIN)
+                    .await,
+                Err(CargoToolError::InvalidOutput(_))
+            ));
+
+            let ok = crate::core::tool_output::write_fake_tool(
+                dir.path(),
+                "fake-cargo-ok",
+                "built",
+                "",
+                0,
+            );
+            let build_out = Cargo::new(&ok)
+                .build(BuildRequest::release())
+                .await
+                .unwrap();
+            assert!(build_out.status.success());
+            let install_out = Cargo::new(&ok)
+                .install(InstallRequest {
+                    crate_spec: InstallCrateSpec::Name("demo"),
+                    version: None,
+                    target: None,
+                    locked: true,
+                    profile: InstallProfile::Release,
+                    bins: &[],
+                    no_default_features: false,
+                    features: None,
+                    root: None,
+                    force: false,
+                })
+                .await
+                .unwrap();
+            assert!(install_out.status.success());
+            let fetch_out = Cargo::new(&ok)
+                .fetch(FetchRequest::default())
+                .await
+                .unwrap();
+            assert!(fetch_out.status.success());
+
+            let stream = Cargo::new(&ok)
+                .fetch_stream(FetchRequest::default())
+                .await
+                .unwrap();
+            let outcome = stream.finish().await;
+            assert!(outcome.exit_status().is_some_and(|s| s.success()));
+
+            let token = CancellationToken::new();
+            token.cancel();
+            let cancelled = Cargo::new(&ok)
+                .with_cancellation(token)
+                .fetch(FetchRequest::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(cancelled, CargoToolError::Run(_)));
+        });
+    }
+
+    #[test]
+    fn cargo_async_ops_preserve_argv_env_and_bounded_deadlines() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let probe = dir.path().join("fake-cargo-argv");
+            std::fs::write(
+                &probe,
+                "#!/bin/sh\nprintf '%s|%s\n' \"$*\" \"$SOLDR_ALLOW_DYLINT_DRIVER_BUILD\"\n",
+            )
+            .unwrap();
+            crate::platform::fs::permissions::make_executable(&probe).unwrap();
+
+            let mut overlay = ToolEnvOverlay::new();
+            overlay.set_key(crate::core::EnvKey::SoldrAllowDylintDriverBuild, "1");
+            let overrides = [CargoConfigOverride::parse("net.offline=true").unwrap()];
+            let out = Cargo::with_options(CargoOptions {
+                executable: CargoExecutable::Path(&probe),
+                env_overlay: Some(&overlay),
+                ..CargoOptions::default()
+            })
+            .build(BuildRequest {
+                profile: BuildProfile::Release,
+                config_overrides: &overrides,
+                ..BuildRequest::default()
+            })
+            .await
+            .unwrap();
+            let line = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                line.contains("build --release --config net.offline=true|1"),
+                "unexpected argv/env output: {line:?}"
+            );
+
+            let slow = dir.path().join("fake-cargo-slow");
+            std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+            crate::platform::fs::permissions::make_executable(&slow).unwrap();
+            let timed_out = Cargo::with_options(CargoOptions {
+                executable: CargoExecutable::Path(&slow),
+                deadline: CargoDeadline::Custom(Duration::from_millis(120)),
+                ..CargoOptions::default()
+            })
+            .fetch(FetchRequest::default())
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    timed_out,
+                    CargoToolError::Run(SoldrError::CommandWait { .. })
+                ),
+                "expected bounded timeout Run error, got {timed_out:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn build_watchdog_detects_stall_after_child_closes_both_pipes() {
+        use crate::core::installer_watchdog::InstallerWatchdogConfig;
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let slow = dir.path().join("fake-cargo-closed-pipes");
+            std::fs::write(&slow, "#!/bin/sh\nexec 1>&- 2>&-\nexec sleep 30\n").unwrap();
+            crate::platform::fs::permissions::make_executable(&slow).unwrap();
+            let config = StreamWatchdogConfig::capture(
+                "cargo build",
+                "fixture",
+                InstallerWatchdogConfig::for_test(
+                    Duration::from_millis(150),
+                    Duration::from_secs(3),
+                ),
+            );
+            let err = Cargo::new(&slow)
+                .build_watched(BuildRequest::default(), &config)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, CargoToolError::Run(SoldrError::CommandTimedOut { message }) if message.contains("stalled")),
+                "{err:?}"
+            );
         });
     }
 }

@@ -60,6 +60,7 @@ mod static_liblzma;
 mod target_env_plan_guard;
 mod target_hygiene;
 mod tool_manifest_guard;
+mod tool_registry_guard;
 mod version_lockstep;
 mod worktree_adversarial_guards;
 mod zccache_lifecycle_retirement_lint;

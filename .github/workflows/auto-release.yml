@@ -116,6 +116,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             Cargo.toml
             package.json
@@ -214,6 +215,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -312,8 +314,9 @@ jobs:
       - name: Install pinned Soldr and prepare target environment
         id: setup_soldr
         continue-on-error: ${{ matrix.setup_target != '' }}
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           enable: true
@@ -847,8 +850,9 @@ jobs:
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Install pinned Soldr and Rust toolchain
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           enable: true
           toolchain: 1.100.1
@@ -1276,6 +1280,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -1777,6 +1782,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             Cargo.toml
           sparse-checkout-cone-mode: false
@@ -1831,8 +1837,9 @@ jobs:
       # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
       - name: Install pinned release Soldr (the builder)
         if: ${{ !matrix.shared_cache }}
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           enable: true
           toolchain: 1.100.1
@@ -1850,8 +1857,9 @@ jobs:
       # soldr toolchain" (its Dylint/ci-tests inputs aside).
       - name: Install pinned Soldr with main CI's cache inputs (the builder)
         if: ${{ matrix.shared_cache }}
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           toolchain: 1.100.1
           cache: false

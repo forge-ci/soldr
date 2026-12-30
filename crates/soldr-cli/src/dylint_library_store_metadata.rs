@@ -34,27 +34,31 @@ fn load(cargo: &Path, root: &Path) -> Result<Metadata, Box<dyn std::error::Error
         .parent()
         .map(|p| p.join(crate::platform::executable::name::native("rustc")))
         .filter(|p| p.is_file());
-    let mut command =
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    crate::toolchain_dir_name::carry_toolchain_into_env(&mut overlay, root);
+    let timeout = crate::core::command_output_timeout();
+    let client =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
             working_dir: Some(root),
+            env_overlay: Some(&overlay),
             rustc_override: rustc_sibling.as_deref(),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
             ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest::default(),
-        ));
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, root);
-    let output = crate::core::command_output_with_timeout(&mut command, "dylint store metadata")?;
-    if !output.status.success() {
-        return Err(format!(
-            "Dylint store metadata for {}: {}",
-            root.display(),
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    Ok(serde_json::from_slice(&output.stdout)?)
+        });
+    crate::cli_runtime::drive_sync_tool(
+        client.metadata_json(crate::core::tools::cargo::MetadataRequest::default()),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| format!("Dylint store metadata for {}: {err}", root.display()))?
+    .map_err(|err| match err {
+        crate::core::tools::cargo::CargoToolError::Exit { stderr, .. } => {
+            format!("Dylint store metadata for {}: {stderr}", root.display()).into()
+        }
+        other @ (crate::core::tools::cargo::CargoToolError::Run(_)
+        | crate::core::tools::cargo::CargoToolError::MalformedMetadata(_)
+        | crate::core::tools::cargo::CargoToolError::InvalidOutput(_)) => other.into(),
+    })
 }
 
 pub(super) fn dependency_closure(

@@ -19,9 +19,7 @@
 
 use crate::core::toolchain_homes::{RustupHomeSearch, ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
-use crate::core::{
-    run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
-};
+use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
 
 pub(crate) const TOOLCHAIN_CHANNEL_MANIFEST: &str = "lib/rustlib/multirust-channel-manifest.toml";
@@ -589,19 +587,35 @@ pub(crate) fn discard_partial_listed(
             message: format!("invalid toolchain `{name}`: {e}"),
         }
     })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-        guard,
-        None,
-        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
-            toolchain: selector,
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    crate::apply_implicit_toolchain_homes(&mut command);
-    crate::toolchain_funnel::run_mutation_locked(
-        guard,
-        &mut command,
-        &format!("rustup toolchain uninstall {name}"),
-    )?;
+    let desc = format!("rustup toolchain uninstall {name}");
+    crate::toolchain_funnel::run_mutation_locked_watched(guard, &desc, |guard, watchdog| {
+        let bound = watchdog
+            .watchdog
+            .safety_timeout
+            .saturating_add(std::time::Duration::from_secs(30));
+        crate::cli_runtime::drive_sync_local(
+            client.mutate_watched(
+                guard,
+                None,
+                crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+                    toolchain: selector,
+                },
+                watchdog,
+            ),
+            bound,
+        )
+        .map_err(|err| crate::cli_runtime::wait_err(&desc, err))?
+        .map_err(|err| crate::cli_runtime::rustup_err(&desc, err))
+    })?;
     Ok(None)
 }
 
@@ -656,24 +670,38 @@ fn run_pinned_rustup(
         .cargo_home
         .value;
     let rustup = crate::binaries::rustup_binary();
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-        guard,
-        Some(&cargo_home),
-        request,
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    crate::rustup_origin::route_env(&mut overlay);
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
+        },
     );
-    crate::rustup_origin::route(&mut command);
-    let rendered: Vec<String> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let rendered = crate::core::tools::rustup::Rustup::mutation_rendered_args(request);
     let context = format!("rustup {}", rendered.join(" "));
-    let mut run = || {
-        run_installer_command_with_stderr_tail(
-            &mut command,
+    let watchdog_cfg =
+        InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg =
+        crate::core::tools::async_transport::StreamWatchdogConfig::forward_with_stderr_tail(
             &context,
             kind,
-            InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
+            watchdog_cfg,
+        );
+    let run = || {
+        crate::exit_guard::mark_spoke();
+        let outcome = crate::cli_runtime::drive_sync_local(
+            client.mutate_watched(guard, Some(&cargo_home), request, &stream_cfg),
+            bound,
         )
+        .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+        .map_err(|err| crate::cli_runtime::rustup_err(&context, err))?;
+        Ok::<_, SoldrError>((outcome.status, outcome.stderr_tail))
     };
     let (status, stderr) = run()?;
     if status.success() {

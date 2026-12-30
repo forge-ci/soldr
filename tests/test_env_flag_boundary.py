@@ -1,9 +1,11 @@
 """The soldr#2740 environment-flag boundary, scanned over every workspace file."""
 
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / ".github" / "scripts" / "env_flag_boundary.py"
@@ -92,7 +94,7 @@ def test_python_env_flag_ok_escape_and_definition_site() -> None:
 
 
 def test_workspace_has_zero_python_violations() -> None:
-    assert _boundary.scan_python(REPO_ROOT) == {}
+    assert asyncio.run(_boundary.scan_python(REPO_ROOT)) == {}
 
 
 def test_python_zero_tolerance_fails_unconditionally(monkeypatch: Any) -> None:
@@ -106,10 +108,16 @@ def test_python_zero_tolerance_fails_unconditionally(monkeypatch: Any) -> None:
         }
     )
     monkeypatch.setattr(_boundary_dynamic, "violations", lambda: [])
-    monkeypatch.setattr(_boundary_dynamic, "scan_python", lambda _root: fake_findings)
+    monkeypatch.setattr(
+        _boundary_dynamic,
+        "scan_python",
+        AsyncMock(side_effect=lambda _root: fake_findings),
+    )
     assert _boundary.main([]) == 1
 
     monkeypatch.setattr(
-        _boundary_dynamic, "scan_python", lambda _root: _boundary.PythonFindingsByFile()
+        _boundary_dynamic,
+        "scan_python",
+        AsyncMock(side_effect=lambda _root: _boundary.PythonFindingsByFile()),
     )
     assert _boundary.main([]) == 0

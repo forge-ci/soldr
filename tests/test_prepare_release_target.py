@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import fake_tool_transport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "prepare_release_target.py"
@@ -36,7 +37,9 @@ def test_retry_publishes_only_successful_environment(
         attempt_env.write_text("TARGET_CC=managed-cc\n", encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(prepare.subprocess, "run", fake_run)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run)(list(plan.argv), check=False)
+    )
     monkeypatch.setattr(prepare.time, "sleep", sleeps.append)
     github_env = tmp_path / "github-env"
     github_env.write_text("EXISTING=yes\n", encoding="utf-8")
@@ -61,10 +64,12 @@ def test_retry_publishes_only_successful_environment(
 
 
 def test_retry_exhaustion_is_fatal(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(
-        prepare.subprocess,
-        "run",
-        lambda _command, *, check: SimpleNamespace(returncode=17),
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: (lambda _command, *, check: SimpleNamespace(returncode=17))(
+            list(plan.argv), check=False
+        ),
     )
     monkeypatch.setattr(prepare.time, "sleep", lambda _delay: None)
 

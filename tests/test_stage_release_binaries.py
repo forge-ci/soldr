@@ -11,7 +11,20 @@ from conftest import load_script_module
 from test_check_linked_libs import build_elf64
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncCommandOutcome,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -138,13 +151,15 @@ def test_macos_release_with_dsym_never_stages_it_into_package_dir(
 
 
 def fake_objcopy_strip(calls: list[list[str]]):
-    """A stand-in for GNU objcopy/strip that records invocations and mutates
-    files the same shape the real tools would, without needing a real ELF
-    binary or the tools themselves installed in the test environment.
+    """A stand-in AsyncBinaryHostClient factory for objcopy/strip that records
+    invocations and mutates files the same shape the real tools would, without
+    needing a real ELF binary or the tools themselves installed in the test
+    environment.
     """
 
-    def run_tool(args: list[str]) -> None:
-        calls.append(list(args))
+    async def transport(plan) -> AsyncCommandOutcome:
+        args = list(plan.argv)
+        calls.append(args)
         program = Path(args[0]).name
         if program in {"objcopy", "llvm-objcopy"} and args[1] == "--only-keep-debug":
             # objcopy --only-keep-debug SRC DEST
@@ -163,8 +178,20 @@ def fake_objcopy_strip(calls: list[list[str]]):
             Path(args[2]).write_bytes(b"darwin-stripped-bytes")
         else:  # pragma: no cover - guards against an un-mocked call shape
             raise AssertionError(f"unexpected tool invocation: {args}")
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=0,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
 
-    return run_tool
+    return lambda: AsyncBinaryHostClient(transport=transport)
 
 
 def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
@@ -178,7 +205,7 @@ def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
     stage.stage_release_binaries("x86_64-unknown-linux-gnu", release, package)
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "run_tool", fake_objcopy_strip(calls))
+    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
 
     staged = stage.stage_debug_symbols(
         "x86_64-unknown-linux-gnu",
@@ -227,7 +254,7 @@ def test_stage_debug_symbols_re_derives_a_daemon_that_was_not_hardlinked(
     (package / "soldr-daemon").write_bytes(b"stale-independent-copy")
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "run_tool", fake_objcopy_strip(calls))
+    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
 
     stage.stage_debug_symbols(
         "x86_64-unknown-linux-gnu",
@@ -255,9 +282,35 @@ def test_stage_debug_symbols_requires_the_binary_already_staged(
         stage.stage_debug_symbols("x86_64-unknown-linux-gnu", release, package, symbols)
 
 
-def test_run_tool_wraps_a_failing_command_in_a_staging_error() -> None:
-    with pytest.raises(stage.StagingError, match="exit 3"):
-        stage.run_tool([sys.executable, "-c", "import sys; sys.exit(3)"])
+def test_binutils_failure_is_wrapped_in_a_staging_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing_transport(_plan) -> AsyncCommandOutcome:
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=3,
+            stdout=b"",
+            stderr=b"objcopy failed",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
+
+    monkeypatch.setattr(
+        stage,
+        "_make_binary_host_client",
+        lambda: AsyncBinaryHostClient(transport=failing_transport),
+    )
+    with pytest.raises(stage.StagingError, match="objcopy failed"):
+        stage.strip_elf_binary_with_debuglink(
+            tmp_path / "soldr",
+            tmp_path / "soldr.debug",
+            objcopy="objcopy",
+            strip_tool="strip",
+        )
 
 
 def test_stage_debug_symbols_stages_macos_dsym_and_strips_the_staged_binary(
@@ -273,7 +326,7 @@ def test_stage_debug_symbols_stages_macos_dsym_and_strips_the_staged_binary(
     stage.stage_release_binaries("aarch64-apple-darwin", release, package)
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "run_tool", fake_objcopy_strip(calls))
+    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
 
     staged = stage.stage_debug_symbols(
         "aarch64-apple-darwin", release, package, symbols, darwin_strip="strip"
@@ -612,7 +665,7 @@ def test_stage_debug_symbols_auto_selects_when_no_tools_are_passed(
         lambda target: stage.Binutils("llvm-objcopy", "llvm-strip"),
     )
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "run_tool", fake_objcopy_strip(calls))
+    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
 
     stage.stage_debug_symbols("aarch64-apple-darwin", release, package, symbols)
 
@@ -736,8 +789,10 @@ def test_selected_tool_reads_a_real_foreign_binary_the_host_one_rejects(
     except stage.StagingError:
         pytest.skip("no cross-capable binutils installed here")
 
-    stage.run_tool(
-        [objcopy, "--only-keep-debug", str(artifact), str(tmp_path / "out.debug")]
+    stage.strip_elf_binary_with_debuglink(
+        artifact,
+        tmp_path / "out.debug",
+        objcopy=objcopy,
+        strip_tool=strip_tool,
     )
     assert (tmp_path / "out.debug").is_file()
-    stage.run_tool([strip_tool, "--strip-debug", str(artifact)])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the verified Zig cross-build tools from the catalogue and stage them.
+"""Stage the verified Zig toolchain for the zero-dependency baseline.
 
 Replaces the inline ``python3 -c`` JSON parsing and raw ``tar -xaf`` block in
 ``.github/workflows/baseline-zero-deps.yml`` (soldr#5719, soldr#5511).

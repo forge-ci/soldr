@@ -6,6 +6,15 @@ For turn-0 orientation see [`AGENTS.md`](../AGENTS.md); for durable trap post-mo
 
 ---
 
+## Soldr lint suite selectors
+
+Use `soldr lint` for the full policy. Name every new suite selector
+`--just-<suite>` and its exclusion `--skip-<suite>`. For example,
+`soldr lint --just-python` runs Python alone and `soldr lint --skip-python`
+keeps the other checks. Rust follows the same rule. Reject conflicting
+selectors and test both directions in `lint_cmd_tests.rs`. Keep
+`--only <check>` and `--skip <check>` for individual named checks.
+
 ## 1. Stop-the-Line & Pipeline-First Policy (#5392, #5412, `GEN-041`/`GEN-042`)
 
 Red `main`, a wedged merge queue, or a red `Auto Release` is **never** background noise.
@@ -201,12 +210,12 @@ See [`docs/knowledge/decentralized-agent-docs.md`](knowledge/decentralized-agent
 ## 6. Local Verification Commands
 
 ```bash
-# Full local lint gate (exclusive Rust + Python lint surface, <120s warm SLA, ~12s target)
+# Full local lint gate (exclusive Rust + Python + CI lint surface, <120s warm SLA, ~12s target)
 soldr lint --check
+soldr lint --only ci
 soldr lint python --check
 ./lint                      # zccache fp (TwoLayerCache) cached `soldr lint python --check`
 ./lint rust                 # zccache fp (TwoLayerCache) cached `soldr lint rust --check`
-soldr lint gate run
 
 # Fast Python static & guard lanes (mirrors CI Lint)
 uv run --no-project --python 3.13 python ci/local_gate.py --lane py-static

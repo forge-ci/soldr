@@ -15,7 +15,6 @@
 //! * **Version resolution:** `version: None` uses
 //!   `known_tools::lookup_by_crate(tool).pinned_version`; `--version` wins.
 
-use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::binaries::resolve_toolchain_binary;
@@ -149,7 +148,7 @@ fn source_build_cache_disabled() -> bool {
 /// scratch on each fresh machine/container (issue #1788). Best-effort image
 /// preparation is retained, but once installed the cacheable compiler route is
 /// mandatory and broker/daemon infrastructure failures are hard failures.
-pub(crate) fn apply_source_build_cache_wrapper(command: &mut std::process::Command) {
+pub(crate) fn apply_source_build_cache_wrapper<C: crate::core::CommandEnvExt>(command: &mut C) {
     command.env_remove_key(crate::core::EnvKey::ZccacheDisable);
     if source_build_cache_disabled() {
         return;
@@ -276,10 +275,7 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     let mut backoff = RETRY_INITIAL_BACKOFF;
     let mut attempt = 1u32;
     loop {
-        let mut command =
-            render_source_install_command(&cargo, plan, &staging_root, &staging_path_env);
-
-        let status = run_cargo_install_attempt(&mut command, plan)?;
+        let status = run_cargo_install_attempt(&cargo, plan, &staging_root, &staging_path_env)?;
 
         if status.success() {
             break;
@@ -337,53 +333,18 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     })
 }
 
-fn render_source_install_command(
-    cargo: &Path,
-    plan: &BuildPlan,
-    staging_root: &Path,
+fn source_install_env_overlay(
     staging_path_env: &std::ffi::OsStr,
-) -> std::process::Command {
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-                scrub_cache_lifecycle: false,
-            },
-            // Source acquisition must not inherit the caller workspace's
-            // rust-toolchain.toml or .cargo/config.toml. Besides making a
-            // managed tool build depend on unrelated project policy, rustup
-            // proxies can race while auto-installing listed components when
-            // Cargo starts parallel build scripts. The staging root is an
-            // intentionally manifest-free, neutral working directory.
-            working_dir: Some(staging_root),
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Install(
-            crate::core::tools::cargo::InstallRequest {
-                crate_spec: crate::core::tools::cargo::InstallCrateSpec::NameAtVersion {
-                    name: &plan.tool,
-                    version: &plan.version,
-                },
-                version: None,
-                target: Some(&plan.target),
-                locked: true,
-                profile: crate::core::tools::cargo::InstallProfile::Release,
-                bins: &[],
-                no_default_features: false,
-                features: None,
-                root: Some(staging_root),
-                force: true,
-            },
-        ));
-    command
-        .env_key(crate::core::EnvKey::Path, staging_path_env)
+) -> crate::core::tools::ToolEnvOverlay {
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    overlay
+        .set_key(crate::core::EnvKey::Path, staging_path_env)
         // Strip stale jobserver env so the nested cargo doesn't try
         // to attach to fds it cannot see (see soldr #283).
-        .env_remove_key(crate::core::EnvKey::Makeflags)
-        .env_remove_key(crate::core::EnvKey::CargoMakeflags);
-    apply_source_build_cache_wrapper(&mut command);
-    command
+        .remove_key(crate::core::EnvKey::Makeflags)
+        .remove_key(crate::core::EnvKey::CargoMakeflags);
+    apply_source_build_cache_wrapper(&mut overlay);
+    overlay
 }
 
 fn unsupported_tool_message(tool: &str) -> String {
@@ -433,19 +394,68 @@ pub(crate) fn forbid_source_build_tripwire(chokepoint: &str) -> Result<(), Soldr
 }
 
 fn run_cargo_install_attempt(
-    command: &mut std::process::Command,
+    cargo: &Path,
     plan: &BuildPlan,
+    staging_root: &Path,
+    staging_path_env: &std::ffi::OsStr,
 ) -> Result<std::process::ExitStatus, SoldrError> {
     forbid_source_build_tripwire("build-from-source cargo install")?;
-    crate::exit_guard::run_child_command(
-        command,
-        &format!(
-            "build-from-source: cargo install {}@{} --target {}",
-            plan.tool, plan.version, plan.target,
-        ),
+    let overlay = source_install_env_overlay(staging_path_env);
+    let context = format!(
+        "build-from-source: cargo install {}@{} --target {}",
+        plan.tool, plan.version, plan.target,
+    );
+    let watchdog_cfg = InstallerWatchdogConfig::from_env(CARGO_INSTALL_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+        &context,
         "source-build",
-        InstallerWatchdogConfig::from_env(CARGO_INSTALL_TIMEOUT_ENV_VAR),
+        watchdog_cfg,
+    );
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+                scrub_cache_lifecycle: false,
+            },
+            // Source acquisition must not inherit the caller workspace's
+            // rust-toolchain.toml or .cargo/config.toml. Besides making a
+            // managed tool build depend on unrelated project policy, rustup
+            // proxies can race while auto-installing listed components when
+            // Cargo starts parallel build scripts. The staging root is an
+            // intentionally manifest-free, neutral working directory.
+            working_dir: Some(staging_root),
+            env_overlay: Some(&overlay),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
+    crate::exit_guard::mark_spoke();
+    let outcome = crate::cli_runtime::drive_sync_tool(
+        client.install_watched(
+            crate::core::tools::cargo::InstallRequest {
+                crate_spec: crate::core::tools::cargo::InstallCrateSpec::NameAtVersion {
+                    name: &plan.tool,
+                    version: &plan.version,
+                },
+                version: None,
+                target: Some(&plan.target),
+                locked: true,
+                profile: crate::core::tools::cargo::InstallProfile::Release,
+                bins: &[],
+                no_default_features: false,
+                features: None,
+                root: Some(staging_root),
+                force: true,
+            },
+            &stream_cfg,
+        ),
+        bound,
     )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+    .map_err(|err| crate::cli_runtime::cargo_err(&context, err))?;
+    Ok(outcome.status)
 }
 
 pub(crate) fn sha256_of_file(path: &Path) -> Result<String, SoldrError> {

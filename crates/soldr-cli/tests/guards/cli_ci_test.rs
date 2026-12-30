@@ -293,26 +293,43 @@ fn ci_test_preserves_explicit_job_limits_exactly() {
 }
 
 #[test]
-fn no_cache_explain_plan_reports_the_effective_disabled_wrapper() {
-    let mut command = isolated_soldr_command();
-    command.current_dir(workspace_root()).args([
-        "--no-cache",
-        "ci-test",
-        "--explain-plan",
-        "--format",
-        "json",
-    ]);
-    configure_dylint_identity(&mut command);
-    let output = command.output().expect("run no-cache explain plan");
-    assert!(
-        output.status.success(),
-        "no-cache explain failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let plan: Value = serde_json::from_slice(&output.stdout).expect("no-cache plan JSON");
-    assert!(array(&plan, "domains").iter().all(|domain| {
-        domain.get("wrapper_identity").and_then(Value::as_str) == Some("disabled (--no-cache)")
-    }));
+fn no_cache_is_restricted_to_test_harnesses() {
+    use soldr_cli::core::EnvKey;
+    for harness in [false, true] {
+        let mut command = isolated_soldr_command();
+        command.current_dir(workspace_root()).args([
+            "--no-cache",
+            "ci-test",
+            "--explain-plan",
+            "--format",
+            "json",
+        ]);
+        command
+            .env_key(EnvKey::SoldrCacheEnabled, "0")
+            .env_remove_key(EnvKey::SoldrRustcWrapper)
+            .env_remove_key(EnvKey::NextestTestName);
+        if harness {
+            command.env_key(EnvKey::NextestTestName, "test_cache_control");
+        }
+        configure_dylint_identity(&mut command);
+        let output = command.output().expect("run no-cache explain plan");
+        assert!(
+            output.status.success(),
+            "no-cache explain failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).expect("no-cache plan JSON");
+        let expected = if harness {
+            "disabled"
+        } else {
+            "soldr-managed-zccache"
+        };
+        let domains = array(&plan, "domains");
+        assert!(!domains.is_empty());
+        for domain in domains {
+            assert_eq!(domain["wrapper_identity"], expected);
+        }
+    }
 }
 
 #[test]

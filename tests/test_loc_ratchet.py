@@ -7,6 +7,7 @@ part a mock would assume rather than verify.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -51,7 +52,7 @@ def _evaluate(mod, repo: Path, ceiling: int = 100):
 
     os.chdir(repo)
     try:
-        return mod.evaluate("main", ("crates",), ceiling)
+        return asyncio.run(mod.evaluate("main", ("crates",), ceiling))
     finally:
         os.chdir(cwd)
 
@@ -270,8 +271,12 @@ def test_base_sha_needs_no_shared_ancestry(mod, repo):
     os.chdir(repo)
     try:
         with pytest.raises(mod.NoMergeBase):
-            mod._merge_base(base_sha)  # the mode that silently skipped in CI
-        violations = mod.evaluate("unused", ("crates",), 100, base_sha).violations
+            asyncio.run(
+                mod._merge_base(base_sha)
+            )  # the mode that silently skipped in CI
+        violations = asyncio.run(
+            mod.evaluate("unused", ("crates",), 100, base_sha)
+        ).violations
     finally:
         os.chdir(cwd)
 
@@ -307,7 +312,7 @@ def test_a_stale_branch_is_not_blamed_for_changes_on_main(mod, repo):
     os.chdir(repo)
     try:
         # merge-base mode: correct -- only the branch's own change is in scope.
-        evaluation = mod.evaluate("main", ("crates",), 100)
+        evaluation = asyncio.run(mod.evaluate("main", ("crates",), 100))
     finally:
         os.chdir(cwd)
     violations, checked = evaluation.violations, evaluation.checked

@@ -1,0 +1,22 @@
+error: `std::process::Command::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_test_fixture_argv.rs:11:23
+   |
+LL |         let mut cmd = Command::new("git");
+   |                       ^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_test_fixture_argv.rs:12:9
+   |
+LL |         cmd.arg("init").args(["--initial-branch", "main"]);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `std::process::Command::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_test_fixture_argv.rs:12:9
+   |
+LL |         cmd.arg("init").args(["--initial-branch", "main"]);
+   |         ^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+

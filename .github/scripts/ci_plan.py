@@ -40,6 +40,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import json
 import re
@@ -1661,6 +1662,33 @@ def _resolve_env(env: Mapping[str, str], key: EnvKey) -> str:
     return env.get(key.value, "").strip()
 
 
+@dataclass(frozen=True)
+class _ResolvedCiPlanPaths:
+    diff_base_sha: str
+    changed: list[str] | None
+
+
+async def _resolve_ci_plan_paths(
+    event_name: str,
+    event_text: str,
+    event_kind: CiEventKind,
+    explicit_diff_base_sha: str,
+    need_paths: bool,
+) -> _ResolvedCiPlanPaths:
+    diff_base_sha = explicit_diff_base_sha or await resolve_diff_base_sha(
+        event_name, event_text
+    )
+    changed: list[str] | None = None
+    if need_paths:
+        if event_kind in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
+            changed = await changed_paths_for_event(event_name, event_text)
+        elif event_kind is CiEventKind.PUSH:
+            changed = await changed_paths_for_push(
+                event_text, diff_base_sha=diff_base_sha
+            )
+    return _ResolvedCiPlanPaths(diff_base_sha=diff_base_sha, changed=changed)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
@@ -1721,9 +1749,6 @@ def main(argv: list[str] | None = None) -> int:
 
     mode = parse_ci_mode(args.mode)
     event_kind = parse_ci_event(event_name)
-    diff_base_sha = args.diff_base_sha.strip() or resolve_diff_base_sha(
-        event_name, event_text
-    )
     need_paths = (
         not args.docs_only.strip()
         or not args.rust_changed.strip()
@@ -1732,12 +1757,17 @@ def main(argv: list[str] | None = None) -> int:
         or not args.rust_lint_scope.strip()
         or event_kind is CiEventKind.PULL_REQUEST
     )
-    changed: list[str] | None = None
-    if need_paths:
-        if event_kind in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
-            changed = changed_paths_for_event(event_name, event_text)
-        elif event_kind is CiEventKind.PUSH:
-            changed = changed_paths_for_push(event_text, diff_base_sha=diff_base_sha)
+    resolved_paths = asyncio.run(
+        _resolve_ci_plan_paths(
+            event_name,
+            event_text,
+            event_kind,
+            args.diff_base_sha.strip(),
+            need_paths,
+        )
+    )
+    diff_base_sha = resolved_paths.diff_base_sha
+    changed = resolved_paths.changed
     detected: PathSelection | None = None
     if (
         not args.docs_only.strip()

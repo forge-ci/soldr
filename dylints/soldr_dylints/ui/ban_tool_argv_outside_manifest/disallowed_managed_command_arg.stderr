@@ -1,0 +1,70 @@
+error: `ManagedCommand::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:41:19
+   |
+LL |     let mut cmd = ManagedCommand::new("git");
+   |                   ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `ManagedCommand::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:42:5
+   |
+LL |     cmd.arg("-c");
+   |     ^^^^^^^^^^^^^
+
+error: `ManagedCommand::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:43:5
+   |
+LL |     cmd.args(&["status", "--porcelain"]);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `ManagedCommand::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:44:5
+   |
+LL |     ManagedCommand::arg(&mut cmd, "--no-optional-locks");
+   |     ^^^^^^^^^^^^^^^^^^^
+
+error: `ManagedCommand::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:45:5
+   |
+LL |     ManagedCommand::args(&mut cmd, &["--short"]);
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+error: `ManagedCommand::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:47:44
+   |
+LL |     let ctor: fn(&str) -> ManagedCommand = ManagedCommand::new;
+   |                                            ^^^^^^^^^^^^^^^^^^^
+
+error: `ManagedCommand::arg` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:50:9
+   |
+LL |         ManagedCommand::arg;
+   |         ^^^^^^^^^^^^^^^^^^^
+
+error: `ManagedCommand::args` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:53:9
+   |
+LL |         ManagedCommand::args;
+   |         ^^^^^^^^^^^^^^^^^^^^
+
+error: `CommandSpec::Argv` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:56:22
+   |
+LL |     let _spec_argv = CommandSpec::Argv(vec!["gdb".to_owned(), "-batch".to_owned()]);
+   |                      ^^^^^^^^^^^^^^^^^
+
+error: `CommandSpec::Shell` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:57:23
+   |
+LL |     let _spec_shell = CommandSpec::Shell("echo hi".to_owned());
+   |                       ^^^^^^^^^^^^^^^^^^
+
+error: `CommandSpec::new` is forbidden inside typed tool modules outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` or `PlatformManifest::render` (soldr#5524, soldr#5660)
+  --> $DIR/disallowed_managed_command_arg.rs:58:21
+   |
+LL |     let _spec_new = CommandSpec::new(vec!["git".to_owned()]);
+   |                     ^^^^^^^^^^^^^^^^
+
+error: aborting due to 11 previous errors
+

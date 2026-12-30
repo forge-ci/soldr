@@ -5,9 +5,10 @@
 //! trampolines, broker daemon, and `soldr exec`/external user commands) behind
 //! a registered [`PassthroughManifest`].
 //!
-//! Fixed tools with dedicated typed manifests (`git`, `gh`, `rustup`, `curl`,
-//! `aria2c`, `tar`, `powershell`, `pwsh`, `cmd`, `sh`, `bash`) are rejected at
-//! validation time so `Passthrough` can never be used to smuggle them.
+//! Fixed tools with dedicated typed manifests (declared with
+//! `passthrough_policy = "forbidden_fixed_tool"` in
+//! `crates/soldr-core/src/core/tools/registry.json`) are rejected at validation
+//! time so `Passthrough` can never be used to smuggle them.
 
 pub mod manifest;
 
@@ -24,20 +25,84 @@ use crate::core::{ChildEnvPolicy, SoldrError};
 
 pub use manifest::PassthroughManifest;
 
-/// Hardcoded fixed-tool stems that [`DelegatedBinary`] unconditionally rejects.
+/// Fixed-tool stems rejected outside the reviewed delegation cases.
+///
+/// Kept in strict 1:1 parity with `forbidden_fixed_tool` entries in
+/// `crates/soldr-core/src/core/tools/registry.json` (guarded by
+/// `tools::registry::tests` and `guards::tool_registry_guard`).
 pub const FORBIDDEN_FIXED_TOOLS: &[&str] = &[
-    "git",
-    "gh",
-    "rustup",
-    "curl",
+    "7z",
     "aria2c",
-    "tar",
-    "powershell",
-    "pwsh",
-    "cmd",
-    "sh",
+    "az",
     "bash",
+    "btrfs",
+    "cargo-dylint",
+    "chmod",
+    "cmd",
+    "curl",
+    "dash",
+    "df",
+    "docker",
+    "du",
+    "dylint-driver",
+    "env",
+    "file",
+    "forge-artifact",
+    "fsutil",
+    "gdb",
+    "gh",
+    "git",
+    "java",
+    "ldd",
+    "llvm-nm",
+    "llvm-objcopy",
+    "llvm-readelf",
+    "llvm-strip",
+    "llvm-symbolizer",
+    "maturin",
+    "mkfs.erofs",
+    "objcopy",
+    "open",
+    "perf",
+    "podman",
+    "powershell",
+    "prooft",
+    "ps",
+    "pwsh",
+    "readelf",
+    "reg",
+    "rundll32",
+    "rustup",
+    "rustup-init",
+    "secret-tool",
+    "sh",
+    "strip",
+    "sudo",
+    "sysctl",
+    "systemctl",
+    "systemd-run",
+    "tailscale",
+    "tailscaled",
+    "tar",
+    "taskkill",
+    "tasklist",
+    "taskset",
+    "twine",
+    "uv",
+    "uvx",
+    "vm_stat",
+    "vswhere",
+    "xcrun",
+    "xdg-open",
+    "zsh",
+    "zstd",
 ];
+
+/// Catalogued fetched front-door tools legitimately launched with arbitrary
+/// user arguments via `soldr <tool> [args...]` (`PassthroughKind::FetchedToolFrontDoor`).
+/// All other fixed tools (including shells, `git`, `docker`, `curl`, etc.)
+/// remain unconditionally rejected even on `FetchedToolFrontDoor`.
+pub(super) const FETCHED_FRONT_DOOR_ALLOWED_TOOLS: &[&str] = &["maturin", "cargo-dylint"];
 
 /// Closed classification of every reviewed passthrough boundary in Soldr.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +114,7 @@ pub enum PassthroughKind {
     ToolchainTrampoline,
     BrokerDaemon,
     UserExec,
+    FetchedToolFrontDoor,
     PythonTestRunner,
     LintExtra,
     TestCapacityRunner,
@@ -68,6 +134,7 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain-trampoline",
             Self::BrokerDaemon => "broker-daemon",
             Self::UserExec => "user-exec",
+            Self::FetchedToolFrontDoor => "fetched-tool-front-door",
             Self::PythonTestRunner => "python-test-runner",
             Self::LintExtra => "lint-extra",
             Self::TestCapacityRunner => "test-capacity-runner",
@@ -78,10 +145,10 @@ impl PassthroughKind {
     }
 
     /// Whether this passthrough category refuses hardcoded fixed-tool names
-    /// (`git`, `sh`, `bash`, `rustup`, etc.). Operator-configured categories
-    /// whose program string comes verbatim from repository metadata or Cargo's
-    /// test runner still enforce non-empty/NUL-free validation and immutable
-    /// single-call rendering inside [`PassthroughManifest`].
+    /// (`git`, `sh`, `bash`, `rustup`, `docker`, `zstd`, etc.). Operator-configured
+    /// categories whose program string comes verbatim from repository metadata or
+    /// Cargo's test runner still enforce non-empty/NUL-free validation and
+    /// immutable single-call rendering inside [`PassthroughManifest`].
     #[must_use]
     pub const fn forbids_fixed_tools(self) -> bool {
         match self {
@@ -92,6 +159,7 @@ impl PassthroughKind {
             | Self::ToolchainTrampoline
             | Self::BrokerDaemon
             | Self::UserExec
+            | Self::FetchedToolFrontDoor
             | Self::NextestTestBinary
             | Self::AgentHealthProbe => true,
             Self::PythonTestRunner
@@ -110,6 +178,7 @@ impl PassthroughKind {
             Self::ToolchainTrampoline => "toolchain trampoline passthrough",
             Self::BrokerDaemon => "broker daemon launch",
             Self::UserExec => "user command passthrough",
+            Self::FetchedToolFrontDoor => "fetched tool front-door passthrough",
             Self::PythonTestRunner => "python test runner passthrough",
             Self::LintExtra => "lint extra tool passthrough",
             Self::TestCapacityRunner => "test capacity runner passthrough",

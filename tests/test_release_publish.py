@@ -8,12 +8,14 @@ testable.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "release_publish.py"
@@ -115,14 +117,14 @@ def test_directories_inside_dist_are_not_uploaded(tmp_path: Path) -> None:
 def test_an_existing_tag_is_a_skip_not_a_failure() -> None:
     run = FakeGh([Reply(0, stdout=f'{{"ref": "refs/tags/{TAG}"}}')])
     calls = run.calls
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     assert len(calls) == 1, "an existing tag must not attempt a create"
 
 
 def test_a_missing_tag_is_created_at_the_requested_sha() -> None:
     run = fake_runner([1, 0])  # lookup fails, create succeeds
     calls = run.calls
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     create = calls[1]
     assert f"ref=refs/tags/{TAG}" in create
     assert f"sha={SHA}" in create
@@ -133,7 +135,7 @@ def test_a_tag_create_failure_exits_one(monkeypatch, tmp_path: Path) -> None:
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     run = fake_runner([1, 1])
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 1
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 1
     text = summary.read_text(encoding="utf-8")
     assert "Manual release recovery needed (tag)" in text
     # The recovery block must be runnable as-is (soldr#1252).
@@ -152,7 +154,11 @@ def test_a_new_release_is_created_as_a_draft(monkeypatch, tmp_path: Path) -> Non
     calls = run.calls
 
     assert (
-        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+        asyncio.run(
+            MODULE.create_draft_release(
+                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
+            )
+        )
         == 0
     )
     create = calls[1]
@@ -175,7 +181,11 @@ def test_an_existing_release_re_uploads_with_clobber(
     calls = run.calls
 
     assert (
-        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+        asyncio.run(
+            MODULE.create_draft_release(
+                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
+            )
+        )
         == 0
     )
     upload = calls[1]
@@ -196,7 +206,11 @@ def test_a_failed_re_upload_does_not_report_success(
     run = fake_runner([0, 1])  # view succeeds, upload fails
 
     assert (
-        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+        asyncio.run(
+            MODULE.create_draft_release(
+                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
+            )
+        )
         == 1
     )
     assert output.read_text(encoding="utf-8").strip() == "created=false"
@@ -214,7 +228,11 @@ def test_a_failed_create_sets_created_false_and_emits_recovery(
     run = fake_runner([1, 1])  # view fails, create fails
 
     assert (
-        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+        asyncio.run(
+            MODULE.create_draft_release(
+                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
+            )
+        )
         == 1
     )
     assert output.read_text(encoding="utf-8").strip() == "created=false"
@@ -229,7 +247,9 @@ def test_every_asset_is_passed_to_gh(monkeypatch, tmp_path: Path) -> None:
     dist = make_dist(tmp_path, ("one.whl", "two.whl", "three.tar.zst"))
     run = fake_runner([1, 0])
     calls = run.calls
-    MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+    asyncio.run(
+        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
+    )
     create = calls[1]
     for name in ("one.whl", "two.whl", "three.tar.zst"):
         assert any(arg.endswith(name) for arg in create), name
@@ -266,7 +286,7 @@ def test_ensure_tag_failure_prints_gh_stderr(tmp_path, monkeypatch, capsys):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     run = failing_gh("MARKER_TAG_3385", fail_from=2)
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 1
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 1
     out = capsys.readouterr()
     error_line = next(ln for ln in out.out.splitlines() if ln.startswith("::error::"))
     assert "MARKER_TAG_3385" in error_line
@@ -280,8 +300,10 @@ def test_create_draft_release_failure_prints_gh_stderr(tmp_path, monkeypatch, ca
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     run = failing_gh("MARKER_RELEASE_3385", fail_from=2)
-    rc = MODULE.create_draft_release(
-        REPO, TAG, SHA, run_id=RUN_ID, dist=make_dist(tmp_path), run=run
+    rc = asyncio.run(
+        MODULE.create_draft_release(
+            REPO, TAG, SHA, run_id=RUN_ID, dist=make_dist(tmp_path), run=run
+        )
     )
     assert rc == 1
     out = capsys.readouterr()
@@ -298,7 +320,7 @@ def test_gh_stderr_forwarded_on_success(capsys):
             list(args), 0, f'{{"ref": "refs/tags/{TAG}"}}', "MARKER_OK_3389\n"
         )
 
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     assert "gh api repos/zackees/soldr/git/ref/tags/v1.2.3: MARKER_OK_3389" in (
         capsys.readouterr().err
     )
@@ -334,10 +356,10 @@ def test_permanent_failures_are_not_retried() -> None:
 
 
 def test_ensure_tag_retries_a_transient_create(monkeypatch) -> None:
-    monkeypatch.setattr(MODULE.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(MODULE.asyncio, "sleep", AsyncMock())
     run = FakeGh([Reply(1, "HTTP 404"), Reply(1, "HTTP 500"), Reply(0)])
     calls = run.calls
-    assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     assert len(calls) == 3
 
 
@@ -383,14 +405,17 @@ def complete_draft(tag: str, _repo: str) -> dict:
 
 def test_publish_makes_a_complete_draft_public() -> None:
     run = fake_runner([0])
-    assert MODULE.publish_release(REPO, TAG, run, complete_draft) == 0
+    assert asyncio.run(MODULE.publish_release(REPO, TAG, run, complete_draft)) == 0
     assert run.calls == [
         ["gh", "release", "edit", TAG, "--repo", REPO, "--draft=false"]
     ]
 
 
 def test_a_failed_publish_exits_one() -> None:
-    assert MODULE.publish_release(REPO, TAG, fake_runner([1]), complete_draft) == 1
+    assert (
+        asyncio.run(MODULE.publish_release(REPO, TAG, fake_runner([1]), complete_draft))
+        == 1
+    )
 
 
 def test_an_incomplete_draft_is_never_published() -> None:
@@ -399,7 +424,7 @@ def test_an_incomplete_draft_is_never_published() -> None:
     def empty(_tag: str, _repo: str) -> dict:
         return {"isDraft": True, "assets": []}
 
-    assert MODULE.publish_release(REPO, TAG, run, empty) == 1
+    assert asyncio.run(MODULE.publish_release(REPO, TAG, run, empty)) == 1
     assert not run.calls
 
 

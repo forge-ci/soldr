@@ -2,12 +2,12 @@
 //! from `main.rs` as part of issue #339.
 
 use crate::cache::print_json;
-use crate::core::{command_output_with_timeout, SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths};
 use crate::defender_probe::{self, DefenderProbeState, DefenderVerdict, SCANNED_THRESHOLD_MS};
 #[cfg(test)]
 use crate::doctor_cook::fmt_bytes;
 use crate::doctor_cook::{collect_cook_stats, print_cook_section, DoctorCookStats};
-use crate::{apply_implicit_toolchain_homes, rustup_binary, JSON_SCHEMA_VERSION};
+use crate::{rustup_binary, JSON_SCHEMA_VERSION};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -848,21 +848,37 @@ fn print_doctor_human(
 
 fn rustup_toolchain_is_installed(channel: &str) -> Result<bool, SoldrError> {
     let rustup = rustup_binary();
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
-        .render_request(crate::core::tools::rustup::Request::ToolchainList);
-    apply_implicit_toolchain_homes(&mut command);
-    let output = command_output_with_timeout(&mut command, "rustup toolchain list")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(SoldrError::Other(format!(
-            "`rustup toolchain list` failed with exit code {}: {stderr}",
-            output.status.code().unwrap_or(-1)
-        )));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(crate::core::tools::rustup::parse_toolchain_list(&stdout)
-        .iter()
-        .any(|tc| tc.matches_channel(channel)))
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
+        },
+    );
+    crate::cli_runtime::drive_sync_tool(
+        client.has_toolchain(channel),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "rustup toolchain list".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        crate::core::tools::rustup::RustupError::Run(run_err) => run_err,
+        crate::core::tools::rustup::RustupError::Exit { status, stderr } => {
+            SoldrError::Other(format!(
+                "`rustup toolchain list` failed with exit code {}: {stderr}",
+                status.code().unwrap_or(-1)
+            ))
+        }
+        other @ (crate::core::tools::rustup::RustupError::InvalidInput(_)
+        | crate::core::tools::rustup::RustupError::InvalidOutput) => SoldrError::CommandFailed {
+            message: format!("`rustup toolchain list` failed: {other}"),
+        },
+    })
 }
 
 fn rustup_installed_components(channel: &str) -> Result<Vec<String>, SoldrError> {
@@ -872,21 +888,39 @@ fn rustup_installed_components(channel: &str) -> Result<Vec<String>, SoldrError>
             message: format!("invalid toolchain channel `{channel}`: {e}"),
         }
     })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
-        crate::core::tools::rustup::Request::InstalledComponents {
-            toolchain: Some(selector),
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    apply_implicit_toolchain_homes(&mut command);
-    let output = command_output_with_timeout(&mut command, "rustup component list --installed")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(SoldrError::Other(format!(
-            "`rustup component list --installed --toolchain {channel}` failed with exit code {}: {stderr}",
-            output.status.code().unwrap_or(-1)
-        )));
-    }
-    Ok(parse_rustup_list_output(&output.stdout))
+    crate::cli_runtime::drive_sync_tool(
+        client.installed_components(Some(selector)),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "rustup component list --installed".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        crate::core::tools::rustup::RustupError::Run(run_err) => run_err,
+        crate::core::tools::rustup::RustupError::Exit { status, stderr } => {
+            SoldrError::Other(format!(
+                "`rustup component list --installed --toolchain {channel}` failed with exit code {}: {stderr}",
+                status.code().unwrap_or(-1)
+            ))
+        }
+        other @ (crate::core::tools::rustup::RustupError::InvalidInput(_)
+        | crate::core::tools::rustup::RustupError::InvalidOutput) => SoldrError::CommandFailed {
+            message: format!(
+                "`rustup component list --installed --toolchain {channel}` failed: {other}"
+            ),
+        },
+    })
 }
 
 fn rustup_installed_targets(channel: &str) -> Result<Vec<String>, SoldrError> {
@@ -896,25 +930,39 @@ fn rustup_installed_targets(channel: &str) -> Result<Vec<String>, SoldrError> {
             message: format!("invalid toolchain channel `{channel}`: {e}"),
         }
     })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
-        crate::core::tools::rustup::Request::InstalledTargets {
-            toolchain: Some(selector),
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    apply_implicit_toolchain_homes(&mut command);
-    let output = command_output_with_timeout(&mut command, "rustup target list --installed")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(SoldrError::Other(format!(
-            "`rustup target list --installed --toolchain {channel}` failed with exit code {}: {stderr}",
-            output.status.code().unwrap_or(-1)
-        )));
-    }
-    Ok(parse_rustup_list_output(&output.stdout))
-}
-
-fn parse_rustup_list_output(bytes: &[u8]) -> Vec<String> {
-    crate::core::tools::rustup::parse_installed_list(&String::from_utf8_lossy(bytes))
+    crate::cli_runtime::drive_sync_tool(
+        client.installed_targets(Some(selector)),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "rustup target list --installed".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        crate::core::tools::rustup::RustupError::Run(run_err) => run_err,
+        crate::core::tools::rustup::RustupError::Exit { status, stderr } => {
+            SoldrError::Other(format!(
+                "`rustup target list --installed --toolchain {channel}` failed with exit code {}: {stderr}",
+                status.code().unwrap_or(-1)
+            ))
+        }
+        other @ (crate::core::tools::rustup::RustupError::InvalidInput(_)
+        | crate::core::tools::rustup::RustupError::InvalidOutput) => SoldrError::CommandFailed {
+            message: format!(
+                "`rustup target list --installed --toolchain {channel}` failed: {other}"
+            ),
+        },
+    })
 }
 
 fn print_doctor_broker_skew(skew: Option<&crate::broker_skew::BrokerSkew>) {

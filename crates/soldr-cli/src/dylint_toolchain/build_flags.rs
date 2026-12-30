@@ -81,6 +81,7 @@ fn append_serial_frontend(flags: &mut std::ffi::OsString, separator: &str) {
     flags.push(SERIAL_FRONTEND);
 }
 
+#[cfg(test)]
 pub(crate) fn apply_driver_build_rustflags(
     command: &mut std::process::Command,
     rpath: Option<&Path>,
@@ -107,6 +108,38 @@ pub(crate) fn apply_driver_build_rustflags(
     }
     append_serial_frontend(&mut flags, separator);
     command.env_key(key, flags);
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`apply_driver_build_rustflags`] (`soldr#5729`).
+pub(crate) fn apply_driver_build_rustflags_env(
+    env: &mut crate::core::tools::ToolEnvOverlay,
+    rpath: Option<&Path>,
+) {
+    env.set_key(EnvKey::ZccacheFrontendJobs, "1");
+    let encoded = match env.explicit(EnvKey::CargoEncodedRustflags) {
+        Some(explicit) => explicit.map(std::ffi::OsStr::to_os_string),
+        None => EnvKey::CargoEncodedRustflags.get_os(),
+    };
+    let (key, separator, mut flags) = if let Some(flags) = encoded {
+        (EnvKey::CargoEncodedRustflags, "\x1f", flags)
+    } else {
+        (
+            EnvKey::Rustflags,
+            " ",
+            env.effective(EnvKey::Rustflags).unwrap_or_default(),
+        )
+    };
+    if let Some(path) = rpath {
+        if !flags.is_empty() {
+            flags.push(separator);
+        }
+        flags.push("-C");
+        flags.push(separator);
+        flags.push("link-args=-Wl,-rpath,");
+        flags.push(path);
+    }
+    append_serial_frontend(&mut flags, separator);
+    env.set_key(key, flags);
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from conftest import load_script_module
 
@@ -23,7 +25,7 @@ def executable_yaml(text: str) -> str:
 # `git ls-remote`, so every PR turned red whenever upstream moved a release -- a
 # failure with no relationship to the change under review. The pin-drift check
 # still exists, but only where it belongs: the `Verify setup-soldr pin matches
-# v0` step in .github/workflows/setup-soldr-action.yml, which runs the same
+# dev` step in .github/workflows/setup-soldr-action.yml, which runs the same
 # script as `continue-on-error: true` (warns yellow, never blocks). Pin bumps
 # are handled out-of-band. The hermetic tests below still cover the verifier's
 # parsing/autofix logic without touching the network.
@@ -52,10 +54,14 @@ def test_yaml_workflow_is_verified(tmp_path: Path, monkeypatch) -> None:
         "name: check\nsteps:\n  - uses: zackees/setup-soldr@not-a-sha\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(module, "resolve_setup_soldr_release_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        module,
+        "resolve_setup_soldr_release_sha",
+        AsyncMock(side_effect=lambda: "a" * 40),
+    )
 
     try:
-        module.verify_setup_soldr_pins(tmp_path)
+        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
     except SystemExit as exc:
         assert "must be pinned to a full SHA" in str(exc)
     else:
@@ -120,10 +126,14 @@ def test_v0_9_80_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
         f"name: check\nsteps:\n  - uses: zackees/setup-soldr@{old}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(module, "resolve_setup_soldr_release_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        module,
+        "resolve_setup_soldr_release_sha",
+        AsyncMock(side_effect=lambda: "a" * 40),
+    )
 
     try:
-        module.verify_setup_soldr_pins(tmp_path)
+        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
     except SystemExit as exc:
         assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
     else:
@@ -139,11 +149,21 @@ def test_patched_0_9_67_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) ->
         f"name: check\nsteps:\n  - uses: zackees/setup-soldr@{old}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(module, "resolve_setup_soldr_release_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        module,
+        "resolve_setup_soldr_release_sha",
+        AsyncMock(side_effect=lambda: "a" * 40),
+    )
 
     try:
-        module.verify_setup_soldr_pins(tmp_path)
+        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
     except SystemExit as exc:
         assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
     else:
         raise AssertionError("0.9.67+patch pin unexpectedly passed verification")
+
+
+def test_pin_verifier_tracks_the_verified_dev_tag() -> None:
+    module = load_verify_module()
+    assert module.SETUP_SOLDR_RELEASE_REF == "refs/tags/dev"
+    assert module.AUTOFIX_BRANCH_PREFIX.endswith("-dev")

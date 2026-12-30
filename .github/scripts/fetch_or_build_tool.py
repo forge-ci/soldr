@@ -41,23 +41,25 @@ for _p in (_SCRIPTS_DIR, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
 import download_catalogued_asset  # noqa: E402  # pylint: disable=wrong-import-position
 import toolchain_asset_query  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncArchiveClient,
+    AsyncArchiveError,
     AsyncCommandTransport,
     AsyncGitClient,
     AsyncGitOptions,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
     CancellationToken,
     OptionalLocks,
     ProbeDeadline,
     RefSpec,
     Revision,
+    SoldrBuildRequest,
+    StdioMode,
+    parse_soldr_build_options,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    AsyncCommandPolicy,
-    OutputLimits,
-    TerminationReason,
-    execute_async,
-)
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 _DRIVE_COLON = ":"
@@ -222,20 +224,18 @@ async def extract_binary_from_archive(
         return None
 
     if lower.endswith((".tar.zst", ".tar.zstd")):
-        outcome = await execute_async(
-            ("zstd", "-d", "-c", str(archive)),
-            policy=AsyncCommandPolicy(
+        try:
+            tar_bytes = await AsyncArchiveClient().decompress_zstd_bytes(
+                archive,
+                max_bytes=_ZSTD_MAX_TAR_BYTES,
                 deadline_secs=120.0,
-                output_limits=OutputLimits(max_stdout_bytes=_ZSTD_MAX_TAR_BYTES),
                 cancellation=cancellation,
-            ),
-        )
-        if outcome.reason is not TerminationReason.COMPLETED or outcome.returncode != 0:
-            detail = outcome.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(
-                f"zstd decompression failed for {archive.name}: {detail}"
             )
-        with tarfile.open(fileobj=io.BytesIO(outcome.stdout), mode="r:") as thandle:
+        except AsyncArchiveError as exc:
+            raise RuntimeError(
+                f"zstd decompression failed for {archive.name}: {exc.detail}"
+            ) from exc
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as thandle:
             return _extract_from_tarfile(thandle, expected_name)
 
     with tarfile.open(archive, mode="r:*") as thandle:
@@ -366,32 +366,30 @@ async def fetch_or_build(
     print(f"=== building {name} v{version} (release) for {target} via soldr build ===")
     match build_tool:
         case BuildBackend.SOLDR_BUILD:
-            build_argv = (
-                "soldr",
-                "build",
-                "--release",
-                "--manifest-path",
-                str(manifest_path),
-                "--target",
-                target,
-                *spec.cargo_extra_args,
+            build_req = SoldrBuildRequest(
+                release=True,
+                manifest_path=manifest_path,
+                target=target,
+                extra_options=parse_soldr_build_options(spec.cargo_extra_args),
+                deadline_secs=_BUILD_DEADLINE_SECS,
             )
         case _:
             assert_never(build_tool)
 
-    outcome = await execute_async(
-        build_argv,
-        cwd=repo_root,
-        policy=AsyncCommandPolicy(
-            deadline_secs=_BUILD_DEADLINE_SECS,
-            cancellation=cancellation,
-        ),
+    soldr_client = AsyncSoldrClient(
+        AsyncSoldrOptions(cwd=repo_root, cancellation=cancellation)
     )
-    if outcome.reason is not TerminationReason.COMPLETED or outcome.returncode != 0:
-        err = outcome.stderr.decode("utf-8", errors="replace").strip()
-        raise SystemExit(
-            f"fetch_or_build_tool.py: source build failed for {name} ({outcome.reason}): {err}"
+    try:
+        await soldr_client.build(
+            build_req,
+            cwd=repo_root,
+            stdio_mode=StdioMode.CAPTURE,
+            check=True,
         )
+    except AsyncSoldrError as exc:
+        raise SystemExit(
+            f"fetch_or_build_tool.py: source build failed for {name}: {exc}"
+        ) from exc
 
     built = work_dir / "target" / target / "release" / expected_bin
     if not built.is_file():

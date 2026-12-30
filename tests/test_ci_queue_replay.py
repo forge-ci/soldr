@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -61,7 +62,13 @@ def test_queue_52683754791_decisions(
     monkeypatch.setattr(
         PLAN,
         "changed_paths_for_event",
-        lambda *_: [".github/workflows/ci.yml", "Cargo.lock", "tests/test_ci_plan.py"],
+        AsyncMock(
+            return_value=[
+                ".github/workflows/ci.yml",
+                "Cargo.lock",
+                "tests/test_ci_plan.py",
+            ]
+        ),
     )
     assert (
         PLAN.main(

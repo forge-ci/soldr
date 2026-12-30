@@ -208,6 +208,32 @@ pub fn run_small_tool_with_sinks(
     }
 }
 
+/// Record a small tool invocation result to `sinks` (forwarding stderr and
+/// appending a JSONL record) and convert non-zero exits into
+/// `SoldrError::CommandFailed`.
+pub fn finish_small_tool_with_sinks(
+    argv: &[String],
+    context: &str,
+    duration: Duration,
+    result: Result<Output, SoldrError>,
+    sinks: ToolSinks<'_>,
+) -> Result<Output, SoldrError> {
+    if let Ok(output) = &result {
+        forward_stderr(sinks.stderr, context, &output.stderr);
+    }
+    if let Some(log_path) = &sinks.log_path {
+        append_log_record(log_path, context, argv, duration, &result);
+    }
+    let output = result?;
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(SoldrError::CommandFailed {
+            message: describe_tool_failure(context, &output),
+        })
+    }
+}
+
 /// First line of `<rustc> -V` (e.g. `rustc 1.98.1 (…)`), validated as a
 /// non-empty [`RustcVersionLine`].
 pub fn rustc_version_line_validated(rustc: &Path) -> Result<RustcVersionLine, SoldrError> {
@@ -221,9 +247,32 @@ pub fn rustc_version_line_validated_with_sinks(
     sinks: ToolSinks<'_>,
 ) -> Result<RustcVersionLine, SoldrError> {
     let context = format!("{} -V", rustc.display());
-    let mut command = super::tools::rustc::Rustc::new(rustc)
-        .render_request(super::tools::rustc::Request::VersionLine);
-    let output = run_small_tool_with_sinks(&mut command, &context, None, sinks)?;
+    let timeout = super::command_output_timeout();
+    let argv = vec![rustc.to_string_lossy().into_owned(), "-V".to_owned()];
+    let started = Instant::now();
+    let client = super::tools::rustc::Rustc::with_options(super::tools::rustc::RustcOptions {
+        executable: super::tools::rustc::RustcExecutable::Path(rustc),
+        deadline: super::tools::rustc::RustcDeadline::Custom(timeout),
+        ..super::tools::rustc::RustcOptions::default()
+    });
+    let raw = super::sync_tool_bridge::drive_sync_tool(
+        client.version_line_output(),
+        timeout + Duration::from_secs(5),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: context.clone(),
+        source: std::io::Error::other(err.to_string()),
+    })
+    .and_then(|res| {
+        res.map_err(|err| match err {
+            super::tools::rustc::RustcError::Run(run_err) => run_err,
+            other @ (super::tools::rustc::RustcError::InvalidOutput(_)
+            | super::tools::rustc::RustcError::Exit { .. }) => SoldrError::CommandFailed {
+                message: format!("{context}: {other}"),
+            },
+        })
+    });
+    let output = finish_small_tool_with_sinks(&argv, &context, started.elapsed(), raw, sinks)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     RustcVersionLine::parse(&stdout).map_err(|_| SoldrError::CommandFailed {
         message: format!(
@@ -348,6 +397,7 @@ pub fn write_fake_tool(dir: &Path, name: &str, stdout: &str, stderr: &str, code:
             body.push_str(&format!("echo '{stderr}' 1>&2\n"));
         }
         body.push_str(&format!("exit {code}\n"));
+        let _write = crate::core::spawn_exclusion::write_exclusive();
         std::fs::write(&path, body).expect("write fake tool");
         crate::platform::fs::permissions::make_executable(&path)
             .expect("make fake tool executable");

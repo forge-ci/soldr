@@ -9,10 +9,9 @@
 //! processes does the work.
 
 use crate::core::rustup_home_lock::{with_rustup_home_lock, RustupHomeGuard};
-use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::ExitStatus;
 
 /// Run `operation` holding the lock on `home`.
 pub(crate) fn with_home_lock_at<T>(
@@ -42,7 +41,8 @@ pub(crate) fn with_home_lock<T>(
 /// The `RUSTUP_HOME` `command` will run under: the value set on the command,
 /// else the home an implicit rustup child resolves. Locking this, rather than
 /// re-deriving a home, keeps the lock on the directory rustup writes to.
-pub(crate) fn command_home(command: &Command) -> Option<PathBuf> {
+#[cfg(test)]
+pub(crate) fn command_home(command: &std::process::Command) -> Option<PathBuf> {
     command
         .get_envs()
         .find_map(|(name, value)| {
@@ -67,40 +67,32 @@ pub(crate) fn with_command_home_lock<T>(
     }
 }
 
-/// Run a rustup command that installs, removes or changes something in the
-/// home locked by `guard`, pinning `RUSTUP_HOME` to `guard.home()` so the
-/// locked and mutated homes cannot diverge (soldr#5135).
-pub(crate) fn run_mutation_locked(
+/// Run a typed async rustup mutation under the already-held home lock,
+/// acquiring external lint capacity, marking output delegated, and retrying
+/// once on transient stderr errors (`soldr#4841`, `soldr#4892`, `soldr#5729`).
+pub(crate) fn run_mutation_locked_watched(
     guard: &RustupHomeGuard,
-    command: &mut Command,
     description: &str,
+    mut run: impl FnMut(
+        &RustupHomeGuard,
+        &crate::core::tools::async_transport::StreamWatchdogConfig,
+    ) -> Result<crate::core::tools::async_transport::WatchdogOutcome, SoldrError>,
 ) -> Result<ExitStatus, SoldrError> {
     let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
         crate::core::lint_priority::ENV,
     ))?;
-    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
-    run_with_transient_retry(description, ExitStatus::success, || {
-        crate::exit_guard::mark_spoke();
-        crate::core::run_installer_command_with_stderr_tail(
-            command,
+    let watchdog =
+        crate::core::tools::async_transport::StreamWatchdogConfig::forward_with_stderr_tail(
             description,
             "toolchain-prepare",
             crate::core::InstallerWatchdogConfig::from_env(
                 crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
             ),
-        )
-    })
-}
-
-/// Run a rustup command that installs, removes or changes something in a
-/// home, under that home's lock. Retries once under the same lock when stderr
-/// reports a transient rename or network error (soldr#4841 / soldr#4892).
-pub(crate) fn run_mutation(
-    command: &mut Command,
-    description: &str,
-) -> Result<ExitStatus, SoldrError> {
-    with_command_home_lock(command_home(command), description, |guard| {
-        run_mutation_locked(guard, command, description)
+        );
+    run_with_transient_retry(description, ExitStatus::success, || {
+        crate::exit_guard::mark_spoke();
+        let outcome = run(guard, &watchdog)?;
+        Ok((outcome.status, outcome.stderr_tail))
     })
 }
 
@@ -121,6 +113,8 @@ fn run_with_transient_retry<T: std::fmt::Debug>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::CommandEnvExt as _;
+    use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;

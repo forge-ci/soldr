@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from _script_loader import load_script_module
 
@@ -39,9 +40,19 @@ class AuditPolicyTests(unittest.TestCase):
             contextlib.redirect_stderr(stderr),
         ):
             code = policy.main(
-                ["--base-ref", "origin/main"], audit=lambda: audit_code, diff=diff
+                ["--base-ref", "origin/main"],
+                audit=AsyncMock(return_value=audit_code),
+                diff=diff,
             )
         return code, diffs, stderr.getvalue()
+
+    def test_default_audit_client_runs_on_the_main_loop(self):
+        with patch.object(
+            policy.AsyncSoldrClient, "cargo", new_callable=AsyncMock
+        ) as cargo:
+            cargo.return_value.returncode = 0
+            self.assertEqual(policy.main([]), 0)
+            cargo.assert_awaited_once()
 
     def test_a_clean_audit_always_passes(self):
         self.assertEqual(self.run_main("push", 0, None)[0], 0)

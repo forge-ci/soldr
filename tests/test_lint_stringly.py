@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from conftest import load_script_module
@@ -168,5 +169,5 @@ def test_repo_baseline_deleted_and_zero_findings() -> None:
         if (REPO_ROOT / LINT.ALLOWLIST_REL).exists()
         else None
     )
-    found = LINT.scan(REPO_ROOT, allowlist)
+    found = asyncio.run(LINT.scan(REPO_ROOT, allowlist))
     assert found.by_file == {}

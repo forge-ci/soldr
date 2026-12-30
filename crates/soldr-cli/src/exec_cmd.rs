@@ -173,21 +173,13 @@ fn resolve_rustup_cargo() -> Result<PathBuf, SoldrError> {
         }
     }
     // Fallback to `rustup which cargo`.
-    let mut command = crate::core::tools::rustup::Rustup::ambient().render_request(
-        crate::core::tools::rustup::Request::Which {
-            tool: crate::core::tools::rustup::ToolchainTool::CARGO,
-            toolchain: None,
-        },
-    );
-    if let Ok(out) = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE) {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !path.is_empty() {
-                let pb = PathBuf::from(path);
-                if pb.is_file() {
-                    return Ok(pb);
-                }
-            }
+    let rustup = crate::core::tools::rustup::Rustup::ambient();
+    if let Ok(Ok(Some(pb))) = crate::cli_runtime::drive_sync_tool(
+        rustup.which(crate::core::tools::rustup::ToolchainTool::CARGO, None),
+        crate::platform::wait::PROBE.saturating_add(std::time::Duration::from_secs(5)),
+    ) {
+        if pb.is_file() {
+            return Ok(pb);
         }
     }
     Err(SoldrError::Other(

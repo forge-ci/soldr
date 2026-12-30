@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import re
 import sys
 from dataclasses import dataclass
@@ -125,10 +126,10 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncGitClient,
+    AsyncGitError,
     DiffFilter,
     DiffHead,
-    GitClient,
-    GitError,
     LsFilesScope,
     RepoRelPath,
     Revision,
@@ -520,12 +521,12 @@ def source_violations(path: str, source: str | None) -> list[Violation]:
 # --------------------------------------------------------------------------
 
 
-def _git() -> GitClient:
-    return GitClient(Path.cwd())
+def _git() -> AsyncGitClient:
+    return AsyncGitClient(Path.cwd())
 
 
-def changed_files(base: str) -> list[str]:
-    paths = _git().diff_paths(
+async def changed_files(base: str) -> list[str]:
+    paths = await _git().diff_paths(
         Revision(base),
         DiffHead(),
         nul_terminated=True,
@@ -535,8 +536,8 @@ def changed_files(base: str) -> list[str]:
     return sorted(p for p in paths if p.strip() and not is_excluded(p))
 
 
-def tracked_files_worktree() -> list[str]:
-    paths = _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
+async def tracked_files_worktree() -> list[str]:
+    paths = await _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
     return sorted(p for p in paths if p.strip() and not is_excluded(p))
 
 
@@ -549,10 +550,10 @@ def read_worktree(path: str) -> str | None:
     return blob.decode("utf-8", errors="replace")
 
 
-def read_at_ref(ref: str, path: str) -> str | None:
+async def read_at_ref(ref: str, path: str) -> str | None:
     try:
-        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
-    except (GitError, ValueError):
+        blob = await _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (AsyncGitError, ValueError):
         return None
     if blob is None:
         return None
@@ -564,11 +565,11 @@ def read_at_ref(ref: str, path: str) -> str | None:
 # --------------------------------------------------------------------------
 
 
-def evaluate(base_ref: str, base_sha: str | None = None) -> EvaluationResult:
-    base = resolve_base(base_ref, base_sha)
+async def evaluate(base_ref: str, base_sha: str | None = None) -> EvaluationResult:
+    base = await resolve_base(base_ref, base_sha)
     new: list[Violation] = []
     checked = 0
-    for path in changed_files(base):
+    for path in await changed_files(base):
         current_source = read_worktree(path)
         if current_source is None:
             continue  # deleted on this branch -- nothing to compare
@@ -577,7 +578,7 @@ def evaluate(base_ref: str, base_sha: str | None = None) -> EvaluationResult:
             continue
         checked += 1
         baseline_keys = {
-            v.key() for v in source_violations(path, read_at_ref(base, path))
+            v.key() for v in source_violations(path, await read_at_ref(base, path))
         }
         for violation in source_violations(path, current_source):
             if violation.key() not in baseline_keys:
@@ -586,9 +587,9 @@ def evaluate(base_ref: str, base_sha: str | None = None) -> EvaluationResult:
     return EvaluationResult(new, checked)
 
 
-def full_inventory() -> list[Violation]:
+async def full_inventory() -> list[Violation]:
     violations: list[Violation] = []
-    for path in tracked_files_worktree():
+    for path in await tracked_files_worktree():
         source = read_worktree(path)
         if source is None:
             continue
@@ -611,7 +612,7 @@ def _print_inventory(inventory: list[Violation]) -> None:
         print(f"  - {violation.path}:{violation.line}: {violation.text}")
 
 
-def main(argv: list[str] | None = None) -> int:
+async def _main_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -631,11 +632,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list_all:
-        _print_inventory(full_inventory())
+        _print_inventory(await full_inventory())
         return 0
 
     try:
-        result = evaluate(args.base_ref, args.base_sha)
+        result = await evaluate(args.base_ref, args.base_sha)
         new, checked = result.new, result.checked
     except NoMergeBase:
         print(
@@ -662,6 +663,10 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

@@ -6,17 +6,15 @@
 //! bare `python3` spawns.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use soldr_cli_build::tools::soldr::{SoldrOptions, SoldrRequest, SoldrTool};
-use soldr_cli_build::tools::uv::{
-    PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
-};
-use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion};
+use soldr_cli_build::tools::uv::{UvOptions, UvRequest, UvTool};
+use soldr_cli_build::tools::{GitHubPin, PythonVersion};
 
-use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind, PY_DIRS};
+use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind};
 use crate::cargo_metadata_canonical::CanonicalTarget;
-use crate::core::TargetTriple;
+use crate::core::{SoldrError, TargetTriple};
 
 fn build_clippy_argv(
     cargo_scope: &scope::CargoScope,
@@ -339,61 +337,34 @@ fn uv_python_script_argv(script: &str, script_args: &[String]) -> Vec<String> {
         .expect("static UTF-8 uv python script argv")
 }
 
-pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str, Vec<String>)> {
-    let uv = UvTool::new(UvOptions::default());
-    let py_dirs: Vec<PathBuf> = PY_DIRS.iter().map(PathBuf::from).collect();
-    let default_ruff = crate::cargo_metadata_soldr::RuffLintConfig::default();
-    let ruff_pin = ExactPin::parse_version("ruff", &default_ruff.version).expect("static ruff pin");
-    let pyrighter_wheel =
-        crate::lint_python::pyrighter_default_wheel().expect("static pyrighter wheel");
-    let ruff_pkg = [PackageReq::Pinned(&ruff_pin)];
-    let pyrighter_with = crate::lint_python::pyrighter_with_deps_for_root(root).unwrap_or_default();
-    let mut pyrighter_pkgs = Vec::with_capacity(1 + pyrighter_with.len());
-    pyrighter_pkgs.push(PackageReq::WheelUrl(&pyrighter_wheel));
-    for dep in &pyrighter_with {
-        pyrighter_pkgs.push(PackageReq::Bare(dep.as_str()));
-    }
-    let ci_lint_pin = scope::ci_lint_pin_from(root).and_then(|pin| GitHubPin::parse(&pin).ok());
+type PythonLintStep = (&'static str, &'static str, Vec<String>);
 
-    let ruff_format_argv = uv
-        .plan_argv(UvRequest::RunPinnedWithPython {
-            python: PythonVersion::Py313,
-            with_packages: &ruff_pkg,
-            op: PinnedToolOp::RuffFormat {
-                check: true,
-                line_length: Some(88),
-                force_exclude: false,
-                paths: &py_dirs,
-            },
-        })
-        .to_utf8_argv()
-        .expect("static ruff format argv");
-    let ruff_check_argv = uv
-        .plan_argv(UvRequest::RunPinnedWithPython {
-            python: PythonVersion::Py313,
-            with_packages: &ruff_pkg,
-            op: PinnedToolOp::RuffCheck {
-                select_mode: RuffSelectMode::ExtendSelectImports,
-                force_exclude: false,
-                paths: &py_dirs,
-            },
-        })
-        .to_utf8_argv()
-        .expect("static ruff check argv");
-    let baseline_mode = crate::lint_python::pyrighter_baseline_mode(root);
-    let pyrighter_argv = uv
-        .plan_argv(UvRequest::RunPinnedWithPython {
-            python: PythonVersion::Py313,
-            with_packages: &pyrighter_pkgs,
-            op: PinnedToolOp::Pyrighter {
-                threads: crate::lint_python::basedpyright_threads(),
-                project: None,
-                baseline_mode,
-                paths: &[],
-            },
-        })
-        .to_utf8_argv()
-        .expect("static pyrighter argv");
+pub(crate) fn python_lint_steps(root: &Path) -> Result<Vec<PythonLintStep>, SoldrError> {
+    let (config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
+    let mut steps = Vec::new();
+    for step in crate::lint_python::plan(root, &config, Default::default())? {
+        let crate::lint_steps::PlannedStep::Python(command) = step else {
+            return Err(SoldrError::InvalidConfiguration {
+                message: "attest-plan: unexpected non-Python step".into(),
+            });
+        };
+        let (gate, tool) = match command.label.as_str() {
+            "python: ruff format" => ("python/all/ruff-format", "ruff-format"),
+            "python: ruff check" => ("python/all/ruff-check", "ruff-check"),
+            "python: pyrighter" => ("python/all/pyrighter", "pyrighter"),
+            "python: basedpyright" => ("python/all/basedpyright", "basedpyright"),
+            label => {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!("attest-plan: no Python gate for {label}"),
+                })
+            }
+        };
+        let mut argv = vec!["uv".to_owned()];
+        argv.extend(command.args);
+        steps.push((gate, tool, argv));
+    }
+    let uv = UvTool::new(UvOptions::default());
+    let ci_lint_pin = scope::ci_lint_pin_from(root).and_then(|pin| GitHubPin::parse(&pin).ok());
     let py_policy_argv = uv
         .plan_argv(UvRequest::UvxCiLintPyLint {
             pin: ci_lint_pin.as_ref(),
@@ -404,13 +375,9 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
         .expect("static ci-lint py lint argv");
     let stringly_argv = uv_python_script_argv(".github/scripts/lint_stringly.py", &[]);
 
-    vec![
-        ("python/all/ruff-format", "ruff-format", ruff_format_argv),
-        ("python/all/ruff-check", "ruff-check", ruff_check_argv),
-        ("python/all/pyrighter", "pyrighter", pyrighter_argv),
-        ("python/all/py-policy", "ci-lint", py_policy_argv),
-        ("python/all/lint-stringly", "lint-stringly", stringly_argv),
-    ]
+    steps.push(("python/all/py-policy", "ci-lint", py_policy_argv));
+    steps.push(("python/all/lint-stringly", "lint-stringly", stringly_argv));
+    Ok(steps)
 }
 
 pub(crate) fn push_local_gate_steps(
@@ -418,9 +385,28 @@ pub(crate) fn push_local_gate_steps(
     opts: &AttestPlanOptions,
     steps: &mut Vec<AttestPlanStep>,
     required_gates: &mut Vec<String>,
-) {
+) -> Result<(), SoldrError> {
+    let pinned = crate::lint_gate::ci_lint_argv_for_root(root)?;
+    let guard_lane = if pinned.is_some() {
+        "attest-guards"
+    } else {
+        "guards"
+    };
+    if let Some(argv) = pinned {
+        let gate = "general/all/ci-lint".to_owned();
+        required_gates.push(gate.clone());
+        steps.push(AttestPlanStep {
+            gate,
+            kind: PlanStepKind::Guard,
+            label: crate::lint_gate::CI_LINT_STEP_LABEL.into(),
+            tool: "ci-lint".into(),
+            target: "all".into(),
+            argv,
+            covered_gates: Vec::new(),
+        });
+    }
     if opts.with_guards {
-        let mut script_args = vec!["--lane".to_owned(), "guards".to_owned()];
+        let mut script_args = vec!["--lane".to_owned(), guard_lane.to_owned()];
         if let Some(base) = &opts.base_ref {
             script_args.push("--base-ref".to_owned());
             script_args.push(base.clone());
@@ -439,7 +425,7 @@ pub(crate) fn push_local_gate_steps(
         });
     }
     if opts.python_changed == Some(true) {
-        for (gate, tool, argv) in python_lint_steps(root) {
+        for (gate, tool, argv) in python_lint_steps(root)? {
             required_gates.push(gate.to_owned());
             steps.push(AttestPlanStep {
                 gate: gate.to_owned(),
@@ -467,4 +453,5 @@ pub(crate) fn push_local_gate_steps(
             covered_gates: Vec::new(),
         });
     }
+    Ok(())
 }

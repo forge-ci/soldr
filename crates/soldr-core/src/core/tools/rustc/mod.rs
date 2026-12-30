@@ -1,16 +1,17 @@
 //! Typed `rustc` compiler probes and decoded identity responses.
 
-pub mod manifest;
+mod manifest;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{ExitStatus, Output};
 
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::tools::async_transport::{AsyncCommandPolicy, CancellationToken};
 use crate::core::tools::ToolManifest as _;
 use crate::core::{RustcVersionLine, SoldrError};
 
-pub use manifest::{Request, RustcDeadline, RustcExecutable, RustcOptions};
+use manifest::Request;
+pub use manifest::{RustcDeadline, RustcExecutable, RustcOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RustcMajorMinor {
@@ -126,6 +127,7 @@ impl std::error::Error for RustcError {}
 
 pub struct Rustc<'a> {
     manifest: manifest::Manifest<'a>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<'a> Rustc<'a> {
@@ -150,18 +152,33 @@ impl<'a> Rustc<'a> {
     pub fn with_options(options: RustcOptions<'a>) -> Self {
         Self {
             manifest: manifest::Manifest::new(options),
+            cancellation: None,
         }
     }
 
-    pub fn render_request(&self, request: Request) -> Command {
-        self.manifest.render(request)
+    #[must_use]
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
+    fn policy(&self) -> AsyncCommandPolicy {
+        let mut policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        if let Some(token) = &self.cancellation {
+            policy = policy.with_cancellation(token.clone());
+        }
+        policy
+    }
+
+    async fn output(&self, request: Request) -> Result<Output, RustcError> {
+        let policy = self.policy();
+        crate::core::tools::execute_async(&self.manifest, request, &policy)
+            .await
+            .map_err(RustcError::Run)
     }
 
     async fn text(&self, request: Request) -> Result<String, RustcError> {
-        let policy = AsyncCommandPolicy::new(self.manifest.deadline());
-        let output = crate::core::tools::execute_async(&self.manifest, request, &policy)
-            .await
-            .map_err(RustcError::Run)?;
+        let output = self.output(request).await?;
         if !output.status.success() {
             return Err(RustcError::Exit {
                 status: output.status,
@@ -170,6 +187,18 @@ impl<'a> Rustc<'a> {
         }
         String::from_utf8(output.stdout)
             .map_err(|_| RustcError::InvalidOutput("non-UTF-8 stdout from rustc"))
+    }
+
+    /// Execute `rustc -V` and return the raw captured [`Output`] for diagnostic
+    /// sinks (`tool_output::rustc_version_line_validated_with_sinks`).
+    pub async fn version_line_output(&self) -> Result<Output, RustcError> {
+        self.output(Request::VersionLine).await
+    }
+
+    /// Execute `rustc -vV` and return the raw captured [`Output`] for
+    /// diagnostic sinks (`trampoline::rustc_identity_with_sinks`).
+    pub async fn verbose_version_output(&self) -> Result<Output, RustcError> {
+        self.output(Request::VerboseVersion).await
     }
 
     pub async fn version_line(&self) -> Result<RustcVersionLine, RustcError> {
@@ -296,6 +325,15 @@ mod tests {
                     panic!("expected Exit error, got {other:?}")
                 }
             }
+
+            let token = CancellationToken::new();
+            token.cancel();
+            let cancelled = Rustc::new(&ok_bin)
+                .with_cancellation(token)
+                .version_line()
+                .await
+                .unwrap_err();
+            assert!(matches!(cancelled, RustcError::Run(_)));
         });
     }
 }

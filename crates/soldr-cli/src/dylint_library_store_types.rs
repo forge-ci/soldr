@@ -103,22 +103,21 @@ fn observe_installed_floating_compiler(channel: &str, triple: &str) -> Option<(S
     } else {
         None
     }?;
-    let mut cmd = crate::core::tools::rustc::Rustc::new(&candidate)
-        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
-    let output =
-        crate::core::command_output_with_timeout(&mut cmd, "dylint floating abi probe").ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let release = text
-        .lines()
-        .find_map(|l| l.strip_prefix("release:"))
-        .map(|v| v.trim().to_owned())?;
-    let commit = text
-        .lines()
-        .find_map(|l| l.strip_prefix("commit-hash:"))
-        .map(|v| v.trim().to_owned())?;
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
+            executable: crate::core::tools::rustc::RustcExecutable::Path(&candidate),
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(timeout),
+            ..crate::core::tools::rustc::RustcOptions::default()
+        });
+    let info = crate::cli_runtime::drive_sync_tool(
+        client.verbose_version(),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .ok()?
+    .ok()?;
+    let release = info.release?;
+    let commit = info.commit_hash?;
     Some((release, commit))
 }
 

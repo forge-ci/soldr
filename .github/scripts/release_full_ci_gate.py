@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import subprocess
@@ -26,10 +27,10 @@ from _ci_domain import (  # noqa: E402
     parse_job_status,
 )
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitOptions,
-    GitRemoteClient,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
+    AsyncGitRemoteClient,
     OptionalLocks,
     RefSpec,
     RemoteName,
@@ -146,30 +147,30 @@ def get_json(url: str, token: str) -> dict:
         return json.load(response)
 
 
-def verify_candidate(sha: str) -> None:
+async def verify_candidate(sha: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise GateError("candidate_sha must be a full lowercase commit SHA")
     repo = Path.cwd()
-    git = GitClient(repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT))
+    git = AsyncGitClient(repo, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT))
     try:
-        head = git.rev_parse(Revision("HEAD"))
-    except GitError as exc:
+        head = await git.rev_parse(Revision("HEAD"))
+    except AsyncGitError as exc:
         raise subprocess.CalledProcessError(
             exc.returncode or 1, ["rev-parse", "HEAD"], stderr=exc.detail
         ) from exc
     if head != sha:
         raise GateError("checked-out candidate does not match candidate_sha")
-    fetch_out = GitRemoteClient(repo).fetch_ref(
+    fetch_out = await AsyncGitRemoteClient(repo).fetch_ref(
         RemoteName("origin"), RefSpec("main"), no_tags=False, quiet=False
     )
     if fetch_out.returncode != 0:
         raise subprocess.CalledProcessError(
-            fetch_out.returncode,
+            fetch_out.returncode or 1,
             ["fetch", "origin", "main"],
-            output=fetch_out.stdout,
-            stderr=fetch_out.stderr,
+            output=fetch_out.stdout.decode("utf-8", errors="replace"),
+            stderr=fetch_out.stderr.decode("utf-8", errors="replace"),
         )
-    if not git.is_ancestor(Revision(sha), Revision("origin/main")):
+    if not await git.is_ancestor(Revision(sha), Revision("origin/main")):
         raise GateError("candidate is not a merged commit reachable from main")
 
 
@@ -181,7 +182,7 @@ def main() -> int:
     parser.add_argument("--verify-candidate", action="store_true")
     args = parser.parse_args()
     if args.verify_candidate:
-        verify_candidate(args.candidate_sha)
+        asyncio.run(verify_candidate(args.candidate_sha))
         return 0
     if not args.repository or args.ci_run_id is None:
         raise GateError("ci_run_id and repository are required for CI proof")

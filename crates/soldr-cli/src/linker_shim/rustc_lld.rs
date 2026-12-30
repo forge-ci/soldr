@@ -185,20 +185,18 @@ fn active_rustc_version() -> Option<(u32, u32)> {
 }
 
 fn probe_rustc_version(rustc: &Path) -> Option<(u32, u32)> {
-    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
-        .render_request(crate::core::tools::rustc::Request::VersionLine);
-    let output = crate::core::command_output_with_timeout_duration(
-        &mut command,
-        "rustc -V (linker driver resolution)",
-        PROBE_TIMEOUT,
+    let client =
+        crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
+            executable: crate::core::tools::rustc::RustcExecutable::Path(rustc),
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(PROBE_TIMEOUT),
+            ..crate::core::tools::rustc::RustcOptions::default()
+        });
+    let version = crate::cli_runtime::drive_sync_tool(
+        client.major_minor(),
+        PROBE_TIMEOUT.saturating_add(Duration::from_secs(5)),
     )
+    .ok()?
     .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version =
-        crate::core::tools::rustc::RustcMajorMinor::parse(&String::from_utf8_lossy(&output.stdout))
-            .ok()?;
     Some((version.major, version.minor))
 }
 

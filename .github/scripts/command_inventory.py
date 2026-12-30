@@ -102,6 +102,8 @@ _PY_EXEC_CALLEES: frozenset[str] = frozenset(
         "run_captured",
         "checked_output",
         "execute_async",
+        "execute_pipeline_async",
+        "count_stdout_bytes_async",
         "AsyncCommandStream.spawn",
         "os.system",
         "os.popen",
@@ -134,7 +136,11 @@ _INTEGRATION_PY_FAMILIES: frozenset[str] = frozenset(
     {"git", "soldr", "cargo", "python", "gh"}
 )
 _PY_TRANSPORT_OWNERS: frozenset[str] = frozenset(
-    {"src/soldr/_process.py", "src/soldr/_async_process.py"}
+    {
+        "src/soldr/_process.py",
+        "src/soldr/_async_process.py",
+        "src/soldr/_async_pipeline.py",
+    }
 )
 _PRE_CHECKOUT_GIT_WORKFLOWS: frozenset[str] = frozenset(
     {".github/workflows/auto-release.yml", ".github/workflows/_ci-target-run.yml"}

@@ -1,9 +1,7 @@
 //! Cache-aware unified validation command (soldr#1721).
 //!
-//! The command deliberately keeps compiler-bearing work on Soldr's cargo
-//! front door while spawning dependency-only checks as cache-disabled child
-//! Soldr commands. That preserves the pinned toolchain and managed tool
-//! resolution without compiler-cache startup for deny, audit, or machete.
+//! Compiler and dependency checks use Soldr's cached Cargo front door.
+//! Non-compiling commands such as deny and audit need no compiler session.
 
 use crate::cargo_front_door;
 #[cfg(test)]
@@ -17,6 +15,7 @@ use crate::lint_ci::model::OutputFormat;
 use crate::lint_python::{self, PythonFixMode, PythonLintFlags};
 use crate::lint_shell;
 use crate::lint_steps::{self, PlannedStep};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -65,16 +64,22 @@ struct LintPlan {
 }
 
 impl LintPlan {
-    fn parse(args: &[String]) -> Result<Self, SoldrError> {
-        // The `ci` suite has its own tiny, non-cargo argument grammar
-        // (`--format json|human`), so it is parsed before the cargo-scope
-        // path to avoid its flags being misread as cargo scope flags.
+    fn reject_retired_ci(args: &[String]) -> Result<(), SoldrError> {
+        // soldr#5885: `soldr lint ci` is retired in favor of plain `soldr lint`
+        // (or `--only ci` / `--ci-only` for CI checks alone).
         if args.first().map(String::as_str) == Some("ci") {
-            return Self::parse_ci(&args[1..]);
+            return Err(SoldrError::InvalidConfiguration {
+                message: "`soldr lint ci` has been retired (soldr#5885); use `soldr lint` (or `soldr lint --only ci` / `soldr lint --ci-only` for CI policy checks alone)".into(),
+            });
         }
+        Ok(())
+    }
+
+    fn parse(args: &[String]) -> Result<Self, SoldrError> {
+        Self::reject_retired_ci(args)?;
         // soldr#4347: `--ci-only` is the scan-only form of plain `soldr lint`
-        // (the `ci-lint` lane's entry point): same report and exit code as
-        // the deprecated `lint ci`, and no cargo step.
+        // (used by `soldr ci-test` / `ci/local_gate.py`): pure built-in CI
+        // policy scan with no cargo step and no network.
         if args.iter().any(|arg| arg == "--ci-only") {
             return Self::parse_ci_only(args);
         }
@@ -88,7 +93,7 @@ impl LintPlan {
             Some(value) if value.starts_with('-') => (LintMode::Default, args.to_vec()),
             Some(value) => {
                 return Err(SoldrError::Other(format!(
-                    "lint: unknown suite {value:?}; expected rust, python, deps, ci, or all"
+                    "lint: unknown suite {value:?}; expected rust, python, deps, or all"
                 )))
             }
         };
@@ -188,40 +193,6 @@ impl LintPlan {
             return Err(SoldrError::Other(format!(
                 "lint --ci-only: unexpected argument {arg:?}; only --ci-format json|human is supported"
             )));
-        }
-        let mut plan = Self::parse_ci(&[])?;
-        plan.ci_format = ci_format;
-        Ok(plan)
-    }
-
-    /// The deprecated `lint ci` grammar, kept so `soldr lint ci [--format F]`
-    /// reports exactly as before (soldr#4340).
-    ///
-    /// Parse the `ci` suite grammar: only `--format json|human` is accepted.
-    fn parse_ci(args: &[String]) -> Result<Self, SoldrError> {
-        let mut ci_format = OutputFormat::Human;
-        let mut index = 0;
-        while index < args.len() {
-            let arg = args[index].as_str();
-            let value = if arg == "--format" {
-                let value = args.get(index + 1).ok_or_else(|| {
-                    SoldrError::Other("lint ci: --format requires a value (json or human)".into())
-                })?;
-                index += 2;
-                value.clone()
-            } else if let Some(value) = arg.strip_prefix("--format=") {
-                index += 1;
-                value.to_string()
-            } else {
-                return Err(SoldrError::Other(format!(
-                    "lint ci: unexpected argument {arg:?}; only --format json|human is supported"
-                )));
-            };
-            ci_format = OutputFormat::parse(&value).ok_or_else(|| {
-                SoldrError::Other(format!(
-                    "lint ci: unknown --format {value:?}; expected json or human"
-                ))
-            })?;
         }
         Ok(Self {
             mode: LintMode::Ci,
@@ -358,8 +329,22 @@ impl LintPlan {
                 root.as_ref().map(crate::core::WorkspaceRoot::as_path),
             )?
         };
-        // A repo with no Cargo manifest at all but Python or shell files has no
-        // Rust steps to plan; a manifest without a lint table keeps its Rust built-ins.
+        let mut plan = Vec::new();
+        if include_extras && matches!(self.mode, LintMode::Default | LintMode::All) {
+            plan = crate::lint_gate::policy_steps(&python_root, &self.check_filter, &self.scope)?;
+        }
+        if self.check_filter.only_ci_steps()
+            && matches!(self.mode, LintMode::Default | LintMode::All)
+        {
+            return crate::lint_checks::filter_steps_with_builtin_ci(
+                plan,
+                &self.check_filter,
+                true,
+            );
+        }
+        // A repo with no Cargo manifest at all but Python, shell, or ci.toml
+        // files has no Rust steps to plan; a manifest without a lint table
+        // keeps its Rust built-ins.
         let has_no_cargo = root.is_none()
             && !start.is_file()
             && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none();
@@ -367,7 +352,8 @@ impl LintPlan {
             && has_no_cargo
             && (python_root.join("pyproject.toml").is_file()
                 || lint_python::enabled(&python_root, &config)
-                || !lint_shell::shell_files(&python_root).await.is_empty());
+                || !lint_shell::shell_files(&python_root).await.is_empty()
+                || crate::lint_gate::has_ci_surface(&python_root));
         let ws_root = root
             .as_ref()
             .map(crate::core::WorkspaceRoot::as_path)
@@ -392,7 +378,6 @@ impl LintPlan {
             };
             resolve_builtin_rust_steps(start, ws_root, &input, include_extras).await?
         };
-        let mut plan = Vec::new();
         append_configured_steps(
             &mut plan,
             &config,
@@ -410,7 +395,11 @@ impl LintPlan {
                 .unwrap_or(&python_root);
             self.append_repo_extras(&mut plan, &config, &python_root, extra_root, python_only)?;
         }
-        crate::lint_checks::filter_steps(plan, &self.check_filter)
+        let has_builtin_ci = matches!(
+            self.mode,
+            LintMode::Default | LintMode::Rust | LintMode::All
+        );
+        crate::lint_checks::filter_steps_with_builtin_ci(plan, &self.check_filter, has_builtin_ci)
     }
 
     fn append_repo_extras(
@@ -441,6 +430,7 @@ impl LintPlan {
                             PlannedStep::Extra(extra) => PlannedStep::Python(extra),
                             PlannedStep::Cargo { .. }
                             | PlannedStep::Python(_)
+                            | PlannedStep::Ci(_)
                             | PlannedStep::Check(_) => step,
                         }),
                 );
@@ -543,27 +533,6 @@ fn extract_ci_format(scope: &mut Vec<String>) -> Result<OutputFormat, SoldrError
     Ok(format)
 }
 
-/// The one-line stderr notice for the deprecated `soldr lint ci` (soldr#4340).
-pub(crate) fn ci_deprecation_notice(args: &[String]) -> String {
-    let mut replacement = String::from("soldr lint");
-    for arg in &args[1..] {
-        match arg.as_str() {
-            "--format" => replacement.push_str(" --ci-format"),
-            other => match other.strip_prefix("--format=") {
-                Some(value) => replacement.push_str(&format!(" --ci-format={value}")),
-                None => {
-                    replacement.push(' ');
-                    replacement.push_str(other);
-                }
-            },
-        }
-    }
-    format!(
-        "soldr: warning: `soldr lint ci` is deprecated and may be removed; use `{replacement}` \
-         (plain `soldr lint` runs the CI policy scan and is what attestation proves; soldr#4340)"
-    )
-}
-
 /// soldr#4340: the CI policy scan that plain `soldr lint` and
 /// `soldr lint rust --attest` run first, failing fast before any compile.
 pub(crate) fn ci_policy_gate(
@@ -643,6 +612,59 @@ async fn run_remote_only_lint_mode(
     .await
 }
 
+/// Canonicalize suite selectors once, before attestation and remote dispatch.
+/// Check filters (`--only <check>`) and Cargo scope values stay in order.
+fn normalize_suite(args: &[String]) -> Result<Cow<'_, [String]>, SoldrError> {
+    let mut selection = None;
+    let mut canonical = Vec::with_capacity(args.len());
+    let mut changed = false;
+    for arg in args {
+        match arg.as_str() {
+            "--just-python" | "--just-rust" => {
+                if selection
+                    .replace(arg.trim_start_matches("--just-"))
+                    .is_some()
+                {
+                    return Err(SoldrError::InvalidConfiguration {
+                        message: "lint: use just one of --just-python or --just-rust".into(),
+                    });
+                }
+                changed = true;
+            }
+            "--skip-python" | "--skip-rust" => {
+                canonical.push("--skip".to_owned());
+                canonical.push(arg.trim_start_matches("--skip-").to_owned());
+                changed = true;
+            }
+            "--python" | "--rust" | "--only-python" | "--only-rust" => {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!("lint: use --just-python or --just-rust instead of {arg}"),
+                });
+            }
+            _ => canonical.push(arg.clone()),
+        }
+    }
+    if !changed {
+        return Ok(Cow::Borrowed(args));
+    }
+    if let Some(suite) = selection {
+        if canonical.first().is_some_and(|arg| !arg.starts_with('-'))
+            || canonical
+                .iter()
+                .any(|arg| arg == "--ci-only" || arg == &format!("--skip={suite}"))
+            || canonical
+                .windows(2)
+                .any(|pair| pair[0] == "--skip" && pair[1] == suite)
+        {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!("lint: --just-{suite} conflicts with another suite selector"),
+            });
+        }
+        canonical.insert(0, suite.into());
+    }
+    Ok(Cow::Owned(canonical))
+}
+
 pub(crate) async fn run_lint(
     args: &[String],
     policy: crate::front_door_policy::FrontDoorPolicy,
@@ -651,6 +673,8 @@ pub(crate) async fn run_lint(
         print_lint_help()?;
         return Ok(0);
     }
+    let canonical = normalize_suite(args)?;
+    let args = canonical.as_ref();
     if args.first().is_some_and(|arg| arg == "attest-plan") {
         return attest_plan::run(&args[1..], policy).await;
     }
@@ -663,9 +687,6 @@ pub(crate) async fn run_lint(
     if args.first().is_some_and(|arg| arg == "gate") {
         return crate::lint_gate::run(&args[1..]).await;
     }
-    if args.first().is_some_and(|arg| arg == "ci") {
-        eprintln!("{}", ci_deprecation_notice(args));
-    }
     let mut plan = LintPlan::parse(args)?;
     plan.apply_local_autofix(
         crate::core::flag("CI"),
@@ -676,9 +697,21 @@ pub(crate) async fn run_lint(
             let cwd = std::env::current_dir().map_err(|e| {
                 SoldrError::Other(format!("lint: cannot resolve current directory: {e}"))
             })?;
-            let code = ci_policy_gate(&cwd, plan.ci_format)?;
-            if code != 0 {
-                return Ok(code);
+            if plan.check_filter.includes_ci_policy() {
+                let code = ci_policy_gate(&cwd, plan.ci_format)?;
+                if code != 0 {
+                    return Ok(code);
+                }
+            }
+            if plan.check_filter.only_ci_steps() {
+                let steps = plan.rust_plan(false, &[]).await?;
+                if steps.is_empty() {
+                    return Ok(0);
+                }
+                if cargo_front_door::porcelain_lint::requested() {
+                    return lint_steps::run_porcelain(steps, policy).await;
+                }
+                return lint_steps::run_planned_steps(steps, policy).await;
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
@@ -709,9 +742,11 @@ pub(crate) async fn run_lint(
         LintMode::All => {
             // soldr#2038 — run the pure-filesystem CI policy scan first so a
             // policy violation fails fast without starting any compile.
-            let code = run_ci_suite(plan.ci_format)?;
-            if code != 0 {
-                return Ok(code);
+            if plan.check_filter.includes_ci_policy() {
+                let code = run_ci_suite(plan.ci_format)?;
+                if code != 0 {
+                    return Ok(code);
+                }
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
@@ -735,7 +770,10 @@ fn split_extra_steps(steps: &mut Vec<PlannedStep>) -> Vec<PlannedStep> {
     let mut extras = Vec::new();
     let mut index = 0;
     while index < steps.len() {
-        if matches!(steps[index], PlannedStep::Extra(_) | PlannedStep::Check(_)) {
+        if matches!(
+            steps[index],
+            PlannedStep::Extra(_) | PlannedStep::Ci(_) | PlannedStep::Check(_)
+        ) {
             extras.push(steps.remove(index));
         } else {
             index += 1;
@@ -797,15 +835,13 @@ pub(crate) fn dependency_step_command(
     trust_inherited_soldr_env: bool,
 ) -> Command {
     use soldr_cli_build::tools::soldr::{
-        CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
+        EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
     };
-    let options = SoldrOptions::new(soldr)
-        .with_cache(CacheMode::Disabled)
-        .with_env_trust(if trust_inherited_soldr_env {
-            EnvTrust::TrustInherited
-        } else {
-            EnvTrust::Isolated
-        });
+    let options = SoldrOptions::new(soldr).with_env_trust(if trust_inherited_soldr_env {
+        EnvTrust::TrustInherited
+    } else {
+        EnvTrust::Isolated
+    });
     let mut command = SoldrTool::new(options).plan_command(SoldrRequest::CargoStep {
         args,
         preserve_dylint_scope: false,

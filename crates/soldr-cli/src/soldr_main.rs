@@ -25,8 +25,8 @@ use crate::exit_guard::guarded_exit;
 use crate::fetch::VersionSpec;
 
 pub(crate) use crate::binaries::{
-    apply_implicit_toolchain_homes, current_soldr_binary, non_empty_env_path, parse_tool_spec,
-    resolve_toolchain_binary, resolve_toolchain_binary_for_channel, rustup_binary,
+    current_soldr_binary, non_empty_env_path, parse_tool_spec, resolve_toolchain_binary,
+    resolve_toolchain_binary_for_channel, rustup_binary,
 };
 
 // soldr#1368 — argv/cross-compile dispatch helpers extracted from this

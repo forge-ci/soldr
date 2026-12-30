@@ -9,7 +9,8 @@ use crate::tools::{
 };
 
 pub use manifest::{
-    BaselineMode, NonFlagPath, PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest,
+    BaselineMode, NonFlagPath, PackageReq, PinnedToolOp, PrecheckScope, RuffSelectMode, UvOptions,
+    UvRequest,
 };
 
 /// Typed client for `uv` and `uvx` tool operations.

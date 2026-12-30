@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -52,7 +52,9 @@ def test_package_invokes_the_runner_specific_driver_and_reports_size(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"compressed")
 
-    monkeypatch.setattr(package.subprocess, "run", fake_run)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run)(list(plan.argv), check=True)
+    )
 
     archive = package.package_archive(
         version="v0.9.2",
@@ -87,7 +89,11 @@ def test_missing_output_after_successful_command_is_a_release_failure(
         assert command
         assert check
 
-    monkeypatch.setattr(package.subprocess, "run", successful_but_empty)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: (successful_but_empty)(list(plan.argv), check=True),
+    )
 
     with pytest.raises(package.ArchivePackagingError, match="did not create"):
         package.package_archive(

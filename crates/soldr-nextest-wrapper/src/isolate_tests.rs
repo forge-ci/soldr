@@ -230,6 +230,8 @@ fn env_inspection_fast_path_skips_plain_metadata_and_keeps_tools_and_paths() {
     assert!(!inspect("RUNNER_OS", "Linux"));
     assert!(!inspect("NEXTEST_TEST_NAME", "unit::fast"));
     assert!(!inspect("PATH", "/usr/bin:/bin"));
+    assert!(!inspect("RUSTUP_HOME", "/home/user/.soldr/rustup"));
+    assert!(!inspect("CARGO_HOME", "/home/user/.soldr/cargo"));
 
     // Tool override keys are inspected even for bare binary names.
     assert!(inspect("CC", "clang-afe5f3c59276da8fcce9"));
@@ -242,7 +244,7 @@ fn env_inspection_fast_path_skips_plain_metadata_and_keeps_tools_and_paths() {
     assert!(inspect("RUSTC_WRAPPER", "sccache"));
     assert!(inspect("CARGO", "cargo"));
 
-    // Any key whose value contains a path separator is still inspected.
+    // Other keys whose values contain path separators are still inspected.
     assert!(inspect("CUSTOM_TOOL", "/home/user/.soldr/bin/tool"));
     assert!(inspect("WIN_TOOL", r"C:\soldr\bin\tool.exe"));
 }

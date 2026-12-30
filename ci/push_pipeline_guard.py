@@ -16,6 +16,7 @@ pipeline-fix branch (`fix/ci-*`, `fix/release-*`, `fix/pipeline-*`).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -31,9 +32,9 @@ for _path in (_ROOT / "src", _CI_DIR):
 import fleet_patch_lease  # noqa: E402  # pylint: disable=wrong-import-position
 import pipeline_health  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
     ProbeDeadline,
 )
 
@@ -109,14 +110,18 @@ def is_pipeline_fix_branch(branch: str) -> bool:
     return any(cleaned.startswith(prefix) for prefix in PIPELINE_FIX_BRANCH_PREFIXES)
 
 
-def current_branch(repo_root: Path) -> str:
+async def current_branch_async(repo_root: Path) -> str:
     """Return the active git branch name, or empty string if unavailable."""
     try:
-        return GitClient(
-            repo_root, GitOptions(deadline=ProbeDeadline.FAST)
+        return await AsyncGitClient(
+            repo_root, AsyncGitOptions(deadline=ProbeDeadline.FAST)
         ).current_branch()
-    except GitError:
+    except AsyncGitError:
         return ""
+
+
+def current_branch(repo_root: Path) -> str:
+    return asyncio.run(current_branch_async(repo_root))
 
 
 def should_skip_guard(
@@ -228,7 +233,7 @@ def decide_from_report(report: pipeline_health.FastHealthReport) -> GuardDecisio
             )
 
 
-def evaluate_push_guard(
+async def evaluate_push_guard_async(
     *,
     argv: Sequence[str] = (),
     pipeline_fix: bool = False,
@@ -263,7 +268,7 @@ def evaluate_push_guard(
             message="",
         )
 
-    report = pipeline_health.probe_stop_the_line_fast(
+    report = await pipeline_health.probe_stop_the_line_fast_async(
         repo=repo,
         runner=runner,
         timeout=timeout,
@@ -273,11 +278,40 @@ def evaluate_push_guard(
     return decide_from_report(report)
 
 
-def main(
+def evaluate_push_guard(
+    *,
+    argv: Sequence[str] = (),
+    pipeline_fix: bool = False,
+    allow_red_env: bool = False,
+    remote_gate_active: bool = False,
+    branch: str = "",
+    repo: str = pipeline_health.DEFAULT_REPO,
+    runner: pipeline_health.CommandRunner = pipeline_health.default_runner,
+    timeout: float = GUARD_TIMEOUT_SECS,
+    lease_path: Path = fleet_patch_lease.DEFAULT_LEASE_PATH,
+    clock: pipeline_health.Clock = pipeline_health.default_clock,
+) -> GuardDecision:
+    return asyncio.run(
+        evaluate_push_guard_async(
+            argv=argv,
+            pipeline_fix=pipeline_fix,
+            allow_red_env=allow_red_env,
+            remote_gate_active=remote_gate_active,
+            branch=branch,
+            repo=repo,
+            runner=runner,
+            timeout=timeout,
+            lease_path=lease_path,
+            clock=clock,
+        )
+    )
+
+
+async def _main_async(
     argv: Sequence[str] | None = None,
     *,
     runner: pipeline_health.CommandRunner = pipeline_health.default_runner,
-    env: Mapping[str, str] | None = None,
+    env_map: Mapping[str, str] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--repo", default=pipeline_health.DEFAULT_REPO)
@@ -295,9 +329,9 @@ def main(
     if args.prove_only:
         forwarded_flags.append("--prove-only")
 
-    env_cfg = load_guard_env(env)
-    branch = args.branch or current_branch(args.repo_root)
-    decision = evaluate_push_guard(
+    env_cfg = load_guard_env(env_map)
+    branch = args.branch or await current_branch_async(args.repo_root)
+    decision = await evaluate_push_guard_async(
         argv=forwarded_flags,
         pipeline_fix=args.pipeline_fix,
         allow_red_env=env_cfg.allow_red_main,
@@ -311,6 +345,15 @@ def main(
     if decision.message:
         print(decision.message, file=sys.stderr)
     return decision.exit_code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    runner: pipeline_health.CommandRunner = pipeline_health.default_runner,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    return asyncio.run(_main_async(argv, runner=runner, env_map=env))
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ without ever letting cleanup replace the primary error.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import glob
 import json
 import os
@@ -35,13 +36,23 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TextIO, cast
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrBrokerAction,
+    SoldrDaemonAction,
+    SoldrShimsJsonRequest,
+    StdioMode,
+    parse_soldr_shims_json,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 DEFAULT_TARGET = "x86_64-pc-windows-msvc"
 DEFAULT_MAX_FILE_BYTES = 256 * 1024
@@ -373,18 +384,16 @@ def run(
 
 
 def shims_path(soldr: Path, env: dict[str, str]) -> Path:
-    completed = run_captured(
-        [str(soldr), "shims", "--json"],
-        env=_env.child_env(env),
-        text=True,
-        capture_stdout=True,
-        timeout=60,
-        check=True,
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+    res = asyncio.run(
+        client.execute(
+            SoldrShimsJsonRequest(deadline_secs=60.0), env=_env.child_env(env)
+        )
     )
-    payload = cast(dict[str, object], json.loads(completed.stdout))
-    if payload.get("schema_version") != 1:
-        raise SystemExit(f"unexpected soldr shims schema: {payload}")
-    path_entry = Path(str(payload["path_entry"])).resolve()
+    info = parse_soldr_shims_json(res)
+    if info.schema_version != 1 or info.path_entry is None:
+        raise SystemExit(f"unexpected soldr shims schema: {info.raw_json}")
+    path_entry = info.path_entry.resolve()
     print(f"soldr shims PATH entry: {path_entry}", flush=True)
     return path_entry
 
@@ -705,13 +714,16 @@ def rescue_soldr_logs(
 
 def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
     try:
-        subprocess.run(
-            [str(soldr), "daemon", "stop"],
-            env=_env.child_env(env),
-            timeout=20,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        asyncio.run(
+            client.daemon(
+                SoldrDaemonAction.STOP,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=20.0,
+            )
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, AsyncSoldrError) as exc:
         print(
             f"warning: best-effort `soldr daemon stop` failed: {exc}",
             file=sys.stderr,
@@ -721,13 +733,16 @@ def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
 
 def stop_soldr_broker(soldr: Path, env: dict[str, str]) -> None:
     try:
-        subprocess.run(
-            [str(soldr), "broker", "stop"],
-            env=_env.child_env(env),
-            timeout=20,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        asyncio.run(
+            client.broker(
+                SoldrBrokerAction.STOP,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=20.0,
+            )
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, AsyncSoldrError) as exc:
         print(
             f"warning: best-effort `soldr broker stop` failed: {exc}",
             file=sys.stderr,

@@ -8,10 +8,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from ci._tools import AsyncInvocationPlan
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -394,3 +399,43 @@ def pytest_collection_modifyitems(
                     )
                 )
             )
+
+
+def fake_tool_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    runner: Callable[[AsyncInvocationPlan], object],
+) -> None:
+    """Record a real manifest's plan and deliver the test runner's result without spawning."""
+    from _tools import async_transport_from_completed_process_runner
+
+    async def transport(plan):
+        def run(argv):
+            result = runner(plan)
+            return subprocess.CompletedProcess(
+                argv,
+                getattr(result, "returncode", 0),
+                getattr(result, "stdout", getattr(result, "output", "")),
+                getattr(result, "stderr", ""),
+            )
+
+        return await async_transport_from_completed_process_runner(run)(plan)
+
+    monkeypatch.setattr(
+        sys.modules[f"_tools.async_{tool}"], "default_async_transport", transport
+    )
+
+
+@pytest.fixture(autouse=True)
+def isolate_push_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the outer gate's forced sweep from changing fixture policy decisions.
+
+    Individual tests set these switches explicitly when exercising a forced
+    run. The parent gate still runs its full target matrix and Python suite.
+    """
+    for key in (
+        EnvKey.SOLDR_PUSH_RUST_LINT_FULL,
+        EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP,
+        EnvKey.SOLDR_PUSH_PYTHON_TESTS,
+    ):
+        monkeypatch.delenv(key.value, raising=False)

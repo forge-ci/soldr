@@ -12,7 +12,7 @@ use semver::Version;
 
 use crate::tools::{execute_async, RenderedArgv, ToolError, ToolManifest as _};
 
-pub use manifest::{CacheMode, EnvTrust, SoldrOptions, SoldrRequest, WrapperPolicy};
+pub use manifest::{EnvTrust, SoldrOptions, SoldrRequest, WrapperPolicy};
 
 /// Repository- or binary-bound client for self-invoked `soldr` operations.
 pub struct SoldrTool {
@@ -79,7 +79,7 @@ impl SoldrTool {
         Ok(())
     }
 
-    /// Run `soldr --no-cache cargo metadata --format-version 1 --no-deps` and
+    /// Run `soldr cargo metadata --format-version 1 --no-deps` and
     /// validate its UTF-8 JSON object payload before returning raw JSON bytes.
     pub async fn cargo_metadata_no_deps_json(&self) -> Result<Vec<u8>, ToolError> {
         let output = execute_async(&self.manifest, SoldrRequest::CargoMetadataNoDeps).await?;

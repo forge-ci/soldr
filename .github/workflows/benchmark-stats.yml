@@ -75,6 +75,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -142,13 +143,14 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: pre-seeds ~/.rustup before setup-soldr puts soldr on PATH (soldr#1340)
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
           # setup-soldr#629: optional S3 remote build cache (DO Spaces).
           SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
           SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.100.1

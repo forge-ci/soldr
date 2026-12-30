@@ -13,6 +13,7 @@ Verifies byte-for-byte parity with `ci_lint.proof_v3@f0ce2630`:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import time
@@ -60,6 +61,11 @@ def _init_pilot_repo(tmp_path: Path) -> PilotRepo:
     _git(repo, "config", "user.name", "Pilot Test")
     _git(repo, "config", "user.email", "pilot@example.test")
     _git(repo, "config", "commit.gpgsign", "false")
+    # These short-lived repos switch branches and commit in rapid succession.
+    # Detached auto-maintenance can race the next proof scan and leave a
+    # missing tree looking like changes to every domain. Keep objects loose.
+    _git(repo, "config", "maintenance.auto", "false")
+    _git(repo, "config", "gc.auto", "0")
     shutil.copy2(REPO_ROOT / "ci-attestations.yml", repo / "ci-attestations.yml")
     shutil.copy2(REPO_ROOT / "local-gate.toml", repo / "local-gate.toml")
     (repo / "ci").mkdir()
@@ -90,6 +96,7 @@ def _init_pilot_repo(tmp_path: Path) -> PilotRepo:
     )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "base")
+    _git(repo, "rev-parse", "--verify", "HEAD^{tree}")
     base = _git(repo, "rev-parse", "HEAD")
     return PilotRepo(root=repo, base=base)
 
@@ -101,6 +108,7 @@ def _commit_files(repo: Path, message: str, files: dict[str, str]) -> str:
         path.write_text(content, encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", message)
+    _git(repo, "rev-parse", "--verify", "HEAD^{tree}")
     return _git(repo, "rev-parse", "HEAD")
 
 
@@ -170,6 +178,37 @@ def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
     assert gate_push.check_gate_019(REPO_ROOT) == []
 
 
+def test_python_proof_inputs_match_pinned_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attest = pytest.importorskip("ci_lint.attestations")
+    proof = pytest.importorskip("ci_lint.proof_v3")
+    pilot = _load_pilot(monkeypatch)
+    policy = attest.parse_definition(
+        (REPO_ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
+    ).definition.proof_policy
+    assert (
+        pilot.python_test_attestation.MANDATORY_PYTHON_STATIC_FILES
+        == proof.MANDATORY_PYTHON_INPUTS
+    )
+    for name in (pilot.DomainId.PYTHON_TESTS, pilot.DomainId.PYTHON_STATIC):
+        domain = policy.domain(pilot.domain_id_wire(name))
+        for path in (
+            ".config/nextest.toml",
+            ".basedpyright/baseline.json",
+            "ci/py_lint_baseline.json",
+            "install.sh",
+            "bench/run_comparison.sh",
+            "perf/lib/common.sh",
+            "docs/guide.md",
+            "crates/app/src/lib.rs",
+            "notes/design.md",
+        ):
+            assert pilot._path_in_domain_offline(
+                path, name, frozenset()
+            ) == proof.path_in_domain(path, domain), (name, path)
+
+
 def test_compact_trailer_is_single_line_under_512_bytes_and_matches_ci_lint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -193,25 +232,21 @@ def test_compact_trailer_is_single_line_under_512_bytes_and_matches_ci_lint(
         dom_def = policy.domain(pilot.domain_id_wire(dom_id))
         assert dom_def is not None
         expected = proof_v3.compute_domain_digest(repo, head, dom_def)
-        offline = pilot._compute_domain_digest_offline(repo, head, dom_id)
+        offline = asyncio.run(pilot._compute_domain_digest_offline(repo, head, dom_id))
         assert offline == expected, dom_id
 
     now = int(time.time())
-    for surface in (
-        pilot.SurfaceId.SOLDR_LINT_RUST,
-        pilot.SurfaceId.SOLDR_LINT_PYTHON,
-        pilot.SurfaceId.SOLDR_LINT_GUARDS,
-        pilot.SurfaceId.SOLDR_PYTHON_TESTS,
-        pilot.SurfaceId.SOLDR_LOCAL_GATE,
-    ):
-        built = pilot.build_compact_proof(
-            repo,
-            head,
-            surface,
-            secs=12,
-            host="linux-x86_64",
-            at=now,
-            policy_rev=base,
+    for surface in pilot.SurfaceId:
+        built = asyncio.run(
+            pilot.build_compact_proof(
+                repo,
+                head,
+                surface,
+                secs=12,
+                host="linux-x86_64",
+                at=now,
+                policy_rev=base,
+            )
         )
         trailer = built.trailer_line()
         assert len(trailer.splitlines()) == 1
@@ -262,42 +297,48 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
             "src/soldr/cli.py": "def run() -> int:\n    return 1\n",
         },
     )
-    emitted_lint_only = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
-        secs=11,
-        head=c1,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted_lint_only = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+            secs=11,
+            head=c1,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
-    assert verifier.verify(repo, base, emitted_lint_only.head_sha, now=now), (
-        "missing soldr-python-tests proof must fail closed when Python changed"
-    )
-    emitted = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(
-            pilot.SurfaceId.SOLDR_LOCAL_GATE,
-            pilot.SurfaceId.SOLDR_PYTHON_TESTS,
-        ),
-        secs=11,
-        head=emitted_lint_only.head_sha,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    assert asyncio.run(
+        verifier.verify(repo, base, emitted_lint_only.head_sha, now=now)
+    ), "missing soldr-python-tests proof must fail closed when Python changed"
+    emitted = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(
+                pilot.SurfaceId.SOLDR_LOCAL_GATE,
+                pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+            ),
+            secs=11,
+            head=emitted_lint_only.head_sha,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
     assert len(emitted.trailers) == 2
     assert emitted.max_trailer_bytes <= 512
     c1_stamped = emitted.head_sha
-    res_c1 = pilot.verify_commit_dual(
-        repo,
-        base,
-        c1_stamped,
-        now=now,
-        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    res_c1 = asyncio.run(
+        pilot.verify_commit_dual(
+            repo,
+            base,
+            c1_stamped,
+            now=now,
+            required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+        )
     )
     assert res_c1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
-    assert verifier.verify(repo, base, c1_stamped, now=now) == []
+    assert asyncio.run(verifier.verify(repo, base, c1_stamped, now=now)) == []
 
     # 2. Stacked commit C2 touching ONLY non-embedded Python + docs inherits rust_workspace!
     c2 = _commit_files(
@@ -308,57 +349,65 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
             "docs/guide.md": "# Guide v2\n",
         },
     )
-    emitted_c2 = pilot.emit_commit_proofs(
-        repo,
-        surfaces=pilot.select_surfaces_for_push(
-            rust_unchanged=True, python_changed=True, python_tests_unchanged=False
-        ),
-        secs=4,
-        head=c2,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted_c2 = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=pilot.select_surfaces_for_push(
+                rust_unchanged=True, python_changed=True, python_tests_unchanged=False
+            ),
+            secs=4,
+            head=c2,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
     c2_stamped = emitted_c2.head_sha
-    res_c2 = pilot.verify_commit_dual(
-        repo,
-        base,
-        c2_stamped,
-        now=now,
-        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    res_c2 = asyncio.run(
+        pilot.verify_commit_dual(
+            repo,
+            base,
+            c2_stamped,
+            now=now,
+            required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+        )
     )
     assert res_c2.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
     assert "rust_workspace" in res_c2.satisfied_domains
     assert "python_tests" in res_c2.satisfied_domains
-    assert verifier.verify(repo, base, c2_stamped, now=now) == []
+    assert asyncio.run(verifier.verify(repo, base, c2_stamped, now=now)) == []
 
-    # 3. Squash-merged origin/main base anchor (#5557): docs-only branch off M0
+    # 3. Squash-merged origin/main base anchor (#5557): unscanned note off M0
     # proves only `soldr-lint-guards` (1 line <= 512 B) and inherits rust + python + python_tests from M0!
     _git(repo, "checkout", "-q", "-b", "docs-off-squash-main", base)
-    d1 = _commit_files(repo, "docs: clarify guide", {"docs/guide.md": "# Guide v3\n"})
-    emitted_d1 = pilot.emit_commit_proofs(
-        repo,
-        surfaces=pilot.select_surfaces_for_push(
-            rust_unchanged=True, python_changed=False, python_tests_unchanged=True
-        ),
-        secs=2,
-        head=d1,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    d1 = _commit_files(repo, "docs: clarify design", {"DESIGN_PHASE1.md": "# Draft\n"})
+    emitted_d1 = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=pilot.select_surfaces_for_push(
+                rust_unchanged=True, python_changed=False, python_tests_unchanged=True
+            ),
+            secs=2,
+            head=d1,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
     assert len(emitted_d1.trailers) == 1
     assert emitted_d1.max_trailer_bytes <= 512
-    res_d1 = pilot.verify_commit_dual(
-        repo,
-        base,
-        emitted_d1.head_sha,
-        now=now,
-        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    res_d1 = asyncio.run(
+        pilot.verify_commit_dual(
+            repo,
+            base,
+            emitted_d1.head_sha,
+            now=now,
+            required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+        )
     )
     assert res_d1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
     assert res_d1.anchor_kind is pilot.AnchorSourceKind.LOCAL_ORIGIN_BASE
-    assert verifier.verify(repo, base, emitted_d1.head_sha, now=now) == []
+    assert asyncio.run(verifier.verify(repo, base, emitted_d1.head_sha, now=now)) == []
 
     # 4. Legacy v1 Ci-Attestation branch off base remains 100% accepted!
     _git(repo, "checkout", "-q", "-b", "legacy-v1-branch", base)
@@ -384,7 +433,7 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
             (f"rust/{TARGET}/dylint", "rust"),
             ("general/all/lint-policy", "rust"),
             ("python/all/unchanged", "py-static"),
-            ("python/all/pytest-unchanged", "guards"),
+            ("python/all/pytest", "guards"),
         )
     ]
     _git(
@@ -395,7 +444,7 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
         "legacy: update rust\n\n" + "\n".join(leg_trailers),
     )
     leg_stamped = _git(repo, "rev-parse", "HEAD")
-    assert verifier.verify(repo, base, leg_stamped, now=now) == []
+    assert asyncio.run(verifier.verify(repo, base, leg_stamped, now=now)) == []
 
 
 @pytest.mark.parametrize(
@@ -427,31 +476,40 @@ def test_dirty_rust_or_include_str_edit_fails_closed(
         "c1: clean attested",
         {"docs/guide.md": "# Guide c1\n"},
     )
-    pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
-        secs=10,
-        head=c1,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+            secs=10,
+            head=c1,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
 
     # C2 mutates a Rust / Cargo.toml / include_str! file but stamps only py+guards!
     c2 = _commit_files(repo, f"c2: dirty {dirty_path}", {dirty_path: dirty_content})
-    emitted_c2 = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LINT_PYTHON, pilot.SurfaceId.SOLDR_LINT_GUARDS),
-        secs=3,
-        head=c2,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted_c2 = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(
+                pilot.SurfaceId.SOLDR_LINT_PYTHON,
+                pilot.SurfaceId.SOLDR_LINT_GUARDS,
+            ),
+            secs=3,
+            head=c2,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
-    res = pilot.verify_commit_dual(repo, base, emitted_c2.head_sha, now=now)
+    res = asyncio.run(
+        pilot.verify_commit_dual(repo, base, emitted_c2.head_sha, now=now)
+    )
     assert res.outcome is not pilot.ProofVerificationOutcome.VERIFIED_V3
     assert "rust_workspace" not in res.satisfied_domains
-    failures = verifier.verify(repo, base, emitted_c2.head_sha, now=now)
+    failures = asyncio.run(verifier.verify(repo, base, emitted_c2.head_sha, now=now))
     assert failures, f"expected fail-closed rejection for dirty {dirty_path}"
 
 
@@ -467,8 +525,10 @@ def test_tampered_and_malformed_trailers_and_test_stage_stamp_fail_closed(
 
     # 1. Tampered Ci-Proof stamp fails closed.
     c1 = _commit_files(repo, "tampered", {"docs/guide.md": "# tampered\n"})
-    proof = pilot.build_compact_proof(
-        repo, c1, pilot.SurfaceId.SOLDR_LOCAL_GATE, secs=10, at=now, policy_rev=base
+    proof = asyncio.run(
+        pilot.build_compact_proof(
+            repo, c1, pilot.SurfaceId.SOLDR_LOCAL_GATE, secs=10, at=now, policy_rev=base
+        )
     )
     obj = json.loads(proof.compact_json())
     obj["secs"] = 999
@@ -477,34 +537,40 @@ def test_tampered_and_malformed_trailers_and_test_stage_stamp_fail_closed(
     )
     _git(repo, "commit", "--amend", "-qm", f"tampered\n\n{tampered_line}")
     tampered_sha = _git(repo, "rev-parse", "HEAD")
-    res_tampered = pilot.verify_commit_dual(repo, base, tampered_sha, now=now)
+    res_tampered = asyncio.run(
+        pilot.verify_commit_dual(repo, base, tampered_sha, now=now)
+    )
     assert res_tampered.outcome is pilot.ProofVerificationOutcome.REJECTED
-    assert verifier.verify(repo, base, tampered_sha, now=now)
+    assert asyncio.run(verifier.verify(repo, base, tampered_sha, now=now))
 
     # 2. Truncated/malformed Ci-Proof fails closed.
     _git(repo, "checkout", "-q", "-b", "malformed", base)
     _commit_files(repo, "malformed", {"docs/guide.md": "# broken\n"})
     _git(repo, "commit", "--amend", "-qm", 'malformed\n\nCi-Proof: {"v":3')
     bad_sha = _git(repo, "rev-parse", "HEAD")
-    res_bad = pilot.verify_commit_dual(repo, base, bad_sha, now=now)
+    res_bad = asyncio.run(pilot.verify_commit_dual(repo, base, bad_sha, now=now))
     assert res_bad.outcome is pilot.ProofVerificationOutcome.REJECTED
-    assert verifier.verify(repo, base, bad_sha, now=now)
+    assert asyncio.run(verifier.verify(repo, base, bad_sha, now=now))
 
     # 3. GATE-019: local stamp on stage=test surface (`soldr-ci-test`) fails closed.
     _git(repo, "checkout", "-q", "-b", "test-stage", base)
     c_test = _commit_files(repo, "test surf", {"docs/guide.md": "# test\n"})
-    emitted_test = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_CI_TEST,),
-        secs=10,
-        head=c_test,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted_test = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(pilot.SurfaceId.SOLDR_CI_TEST,),
+            secs=10,
+            head=c_test,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
-    res_test = pilot.verify_commit_dual(repo, base, emitted_test.head_sha, now=now)
+    res_test = asyncio.run(
+        pilot.verify_commit_dual(repo, base, emitted_test.head_sha, now=now)
+    )
     assert res_test.outcome is pilot.ProofVerificationOutcome.REJECTED
-    assert verifier.verify(repo, base, emitted_test.head_sha, now=now)
+    assert asyncio.run(verifier.verify(repo, base, emitted_test.head_sha, now=now))
 
 
 def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
@@ -522,24 +588,28 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
         "external pr",
         {"crates/app/src/lib.rs": "pub fn version() -> u32 { 42 }\n"},
     )
-    emitted = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
-        secs=8,
-        head=head,
-        at=now,
-        amend=True,
-        policy_rev=base,
+    emitted = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+            secs=8,
+            head=head,
+            at=now,
+            amend=True,
+            policy_rev=base,
+        )
     )
     head_sha = emitted.head_sha
     head_tree = _git(repo, "rev-parse", f"{head_sha}^{{tree}}")
 
     # RED: Forged local stamp on external/fork PR (allow_stamp=False) MUST fail closed!
-    fork_res = pilot.verify_commit_dual(
-        repo, base, head_sha, allow_stamp=False, now=now
+    fork_res = asyncio.run(
+        pilot.verify_commit_dual(repo, base, head_sha, allow_stamp=False, now=now)
     )
     assert fork_res.outcome is pilot.ProofVerificationOutcome.REJECTED
-    assert verifier.verify(repo, base, head_sha, allow_stamp=False, now=now)
+    assert asyncio.run(
+        verifier.verify(repo, base, head_sha, allow_stamp=False, now=now)
+    )
 
     # Mock GitHub API responses for 2-stage pr-attest + workflow_run OIDC receipt.
     responses = _ApiReplyMap(
@@ -594,33 +664,37 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
         return proof_v3.OidcBundleCheck(ok, now, "ok" if ok else "mismatch")
 
     # RED: Tampered fork artifact claiming wrong head_tree MUST fail closed!
-    tampered_failures = verifier.verify_external_pr(
-        repo,
-        "forge-ci/soldr",
-        base,
-        head_sha,
-        surface_name="soldr-local-gate",
-        fetch=fake_fetch,
-        token="tok",
-        bundle_sha256=BUNDLE_SHA,
-        claimed=verifier.ExternalReceiptClaim(head_tree="0" * 40),
-        oidc_verifier=fake_oidc,
-        now=now,
+    tampered_failures = asyncio.run(
+        verifier.verify_external_pr(
+            repo,
+            "forge-ci/soldr",
+            base,
+            head_sha,
+            surface_name="soldr-local-gate",
+            fetch=fake_fetch,
+            token="tok",
+            bundle_sha256=BUNDLE_SHA,
+            claimed=verifier.ExternalReceiptClaim(head_tree="0" * 40),
+            oidc_verifier=fake_oidc,
+            now=now,
+        )
     )
     assert tampered_failures
 
     # GREEN: Valid 2-stage OIDC receipt bound to API-derived head_tree verifies!
-    ok_failures = verifier.verify_external_pr(
-        repo,
-        "forge-ci/soldr",
-        base,
-        head_sha,
-        surface_name="soldr-local-gate",
-        fetch=fake_fetch,
-        token="tok",
-        bundle_sha256=BUNDLE_SHA,
-        oidc_verifier=fake_oidc,
-        now=now,
+    ok_failures = asyncio.run(
+        verifier.verify_external_pr(
+            repo,
+            "forge-ci/soldr",
+            base,
+            head_sha,
+            surface_name="soldr-local-gate",
+            fetch=fake_fetch,
+            token="tok",
+            bundle_sha256=BUNDLE_SHA,
+            oidc_verifier=fake_oidc,
+            now=now,
+        )
     )
     assert ok_failures == []
 
@@ -638,13 +712,15 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
         now=now,
     )
     assert pilot_check.ok and pilot_check.receipt is not None
-    dual_ext = pilot.verify_commit_dual(
-        repo,
-        base,
-        head_sha,
-        allow_stamp=False,
-        external_receipts=(pilot_check.receipt,),
-        now=now,
+    dual_ext = asyncio.run(
+        pilot.verify_commit_dual(
+            repo,
+            base,
+            head_sha,
+            allow_stamp=False,
+            external_receipts=(pilot_check.receipt,),
+            now=now,
+        )
     )
     assert dual_ext.outcome is pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC
 
@@ -686,7 +762,7 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
             f"pub fn f_{idx}() -> u32 {{ {idx} }}\n"
         )
     head = _commit_files(repo, "add many rs files", extra_files)
-    entries = pilot._ls_tree(repo, head)
+    entries = asyncio.run(pilot._ls_tree(repo, head))
 
     git_calls: list[list[str]] = []
     real_transport = pilot._git_transport
@@ -697,7 +773,7 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
         return real_transport(plan)
 
     monkeypatch.setattr(pilot, "_git_transport", spy_transport)
-    embedded = pilot._embedded_rust_paths(repo, head, entries)
+    embedded = asyncio.run(pilot._embedded_rust_paths(repo, head, entries))
 
     assert embedded == frozenset(
         {"src/soldr/_env.py", "assets/banner.txt", "assets/bytes.bin"}
@@ -719,9 +795,12 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
             "crates/app/src/with_str.rs": "pub fn empty_str() {}\n",
         },
     )
-    no_inc_entries = pilot._ls_tree(repo, no_inc_head)
+    no_inc_entries = asyncio.run(pilot._ls_tree(repo, no_inc_head))
     git_calls.clear()
-    assert pilot._embedded_rust_paths(repo, no_inc_head, no_inc_entries) == frozenset()
+    assert (
+        asyncio.run(pilot._embedded_rust_paths(repo, no_inc_head, no_inc_entries))
+        == frozenset()
+    )
     assert len(git_calls) == 1 and "grep" in git_calls[0]
 
 
@@ -777,7 +856,9 @@ def test_fine_grained_v3_domains_declared_and_digests_isolated(
         },
     )
 
-    base_digests = pilot.compute_domain_digests(repo, base, policy_rev=base)
+    base_digests = asyncio.run(
+        pilot.compute_domain_digests(repo, base, policy_rev=base)
+    )
     base_map = {rec.domain: rec.digest for rec in base_digests}
     assert {
         "rust_platform",
@@ -798,7 +879,8 @@ def test_fine_grained_v3_domains_declared_and_digests_isolated(
         {"crates/soldr-ui/src/lib.rs": "pub fn ui() -> u32 { 2 }\n"},
     )
     ui_changed = pilot.diff_domains(
-        base_digests, pilot.compute_domain_digests(repo, ui_head, policy_rev=base)
+        base_digests,
+        asyncio.run(pilot.compute_domain_digests(repo, ui_head, policy_rev=base)),
     )
     assert "rust_ui" in ui_changed
     assert "rust_workspace" in ui_changed
@@ -828,7 +910,8 @@ def test_fine_grained_v3_domains_declared_and_digests_isolated(
         _git(repo, "checkout", "-q", "-b", f"plat-{idx}", base)
         plat_head = _commit_files(repo, f"edit {rel}", {rel: content})
         plat_changed = pilot.diff_domains(
-            base_digests, pilot.compute_domain_digests(repo, plat_head, policy_rev=base)
+            base_digests,
+            asyncio.run(pilot.compute_domain_digests(repo, plat_head, policy_rev=base)),
         )
         assert "rust_platform" in plat_changed, rel
         assert "rust_ui" not in plat_changed, rel
@@ -846,7 +929,9 @@ def test_fine_grained_v3_domains_declared_and_digests_isolated(
         wheel_head = _commit_files(repo, f"edit {rel}", {rel: content})
         wheel_changed = pilot.diff_domains(
             base_digests,
-            pilot.compute_domain_digests(repo, wheel_head, policy_rev=base),
+            asyncio.run(
+                pilot.compute_domain_digests(repo, wheel_head, policy_rev=base)
+            ),
         )
         assert "wheel_packaging" in wheel_changed, rel
         assert "rust_platform" not in wheel_changed, rel
@@ -856,7 +941,8 @@ def test_fine_grained_v3_domains_declared_and_digests_isolated(
     _git(repo, "checkout", "-q", "-b", "docs-only", base)
     docs_head = _commit_files(repo, "edit docs", {"docs/guide.md": "# Guide v9\n"})
     docs_changed = pilot.diff_domains(
-        base_digests, pilot.compute_domain_digests(repo, docs_head, policy_rev=base)
+        base_digests,
+        asyncio.run(pilot.compute_domain_digests(repo, docs_head, policy_rev=base)),
     )
     assert "docs" in docs_changed
     assert "rust_platform" not in docs_changed
@@ -901,7 +987,7 @@ def test_fine_grained_v3_domains_match_ci_lint_byte_for_byte(
         dom_def = policy.domain(pilot.domain_id_wire(dom_id))
         assert dom_def is not None
         expected = proof_v3.compute_domain_digest(repo, head, dom_def)
-        offline = pilot._compute_domain_digest_offline(repo, head, dom_id)
+        offline = asyncio.run(pilot._compute_domain_digest_offline(repo, head, dom_id))
         assert offline == expected, dom_id
 
 
@@ -968,24 +1054,31 @@ def test_exact_writer_queue_proofs_and_guard_coverage(
             ".github/workflows/ci.yml": "name: changed\n",
         },
     )
-    lint_only = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
-        secs=1,
-        head=start,
-        amend=True,
-        policy_rev=base,
+    lint_only = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+            secs=1,
+            head=start,
+            amend=True,
+            policy_rev=base,
+        )
     ).head_sha
     monkeypatch.setenv("GITHUB_REPOSITORY", "forge-ci/soldr")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     assert jobs.verify_jobs(repo, base, lint_only) == jobs.Coverage(True, False)
-    head = pilot.emit_commit_proofs(
-        repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE, pilot.SurfaceId.SOLDR_PYTHON_TESTS),
-        secs=2,
-        head=lint_only,
-        amend=True,
-        policy_rev=base,
+    head = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=(
+                pilot.SurfaceId.SOLDR_LOCAL_GATE,
+                pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+            ),
+            secs=2,
+            head=lint_only,
+            amend=True,
+            policy_rev=base,
+        )
     ).head_sha
     assert jobs.verify_jobs(repo, base, head) == jobs.Coverage(True, True)
     # Mutating the checkout cannot substitute for the checked-in guard.

@@ -75,13 +75,9 @@ pub(super) fn unit_guards_skip_args() -> Vec<String> {
 fn nextest_filter_terms(filters: &[&str]) -> String {
     filters
         .iter()
-        .map(|filter| {
-            if filter.ends_with("::") {
-                format!("test(/^{filter}/)")
-            } else {
-                format!("test(={filter})")
-            }
-        })
+        // libtest --skip is a substring match. Anchoring the counterpart
+        // drops nested names such as dylint_toolchain_readiness::tests::*.
+        .map(|filter| format!("test(~{filter})"))
         .collect::<Vec<_>>()
         .join(" | ")
 }
@@ -173,6 +169,31 @@ pub(super) fn push_test_execution_stages(
                 TEST,
                 cargo_command(&nextest, &[]),
                 &["nextest-compile"],
+                root,
+            ));
+        }
+        Some(CiTestStageGroup::Tests) => {
+            // Nextest builds the selected binaries and runs all partitions in one process.
+            let mut args = vec![
+                "nextest".into(),
+                "run".into(),
+                "--profile".into(),
+                invocation.nextest_profile.profile_name().into(),
+                "--no-fail-fast".into(),
+                "--test-threads".into(),
+                nextest_test_threads.into(),
+            ];
+            args.extend(nextest_args.iter().cloned());
+            args.extend(invocation.scope.nextest_filter_args());
+            stages.push(stage(
+                "nextest",
+                "stable",
+                super::StageExecution {
+                    executes_compiler: true,
+                    ..TEST
+                },
+                cargo_command(&args, &[]),
+                &[],
                 root,
             ));
         }

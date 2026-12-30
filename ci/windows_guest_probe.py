@@ -44,36 +44,40 @@ from typing import Any, cast
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
 from _tools import (  # noqa: E402
+    AsyncArchiveClient,
+    AsyncArchiveError,
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
     AsyncDockerClient,
     AsyncDockerError,
     AsyncGhOptions,
+    AsyncGitClient,
+    AsyncGitError,
     AsyncGitHubError,
     AsyncGitHubMutationClient,
     AsyncGitHubReadClient,
+    AsyncGitOptions,
     BindMount,
     ContainerName,
     ContainerPath,
+    DeviceNodePath,
     DockerCapability,
     DockerDevice,
     DockerEnvVar,
     DockerRunRequest,
-    GitClient,
-    GitError,
-    GitOptions,
     ImageRef,
     InspectField,
+    OctalMode,
     OptionalLocks,
     ProbeDeadline,
     RepoSlug,
     Revision,
     RunId,
+    SafeAbsolutePath,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -799,13 +803,13 @@ def _make_gh_mutation_client(repository: str) -> AsyncGitHubMutationClient:
     )
 
 
-def _live_cache_usage(repository: str | None) -> int | None:
+async def _live_cache_usage(repository: str | None) -> int | None:
     """GitHub's live Actions-cache usage, or None when the API is unavailable."""
     if not repository:
         return None
     try:
         client = _make_gh_read_client(repository)
-        return asyncio.run(client.get_cache_usage_bytes())
+        return await client.get_cache_usage_bytes()
     except (OSError, ValueError, AsyncGitHubError):
         return None
 
@@ -834,10 +838,12 @@ def _read_guest_result(path: Path) -> GuestResult | None:
     return _guest_from_json(data)
 
 
-def _run(
-    *args: str, check: bool = True, capture: bool = False
-) -> subprocess.CompletedProcess[str]:
-    return run_captured(args, check=check, text=True, capture_output=capture)
+def _make_archive_client() -> AsyncArchiveClient:
+    return AsyncArchiveClient()
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
 
 
 def _fetch_pinned(
@@ -878,7 +884,7 @@ def _fetch_mingit(shared: Path, *, expected_sha256: str = MINGIT_SHA256) -> None
     )
 
 
-def _stage_payload(
+async def _stage_payload(
     repo: Path, artifact: Path, shared: Path, oem: Path, *, fetch_tools: bool = True
 ) -> Path:
     archive = artifact / "windows-guest-probe-msvc-tests.tar.zst"
@@ -901,20 +907,20 @@ def _stage_payload(
     workspace = shared / "workspace"
     workspace.mkdir()
     try:
-        opts = GitOptions(
+        opts = AsyncGitOptions(
             locks=OptionalLocks.GIT_DEFAULT,
             deadline=ProbeDeadline.BATCH,
             pass_dash_c=True,
         )
-        tar_bytes = GitClient(repo, opts).archive_tar_bytes(Revision("HEAD"))
-    except GitError as exc:
+        tar_bytes = await AsyncGitClient(repo, opts).archive_tar_bytes(Revision("HEAD"))
+    except AsyncGitError as exc:
         raise OSError("git archive failed") from exc
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as source:
         source.extractall(workspace, filter="data")
     return archive
 
 
-def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
+async def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
     images = [
         path
         for path in storage.rglob("*")
@@ -934,14 +940,12 @@ def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
             allocated_bytes=image.stat().st_blocks * 512,
         )
     # Measure a compressed stream, without creating a multi-GB cache artifact.
-    with subprocess.Popen(
-        ("zstd", "-q", "-T0", "-3", "-c", str(image)), stdout=subprocess.PIPE
-    ) as zstd:
-        assert zstd.stdout is not None
-        compressed_count = 0
-        while chunk := zstd.stdout.read(1024 * 1024):
-            compressed_count += len(chunk)
-        compressed = compressed_count if zstd.wait() == 0 else None
+    try:
+        compressed = await _make_archive_client().measure_zstd_compressed_bytes(
+            image, zstd_level=3
+        )
+    except AsyncArchiveError:
+        compressed = None
     return DiskMeasure(
         emit=(
             "image_bytes",
@@ -1077,7 +1081,7 @@ def _restore_timings(
     )
 
 
-def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
+async def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
     """Write dockur's installed storage (minus setup media) as sparse tar.zst."""
     if not (storage / DOCKUR_INSTALLED_MARKER).exists():
         raise OSError(
@@ -1087,31 +1091,19 @@ def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
     began = time.monotonic()
     # Docker created the storage files as root; read them with sudo, but
     # write the archive as the runner so normal cleanup can remove it.
-    with subprocess.Popen(
-        (
-            "sudo",
-            "tar",
-            "--sparse",
-            "--exclude=*.iso",
-            "--exclude=./tmp",
-            "-C",
-            str(storage),
-            "-cf",
-            "-",
-            ".",
-        ),
-        stdout=subprocess.PIPE,
-    ) as tar:
-        with destination.open("wb") as output:
-            zstd = subprocess.run(
-                ("zstd", "-q", "-T0", "-3", "-c"),
-                stdin=tar.stdout,
-                stdout=output,
-                check=False,
-            )
-        tar_status = tar.wait()
-    if tar_status != 0 or zstd.returncode != 0:
-        raise OSError("disk export failed (tar or zstd exited non-zero)")
+    try:
+        await _make_archive_client().export_sparse_tar_zst(
+            storage,
+            destination,
+            excludes=("*.iso", "./tmp"),
+            zstd_level=3,
+            elevate_tar=True,
+            deadline_secs=3600.0,
+        )
+    except AsyncArchiveError as exc:
+        raise OSError(
+            f"disk export failed (tar or zstd exited non-zero): {exc}"
+        ) from exc
     return DiskMeasure(
         emit=("compressed_bytes", "export_seconds"),
         compressed_bytes=destination.stat().st_size,
@@ -1119,20 +1111,19 @@ def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
     )
 
 
-def _extract_disk(archive: Path, storage: Path) -> float:
+async def _extract_disk(archive: Path, storage: Path) -> float:
     """Restore dockur storage from the exported tar.zst; return seconds."""
     began = time.monotonic()
-    with subprocess.Popen(
-        ("zstd", "-q", "-d", "-c", str(archive)), stdout=subprocess.PIPE
-    ) as zstd:
-        tar = subprocess.run(
-            ("tar", "--sparse", "-xf", "-", "-C", str(storage)),
-            stdin=zstd.stdout,
-            check=False,
+    try:
+        await _make_archive_client().extract_sparse_tar_zst(
+            archive,
+            storage,
+            deadline_secs=3600.0,
         )
-        zstd_status = zstd.wait()
-    if zstd_status != 0 or tar.returncode != 0:
-        raise OSError("disk restore failed (zstd or tar exited non-zero)")
+    except AsyncArchiveError as exc:
+        raise OSError(
+            f"disk restore failed (zstd or tar exited non-zero): {exc}"
+        ) from exc
     return time.monotonic() - began
 
 
@@ -1179,7 +1170,7 @@ def _write_summary(report: ProbeReport, path: Path) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _kvm_usable() -> bool:
+async def _kvm_usable() -> bool:
     device = Path("/dev/kvm")
     try:
         if not stat.S_ISCHR(device.stat().st_mode):
@@ -1189,7 +1180,12 @@ def _kvm_usable() -> bool:
     if not os.access(device, os.R_OK | os.W_OK):
         # The stock Ubuntu runner's KVM node may be root-only. The macOS
         # Recovery action enables the same device for its QEMU container.
-        _run("sudo", "chmod", "0666", str(device), check=False, capture=True)
+        try:
+            await _make_binary_host_client().sudo_chmod_device(
+                DeviceNodePath(str(device)), OctalMode("0666"), check=False
+            )
+        except AsyncBinaryHostError:
+            pass
     return os.access(device, os.R_OK | os.W_OK)
 
 
@@ -1202,7 +1198,9 @@ def _host_created_at(path: Path, started: float) -> float | None:
     return created if started <= created <= time.time() + 1 else None
 
 
-def _prepare_scratch(scratch: Path, *, privileged_root: Path = Path("/mnt")) -> None:
+async def _prepare_scratch(
+    scratch: Path, *, privileged_root: Path = Path("/mnt")
+) -> None:
     """Create the run-owned scratch directory on the runner's large /mnt disk."""
     try:
         scratch.mkdir(parents=True)
@@ -1212,23 +1210,22 @@ def _prepare_scratch(scratch: Path, *, privileged_root: Path = Path("/mnt")) -> 
         # GitHub's Ubuntu runner exposes the large /mnt filesystem but keeps
         # its top level root-owned. Grant only this unique run directory to the
         # runner, so normal cleanup can remove every guest byte afterward.
-        _run(
-            "sudo",
-            "install",
-            "-d",
-            "-o",
-            str(os.getuid()),
-            "-g",
-            str(os.getgid()),
-            str(scratch),
-        )
+        try:
+            await _make_binary_host_client().sudo_install_dir(
+                SafeAbsolutePath.from_path(scratch),
+                uid=os.getuid(),
+                gid=os.getgid(),
+                check=True,
+            )
+        except AsyncBinaryHostError as sudo_exc:
+            raise OSError(str(sudo_exc)) from sudo_exc
         if not scratch.is_dir() or not os.access(scratch, os.W_OK):
             raise PermissionError(
                 f"scratch is not writable after setup: {scratch}"
             ) from exc
 
 
-def _remove_scratch(
+async def _remove_scratch(
     scratch: Path, run_id: str, *, privileged_root: Path = Path("/mnt")
 ) -> None:
     """Remove only this run's scratch, even if Docker made children root-owned."""
@@ -1239,7 +1236,12 @@ def _remove_scratch(
             f"soldr-windows-guest-{run_id}"
         ):
             raise
-        _run("sudo", "rm", "-rf", "--", str(scratch))
+        try:
+            await _make_binary_host_client().sudo_rm_scratch_tree(
+                SafeAbsolutePath.from_path(scratch), check=True
+            )
+        except AsyncBinaryHostError as sudo_exc:
+            raise OSError(str(sudo_exc)) from sudo_exc
         if scratch.exists():
             raise OSError(
                 f"scratch still exists after privileged cleanup: {scratch}"
@@ -1277,7 +1279,7 @@ def _docker_run_request(
     )
 
 
-async def _guest_session_async(
+async def _guest_session(
     *,
     name: str,
     guest_edition: str,
@@ -1340,33 +1342,6 @@ async def _guest_session_async(
     )
 
 
-def _guest_session(
-    *,
-    name: str,
-    guest_edition: str,
-    storage: Path,
-    shared: Path,
-    oem: Path,
-    markers: tuple[str, ...],
-    result_file: str,
-    timeout_seconds: int,
-    log_path: Path,
-) -> GuestSession:
-    return asyncio.run(
-        _guest_session_async(
-            name=name,
-            guest_edition=guest_edition,
-            storage=storage,
-            shared=shared,
-            oem=oem,
-            markers=markers,
-            result_file=result_file,
-            timeout_seconds=timeout_seconds,
-            log_path=log_path,
-        )
-    )
-
-
 def _between(later: float | None, earlier: float | None) -> float | None:
     return (
         max(0, later - earlier) if later is not None and earlier is not None else None
@@ -1396,14 +1371,14 @@ def _set_output(name: str, value: str) -> None:
             output.write(f"{name}={value}\n")
 
 
-def _cold_body(
+async def _cold_body_async(
     ctx: ProbeContext, progress: RunProgress, args: argparse.Namespace
 ) -> None:
     storage = ctx.storage
     storage.mkdir()
-    _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem)
+    await _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem)
     progress.attempted_container = True
-    session = _guest_session(
+    session = await _guest_session(
         name=ctx.name,
         guest_edition=ctx.guest_edition,
         storage=storage,
@@ -1443,15 +1418,15 @@ def _cold_body(
         and warm_ready
     ):
         try:
-            _prepare_scratch(Path(export_dir))
-            exported = _export_disk(storage, Path(export_dir) / DISK_EXPORT_NAME)
+            await _prepare_scratch(Path(export_dir))
+            exported = await _export_disk(storage, Path(export_dir) / DISK_EXPORT_NAME)
         except (OSError, subprocess.CalledProcessError) as exc:
             progress.host = replace(progress.host, export_error=str(exc)[:500])
     if exported is None:
-        progress.disk = _disk_measure(storage)
+        progress.disk = await _disk_measure(storage)
     else:
         progress.disk = replace(
-            _disk_measure(storage, compress=False),
+            await _disk_measure(storage, compress=False),
             emit=(
                 "image_bytes",
                 "allocated_bytes",
@@ -1464,7 +1439,7 @@ def _cold_body(
         _set_output("disk_exported", "true")
 
 
-def _restore_body(
+async def _restore_body_async(
     ctx: ProbeContext, progress: RunProgress, args: argparse.Namespace
 ) -> None:
     storage = ctx.storage
@@ -1474,10 +1449,8 @@ def _restore_body(
     if not ctx.repository:
         raise ValueError("restore mode requires a GitHub repository")
     gh_reader = _make_gh_read_client(ctx.repository)
-    asyncio.run(
-        gh_reader.download_run_artifact(
-            RunId(int(args.disk_run_id)), DISK_ARTIFACT, download
-        )
+    await gh_reader.download_run_artifact(
+        RunId(int(args.disk_run_id)), DISK_ARTIFACT, download
     )
     progress.timings = replace(
         progress.timings, restore_download_seconds=time.monotonic() - began
@@ -1486,12 +1459,12 @@ def _restore_body(
     progress.compressed_bytes = archive.stat().st_size
     storage.mkdir()
     progress.timings = replace(
-        progress.timings, restore_extract_seconds=_extract_disk(archive, storage)
+        progress.timings, restore_extract_seconds=await _extract_disk(archive, storage)
     )
     archive.unlink()
-    _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem, fetch_tools=False)
+    await _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem, fetch_tools=False)
     progress.attempted_container = True
-    session = _guest_session(
+    session = await _guest_session(
         name=ctx.name,
         guest_edition=ctx.guest_edition,
         storage=storage,
@@ -1517,7 +1490,7 @@ def _restore_body(
     )
 
 
-async def _remove_container_async(name: str) -> str | None:
+async def _remove_container(name: str) -> str | None:
     docker = _make_docker_client()
     container = ContainerName(name)
     try:
@@ -1538,18 +1511,15 @@ async def _remove_container_async(name: str) -> str | None:
     return None
 
 
-def _remove_container(name: str) -> str | None:
-    """Remove this run's uniquely named container; return an error, if any."""
-    return asyncio.run(_remove_container_async(name))
-
-
-def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
+async def run_probe_async(args: argparse.Namespace) -> int:  # noqa: C901
     mode = parse_probe_mode(getattr(args, "mode", "cold"))
     repository = getattr(args, "repository", None) or _env.get(EnvKey.GITHUB_REPOSITORY)
     if mode is ProbeMode.DELETE_ARTIFACT:
         if not repository:
             raise ValueError("delete-artifact needs --repository or GITHUB_REPOSITORY")
-        removed = delete_run_artifact(repository, str(args.disk_run_id), DISK_ARTIFACT)
+        removed = await _delete_run_artifact_async(
+            repository, str(args.disk_run_id), DISK_ARTIFACT
+        )
         print(f"deleted {removed} {DISK_ARTIFACT} artifact(s)")
         return 0
     guest_edition = getattr(args, "guest_edition", "server-core")
@@ -1600,12 +1570,14 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
     )
     progress = RunProgress()
     try:
-        _prepare_scratch(scratch)
-        progress.host = replace(progress.host, kvm=_kvm_usable())
+        await _prepare_scratch(scratch)
+        progress.host = replace(progress.host, kvm=await _kvm_usable())
         free_bytes = shutil.disk_usage(scratch).free
         progress.host = replace(progress.host, free_bytes=free_bytes)
         if progress.host.kvm and free_bytes >= 32 * 1024**3:
-            (_restore_body if restore else _cold_body)(ctx, progress, args)
+            await (_restore_body_async if restore else _cold_body_async)(
+                ctx, progress, args
+            )
         else:
             progress.host = replace(
                 progress.host,
@@ -1635,25 +1607,23 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
             try:
                 if not ctx.log_path.is_file():
                     docker = _make_docker_client()
-                    log = asyncio.run(
-                        docker.logs(
-                            ContainerName(ctx.name),
-                            timestamps=True,
-                            deadline_secs=60.0,
-                            check=False,
-                        )
+                    log = await docker.logs(
+                        ContainerName(ctx.name),
+                        timestamps=True,
+                        deadline_secs=60.0,
+                        check=False,
                     )
                     ctx.log_path.write_text(log.stdout + log.stderr, encoding="utf-8")
             except (OSError, AsyncDockerError) as exc:
                 progress.host = replace(progress.host, diagnostic_error=str(exc)[:500])
             # The random suffix makes this name exclusive to this run,
             # including when `docker run` created a container then failed.
-            if removal_error := _remove_container(ctx.name):
+            if removal_error := await _remove_container(ctx.name):
                 progress.host = replace(progress.host, cleanup_error=removal_error)
         # All multi-GB guest state is ephemeral and never enters the Actions cache.
         try:
             if scratch.exists():
-                _remove_scratch(scratch, str(args.run_id))
+                await _remove_scratch(scratch, str(args.run_id))
         except (OSError, subprocess.CalledProcessError) as exc:
             progress.host = replace(progress.host, cleanup_error=str(exc)[:500])
     host = progress.host
@@ -1666,7 +1636,7 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
     cache = cache_budget(
         compressed,
         _load_manifest(manifest_path),
-        _live_cache_usage(repository) if compressed is not None else None,
+        await _live_cache_usage(repository) if compressed is not None else None,
     )
     if restore:
         report = make_restore_report(
@@ -1705,6 +1675,10 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
         with Path(summary_path).open("a", encoding="utf-8") as summary:
             summary.write(output.with_suffix(".md").read_text(encoding="utf-8"))
     return 1 if host.cleanup_error else 0
+
+
+def run_probe(args: argparse.Namespace) -> int:
+    return asyncio.run(run_probe_async(args))
 
 
 def main() -> int:

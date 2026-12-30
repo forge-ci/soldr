@@ -23,6 +23,7 @@ with ZERO fork checkout (SEC-002). Two subcommands:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import importlib
 import json
@@ -49,10 +50,10 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitOptions,
-    GitRemoteClient,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
+    AsyncGitRemoteClient,
     OptionalLocks,
     ProbeDeadline,
     RefSpec,
@@ -524,24 +525,24 @@ def verify_run_pr_attest_success(
         )
 
 
-def ensure_commit_object_without_checkout(
+async def ensure_commit_object_without_checkout(
     repo: Path, head_sha: str, *, fetch_remote: bool = True
 ) -> None:
     """Ensure `head_sha` exists in git object DB via blobless fetch — NEVER checks out fork code."""
-    git = GitClient.for_attestation(repo)
-    if git.commit_object_exists(Revision(head_sha)):
+    git = AsyncGitClient.for_attestation(repo)
+    if await git.commit_object_exists(Revision(head_sha)):
         return
     if not fetch_remote:
         raise ValueError(f"commit object {head_sha[:12]} is not present in git store")
-    remote_client = GitRemoteClient(
+    remote_client = AsyncGitRemoteClient(
         repo,
-        GitOptions(
+        AsyncGitOptions(
             trust=RepositoryTrust.WORKSPACE,
             locks=OptionalLocks.DISABLED,
             deadline=ProbeDeadline.BATCH,
         ),
     )
-    fetch_out = remote_client.fetch_ref(
+    fetch_out = await remote_client.fetch_ref(
         RemoteName("origin"),
         RefSpec(head_sha),
         no_tags=True,
@@ -550,9 +551,8 @@ def ensure_commit_object_without_checkout(
         filter_blob_none=True,
     )
     if fetch_out.returncode != 0:
-        raise ValueError(
-            f"git fetch origin {head_sha[:12]} failed: {fetch_out.stderr.strip()}"
-        )
+        err_text = fetch_out.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git fetch origin {head_sha[:12]} failed: {err_text}")
 
 
 class _SurfaceDefLike(Protocol):
@@ -685,7 +685,7 @@ def _load_main_proof_policy(repo: Path, policy_rev: str) -> _ProofPolicyLike:
     return cast(_ProofPolicyLike, loaded.definition.proof_policy)
 
 
-def sign_pr_attestation(
+async def sign_pr_attestation(
     repo: Path,
     *,
     repo_slug: str,
@@ -733,14 +733,14 @@ def sign_pr_attestation(
             f"disagrees with API tree {commit_truth.head_tree[:12]}"
         )
 
-    ensure_commit_object_without_checkout(
+    await ensure_commit_object_without_checkout(
         repo, normalized_sha, fetch_remote=fetch_remote
     )
     try:
-        local_tree = GitClient.for_attestation(repo).rev_parse(
+        local_tree = await AsyncGitClient.for_attestation(repo).rev_parse(
             Revision(f"{normalized_sha}^{{tree}}")
         )
-    except GitError as exc:
+    except AsyncGitError as exc:
         raise ValueError(
             f"git rev-parse {normalized_sha}^{{tree}} failed: {exc.detail}"
         ) from exc
@@ -866,15 +866,17 @@ def _cmd_sign(args: argparse.Namespace) -> int:
     repo_slug = args.repo_slug or _env.require(EnvKey.GITHUB_REPOSITORY)
     token = _env.require(EnvKey.GITHUB_TOKEN)
     out_path = args.github_output or _env.get(EnvKey.GITHUB_OUTPUT, "")
-    outcome = sign_pr_attestation(
-        Path(args.repo),
-        repo_slug=repo_slug,
-        run_id=int(args.run_id),
-        head_sha=str(args.head_sha),
-        receipt_path=Path(args.receipt),
-        out_dir=Path(args.out_dir),
-        fetch=github_api_fetch,
-        token=token,
+    outcome = asyncio.run(
+        sign_pr_attestation(
+            Path(args.repo),
+            repo_slug=repo_slug,
+            run_id=int(args.run_id),
+            head_sha=str(args.head_sha),
+            receipt_path=Path(args.receipt),
+            out_dir=Path(args.out_dir),
+            fetch=github_api_fetch,
+            token=token,
+        )
     )
     if out_path:
         _write_github_outputs(

@@ -69,8 +69,16 @@ impl InstallerWatchdogConfig {
         }
     }
 
+    pub(crate) fn safety_timeout_env_var(&self) -> &'static str {
+        self.safety_timeout_env_var
+    }
+
+    pub(crate) fn poll_interval(&self) -> Duration {
+        self.poll_interval
+    }
+
     #[cfg(test)]
-    fn for_test(stall_timeout: Duration, safety_timeout: Duration) -> Self {
+    pub(crate) fn for_test(stall_timeout: Duration, safety_timeout: Duration) -> Self {
         Self {
             stall_timeout,
             safety_timeout,
@@ -110,11 +118,15 @@ fn installer_heartbeat_interval() -> Option<Duration> {
 /// interval AND at least one interval has passed since the previous emission.
 /// CPU-probe progress deliberately does not suppress it: a busy-but-silent
 /// compile is exactly the state a caller mistakes for a hang (soldr#2359).
-fn heartbeat_due(since_output: Duration, since_emit: Duration, interval: Duration) -> bool {
+pub(crate) fn heartbeat_due(
+    since_output: Duration,
+    since_emit: Duration,
+    interval: Duration,
+) -> bool {
     since_output >= interval && since_emit >= interval
 }
 
-fn heartbeat_line(context: &str, elapsed: Duration, since_output: Duration) -> String {
+pub(crate) fn heartbeat_line(context: &str, elapsed: Duration, since_output: Duration) -> String {
     format!(
         concat!(
             "soldr: {} is still working ({}s elapsed, no output for {}s); ",

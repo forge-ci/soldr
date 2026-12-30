@@ -155,11 +155,11 @@ pub(crate) async fn provision_native_build_tools(
     // Same env preparation order as `run_prepare.rs`: the channel pin and the
     // installed-toolchain dir name first, then the (Windows-only) default
     // target, then the linker override.
-    let mut command = crate::core::tools::cargo::Cargo::ambient().render_request(
-        crate::core::tools::cargo::CargoRequest::Build(
-            crate::core::tools::cargo::BuildRequest::release(),
-        ),
-    );
+    let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
+        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
+        "cargo",
+    )?
+    .render_strings(crate::core::ChildEnvPolicy::Probe, &args);
     if crate::core::toolchain_homes::ToolchainEnv::from_process()
         .rustup_toolchain
         .is_none()

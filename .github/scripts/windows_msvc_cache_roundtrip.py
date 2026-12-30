@@ -6,19 +6,38 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
+import shlex
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncArchiveClient,
+    AsyncArchiveError,
+    AsyncSoldrClient,
+    SoldrBuildRequest,
+    SoldrCargoClean,
+    SoldrCargoNextestArchive,
+    SoldrCargoRequest,
+    SoldrCliRequest,
+    StdioMode,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
+
+
+def _make_archive_client() -> AsyncArchiveClient:
+    return AsyncArchiveClient()
+
 
 FIRST_PARTY_PACKAGES = (
     "soldr-cli",
@@ -29,17 +48,21 @@ FIRST_PARTY_PACKAGES = (
 )
 
 
-def run(command: list[str]) -> None:
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, check=True)
+def run_soldr(request: SoldrCliRequest) -> None:
+    client = AsyncSoldrClient()
+    argv = client.manifest.render(request).argv
+    print("+", shlex.join(argv), flush=True)
+    asyncio.run(client.execute(request, stdio_mode=StdioMode.INHERIT, check=True))
 
 
 def clean_first_party(*, target: str, profile: str) -> None:
-    command = ["soldr", "cargo", "clean"]
-    for package in FIRST_PARTY_PACKAGES:
-        command.extend(["--package", package])
-    command.extend(["--target", target, "--profile", profile])
-    run(command)
+    run_soldr(
+        SoldrCargoRequest(
+            subcommand=SoldrCargoClean(
+                packages=FIRST_PARTY_PACKAGES, target=target, profile=profile
+            )
+        )
+    )
 
 
 def validate_pe(path: Path, *, context: str) -> None:
@@ -53,13 +76,10 @@ def validate_pe(path: Path, *, context: str) -> None:
 def archive_members(path: Path) -> list[str]:
     if not path.is_file() or path.stat().st_size == 0:
         raise SystemExit(f"nextest archive is missing or empty: {path}")
-    result = run_captured(
-        ["tar", "--list", "--file", str(path)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    members = result.stdout.splitlines()
+    try:
+        members = list(asyncio.run(_make_archive_client().list_tar_members(path)))
+    except AsyncArchiveError as exc:
+        raise SystemExit(f"failed to list nextest archive {path}: {exc}") from exc
     if not any(member.lower().endswith(".exe") for member in members):
         raise SystemExit(
             f"nextest archive contains no Windows .exe test artifact: {path}"
@@ -75,19 +95,13 @@ def build_roundtrip(*, target: str, profile: str) -> None:
         raise SystemExit(
             f"cargo clean left the warm-restore probe in place: {artifact}"
         )
-    run(
-        [
-            "soldr",
-            "build",
-            "--profile",
-            profile,
-            "--target",
-            target,
-            "--package",
-            "soldr-cli",
-            "--bin",
-            "soldr",
-        ]
+    run_soldr(
+        SoldrBuildRequest(
+            profile=profile,
+            target=target,
+            packages=("soldr-cli",),
+            bin_name="soldr",
+        )
     )
     validate_pe(artifact, context="warm cached rebuild")
 
@@ -104,22 +118,16 @@ def archive_roundtrip(*, target: str, profile: str, archive: Path) -> None:
     saved_mode = stat.S_IMODE(soldr_artifact.stat().st_mode)
     clean_first_party(target=target, profile=profile)
     archive.unlink()
-    run(
-        [
-            "soldr",
-            "cargo",
-            "nextest",
-            "archive",
-            "--cargo-profile",
-            profile,
-            "--target",
-            target,
-            "--workspace",
-            "--archive-file",
-            str(archive),
-            "--archive-format",
-            "tar-zst",
-        ]
+    run_soldr(
+        SoldrCargoRequest(
+            subcommand=SoldrCargoNextestArchive(
+                cargo_profile=profile,
+                target=target,
+                workspace=True,
+                archive_file=archive,
+                archive_format="tar-zst",
+            )
+        )
     )
     members = archive_members(archive)
     print(f"warm cached archive: {len(members)} members including Windows executables")

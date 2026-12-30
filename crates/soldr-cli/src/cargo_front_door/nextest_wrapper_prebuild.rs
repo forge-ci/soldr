@@ -86,19 +86,53 @@ pub(super) struct PrebuildPlan {
 }
 
 impl PrebuildPlan {
-    fn render_command(&self, cargo: &Path, working_dir: Option<&Path>) -> std::process::Command {
+    #[cfg(test)]
+    fn rendered_args(&self) -> Vec<String> {
         let packages = [WRAPPER_PACKAGE.to_string()];
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                wrapper: crate::core::WrapperEnvAction::Inherit,
-                scrub_cache_lifecycle: false,
+        crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Build(
+                crate::core::tools::cargo::BuildRequest {
+                    package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
+                    target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
+                    target: self.target.as_deref(),
+                    profile: crate::core::tools::cargo::BuildProfile::Named(&self.profile_name),
+                    offline: self.lock_mode.as_offline_policy(),
+                    target_dir: Some(&self.target_dir),
+                    manifest_path: self.manifest_path.as_deref(),
+                    config_overrides: &self.config_overrides,
+                    ..crate::core::tools::cargo::BuildRequest::default()
+                },
+            ))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn execute_prebuild(
+        &self,
+        cargo: &Path,
+        parent_command: &std::process::Command,
+    ) -> Result<std::process::ExitStatus, SoldrError> {
+        let packages = [WRAPPER_PACKAGE.to_string()];
+        let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+        overlay.extend_from_command(parent_command);
+        let client = crate::core::tools::cargo::Cargo::with_options(
+            crate::core::tools::cargo::CargoOptions {
+                executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+                env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                    wrapper: crate::core::WrapperEnvAction::Inherit,
+                    scrub_cache_lifecycle: false,
+                },
+                working_dir: parent_command.get_current_dir(),
+                env_overlay: Some(&overlay),
+                deadline: crate::core::tools::cargo::CargoDeadline::Custom(
+                    crate::platform::wait::LONG_CHILD,
+                ),
+                ..crate::core::tools::cargo::CargoOptions::default()
             },
-            working_dir,
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Build(
-            crate::core::tools::cargo::BuildRequest {
+        );
+        crate::cli_runtime::drive_sync_tool(
+            client.build_status(crate::core::tools::cargo::BuildRequest {
                 package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
                 target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
                 target: self.target.as_deref(),
@@ -108,8 +142,20 @@ impl PrebuildPlan {
                 manifest_path: self.manifest_path.as_deref(),
                 config_overrides: &self.config_overrides,
                 ..crate::core::tools::cargo::BuildRequest::default()
-            },
-        ))
+            }),
+            crate::platform::wait::LONG_CHILD.saturating_add(std::time::Duration::from_secs(30)),
+        )
+        .map_err(|err| {
+            SoldrError::Other(format!(
+                "failed to prebuild {WRAPPER_PACKAGE} before nextest: {err}"
+            ))
+        })?
+        .map_err(|err| {
+            crate::cli_runtime::cargo_err(
+                &format!("failed to prebuild {WRAPPER_PACKAGE} before nextest"),
+                err,
+            )
+        })
     }
 
     /// True when the prebuilt wrapper is missing or older than any source/manifest
@@ -213,15 +259,7 @@ pub(super) fn ensure_prebuilt_if_needed(
             "soldr: prebuilding {WRAPPER_PACKAGE} into {} (soldr#4211)",
             plan.profile_dir.display()
         );
-        let mut build = plan.render_command(&prepared.cargo, command.get_current_dir());
-        crate::core::env::copy_command_env(command, &mut build);
-        let status =
-            crate::platform::wait::status_for(&mut build, crate::platform::wait::LONG_CHILD)
-                .map_err(|err| {
-                    SoldrError::Other(format!(
-                        "failed to prebuild {WRAPPER_PACKAGE} before nextest: {err}"
-                    ))
-                })?;
+        let status = plan.execute_prebuild(&prepared.cargo, command)?;
         if !status.success() {
             return Err(SoldrError::Other(format!(
                 "prebuilding {WRAPPER_PACKAGE} before nextest exited with {}",
@@ -636,11 +674,7 @@ mod tests {
             "META-06: prebuild build_args dropped --config override: {:?}",
             plan.build_args
         );
-        let rendered_args: Vec<String> = plan
-            .render_command(Path::new("cargo"), Some(tmp.path()))
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+        let rendered_args = plan.rendered_args();
         assert!(
             rendered_args
                 .windows(2)
@@ -702,11 +736,7 @@ mod tests {
             "ADV-7-12: --locked must be forwarded: {:?}",
             plan.build_args
         );
-        let rendered_args: Vec<String> = plan
-            .render_command(Path::new("cargo"), Some(&ws_under_test))
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+        let rendered_args = plan.rendered_args();
         assert!(
             rendered_args.iter().any(|a| a == "--locked"),
             "ADV-7-12: render_command dropped --locked: {rendered_args:?}"

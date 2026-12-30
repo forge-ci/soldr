@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_real_repo_passes_and_covers_all_base_sha_sites(mod) -> None:
     assert ".github/scripts/ci_summary.py" in scripts_seen
     assert ".github/scripts/check_cache_budget.py" in scripts_seen
     assert ".github/scripts/cache_budget_plan.py" in scripts_seen
-    assert mod.check_repo(ROOT, base_ref=None) == []
+    assert asyncio.run(mod.check_repo(ROOT, base_ref=None)) == []
 
 
 def test_unknown_flag_in_base_sha_workflow_fails(mod, tmp_path: Path) -> None:
@@ -82,7 +83,7 @@ jobs:
       - run: python3 .github/scripts/tool.py --mode pr --nonexistent-flag
 """,
     )
-    violations = mod.check_repo(tmp_path, base_ref=None)
+    violations = asyncio.run(mod.check_repo(tmp_path, base_ref=None))
     assert len(violations) == 1
     assert violations[0].violation is mod.ViolationKind.UNKNOWN_FLAG
     assert "--nonexistent-flag" in violations[0].detail
@@ -111,7 +112,7 @@ jobs:
           python3 .github/scripts/tool.py "${args[@]}"
 """,
     )
-    assert mod.check_repo(tmp_path, base_ref=None) == []
+    assert asyncio.run(mod.check_repo(tmp_path, base_ref=None)) == []
 
 
 def test_missing_from_sparse_checkout_fails(mod, tmp_path: Path) -> None:
@@ -135,7 +136,7 @@ jobs:
       - run: python3 .ci-selector/.github/scripts/tool.py --mode pr
 """,
     )
-    violations = mod.check_repo(tmp_path, base_ref=None)
+    violations = asyncio.run(mod.check_repo(tmp_path, base_ref=None))
     assert len(violations) == 1
     assert violations[0].violation is mod.ViolationKind.MISSING_SPARSE
 
@@ -172,7 +173,7 @@ jobs:
     commit_all(repo, "add head-only flag to base.sha workflow")
 
     # RED: unprobed head-only flag fails against base commit `main`.
-    violations = mod.check_repo(repo, base_ref="main")
+    violations = asyncio.run(mod.check_repo(repo, base_ref="main"))
     assert len(violations) == 1
     assert violations[0].violation is mod.ViolationKind.BASE_SKEW_FLAG
     assert "--new-head-only-flag" in violations[0].detail
@@ -195,7 +196,7 @@ jobs:
           fi
 """
     _write(repo, ".github/workflows/ci.yml", workflow_probed)
-    assert mod.check_repo(repo, base_ref="main") == []
+    assert asyncio.run(mod.check_repo(repo, base_ref="main")) == []
 
 
 def test_default_branch_checkout_also_enforces_base_compat(mod, repo: Path) -> None:
@@ -238,7 +239,7 @@ jobs:
     )
     commit_all(repo, "head-only flag on default_branch checkout")
 
-    violations = mod.check_repo(repo, base_ref="main")
+    violations = asyncio.run(mod.check_repo(repo, base_ref="main"))
     assert len(violations) == 1
     assert violations[0].violation is mod.ViolationKind.BASE_SKEW_FLAG
     assert "default_branch" in violations[0].detail
@@ -277,7 +278,7 @@ jobs:
       - run: python3 .github/scripts/transfer.py unknown-cmd --prefix a/
 """,
     )
-    violations = mod.check_repo(tmp_path, base_ref=None)
+    violations = asyncio.run(mod.check_repo(tmp_path, base_ref=None))
     kinds = {v.violation for v in violations}
     assert kinds == {
         mod.ViolationKind.UNKNOWN_FLAG,

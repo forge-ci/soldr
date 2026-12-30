@@ -103,7 +103,7 @@ Legitimate non-fixed-tool delegations (linkers, trampolines, multicall shims, re
 | `BrokerDaemon` | 1 | `broker_spawn.rs` |
 | **Total** | **30** | **28 production files** |
 
-### 1.3 Python Typed Tool Clients (`ci/_tools/`, `7,511` LOC Across `16` Modules)
+### 1.3 Python tool clients at the original pilot revision (`dfd8336bf`)
 
 | Registry / Surface | Family | Manifest Module | Client Class(es) | Outstanding Raw Calls |
 |---|---|---|---|---:|
@@ -256,7 +256,7 @@ Measured directly on `dfd8336bf031c51592267fda365b583a9ad30b81` (`Linux 6.18.48 
 1. **Cross-PR async signature churn:** Parallel PRs converting shared tool clients to `async fn` can individually pass on their branch bases yet require an integration fix (`#5710`) once merged together. Merge-queue full-workspace builds catch this reliably, but sequencing shared-crate async flips ahead of leaf callers reduces rebase churn.
 2. **`PassthroughManifest` boundary limit:** `30` production call sites legitimately execute caller-provided or toolchain binaries (`LinkerOrCompiler`, `UserExec`, `CargoFrontDoor`, etc.). `DelegatedBinary` blocks 11 known fixed-tool names, but cannot statically inspect opaque wrapper scripts or symlinked fixed tools at runtime.
 3. **Non-Rust / leaf-repo adoption ergonomics:** Pure-Python or small utility repos (`fbuild`, `bosn`, `reld`, `clud`) gain immediate value from the stdlib Python AST guards (`~2 s`, zero third-party deps), whereas Dylint + bounded finite-domain model checking carry disproportionate setup cost unless the repo already runs Rust Dylint in CI (`zccache`, `kernal-api`, `obs-rust`).
-4. **Dual sync/async Python clients:** `ci/_tools/` intentionally preserves synchronous clients (`GitClient`, `GitHubReadClient`, `ReleaseProbeClient`) alongside `Async*Client` modules so sequential CLI scripts do not pay event-loop boilerplate while concurrent workflows use `asyncio` safely. `ci/async_command_inventory.py` keeps the remaining `176` sync CI script sites visible without introducing a blanket waiver.
+4. **Python client migration.** The pilot kept both synchronous and asynchronous clients. The follow-up in #5723 removed the synchronous Git, GitHub and release probe clients and their transport. See the inventory below for current ownership.
 
 ---
 
@@ -270,3 +270,34 @@ Measured directly on `dfd8336bf031c51592267fda365b583a9ad30b81` (`Linux 6.18.48 
    - Roll out to representative leaves (`fbuild`, `bosn`, `reld`, `clud`) only after explicit developer signoff (`docs/CONSTITUTION.md` `POL-CONSENT-BOUNDARY`) on scope, passthrough exceptions, and timing budgets.
 4. **Explicit Rollback:**
    - Any downstream consumer can revert immediately by pinning the prior `forge-ci/ci.yml@<sha>` in `ci.toml` or setting the rule back to advisory in `forge-ci/ci.yml` — without weakening branch protection or merge-queue checks.
+
+## Launch inventory after the pilot (#5521, #5524)
+
+Run `uv run --no-project python .github/scripts/indirect_launch_ratchet.py --inventory` to generate a JSON Lines report for the current checkout. Review each executable expression, operation, source location, disposition, registry owner and replacement. The report includes unresolved expressions and shell and workflow commands for review. It does not prove the target of a dynamic command, symlink or compound shell expression.
+
+`soldr lint` runs the blocking check through its configured `guards` lane. This keeps it covered by the existing lint proof and avoids a second check on attested PRs. A fixed production executable in a recognized Python or Rust launch must belong to its exact registered renderer. Naming a new file `*_manifest.rs` does not grant ownership. Dylint checks the renderer list against the registry in its unit tests. In a local run with all 38 guards enabled the launch check took 6 seconds, with 18 seconds elapsed for the parallel lane.
+
+### Follow-up migration and limits of the scan
+
+The registry in `ci/_tools/__init__.py` names each Python manifest and its public clients. The table covers archive and binary inspection (#5721), the removal of duplicate clients (#5723), and the build, proof and signing clients (#5727).
+
+| Tool ID | Manifest under `ci/_tools/` | Public clients |
+|---|---|---|
+| `TAR` | `async_archive_manifest.py` | `AsyncArchiveClient` |
+| `READELF` | `async_binary_host_manifest.py` | `AsyncBinaryHostClient` |
+| `GIT` | `async_git_manifest.py` | `AsyncGitClient`, `AsyncGitRemoteClient`, `AsyncGitMutationClient` |
+| `GH` | `async_github_manifest.py` | `AsyncGitHubReadClient`, `AsyncGitHubMutationClient` |
+| `CARGO` | `async_cargo_manifest.py` | `AsyncCargoClient` |
+| `RELEASE_PROBE` | `async_release_probe_manifest.py` | `AsyncReleaseProbeClient` |
+| `DOCKER` | `async_docker_manifest.py` | `AsyncDockerClient` |
+| `HOST_PROBE` | `async_bench_manifest.py` | `AsyncBenchClient`, `AsyncHostProbeClient` |
+| `SOLDR` | `async_soldr_manifest.py` | `AsyncSoldrClient` |
+| `UV` | `async_uv_manifest.py` | `AsyncUvClient` |
+| `MATURIN` | `async_uv_manifest.py` | `AsyncMaturinClient` |
+| `PROOFT` | `async_prooft_manifest.py` | `AsyncProoftClient` |
+| `AZ` | `async_signing_manifest.py` | `AsyncSigningClient` |
+| `JSIGN` | `async_signing_manifest.py` | `AsyncSigningClient` |
+
+The scan at `70efbd8a0` reported 2,119 launch sites plus 67 tool totals. It classified 650 integration fixtures, one synthetic input, 19 typed adapter sites and one typed passthrough. The remaining 582 shell or workflow callers and 866 unresolved expressions need review. These counts include command interpreters and variable expressions. They do not establish that every unresolved site launches a fixed executable.
+
+For #5716 and #5718, registry ownership and renderer checks reject a new fixed executable at recognized Rust or Python launch sites unless its registered owner renders the request. For #5729, the Rust compiler, Dylint, Cargo and rustup clients execute typed requests without handing callers a mutable command builder. The Rust guard fixtures and Python inventory tests cover aliases, hidden launch helpers and incorrect renderer ownership.

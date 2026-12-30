@@ -442,10 +442,9 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     for step_name in (
         "1. Lint & Dylint (preflight, Clippy, Dylint)",
         "2. Compile test binaries (nextest-compile)",
-        "3. Unit & Guard tests (--lib, guards)",
-        "4. Integration tests (Nextest [profile.ci])",
-        "5. Dependency policy checks (deny, audit, machete)",
-        "6. Render test timing & failure summary",
+        "3. All tests (Nextest [profile.ci])",
+        "4. Dependency policy checks (deny, audit, machete)",
+        "5. Render test timing & failure summary",
     ):
         assert build_and_test.count(f"name: {step_name}") == 1
     # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
@@ -470,8 +469,7 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     for stage_cmd in (
         'ci-test --stage lint --target "${{ inputs.target }}"',
         'ci-test --stage compile --target "${{ inputs.target }}"',
-        'ci-test --stage unit-tests --ci-profile --target "${{ inputs.target }}"',
-        'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"',
+        'ci-test --stage tests --ci-profile --target "${{ inputs.target }}"',
         'ci-test --stage policy --target "${{ inputs.target }}"',
     ):
         assert stage_cmd in flattened
@@ -1090,7 +1088,7 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # assertion follows the logic rather than being dropped.
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d" in release
+        "uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
@@ -1156,8 +1154,8 @@ def _matrix_binary_source_prepares_gnu_linux() -> bool:
     )
     return (
         '"-unknown-linux-gnu"' in source
-        and '"prepare"' in source
-        and '"--github-env"' in source
+        and "await client.prepare(" in source
+        and "github_env=Path(github_env)" in source
     )
 
 
@@ -1166,7 +1164,7 @@ def test_release_wheels_use_the_staged_binary_for_every_platform() -> None:
 
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d" in release
+        "uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release

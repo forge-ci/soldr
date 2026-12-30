@@ -9,6 +9,7 @@ release run.
 import hashlib
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import assert_recovery_verify_collected_contract, load_script_module
@@ -315,17 +316,22 @@ def test_check_authenticode_covers_archive_and_wheel_pe_files(
         out.writestr("soldr/__init__.py", b"")
     seen: list[str] = []
 
-    def status(binary: Path) -> str:
+    async def status(binary: Path) -> str:
         seen.append(binary.name)
         return "NotSigned" if binary.parent != extract else "Valid"
 
+    import asyncio
+
     monkeypatch.setattr(MODULE, "authenticode_status", status)
     with pytest.raises(SystemExit, match="NotSigned"):
-        MODULE.check_authenticode(extract, wheel)
+        asyncio.run(MODULE.check_authenticode(extract, wheel))
     assert sorted(seen) == ["0-soldr.exe", "soldr.exe"]
 
-    monkeypatch.setattr(MODULE, "authenticode_status", lambda _binary: "Valid")
-    MODULE.check_authenticode(extract, wheel)
+    async def always_valid(_binary: Path) -> str:
+        return "Valid"
+
+    monkeypatch.setattr(MODULE, "authenticode_status", always_valid)
+    asyncio.run(MODULE.check_authenticode(extract, wheel))
 
 
 def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
@@ -341,7 +347,7 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
     work.mkdir()
     monkeypatch.chdir(work)
 
-    def fake_extract(_archive: Path, destination: Path) -> None:
+    async def fake_extract(_archive: Path, destination: Path) -> None:
         destination.mkdir(parents=True, exist_ok=True)
         for member in MODULE.required_members("x86_64-pc-windows-msvc"):
             size = MODULE.MIN_SOLDR_BYTES if member == "soldr.exe" else 16
@@ -350,12 +356,14 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
 
     auth_calls: list[Path] = []
 
-    def fake_auth(_extract: Path, wheel_path: Path) -> None:
+    async def fake_auth(_extract: Path, wheel_path: Path) -> None:
         auth_calls.append(wheel_path)
 
     monkeypatch.setattr(MODULE, "extract_archive", fake_extract)
     monkeypatch.setattr(MODULE, "check_authenticode", fake_auth)
-    monkeypatch.setattr(MODULE, "check_version_output", lambda *_args: None)
+    monkeypatch.setattr(
+        MODULE, "check_version_output", AsyncMock(side_effect=lambda *_args: None)
+    )
     monkeypatch.setattr(MODULE, "run", lambda *_args: None)
     monkeypatch.setattr(MODULE.sys, "platform", "win32")
 

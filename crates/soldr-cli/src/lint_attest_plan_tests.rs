@@ -307,6 +307,7 @@ fn plan_restores_orthogonal_clippy_dylint_targets_and_linux_batching() {
 fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
+    fs::write(dir.path().join("test.py"), "").unwrap();
     fs::write(
         dir.path().join("ci.toml"),
         "linter = \"forge-ci/ci.yml@3819e0d5ec81ffb5cf77dae5749afc4433f49f77\"\n",
@@ -349,6 +350,23 @@ fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
         );
     }
 
+    let ci = plan
+        .steps
+        .iter()
+        .find(|s| s.gate == "general/all/ci-lint")
+        .unwrap();
+    assert!(ci
+        .argv
+        .iter()
+        .any(|a| a.ends_with("3819e0d5ec81ffb5cf77dae5749afc4433f49f77")));
+    assert!(ci.argv.iter().any(|a| a == "precheck"));
+    assert!(!ci.argv.iter().any(|a| a == "--workflow-only"));
+    let mut evidence = expand_evidence(&plan);
+    assert!(evaluate_plan_report(&plan, evidence.clone()).authorized);
+    evidence.retain(|step| step.gate.as_deref() != Some("general/all/ci-lint"));
+    let missing = evaluate_plan_report(&plan, evidence);
+    assert!(!missing.authorized);
+    assert_eq!(missing.missing_gates, ["general/all/ci-lint"]);
     let py_policy = plan
         .steps
         .iter()
@@ -568,7 +586,35 @@ fn green_docs_workflow_and_non_embedded_python_diff_against_verified_base_hits_r
         .steps
         .iter()
         .all(|s| !matches!(s.kind, PlanStepKind::RustCompile | PlanStepKind::Format)));
-    assert_eq!(plan.required_gates, vec!["rust/all/unchanged"]);
+    assert_eq!(
+        plan.required_gates,
+        vec!["rust/all/unchanged", "general/all/ci-lint"]
+    );
+    let ci = plan
+        .steps
+        .iter()
+        .find(|s| s.gate == "general/all/ci-lint")
+        .unwrap();
+    assert!(ci.argv.iter().any(|a| a == "local-gate"));
+}
+
+#[test]
+fn workflow_only_plan_requires_ci_even_without_optional_guards() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+    let mut steps = Vec::new();
+    let mut gates = Vec::new();
+    plan_steps::push_local_gate_steps(
+        dir.path(),
+        &AttestPlanOptions::default(),
+        &mut steps,
+        &mut gates,
+    )
+    .unwrap();
+    assert_eq!(gates, ["general/all/ci-lint"]);
+    assert_eq!(steps.len(), 1);
+    assert!(steps[0].argv.iter().any(|a| a == "--workflow-only"));
+    assert!(steps[0].argv.iter().any(|a| a == "precheck"));
 }
 
 #[test]
@@ -658,30 +704,19 @@ fn parse_options_validates_flags_and_rejects_unknown() {
 }
 
 #[test]
-fn ruff_steps_scan_the_same_trees_as_ci_lint() {
-    // CI's Lint job runs ruff over `ci/local_gate.py` PY_DIRS, never `.`;
-    // scanning `.` pulled vendored and fixture trees into the attested gate.
-    let gate = include_str!("../../../ci/local_gate.py");
-    let start = gate.find("PY_DIRS = (").expect("PY_DIRS in local_gate.py");
-    let body = &gate[start..start + gate[start..].find(')').expect("PY_DIRS close")];
-    let ci_dirs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
-    assert_eq!(ci_dirs, PY_DIRS.to_vec());
+fn python_attest_commands_match_the_read_only_lint_plan() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    for (gate, _, argv) in python_lint_steps(dir.path()) {
-        if gate.contains("ruff") {
-            assert!(
-                !argv.iter().any(|a| a == "."),
-                "{gate} must not scan `.`: {argv:?}"
-            );
-            let tail: Vec<&str> = argv
-                .iter()
-                .rev()
-                .take(PY_DIRS.len())
-                .rev()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(tail, PY_DIRS.to_vec(), "{gate}: {argv:?}");
-        }
+    fs::write(dir.path().join("test.py"), "").unwrap();
+    let planned =
+        crate::lint_python::plan(dir.path(), &Default::default(), Default::default()).unwrap();
+    let attested = python_lint_steps(dir.path()).unwrap();
+    assert_eq!(planned.len(), 3);
+    for (step, (_, _, argv)) in planned.iter().zip(&attested) {
+        let crate::lint_steps::PlannedStep::Python(command) = step else {
+            panic!("expected Python command")
+        };
+        assert_eq!(&argv[1..], command.args);
+        assert!(!argv.iter().any(|a| a == "--fix"));
     }
 }
 
@@ -987,7 +1022,8 @@ fn python_lint_steps_enable_basedpyright_threads_and_unified_uvx_ci_lint() {
         "linter = \"forge-ci/ci.yml@3819e0d5ec81ffb5cf77dae5749afc4433f49f77\"\n",
     )
     .unwrap();
-    let steps = python_lint_steps(dir.path());
+    fs::write(dir.path().join("test.py"), "").unwrap();
+    let steps = python_lint_steps(dir.path()).unwrap();
 
     let (_, _, bp_argv) = steps
         .iter()
@@ -1026,7 +1062,8 @@ fn python_lint_steps_reads_pyproject_with_deps_and_matches_default_tool_pins() {
         "[tool.soldr.lint.pyrighter]\nwith = [\"types-requests\", \"pytest>=8.0\"]\n",
     )
     .unwrap();
-    let steps = python_lint_steps(dir.path());
+    fs::write(dir.path().join("test.py"), "").unwrap();
+    let steps = python_lint_steps(dir.path()).unwrap();
     let (_, _, bp_argv) = steps
         .iter()
         .find(|(gate, _, _)| *gate == "python/all/pyrighter")
@@ -1042,6 +1079,109 @@ fn python_lint_steps_reads_pyproject_with_deps_and_matches_default_tool_pins() {
             .windows(2)
             .any(|pair| pair == ["--with", "pytest>=8.0"]),
         "python_lint_steps must include declared pytest dep: {bp_argv:?}"
+    );
+    assert!(
+        bp_argv
+            .windows(2)
+            .any(|pair| pair == ["--baselinemode", "discard"]),
+        "without .pyrighter/baseline.json, pyrighter must use discard mode: {bp_argv:?}"
+    );
+
+    // Creating .pyrighter/baseline.json switches pyrighter to lock mode.
+    fs::create_dir_all(dir.path().join(".pyrighter")).unwrap();
+    fs::write(dir.path().join(".pyrighter/baseline.json"), "{}\n").unwrap();
+    let locked_steps = python_lint_steps(dir.path()).unwrap();
+    let (_, _, locked_bp) = locked_steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/pyrighter")
+        .expect("locked pyrighter step");
+    assert!(
+        locked_bp
+            .windows(2)
+            .any(|pair| pair == ["--baselinemode", "lock"]),
+        "with .pyrighter/baseline.json, pyrighter must use lock mode: {locked_bp:?}"
+    );
+}
+
+#[test]
+fn python_lint_steps_derives_overrides_from_lint_python_single_source_of_truth() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n\
+         [workspace.metadata.soldr.lint.python]\n\
+         paths = [\"pkg\", \"scripts\"]\n\n\
+         [workspace.metadata.soldr.lint.python.ruff]\n\
+         version = \"0.13.1\"\n\n\
+         [workspace.metadata.soldr.lint.python.pyrighter]\n\
+         version = \"0.4.2\"\n\
+         source = \"pypi\"\n\
+         with = [\"types-toml\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.ruff]\nline-length = 100\n\
+         [tool.soldr.lint.pyrighter]\nwith = [\"pytest>=8.0\"]\n",
+    )
+    .unwrap();
+
+    for path in ["pkg", "scripts"] {
+        fs::create_dir_all(dir.path().join(path)).unwrap();
+        fs::write(dir.path().join(path).join("test.py"), "").unwrap();
+    }
+    let paths = ["pkg", "scripts"].map(|path| dir.path().join(path).display().to_string());
+    let steps = python_lint_steps(dir.path()).unwrap();
+    let (_, _, fmt_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/ruff-format")
+        .expect("ruff-format step");
+    let (_, _, check_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/ruff-check")
+        .expect("ruff-check step");
+    let (_, _, bp_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/pyrighter")
+        .expect("pyrighter step");
+
+    assert!(
+        fmt_argv.windows(2).any(|w| w == ["--from", "ruff==0.13.1"]),
+        "ruff-format must use configured ruff version from lint_python: {fmt_argv:?}"
+    );
+    assert!(
+        !fmt_argv.iter().any(|w| w == "--line-length"),
+        "ruff-format must honor [tool.ruff].line-length from pyproject.toml: {fmt_argv:?}"
+    );
+    assert_eq!(
+        &fmt_argv[fmt_argv.len() - 2..],
+        &paths,
+        "ruff-format must use lint_python discovered paths: {fmt_argv:?}"
+    );
+    assert!(
+        check_argv
+            .windows(2)
+            .any(|w| w == ["--from", "ruff==0.13.1"]),
+        "ruff-check must use configured ruff version from lint_python: {check_argv:?}"
+    );
+    assert_eq!(
+        &check_argv[check_argv.len() - 2..],
+        &paths,
+        "ruff-check must use lint_python discovered paths: {check_argv:?}"
+    );
+    assert!(
+        bp_argv
+            .windows(2)
+            .any(|w| w == ["--from", "pyrighter==0.4.2"]),
+        "pyrighter must honor configured source/version from lint_python: {bp_argv:?}"
+    );
+    assert!(
+        bp_argv.windows(2).any(|w| w == ["--with", "types-toml"]),
+        "pyrighter must merge Cargo.toml [pyrighter].with deps: {bp_argv:?}"
+    );
+    assert!(
+        bp_argv.windows(2).any(|w| w == ["--with", "pytest>=8.0"]),
+        "pyrighter must merge pyproject.toml [pyrighter].with deps: {bp_argv:?}"
     );
 }
 

@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 import tomllib
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 from soldr import _env
 from soldr._env import EnvKey
@@ -100,7 +102,8 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
     ]
     for check in plan:
         args = check.command
-        assert args[:3] == ("soldr", "cargo", check.tool.value)
+        assert args[:4] == ("soldr", "lint", "rust", "--check")
+        assert "--only" in args
         # soldr#5766 (META-04): root Cargo.toml declares target = "explicit-host",
         # so both host and cross Clippy/Dylint passes include `--target <triple>`.
         index = args.index("--target")
@@ -266,28 +269,15 @@ def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
     ]
     batch = plan[1]
     assert batch.batch_targets == linux
-    assert batch.command[5:] == (
-        "--target",
-        linux[0],
-        "--target",
-        linux[1],
-        "--",
-        "-D",
-        "warnings",
-    )
     dylint_batch = plan[4]
     assert dylint_batch.batch_targets == linux
-    separator = dylint_batch.command.index("--")
-    assert dylint_batch.command[:separator] == ("soldr", "cargo", "dylint", "--all")
-    assert dylint_batch.command[separator + 1 :] == (
-        "--workspace",
-        "--lib",
-        "--bins",
-        "--target",
-        linux[0],
-        "--target",
-        linux[1],
-    )
+    for step in (batch, dylint_batch):
+        assert step.command[:4] == ("soldr", "lint", "rust", "--check")
+        for target in linux:
+            assert f"{step.tool.value} --target {target}" in step.command
+        assert step.command.count("--target") == len(linux)
+    assert "--cross-dylint" in dylint_batch.command
+    assert {"--workspace", "--lib", "--bins"} <= set(dylint_batch.command)
     # Every declared target is still covered by exactly one Dylint check.
     covered = [
         target
@@ -438,12 +428,17 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
         runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
     )
     seen: dict[str, str] = {}
-    monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
+    )
     monkeypatch.setattr(
         runner.subprocess, "run", lambda cmd, **_k: calls.append(list(cmd)) or Done()
     )
-    monkeypatch.setattr(runner, "_source_soldr", lambda *_a: tmp_path / "soldr")
-    monkeypatch.setattr(runner, "changed_paths", lambda _r: None)
+    monkeypatch.setattr(runner, "_git_common_dir_async", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        runner, "_source_soldr", AsyncMock(side_effect=lambda *_a: tmp_path / "soldr")
+    )
+    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
     monkeypatch.setattr(
         runner,
         "select_checks",
@@ -485,9 +480,13 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
         assert _env.require(EnvKey.SOLDR_CACHE_DIR) == str(tmp_path / "job-cache")
         return 0
 
-    monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
-    monkeypatch.setattr(runner, "_source_soldr", unexpected_source_build)
-    monkeypatch.setattr(runner, "changed_paths", lambda _r: None)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
+    )
+    monkeypatch.setattr(
+        runner, "_source_soldr", AsyncMock(side_effect=unexpected_source_build)
+    )
+    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
     monkeypatch.setattr(
         runner,
         "select_checks",
@@ -543,7 +542,7 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
     assert rc == 0
     assert ran == []
 
-    # 2. Python diff -> invokes py-static lane (Ruff + basedpyright 1.40.0 + PY-002/003) and fails fast
+    # 2. Python diff -> invokes soldr lint python --check (or py-static fallback) and fails fast
     rc_py = push_mod.run_local_python_preflight(
         [],
         tmp_path,
@@ -555,6 +554,22 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
     )
     assert rc_py == 1
     assert ran == [push_mod.local_python_preflight_argv()]
+
+    # 2b. soldr#5887: prefers `soldr lint python --check` when soldr is on PATH,
+    # falling back to `ci/local_gate.py --lane py-static` when absent.
+    orig_which = push_mod.shutil.which
+    try:
+        push_mod.shutil.which = lambda _name: "/usr/local/bin/soldr"
+        assert push_mod.local_python_preflight_argv() == [
+            "soldr",
+            "lint",
+            "python",
+            "--check",
+        ]
+        push_mod.shutil.which = lambda _name: None
+        assert push_mod.local_python_preflight_argv()[-2:] == ["--lane", "py-static"]
+    finally:
+        push_mod.shutil.which = orig_which
 
     # 3. Failing preflight inside push.main aborts before remote offload and prooft
     remote_called: list[object] = []
@@ -721,7 +736,7 @@ def test_local_gate_rust_lane_tracks_all_four_wheel_bundle_embedded_python_files
     rust_attest = load_script_module(
         ROOT / "ci" / "rust_attestation.py", "soldr_rust_attest_test"
     )
-    rules = rust_attest.load_rust_lane_rules(ROOT)
+    rules = asyncio.run(rust_attest.load_rust_lane_rules(ROOT))
     assert rules is not None
     for embedded in (
         "src/soldr/_bundle_bins.py",
@@ -833,8 +848,10 @@ def test_rust_unchanged_fast_path_fail_closed_and_embedded_py_invalidation(
     (tmp_path / "docs" / "a.md").write_text("v2\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "docs")
-    assert not rust_attest.can_use_rust_unchanged(
-        tmp_path, unverified_base, "HEAD", check_clean=True
+    assert not asyncio.run(
+        rust_attest.can_use_rust_unchanged(
+            tmp_path, unverified_base, "HEAD", check_clean=True
+        )
     )
 
     # Stamp base with valid Rust attestations.
@@ -853,8 +870,10 @@ def test_rust_unchanged_fast_path_fail_closed_and_embedded_py_invalidation(
     (tmp_path / "src" / "soldr" / "__init__.py").write_text("# v3\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "docs and non-embedded py")
-    assert rust_attest.can_use_rust_unchanged(
-        tmp_path, verified_base, "HEAD", check_clean=True
+    assert asyncio.run(
+        rust_attest.can_use_rust_unchanged(
+            tmp_path, verified_base, "HEAD", check_clean=True
+        )
     )
 
     # RED: Editing ANY of the 4 wheel_bundle.rs embedded Python files forces full Rust lane.
@@ -864,8 +883,10 @@ def test_rust_unchanged_fast_path_fail_closed_and_embedded_py_invalidation(
         (tmp_path / embedded).write_text("# edited\n", encoding="utf-8")
         git("add", ".")
         git("commit", "-qm", f"edit {embedded}")
-        assert not rust_attest.can_use_rust_unchanged(
-            tmp_path, verified_base, "HEAD", check_clean=True
+        assert not asyncio.run(
+            rust_attest.can_use_rust_unchanged(
+                tmp_path, verified_base, "HEAD", check_clean=True
+            )
         ), f"RED: editing {embedded} must invalidate rust/all/unchanged"
 
 
@@ -930,17 +951,23 @@ def test_squash_merged_origin_main_restores_rust_unchanged_and_fails_closed(
     squash_head = git("rev-parse", "HEAD")
     git("update-ref", "refs/remotes/origin/main", squash_head)
 
-    rules = rust_attest.load_rust_lane_rules(tmp_path)
+    rules = asyncio.run(rust_attest.load_rust_lane_rules(tmp_path))
     assert rules is not None
 
     # Protected default-branch verification succeeds for squash HEAD and ancestor.
-    v_head = rust_attest.verify_base_trust(tmp_path, squash_head, [target], rules=rules)
+    v_head = asyncio.run(
+        rust_attest.verify_base_trust(tmp_path, squash_head, [target], rules=rules)
+    )
     assert v_head.trust is rust_attest.BaseTrustKind.PROTECTED_DEFAULT_BRANCH
     assert v_head.ref_name == "refs/remotes/origin/main"
-    assert rust_attest.base_has_valid_rust_attestation(
-        tmp_path, squash_head, [target], rules=rules
+    assert asyncio.run(
+        rust_attest.base_has_valid_rust_attestation(
+            tmp_path, squash_head, [target], rules=rules
+        )
     )
-    v_anc = rust_attest.verify_base_trust(tmp_path, ancestor_sha, [target], rules=rules)
+    v_anc = asyncio.run(
+        rust_attest.verify_base_trust(tmp_path, ancestor_sha, [target], rules=rules)
+    )
     assert v_anc.trust is rust_attest.BaseTrustKind.PROTECTED_DEFAULT_BRANCH
 
     # GREEN: docs + non-embedded Python PR based on squash-merged origin/main.
@@ -949,14 +976,18 @@ def test_squash_merged_origin_main_restores_rust_unchanged_and_fails_closed(
     (tmp_path / "src" / "soldr" / "__init__.py").write_text("# pr\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "docs update")
-    assert rust_attest.can_use_rust_unchanged(
-        tmp_path, "origin/main", "HEAD", check_clean=True
+    assert asyncio.run(
+        rust_attest.can_use_rust_unchanged(
+            tmp_path, "origin/main", "HEAD", check_clean=True
+        )
     )
 
     # RED: dirty worktree fails closed.
     (tmp_path / "docs" / "a.md").write_text("dirty\n", encoding="utf-8")
-    assert not rust_attest.can_use_rust_unchanged(
-        tmp_path, "origin/main", "HEAD", check_clean=True
+    assert not asyncio.run(
+        rust_attest.can_use_rust_unchanged(
+            tmp_path, "origin/main", "HEAD", check_clean=True
+        )
     )
     git("checkout", "--", "docs/a.md")
 
@@ -973,10 +1004,14 @@ def test_squash_merged_origin_main_restores_rust_unchanged_and_fails_closed(
     (tmp_path / "docs" / "a.md").write_text("stacked\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "stacked docs")
-    v_topic = rust_attest.verify_base_trust(tmp_path, topic_base, [target], rules=rules)
+    v_topic = asyncio.run(
+        rust_attest.verify_base_trust(tmp_path, topic_base, [target], rules=rules)
+    )
     assert v_topic.trust is rust_attest.BaseTrustKind.UNVERIFIED
-    assert not rust_attest.can_use_rust_unchanged(
-        tmp_path, topic_base, "HEAD", check_clean=True
+    assert not asyncio.run(
+        rust_attest.can_use_rust_unchanged(
+            tmp_path, topic_base, "HEAD", check_clean=True
+        )
     )
 
     # RED: editing ANY embedded wheel_bundle.rs Python file on squash-merged origin/main fails closed.
@@ -986,6 +1021,8 @@ def test_squash_merged_origin_main_restores_rust_unchanged_and_fails_closed(
         (tmp_path / embedded).write_text("# edited\n", encoding="utf-8")
         git("add", ".")
         git("commit", "-qm", f"edit {embedded}")
-        assert not rust_attest.can_use_rust_unchanged(
-            tmp_path, "origin/main", "HEAD", check_clean=True
+        assert not asyncio.run(
+            rust_attest.can_use_rust_unchanged(
+                tmp_path, "origin/main", "HEAD", check_clean=True
+            )
         ), f"RED: editing {embedded} on squash-merged origin/main must fail closed"

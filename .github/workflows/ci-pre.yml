@@ -4,11 +4,9 @@
 # section 2, row 9 "Cache (live)") under the owner's name, `ci-pre.yml`.
 #
 # Contract: stdlib `python3` from the runner image only (nothing installed),
-# sparse checkouts and 2-minute timeouts. The owner attestation uses a
-# separate call so a queued cache janitor never delays CI admission.
-# Concurrency is job-level on the janitor only: no
-# workflow-level group (which would cancel sweeps mid-delete), and the verdict
-# never waits for the janitor.
+# sparse checkouts and 2-minute timeouts. Concurrency is job-level on the
+# janitor only: no workflow-level group (which would cancel sweeps mid-delete),
+# and the verdict never waits for the janitor.
 #
 # See .github/scripts/check_cache_budget.py for the sweep plan
 # (`plan_sweep`) and the event-dependent verdict (`enforcement_mode`), and
@@ -20,12 +18,6 @@ name: CI Pre
 on:
   workflow_call:
     inputs:
-      check-owner-attestation:
-        type: boolean
-        default: false
-      check-pr-python:
-        type: boolean
-        default: false
       # soldr#5391: ci.yml passes run-janitor=false so PRs and main pushes
       # never enter the shared `cache-janitor` concurrency group inside CI runs
       # (where supersession cancelled CI Pre / Cache janitor). cache-budget.yml
@@ -36,11 +28,6 @@ on:
       run-budget:
         type: boolean
         default: true
-    outputs:
-      verified:
-        value: ${{ jobs.owner-attestation.outputs.verified }}
-      reason:
-        value: ${{ jobs.owner-attestation.outputs.reason }}
 
 permissions:
   contents: read
@@ -52,68 +39,13 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
-  owner-attestation:
-    name: Verify owner lint attestation
-    # Admission needs a successful job when there is no owner PR to verify.
-    # Gate the verification steps so a skipped job cannot suppress CI lanes.
-    if: ${{ inputs.check-owner-attestation }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      verified: ${{ steps.verify.outputs.verified }}
-      reason: ${{ steps.verify.outputs.reason }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ inputs.check-pr-python }}
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: .ci-head
-          fetch-depth: 0
-          filter: blob:none
-          sparse-checkout: |
-            /.github/scripts/verify_owner_attestation.py
-            /src/soldr/__init__.py
-            /src/soldr/_env.py
-            /src/soldr/_env_keys.py
-            /src/soldr/_process.py
-            *.py
-            !/_vender/zccache/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ inputs.check-pr-python }}
-        with:
-          repository: forge-ci/ci.yml
-          ref: 9386559e4b302462bb32e74893df368889c518bf
-          path: .ci-lint
-          sparse-checkout: ci_lint
-          persist-credentials: false
-      # Scan PR files as data from the pinned tool checkout. The policy has
-      # zero allowances; a PR must not be able to grant itself a baseline.
-      - name: Check Python records and subprocess policy (PY-002, PY-003)
-        id: python-policy
-        if: ${{ inputs.check-pr-python }}
-        working-directory: .ci-lint
-        run: python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'
-      - name: Verify required lint receipts on the exact PR head
-        id: verify
-        working-directory: .ci-head
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          FORGE_PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-          GITHUB_TOKEN: ${{ github.token }}
-          PYTHONPATH: ../.ci-lint
-        run: python3 .github/scripts/verify_owner_attestation.py
-
   # soldr#5601: fold `cache_budget_plan.py --surface ci-pre` directly into Step 1
   # of `cache-janitor` and `cache-budget` instead of burning an extra `plan`
   # container hop on every CI and Cache Budget run. Job-level `inputs.run-janitor`
   # still skips `cache-janitor` before it ever enters the `cache-janitor`
   # concurrency group on ci.yml runs (soldr#5391).
+  # Owner attestation & PR Python policy live in `ci.yml`'s root `ci-mode` job
+  # (soldr#5522, #5887); this workflow owns cache maintenance only.
   cache-janitor:
     name: Cache janitor
     # Deleting needs a writable token. A fork PR's token is read-only, so the
@@ -128,7 +60,7 @@ jobs:
     # soldr#5391, #5418, #5601: job-level `inputs.run-janitor` keeps ci.yml
     # PR/merge_group/main runs out of the concurrency group, and Step 1 runs
     # `cache_budget_plan.py --surface ci-pre` in-container as defense-in-depth.
-    if: ${{ !inputs.check-owner-attestation && inputs.run-janitor }}
+    if: ${{ inputs.run-janitor }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
@@ -157,6 +89,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             ci/cache-ownership.json
           sparse-checkout-cone-mode: false
@@ -165,7 +98,6 @@ jobs:
         run: >-
           python3 .github/scripts/cache_budget_plan.py
           --surface ci-pre
-          --check-owner-attestation "${{ inputs.check-owner-attestation }}"
           --run-janitor "${{ inputs.run-janitor }}"
       - name: Sweep reclaimable and evictable cache entries
         if: ${{ steps.plan.outputs.run_cache_janitor == 'true' }}
@@ -185,7 +117,7 @@ jobs:
     # soldr#3342, #5418, #5601: cache-budget.yml passes run-budget=false on
     # post-main-CI workflow_run, and Step 1 runs `cache_budget_plan.py --surface
     # ci-pre` in the same container to compute `require_live_budget` once.
-    if: ${{ !inputs.check-owner-attestation && inputs.run-budget }}
+    if: ${{ inputs.run-budget }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
@@ -213,6 +145,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             ci/cache-ownership.json
           sparse-checkout-cone-mode: false
@@ -221,7 +154,6 @@ jobs:
         run: >-
           python3 .github/scripts/cache_budget_plan.py
           --surface ci-pre
-          --check-owner-attestation "${{ inputs.check-owner-attestation }}"
           --run-janitor "${{ inputs.run-janitor }}"
       - name: Repository Actions cache budget
         if: ${{ steps.plan.outputs.run_cache_budget == 'true' }}

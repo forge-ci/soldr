@@ -24,14 +24,22 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
-import subprocess
+import asyncio
 import sys
 from pathlib import Path
 
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandTransport,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    StdioMode,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     runner_binary_suffix,
 )
@@ -73,6 +81,7 @@ def package_archive(
     driver_dir: Path,
     label: str = "",
     allow_empty: bool = False,
+    transport: AsyncCommandTransport | None = None,
 ) -> Path | None:
     """Archive staged release files and report the resulting compressed size.
 
@@ -87,16 +96,15 @@ def package_archive(
     driver = driver_path(runner_os, driver_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     output = archive_path(version, target, output_dir, label=label)
-    subprocess.run(
-        [
-            str(driver),
-            "archive",
-            "--stage-dir",
-            str(package_dir),
-            "--output",
-            str(output),
-        ],
-        check=True,
+    asyncio.run(
+        AsyncSoldrClient(
+            AsyncSoldrOptions(program=str(driver)), transport=transport
+        ).archive_pack(
+            package_dir,
+            output,
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
     )
     if not output.is_file():
         raise ArchivePackagingError(f"archive command did not create {output}")
@@ -137,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             allow_empty=args.allow_empty,
         )
-    except (ArchivePackagingError, OSError, subprocess.CalledProcessError) as error:
+    except (ArchivePackagingError, OSError, AsyncSoldrError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

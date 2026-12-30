@@ -441,9 +441,6 @@ impl ZthreadsRetryContext {
 
     fn cli_args(&self) -> Vec<String> {
         let mut retry_args = Vec::with_capacity(self.original_cargo_args.len() + 3);
-        if !self.policy.cache_enabled() {
-            retry_args.push(String::from("--no-cache"));
-        }
         if self.policy.trust_inherited_env() {
             retry_args.push(String::from("--trust-inherited-soldr-env"));
         }

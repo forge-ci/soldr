@@ -44,15 +44,13 @@ CI_TEST_DRIVER = "Build ci-test driver"
 CI_CARGO_GUARD = "Prepare CI Cargo guard"
 CI_STAGE_LINT = "1. Lint & Dylint (preflight, Clippy, Dylint)"
 CI_STAGE_COMPILE = "2. Compile test binaries (nextest-compile)"
-CI_STAGE_UNIT = "3. Unit & Guard tests (--lib, guards)"
-CI_STAGE_INTEGRATION = "4. Integration tests (Nextest [profile.ci])"
-CI_STAGE_POLICY = "5. Dependency policy checks (deny, audit, machete)"
-CI_STAGE_SUMMARY = "6. Render test timing & failure summary"
+CI_STAGE_TESTS = "3. All tests (Nextest [profile.ci])"
+CI_STAGE_POLICY = "4. Dependency policy checks (deny, audit, machete)"
+CI_STAGE_SUMMARY = "5. Render test timing & failure summary"
 CI_VALIDATION_STAGES = (
     (CI_STAGE_LINT, "lint", "ci-test-lint.log"),
     (CI_STAGE_COMPILE, "compile", "ci-test-compile.log"),
-    (CI_STAGE_UNIT, "unit-tests", "ci-test-unit.log"),
-    (CI_STAGE_INTEGRATION, "integration-tests", "ci-test-integration.log"),
+    (CI_STAGE_TESTS, "tests", "ci-test-tests.log"),
     (CI_STAGE_POLICY, "policy", "ci-test-policy.log"),
 )
 BROKER_HANDOFF = "Hand off bootstrap broker to source revision"
@@ -321,7 +319,7 @@ def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
         body = _step_body(workflow, step_name)
         assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
         assert "bootstrap_wrapper" not in body
-        if stage_flag in ("unit-tests", "integration-tests"):
+        if stage_flag == "tests":
             assert (
                 f'ci-test --stage {stage_flag} --ci-profile --target "${{{{ inputs.target }}}}"'
                 in body
@@ -331,6 +329,9 @@ def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
                 f'ci-test --stage {stage_flag} --target "${{{{ inputs.target }}}}"'
                 in body
             )
+    assert "ci-test --stage unit-tests" not in workflow
+    assert "ci-test --stage integration-tests" not in workflow
+    assert "SOLDR_VERDICTS" not in _step_body(workflow, CI_STAGE_TESTS)
     assert "nextest run --no-run" not in workflow
     assert "Run library + CLI smoke tests" not in workflow
 
@@ -356,10 +357,10 @@ def test_ci_test_traps_bare_cargo_but_keeps_nested_cargo_on_soldr() -> None:
     assert "CARGO_BUILD_JOBS=" not in guard
     assert "SOLDR_JOBS=" not in guard
 
-    # soldr#5690 (SPD-6): Steps 3 & 4 point CARGO_TARGET_<triple>_RUNNER
+    # soldr#5690 (SPD-6): Step 3 points CARGO_TARGET_<triple>_RUNNER
     # directly at the compiled `soldr-nextest-wrapper` binary when present,
     # eliminating both `/bin/sh` forks (`nextest_wrapper.sh` + `soldr-ci-test-runner`).
-    for step_name in (CI_STAGE_UNIT, CI_STAGE_INTEGRATION):
+    for step_name in (CI_STAGE_TESTS,):
         body = _step_body(workflow, step_name)
         assert (
             'native_wrapper="${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr-nextest-wrapper"'
@@ -776,11 +777,14 @@ def test_skip_attested_lint_input_and_main_only_zccache_trim_contract() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
 
-    # Reusable workflow input + conditional skipping of Step 1 (--stage lint).
+    # Reusable workflow input + conditional skipping of Step 1 (--stage lint)
+    # and Step 4 (--stage policy) when lint was already attested (soldr#5441, #5887).
     assert "skip_attested_lint:" in workflow
     lint_body = _step_body(workflow, CI_STAGE_LINT)
     assert "if: inputs.skip_attested_lint != true" in lint_body
     assert "--skip-attested-lint" not in lint_body
+    policy_body = _step_body(workflow, CI_STAGE_POLICY)
+    assert "if: inputs.skip_attested_lint != true" in policy_body
 
     # ci.yml plumbs ci_plan.py's typed JSON plan into build-linux-x64.
     assert "plan: ${{ steps.plan.outputs.plan }}" in ci
@@ -918,7 +922,7 @@ def test_hosted_lint_uses_installed_driver_and_restores_dylint_seed() -> None:
     ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
     lint_job = ci.split("  lint:\n", 1)[1].split("  signed-lint:\n", 1)[0]
 
-    setup = _step_body(lint_job, "Set up Soldr bootstrap for hosted attestation")
+    setup = _step_body(lint_job, "Install Soldr for lint")
     assert re.search(r"^\s+linker: platform-default\s*$", setup, re.M)
 
     # The hosted fallback uses the installed driver, including untrusted PRs.
@@ -965,7 +969,7 @@ def test_hosted_lint_uses_installed_driver_and_restores_dylint_seed() -> None:
         lint_job.index("Select persistent lint cache domain")
         < lint_job.index("Restore Dylint libraries and analysis trees")
         < lint_job.index("Attach restored Dylint trees to the node cache slot")
-        < lint_job.index("Local gate (lint lane)")
+        < lint_job.index("Rust lint (Clippy, Dylint and Cargo policy)")
     )
 
 
@@ -990,8 +994,7 @@ def test_spd6_six_step_host_validation_and_double_sh_bypass() -> None:
         CI_CARGO_GUARD,
         CI_STAGE_LINT,
         CI_STAGE_COMPILE,
-        CI_STAGE_UNIT,
-        CI_STAGE_INTEGRATION,
+        CI_STAGE_TESTS,
         CI_STAGE_POLICY,
         CI_STAGE_SUMMARY,
         "Upload prescribed host validation output",
@@ -1000,9 +1003,11 @@ def test_spd6_six_step_host_validation_and_double_sh_bypass() -> None:
     assert indices == sorted(indices)
     assert indices == list(range(indices[0], indices[0] + len(expected_sequence)))
 
-    # Step 1 skips cleanly when lint was already attested.
+    # Step 1 and Step 4 skip cleanly when lint was already attested (soldr#5887).
     lint_step = by_name[CI_STAGE_LINT][1]
     assert lint_step.get("if") == "inputs.skip_attested_lint != true"
+    policy_step = by_name[CI_STAGE_POLICY][1]
+    assert policy_step.get("if") == "inputs.skip_attested_lint != true"
 
     # Step 6 renders timing & failure summary even when an earlier stage fails.
     summary_step = by_name[CI_STAGE_SUMMARY][1]

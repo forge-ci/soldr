@@ -27,6 +27,7 @@ Responsibilities:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import re
@@ -44,12 +45,22 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrCacheAction,
+    SoldrCacheActionRequest,
+    SoldrCliRequest,
+    SoldrSessionEndJsonRequest,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 MAX_EXCERPT_CHARS = 400
 SESSION_REPORT_NAME = "session-end.json"
@@ -555,25 +566,19 @@ def _session_diagnostic_json(
 
 
 def capture_session_stats(
-    report_dir: Path,
-    *,
-    soldr_bin: str = "soldr",
+    report_dir: Path, *, soldr_bin: str = "soldr"
 ) -> SessionStatsResult:
     """Run `soldr session-end --json`, persist `session-end.json`, and emit outputs."""
     resolved_dir = report_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
     report_path = resolved_dir / SESSION_REPORT_NAME
-    command = (soldr_bin, "session-end", "--json")
-
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr_bin))
+    request = SoldrSessionEndJsonRequest()
+    command = client.manifest.render(request).argv
     try:
-        proc = run_captured(
-            list(command),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = asyncio.run(client.execute(request, check=False))
         result = parse_session_end_result(proc.returncode, proc.stdout, proc.stderr)
-    except OSError as exc:
+    except (OSError, AsyncSoldrError) as exc:
         result = parse_session_end_result(None, "", str(exc))
 
     if result.raw_json is not None:
@@ -641,23 +646,19 @@ def _command_report_json(report: CommandReport) -> str:
 
 
 def _run_json_command_report(
-    label: str, command: tuple[str, ...], output_path: Path
+    label: str,
+    client: AsyncSoldrClient,
+    request: SoldrCliRequest,
+    output_path: Path,
 ) -> CommandReport:
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    command = client.manifest.render(request).argv
     try:
-        proc = run_captured(
-            list(command),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = asyncio.run(client.execute(request, check=False))
         rc: int | None = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
-    except OSError as exc:
-        rc = None
-        stdout = ""
-        stderr = str(exc)
+        stdout, stderr = proc.stdout, proc.stderr
+    except (OSError, AsyncSoldrError) as exc:
+        rc, stdout, stderr = None, "", str(exc)
 
     stderr_excerpt = sanitize_excerpt(stderr)
     stdout_excerpt = sanitize_excerpt(stdout)
@@ -717,10 +718,12 @@ def run_flush_and_shutdown(
     """Flush and shut down soldr cache, writing canonical reports under `report_dir`."""
     resolved_dir = report_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr_bin))
 
     flush_report = _run_json_command_report(
         f"{wire_value(phase)} soldr cache flush",
-        (soldr_bin, "cache", "flush", "--json"),
+        client,
+        SoldrCacheActionRequest(action=SoldrCacheAction.FLUSH, json_output=True),
         resolved_dir / FLUSH_REPORT_NAME,
     )
     if flush_report.status is CacheCloseStatus.FAILED:
@@ -728,13 +731,11 @@ def run_flush_and_shutdown(
 
     shutdown_report = _run_json_command_report(
         f"{wire_value(phase)} soldr cache shutdown",
-        (
-            soldr_bin,
-            "cache",
-            "shutdown",
-            "--shutdown-timeout-seconds",
-            str(shutdown_timeout_seconds),
-            "--json",
+        client,
+        SoldrCacheActionRequest(
+            action=SoldrCacheAction.SHUTDOWN,
+            shutdown_timeout_seconds=shutdown_timeout_seconds,
+            json_output=True,
         ),
         resolved_dir / SHUTDOWN_REPORT_NAME,
     )

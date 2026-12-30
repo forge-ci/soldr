@@ -9,7 +9,6 @@
 //! `read_explicit_target_override` / `detect_runtime_rustc_triple` without
 //! re-exposing the helpers crate-wide.
 
-use crate::core::CommandEnvExt as _;
 use crate::platform::sync::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -204,12 +203,12 @@ impl ImplicitToolchainHomes {
         )
     }
 
-    fn apply_to_command(&self, command: &mut Command) {
+    fn apply_to_env<C: crate::core::CommandEnvExt>(&self, target: &mut C) {
         if let Some(cargo_home) = &self.cargo_home {
-            command.env_key(crate::core::EnvKey::CargoHome, cargo_home);
+            target.env_key(crate::core::EnvKey::CargoHome, cargo_home);
         }
         if let Some(rustup_home) = &self.rustup_home {
-            command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
+            target.env_key(crate::core::EnvKey::RustupHome, rustup_home);
         }
     }
 }
@@ -237,10 +236,11 @@ impl RuntimeResolveEnv {
         }
     }
 
-    fn apply_overrides(&self, command: &mut Command) {
+    fn to_env_overlay(&self) -> Option<crate::core::tools::ToolEnvOverlay> {
         if !self.apply_to_children {
-            return;
+            return None;
         }
+        let mut overlay = crate::core::tools::ToolEnvOverlay::new();
         for (key, value) in [
             (crate::core::EnvKey::Path, self.path.as_deref()),
             (crate::core::EnvKey::CargoHome, self.cargo_home.as_deref()),
@@ -252,13 +252,14 @@ impl RuntimeResolveEnv {
         ] {
             match value {
                 Some(v) => {
-                    command.env_key(key, v);
+                    overlay.set_key(key, v);
                 }
                 None => {
-                    command.env_remove_key(key);
+                    overlay.remove_key(key);
                 }
             }
         }
+        Some(overlay)
     }
 }
 
@@ -363,13 +364,19 @@ fn find_executable_in_dir(dir: &Path, tool: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn apply_implicit_toolchain_homes(command: &mut Command, start_dir: Option<&Path>) {
-    ImplicitToolchainHomes::detect(start_dir).apply_to_command(command);
+pub fn apply_implicit_toolchain_homes<C: crate::core::CommandEnvExt>(
+    command: &mut C,
+    start_dir: Option<&Path>,
+) {
+    ImplicitToolchainHomes::detect(start_dir).apply_to_env(command);
 }
 
 /// Apply only the implicit Rustup home for a caller that selects Cargo's
 /// home separately.
-pub fn apply_implicit_rustup_home(command: &mut Command, start_dir: Option<&Path>) {
+pub fn apply_implicit_rustup_home<C: crate::core::CommandEnvExt>(
+    command: &mut C,
+    start_dir: Option<&Path>,
+) {
     if let Some(home) = implicit_rustup_home(
         start_dir,
         super::toolchain_homes::ToolchainEnv::from_process()
@@ -475,24 +482,22 @@ fn detect_runtime_rustc_triple_in(
     // soldr#4931: `--print host-tuple` (stable since Rust 1.84) replaces the
     // non-existent `--print target-triple` request that every real rustc
     // rejected while wasting ~40 ms per call.
-    let mut command =
+    let timeout = super::command_output_timeout();
+    let overlay = env.to_env_overlay();
+    let client =
         crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
             executable: crate::core::tools::rustc::RustcExecutable::Path(&rustc),
             working_dir: start_dir,
             homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir },
-            deadline: crate::core::tools::rustc::RustcDeadline::Custom(
-                super::command_output_timeout(),
-            ),
-        })
-        .render_request(crate::core::tools::rustc::Request::PrintHostTuple);
-    env.apply_overrides(&mut command);
-    let result = crate::core::command_output_with_timeout(&mut command, "rustc --print host-tuple")
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            let triple = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (!triple.is_empty()).then_some(triple)
+            env_overlay: overlay.as_ref(),
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(timeout),
         });
+    let result = super::sync_tool_bridge::drive_sync_tool(
+        client.host_tuple(),
+        timeout + std::time::Duration::from_secs(5),
+    )
+    .ok()
+    .and_then(Result::ok);
 
     if let Some(key) = cache_key {
         let mut guard = runtime_host_tuple_cache().lock();
@@ -526,28 +531,25 @@ fn resolve_runtime_rustc_in(start_dir: Option<&Path>, env: &RuntimeResolveEnv) -
         None if env.apply_to_children => return None,
         None => crate::core::tools::rustup::RustupExecutable::Ambient,
     };
-    let mut rustup = crate::core::tools::rustup::Rustup::with_options(
+    let timeout = super::command_output_timeout();
+    let overlay = env.to_env_overlay();
+    let rustup = crate::core::tools::rustup::Rustup::with_options(
         crate::core::tools::rustup::RustupOptions {
             executable,
             homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir },
+            env_overlay: overlay.as_ref(),
             working_dir: start_dir,
-            deadline: crate::core::tools::rustup::RustupDeadline::Custom(
-                super::command_output_timeout(),
-            ),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
         },
+    );
+    let found = super::sync_tool_bridge::drive_sync_tool(
+        rustup.which(crate::core::tools::rustup::ToolchainTool::RUSTC, None),
+        timeout + std::time::Duration::from_secs(5),
     )
-    .render_request(crate::core::tools::rustup::Request::Which {
-        tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
-        toolchain: None,
-    });
-    env.apply_overrides(&mut rustup);
-    let output =
-        crate::core::command_output_with_timeout(&mut rustup, "rustup which rustc").ok()?;
-    if output.status.success() {
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(PathBuf::from(path));
-        }
+    .ok()?
+    .ok()?;
+    if let Some(path) = found {
+        return Some(path);
     }
 
     Some(PathBuf::from("rustc"))

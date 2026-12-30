@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from conftest import load_script_module
 
@@ -52,7 +53,11 @@ def test_zero_sized_asset_is_rejected() -> None:
 
 
 def test_main_reports_fixture_result(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(verify, "fetch_release", lambda _tag, _repo: complete_release())
+    monkeypatch.setattr(
+        verify,
+        "fetch_release",
+        AsyncMock(side_effect=lambda _tag, _repo: complete_release()),
+    )
     assert verify.main(["--version", "0.9.2", "--repo", "example/soldr"]) == 0
     assert "v0.9.2 has 19 expected assets" in capsys.readouterr().out
 

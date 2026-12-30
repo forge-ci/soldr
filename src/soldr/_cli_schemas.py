@@ -42,6 +42,7 @@ class CiStageGroup(Enum):
     COMPILE = "compile"
     UNIT_TESTS = "unit-tests"
     INTEGRATION_TESTS = "integration-tests"
+    TESTS = "tests"
     POLICY = "policy"
 
 

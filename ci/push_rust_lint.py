@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import os
 import re
@@ -29,9 +30,16 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
         sys.path.insert(0, str(_p))
 
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
     Revision,
+    SoldrCargoBuild,
+    SoldrPrepareRequest,
+    SoldrVersionRequest,
+    StdioMode,
 )
 from crate_graph import (  # noqa: E402  # pylint: disable=wrong-import-position
     BaseRefConfig,
@@ -46,11 +54,12 @@ from cross_dylint import (  # noqa: E402  # pylint: disable=wrong-import-positio
 from lint_bootstrap_retention import (  # noqa: E402  # pylint: disable=wrong-import-position
     use_bootstrap_root,
 )
-from local_gate import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     CanonicalHostTarget,
+    LintTool,
+    changes_require_source_soldr,
+    lint_command,
+    tool_wire,
 )
 from push_rust_lint_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     canonical_host_target_mode as _canonical_host_target_mode,
@@ -73,49 +82,6 @@ class SoldrVersion:
 MIN_BATCH_PREP_VERSION = SoldrVersion(0, 9, 67)
 _SOLDR_VERSION_RE = re.compile(r"\bsoldr\s+(\d+)\.(\d+)\.(\d+)(?![0-9])")
 
-# Paths that implement or govern target-scoped batch preparation and lint
-# dispatch. When a branch touches none of these and the installed `soldr`
-# meets MIN_BATCH_PREP_VERSION, push_rust_lint reuses the installed `soldr`
-# and ambient shared ~/.soldr cache instead of building ci-bootstrap (soldr#5022).
-_SOURCE_SOLDR_PATH_PREFIXES = (
-    "crates/soldr-cli-build/",
-    "crates/soldr-cli/src/blessed_build/",
-    "crates/soldr-cli/src/cargo_front_door/",
-    "crates/soldr-cli/src/target_lifecycle/",
-)
-_SOURCE_SOLDR_EXACT_PATHS = frozenset(
-    {
-        "crates/soldr-cli/src/blessed_build.rs",
-        "crates/soldr-cli/src/blessed_build_crt.rs",
-        "crates/soldr-cli/src/blessed_build_xwin.rs",
-        "crates/soldr-cli/src/cli_dispatch.rs",
-        "crates/soldr-cli/src/lint_attest.rs",
-        "crates/soldr-cli/src/lint_attest_plan.rs",
-        "crates/soldr-cli/src/lint_cmd.rs",
-        "crates/soldr-cli/src/lint_cmd_strategy.rs",
-        "crates/soldr-cli/src/lint_memory.rs",
-        "crates/soldr-cli/src/lint_steps.rs",
-        "crates/soldr-cli/src/lint_steps_parallel.rs",
-        "crates/soldr-cli/src/prepare_cmd.rs",
-        "crates/soldr-cli/src/prepare_github_env.rs",
-        "crates/soldr-cli/src/soldr_main_commands.rs",
-        "crates/soldr-cli/src/soldr_main_dispatch.rs",
-        "crates/soldr-cli/src/soldr_main_external.rs",
-        "crates/soldr-cli/src/target_alias.rs",
-        "crates/soldr-cli/src/target_lifecycle.rs",
-        "crates/soldr-core/src/cargo_args.rs",
-        "crates/soldr-core/src/core/env_family.rs",
-        "crates/soldr-core/src/core/env_keys.rs",
-    }
-)
-
-
-class LintTool(Enum):
-    """Rust lint tool dispatched by `ci/push_rust_lint.py`."""
-
-    CLIPPY = "clippy"
-    DYLINT = "dylint"
-
 
 class RustLintScope(Enum):
     """Typed Rust lint scope forwarded from `CiPlan` (GEN-043g)."""
@@ -134,11 +100,6 @@ def parse_rust_lint_scope(raw: str) -> RustLintScope | None:
         if member.value == cleaned:
             return member
     raise ValueError(f"unknown rust lint scope: {raw!r}")
-
-
-# stringly: edge
-def _tool_wire(tool: LintTool) -> str:
-    return tool.value
 
 
 class TargetSelection(Enum):
@@ -325,115 +286,47 @@ def dylint_scope(
     return ws_scope
 
 
-def _clippy_commands(
+def _target_checks(
+    tool: LintTool,
     host: str,
-    cross: tuple[str, ...],
+    host_scope: CargoScope,
+    explicit_host_target: bool,
+    cross: dict[str, CargoScope],
     linux: tuple[str, ...],
-    *,
-    full: bool,
-    changed: list[str] | None,
-    explicit_host_target: bool = False,
 ) -> Iterator[RustLintCheck]:
-    deny_warnings = ("--", "-D", "warnings")
-    clippy = ("soldr", "cargo", _tool_wire(LintTool.CLIPPY))
-    host_target_flags: tuple[str, ...] = (
-        ("--target", host) if explicit_host_target else ()
-    )
+    flags = (host,) if explicit_host_target else ()
     yield RustLintCheck(
-        LintTool.CLIPPY,
+        tool,
         host,
-        (
-            *clippy,
-            *ALL_TARGETS_SCOPE.to_cargo_args(),
-            *host_target_flags,
-            *deny_warnings,
-        ),
-        scope=ALL_TARGETS_SCOPE,
+        lint_command(tool, host_scope.to_cargo_args(), flags, host=True),
+        scope=host_scope,
     )
-    # Linux targets batch only with targets that share their Clippy scope.
+    # Only group Linux checks with identical package and target scopes.
     groups: dict[CargoScope, list[str]] = {}
     for target in linux:
-        groups.setdefault(clippy_scope(target, host, full, changed), []).append(target)
+        groups.setdefault(cross[target], []).append(target)
     batched: set[str] = set()
     for scope, members in groups.items():
-        if len(members) > 1:
-            # Start the shared DAG alongside the host and scalar checks.
-            batch_flags = tuple(arg for t in members for arg in ("--target", t))
-            yield RustLintCheck(
-                LintTool.CLIPPY,
-                scope.batch_name(),
-                (*clippy, *scope.to_cargo_args(), *batch_flags, *deny_warnings),
-                tuple(members),
-                scope=scope,
-            )
-            batched.update(members)
-    for target in cross:
+        if len(members) < 2:
+            continue
+        name = scope.batch_name()
+        if tool is LintTool.DYLINT and scope == host_scope:
+            name = "linux-batch"
+        targets = tuple(members)
+        yield RustLintCheck(
+            tool,
+            name,
+            lint_command(tool, scope.to_cargo_args(), targets),
+            targets,
+            scope=scope,
+        )
+        batched.update(members)
+    for target, scope in cross.items():
         if target not in batched:
-            scope = clippy_scope(target, host, full, changed)
             yield RustLintCheck(
-                LintTool.CLIPPY,
+                tool,
                 target,
-                (*clippy, *scope.to_cargo_args(), "--target", target, *deny_warnings),
-                scope=scope,
-            )
-
-
-def _dylint_commands(
-    host: str,
-    cross: tuple[str, ...],
-    linux: tuple[str, ...],
-    *,
-    full: bool,
-    changed: list[str] | None,
-    explicit_host_target: bool = False,
-) -> Iterator[RustLintCheck]:
-    dylint_prefix = ("soldr", "cargo", _tool_wire(LintTool.DYLINT), "--all", "--")
-    dylint_flags = dylint_target_flags()
-    dylint_workspace_scope = (
-        ALL_TARGETS_SCOPE if "--all-targets" in dylint_flags else LIB_BINS_SCOPE
-    )
-    host_target_flags: tuple[str, ...] = (
-        ("--target", host) if explicit_host_target else ()
-    )
-    yield RustLintCheck(
-        LintTool.DYLINT,
-        host,
-        (*dylint_prefix, *dylint_workspace_scope.to_cargo_args(), *host_target_flags),
-        scope=dylint_workspace_scope,
-    )
-    # soldr#4779, #5122: Linux cross-target Dylint batches by scope so shared
-    # proc-macros and build scripts compile once per scope group.
-    dylint_groups: dict[CargoScope, list[str]] = {}
-    for target in linux:
-        dylint_groups.setdefault(
-            dylint_scope(target, host, full, changed, dylint_workspace_scope), []
-        ).append(target)
-    dylint_batched: set[str] = set()
-    for scope, members in dylint_groups.items():
-        if len(members) > 1:
-            batch_flags = tuple(
-                arg for target in members for arg in ("--target", target)
-            )
-            name = (
-                "linux-batch"
-                if scope == dylint_workspace_scope
-                else "linux-batch-platform"
-            )
-            yield RustLintCheck(
-                LintTool.DYLINT,
-                name,
-                (*dylint_prefix, *scope.to_cargo_args(), *batch_flags),
-                tuple(members),
-                scope=scope,
-            )
-            dylint_batched.update(members)
-    for target in cross:
-        if target not in dylint_batched:
-            scope = dylint_scope(target, host, full, changed, dylint_workspace_scope)
-            yield RustLintCheck(
-                LintTool.DYLINT,
-                target,
-                (*dylint_prefix, *scope.to_cargo_args(), "--target", target),
+                lint_command(tool, scope.to_cargo_args(), (target,)),
                 scope=scope,
             )
 
@@ -458,21 +351,26 @@ def rust_lint_commands(
         if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
         and target in LINUX_BATCHABLE
     )
-    yield from _clippy_commands(
+    yield from _target_checks(
+        LintTool.CLIPPY,
         host,
-        cross,
+        ALL_TARGETS_SCOPE,
+        explicit_host_target,
+        {t: clippy_scope(t, host, full, changed) for t in cross},
         linux,
-        full=full,
-        changed=changed,
-        explicit_host_target=explicit_host_target,
     )
-    yield from _dylint_commands(
+    workspace = (
+        ALL_TARGETS_SCOPE
+        if "--all-targets" in dylint_target_flags()
+        else LIB_BINS_SCOPE
+    )
+    yield from _target_checks(
+        LintTool.DYLINT,
         host,
-        cross,
+        workspace,
+        explicit_host_target,
+        {t: dylint_scope(t, host, full, changed, workspace) for t in cross},
         linux,
-        full=full,
-        changed=changed,
-        explicit_host_target=explicit_host_target,
     )
 
 
@@ -575,7 +473,7 @@ def vendored_zccache_dylint_check(
         (
             "soldr",
             "cargo",
-            _tool_wire(LintTool.DYLINT),
+            tool_wire(LintTool.DYLINT),
             "--path",
             "dylints/soldr_dylints",
             "--manifest-path",
@@ -829,9 +727,7 @@ def check_env_overrides(
     _ = (workers, has_explicit_build_jobs)
     target_dir = (
         str(
-            base_target_dir
-            / "lint-targets"
-            / f"{_tool_wire(check.tool)}-{check.target}"
+            base_target_dir / "lint-targets" / f"{tool_wire(check.tool)}-{check.target}"
         )
         if check.target != host
         else None
@@ -1043,7 +939,7 @@ def _execute_check(
 ) -> RustLintResult:
     if cancel.is_set():
         return RustLintResult(check, 0, 0.0, "")
-    tool_name = _tool_wire(check.tool)
+    tool_name = tool_wire(check.tool)
     with print_lock:
         print(f"{tool_name} {check.target}: starting", flush=True)
     start = time.monotonic()
@@ -1138,9 +1034,15 @@ _PREPARE_SOLDR_BIN = "soldr"
 
 def _prepare_target(target: str, print_lock: threading.Lock) -> int:
     try:
-        result = run_captured([_PREPARE_SOLDR_BIN, "prepare", "--target", target])
-        status, output = result.returncode, result.output
-    except OSError as error:
+        res = asyncio.run(
+            AsyncSoldrClient(AsyncSoldrOptions(program=_PREPARE_SOLDR_BIN)).prepare(
+                SoldrPrepareRequest(target=target),
+                stdio_mode=StdioMode.MERGE_STDERR,
+                check=False,
+            )
+        )
+        status, output = res.returncode, res.stdout
+    except (OSError, AsyncSoldrError) as error:
         status, output = 1, str(error)
     if status:
         with print_lock:
@@ -1187,7 +1089,7 @@ def _drain_ready_checks(
             first_failure = first_failure or failed_status
             with print_lock:
                 print(
-                    f"{_tool_wire(item.check.tool)} {item.check.target}: SDK preparation failed",
+                    f"{tool_wire(item.check.tool)} {item.check.target}: SDK preparation failed",
                     flush=True,
                 )
         elif not cancel.is_set():
@@ -1291,34 +1193,19 @@ class SourceSoldrInput:
     hosted_source_soldr: bool = False
 
 
-def installed_soldr_version() -> SoldrVersion | None:
+async def installed_soldr_version() -> SoldrVersion | None:
     """Query `soldr --version` and parse the installed version, or None."""
     try:
-        result = run_captured(["soldr", "--version"])
-    except OSError:
+        res = await AsyncSoldrClient().execute(SoldrVersionRequest(), check=False)
+    except (OSError, AsyncSoldrError):
         return None
-    if result.returncode != 0:
-        return None
-    return parse_soldr_version(result.output)
+    return parse_soldr_version(res.stdout) if res.returncode == 0 else None
 
 
-def installed_soldr_supports_batch_prep() -> bool:
+async def installed_soldr_supports_batch_prep() -> bool:
     """True when the installed `soldr` supports target-scoped batch Clippy prep."""
-    version = installed_soldr_version()
+    version = await installed_soldr_version()
     return version is not None and version >= MIN_BATCH_PREP_VERSION
-
-
-def changes_require_source_soldr(changed: list[str] | None) -> bool:
-    """True unless the diff proves no batch-prep/lint-dispatch code changed."""
-    if changed is None:
-        return True
-    for path in changed:
-        normalized = path.replace("\\", "/")
-        if normalized in _SOURCE_SOLDR_EXACT_PATHS or normalized.startswith(
-            _SOURCE_SOLDR_PATH_PREFIXES
-        ):
-            return True
-    return False
 
 
 def should_build_source_soldr(inp: SourceSoldrInput) -> bool:
@@ -1332,7 +1219,7 @@ def should_build_source_soldr(inp: SourceSoldrInput) -> bool:
     return changes_require_source_soldr(list(inp.changed_paths))
 
 
-def needs_source_soldr(
+async def needs_source_soldr(
     checks: tuple[RustLintCheck, ...],
     changed: list[str] | None,
 ) -> bool:
@@ -1341,7 +1228,7 @@ def needs_source_soldr(
     if not has_batched:
         return False
     installed_version = (
-        MIN_BATCH_PREP_VERSION if installed_soldr_supports_batch_prep() else None
+        MIN_BATCH_PREP_VERSION if await installed_soldr_supports_batch_prep() else None
     )
     return should_build_source_soldr(
         SourceSoldrInput(
@@ -1353,11 +1240,13 @@ def needs_source_soldr(
     )
 
 
-def _git_common_dir(repo_root: Path) -> Path | None:
+async def _git_common_dir_async(repo_root: Path) -> Path | None:
     """Resolve the canonical git common-dir shared across linked worktrees."""
     try:
-        resolved = GitClient.for_attestation(repo_root).git_common_dir(absolute=False)
-    except OSError:
+        resolved = await AsyncGitClient.for_attestation(repo_root).git_common_dir(
+            absolute=False
+        )
+    except (AsyncGitError, OSError):
         return None
     return resolved if resolved is not None and resolved.is_dir() else None
 
@@ -1381,7 +1270,7 @@ def _bootstrap_cache_base(env: Mapping[str, str]) -> Path:
     return Path.home() / ".cache"
 
 
-def isolated_cache_root(
+async def isolated_cache_root_async(
     env: Mapping[str, str],
     base_target_dir: Path,
     repo_root: Path = ROOT,
@@ -1394,7 +1283,7 @@ def isolated_cache_root(
     """
     if env.get("SOLDR_CACHE_DIR", "").strip():
         return None
-    common_dir = _git_common_dir(repo_root)
+    common_dir = await _git_common_dir_async(repo_root)
     if common_dir is not None:
         key = os.path.normcase(str(common_dir)).encode("utf-8")
         digest = hashlib.sha256(key).hexdigest()[:16]
@@ -1402,26 +1291,29 @@ def isolated_cache_root(
     return base_target_dir / "lint-targets" / "soldr-root"
 
 
-def _source_soldr(host: str, target_dir: Path) -> Path:
+def isolated_cache_root(
+    env: Mapping[str, str],
+    base_target_dir: Path,
+    repo_root: Path = ROOT,
+) -> Path | None:
+    return asyncio.run(isolated_cache_root_async(env, base_target_dir, repo_root))
+
+
+async def _source_soldr(host: str, target_dir: Path) -> Path:
     # A published Soldr may predate target-scoped preparation for batches.
-    subprocess.run(
-        [
-            "soldr",
-            "cargo",
-            "build",
-            "--locked",
-            "-p",
-            "soldr-cli",
-            "--bin",
-            "soldr",
-            "--profile",
-            "ci-bootstrap",
-            "--target",
-            host,
-            "--target-dir",
-            str(target_dir),
-        ],
-        check=True,
+    (
+        await AsyncSoldrClient().cargo(
+            SoldrCargoBuild(
+                locked=True,
+                packages=("soldr-cli",),
+                bins=("soldr",),
+                profile="ci-bootstrap",
+                target=host,
+                target_dir=target_dir,
+            ),
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
     )
     return target_dir / host / "ci-bootstrap" / "soldr"
 
@@ -1469,7 +1361,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_effective_base_ref(explicit: str | None) -> str | None:
+async def _resolve_effective_base_ref_async(explicit: str | None) -> str | None:
     cleaned = explicit.strip() if explicit else ""
     if cleaned:
         return cleaned
@@ -1477,41 +1369,38 @@ def _resolve_effective_base_ref(explicit: str | None) -> str | None:
         _env.flag(EnvKey.SOLDR_SIGNED_MAIN_LINT)
         and not _env.get(EnvKey.BASE_SHA, "").strip()
     ):
-        if before := resolve_push_before_sha(ROOT):
+        if before := await resolve_push_before_sha(ROOT):
             return before
         try:
-            return GitClient.for_attestation(ROOT).rev_parse(Revision("HEAD^"))
-        except (GitError, OSError):
+            return await AsyncGitClient.for_attestation(ROOT).rev_parse(
+                Revision("HEAD^")
+            )
+        except (AsyncGitError, OSError):
             return None
     return None
 
 
-def _resolve_changed_paths(root: Path, base_ref: str | None) -> list[str] | None:
+async def _resolve_changed_paths_async(
+    root: Path, base_ref: str | None
+) -> list[str] | None:
     if base_ref is not None:
         cfg = replace(BaseRefConfig.from_env(), explicit_base=base_ref)
-        return changed_paths(root, config=cfg)
-    return changed_paths(root)
+        return await changed_paths(root, config=cfg)
+    return await changed_paths(root)
 
 
-def run_rust_lint(argv: list[str] | None = None) -> int:
+async def run_rust_lint_async(argv: list[str] | None = None) -> int:
     parsed = _build_parser().parse_args(argv if argv is not None else [])
-    base_ref = _resolve_effective_base_ref(cast(str | None, parsed.base_ref))
+    base_ref = await _resolve_effective_base_ref_async(
+        cast(str | None, parsed.base_ref)
+    )
     lint_scope = parse_rust_lint_scope(cast(str, parsed.rust_lint_scope))
     vendored_only = cast(bool, parsed.vendored_zccache)
     targets = _declared_targets(Path("Cargo.toml"))
-    host_info = run_captured(["soldr", "rustc", "-vV"])
-    if host_info.returncode:
-        raise ValueError(host_info.output.strip())
-    host = next(
-        (
-            line[6:]
-            for line in host_info.output.splitlines()
-            if line.startswith("host: ")
-        ),
-        "",
-    )
-    if not host:
-        raise ValueError("Soldr rustc did not report a host target")
+    try:
+        host = (await AsyncSoldrClient().rustc_verbose_version()).host
+    except AsyncSoldrError as exc:
+        raise ValueError(str(exc)) from exc
     if vendored_only:
         check = vendored_zccache_dylint_check(ROOT, None, force=True)
         if check is None:
@@ -1521,7 +1410,7 @@ def run_rust_lint(argv: list[str] | None = None) -> int:
             )
             return 0
         return _run_checks((check,), host)
-    changed = _resolve_changed_paths(ROOT, base_ref)
+    changed = await _resolve_changed_paths_async(ROOT, base_ref)
     if base_ref is not None:
         changed_count = "unknown" if changed is None else str(len(changed))
         print(
@@ -1550,26 +1439,32 @@ def run_rust_lint(argv: list[str] | None = None) -> int:
     # Hosted lint already built and handed off to the checkout executable.
     # A second build profile would introduce another daemon image on the same
     # job cache root, which has a single owner across daemon generations.
-    if not hosted_source_soldr() and needs_source_soldr(checks, changed):
-        source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
+    if not hosted_source_soldr() and await needs_source_soldr(checks, changed):
+        source = await _source_soldr(
+            host, base_target_dir / "lint-targets" / "bootstrap"
+        )
         soldr_bin = str(source)
         _PREPARE_SOLDR_BIN = soldr_bin  # pyright: ignore[reportConstantRedefinition]
-        # soldr#4757 / soldr#5022: the source-built soldr must never claim the
-        # user's ~/.soldr (one daemon owns a root at a time; a different build
-        # there locks out installed soldr builds mid-build). Share one
-        # common-dir-keyed bootstrap root across sibling worktrees unless the
-        # caller chose SOLDR_CACHE_DIR, and never stop the ambient daemon/broker.
-        isolated = isolated_cache_root(_env.snapshot(), base_target_dir, ROOT)
+        # Isolate source-built images from the ambient daemon (soldr#4757 / #5022).
+        isolated = await isolated_cache_root_async(
+            _env.snapshot(), base_target_dir, ROOT
+        )
         if isolated is not None:
             isolated.mkdir(parents=True, exist_ok=True)
             # soldr#5167: hold the root for the run and prune stale siblings.
-            cache_root_use = use_bootstrap_root(isolated, _git_common_dir(ROOT))
+            cache_root_use = use_bootstrap_root(
+                isolated, await _git_common_dir_async(ROOT)
+            )
             _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(isolated))
         checks = tuple(
             replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
         )
     with cache_root_use:
         return _run_checks(checks, host)
+
+
+def run_rust_lint(argv: list[str] | None = None) -> int:
+    return asyncio.run(run_rust_lint_async(argv))
 
 
 if __name__ == "__main__":

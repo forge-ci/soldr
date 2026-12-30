@@ -52,6 +52,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -90,6 +91,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

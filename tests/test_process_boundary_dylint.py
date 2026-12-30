@@ -92,8 +92,8 @@ def test_dylint_runtime_environment_uses_one_platform_facade() -> None:
     source = (ROOT / "crates" / "soldr-cli" / "src" / "dylint_driver.rs").read_text(
         encoding="utf-8"
     )
-    assert source.count("fn apply_driver_runtime_environment(") == 1
-    assert source.count("fn apply_driver_runtime_environment_impl(") == 1
+    assert source.count("fn driver_runtime_env(") == 1
+    assert "runtime_env: Some(runtime_env)" in source
     assert source.count("#[cfg(") == source.count("#[cfg(test)]")
     for host in ("HostOs::Windows", "HostOs::Linux", "HostOs::MacOs"):
         assert host in source

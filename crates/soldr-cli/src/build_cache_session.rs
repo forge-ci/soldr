@@ -10,8 +10,6 @@
 //! by Soldr and hosted in-process by `soldr-daemon` — so what survives here
 //! is the session carrier plus two output formatters.
 
-use std::process::Output;
-
 #[cfg(test)]
 pub(crate) const ANALYZE_NOTE_LIMIT: usize = 1000;
 
@@ -46,17 +44,6 @@ pub(crate) struct BuildCacheSession {
     /// soldr#5211: units cargo reported up to date; unset when unknown.
     pub(crate) fresh_units: std::sync::OnceLock<u64>,
     pub(crate) session_stats_path: std::path::PathBuf,
-}
-
-/// Render a failed child process's stderr, falling back to its exit status
-/// when it wrote nothing.
-pub(crate) fn command_stderr(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if stderr.is_empty() {
-        format!("exit status {}", output.status)
-    } else {
-        stderr
-    }
 }
 
 /// Collapse captured process output into a single-line note, truncated to

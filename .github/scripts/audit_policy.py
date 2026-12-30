@@ -31,9 +31,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import subprocess
+import asyncio
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from enum import Enum
 from pathlib import Path
 
@@ -43,16 +43,21 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
     DiffHead,
-    GitClient,
-    GitError,
     Revision,
+    SoldrCargoAudit,
+    SoldrCargoRequest,
+    StdioMode,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-AUDIT_COMMAND = ("soldr", "cargo", "audit")
+AUDIT_COMMAND = AsyncSoldrManifest().render(SoldrCargoRequest(SoldrCargoAudit())).argv
 
 
 def is_dependency_manifest(path: str) -> bool:
@@ -60,18 +65,18 @@ def is_dependency_manifest(path: str) -> bool:
     return name in ("Cargo.lock", "Cargo.toml")
 
 
-def changed_paths(base_ref: str) -> list[str] | None:
+async def changed_paths(base_ref: str) -> list[str] | None:
     """Paths changed since the merge base with `base_ref`, or None on error."""
-    git = GitClient(Path.cwd())
+    git = AsyncGitClient(Path.cwd())
     try:
-        merge_base = git.merge_base(Revision(base_ref), Revision("HEAD"))
-        paths = git.diff_paths(
+        merge_base = await git.merge_base(Revision(base_ref), Revision("HEAD"))
+        paths = await git.diff_paths(
             Revision(merge_base.value),
             DiffHead(),
             nul_terminated=True,
             no_renames=True,
         )
-    except (GitError, ValueError) as exc:
+    except (AsyncGitError, ValueError) as exc:
         print(f"audit policy: cannot diff against {base_ref}: {exc}", file=sys.stderr)
         return None
     return list(paths)
@@ -117,25 +122,41 @@ def render_non_blocking_warning(*, github_actions: bool) -> str:
     return f"audit policy: warning: {NON_BLOCKING_WARNING_BODY}"
 
 
-def run_audit() -> int:
-    return subprocess.run(AUDIT_COMMAND, check=False).returncode
+async def run_audit() -> int:
+    result = await AsyncSoldrClient().cargo(
+        SoldrCargoAudit(), stdio_mode=StdioMode.INHERIT, check=False
+    )
+    return result.returncode
 
 
-def main(
+# stringly: edge
+def _is_non_pr_event(event: str | None) -> bool:
+    return bool(event) and event != "pull_request"
+
+
+async def _main_async(
     argv: list[str] | None = None,
     *,
-    audit: Callable[[], int] = run_audit,
-    diff: Callable[[str], list[str] | None] = changed_paths,
+    audit: Callable[[], Awaitable[int]] = run_audit,
+    diff: Callable[
+        [str], Awaitable[list[str] | None] | list[str] | None
+    ] = changed_paths,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-ref", default="origin/main")
     args = parser.parse_args(argv)
 
-    code = audit()
+    code = await audit()
     if code == 0:
         return 0
     event = _env.get(EnvKey.GITHUB_EVENT_NAME) or None
-    changed = None if event and event != "pull_request" else diff(args.base_ref)
+    if _is_non_pr_event(event):
+        changed = None
+    else:
+        raw_changed = diff(args.base_ref)
+        changed = (
+            await raw_changed if isinstance(raw_changed, Awaitable) else raw_changed
+        )
     if finding_blocks(event, changed):
         return code
     print(
@@ -145,6 +166,17 @@ def main(
         file=sys.stderr,
     )
     return 0
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    audit: Callable[[], Awaitable[int]] = run_audit,
+    diff: Callable[
+        [str], Awaitable[list[str] | None] | list[str] | None
+    ] = changed_paths,
+) -> int:
+    return asyncio.run(_main_async(argv, audit=audit, diff=diff))
 
 
 if __name__ == "__main__":

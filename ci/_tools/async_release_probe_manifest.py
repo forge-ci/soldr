@@ -1,11 +1,13 @@
-"""Release probe invocation manifest (#5663, #5511, #5524).
+"""Pure async release-probe invocation manifest (soldr#5723, #5663, #5548).
 
 Sole renderer of argv for release verification probes:
 - isolated distribution version verification (``_release_probe_worker.py``)
 - isolated wheel module import verification (``_release_probe_worker.py``)
 - Windows PE Authenticode signature verification (``authenticode_status.ps1``)
 
-Never assembles ``python -c`` or ``powershell -Command`` code strings.
+Performs zero filesystem ``.resolve()`` calls and zero subprocess I/O; binary
+canonicalization for Authenticode probes is deferred via
+``deferred_canonical_path`` into ``_async_transport.py``.
 """
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
@@ -13,23 +15,28 @@ Never assembles ``python -c`` or ``powershell -Command`` code strings.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NoReturn
+from typing import assert_never
 
-from ._transport import InvocationPlan, ToolId
+from soldr._env import EnvMap
 
-_TOOLS_DIR = Path(__file__).resolve().parent
+from ._async_transport import (
+    AsyncCommandPolicy,
+    AsyncInvocationPlan,
+    AsyncToolId,
+    CancellationToken,
+    OutputLimits,
+    StdioMode,
+)
+
+_TOOLS_DIR = Path(__file__).parent
 WORKER_SCRIPT: Path = _TOOLS_DIR / "_release_probe_worker.py"
 AUTHENTICODE_SCRIPT: Path = _TOOLS_DIR / "authenticode_status.ps1"
 
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CONTROL_WS_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 _NUL_NL_RE = re.compile(r"[\x00\r\n]")
-
-
-def _unreachable(value: NoReturn) -> NoReturn:
-    raise AssertionError(f"unhandled release probe request: {value!r}")
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,15 @@ class ProbeBinaryPath:
 
 
 @dataclass(frozen=True)
+class AsyncReleaseProbeOptions:
+    """Immutable execution policy defaults for ``AsyncReleaseProbeManifest``."""
+
+    output_limits: OutputLimits = field(default_factory=OutputLimits)
+    cancellation: CancellationToken | None = None
+    base_env: EnvMap | None = None
+
+
+@dataclass(frozen=True)
 class CheckDistVersionRequest:
     """Verify that ``package`` is installed at ``expected_version`` in ``python``."""
 
@@ -90,6 +106,11 @@ class CheckDistVersionRequest:
     package: PackageName
     expected_version: VersionSpec
     timeout: float = 60.0
+    stdio_mode: StdioMode = StdioMode.CAPTURE
+
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {self.timeout!r}")
 
 
 @dataclass(frozen=True)
@@ -100,6 +121,10 @@ class CheckModuleImportRequest:
     module: ModuleName
     timeout: float = 60.0
 
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {self.timeout!r}")
+
 
 @dataclass(frozen=True)
 class AuthenticodeStatusRequest:
@@ -108,29 +133,48 @@ class AuthenticodeStatusRequest:
     binary: ProbeBinaryPath
     timeout: float = 60.0
 
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {self.timeout!r}")
+
 
 ReleaseProbeRequest = (
     CheckDistVersionRequest | CheckModuleImportRequest | AuthenticodeStatusRequest
 )
 
 
-class ReleaseProbeManifest:
-    """Pure, deterministic renderer for all release probe requests."""
+class AsyncReleaseProbeManifest:
+    """Pure, deterministic renderer for all async release probe requests."""
 
     def __init__(
         self,
         *,
         worker_script: Path = WORKER_SCRIPT,
         authenticode_script: Path = AUTHENTICODE_SCRIPT,
+        options: AsyncReleaseProbeOptions | None = None,
     ) -> None:
         self._worker_script = worker_script
         self._authenticode_script = authenticode_script
+        self._options = options or AsyncReleaseProbeOptions()
 
-    def render(self, request: ReleaseProbeRequest) -> InvocationPlan:
+    @property
+    def options(self) -> AsyncReleaseProbeOptions:
+        return self._options
+
+    def _policy(self, timeout: float) -> AsyncCommandPolicy:
+        return AsyncCommandPolicy(
+            deadline_secs=timeout,
+            output_limits=self._options.output_limits,
+            cancellation=self._options.cancellation,
+            base_env=self._options.base_env,
+        )
+
+    def render(self, request: ReleaseProbeRequest) -> AsyncInvocationPlan:
+        """Purely render ``request`` into an ``AsyncInvocationPlan`` with zero I/O."""
         match request:
             case CheckDistVersionRequest():
-                return InvocationPlan(
-                    tool=ToolId.RELEASE_PROBE,
+                return AsyncInvocationPlan(
+                    tool=AsyncToolId.RELEASE_PROBE,
                     operation="dist-version",
                     argv=(
                         str(request.python.value),
@@ -142,11 +186,12 @@ class ReleaseProbeManifest:
                         "--expected",
                         request.expected_version.value,
                     ),
-                    timeout=request.timeout,
+                    policy=self._policy(request.timeout),
+                    stdio_mode=request.stdio_mode,
                 )
             case CheckModuleImportRequest():
-                return InvocationPlan(
-                    tool=ToolId.RELEASE_PROBE,
+                return AsyncInvocationPlan(
+                    tool=AsyncToolId.RELEASE_PROBE,
                     operation="module-import",
                     argv=(
                         str(request.python.value),
@@ -156,24 +201,43 @@ class ReleaseProbeManifest:
                         "--module",
                         request.module.value,
                     ),
-                    timeout=request.timeout,
+                    policy=self._policy(request.timeout),
                 )
             case AuthenticodeStatusRequest():
-                return InvocationPlan(
-                    tool=ToolId.RELEASE_PROBE,
+                argv = (
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(self._authenticode_script),
+                    "-LiteralPath",
+                    str(request.binary.value),
+                )
+                return AsyncInvocationPlan(
+                    tool=AsyncToolId.RELEASE_PROBE,
                     operation="authenticode-status",
-                    argv=(
-                        "powershell",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        str(self._authenticode_script),
-                        "-LiteralPath",
-                        str(request.binary.value),
-                    ),
-                    timeout=request.timeout,
+                    argv=argv,
+                    policy=self._policy(request.timeout),
+                    deferred_canonical_path=request.binary.value,
+                    canonical_arg_index=len(argv) - 1,
                 )
             case _:
-                _unreachable(request)
+                assert_never(request)
+
+
+__all__ = [
+    "AUTHENTICODE_SCRIPT",
+    "WORKER_SCRIPT",
+    "AsyncReleaseProbeManifest",
+    "AsyncReleaseProbeOptions",
+    "AuthenticodeStatusRequest",
+    "CheckDistVersionRequest",
+    "CheckModuleImportRequest",
+    "ModuleName",
+    "PackageName",
+    "ProbeBinaryPath",
+    "ReleaseProbeRequest",
+    "VersionSpec",
+]

@@ -26,9 +26,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
     DiffRevision,
-    GitClient,
-    GitError,
     RepoRelPath,
     Revision,
     WorktreeState,
@@ -137,7 +137,9 @@ def parse_rust_lane_rules(toml_text: str) -> RustLaneRules:
     return RustLaneRules(exclude=exclude, keep=keep)
 
 
-def load_rust_lane_rules(repo: Path, *, rev: str | None = None) -> RustLaneRules | None:
+async def load_rust_lane_rules(
+    repo: Path, *, rev: str | None = None
+) -> RustLaneRules | None:
     """Read `[gate.lanes.rust]` from disk or a Git revision; None on any failure."""
     try:
         if rev is None:
@@ -146,14 +148,14 @@ def load_rust_lane_rules(repo: Path, *, rev: str | None = None) -> RustLaneRules
                 return None
             text = path.read_text(encoding="utf-8")
         else:
-            out = GitClient.for_attestation(repo).show_text(
+            out = await AsyncGitClient.for_attestation(repo).show_text(
                 Revision(rev), RepoRelPath("local-gate.toml")
             )
             if out is None:
                 return None
             text = out
         return parse_rust_lane_rules(text)
-    except (GitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
+    except (AsyncGitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
         return None
 
 
@@ -175,7 +177,9 @@ def is_rust_input(path: str, rules: RustLaneRules | None) -> bool:
     return True
 
 
-def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] | None:
+async def _declared_targets(
+    repo: Path, *, rev: str | None = None
+) -> tuple[str, ...] | None:
     try:
         if rev is None:
             manifest_path = repo / "Cargo.toml"
@@ -183,7 +187,7 @@ def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] 
                 return None
             text = manifest_path.read_text(encoding="utf-8")
         else:
-            shown = GitClient.for_attestation(repo).show_text(
+            shown = await AsyncGitClient.for_attestation(repo).show_text(
                 Revision(rev), RepoRelPath("Cargo.toml")
             )
             if shown is None:
@@ -200,14 +204,14 @@ def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] 
             item for item in cast(list[object], raw_targets) if isinstance(item, str)
         )
         return targets if targets else None
-    except (GitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
+    except (AsyncGitError, OSError, KeyError, ValueError, tomllib.TOMLDecodeError):
         return None
 
 
-def _diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
+async def _diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
     try:
         return list(
-            GitClient.for_attestation(repo).diff_paths(
+            await AsyncGitClient.for_attestation(repo).diff_paths(
                 Revision(rev_a),
                 DiffRevision(Revision(rev_b)),
                 triple_dot=True,
@@ -215,32 +219,35 @@ def _diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
                 no_renames=True,
             )
         )
-    except (GitError, ValueError, OSError):
+    except (AsyncGitError, ValueError, OSError):
         return None
 
 
-def _direct_diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
+async def _direct_diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
     try:
         return list(
-            GitClient.for_attestation(repo).diff_paths(
+            await AsyncGitClient.for_attestation(repo).diff_paths(
                 Revision(rev_a),
                 DiffRevision(Revision(rev_b)),
                 nul_terminated=True,
                 no_renames=True,
             )
         )
-    except (GitError, ValueError, OSError):
+    except (AsyncGitError, ValueError, OSError):
         return None
 
 
-def _worktree_is_clean(repo: Path) -> bool:
+async def _worktree_is_clean(repo: Path) -> bool:
     try:
-        return GitClient.for_attestation(repo).worktree_state() is WorktreeState.CLEAN
-    except (GitError, OSError):
+        return (
+            await AsyncGitClient.for_attestation(repo).worktree_state()
+            is WorktreeState.CLEAN
+        )
+    except (AsyncGitError, OSError):
         return False
 
 
-def rust_inputs_changed(
+async def rust_inputs_changed(
     repo: Path,
     base: str,
     head: str,
@@ -249,21 +256,21 @@ def rust_inputs_changed(
     check_clean: bool = False,
 ) -> bool:
     """Return True when any Rust/build/embedded-Python input changed (fail-closed)."""
-    if check_clean and not _worktree_is_clean(repo):
+    if check_clean and not await _worktree_is_clean(repo):
         return True
-    rules = load_rust_lane_rules(repo, rev=rules_rev)
+    rules = await load_rust_lane_rules(repo, rev=rules_rev)
     if rules is None:
         return True
-    paths = _diff_paths(repo, base, head)
+    paths = await _diff_paths(repo, base, head)
     if paths is None:
         return True
     return any(is_rust_input(path, rules) for path in paths)
 
 
-def _read_commit_metadata(repo: Path, rev: str) -> CommitMetadata | None:
+async def _read_commit_metadata(repo: Path, rev: str) -> CommitMetadata | None:
     try:
-        meta = GitClient.for_attestation(repo).commit_metadata(Revision(rev))
-    except (GitError, ValueError, OSError):
+        meta = await AsyncGitClient.for_attestation(repo).commit_metadata(Revision(rev))
+    except (AsyncGitError, ValueError, OSError):
         return None
     if len(meta.tree.value) != 40:
         return None
@@ -324,9 +331,9 @@ class CommitGateResult:
     gates: frozenset[str]
 
 
-def valid_commit_gates(repo: Path, rev: str) -> CommitGateResult:
+async def valid_commit_gates(repo: Path, rev: str) -> CommitGateResult:
     """Return verified metadata and valid gates for `rev`."""
-    meta = _read_commit_metadata(repo, rev)
+    meta = await _read_commit_metadata(repo, rev)
     if meta is None:
         return CommitGateResult(meta=None, gates=frozenset())
     gates: set[str] = set()
@@ -343,16 +350,16 @@ def _required_rust_target_gates(targets: Sequence[str]) -> set[str]:
     }
 
 
-def _diff_has_rust_inputs(
+async def _diff_has_rust_inputs(
     repo: Path, parent: str, child: str, rules: RustLaneRules
 ) -> bool:
-    paths = _direct_diff_paths(repo, parent, child)
+    paths = await _direct_diff_paths(repo, parent, child)
     if paths is None:
         return True
     return any(is_rust_input(path, rules) for path in paths)
 
 
-def _verify_base_recursive(
+async def _verify_base_recursive(
     repo: Path,
     rev: str,
     required_targets: set[str],
@@ -363,14 +370,16 @@ def _verify_base_recursive(
     if remaining_depth <= 0 or not required_targets:
         return False
     try:
-        sha = GitClient.for_attestation(repo).resolve_commit(Revision(rev)).value
-    except (GitError, ValueError, OSError):
+        sha = (
+            await AsyncGitClient.for_attestation(repo).resolve_commit(Revision(rev))
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return False
     if sha in visited:
         return False
     visited.add(sha)
 
-    result = valid_commit_gates(repo, sha)
+    result = await valid_commit_gates(repo, sha)
     meta = result.meta
     gates = result.gates
     if meta is None:
@@ -382,9 +391,9 @@ def _verify_base_recursive(
     if (
         RUST_UNCHANGED_GATE in gates
         and len(meta.parents) == 1
-        and not _diff_has_rust_inputs(repo, meta.parents[0], sha, rules)
+        and not await _diff_has_rust_inputs(repo, meta.parents[0], sha, rules)
     ):
-        return _verify_base_recursive(
+        return await _verify_base_recursive(
             repo,
             meta.parents[0],
             required_targets,
@@ -397,9 +406,9 @@ def _verify_base_recursive(
     # either parent whose diff into the merge commit touches 0 Rust inputs.
     if len(meta.parents) == 2:
         for parent in (meta.parents[1], meta.parents[0]):
-            if not _diff_has_rust_inputs(
+            if not await _diff_has_rust_inputs(
                 repo, parent, sha, rules
-            ) and _verify_base_recursive(
+            ) and await _verify_base_recursive(
                 repo, parent, required_targets, rules, remaining_depth - 1, visited
             ):
                 return True
@@ -437,7 +446,7 @@ def _valid_remote_name(raw: str | None) -> str | None:
     return cleaned
 
 
-def protected_default_branch_refs(
+async def protected_default_branch_refs(
     repo: Path, *, remote: str | None = None
 ) -> tuple[str, ...]:
     """Return candidate fetched remote default-branch refs (never local branches).
@@ -451,13 +460,13 @@ def protected_default_branch_refs(
         if candidate is not None and candidate not in remotes:
             remotes.append(candidate)
 
-    git = GitClient.for_attestation(repo)
+    git = AsyncGitClient.for_attestation(repo)
     refs: list[str] = []
     for remote_name in remotes:
         prefix = f"refs/remotes/{remote_name}/"
         try:
-            sym = git.symbolic_ref(Revision(f"{prefix}HEAD"))
-        except (GitError, ValueError, OSError):
+            sym = await git.symbolic_ref(Revision(f"{prefix}HEAD"))
+        except (AsyncGitError, ValueError, OSError):
             sym = None
         if sym is not None:
             resolved = sym.strip()
@@ -469,23 +478,23 @@ def protected_default_branch_refs(
     return tuple(refs)
 
 
-def _protected_default_branch_match(
+async def _protected_default_branch_match(
     repo: Path, sha: str, *, remote: str | None = None
 ) -> str | None:
     """Return the fetched protected default-branch ref containing `sha`, or None."""
-    git = GitClient.for_attestation(repo)
-    for ref_name in protected_default_branch_refs(repo, remote=remote):
+    git = AsyncGitClient.for_attestation(repo)
+    for ref_name in await protected_default_branch_refs(repo, remote=remote):
         try:
-            if git.verify_commit_exists(Revision(ref_name)) and git.is_ancestor(
-                Revision(sha), Revision(ref_name)
-            ):
+            if await git.verify_commit_exists(
+                Revision(ref_name)
+            ) and await git.is_ancestor(Revision(sha), Revision(ref_name)):
                 return ref_name
-        except (GitError, ValueError, OSError):
+        except (AsyncGitError, ValueError, OSError):
             continue
     return None
 
 
-def verify_base_trust(
+async def verify_base_trust(
     repo: Path,
     base: str,
     targets: Sequence[str],
@@ -505,11 +514,13 @@ def verify_base_trust(
     if rules is None or not targets:
         return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
     try:
-        sha = GitClient.for_attestation(repo).resolve_commit(Revision(base)).value
-    except (GitError, ValueError, OSError):
+        sha = (
+            await AsyncGitClient.for_attestation(repo).resolve_commit(Revision(base))
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
     required_targets = _required_rust_target_gates(targets)
-    if _verify_base_recursive(
+    if await _verify_base_recursive(
         repo,
         sha,
         required_targets,
@@ -520,7 +531,7 @@ def verify_base_trust(
         return BaseVerification(
             trust=BaseTrustKind.CRYPTOGRAPHIC_TRAILERS, base_sha=sha
         )
-    matched_ref = _protected_default_branch_match(repo, sha, remote=remote)
+    matched_ref = await _protected_default_branch_match(repo, sha, remote=remote)
     if matched_ref is not None:
         return BaseVerification(
             trust=BaseTrustKind.PROTECTED_DEFAULT_BRANCH,
@@ -530,7 +541,7 @@ def verify_base_trust(
     return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
 
 
-def base_has_valid_rust_attestation(
+async def base_has_valid_rust_attestation(
     repo: Path,
     base: str,
     targets: Sequence[str],
@@ -540,7 +551,9 @@ def base_has_valid_rust_attestation(
 ) -> bool:
     """Fail-closed check that `base` is verified via cryptographic Rust
     attestations or ancestry of a fetched protected default branch."""
-    return verify_base_trust(repo, base, targets, rules=rules, remote=remote).verified
+    return (
+        await verify_base_trust(repo, base, targets, rules=rules, remote=remote)
+    ).verified
 
 
 @dataclass(frozen=True)
@@ -580,7 +593,7 @@ def evaluate_rust_unchanged(
     return not any(is_rust_input(path, rules) for path in changed_paths)
 
 
-def can_use_rust_unchanged(
+async def can_use_rust_unchanged(
     repo: Path,
     base: str,
     head: str,
@@ -596,30 +609,30 @@ def can_use_rust_unchanged(
     cfg = env_config if env_config is not None else RustAttestEnvConfig.from_env(env)
     if cfg.no_skip or cfg.full_sweep:
         return False
-    if check_clean and not _worktree_is_clean(repo):
+    if check_clean and not await _worktree_is_clean(repo):
         return False
-    rules = load_rust_lane_rules(repo, rev=rules_rev)
+    rules = await load_rust_lane_rules(repo, rev=rules_rev)
     if rules is None:
         return False
     resolved_targets = (
         tuple(targets)
         if targets is not None
-        else _declared_targets(repo, rev=rules_rev)
+        else await _declared_targets(repo, rev=rules_rev)
     )
     if not resolved_targets:
         return False
     try:
         merge_base_sha = (
-            GitClient.for_attestation(repo)
-            .merge_base(Revision(base), Revision(head))
-            .value
-        )
-    except (GitError, ValueError, OSError):
+            await AsyncGitClient.for_attestation(repo).merge_base(
+                Revision(base), Revision(head)
+            )
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return False
-    paths = _direct_diff_paths(repo, merge_base_sha, head)
+    paths = await _direct_diff_paths(repo, merge_base_sha, head)
     if paths is None or any(is_rust_input(path, rules) for path in paths):
         return False
-    verification = verify_base_trust(
+    verification = await verify_base_trust(
         repo,
         merge_base_sha,
         resolved_targets,

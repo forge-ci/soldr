@@ -91,40 +91,30 @@ domains:
       - Cargo.lock
       - rust-toolchain.toml
       - package.json
-      - docs/env.json
-      - docs/API.md
-      - docs/CI_MODES.md
-      - docs/DEBUG_SIDECARS.md
-      - docs/CONSTITUTION.md
-      - docs/ARCHITECTURE.md
-      - docs/QUALITY_POLICIES.md
-      - docs/RELEASE_GOVERNANCE_CHECKLIST.md
-      - docs/RELEASE_VERIFICATION.md
-      - docs/README.md
-      - docs/SETUP_SOLDR_PUBLIC_ACTION.md
-      - docs/knowledge/**
-      - docs/skills/**
       - AGENTS.md
       - CLAUDE.md
       - dylints/**
-      - crates/**/Cargo.toml
-      - crates/**/tests/**
-      - crates/**/*.proto
-      - crates/soldr-fetch/src/fetch/forge-pins.json
-      - crates/soldr-fetch/src/fetch/known_tools.rs
-      - crates/soldr-fetch/src/fetch/toolchain_origin.rs
-      - crates/soldr-core/src/core/env_keys.rs
-      - crates/soldr-core/src/core/env_flag.rs
-      - crates/soldr-core/src/core/env_family.rs
-      - crates/soldr-core/src/core/env.rs
-      - crates/soldr-core/src/core/wire_proto.rs
-      - crates/soldr-cache/src/cache_lib/save.rs
-      - crates/soldr-cli-remote/src/wire.rs
-      - crates/soldr-agent/src/status.rs
-      - crates/soldr-cli/src/ci_test/audit_policy.rs
-      - crates/soldr-cli/src/ci_test/dylint_library_marker.rs
-      - crates/soldr-daemon/src/memory_estimate.rs
-      - crates/soldr-platform/**
+      - .codex/hooks.json
+      - .config/nextest.toml
+      - .gitignore
+      - action.yml
+      - clean
+      - install
+      - "*.sh"
+      - README.md
+      - RELEASE.md
+      - SECURITY.md
+      - CONTRIBUTING*
+      - bench/**
+      - perf/**
+      - examples/**/*.sh
+      - docker/**
+      - docs/**
+      - crates/**
+      - _vender/zccache/.vendor-state
+      - _vender/zccache/.github/**
+      - _vender/zccache/ci/docker/**
+      - _vender/zccache/crates/zccache-cli-core/src/cli/commands/wrap/unavailable.rs
   workflows:
     include-mandatory: workflows
   docs:
@@ -173,7 +163,7 @@ surfaces:
     proves-jobs: [ci.yml:python-tests]
     proves-gates: [python/all/pytest]
   soldr-local-gate:
-    cmd: [soldr, lint, gate, run]
+    cmd: [soldr, lint, --check]
     stage: lint
     proves-domains: [rust_workspace, python_static, repo_all]
     proves-jobs: [ci.yml:lint]

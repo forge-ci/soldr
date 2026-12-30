@@ -241,6 +241,10 @@ def test_verify_owner_attestation_under_remote_gate_minimal_staging(
         REPO_ROOT / "src" / "soldr" / "_async_process.py",
         repo / "src" / "soldr" / "_async_process.py",
     )
+    shutil.copy2(
+        REPO_ROOT / "src" / "soldr" / "_async_pipeline.py",
+        repo / "src" / "soldr" / "_async_pipeline.py",
+    )
     (repo / "docs").mkdir()
     (repo / "docs" / "guide.md").write_text("base\n", encoding="utf-8")
     git("add", ".")

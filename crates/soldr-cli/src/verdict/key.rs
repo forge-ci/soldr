@@ -385,22 +385,28 @@ fn toolchain_identity(
     }
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")
         .map_err(|err| format!("cannot resolve rustc for a floating toolchain: {err}"))?;
-    let mut command =
+    let overlay = crate::binaries::resolved_toolchain_home_env(&rustc, Some(cwd));
+    let client =
         crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
             executable: crate::core::tools::rustc::RustcExecutable::Path(&rustc),
             working_dir: Some(cwd),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(PROBE_TIMEOUT),
             ..crate::core::tools::rustc::RustcOptions::default()
-        })
-        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &rustc);
-    let output = probe(&mut command, "verdict rustc -vV")?;
-    if !output.status.success() {
-        return Err("rustc -vV failed".into());
-    }
-    Ok(format!(
-        "rustc:{}",
-        String::from_utf8_lossy(&output.stdout).trim()
-    ))
+        });
+    let info = crate::cli_runtime::drive_sync_tool(
+        client.verbose_version(),
+        PROBE_TIMEOUT.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| format!("verdict rustc -vV failed: {err}"))?
+    .map_err(|err| match err {
+        crate::core::tools::rustc::RustcError::Exit { .. } => "rustc -vV failed".to_owned(),
+        other @ (crate::core::tools::rustc::RustcError::InvalidOutput(_)
+        | crate::core::tools::rustc::RustcError::Run(_)) => {
+            format!("verdict rustc -vV failed: {other}")
+        }
+    })?;
+    Ok(format!("rustc:{}", info.raw))
 }
 
 /// Extra identity probes declared by the adapter.

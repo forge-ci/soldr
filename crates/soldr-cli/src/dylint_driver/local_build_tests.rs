@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::EnvKey;
+use crate::core::{CommandEnvExt as _, EnvKey};
 use std::ffi::OsStr;
 
 fn fixture_tools(root: &Path) {
@@ -92,27 +92,29 @@ fn check_driver_command(cwd: &Path, plan: &DylintToolchainPlan, qualified: &str)
     let root = home.join("toolchains").join(name);
     let cargo = path_toolchain_binary(&root, "cargo").unwrap();
     let rustc = path_toolchain_binary(&root, "rustc").unwrap();
-    let command = driver_build_command(&home, plan, qualified, cwd).unwrap();
-    let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+    let spec = driver_build_spec(&home, plan, qualified).unwrap();
     assert_eq!(
-        (command.get_program(), env[OsStr::new(EnvKey::Rustc.name())]),
-        (cargo.as_os_str(), Some(rustc.as_os_str()))
+        (
+            spec.cargo.as_os_str(),
+            spec.env_overlay.explicit(EnvKey::Rustc)
+        ),
+        (cargo.as_os_str(), Some(Some(rustc.as_os_str())))
     );
     assert_eq!(
-        env[OsStr::new(EnvKey::RustupHome.name())],
-        Some(home.as_os_str())
+        spec.env_overlay.explicit(EnvKey::RustupHome),
+        Some(Some(home.as_os_str()))
     );
     assert_eq!(
-        env[OsStr::new(EnvKey::RustupToolchain.name())],
-        Some(OsStr::new(qualified))
+        spec.env_overlay.explicit(EnvKey::RustupToolchain),
+        Some(Some(OsStr::new(qualified)))
     );
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         let rpath = format!("-Wl,-rpath,{}", root.join("lib").display());
         assert!([EnvKey::Rustflags, EnvKey::CargoEncodedRustflags]
             .iter()
             .any(|key| {
-                env.get(OsStr::new(key.name()))
-                    .copied()
+                spec.env_overlay
+                    .explicit(*key)
                     .flatten()
                     .is_some_and(|flags| flags.to_string_lossy().contains(&rpath))
             }));
@@ -121,7 +123,7 @@ fn check_driver_command(cwd: &Path, plan: &DylintToolchainPlan, qualified: &str)
         ("cargo", EnvKey::SoldrRealCargo),
         ("rustc", EnvKey::SoldrRealRustc),
     ] {
-        assert_eq!(env[OsStr::new(key.name())], None);
+        assert_eq!(spec.env_overlay.explicit(key), Some(None));
         assert_eq!(
             crate::resolve_toolchain_binary_for_channel(tool, Some(qualified))
                 .unwrap()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import subprocess
@@ -15,17 +16,17 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
+    AsyncCommandTransport,
+    AsyncGitClient,
+    AsyncGitMutationClient,
+    AsyncGitOptions,
+    AsyncGitRemoteClient,
     GitConfigKey,
-    GitMutationClient,
-    GitOptions,
-    GitRemoteClient,
     OptionalLocks,
     ProbeDeadline,
     RefSpec,
     RemoteName,
     RepoRelPath,
-    from_completed_process_runner,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -33,7 +34,7 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETUP_SOLDR_REPO = "https://github.com/zackees/setup-soldr.git"
-SETUP_SOLDR_RELEASE_REF = "refs/tags/v0"
+SETUP_SOLDR_RELEASE_REF = "refs/tags/dev"
 OLD_SETUP_SOLDR_SHA = "1937c19529f3690df5553a36dd33f39ccb20b070"
 SETUP_SOLDR_V0_2_SHA = "13b2e37f3ee8dc6867f08d3b2fe49ece4783dba2"
 SETUP_SOLDR_V0_4_3_SHA = "6c48a0946390a3520a853e30fe417db7465b9119"
@@ -54,16 +55,16 @@ SETUP_SOLDR_USE_RE = re.compile(
     r"\buses:\s*(zackees/setup-soldr(?:/[A-Za-z0-9_.-]+)?)@([^\s#]+)"
 )
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-AUTOFIX_BRANCH_PREFIX = "ci/update-setup-soldr-v0"
-AUTOFIX_ISSUE_TITLE = "Update setup-soldr workflow pin to current v0"
+AUTOFIX_BRANCH_PREFIX = "ci/update-setup-soldr-dev"
+AUTOFIX_ISSUE_TITLE = "Update setup-soldr workflow pin to current dev"
 GIT_LS_REMOTE_TIMEOUT_SECS = 300
 SUBPROCESS_TIMEOUT_SECS = 300
 
 
-def resolve_setup_soldr_release_sha() -> str:
-    lines = GitRemoteClient(
+async def resolve_setup_soldr_release_sha() -> str:
+    lines = await AsyncGitRemoteClient(
         REPO_ROOT,
-        GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
     ).ls_remote_ref_lines(
         RemoteName(SETUP_SOLDR_REPO),
         RefSpec(SETUP_SOLDR_RELEASE_REF),
@@ -107,10 +108,10 @@ def workflow_text(repo_root: Path = REPO_ROOT) -> str:
     )
 
 
-def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
+async def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
     text = workflow_text(repo_root)
     refs = setup_soldr_refs(text)
-    current_release_sha = resolve_setup_soldr_release_sha()
+    current_release_sha = await resolve_setup_soldr_release_sha()
     errors: list[str] = []
 
     for old_sha in [
@@ -137,13 +138,13 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
             )
         elif ref != current_release_sha:
             errors.append(
-                f"zackees/setup-soldr pin {ref} does not match current v0 {current_release_sha}"
+                f"zackees/setup-soldr pin {ref} does not match current dev {current_release_sha}"
             )
 
     if errors:
         if truthy_env(EnvKey.SETUP_SOLDR_PIN_AUTOFIX):
             try:
-                create_or_update_pin_pr(repo_root, current_release_sha, errors)
+                await create_or_update_pin_pr(repo_root, current_release_sha, errors)
             # Best-effort autofix: any failure here must be reported
             # alongside the original pin error, never replace it.
             # pylint: disable-next=broad-exception-caught
@@ -153,15 +154,19 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
                 )
         raise SystemExit("\n".join(errors))
 
-    print(f"zackees/setup-soldr workflow pins match v0: {current_release_sha}")
+    print(f"zackees/setup-soldr workflow pins match dev: {current_release_sha}")
 
 
 def truthy_env(name: EnvKey) -> bool:
     return _env.foreign_flag(name)
 
 
-def create_or_update_pin_pr(
-    repo_root: Path, current_release_sha: str, errors: list[str]
+async def create_or_update_pin_pr(
+    repo_root: Path,
+    current_release_sha: str,
+    errors: list[str],
+    *,
+    transport: AsyncCommandTransport | None = None,
 ) -> None:
     owner_repo = _env.require(EnvKey.GITHUB_REPOSITORY)
     owner, repo = owner_repo.split("/", 1)
@@ -170,21 +175,20 @@ def create_or_update_pin_pr(
     branch = f"{AUTOFIX_BRANCH_PREFIX}-{current_release_sha[:12]}"
 
     update_workflow_pins(repo_root, current_release_sha)
-    ensure_git_identity(repo_root)
-    transport = from_completed_process_runner(
-        lambda argv: run(list(argv), cwd=repo_root, check=False)
+    await ensure_git_identity(repo_root, transport=transport)
+    git_opts = AsyncGitOptions(
+        locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH
     )
-    git_opts = GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH)
-    git_read = GitClient(repo_root, git_opts, transport=transport)
-    git_mut = GitMutationClient(repo_root, git_opts, transport=transport)
-    git_remote = GitRemoteClient(repo_root, git_opts, transport=transport)
-    git_mut.checkout_branch(RefSpec(branch), force_create=True)
-    git_mut.stage_paths((RepoRelPath(".github/workflows"),))
-    if not git_read.has_staged_changes():
+    git_read = AsyncGitClient(repo_root, git_opts, transport=transport)
+    git_mut = AsyncGitMutationClient(repo_root, git_opts, transport=transport)
+    git_remote = AsyncGitRemoteClient(repo_root, git_opts, transport=transport)
+    await git_mut.checkout_branch(RefSpec(branch), force_create=True)
+    await git_mut.stage_paths((RepoRelPath(".github/workflows"),))
+    if not await git_read.has_staged_changes():
         print("setup-soldr pins already match after rewrite; no update commit needed.")
     else:
-        git_mut.create_commit("ci: update setup-soldr workflow pins to v0")
-    git_remote.push_ref(
+        await git_mut.create_commit("ci: update setup-soldr workflow pins to dev")
+    await git_remote.push_ref(
         RemoteName("origin"),
         RefSpec(f"HEAD:refs/heads/{branch}"),
         force_with_lease=True,
@@ -230,17 +234,16 @@ def update_workflow_pins(repo_root: Path, current_release_sha: str) -> None:
             path.write_text(updated, encoding="utf-8")
 
 
-def ensure_git_identity(repo_root: Path) -> None:
-    transport = from_completed_process_runner(
-        lambda argv: run(list(argv), cwd=repo_root, check=False)
-    )
-    git_mut = GitMutationClient(
+async def ensure_git_identity(
+    repo_root: Path, *, transport: AsyncCommandTransport | None = None
+) -> None:
+    git_mut = AsyncGitMutationClient(
         repo_root,
-        GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
         transport=transport,
     )
-    git_mut.set_config(GitConfigKey.USER_NAME, "github-actions[bot]")
-    git_mut.set_config(
+    await git_mut.set_config(GitConfigKey.USER_NAME, "github-actions[bot]")
+    await git_mut.set_config(
         GitConfigKey.USER_EMAIL, "41898282+github-actions[bot]@users.noreply.github.com"
     )
 
@@ -267,8 +270,8 @@ def ensure_update_pr(
     body = "\n".join(
         [
             "## Summary",
-            f"- update executable `zackees/setup-soldr` workflow pins to current `@v0` `{current_release_sha}`",
-            "- keep repository SHA-pinning ruleset satisfied while tracking the public major tag",
+            f"- update executable `zackees/setup-soldr` workflow pins to current `@dev` `{current_release_sha}`",
+            "- keep repository SHA-pinning ruleset satisfied while tracking the reviewed development channel",
             "",
             "## Drift Detected",
             *[f"- {error}" for error in errors],
@@ -283,7 +286,7 @@ def ensure_update_pr(
         f"/repos/{owner}/{repo}/pulls",
         token,
         {
-            "title": "ci: update setup-soldr workflow pins to v0",
+            "title": "ci: update setup-soldr workflow pins to dev",
             "head": branch,
             "base": "main",
             "body": body,
@@ -355,9 +358,9 @@ def issue_body(
 ) -> str:
     return "\n".join(
         [
-            "`zackees/setup-soldr@v0` moved, but this repository requires full-SHA action pins.",
+            "`zackees/setup-soldr@dev` moved, but this repository requires full-SHA action pins.",
             "",
-            f"Current `@v0`: `{current_release_sha}`",
+            f"Current `@dev`: `{current_release_sha}`",
             f"Update PR: {pr_url}",
             *(["", f"Detected by: {run_url}"] if run_url else []),
             "",
@@ -410,7 +413,7 @@ def run(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedP
 
 
 def main() -> int:
-    verify_setup_soldr_pins()
+    asyncio.run(verify_setup_soldr_pins())
     return 0
 
 

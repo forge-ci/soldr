@@ -9,13 +9,14 @@ import contextlib
 import functools
 import importlib
 import importlib.util
+import inspect
 import json
 import re
 import shutil
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -34,19 +35,19 @@ class _GitCommitLike(Protocol):
     value: str
 
 
-class _GitClientLike(Protocol):
-    def show_text(self, rev: object, path: object) -> str | None: ...
+class _AsyncGitClientLike(Protocol):
+    async def show_text(self, rev: object, path: object) -> str | None: ...
 
-    def merge_base(self, base: object, head: object) -> _GitCommitLike: ...
-
-
-class _GitClientFactory(Protocol):
-    def __call__(self, repo: Path, options: object) -> _GitClientLike: ...
-
-    def for_attestation(self, repo: Path) -> _GitClientLike: ...
+    async def merge_base(self, base: object, head: object) -> _GitCommitLike: ...
 
 
-class _GitOptionsFactory(Protocol):
+class _AsyncGitClientFactory(Protocol):
+    def __call__(self, repo: Path, options: object) -> _AsyncGitClientLike: ...
+
+    def for_attestation(self, repo: Path) -> _AsyncGitClientLike: ...
+
+
+class _AsyncGitOptionsFactory(Protocol):
     def __call__(self, *, locks: object) -> object: ...
 
 
@@ -59,12 +60,18 @@ class _StrWrapperFactory(Protocol):
 
 
 class _ToolsModule(Protocol):
-    GitClient: _GitClientFactory
-    GitError: type[Exception]
-    GitOptions: _GitOptionsFactory
+    AsyncGitClient: _AsyncGitClientFactory
+    AsyncGitError: type[Exception]
+    AsyncGitOptions: _AsyncGitOptionsFactory
     OptionalLocks: _OptionalLocksLike
     RepoRelPath: _StrWrapperFactory
     Revision: _StrWrapperFactory
+
+
+async def _maybe_await(value: object) -> object:
+    if inspect.isawaitable(value):
+        return await cast(Awaitable[object], value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -98,7 +105,7 @@ def _is_safe_bootstrap_rel(rel: str) -> bool:
     parts = PurePosixPath(rel).parts
     if any(part in ("", ".", "..") for part in parts):
         return False
-    if rel == "src/soldr/_async_process.py":
+    if rel in ("src/soldr/_async_process.py", "src/soldr/_async_pipeline.py"):
         return True
     return rel.startswith("ci/_tools/") and rel.endswith(".py")
 
@@ -140,6 +147,7 @@ def _ensure_trusted_tools(repo: Path, base: str) -> _ToolsModule | None:
         "--",
         "ci/_tools",
         "src/soldr/_async_process.py",
+        "src/soldr/_async_pipeline.py",
     )
     if not listing:
         return None
@@ -173,7 +181,7 @@ def _ensure_trusted_tools(repo: Path, base: str) -> _ToolsModule | None:
         return None
 
 
-def _git_show_text(
+async def _git_show_text(
     repo: Path,
     rev: str,
     rel_path: str,
@@ -184,29 +192,31 @@ def _git_show_text(
     tools = _ensure_trusted_tools(repo, base)
     if tools is not None:
         client = (
-            tools.GitClient.for_attestation(repo)
+            tools.AsyncGitClient.for_attestation(repo)
             if attestation
-            else tools.GitClient(
-                repo, tools.GitOptions(locks=tools.OptionalLocks.GIT_DEFAULT)
+            else tools.AsyncGitClient(
+                repo, tools.AsyncGitOptions(locks=tools.OptionalLocks.GIT_DEFAULT)
             )
         )
         try:
-            return client.show_text(tools.Revision(rev), tools.RepoRelPath(rel_path))
-        except (tools.GitError, ValueError, OSError):
+            return await client.show_text(
+                tools.Revision(rev), tools.RepoRelPath(rel_path)
+            )
+        except (tools.AsyncGitError, ValueError, OSError):
             return None
     return _ci_lint_git(repo, "show", f"{rev}:{rel_path}")
 
 
-def _git_merge_base(repo: Path, base: str, head: str) -> str:
+async def _git_merge_base(repo: Path, base: str, head: str) -> str:
     tools = _ensure_trusted_tools(repo, base)
     if tools is not None:
         try:
             return (
-                tools.GitClient.for_attestation(repo)
-                .merge_base(tools.Revision(base), tools.Revision(head))
-                .value
-            )
-        except (tools.GitError, ValueError, OSError):
+                await tools.AsyncGitClient.for_attestation(repo).merge_base(
+                    tools.Revision(base), tools.Revision(head)
+                )
+            ).value
+        except (tools.AsyncGitError, ValueError, OSError):
             return ""
     raw = _ci_lint_git(repo, "merge-base", base, head)
     return raw.strip() if raw else ""
@@ -468,7 +478,7 @@ def _exec_rust_attestation_file(
     return cast(_RustAttestationModule, mod)
 
 
-def load_rust_attestation(
+async def load_rust_attestation(
     repo: Path, base: str, *, script_root: Path | None = None
 ) -> LoadedRustAttestation:
     """Load `ci/rust_attestation.py` strictly from trusted staged/base sources.
@@ -492,7 +502,7 @@ def load_rust_attestation(
                 source=RustAttestationLoadSource.STAGED_CHECKOUT,
                 module=loaded,
             )
-    blob_text = _git_show_text(repo, base, "ci/rust_attestation.py", base=base)
+    blob_text = await _git_show_text(repo, base, "ci/rust_attestation.py", base=base)
     if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-attest-") as tmpdir:
             blob_path = Path(tmpdir) / "rust_attestation.py"
@@ -554,7 +564,7 @@ def _exec_python_test_attestation_file(
     return cast(_PythonTestAttestationModule, mod)
 
 
-def load_python_test_attestation(
+async def load_python_test_attestation(
     repo: Path, base: str, *, script_root: Path | None = None
 ) -> LoadedPythonTestAttestation:
     """Load `ci/python_test_attestation.py` strictly from trusted staged/base sources."""
@@ -572,7 +582,9 @@ def load_python_test_attestation(
                 source=RustAttestationLoadSource.STAGED_CHECKOUT,
                 module=loaded,
             )
-    blob_text = _git_show_text(repo, base, "ci/python_test_attestation.py", base=base)
+    blob_text = await _git_show_text(
+        repo, base, "ci/python_test_attestation.py", base=base
+    )
     if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-pytest-") as tmpdir:
             blob_path = Path(tmpdir) / "python_test_attestation.py"
@@ -588,7 +600,7 @@ def load_python_test_attestation(
     return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
 
 
-def _resolve_local_base_anchor(
+async def _resolve_local_base_anchor(
     repo: Path,
     base: str,
     head: str,
@@ -600,13 +612,18 @@ def _resolve_local_base_anchor(
 ) -> object | None:
     if rust_attest is None or not hasattr(rust_attest, "verify_base_trust"):
         return None
-    merge_base = _git_merge_base(repo, base, head)
+    merge_base = await _git_merge_base(repo, base, head)
     if len(merge_base) != 40:
         return None
-    rules = rust_attest.load_rust_lane_rules(repo, rev=base)
+    rules = await _maybe_await(rust_attest.load_rust_lane_rules(repo, rev=base))
     if rules is None:
         return None
-    trust = rust_attest.verify_base_trust(repo, merge_base, sorted_targets, rules=rules)
+    trust = cast(
+        _BaseTrustLike,
+        await _maybe_await(
+            rust_attest.verify_base_trust(repo, merge_base, sorted_targets, rules=rules)
+        ),
+    )
     if not trust.verified:
         return None
     anchor_kind_enum = getattr(proof_v3, "AnchorKind", None)
@@ -841,16 +858,18 @@ class _LazyLegacyDeps:
     _rust_attest_loaded: bool = False
     _rust_attest: _RustAttestationModule | None = None
 
-    def sorted_targets(self) -> tuple[str, ...]:
+    async def sorted_targets(self) -> tuple[str, ...]:
         if self._sorted_targets is None:
-            self._sorted_targets = _declared_rust_targets(
+            self._sorted_targets = await _declared_rust_targets(
                 self.repo, self.base, self.head
             )
         return self._sorted_targets
 
-    def rust_attest(self) -> _RustAttestationModule | None:
+    async def rust_attest(self) -> _RustAttestationModule | None:
         if not self._rust_attest_loaded:
-            self._rust_attest = load_rust_attestation(self.repo, self.base).module
+            self._rust_attest = (
+                await load_rust_attestation(self.repo, self.base)
+            ).module
             self._rust_attest_loaded = True
         return self._rust_attest
 
@@ -889,7 +908,7 @@ def _evaluate_v3_dag(
     return _V3DualOutcome(_V3DualState.FALLBACK_LEGACY)
 
 
-def _try_verify_v3_dual(
+async def _try_verify_v3_dual(
     repo: Path,
     base: str,
     head: str,
@@ -964,12 +983,12 @@ def _try_verify_v3_dual(
 
         resolved_anchor = base_anchor
         if resolved_anchor is None and allow_stamp:
-            resolved_anchor = _resolve_local_base_anchor(
+            resolved_anchor = await _resolve_local_base_anchor(
                 repo,
                 base,
                 head,
-                lazy_deps.sorted_targets(),
-                lazy_deps.rust_attest(),
+                await lazy_deps.sorted_targets(),
+                await lazy_deps.rust_attest(),
                 proof_v3,
                 now=now,
             )
@@ -1030,7 +1049,7 @@ def _claim_to_wire_payload(
     return payload
 
 
-def verify_external_pr(
+async def verify_external_pr(
     repo: Path,
     slug: str,
     base: str,
@@ -1087,7 +1106,7 @@ def verify_external_pr(
                 if detail
                 else f"proof/all/external: {reason}"
             ]
-        return verify(
+        return await verify(
             repo,
             base,
             head,
@@ -1098,10 +1117,10 @@ def verify_external_pr(
         )
 
 
-def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
+async def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
     targets: set[str] = set()
     for rev in (base, head):
-        manifest_text = _git_show_text(
+        manifest_text = await _git_show_text(
             repo, rev, "Cargo.toml", base=base, attestation=False
         )
         if manifest_text is None:
@@ -1115,7 +1134,7 @@ def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
     return tuple(sorted(targets))
 
 
-def _select_legacy_rust_gates(
+async def _select_legacy_rust_gates(
     repo: Path,
     base: str,
     head: str,
@@ -1128,12 +1147,16 @@ def _select_legacy_rust_gates(
         for target in sorted_targets
         for check in ("clippy", "dylint")
     )
-    if rust_attest is None or not rust_attest.can_use_rust_unchanged(
-        repo,
-        base,
-        head,
-        rules_rev=base,
-        targets=sorted_targets,
+    if rust_attest is None or not bool(
+        await _maybe_await(
+            rust_attest.can_use_rust_unchanged(
+                repo,
+                base,
+                head,
+                rules_rev=base,
+                targets=sorted_targets,
+            )
+        )
     ):
         return full_rust_gates
     unchanged_gate = cast(
@@ -1151,7 +1174,7 @@ def _select_legacy_rust_gates(
     return full_rust_gates
 
 
-def _select_legacy_python_test_gates(
+async def _select_legacy_python_test_gates(
     repo: Path,
     base: str,
     head: str,
@@ -1175,9 +1198,10 @@ def _select_legacy_python_test_gates(
     if loaded.definition.gate(pytest_gate_name) is None:
         return ()
     full_gate = cast(_GateDefLike, attest.GateDef(pytest_gate_name, "guards"))
-    if (
-        python_test_attest is None
-        or not python_test_attest.can_use_python_tests_unchanged(repo, base, head)
+    if python_test_attest is None or not bool(
+        await _maybe_await(
+            python_test_attest.can_use_python_tests_unchanged(repo, base, head)
+        )
     ):
         return (full_gate,)
     unchanged_gate = cast(_GateDefLike, attest.GateDef(unchanged_gate_name, "guards"))
@@ -1193,7 +1217,7 @@ def _select_legacy_python_test_gates(
     return (full_gate,)
 
 
-def verify(
+async def verify(
     repo: Path,
     base: str,
     head: str,
@@ -1207,7 +1231,7 @@ def verify(
     # soldr#5798: defer legacy `python_attestation` / `python_test_attestation`
     # and `rust_attestation` imports via `_LazyLegacyDeps` until actually needed.
     lazy_deps = _LazyLegacyDeps(repo=repo, base=base, head=head)
-    v3_outcome = _try_verify_v3_dual(
+    v3_outcome = await _try_verify_v3_dual(
         repo,
         base,
         head,
@@ -1229,16 +1253,16 @@ def verify(
         if python.python_changed(repo, base, head)
         else (python.PYTHON_UNCHANGED,)
     )
-    sorted_targets = lazy_deps.sorted_targets()
-    rust_attest = lazy_deps.rust_attest()
+    sorted_targets = await lazy_deps.sorted_targets()
+    rust_attest = await lazy_deps.rust_attest()
     python_test_attest = (
-        load_python_test_attestation(repo, base).module if allow_stamp else None
+        (await load_python_test_attestation(repo, base)).module if allow_stamp else None
     )
-    rust_gates = _select_legacy_rust_gates(
+    rust_gates = await _select_legacy_rust_gates(
         repo, base, head, sorted_targets, rust_attest
     )
     python_test_gates = (
-        _select_legacy_python_test_gates(repo, base, head, python_test_attest)
+        await _select_legacy_python_test_gates(repo, base, head, python_test_attest)
         if allow_stamp
         else ()
     )
@@ -1337,7 +1361,7 @@ class ContributorVerificationOutcome:
     failures: tuple[str, ...]
 
 
-def verify_contributor_pr(
+async def verify_contributor_pr(
     repo: Path,
     base: str,
     head: str,
@@ -1360,7 +1384,7 @@ def verify_contributor_pr(
     """
     trust = classify_contributor_trust(author_permission, is_fork=is_fork)
     if trust is ContributorTrust.WRITER:
-        failures = verify(
+        failures = await verify(
             repo,
             base,
             head,
@@ -1375,7 +1399,7 @@ def verify_contributor_pr(
     if repo_slug and token:
         last_failures: list[str] = []
         for surface_name in _EXTERNAL_PR_SURFACES:
-            attempt = verify_external_pr(
+            attempt = await verify_external_pr(
                 repo,
                 repo_slug,
                 base,
@@ -1394,7 +1418,7 @@ def verify_contributor_pr(
         return ContributorVerificationOutcome(
             trust=trust, verified=False, failures=tuple(last_failures)
         )
-    failures = verify(
+    failures = await verify(
         repo,
         base,
         head,
@@ -1451,6 +1475,8 @@ def _write_verification_outputs(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    import asyncio
+
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) == 1 and args[0] in ("-h", "--help"):
         print((__doc__ or "verify_owner_attestation.py").strip())
@@ -1466,16 +1492,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     trust = classify_contributor_trust(author_permission, is_fork=is_fork)
     try:
         if trust is ContributorTrust.WRITER:
-            failures = verify(Path.cwd(), base_sha, head_sha)
+            failures = asyncio.run(verify(Path.cwd(), base_sha, head_sha))
         else:
-            outcome = verify_contributor_pr(
-                Path.cwd(),
-                base_sha,
-                head_sha,
-                author_permission=author_permission,
-                is_fork=is_fork,
-                repo_slug=repo_slug,
-                token=token,
+            outcome = asyncio.run(
+                verify_contributor_pr(
+                    Path.cwd(),
+                    base_sha,
+                    head_sha,
+                    author_permission=author_permission,
+                    is_fork=is_fork,
+                    repo_slug=repo_slug,
+                    token=token,
+                )
             )
             failures = list(outcome.failures)
     except (KeyError, ValueError) as exc:

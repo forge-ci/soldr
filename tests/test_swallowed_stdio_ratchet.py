@@ -7,6 +7,7 @@ base* held.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def _evaluate(mod, repo: Path):
     cwd = Path.cwd()
     os.chdir(repo)
     try:
-        return mod.evaluate("main")
+        return asyncio.run(mod.evaluate("main"))
     finally:
         os.chdir(cwd)
 

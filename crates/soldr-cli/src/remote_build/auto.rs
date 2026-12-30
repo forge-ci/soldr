@@ -9,7 +9,7 @@ use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 
 use super::wire::{Action, Blob, Capabilities, Start};
 use super::{artifacts, control, snapshot, Client};
-use crate::core::tools::cargo::{Cargo, CargoRequest, LocateProjectRequest};
+use crate::core::tools::cargo::{Cargo, LocateProjectRequest};
 use crate::core::tools::passthrough::{PassthroughCommand, PassthroughKind};
 use crate::core::ChildEnvPolicy;
 
@@ -840,19 +840,17 @@ async fn workspace_subdirectory(root: &Path, cwd: &Path) -> Option<String> {
         .replace(std::path::MAIN_SEPARATOR, "/");
     snapshot::relative_path(&relative).ok()?;
     let tool = crate::binaries::resolve_toolchain_binary("cargo").ok()?;
-    let mut probe = Cargo::new(&tool).render_request(CargoRequest::LocateProject(
-        LocateProjectRequest::WORKSPACE_PLAIN,
-    ));
-    probe.current_dir(cwd);
-    crate::binaries::apply_resolved_toolchain_homes(&mut probe, &tool);
-    let result = kernal_api::rt::tokio::process::Command::from(probe)
-        .output()
-        .await
-        .ok()?;
-    let manifest = std::str::from_utf8(&result.stdout)
-        .ok()?
-        .trim_end_matches(['\r', '\n']);
-    (result.status.success() && Path::new(manifest) == root.join("Cargo.toml")).then_some(relative)
+    let overlay = crate::binaries::resolved_toolchain_home_env(&tool, Some(cwd));
+    let manifest = Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+        executable: crate::core::tools::cargo::CargoExecutable::Path(&tool),
+        working_dir: Some(cwd),
+        env_overlay: Some(&overlay),
+        ..crate::core::tools::cargo::CargoOptions::default()
+    })
+    .locate_project(LocateProjectRequest::WORKSPACE_PLAIN)
+    .await
+    .ok()?;
+    (manifest.as_path() == root.join("Cargo.toml")).then_some(relative)
 }
 
 fn uses_default_target_dir(cwd: &Path, root: &Path) -> bool {

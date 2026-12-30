@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
+import inspect
 import json
 import re
 import subprocess
@@ -22,9 +24,17 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncProoftClient,
+    AsyncProoftError,
+    ProoftCommitSha,
+    ProoftGateName,
+    ProoftLaneCommand,
+    ProoftLaneName,
+    ProoftVerifyIdentity,
     Revision,
+    StdioMode,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -72,11 +82,11 @@ def emitted_v3_surfaces(bundle: object) -> set[str]:
     return surfaces
 
 
-def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
+async def has_valid_v3_proof_async(root: Path, base: str, head_sha: str) -> bool:
     """Return True when `head_sha` is validly attested under `Ci-Proof:` v3 dual mode."""
     import proof_v3_pilot
 
-    if not proof_v3_pilot.policy_has_v3_surfaces(root, rev=base):
+    if not await proof_v3_pilot.policy_has_v3_surfaces(root, rev=base):
         return False
     required_jobs: tuple[str, ...] = (proof_v3_pilot.DEFAULT_LINT_JOB,)
     try:
@@ -94,13 +104,17 @@ def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
             )
     except ModuleNotFoundError:
         pass
-    verdict = proof_v3_pilot.verify_commit_dual(
+    verdict = await proof_v3_pilot.verify_commit_dual(
         root, base, head_sha, required_jobs=required_jobs
     )
     return verdict.outcome in (
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_V3,
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC,
     )
+
+
+def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
+    return asyncio.run(has_valid_v3_proof_async(root, base, head_sha))
 
 
 _ATTESTATION_PREFIX = "Ci-Attestation:"
@@ -233,7 +247,7 @@ def _prune_stale_trailers_on_head(repo: Any, policy: Any) -> int:
     return result.pruned
 
 
-def emit_v3_proof_after_lanes(
+async def emit_v3_proof_after_lanes_async(
     root: Path,
     head_sha: str,
     *,
@@ -245,14 +259,14 @@ def emit_v3_proof_after_lanes(
     """Attach compact `Ci-Proof:` v3 trailer(s) to HEAD after passing lint lanes."""
     import proof_v3_pilot
 
-    if not proof_v3_pilot.policy_has_v3_surfaces(root):
+    if not await proof_v3_pilot.policy_has_v3_surfaces(root):
         return False
     surfaces = proof_v3_pilot.select_surfaces_for_push(
         rust_unchanged=rust_unchanged,
         python_changed=python_changed,
         python_tests_unchanged=python_tests_unchanged,
     )
-    proof_v3_pilot.emit_commit_proofs(
+    await proof_v3_pilot.emit_commit_proofs(
         root,
         surfaces=surfaces,
         secs=secs,
@@ -262,7 +276,28 @@ def emit_v3_proof_after_lanes(
     return True
 
 
-def sign_ci(output: Path) -> int:
+def emit_v3_proof_after_lanes(
+    root: Path,
+    head_sha: str,
+    *,
+    rust_unchanged: bool,
+    python_changed: bool,
+    python_tests_unchanged: bool = True,
+    secs: int,
+) -> bool:
+    return asyncio.run(
+        emit_v3_proof_after_lanes_async(
+            root,
+            head_sha,
+            rust_unchanged=rust_unchanged,
+            python_changed=python_changed,
+            python_tests_unchanged=python_tests_unchanged,
+            secs=secs,
+        )
+    )
+
+
+def sign_ci(output: Path, *, client: AsyncProoftClient | None = None) -> int:
     """Sign and verify the lint job's exact, already-tested CI commit."""
     if not _env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL) or not _env.get(
         EnvKey.ACTIONS_ID_TOKEN_REQUEST_TOKEN
@@ -270,57 +305,53 @@ def sign_ci(output: Path) -> int:
         raise RuntimeError("CI signing requires GitHub OIDC credentials")
     prooft = importlib.import_module("prooft")
     repo = prooft.open(".")
-    identity = [
-        "--repository",
-        _env.require(EnvKey.GITHUB_REPOSITORY),
-        "--workflow",
-        _env.require(EnvKey.GITHUB_WORKFLOW_REF),
-        "--ref",
-        _env.require(EnvKey.GITHUB_REF),
-        "--head",
-        _env.require(EnvKey.GITHUB_SHA),
-    ]
-    for lane in ("rust", "py-static"):
-        directory = output / lane
-        # CI runs both lanes unconditionally; exclude local diff-based
-        # unchanged markers from the signed predicate.
-        gates = set(repo.lane(lane).gates) - {
-            "python/all/unchanged",
-            "rust/all/unchanged",
-        }
-        checks = [part for gate in sorted(gates) for part in ("--check", gate)]
-        signing = importlib.import_module("prooft.signing")
-        head = repo.commit()
-        if head.sha != _env.require(EnvKey.GITHUB_SHA):
-            raise ValueError("CI signing requires the exact GITHUB_SHA")
-        payload = signing.statement(
-            tree=head.tree,
-            parents=head.parents,
-            predicate={
-                "scope": _env.require(EnvKey.GITHUB_REPOSITORY_ID),
-                "head": head.sha,
-                "lane": lane,
-                "gates": sorted(gates),
-                "key": repo.keys(repo.policy(head.sha), head.sha).get(lane, ""),
-                "at": int(time.time()),
-            },
-        )
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "attestation.json").write_bytes(payload)
-        (directory / "attestation.sigstore.json").write_bytes(
-            signing.SigstoreSigner().sign(payload)
-        )
-        subprocess.run(
-            [
-                "prooft",
-                "verify-signed",
-                str(directory / "attestation.json"),
-                str(directory / "attestation.sigstore.json"),
-                *identity,
-                *checks,
-            ],
-            check=True,
-        )
+    identity = ProoftVerifyIdentity(
+        repository=_env.require(EnvKey.GITHUB_REPOSITORY),
+        workflow=_env.require(EnvKey.GITHUB_WORKFLOW_REF),
+        ref=_env.require(EnvKey.GITHUB_REF),
+        head=ProoftCommitSha(_env.require(EnvKey.GITHUB_SHA)),
+    )
+    active_client = client or AsyncProoftClient()
+
+    async def _verify_all() -> None:
+        for lane in ("rust", "py-static"):
+            directory = output / lane
+            # Hosted lint or verified queue receipts cover both lanes. Exclude
+            # local diff-based unchanged markers from the signed predicate.
+            gates = set(repo.lane(lane).gates) - {
+                "python/all/unchanged",
+                "rust/all/unchanged",
+            }
+            checks = tuple(ProoftGateName(gate) for gate in sorted(gates))
+            signing = importlib.import_module("prooft.signing")
+            head = repo.commit()
+            if head.sha != _env.require(EnvKey.GITHUB_SHA):
+                raise ValueError("CI signing requires the exact GITHUB_SHA")
+            payload = signing.statement(
+                tree=head.tree,
+                parents=head.parents,
+                predicate={
+                    "scope": _env.require(EnvKey.GITHUB_REPOSITORY_ID),
+                    "head": head.sha,
+                    "lane": lane,
+                    "gates": sorted(gates),
+                    "key": repo.keys(repo.policy(head.sha), head.sha).get(lane, ""),
+                    "at": int(time.time()),
+                },
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            att_path = directory / "attestation.json"
+            bundle_path = directory / "attestation.sigstore.json"
+            att_path.write_bytes(payload)
+            bundle_path.write_bytes(signing.SigstoreSigner().sign(payload))
+            await active_client.verify_signed(
+                att_path,
+                bundle_path,
+                identity=identity,
+                checks=checks,
+            )
+
+    asyncio.run(_verify_all())
     return 0
 
 
@@ -420,9 +451,29 @@ def diagnose_emit_failure(sha: str, emitted: Any) -> EmitFailureDiagnostic:
     )
 
 
-def check_emitted(root: Path, sha: str, required: set[str], *, strict: bool) -> bool:
-    proc = importlib.import_module("ci_lint.proc")
-    emitted = proc.run_captured(["prooft", "emit", sha], cwd=root, timeout=30)
+async def check_emitted(
+    root: Path,
+    sha: str,
+    required: set[str],
+    *,
+    strict: bool,
+    client: AsyncProoftClient | None = None,
+) -> bool:
+    active_client = client or AsyncProoftClient()
+    try:
+        emitted = await active_client.emit_raw(
+            ProoftCommitSha(sha), cwd=root, deadline_secs=30.0
+        )
+    except AsyncProoftError as exc:
+        raise ValueError(
+            EmitFailureDiagnostic(
+                sha=sha,
+                source=EmitFailureSource.STDERR,
+                returncode=exc.returncode,
+                cause=sanitize_emit_output(exc.detail),
+                command=_safe_diagnostic_command(sha),
+            ).format_message()
+        ) from exc
     if not emitted.ok:
         raise ValueError(diagnose_emit_failure(sha, emitted).format_message())
     try:
@@ -454,7 +505,7 @@ def check_emitted(root: Path, sha: str, required: set[str], *, strict: bool) -> 
     return False
 
 
-def read_back(
+async def read_back_async(
     root: Path,
     sha: str,
     required: set[str],
@@ -470,10 +521,10 @@ def read_back(
     """
     strict = strict or _env.flag(EnvKey.PUSH_REQUIRE_ATTESTATION)
     try:
-        if check_emitted(root, sha, required, strict=strict):
+        if await check_emitted(root, sha, required, strict=strict):
             return True
     except ValueError as exc:
-        if base is not None and has_valid_v3_proof(root, base, sha):
+        if base is not None and await has_valid_v3_proof_async(root, base, sha):
             print(
                 f"prooft: verified compact Ci-Proof v3 on {sha[:12]}",
                 flush=True,
@@ -481,41 +532,76 @@ def read_back(
             return True
         print(f"prooft: {exc}; nothing was pushed", file=sys.stderr)
         return None
-    if base is not None and has_valid_v3_proof(root, base, sha):
+    if base is not None and await has_valid_v3_proof_async(root, base, sha):
         print(f"prooft: verified compact Ci-Proof v3 on {sha[:12]}", flush=True)
         return True
     return False
 
 
+def read_back(
+    root: Path,
+    sha: str,
+    required: set[str],
+    *,
+    strict: bool,
+    base: str | None = None,
+) -> bool | None:
+    return asyncio.run(read_back_async(root, sha, required, strict=strict, base=base))
+
+
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
-def _resolve_base_sha(
+async def _resolve_base_sha_async(
     root: Path,
     remote: str,
     base_ref: str,
-    fetch_fn: Callable[[str, str], str],
+    fetch_fn: Callable[[str, str], Any],
 ) -> str:
     """Resolve `base_ref` to a commit SHA, skipping network fetch when already a local commit (soldr#5559)."""
     candidate = base_ref.strip()
     if _COMMIT_SHA_RE.fullmatch(candidate):
         try:
-            if GitClient(root).verify_commit_exists(Revision(candidate)):
+            if await AsyncGitClient(root).verify_commit_exists(Revision(candidate)):
                 return candidate.lower()
-        except (GitError, ValueError):
+        except (AsyncGitError, ValueError):
             pass
-    return fetch_fn(remote, base_ref)
+    fetched = fetch_fn(remote, base_ref)
+    if inspect.isawaitable(fetched):
+        return cast(str, await fetched)
+    return cast(str, fetched)
 
 
-def run_lanes(steps: Iterable[Any], root: Path, *, env: EnvMap | None = None) -> int:
+def _resolve_base_sha(  # pyright: ignore[reportUnusedFunction]
+    root: Path,
+    remote: str,
+    base_ref: str,
+    fetch_fn: Callable[[str, str], str],
+) -> str:
+    return asyncio.run(_resolve_base_sha_async(root, remote, base_ref, fetch_fn))
+
+
+async def run_lanes_async(
+    steps: Iterable[Any],
+    root: Path,
+    *,
+    env: EnvMap | None = None,
+    client: AsyncProoftClient | None = None,
+) -> int:
     """Run each lane through `prooft run`; return the first failing exit code."""
+    active_client = client or AsyncProoftClient()
     for step in steps:
-        code = subprocess.run(
-            ["prooft", "run", step.lane, "--", *step.argv],
+        res = await active_client.run_lane(
+            ProoftLaneCommand(
+                lane=ProoftLaneName(str(step.lane)),
+                argv=tuple(str(part) for part in step.argv),
+            ),
             cwd=root,
             env=_env.child_env(env),
+            stdio_mode=StdioMode.INHERIT,
             check=False,
-        ).returncode
+        )
+        code = res.returncode
         if code != 0:
             print(
                 f"prooft: lane {step.lane!r} failed (exit {code}); "
@@ -526,7 +612,12 @@ def run_lanes(steps: Iterable[Any], root: Path, *, env: EnvMap | None = None) ->
     return 0
 
 
-def _execute_required_lanes(
+def run_lanes(steps: Iterable[Any], root: Path, *, env: EnvMap | None = None) -> int:
+    """Run each lane through `prooft run`; return the first failing exit code."""
+    return asyncio.run(run_lanes_async(steps, root, env=_env.child_env(env)))
+
+
+async def _execute_required_lanes(
     repo: Any,
     policy: Any,
     runner: Any,
@@ -552,7 +643,7 @@ def _execute_required_lanes(
     lanes = runner.plan(
         policy, replace(opts, push=False), branch=branch, base=base_name
     )
-    return run_lanes(lanes, repo.root, env=child_env)
+    return await run_lanes_async(lanes, repo.root, env=child_env)
 
 
 # stringly: edge
@@ -573,14 +664,14 @@ def _publish_steps(
             print(f"prooft: {runner._pr(repo, step, branch, remote)}", flush=True)
 
 
-def main(argv: list[str]) -> int:
+async def _main_async(argv: list[str]) -> int:
     from attest_sla import (
         AttestExecutionMode,
         AttestStageTiming,
         AttestTimingSnapshot,
         emit_attest_sla_report,
     )
-    from push_lint import fetch_base
+    from push_lint import fetch_base_async
     from python_test_attestation import (
         PYTHON_PYTEST_GATE,
         PYTHON_PYTEST_UNCHANGED_GATE,
@@ -621,7 +712,9 @@ def main(argv: list[str]) -> int:
     steps = runner.plan(policy, opts, branch=branch, base=args.base)
     before = repo.commit()
     started_fetch = time.monotonic()
-    base = _resolve_base_sha(repo.root, args.remote, args.base, fetch_base)
+    base = await _resolve_base_sha_async(
+        repo.root, args.remote, args.base, fetch_base_async
+    )
     fetch_secs = time.monotonic() - started_fetch
     python_changed = bool(python.python_changed(repo.root, base, before.sha))
     python_gates = (
@@ -629,10 +722,10 @@ def main(argv: list[str]) -> int:
         if python_changed
         else (python.PYTHON_UNCHANGED,)
     )
-    rust_unchanged = can_use_rust_unchanged(
+    rust_unchanged = await can_use_rust_unchanged(
         repo.root, base, before.sha, check_clean=True
     )
-    python_tests_unchanged = can_use_python_tests_unchanged(
+    python_tests_unchanged = await can_use_python_tests_unchanged(
         repo.root, base, before.sha, check_clean=True
     )
     required = (
@@ -650,11 +743,11 @@ def main(argv: list[str]) -> int:
     )
     ran_lanes = bool(
         required - emitted_gates(repo.emit(before.sha))
-    ) and not has_valid_v3_proof(repo.root, base, before.sha)
+    ) and not await has_valid_v3_proof_async(repo.root, base, before.sha)
     lane_secs = 0.0
     if ran_lanes:
         started_lanes = time.monotonic()
-        code = _execute_required_lanes(
+        code = await _execute_required_lanes(
             repo,
             policy,
             runner,
@@ -684,7 +777,7 @@ def main(argv: list[str]) -> int:
             )
             return code
     if ran_lanes:
-        emit_v3_proof_after_lanes(
+        await emit_v3_proof_after_lanes_async(
             repo.root,
             repo.commit().sha,
             rust_unchanged=rust_unchanged,
@@ -701,7 +794,7 @@ def main(argv: list[str]) -> int:
     ):
         raise runner.Refused("repository changed during attestation")
     started_readback = time.monotonic()
-    complete = read_back(
+    complete = await read_back_async(
         repo.root,
         head.sha,
         required,
@@ -733,6 +826,10 @@ def main(argv: list[str]) -> int:
         runner.record_lint(repo, head.tree)
     _publish_steps(repo, runner, steps, head.sha, branch, args.remote)
     return 0
+
+
+def main(argv: list[str]) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

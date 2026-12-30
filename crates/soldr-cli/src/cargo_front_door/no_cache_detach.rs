@@ -12,8 +12,7 @@
 //! `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` removes only the opened
 //! directory entry without changing the shared file attributes.
 
-use crate::core::CommandEnvExt as _;
-use crate::core::{command_output_with_timeout, SoldrError};
+use crate::core::SoldrError;
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
@@ -96,21 +95,42 @@ fn resolve_target_directory_with_env(
         });
     }
 
-    let mut probe = build_no_cache_metadata_probe(tool, args, child_command);
-
-    let output = command_output_with_timeout(&mut probe, "metadata probe for no-cache preflight")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "metadata failed while preparing the no-cache target directory: {}",
-            crate::build_cache_session::command_stderr(&output),
-        )));
-    }
-    let metadata: TargetDirectoryMetadata =
-        serde_json::from_slice(&output.stdout).map_err(|error| {
-            SoldrError::Other(format!(
-                "failed to parse metadata for the no-cache target directory: {error}"
-            ))
-        })?;
+    let (request, overlay) = build_no_cache_metadata_probe(tool, args, child_command);
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(tool),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: false,
+            },
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
+    let metadata: TargetDirectoryMetadata = crate::cli_runtime::drive_sync_tool(
+        client.metadata_json(request),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "metadata probe for no-cache preflight".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        crate::core::tools::cargo::CargoToolError::Run(run_err) => run_err,
+        crate::core::tools::cargo::CargoToolError::Exit { stderr, .. } => SoldrError::Other(
+            format!("metadata failed while preparing the no-cache target directory: {stderr}",),
+        ),
+        crate::core::tools::cargo::CargoToolError::MalformedMetadata(error) => SoldrError::Other(
+            format!("failed to parse metadata for the no-cache target directory: {error}"),
+        ),
+        crate::core::tools::cargo::CargoToolError::InvalidOutput(reason) => {
+            SoldrError::CommandFailed {
+                message: format!(
+                    "failed to parse metadata for the no-cache target directory: {reason}"
+                ),
+            }
+        }
+    })?;
     Ok(metadata.target_directory)
 }
 
@@ -118,31 +138,23 @@ fn build_no_cache_metadata_probe(
     tool: &Path,
     args: &[String],
     child_command: &std::process::Command,
-) -> std::process::Command {
-    let mut probe =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(tool),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
-                scrub_rustflags: false,
-            },
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest::no_deps_from_cargo_args(args),
-        ));
-    crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
-
+) -> (
+    crate::core::tools::cargo::MetadataRequest,
+    crate::core::tools::ToolEnvOverlay,
+) {
+    let request = crate::core::tools::cargo::MetadataRequest::no_deps_from_cargo_args(args);
+    let mut overlay = crate::binaries::resolved_toolchain_home_env(tool, None);
     // Match the already-prepared child environment. This carries the selected
     // toolchain, SDK variables, and explicit removals without forwarding the
     // build subcommand itself to the metadata probe.
-    crate::core::env::copy_command_env(child_command, &mut probe);
+    overlay.extend_from_command(child_command);
     // Observational preflight metadata must never re-enter an inherited
     // compiler wrapper or porcelain mode during `--no-cache` recovery (soldr#5114).
-    crate::core::wrapper_identity::remove_owned_rustc_wrapper(&mut probe);
-    probe
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
-        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
-    probe
+    crate::core::wrapper_identity::remove_owned_rustc_wrapper(&mut overlay);
+    overlay
+        .remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
+        .remove_key(crate::core::EnvKey::SoldrPorcelain);
+    (request, overlay)
 }
 
 fn detach_target_tree(target_dir: &Path) -> Result<NoCacheDetachReport, SoldrError> {
@@ -693,6 +705,7 @@ mod tests;
 #[cfg(test)]
 mod probe_scrub_tests {
     use super::*;
+    use crate::core::CommandEnvExt as _;
 
     #[test]
     fn no_cache_metadata_probe_scrubs_inherited_wrappers_and_porcelain() {
@@ -719,9 +732,11 @@ mod probe_scrub_tests {
         .into_iter()
         .map(String::from)
         .collect();
-        let probe = build_no_cache_metadata_probe(Path::new("/usr/bin/cargo"), &outer, &child);
-        let argv: Vec<String> = probe
-            .get_args()
+        let (request, overlay) =
+            build_no_cache_metadata_probe(Path::new("/usr/bin/cargo"), &outer, &child);
+        let argv: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Metadata(request))
+            .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(
@@ -738,15 +753,14 @@ mod probe_scrub_tests {
                 "net.retry=0",
             ]
         );
-        let envs: std::collections::HashMap<_, _> = probe.get_envs().collect();
         for key in [
             crate::core::EnvKey::RustcWrapper,
             crate::core::EnvKey::RustcWorkspaceWrapper,
             crate::core::EnvKey::SoldrPorcelain,
         ] {
             assert_eq!(
-                envs.get(std::ffi::OsStr::new(key.name())),
-                Some(&None),
+                overlay.explicit(key),
+                Some(None),
                 "no-cache preflight metadata probe must remove {}",
                 key.name()
             );

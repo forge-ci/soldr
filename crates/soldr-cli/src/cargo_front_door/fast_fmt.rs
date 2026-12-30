@@ -313,31 +313,27 @@ struct MetadataTarget {
 }
 
 fn load_workspace_metadata(cargo: &Path, cwd: &Path) -> Option<CargoMetadata> {
-    let mut command =
+    let mut overlay = crate::binaries::resolved_toolchain_home_env(cargo, Some(cwd));
+    crate::toolchain_dir_name::carry_toolchain_into_env(&mut overlay, cwd);
+    let timeout = std::time::Duration::from_secs(30);
+    let client =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
             working_dir: Some(cwd),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
             ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest {
-                no_deps: true,
-                offline: crate::core::tools::cargo::OfflinePolicy::Offline,
-                ..crate::core::tools::cargo::MetadataRequest::default()
-            },
-        ));
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, cwd);
-    let output = crate::core::command_output_with_timeout_duration(
-        &mut command,
-        "fast_fmt cargo metadata",
-        std::time::Duration::from_secs(30),
+        });
+    crate::cli_runtime::drive_sync_tool(
+        client.metadata_json(crate::core::tools::cargo::MetadataRequest {
+            no_deps: true,
+            offline: crate::core::tools::cargo::OfflinePolicy::Offline,
+            ..crate::core::tools::cargo::MetadataRequest::default()
+        }),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
     )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&output.stdout).ok()
+    .ok()?
+    .ok()
 }
 
 fn select_packages<'a>(

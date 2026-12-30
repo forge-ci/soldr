@@ -246,25 +246,32 @@ def main() -> None:
     binary = shutil.which("soldr")
     if not binary:
         raise RuntimeError("soldr missing")
-    cmd = [
-        binary,
-        "cargo",
-        *opts.args,
-        "--locked",
-        "--timings",
-        "-Zsection-timings",
-    ]
-    if opts.empty_target:
-        cmd.append("--message-format=json-render-diagnostics")
+    import asyncio
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+    from _tools import (
+        AsyncSoldrClient,
+        AsyncSoldrOptions,
+        SoldrRustcVerboseVersionRequest,
+        SoldrVersionRequest,
+        parse_cli_partition_cargo_request,
+    )
+
+    soldr_client = AsyncSoldrClient(AsyncSoldrOptions(program=binary))
+    cargo_req = parse_cli_partition_cargo_request(
+        opts.args, empty_target=opts.empty_target
+    )
+    cmd = list(soldr_client.manifest.render(cargo_req).argv)
     timing = target / "cargo-timings/cargo-timing.html"
     previous = timing.stat().st_mtime_ns if timing.exists() else None
     log = dest / "build.log"
     load = os.getloadavg()[0]
     stdout = dest / "cargo.stdout"
-    with log.open("w") as stream, stdout.open("w") as messages:
-        start = time.monotonic()
-        subprocess.run(cmd, stdout=messages, stderr=stream, check=True, timeout=1800)
-        wall = time.monotonic() - start
+    start = time.monotonic()
+    asyncio.run(
+        soldr_client.execute(cargo_req, stdout_path=stdout, stderr_path=log, check=True)
+    )
+    wall = time.monotonic() - start
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     if timing.stat().st_mtime_ns == previous:
         raise ValueError("stale timing report")
@@ -287,8 +294,15 @@ def main() -> None:
     sample = Sample(
         opts.revision,
         cmd,
-        output(binary, "--version"),
-        output(binary, "rustc", "-Vv"),
+        asyncio.run(
+            soldr_client.execute(SoldrVersionRequest(deadline_secs=60.0), check=True)
+        ).stdout.strip(),
+        asyncio.run(
+            soldr_client.execute(
+                SoldrRustcVerboseVersionRequest(uppercase_v=True, deadline_secs=60.0),
+                check=True,
+            )
+        ).stdout.strip(),
         next(
             line
             for line in Path("/proc/cpuinfo").read_text().splitlines()

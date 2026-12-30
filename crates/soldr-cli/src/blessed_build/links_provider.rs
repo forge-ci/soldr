@@ -31,7 +31,6 @@
 use crate::core::{NonEmptyString, TargetSpec};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::platform::sync::Mutex;
@@ -211,42 +210,21 @@ fn has_lockfile(workspace_root: &Path) -> bool {
         .any(|dir| dir.join("Cargo.lock").is_file())
 }
 
-fn build_metadata_command(
-    cargo: &Path,
-    workspace_root: &Path,
+fn build_metadata_request(
     target: Option<&TargetSpec>,
     feature_args: &[String],
     offline_locked: bool,
-) -> Command {
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
-                scrub_rustflags: true,
-            },
-            working_dir: Some(workspace_root),
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest {
-                offline: if offline_locked {
-                    crate::core::tools::cargo::OfflinePolicy::OfflineLocked
-                } else {
-                    crate::core::tools::cargo::OfflinePolicy::Online
-                },
-                filter_platforms: target.map(|t| t.as_str().to_owned()).into_iter().collect(),
-                features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(
-                    feature_args,
-                ),
-                ..crate::core::tools::cargo::MetadataRequest::default()
-            },
-        ));
-    // Same rationale as the PyO3 probe: `cargo metadata` reaches rustc
-    // through a rustup proxy, and in managed CI the pinned toolchain is
-    // not the user's default, so carry the explicit channel across or
-    // rustup reports that no default toolchain is configured.
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    command
+) -> crate::core::tools::cargo::MetadataRequest {
+    crate::core::tools::cargo::MetadataRequest {
+        offline: if offline_locked {
+            crate::core::tools::cargo::OfflinePolicy::OfflineLocked
+        } else {
+            crate::core::tools::cargo::OfflinePolicy::Online
+        },
+        filter_platforms: target.map(|t| t.as_str().to_owned()).into_iter().collect(),
+        features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(feature_args),
+        ..crate::core::tools::cargo::MetadataRequest::default()
+    }
 }
 
 fn run_metadata_probe(
@@ -256,14 +234,37 @@ fn run_metadata_probe(
     feature_args: &[String],
     offline_locked: bool,
 ) -> Result<LinksMap, String> {
-    let mut command =
-        build_metadata_command(cargo, workspace_root, target, feature_args, offline_locked);
-    let output = crate::core::command_output_with_timeout(&mut command, "cargo metadata links")
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    links_map_from_metadata_json(&output.stdout)
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    // Same rationale as the PyO3 probe: `cargo metadata` reaches rustc
+    // through a rustup proxy, and in managed CI the pinned toolchain is
+    // not the user's default, so carry the explicit channel across or
+    // rustup reports that no default toolchain is configured.
+    crate::toolchain_dir_name::carry_toolchain_into_env(&mut overlay, workspace_root);
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: true,
+            },
+            working_dir: Some(workspace_root),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
+    let request = build_metadata_request(target, feature_args, offline_locked);
+    let stdout = crate::cli_runtime::drive_sync_tool(
+        client.metadata_raw(request),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|error| error.to_string())?
+    .map_err(|error| match error {
+        crate::core::tools::cargo::CargoToolError::Exit { stderr, .. } => stderr,
+        other @ (crate::core::tools::cargo::CargoToolError::Run(_)
+        | crate::core::tools::cargo::CargoToolError::MalformedMetadata(_)
+        | crate::core::tools::cargo::CargoToolError::InvalidOutput(_)) => other.to_string(),
+    })?;
+    links_map_from_metadata_json(&stdout)
 }
 
 fn manifest_exists(workspace_root: &Path) -> bool {
@@ -398,34 +399,17 @@ mod tests {
     }
 
     #[test]
-    fn metadata_probe_command_scrubs_global_rustflags_and_porcelain() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    fn metadata_probe_request_carries_offline_locked_and_filter_platform() {
         let target = TargetSpec::Known(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC);
-        let command = build_metadata_command(
-            Path::new("cargo"),
-            dir.path(),
-            Some(&target),
-            &["--all-features".to_string()],
-            true,
-        );
-        let args: Vec<_> = command
-            .get_args()
+        let request = build_metadata_request(Some(&target), &["--all-features".to_string()], true);
+        let args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Metadata(request))
+            .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(args.contains(&"--offline".to_string()), "{args:?}");
         assert!(args.contains(&"--locked".to_string()), "{args:?}");
         assert!(args.contains(&"--filter-platform".to_string()), "{args:?}");
-        for removed in [
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTFLAGS",
-            "SOLDR_PORCELAIN",
-        ] {
-            assert!(
-                command.get_envs().any(|(k, v)| k == removed && v.is_none()),
-                "expected {removed} to be removed from metadata probe env"
-            );
-        }
+        assert!(args.contains(&"--all-features".to_string()), "{args:?}");
     }
 }

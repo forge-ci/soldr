@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import re
 import sys
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
+    AsyncGitClient,
     LsFilesScope,
 )
 
@@ -228,9 +229,9 @@ def python_in_scope(rel_path: str) -> bool:
     return not (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def tracked_python_sources(root: Path = REPO_ROOT) -> list[str]:
+async def tracked_python_sources(root: Path = REPO_ROOT) -> list[str]:
     """Tracked and untracked-non-ignored Python files under PYTHON_SCOPE."""
-    entries = GitClient(root).ls_files(
+    entries = await AsyncGitClient(root).ls_files(
         LsFilesScope.TRACKED_AND_UNTRACKED, nul_terminated=True
     )
     out: list[str] = []
@@ -243,10 +244,10 @@ def tracked_python_sources(root: Path = REPO_ROOT) -> list[str]:
     return out
 
 
-def scan_python(root: Path = REPO_ROOT) -> PythonFindingsByFile:
+async def scan_python(root: Path = REPO_ROOT) -> PythonFindingsByFile:
     """Map repo-relative Python path -> findings for every file with >= 1 hit."""
     found = PythonFindingsByFile()
-    for rel in tracked_python_sources(root):
+    for rel in await tracked_python_sources(root):
         try:
             text = (root / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -289,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    py_found = scan_python(REPO_ROOT)
+    py_found = asyncio.run(scan_python(REPO_ROOT))
 
     if args.report_python:
         for path, hits in sorted(py_found.items()):

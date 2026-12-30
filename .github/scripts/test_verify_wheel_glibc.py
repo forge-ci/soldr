@@ -15,11 +15,28 @@ Debian 12, while the tarball binary from the same release requires 2.39.
 
 from __future__ import annotations
 
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 from _script_loader import load_script_module
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402
+    AsyncBinaryHostClient,
+    AsyncCommandOutcome,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    ReadelfToolPath,
+    TerminationReason,
+)
+from _tools import async_binary_host as _abh  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent / "verify_wheel_glibc.py"
 
@@ -148,10 +165,28 @@ def test_a_mis_tagged_extension_module_fails(mod, monkeypatch, tmp_path):
 
 
 def _patch_readelf(mod, monkeypatch, output: str, code: int = 0):
-    baseline = mod._load_baseline_module()
-    monkeypatch.setattr(mod, "_load_baseline_module", lambda: baseline, raising=True)
+    async def transport(_plan):
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=code,
+            stdout=output.encode("utf-8"),
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
+
     monkeypatch.setattr(
-        baseline, "_readelf_versions", lambda binary: (code, output), raising=True
+        _abh, "resolve_readelf_binary", lambda: ReadelfToolPath("readelf")
+    )
+    monkeypatch.setattr(
+        mod,
+        "_make_binary_host_client",
+        lambda: AsyncBinaryHostClient(transport=transport),
+        raising=True,
     )
 
 

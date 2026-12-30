@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import (
+    fake_tool_transport,
     load_script_module,
     uv_pip_install_command,
     write_fake_soldr_console,
@@ -50,20 +51,22 @@ def test_version_contract_rejects_stub_or_wrong_json_payload() -> None:
 
 def test_cli_probe_failure_keeps_the_wheel_stderr(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    command = ["soldr", "version", "--json"]
-
-    def failed_run(observed: list[str], **kwargs: object) -> SimpleNamespace:
-        assert observed == command
-        assert kwargs["capture_output"] is True
-        raise smoke.subprocess.CalledProcessError(
-            1, observed, output="", stderr="loader error"
-        )
-
-    monkeypatch.setattr(smoke, "run_captured", failed_run)
-
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "soldr-0.9.2-py3-none-any.whl").touch()
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "soldr").touch()
+    fake_tool_transport(monkeypatch, "uv", lambda plan: None)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: SimpleNamespace(returncode=1, stderr="loader error"),
+    )
     with pytest.raises(smoke.WheelSmokeError, match="loader error"):
-        smoke.run_cli(command)
+        smoke.smoke_wheel(expected_version="0.9.2", dist=dist, venv=venv)
 
 
 def test_smoke_installs_all_wheels_and_exercises_both_cli_paths(
@@ -91,8 +94,8 @@ def test_smoke_installs_all_wheels_and_exercises_both_cli_paths(
             return SimpleNamespace(stdout='{"soldr_version":"0.9.2"}\n')
         raise AssertionError(f"unexpected command: {command}")
 
-    monkeypatch.setattr(smoke, "run_captured", fake_run)
-    monkeypatch.setattr(smoke.subprocess, "run", fake_run)
+    for tool in ("uv", "soldr"):
+        fake_tool_transport(monkeypatch, tool, lambda plan: fake_run(list(plan.argv)))
 
     smoke.smoke_wheel(expected_version="v0.9.2", dist=dist, venv=venv)
 

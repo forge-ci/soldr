@@ -348,7 +348,10 @@ fn spawn_wave_step(
     let label = step.label();
     let args = match step {
         PlannedStep::Cargo { args, .. } => args.as_slice(),
-        PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => &[],
+        PlannedStep::Extra(_)
+        | PlannedStep::Python(_)
+        | PlannedStep::Ci(_)
+        | PlannedStep::Check(_) => &[],
     };
     let ephemeral_target_dir = if matches!(step, PlannedStep::Cargo { .. }) {
         disjoint_target_dir(ctx.base_target_dir, args)

@@ -316,10 +316,10 @@ pub(super) fn invoke_cargo_native_gc(
                 message: format!("invalid rustup toolchain `{toolchain}`: {e}"),
             }
         })?;
-    let mut command = crate::core::tools::rustup::Rustup::ambient().render_request(
-        crate::core::tools::rustup::Request::RunCargoGc {
-            toolchain: selector,
-            request: &gc_request,
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
 
@@ -328,10 +328,17 @@ pub(super) fn invoke_cargo_native_gc(
         cargo_argv.join(" ")
     );
 
-    let output = crate::platform::wait::output_for(&mut command, timeout).map_err(|e| {
+    let output = crate::cli_runtime::drive_sync_tool(
+        client.run_cargo_gc(selector, &gc_request),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|e| {
         SoldrError::Other(format!(
             "failed to invoke rustup run {toolchain} cargo: {e}"
         ))
+    })?
+    .map_err(|e| SoldrError::CommandFailed {
+        message: format!("failed to invoke rustup run {toolchain} cargo: {e}"),
     })?;
 
     // Stream cargo's output through to the user's terminal.
@@ -388,18 +395,14 @@ fn resolve_gc_cargo_toolchain(flag: Option<&str>) -> String {
 /// `rustup run <missing> cargo --version` will install on demand,
 /// which we don't want for a probe.
 fn rustup_run_available_for(toolchain: &str) -> bool {
-    let mut command = crate::core::tools::rustup::Rustup::ambient()
-        .render_request(crate::core::tools::rustup::Request::ToolchainList);
-    let Ok(output) = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
-    else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
-    }
-    crate::core::tools::rustup::parse_toolchain_list(&String::from_utf8_lossy(&output.stdout))
-        .iter()
-        .any(|tc| tc.matches_channel(toolchain))
+    let rustup = crate::core::tools::rustup::Rustup::ambient();
+    matches!(
+        crate::cli_runtime::drive_sync_tool(
+            rustup.has_toolchain(toolchain),
+            crate::platform::wait::PROBE.saturating_add(std::time::Duration::from_secs(5)),
+        ),
+        Ok(Ok(true))
+    )
 }
 
 /// `soldr gc locations` — read-only enumeration of every cache dir

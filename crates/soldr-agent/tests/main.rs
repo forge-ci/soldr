@@ -327,6 +327,36 @@ fn load_failure_fails_open_with_warning_and_health_is_fresh() {
     });
 }
 
+// Drive the real probe through spawn, then hold only the test clock while
+// the shell writes stderr and starts its descendant. A delayed executor
+// cannot consume the timeout before the fixture has established its state.
+async fn start_probe<F: std::future::Future>(
+    probe: F,
+    ready: std::path::PathBuf,
+    on_ready: impl FnOnce(),
+) -> F::Output {
+    use kernal_api::rt::tokio;
+    tokio::time::pause();
+    tokio::pin!(probe);
+    assert!(kernal_api::rt::futures_util::poll!(&mut probe).is_pending());
+    // spawn_blocking inhibits paused-clock auto-advance during real I/O.
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        while !ready.is_file() {
+            assert!(
+                started.elapsed() < checks::PROBE_LIMIT,
+                "descendant failed to start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })
+    .await
+    .unwrap();
+    on_ready();
+    tokio::time::resume();
+    probe.await
+}
+
 #[test]
 fn probe_timeout_preserves_stderr_and_kills_descendants() {
     if !Path::new("/proc/sys/kernel/random/boot_id").is_file() {
@@ -340,11 +370,13 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
     rt.block_on(async {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let marker = dir.path().join("escaped");
+        let ready = dir.path().join("timeout-ready");
         let hang_probe = dir.path().join("fake-dist-timeout-probe");
         std::fs::write(
             &hang_probe,
             format!(
-                "#!/bin/sh\necho probe-stderr >&2\n(sleep 1; touch '{}') &\nwait\n",
+                "#!/bin/sh\necho probe-stderr >&2\n(: > '{}'; sleep 1; touch '{}') &\nwait\n",
+                ready.display(),
                 marker.display()
             ),
         )
@@ -360,9 +392,13 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
                 ticks_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        let result = checks::probe_agent_health_cmd(&hang_probe.to_string_lossy(), &[])
-            .await
-            .unwrap();
+        let result = start_probe(
+            checks::probe_agent_health_cmd(&hang_probe.to_string_lossy(), &[]),
+            ready,
+            || {},
+        )
+        .await
+        .unwrap();
         ticker.await.unwrap();
         assert!(
             ticks.load(std::sync::atomic::Ordering::Relaxed) >= 3,
@@ -373,30 +409,24 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
         assert!(result.detail.contains("probe-stderr"), "{}", result.detail);
 
         // Cancellation must also terminate the descendant tree.
+        let ready = dir.path().join("cancel-ready");
         let cancel_marker = dir.path().join("cancel-escaped");
         let cancel_probe = dir.path().join("fake-dist-cancel-probe");
         std::fs::write(
             &cancel_probe,
             format!(
-                "#!/bin/sh\n(sleep 1; touch '{}') &\nwait\n",
+                "#!/bin/sh\n(: > '{}'; sleep 1; touch '{}') &\nwait\n",
+                ready.display(),
                 cancel_marker.display()
             ),
         )
         .unwrap();
         soldr_platform::fs::permissions::make_executable(&cancel_probe).unwrap();
         let token = soldr_fetch::core::tools::async_transport::CancellationToken::new();
-        let token_bg = token.clone();
-        kernal_api::rt::tokio::spawn(async move {
-            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
-            token_bg.cancel();
-        });
-        let cancelled = checks::probe_agent_health_cmd_with_cancellation(
-            &cancel_probe.to_string_lossy(),
-            &[],
-            Some(token),
-        )
-        .await
-        .unwrap();
+        let program = cancel_probe.to_string_lossy();
+        let probe =
+            checks::probe_agent_health_cmd_with_cancellation(&program, &[], Some(token.clone()));
+        let cancelled = start_probe(probe, ready, || token.cancel()).await.unwrap();
         assert!(!cancelled.ok);
         assert!(
             cancelled.detail.contains("cancelled"),

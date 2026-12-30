@@ -7,9 +7,10 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 from soldr import _env
 from soldr._env import EnvKey
@@ -207,9 +208,13 @@ def test_run_rust_lint_holds_its_root_and_prunes_siblings(
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return 0
 
-    monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
-    monkeypatch.setattr(runner, "_source_soldr", lambda *_a: tmp_path / "soldr")
-    monkeypatch.setattr(runner, "changed_paths", lambda _r: None)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
+    )
+    monkeypatch.setattr(
+        runner, "_source_soldr", AsyncMock(side_effect=lambda *_a: tmp_path / "soldr")
+    )
+    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
     monkeypatch.setattr(
         runner,
         "select_checks",

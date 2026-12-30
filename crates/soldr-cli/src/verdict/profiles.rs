@@ -169,7 +169,7 @@ fn nextest_profiles() -> (Profile, Profile) {
     // the Merkle dependency graph, backed by canonical unified features
     // (`feature_unification_guard.rs`). Listed before `nextest` so pure
     // `--lib` runs match here while `--tests`, `--test`, `--all-targets`,
-    // `--bins`, and `--no-run` fall through to the non-narrowed `nextest` row.
+    // and `--bins` fall through to the non-narrowed `nextest` row.
     let unit = nextest_profile(
         "nextest-unit",
         &["run", "--lib"],
@@ -177,7 +177,6 @@ fn nextest_profiles() -> (Profile, Profile) {
             "--archive-file",
             "--config-file",
             "--tool-config-file",
-            "--no-run",
             "--no-tests",
             "--tests",
             "--test",
@@ -461,6 +460,18 @@ pub fn match_invocation<'a>(profiles: &'a [Profile], args: &[String]) -> Match<'
 }
 
 fn check_rules(profile: &Profile, args: &[String]) -> Result<(), String> {
+    // A pass record cannot materialize binaries in an empty target directory.
+    // Apply this even when the workspace replaces the adapter's forbidden flags.
+    if profile.subcommand == "nextest" && mentions(args, "--no-run") {
+        return Err("nextest --no-run must produce test executables".into());
+    }
+    // CI requires fresh execution even when the compiler cache is warm.
+    if profile.subcommand == "nextest"
+        && (args.windows(2).any(|pair| pair == ["--profile", "ci"])
+            || args.iter().any(|arg| arg == "--profile=ci"))
+    {
+        return Err("the Nextest CI profile requires fresh test results".into());
+    }
     if !profile.pure {
         return Err(format!("`{}` is declared impure", profile.name));
     }

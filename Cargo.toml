@@ -23,7 +23,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.9.70"
+version = "0.9.71"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -67,14 +67,19 @@ targets = [
 # this key.
 dylint_targets = ["lib", "bins"]
 
-# Run workflow and compiler-cache checks on plain soldr lint as well as ./push.
+# Use the same guard and policy implementations locally and at attestation.
 [[workspace.metadata.soldr.lint.check]]
-name = "workflow-tools"
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", ".github/scripts/workflow_shell_tool_guard.py"]
+name = "guards"
+# The native plan already runs the pinned CI scan.
+run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "attest-guards"]
 
 [[workspace.metadata.soldr.lint.check]]
-name = "cache-bypass"
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", ".github/scripts/no_cache_ratchet.py"]
+name = "py-policy"
+run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "py-policy"]
+
+[[workspace.metadata.soldr.lint.check]]
+name = "lint-stringly"
+run = ["uv", "run", "--no-project", "--python", "3.13", "python", ".github/scripts/lint_stringly.py"]
 
 [workspace.metadata.soldr.cargo]
 # soldr#4195 / soldr#5472: keep clippy, dylint, and nextest-compile on one

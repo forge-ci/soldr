@@ -554,7 +554,7 @@ async fn remove_workspace_dummy_artifacts(
     let code = cargo_front_door::run_cargo_front_door(
         &clean,
         crate::front_door_policy::FrontDoorPolicy::new(
-            crate::front_door_policy::CacheMode::Disabled,
+            crate::front_door_policy::CacheMode::Enabled,
             crate::front_door_policy::InheritedEnvTrust::Untrusted,
         ),
     )

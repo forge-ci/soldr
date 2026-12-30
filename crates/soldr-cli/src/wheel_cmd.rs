@@ -481,9 +481,6 @@ pub(crate) fn maturin_invocation(
     }
 
     let mut argv = Vec::with_capacity(plan.argv.len() + 2);
-    if policy.cache.is_disabled() {
-        argv.push("--no-cache".to_string());
-    }
     if policy.trust_inherited_env() {
         argv.push("--trust-inherited-soldr-env".to_string());
     }

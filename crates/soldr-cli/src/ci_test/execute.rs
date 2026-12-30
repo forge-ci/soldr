@@ -535,9 +535,6 @@ impl StageCommandFactory {
             .map(|domain| PathBuf::from(&domain.target_directory));
         Ok(Self {
             soldr: crate::current_soldr_binary()?,
-            // The parent `--no-cache` choice is process-local. It needs to be
-            // repeated for child Soldr commands, otherwise the plan would
-            // silently switch wrapper identity at its first stage.
             policy,
             workspace_root: PathBuf::from(&plan.workspace_root),
             stable_target_dir,
@@ -570,17 +567,10 @@ impl StageCommandFactory {
     }
 
     fn stage_command(&self, stage: &Stage) -> Command {
-        use soldr_cli_build::tools::soldr::{
-            CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool,
-        };
+        use soldr_cli_build::tools::soldr::{EnvTrust, SoldrOptions, SoldrRequest, SoldrTool};
         let stage_args = stage.command.get(1..).unwrap_or(&[]);
         let options = SoldrOptions::new(&self.soldr)
             .with_cwd(&stage.working_directory)
-            .with_cache(if self.policy.cache_enabled() {
-                CacheMode::Enabled
-            } else {
-                CacheMode::Disabled
-            })
             .with_env_trust(if self.policy.trust_inherited_env() {
                 EnvTrust::TrustInherited
             } else {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -79,13 +80,15 @@ def _fetcher(release: JsonObject, pypi: JsonObject):
 
 
 def test_accepts_matching_immutable_release(tmp_path: Path) -> None:
-    version = validate.validate_recovery(
-        repository="zackees/soldr",
-        release_ref="v0.9.0",
-        source_dir=_source(tmp_path),
-        token="token",
-        get_json=_fetcher(_release(), _pypi()),
-        run_git=_git,
+    version = asyncio.run(
+        validate.validate_recovery(
+            repository="zackees/soldr",
+            release_ref="v0.9.0",
+            source_dir=_source(tmp_path),
+            token="token",
+            get_json=_fetcher(_release(), _pypi()),
+            run_git=_git,
+        )
     )
 
     assert version == "0.9.0"
@@ -94,13 +97,15 @@ def test_accepts_matching_immutable_release(tmp_path: Path) -> None:
 @pytest.mark.parametrize("release_ref", ["main", "release/0.9.0", "v0.9.0-rc.1"])
 def test_rejects_branch_or_non_stable_refs(tmp_path: Path, release_ref: str) -> None:
     with pytest.raises(validate.ValidationError, match=r"exact stable vX\.Y\.Z tag"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref=release_ref,
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(_release(), _pypi()),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref=release_ref,
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(_release(), _pypi()),
+                run_git=_git,
+            )
         )
 
 
@@ -111,25 +116,29 @@ def test_rejects_missing_local_tag(tmp_path: Path) -> None:
         return _git(source_dir, arguments)
 
     with pytest.raises(validate.ValidationError, match="tag is missing"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.0",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(_release(), _pypi()),
-            run_git=missing_tag,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.0",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(_release(), _pypi()),
+                run_git=missing_tag,
+            )
         )
 
 
 def test_rejects_tag_version_mismatch(tmp_path: Path) -> None:
     with pytest.raises(validate.ValidationError, match="versions must match"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.1",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(_release(), _pypi()),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.1",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(_release(), _pypi()),
+                run_git=_git,
+            )
         )
 
 
@@ -143,13 +152,15 @@ def test_rejects_unpublished_or_mutable_release(
     release = _release()
     release[field] = value
     with pytest.raises(validate.ValidationError, match=message):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.0",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(release, _pypi()),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.0",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(release, _pypi()),
+                run_git=_git,
+            )
         )
 
 
@@ -159,13 +170,15 @@ def test_rejects_github_pypi_wheel_mismatch(tmp_path: Path) -> None:
         {"filename": "soldr-0.9.0-py3-none-extra.whl", "packagetype": "bdist_wheel"}
     )
     with pytest.raises(validate.ValidationError, match="wheel sets do not match"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.0",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(_release(), pypi),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.0",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(_release(), pypi),
+                run_git=_git,
+            )
         )
 
 
@@ -198,13 +211,15 @@ def test_rejects_missing_canonical_release_cell(tmp_path: Path, kind: str) -> No
                 if item["filename"] != removed
             ]
     with pytest.raises(validate.ValidationError, match="missing"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.0",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(release, pypi),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.0",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(release, pypi),
+                run_git=_git,
+            )
         )
 
 
@@ -213,11 +228,13 @@ def test_rejects_invalid_expected_asset_size(tmp_path: Path, size: object) -> No
     release = _release()
     cast(list[JsonObject], release["assets"])[0]["size"] = cast(JsonValue, size)
     with pytest.raises(validate.ValidationError, match="invalid size"):
-        validate.validate_recovery(
-            repository="zackees/soldr",
-            release_ref="v0.9.0",
-            source_dir=_source(tmp_path),
-            token=None,
-            get_json=_fetcher(release, _pypi()),
-            run_git=_git,
+        asyncio.run(
+            validate.validate_recovery(
+                repository="zackees/soldr",
+                release_ref="v0.9.0",
+                source_dir=_source(tmp_path),
+                token=None,
+                get_json=_fetcher(release, _pypi()),
+                run_git=_git,
+            )
         )

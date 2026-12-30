@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import re
 import shlex
 import sys
@@ -44,8 +45,8 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
+    AsyncGitClient,
+    AsyncGitError,
     RepoRelPath,
     Revision,
 )
@@ -859,22 +860,24 @@ def extract_cli_spec(source: str) -> ScriptCliSpec:
     return ScriptCliSpec(top_flags=frozenset(top_flags), subcommands=sub_tuple)
 
 
-def _resolve_merge_base(repo_root: Path, base_ref: str) -> str | None:
-    git = GitClient(repo_root)
+async def _resolve_merge_base(repo_root: Path, base_ref: str) -> str | None:
+    git = AsyncGitClient(repo_root)
     try:
-        return git.merge_base(Revision(base_ref), Revision("HEAD")).value
-    except (GitError, ValueError):
+        return (await git.merge_base(Revision(base_ref), Revision("HEAD"))).value
+    except (AsyncGitError, ValueError):
         pass
     try:
-        return git.resolve_commit(Revision(base_ref)).value
-    except (GitError, ValueError):
+        return (await git.resolve_commit(Revision(base_ref))).value
+    except (AsyncGitError, ValueError):
         return None
 
 
-def _git_show(repo_root: Path, rev: str, rel: str) -> str | None:
+async def _git_show(repo_root: Path, rev: str, rel: str) -> str | None:
     try:
-        return GitClient(repo_root).show_text(Revision(rev), RepoRelPath(rel))
-    except (GitError, ValueError):
+        return await AsyncGitClient(repo_root).show_text(
+            Revision(rev), RepoRelPath(rel)
+        )
+    except (AsyncGitError, ValueError):
         return None
 
 
@@ -935,7 +938,7 @@ def _check_against_spec(
     return out
 
 
-def check_repo(
+async def check_repo(
     repo_root: Path,
     *,
     base_ref: str | None = "origin/main",
@@ -945,7 +948,7 @@ def check_repo(
     if not workflows_dir.is_dir():
         return []
 
-    base_sha = _resolve_merge_base(repo_root, base_ref) if base_ref else None
+    base_sha = await _resolve_merge_base(repo_root, base_ref) if base_ref else None
     head_specs: dict[str, ScriptCliSpec | None] = {}
     base_specs: dict[str, ScriptCliSpec | None] = {}
     violations: list[Violation] = []
@@ -1004,7 +1007,7 @@ def check_repo(
             if base_sha is None or inv.feature_probed:
                 continue
             if inv.script_rel not in base_specs:
-                base_src = _git_show(repo_root, base_sha, inv.script_rel)
+                base_src = await _git_show(repo_root, base_sha, inv.script_rel)
                 base_specs[inv.script_rel] = (
                     extract_cli_spec(base_src) if base_src is not None else None
                 )
@@ -1045,7 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     base_ref = None if args.no_base else args.base_ref
-    violations = check_repo(args.repo_root.resolve(), base_ref=base_ref)
+    violations = asyncio.run(check_repo(args.repo_root.resolve(), base_ref=base_ref))
     if violations:
         print("check_base_sha_script_compat: FAIL", file=sys.stderr)
         for item in violations:

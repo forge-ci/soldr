@@ -18,6 +18,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -34,7 +35,6 @@ WRAPPER = ROOT / ".github" / "scripts" / "nextest_wrapper.sh"
 # lines must stay literal YAML, so this list is what keeps them equal.
 CI_LINT_PIN_SITES = (
     ".github/workflows/ci.yml",
-    ".github/workflows/ci-pre.yml",
     # cache-budget.yml checks out ci-lint for the end-of-queue sweep, which
     # moved here from ci.yml so a queue run's conclusion is only its CI verdict.
     ".github/workflows/cache-budget.yml",
@@ -114,7 +114,9 @@ def test_lint_job_uses_the_standalone_lint_entrypoint() -> None:
     )
     workflow = yaml.safe_load(workflow_text)
     steps = {step.get("name"): step for step in workflow["jobs"]["lint"]["steps"]}
-    local_gate_env = steps["Local gate (lint lane)"].get("env") or {}
+    local_gate_env = (
+        steps["Rust lint (Clippy, Dylint and Cargo policy)"].get("env") or {}
+    )
     assert (
         local_gate_env.get("BASE_SHA")
         == "${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}"
@@ -133,11 +135,17 @@ def test_hosted_attestation_uses_installed_soldr() -> None:
     workflow = ROOT / ".github" / "workflows" / "ci.yml"
     lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
     steps = {step.get("name"): step for step in lint["steps"]}
-    setup = steps["Set up Soldr bootstrap for hosted attestation"]
+    setup = steps["Install Soldr for lint"]
+    for suffix in ("URL", "SHA256", "VERSION"):
+        assert setup["env"][f"SETUP_SOLDR_SOLDR_{suffix}"] == ""
     assert setup["with"]["prebuild-deps"] == "none"
     assert not any("soldr cargo build" in step.get("run", "") for step in lint["steps"])
-    gate = steps["Local gate (lint lane)"]
-    assert lint["steps"].index(setup) < lint["steps"].index(gate)
+    gate = steps["Rust lint (Clippy, Dylint and Cargo policy)"]
+    python = steps["Python lint (Pyrighter, Ruff and guards)"]
+    order = lint["steps"].index
+    assert order(setup) < order(python) < order(gate)
+    assert "--just-python" in python["run"] and "--just-rust" in gate["run"]
+    assert python["env"] == gate["env"]
     assert gate["env"]["COMPILE_PROOF"] == setup["if"]
     assert '--compile-proof "$COMPILE_PROOF"' in gate["run"]
     assert "--rust-lint-scope" in gate["run"]
@@ -147,7 +155,7 @@ def test_hosted_attestation_uses_installed_soldr() -> None:
     assert "cache shutdown" in shutdown["run"]
     assert "broker remove" in shutdown["run"]
     assert (
-        lint["steps"].index(steps["Local gate (lint lane)"])
+        lint["steps"].index(steps["Rust lint (Clippy, Dylint and Cargo policy)"])
         < lint["steps"].index(shutdown)
         < lint["steps"].index(steps["Release forge environment"])
     )
@@ -168,7 +176,7 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
     monkeypatch.setenv("HEAD_SHA", "head")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(verifier, "verify", lambda *_: failures)
+    monkeypatch.setattr(verifier, "verify", AsyncMock(side_effect=lambda *_: failures))
     assert verifier.main() == 0
     log = capsys.readouterr().out
     if failures:
@@ -213,10 +221,12 @@ def test_owner_attestation_two_rejected_receipts_diagnostic_and_redaction(
     monkeypatch.setattr(
         verifier,
         "verify",
-        lambda *_: [
-            'rust/x86_64-unknown-linux-gnu/clippy: bad-stamp (stamp does not match: {"stamp":"0123456789abcdef0123456789abcdef","sig":"deadbeefcafebabe0123456789abcdef"})',
-            "python/all/ruff-check: missing (omitted: not run locally)",
-        ],
+        AsyncMock(
+            side_effect=lambda *_: [
+                'rust/x86_64-unknown-linux-gnu/clippy: bad-stamp (stamp does not match: {"stamp":"0123456789abcdef0123456789abcdef","sig":"deadbeefcafebabe0123456789abcdef"})',
+                "python/all/ruff-check: missing (omitted: not run locally)",
+            ]
+        ),
     )
 
     assert verifier.main() == 0
@@ -361,7 +371,7 @@ def test_ci_attestations_cover_every_skip_job() -> None:
 # dir, so ci-lint runs them concurrently beside the heavy (compiling) chain.
 # Every compiling lane must stay heavy: two cargo builds at once would contend
 # for the target dir and every core.
-LIGHT_LANES = {"py-static", "guards", "ci-lint"}
+LIGHT_LANES = {"py-static", "guards"}
 
 
 def test_only_the_non_compiling_lanes_are_light() -> None:
@@ -376,7 +386,7 @@ def test_only_the_non_compiling_lanes_are_light() -> None:
 
 # ci.yml GATE-019 (owner directive 2026-11-28): the gate behind ./push is
 # lint only; tests, cross, Wine and the Windows VM run in CI.
-PUSH_LANES = {"py-static", "guards", "ci-lint", "rust"}
+PUSH_LANES = {"py-static", "guards", "rust"}
 
 
 def test_the_push_gate_is_lint_only() -> None:

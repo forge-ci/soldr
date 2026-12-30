@@ -19,12 +19,12 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncDockerClient,
     AsyncDockerOptions,
+    AsyncGitClient,
+    AsyncGitOptions,
     ContainerCopyPath,
     ContainerName,
     ContainerPath,
     DockerExecRequest,
-    GitClient,
-    GitOptions,
     HostCopyPath,
     OptionalLocks,
     OutputLimits,
@@ -281,9 +281,9 @@ def _parse_cook_rows(output_lines: list[str]) -> list[CookRow]:
     return rows
 
 
-def _acceptance() -> int:
-    common = GitClient(
-        ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+async def _acceptance() -> int:
+    common = await AsyncGitClient(
+        ROOT, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
     ).git_common_dir(absolute=True)
     source_root = (
         common.parent if common is not None and common.name == ".git" else ROOT
@@ -317,7 +317,7 @@ def _acceptance() -> int:
     )
     if build.returncode:
         return build.returncode
-    run_result = asyncio.run(_run_cook_in_docker_async(runner_container, workdir))
+    run_result = await _run_cook_in_docker_async(runner_container, workdir)
     returncode = run_result.returncode
     if returncode:
         return returncode
@@ -367,7 +367,7 @@ def main() -> int:
     mounted, so nothing else would reclaim them.
     """
     try:
-        return _acceptance()
+        return asyncio.run(_acceptance())
     finally:
         subprocess.run(
             [sys.executable, str(ROOT / "ci" / "perf_local.py"), "--job-end"],

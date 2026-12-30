@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import (
+    fake_tool_transport,
     load_script_module,
     uv_pip_install_command,
     write_fake_soldr_console,
@@ -368,3 +369,14 @@ def test_teardown_is_best_effort_and_never_raises(
     monkeypatch.setattr(smoke, "run_captured", fake_run)
     smoke.stop_private_services(soldr, env=_env.child_env({}), cwd=tmp_path)
     assert calls == smoke.teardown_commands(soldr)
+
+
+@pytest.fixture(autouse=True)
+def _mock_smoke_clients(monkeypatch):
+    def run(plan):
+        return smoke.run_captured(
+            list(plan.argv), cwd=plan.cwd, timeout=plan.policy.deadline_secs
+        )
+
+    for tool in ("soldr", "uv"):
+        fake_tool_transport(monkeypatch, tool, run)

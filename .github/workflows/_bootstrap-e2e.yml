@@ -157,10 +157,11 @@ jobs:
       # install only.
       # The setup action prepares the requested toolchain through Soldr.
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain-file: rust-toolchain.ci.toml
@@ -253,7 +254,7 @@ jobs:
           & "${{ steps.soldr_binary.outputs.path }}" --version
 
       - name: Stop setup-soldr builder cache before bootstrap test
-        uses: zackees/setup-soldr/cleanup@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        uses: zackees/setup-soldr/cleanup@ba33200475ec848f809e1ca3e278e8c40513d0cc
 
       - name: Hand off bootstrap broker to source revision
         shell: pwsh

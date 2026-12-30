@@ -8,11 +8,13 @@ fake tool that writes a marker to stderr.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -114,7 +116,9 @@ def test_perf_local_buildx_failure_warns_with_stderr(monkeypatch, tmp_path, caps
 
 def test_perf_local_gc_failure_warns_with_stderr(monkeypatch, tmp_path, capsys):
     fake_docker(monkeypatch, tmp_path, 1, "MARKER_GC_3386")
-    monkeypatch.setattr(PERF_LOCAL, "_builder_exists", lambda: True)
+    monkeypatch.setattr(
+        PERF_LOCAL, "_builder_exists_async", AsyncMock(return_value=True)
+    )
     PERF_LOCAL.incremental_buildkit_gc()
     err = capsys.readouterr().err
     assert "soldr BuildKit GC failed" in err
@@ -131,7 +135,10 @@ def test_perf_local_builder_exists_silences_expected_missing_builder(
         1,
         f'ERROR: no builder "{PERF_LOCAL.BUILDER_NAME}" found',
     )
-    assert PERF_LOCAL._builder_exists() is False  # pylint: disable=protected-access
+    assert (
+        asyncio.run(PERF_LOCAL._builder_exists_async(PERF_LOCAL._make_docker_client()))
+        is False
+    )  # pylint: disable=protected-access
     assert capsys.readouterr().err == ""
 
 
@@ -140,7 +147,10 @@ def test_perf_local_builder_exists_forwards_unexpected_docker_stderr(
 ):
     """soldr#3386: unexpected docker buildx inspect failures still surface stderr."""
     fake_docker(monkeypatch, tmp_path, 1, "Cannot connect to the Docker daemon")
-    assert PERF_LOCAL._builder_exists() is False  # pylint: disable=protected-access
+    assert (
+        asyncio.run(PERF_LOCAL._builder_exists_async(PERF_LOCAL._make_docker_client()))
+        is False
+    )  # pylint: disable=protected-access
     err = capsys.readouterr().err
     assert "docker buildx inspect: Cannot connect to the Docker daemon" in err
 

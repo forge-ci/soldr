@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::core::tools::{ToolManifest, ToolchainHomePolicy};
+use crate::core::tools::{ToolEnvOverlay, ToolManifest, ToolchainHomePolicy};
 use crate::core::{ChildEnvPolicy, ManagedCommand};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +47,7 @@ pub struct RustcOptions<'a> {
     pub executable: RustcExecutable<'a>,
     pub working_dir: Option<&'a Path>,
     pub homes: ToolchainHomePolicy<'a>,
+    pub env_overlay: Option<&'a ToolEnvOverlay>,
     pub deadline: RustcDeadline,
 }
 
@@ -84,6 +85,9 @@ impl ToolManifest for Manifest<'_> {
             ManagedCommand::new(self.options.executable.as_os_str(), ChildEnvPolicy::Probe)
                 .into_command();
         self.options.homes.apply(&mut cmd);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
+        }
         if let Some(dir) = self.options.working_dir {
             cmd.current_dir(dir);
         }

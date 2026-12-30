@@ -45,8 +45,8 @@ pub(crate) fn is_invocation(args: &[String]) -> bool {
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--no-cache"
-            | "--trust-inherited-soldr-env"
+            arg if soldr_core::cargo_args::is_test_cache_opt_out(arg) => {}
+            "--trust-inherited-soldr-env"
             | "--allow-unpinned"
             | "--timestamp-lines"
             | "--no-timestamp-lines"

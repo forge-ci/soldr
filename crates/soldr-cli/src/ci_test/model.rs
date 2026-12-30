@@ -28,16 +28,18 @@ pub(crate) enum CiTestStageGroup {
     Compile,
     UnitTests,
     IntegrationTests,
+    Tests,
     Policy,
 }
 
 impl CiTestStageGroup {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Lint,
         Self::Compile,
         Self::UnitTests,
         Self::IntegrationTests,
+        Self::Tests,
         Self::Policy,
     ];
 
@@ -47,6 +49,7 @@ impl CiTestStageGroup {
             "compile" => Some(Self::Compile),
             "unit-tests" => Some(Self::UnitTests),
             "integration-tests" => Some(Self::IntegrationTests),
+            "tests" => Some(Self::Tests),
             "policy" => Some(Self::Policy),
             _ => None,
         }
@@ -58,6 +61,7 @@ impl CiTestStageGroup {
             Self::Compile => "compile",
             Self::UnitTests => "unit-tests",
             Self::IntegrationTests => "integration-tests",
+            Self::Tests => "tests",
             Self::Policy => "policy",
         }
     }

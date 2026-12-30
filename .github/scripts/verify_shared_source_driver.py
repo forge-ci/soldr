@@ -24,22 +24,31 @@ step falls through cleanly to ``Build ci-test driver``.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import errno
+import os
 import re
 import shutil
 import stat
 import struct
-import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+_REPO_ROOT = SCRIPTS_DIR.parents[1]
+for _p in (SCRIPTS_DIR, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 import ci_artifact_archive  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrErrorKind,
+    AsyncSoldrOptions,
+    SoldrVersionRequest,
+)
 
 _GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _SOLDR_VERSION_RE = re.compile(r"\bsoldr\b", re.IGNORECASE)
@@ -358,16 +367,38 @@ def _probe_driver_version(binary_path: Path, target: str) -> VersionProbeOutcome
             detail=f"failed to mark driver executable: {exc}",
         )
     try:
-        with tempfile.TemporaryFile(mode="w+b") as out_file:
-            proc = subprocess.run(
-                [str(binary_path), "--version"],
-                stdout=out_file,
-                stderr=subprocess.STDOUT,
-                check=False,
-                timeout=30.0,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(binary_path)))
+        proc = asyncio.run(
+            client.execute(SoldrVersionRequest(deadline_secs=30.0), check=False)
+        )
+        combined = "\n".join(
+            part.strip() for part in (proc.stdout, proc.stderr) if part.strip()
+        ).strip()
+    except AsyncSoldrError as exc:
+        if exc.kind is AsyncSoldrErrorKind.TIMEOUT:
+            return VersionProbeOutcome(
+                version_line=None,
+                rejection_category=DriverRejectionCategory.INVALID,
+                failed_invariant=DriverInvariant.VERSION_PROBE_VALID,
+                detail="driver --version probe timed out after 30s",
             )
-            out_file.seek(0)
-            combined = out_file.read().decode("utf-8", "replace").strip()
+        lowered_detail = exc.detail.lower()
+        enoexec_text = os.strerror(errno.ENOEXEC).lower()
+        if "exec format error" in lowered_detail or (
+            enoexec_text and enoexec_text in lowered_detail
+        ):
+            return VersionProbeOutcome(
+                version_line=None,
+                rejection_category=DriverRejectionCategory.INCOMPATIBLE,
+                failed_invariant=DriverInvariant.BINARY_PLATFORM_COMPATIBLE,
+                detail=f"host kernel refused driver executable format for '{target}': {exc.detail}",
+            )
+        return VersionProbeOutcome(
+            version_line=None,
+            rejection_category=DriverRejectionCategory.INVALID,
+            failed_invariant=DriverInvariant.VERSION_PROBE_VALID,
+            detail=f"failed to execute driver --version probe: {exc.detail}",
+        )
     except OSError as exc:
         if exc.errno == errno.ENOEXEC:
             return VersionProbeOutcome(
@@ -381,13 +412,6 @@ def _probe_driver_version(binary_path: Path, target: str) -> VersionProbeOutcome
             rejection_category=DriverRejectionCategory.INVALID,
             failed_invariant=DriverInvariant.VERSION_PROBE_VALID,
             detail=f"failed to execute driver --version probe: {exc}",
-        )
-    except subprocess.TimeoutExpired:
-        return VersionProbeOutcome(
-            version_line=None,
-            rejection_category=DriverRejectionCategory.INVALID,
-            failed_invariant=DriverInvariant.VERSION_PROBE_VALID,
-            detail="driver --version probe timed out after 30s",
         )
 
     compact = " ".join(combined.split())

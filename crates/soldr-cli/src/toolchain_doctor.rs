@@ -21,7 +21,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::core::{command_output_with_timeout, SoldrError};
+use crate::core::SoldrError;
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -491,28 +491,22 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
 /// the active toolchain root and treating it as one makes every installed
 /// target look corrupt.
 fn query_rustc_sysroot(rustc: &Path) -> Result<PathBuf, String> {
-    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
-        .render_request(crate::core::tools::rustc::Request::PrintSysroot);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, rustc);
-    let output =
-        command_output_with_timeout(&mut command, "rustc --print sysroot").map_err(|err| {
-            format!(
-                "failed to execute {} --print sysroot: {err}",
-                rustc.display()
-            )
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "{} --print sysroot exited with {}: {}",
-            rustc.display(),
-            output.status,
-            stderr.trim()
-        ));
-    }
-    parse_rustc_sysroot_stdout(&output.stdout)
+    use crate::core::tools::rustc::{Rustc, RustcDeadline, RustcExecutable, RustcOptions};
+    let overlay = crate::binaries::resolved_toolchain_home_env(rustc, None);
+    let timeout = crate::core::command_output_timeout();
+    let client = Rustc::with_options(RustcOptions {
+        executable: RustcExecutable::Path(rustc),
+        env_overlay: Some(&overlay),
+        deadline: RustcDeadline::Custom(timeout),
+        ..RustcOptions::default()
+    });
+    let bound = timeout.saturating_add(std::time::Duration::from_secs(5));
+    crate::cli_runtime::drive_sync_tool(client.sysroot(), bound)
+        .map_err(|e| format!("failed to execute {} --print sysroot: {e}", rustc.display()))?
+        .map_err(|e| format!("{} --print sysroot: {e}", rustc.display()))
 }
 
+#[cfg(test)]
 fn parse_rustc_sysroot_stdout(stdout: &[u8]) -> Result<PathBuf, String> {
     let value = std::str::from_utf8(stdout)
         .map_err(|err| format!("rustc --print sysroot emitted non-UTF-8 output: {err}"))?
@@ -580,21 +574,26 @@ fn classify_rustlib_lib_dir(lib_dir: &Path) -> RustlibLibDirStatus {
 /// against — the two calls agree by construction because we let rustup
 /// decide the toolchain in both cases.
 fn rustup_installed_targets_active() -> Result<Vec<String>, SoldrError> {
+    use crate::core::tools::rustup::{RustupDeadline, RustupError};
     let rustup = crate::binaries::rustup_binary();
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
-        .render_request(crate::core::tools::rustup::Request::InstalledTargets { toolchain: None });
-    crate::binaries::apply_implicit_toolchain_homes(&mut command);
-    let output = command_output_with_timeout(&mut command, "rustup target list --installed")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(SoldrError::Other(format!(
-            "`rustup target list --installed` failed with exit code {}: {stderr}",
-            output.status.code().unwrap_or(-1)
-        )));
-    }
-    Ok(crate::core::tools::rustup::parse_installed_list(
-        &String::from_utf8_lossy(&output.stdout),
-    ))
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::cli_runtime::rustup_client(&rustup, &overlay, RustupDeadline::Custom(timeout));
+    let bound = timeout.saturating_add(std::time::Duration::from_secs(5));
+    crate::cli_runtime::drive_sync_tool(client.installed_targets(None), bound)
+        .map_err(|e| crate::cli_runtime::wait_err("rustup target list --installed", e))?
+        .map_err(|err| match err {
+            RustupError::Exit { status, stderr } => SoldrError::Other(format!(
+                "`rustup target list --installed` failed with exit code {}: {stderr}",
+                status.code().unwrap_or(-1)
+            )),
+            other @ (RustupError::Run(_)
+            | RustupError::InvalidInput(_)
+            | RustupError::InvalidOutput) => {
+                crate::cli_runtime::rustup_err("`rustup target list --installed`", other)
+            }
+        })
 }
 
 fn find_on_path(cmd: &str) -> Option<PathBuf> {

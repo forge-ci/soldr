@@ -30,6 +30,8 @@ billing multiplier; unmapped jobs are excluded from weighted sums and listed.
 """
 
 import argparse
+import asyncio
+import inspect
 import json
 import re
 import statistics
@@ -37,6 +39,7 @@ import sys
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import TypedDict
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,17 +56,18 @@ from _ci_domain import (  # noqa: E402 -- source-relative bootstrap precedes thi
     parse_job_status,
 )
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GhOptions,
-    GitHubError,
-    GitHubErrorKind,
-    GitHubManifest,
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubErrorKind,
+    AsyncGitHubManifest,
     RepoSlug,
     RunAttempt,
     RunId,
+    TerminationReason,
     WorkflowEventFilter,
-    default_transport,
+    default_async_transport,
 )
-from _tools.github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools.async_github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     ApiGetRunRequest,
     ApiListRepoRunsRequest,
     ApiListRunAttemptJobsRequest,
@@ -107,11 +111,35 @@ def _parse_event_filter(raw: str | None) -> WorkflowEventFilter | None:
     raise ValueError(f"unsupported workflow event filter: {raw!r}")
 
 
+class JobData(TypedDict, total=False):
+    name: str
+    conclusion: str
+    started_at: str
+    completed_at: str
+    labels: list[str]
+
+
+class ActionsResponse(TypedDict, total=False):
+    jobs: list[JobData]
+    workflow_runs: list["ActionsResponse"]
+    total_count: int
+    event: str
+    path: str
+    display_title: str
+    id: int
+
+
+def parse_json_body(raw: bytes) -> ActionsResponse:
+    return json.loads(raw.decode("utf-8"))
+
+
 class GhAPI:
-    def get(self, endpoint, params=None):
+    async def get(self, endpoint, params=None):
         query = params or {}
         if match := _RUNS_ENDPOINT_RE.fullmatch(endpoint):
-            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            manifest = AsyncGitHubManifest(
+                AsyncGhOptions(repo=RepoSlug.parse(match.group(1)))
+            )
             plan = manifest.render_read(
                 ApiListRepoRunsRequest(
                     head_sha=query.get("head_sha"),
@@ -122,12 +150,16 @@ class GhAPI:
                 )
             )
         elif match := _SINGLE_RUN_ENDPOINT_RE.fullmatch(endpoint):
-            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            manifest = AsyncGitHubManifest(
+                AsyncGhOptions(repo=RepoSlug.parse(match.group(1)))
+            )
             plan = manifest.render_read(
                 ApiGetRunRequest(run_id=RunId(int(match.group(2))))
             )
         elif match := _ATTEMPT_JOBS_ENDPOINT_RE.fullmatch(endpoint):
-            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            manifest = AsyncGitHubManifest(
+                AsyncGhOptions(repo=RepoSlug.parse(match.group(1)))
+            )
             plan = manifest.render_read(
                 ApiListRunAttemptJobsRequest(
                     run_id=RunId(int(match.group(2))),
@@ -138,15 +170,24 @@ class GhAPI:
             )
         else:
             raise ValueError(f"unsupported GitHub API endpoint: {endpoint!r}")
-        out = default_transport(plan)
-        if out.returncode != 0:
-            raise GitHubError(
-                GitHubErrorKind.EXIT_ERROR,
+        out = await default_async_transport(plan)
+        if out.reason is not TerminationReason.COMPLETED or out.returncode != 0:
+            stderr = out.stderr.decode("utf-8", errors="replace").strip()
+            stdout = out.stdout.decode("utf-8", errors="replace").strip()
+            raise AsyncGitHubError(
+                AsyncGitHubErrorKind.EXIT_ERROR,
                 plan.operation,
-                (out.stderr or out.stdout).strip() or f"exit {out.returncode}",
+                stderr or stdout or out.spawn_error or f"exit {out.returncode}",
                 returncode=out.returncode,
             )
-        return json.loads(out.stdout)
+        return parse_json_body(out.stdout)
+
+
+async def _api_get(api, endpoint, params=None):
+    res = api.get(endpoint) if params is None else api.get(endpoint, params)
+    if inspect.isawaitable(res):
+        return await res
+    return res
 
 
 def parse_parent_receipt(title, run_id):
@@ -156,14 +197,14 @@ def parse_parent_receipt(title, run_id):
     return int(match.group(1))
 
 
-def pages(api, endpoint, key, params=None):
+async def pages(api, endpoint, key, params=None):
     """Fetch all pages, including the final page after a full page of 100."""
     page, observed = 1, 0
     expected = None
     identifiers = set()
     while True:
-        data = api.get(
-            endpoint, {**(params or {}), "per_page": PAGE_SIZE, "page": page}
+        data = await _api_get(
+            api, endpoint, {**(params or {}), "per_page": PAGE_SIZE, "page": page}
         )
         count = data.get("total_count")
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -181,7 +222,8 @@ def pages(api, endpoint, key, params=None):
                 raise ValueError(f"{endpoint}: duplicate paginated ID; retry")
             identifiers.add(item["id"])
         observed += len(items)
-        yield from items
+        for item in items:
+            yield item
         if len(items) < PAGE_SIZE:
             if observed != expected:
                 raise ValueError(
@@ -210,7 +252,7 @@ def seconds(start, end):
     return elapsed, 0
 
 
-def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # noqa: C901
+async def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # noqa: C901
     if event not in EVENTS:
         raise ValueError(f"event must be one of {EVENTS}")
     if not sha:
@@ -223,7 +265,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
             raise ValueError("workflow_dispatch requires an anchor run ID")
         if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("dispatch candidate SHA must be 40 hex characters")
-        run = api.get(f"repos/{repo}/actions/runs/{anchor_run_id}")
+        run = await _api_get(api, f"repos/{repo}/actions/runs/{anchor_run_id}")
         if (
             run.get("event") != event
             or str(run.get("path", "")).split("@", 1)[0] != ".github/workflows/ci.yml"
@@ -233,14 +275,15 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
                 f"anchor run {anchor_run_id} is not CI full for candidate {sha}"
             )
         source_sha = run["head_sha"]
-        discovered = list(
-            pages(
+        discovered = [
+            item
+            async for item in pages(
                 api,
                 f"repos/{repo}/actions/runs",
                 "workflow_runs",
                 {"head_sha": source_sha},
             )
-        )
+        ]
         runs = list(
             {
                 item["id"]: item
@@ -251,7 +294,10 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
         event_runs = [run]
     else:
         endpoint = f"repos/{repo}/actions/runs"
-        runs = list(pages(api, endpoint, "workflow_runs", {"head_sha": sha}))
+        runs = [
+            item
+            async for item in pages(api, endpoint, "workflow_runs", {"head_sha": sha})
+        ]
         source_sha = sha
         runs = [run for run in runs if run["head_sha"] == source_sha]
         event_runs = [run for run in runs if run["event"] == event]
@@ -282,8 +328,9 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
     selected = {run["id"] for run in roots}
     # A workflow_run executes the default branch workflow, so its head SHA
     # can differ from the triggering run. Search by event/time, not head_sha.
-    descendants = list(
-        pages(
+    descendants = [
+        item
+        async for item in pages(
             api,
             f"repos/{repo}/actions/runs",
             "workflow_runs",
@@ -292,7 +339,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
                 "created": ">=" + min(run["created_at"] for run in roots),
             },
         )
-    )
+    ]
     earliest = min(parse_time(run["created_at"]) for run in roots)
     descendants = [
         run
@@ -363,7 +410,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
             job_endpoint = (
                 f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs"
             )
-            for job in pages(api, job_endpoint, "jobs"):
+            async for job in pages(api, job_endpoint, "jobs"):
                 # Skipped jobs never allocate a runner. GitHub may still
                 # attach synthetic timestamps; retain their coverage outcome
                 # without charging that span or assigning a runner weight.
@@ -461,6 +508,29 @@ def compare(baseline, post, allow_cross_event=False):
     }
 
 
+async def _collect_cohort_reports(
+    repo, baseline_event, baseline_samples, post_event, post_samples, weights
+):
+    api = GhAPI()
+    collected = {}
+    for event, samples in (
+        (baseline_event, baseline_samples),
+        (post_event, post_samples),
+    ):
+        for sha, anchor in samples:
+            key = (sha, anchor, event)
+            if key not in collected:
+                collected[key] = await collect_sha(
+                    api,
+                    repo,
+                    sha,
+                    event,
+                    weights=weights,
+                    anchor_run_id=anchor,
+                )
+    return collected
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="OWNER/REPO")
@@ -498,18 +568,16 @@ def main(argv=None):
         args.baseline_sha, args.baseline_anchor_run_id, "baseline"
     )
     post_samples = cohort_samples(args.post_sha, args.post_anchor_run_id, "post")
-    api = GhAPI()
-    reports = {}
-    for event, samples in (
-        (baseline_event, baseline_samples),
-        (post_event, post_samples),
-    ):
-        for sha, anchor in samples:
-            key = (sha, anchor, event)
-            if key not in reports:
-                reports[key] = collect_sha(
-                    api, args.repo, sha, event, weights=weights, anchor_run_id=anchor
-                )
+    reports = asyncio.run(
+        _collect_cohort_reports(
+            args.repo,
+            baseline_event,
+            baseline_samples,
+            post_event,
+            post_samples,
+            weights,
+        )
+    )
     result = compare(
         [reports[sample[0], sample[1], baseline_event] for sample in baseline_samples],
         [reports[sample[0], sample[1], post_event] for sample in post_samples],

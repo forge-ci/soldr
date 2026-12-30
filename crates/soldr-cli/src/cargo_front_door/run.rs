@@ -156,10 +156,10 @@ impl FrontDoorSetup {
     ) -> Result<Self, SoldrError> {
         let trust_inherited_soldr_env = policy.trust_inherited_env();
         if cargo_args_use_reserved_no_cache(args) {
-            return Err(SoldrError::Other(
-                "`--no-cache` must appear before `cargo`, as in `soldr --no-cache cargo build`"
-                    .into(),
-            ));
+            return Err(SoldrError::Other(format!(
+                "test-only option `--{}` is not a Cargo argument",
+                soldr_core::cargo_args::TEST_CACHE_OPT_OUT
+            )));
         }
 
         // Parse the opt-in watchdog before starting daemons, spawning Cargo, or

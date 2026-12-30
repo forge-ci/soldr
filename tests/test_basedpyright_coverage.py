@@ -211,26 +211,6 @@ def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() ->
     assert summary["warningCount"] == 0, payload
 
 
-def _extract_with_deps(argv: list[str] | tuple[str, ...]) -> list[str]:
-    deps: list[str] = []
-    idx = 0
-    while idx < len(argv):
-        if argv[idx] == "--with" and idx + 1 < len(argv):
-            dep = argv[idx + 1]
-            if not dep.startswith(
-                (
-                    "basedpyright==",
-                    "pyrighter",
-                    "https://github.com/forge-ci/pyrighter/",
-                )
-            ):
-                deps.append(dep)
-            idx += 2
-        else:
-            idx += 1
-    return deps
-
-
 def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_steps() -> (
     None
 ):
@@ -254,25 +234,11 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
     sys.path.insert(0, str(REPO_ROOT / "ci"))
     import local_gate
 
-    bp_entries = [
-        argv
-        for name, argv in local_gate.PYTHON_LINT_CHECKS
-        if name == "Python types (pyrighter)"
-    ]
-    assert len(bp_entries) == 1
-    local_gate_with = _extract_with_deps(bp_entries[0])
-    assert pyproject_with == local_gate_with, (
-        f"pyproject.toml [tool.soldr.lint.pyrighter].with ({pyproject_with}) "
-        f"must match ci/local_gate.py pyrighter --with deps ({local_gate_with})"
+    assert ("Python lint", ("soldr", "lint", "python", "--check")) in (
+        local_gate.PYTHON_LINT_CHECKS
     )
-
     attest_src = (
         REPO_ROOT / "crates" / "soldr-cli" / "src" / "lint_attest_steps.rs"
     ).read_text(encoding="utf-8")
-    assert "pyrighter_with_deps_for_root(root)" in attest_src, (
-        "lint_attest_steps.rs must read [tool.soldr.lint.pyrighter].with dynamically "
-        "via lint_python::pyrighter_with_deps_for_root(root) (soldr#5815)"
-    )
-    assert "pyrighter_default_wheel()" in attest_src, (
-        "lint_attest_steps.rs must share default pyrighter wheel with lint_python (soldr#5815)"
-    )
+    assert "lint_python::plan(" in attest_src
+    assert "pyrighter/releases/download" not in attest_src

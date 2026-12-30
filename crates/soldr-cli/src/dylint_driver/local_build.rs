@@ -12,7 +12,6 @@
 //! the parent `dylint_driver` so its `use super::*;` still resolves these
 //! items via the parent's `use local_build::*;` re-export.
 
-use crate::core::CommandEnvExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -500,13 +499,46 @@ fn build_and_install_driver_from_source(
     )?;
     write_if_changed(&src.join("main.rs"), DRIVER_BUILD_MAIN_RS)?;
 
-    let mut command = driver_build_command(&home, plan, qualified_channel, package)?;
-    let status = crate::exit_guard::run_child_command(
-        &mut command,
-        &format!("dylint driver build for {}", plan.channel),
+    let spec = driver_build_spec(&home, plan, qualified_channel)?;
+    let context = format!("dylint driver build for {}", plan.channel);
+    let watchdog_cfg = crate::core::InstallerWatchdogConfig::from_env(DRIVER_BUILD_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+        &context,
         "dylint-driver-build",
-        crate::core::InstallerWatchdogConfig::from_env(DRIVER_BUILD_TIMEOUT_ENV_VAR),
-    )?;
+        watchdog_cfg,
+    );
+    let wrapper_action = match &spec.lint_wrapper {
+        Some(wrapper) => crate::core::WrapperEnvAction::SetOwned {
+            wrapper: wrapper.as_os_str(),
+            origin: crate::core::WrapperOrigin::SoldrManaged,
+        },
+        None => crate::core::WrapperEnvAction::RemoveOwned,
+    };
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&spec.cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: wrapper_action,
+                scrub_cache_lifecycle: true,
+            },
+            working_dir: Some(package),
+            env_overlay: Some(&spec.env_overlay),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
+    crate::exit_guard::mark_spoke();
+    let status = crate::cli_runtime::drive_sync_tool(
+        client.build_watched(
+            crate::core::tools::cargo::BuildRequest::default(),
+            &stream_cfg,
+        ),
+        bound,
+    )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+    .map_err(|err| crate::cli_runtime::cargo_err(&context, err))?
+    .status;
     if !status.success() {
         return Err(SoldrError::Other(format!(
             "local Dylint driver build failed for {} ({status})",
@@ -527,12 +559,17 @@ fn build_and_install_driver_from_source(
     install_local_driver(&built, driver_dir, qualified_channel)
 }
 
-fn driver_build_command(
+pub(super) struct DriverBuildSpec {
+    pub(super) cargo: PathBuf,
+    pub(super) lint_wrapper: Option<PathBuf>,
+    pub(super) env_overlay: crate::core::tools::ToolEnvOverlay,
+}
+
+fn driver_build_spec(
     home: &Path,
     plan: &DylintToolchainPlan,
     qualified_channel: &str,
-    package: &Path,
-) -> Result<std::process::Command, SoldrError> {
+) -> Result<DriverBuildSpec, SoldrError> {
     // The ordinary resolver honors SOLDR_REAL_* even for explicit channels.
     // Select both binaries and the rpath from the provisioned nightly instead;
     // clearing the child's overrides alone would be too late (#5068).
@@ -565,36 +602,16 @@ fn driver_build_command(
     } else {
         None
     };
-    let wrapper_action = match &lint_wrapper {
-        Some(wrapper) => crate::core::WrapperEnvAction::SetOwned {
-            wrapper: wrapper.as_os_str(),
-            origin: crate::core::WrapperOrigin::SoldrManaged,
-        },
-        None => crate::core::WrapperEnvAction::RemoveOwned,
-    };
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                wrapper: wrapper_action,
-                scrub_cache_lifecycle: true,
-            },
-            working_dir: Some(package),
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Build(
-            crate::core::tools::cargo::BuildRequest::default(),
-        ));
+    let mut env_overlay = crate::binaries::resolved_toolchain_home_env(&cargo, None);
+    crate::binaries::apply_managed_cargo_home_to_env(&mut env_overlay);
     if lint_wrapper.is_some() {
-        command.env_key(crate::core::EnvKey::SoldrAllowDylintDriverBuild, "1");
+        env_overlay.set_key(crate::core::EnvKey::SoldrAllowDylintDriverBuild, "1");
     }
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    command
-        .env_key(crate::core::EnvKey::RustupHome, home)
-        .env_remove_key(crate::core::EnvKey::SoldrRealCargo)
-        .env_remove_key(crate::core::EnvKey::SoldrRealRustc);
-    pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
+    env_overlay
+        .set_key(crate::core::EnvKey::RustupHome, home)
+        .remove_key(crate::core::EnvKey::SoldrRealCargo)
+        .remove_key(crate::core::EnvKey::SoldrRealRustc);
+    pin_driver_build_toolchain(&mut env_overlay, qualified_channel, &rustc);
     // Unix only: bake the *local* toolchain's lib directory into the
     // driver's rpath, mirroring upstream's own `-C link-args=-Wl,-rpath,...`
     // RUSTFLAGS. Unlike the catalogue-fetched driver — built on a CI machine
@@ -609,8 +626,12 @@ fn driver_build_command(
     let rpath = (crate::platform::host::facts::os()
         != crate::platform::host::facts::HostOs::Windows)
         .then_some(rpath.as_path());
-    crate::dylint_toolchain::apply_driver_build_rustflags(&mut command, rpath);
-    Ok(command)
+    crate::dylint_toolchain::apply_driver_build_rustflags_env(&mut env_overlay, rpath);
+    Ok(DriverBuildSpec {
+        cargo,
+        lint_wrapper,
+        env_overlay,
+    })
 }
 
 #[cfg(test)]
@@ -627,8 +648,8 @@ mod tests;
 /// fails its build script). Naming the host-qualified nightly and its `rustc`
 /// explicitly ensures both the proxy and `dylint_driver`'s `build.rs` see the
 /// exact nightly toolchain.
-pub(super) fn pin_driver_build_toolchain(
-    command: &mut std::process::Command,
+pub(super) fn pin_driver_build_toolchain<C: crate::core::CommandEnvExt>(
+    command: &mut C,
     qualified_channel: &str,
     rustc: &Path,
 ) {

@@ -23,14 +23,14 @@ error instead, and it is tested.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import random
 import re
 import subprocess
 import sys
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol, cast
@@ -45,21 +45,25 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GhOptions,
-    GitHubMutationClient,
-    GitHubReadClient,
+    AsyncCommandOutcome,
+    AsyncCommandTransport,
+    AsyncGhOptions,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    AsyncInvocationPlan,
+    CleanupState,
     GitRef,
     MutationOutcome,
+    PartialOutputStatus,
+    PipeDrainState,
     RepoSlug,
     TagName,
-    from_completed_process_runner,
+    TerminationReason,
+    default_async_transport,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
@@ -69,9 +73,23 @@ BLOCKED_NOTE = (
 )
 
 
-def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    """Run a command, capturing output; never raises on non-zero."""
-    return run_captured(list(args), capture_output=True, text=True, check=False)
+def _runner_to_transport(run: Runner) -> AsyncCommandTransport:
+    async def _transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        completed = run(plan.argv)
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=completed.returncode,
+            stdout=(completed.stdout or "").encode("utf-8"),
+            stderr=(completed.stderr or "").encode("utf-8"),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    return _transport
 
 
 EXCERPT_CHARS = 500
@@ -150,6 +168,62 @@ def backoff_delay(attempt: int) -> float:
     return random.uniform(0, min(60.0, 2.0**attempt))
 
 
+# pyrighter: edge
+def _termination_reason_wire(reason: TerminationReason) -> str:
+    return reason.value
+
+
+def _outcome_to_completed(
+    argv: Sequence[str], outcome: AsyncCommandOutcome
+) -> subprocess.CompletedProcess[str]:
+    rc = outcome.returncode if outcome.returncode is not None else 1
+    stdout = outcome.stdout.decode("utf-8", errors="replace")
+    stderr = outcome.stderr.decode("utf-8", errors="replace")
+    if outcome.reason is not TerminationReason.COMPLETED and not stderr:
+        stderr = outcome.spawn_error or _termination_reason_wire(outcome.reason)
+    return subprocess.CompletedProcess(
+        args=list(argv), returncode=rc, stdout=stdout, stderr=stderr
+    )
+
+
+def _logged_transport(transport: AsyncCommandTransport) -> AsyncCommandTransport:
+    async def _wrapper(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        outcome = await transport(plan)
+        forward_stderr(plan.argv, _outcome_to_completed(plan.argv, outcome))
+        return outcome
+
+    return _wrapper
+
+
+def _retrying_transport(
+    transport: AsyncCommandTransport,
+    *,
+    attempts: int = RETRY_ATTEMPTS,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
+) -> AsyncCommandTransport:
+    async def _wrapper(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        outcome = await transport(plan)
+        for attempt in range(1, attempts):
+            completed = _outcome_to_completed(plan.argv, outcome)
+            if not is_transient(completed):
+                return outcome
+            delay = backoff_delay(attempt)
+            print(
+                f"transient failure ({gh_output_excerpt(completed)}); "
+                f"attempt {attempt + 1}/{attempts} of `{' '.join(list(plan.argv)[:3])}` "
+                f"in {delay:.1f}s",
+                file=sys.stderr,
+            )
+            if sleep is not None:
+                await sleep(delay)
+            else:
+                await asyncio.sleep(delay)
+            outcome = await transport(plan)
+        return outcome
+
+    return _wrapper
+
+
 def retrying(
     run: Runner,
     *,
@@ -157,6 +231,7 @@ def retrying(
     sleep: Callable[[float], None] | None = None,
 ) -> Runner:
     """Retry a call while it fails transiently, logging every attempt."""
+    import time as _time  # pylint: disable=import-outside-toplevel
 
     def wrapper(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         completed = run(args)
@@ -170,7 +245,7 @@ def retrying(
                 f"in {delay:.1f}s",
                 file=sys.stderr,
             )
-            (sleep or time.sleep)(delay)
+            (sleep or _time.sleep)(delay)
             completed = run(args)
         return completed
 
@@ -239,27 +314,45 @@ def write_output(name: str, value: str) -> None:
 
 @dataclass(frozen=True)
 class _GhClients:
-    read: GitHubReadClient
-    mutate: GitHubMutationClient
+    read: AsyncGitHubReadClient
+    mutate: AsyncGitHubMutationClient
 
 
-def _gh_clients(repo: str, run: Runner) -> _GhClients:
-    options = GhOptions(repo=RepoSlug.parse(repo))
-    transport = from_completed_process_runner(retrying(logged(run)))
+def _gh_clients(
+    repo: str,
+    run: Runner | None = None,
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> _GhClients:
+    options = AsyncGhOptions(repo=RepoSlug.parse(repo))
+    base_transport: AsyncCommandTransport
+    if transport is not None:
+        base_transport = transport
+    elif run is not None:
+        base_transport = _runner_to_transport(retrying(logged(run)))
+    else:
+        base_transport = _retrying_transport(_logged_transport(default_async_transport))
     return _GhClients(
-        read=GitHubReadClient(options, transport=transport),
-        mutate=GitHubMutationClient(options, transport=transport),
+        read=AsyncGitHubReadClient(options, transport=base_transport),
+        mutate=AsyncGitHubMutationClient(options, transport=base_transport),
     )
 
 
-def ensure_tag(repo: str, tag: str, sha: str, run: Runner) -> int:
+async def ensure_tag(
+    repo: str,
+    tag: str,
+    sha: str,
+    run: Runner | None = None,
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> int:
     """Create `tag` at `sha` unless it already exists."""
-    clients = _gh_clients(repo, run)
+    clients = _gh_clients(repo, run, transport=transport)
     typed_tag = TagName(tag)
-    if clients.read.tag_ref_exists(typed_tag):
+    if await clients.read.tag_ref_exists(typed_tag):
         print(f"tag {tag} already exists - skipping create")
         return 0
-    created = clients.mutate.create_tag_ref(typed_tag, GitRef(sha))
+    created = await clients.mutate.create_tag_ref(typed_tag, GitRef(sha))
     if created.ok:
         return 0
     print(
@@ -270,16 +363,23 @@ def ensure_tag(repo: str, tag: str, sha: str, run: Runner) -> int:
     return 1
 
 
-def create_draft_release(
-    repo: str, tag: str, sha: str, *, run_id: str, dist: Path, run: Runner
+async def create_draft_release(
+    repo: str,
+    tag: str,
+    sha: str,
+    *,
+    run_id: str,
+    dist: Path,
+    run: Runner | None = None,
+    transport: AsyncCommandTransport | None = None,
 ) -> int:
     """Create the draft release, or re-upload assets if it already exists."""
     asset_paths = tuple(Path(item) for item in release_assets(dist))
-    clients = _gh_clients(repo, run)
+    clients = _gh_clients(repo, run, transport=transport)
     typed_tag = TagName(tag)
-    if clients.read.release_exists(typed_tag):
+    if await clients.read.release_exists(typed_tag):
         print(f"release {tag} already exists; uploading/replacing assets")
-        uploaded = clients.mutate.upload_release_assets(
+        uploaded = await clients.mutate.upload_release_assets(
             typed_tag, asset_paths, clobber=True
         )
         if not uploaded.ok:
@@ -301,7 +401,7 @@ def create_draft_release(
         write_output("created", "true")
         return 0
 
-    created = clients.mutate.create_release(
+    created = await clients.mutate.create_release(
         typed_tag,
         title=tag,
         target_sha=GitRef(sha),
@@ -330,7 +430,7 @@ class ReleasePayload(dict[str, object]):
 
 
 class _VerifyAssetsModule(Protocol):
-    def fetch_release(self, tag: str, repo: str) -> ReleasePayload: ...
+    async def fetch_release(self, tag: str, repo: str) -> ReleasePayload: ...
 
     def verify_release_assets(
         self, tag: str, release: object, *, draft: bool = False
@@ -345,11 +445,13 @@ def _verify_module() -> _VerifyAssetsModule:
     return cast(_VerifyAssetsModule, verify_github_release_assets)
 
 
-def publish_release(
+async def publish_release(
     repo: str,
     tag: str,
-    run: Runner,
-    fetch: Callable[[str, str], object] | None = None,
+    run: Runner | None = None,
+    fetch: Callable[[str, str], Awaitable[object] | object] | None = None,
+    *,
+    transport: AsyncCommandTransport | None = None,
 ) -> int:
     """Verify the draft's full asset set, then make it public (soldr#2469 4.2).
 
@@ -357,16 +459,22 @@ def publish_release(
     draft must never be published.
     """
     verify = _verify_module()
-    failures = verify.verify_release_assets(
-        tag, (fetch or verify.fetch_release)(tag, repo), draft=True
-    )
+    if fetch is None:
+        release_obj: object = await verify.fetch_release(tag, repo)
+    else:
+        raw_release: object = fetch(tag, repo)
+        if isinstance(raw_release, Awaitable):
+            release_obj = cast(object, await raw_release)
+        else:
+            release_obj = raw_release
+    failures = verify.verify_release_assets(tag, release_obj, draft=True)
     if failures:
         print(f"::error::draft {tag} is incomplete; not publishing it")
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    clients = _gh_clients(repo, run)
-    published = clients.mutate.publish_release(TagName(tag))
+    clients = _gh_clients(repo, run, transport=transport)
+    published = await clients.mutate.publish_release(TagName(tag))
     if published.ok:
         return 0
     print(
@@ -469,17 +577,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {target} ({len(info.files)} files)")
         return 0
     if args.command == "publish":
-        return publish_release(args.repo, args.tag, default_runner)
+        return asyncio.run(publish_release(args.repo, args.tag))
     if args.command == "ensure-tag":
-        return ensure_tag(args.repo, args.tag, args.sha, default_runner)
+        return asyncio.run(ensure_tag(args.repo, args.tag, args.sha))
     try:
-        return create_draft_release(
-            args.repo,
-            args.tag,
-            args.sha,
-            run_id=args.run_id,
-            dist=Path(args.dist),
-            run=default_runner,
+        return asyncio.run(
+            create_draft_release(
+                args.repo,
+                args.tag,
+                args.sha,
+                run_id=args.run_id,
+                dist=Path(args.dist),
+            )
         )
     except FileNotFoundError as error:
         print(f"::error::{error}", file=sys.stderr)

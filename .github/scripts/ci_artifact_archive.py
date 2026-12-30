@@ -21,13 +21,29 @@ support even when `zstd.exe` is not on PATH).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import shutil
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DEFAULT_WINDOWS_SYSTEM_TAR,
+    AsyncArchiveClient,
+    AsyncArchiveError,
+    AsyncArchiveManifest,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    ExtractTarZstStrategyRequest,
+    StdioMode,
+    extraction_strategies_for_platform,
+)
 
 DEFAULT_ZSTD_LEVEL = 9
 # 2^27 = 128 MiB: libzstd's default ZSTD_WINDOWLOG_LIMIT_DEFAULT, so every
@@ -35,7 +51,11 @@ DEFAULT_ZSTD_LEVEL = 9
 # it with no extra flags while deduplicating statically-linked Rust test
 # binaries across nextest archives (soldr#4544).
 DEFAULT_LONG_WINDOW_LOG = 27
-WINDOWS_SYSTEM_TAR = Path(r"C:\Windows\System32\tar.exe")
+WINDOWS_SYSTEM_TAR = DEFAULT_WINDOWS_SYSTEM_TAR
+
+
+def _make_archive_client() -> AsyncArchiveClient:
+    return AsyncArchiveClient()
 
 
 class CiArtifactArchiveError(RuntimeError):
@@ -62,25 +82,17 @@ def _pack_with_soldr(
     Returns False only when ``soldr_bin`` predates `--zstd-level` so the caller
     can fall back to `tar | zstd`. Other failures raise immediately.
     """
-    cmd = [
-        str(soldr_bin),
-        "archive",
-        "--stage-dir",
-        str(stage_dir),
-        "--output",
-        str(output),
-        "--zstd-level",
-        str(zstd_level),
-    ]
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as log:
-        result = subprocess.run(
-            cmd,
-            stdout=log,
-            stderr=subprocess.STDOUT,
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin)))
+    result = asyncio.run(
+        client.archive_pack(
+            stage_dir,
+            output,
+            zstd_level=zstd_level,
+            stdio_mode=StdioMode.MERGE_STDERR,
             check=False,
         )
-        log.seek(0)
-        combined = log.read()
+    )
+    combined = result.stdout + result.stderr
     if result.returncode == 0:
         if combined.strip():
             print(combined.strip())
@@ -103,30 +115,14 @@ def _pack_with_tar_zstd(stage_dir: Path, output: Path, zstd_level: int) -> None:
         raise CiArtifactArchiveError(
             "zstd is not on PATH and no --soldr-bin with --zstd-level was usable"
         )
-    tar_proc = subprocess.Popen(
-        ["tar", "-cf", "-", "-C", str(stage_dir), "."],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert tar_proc.stdout is not None
-    zstd_proc = subprocess.Popen(
-        ["zstd", f"-{zstd_level}", "-T0", "-f", "-q", "-o", str(output)],
-        stdin=tar_proc.stdout,
-        stderr=subprocess.PIPE,
-    )
-    tar_proc.stdout.close()
-    _, zstd_err = zstd_proc.communicate()
-    _, tar_err = tar_proc.communicate()
-    if tar_proc.returncode != 0:
-        raise CiArtifactArchiveError(
-            f"tar failed (exit {tar_proc.returncode}): "
-            f"{tar_err.decode('utf-8', errors='replace').strip()}"
+    try:
+        asyncio.run(
+            _make_archive_client().pack_tar_zst(
+                stage_dir, output, zstd_level=zstd_level
+            )
         )
-    if zstd_proc.returncode != 0:
-        raise CiArtifactArchiveError(
-            f"zstd failed (exit {zstd_proc.returncode}): "
-            f"{zstd_err.decode('utf-8', errors='replace').strip()}"
-        )
+    except AsyncArchiveError as exc:
+        raise CiArtifactArchiveError(str(exc)) from exc
 
 
 def pack(
@@ -166,38 +162,34 @@ def pack(
     return output
 
 
-# stringly: edge
-def _is_win32_platform(name: str) -> bool:
-    return name == "win32"
-
-
-def _extraction_commands(
+def extraction_commands(
     archive: Path,
     dest: Path,
     *,
     platform: str | None = None,
     windows_system_tar: Path = WINDOWS_SYSTEM_TAR,
 ) -> list[list[str]]:
-    """Return ordered tar extraction commands for the current platform."""
-    current_platform = platform if platform is not None else sys.platform
-    commands: list[list[str]] = []
-    if _is_win32_platform(current_platform) and windows_system_tar.is_file():
-        # Windows 11 / Server 2025 ship bsdtar with built-in libzstd support.
-        # Git Bash's MSYS2 tar precedes System32 on PATH and fails when
-        # zstd.exe is absent (for example on windows-11-arm).
-        commands.append([str(windows_system_tar), "-xf", str(archive), "-C", str(dest)])
-    commands.append(["tar", "--zstd", "-xf", str(archive), "-C", str(dest)])
-    commands.append(
-        [
-            "tar",
-            "--use-compress-program=unzstd",
-            "-xf",
-            str(archive),
-            "-C",
-            str(dest),
-        ]
+    """Return ordered tar extraction commands rendered by ``AsyncArchiveManifest``."""
+    manifest = AsyncArchiveManifest()
+    strategies = extraction_strategies_for_platform(
+        platform=platform, windows_system_tar=windows_system_tar
     )
-    return commands
+    return [
+        list(
+            manifest.render_single(
+                ExtractTarZstStrategyRequest(
+                    archive=archive,
+                    dest=dest,
+                    strategy=strategy,
+                    windows_system_tar=windows_system_tar,
+                )
+            ).argv
+        )
+        for strategy in strategies
+    ]
+
+
+_extraction_commands = extraction_commands
 
 
 def unpack(
@@ -218,47 +210,18 @@ def unpack(
 
     dest.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    errors: list[str] = []
-    extracted = False
-
-    for cmd in _extraction_commands(
-        archive, dest, platform=platform, windows_system_tar=windows_system_tar
-    ):
-        try:
-            result = subprocess.run(cmd, check=False, timeout=300)
-        except OSError as exc:
-            errors.append(f"{cmd[0]}: {exc}")
-            continue
-        if result.returncode == 0:
-            extracted = True
-            break
-        errors.append(f"{' '.join(cmd)} -> exit {result.returncode}")
-
-    if not extracted:
-        intermediate = archive.with_name(archive.name + ".tar")
-        try:
-            zstd_res = subprocess.run(
-                ["zstd", "-d", "-f", "-q", "-o", str(intermediate), str(archive)],
-                check=False,
-                timeout=300,
+    try:
+        asyncio.run(
+            _make_archive_client().unpack_tar_zst(
+                archive,
+                dest,
+                platform=platform,
+                windows_system_tar=windows_system_tar,
+                deadline_secs=300.0,
             )
-            if zstd_res.returncode != 0:
-                errors.append(f"zstd -d -> exit {zstd_res.returncode}")
-                raise CiArtifactArchiveError(
-                    f"failed to unpack {archive}: {'; '.join(errors)}"
-                )
-            tar_res = subprocess.run(
-                ["tar", "-xf", str(intermediate), "-C", str(dest)],
-                check=False,
-                timeout=300,
-            )
-            if tar_res.returncode != 0:
-                errors.append(f"tar -xf -> exit {tar_res.returncode}")
-                raise CiArtifactArchiveError(
-                    f"failed to unpack {archive}: {'; '.join(errors)}"
-                )
-        finally:
-            intermediate.unlink(missing_ok=True)
+        )
+    except AsyncArchiveError as exc:
+        raise CiArtifactArchiveError(str(exc)) from exc
 
     elapsed = time.monotonic() - started
     archive_bytes = archive.stat().st_size
@@ -296,40 +259,23 @@ def recompress(
     before_bytes = archive.stat().st_size
     started = time.monotonic()
     recompressed = archive.with_name(archive.name + ".recompress.tmp")
-    enc_cmd = ["zstd", f"-{zstd_level}"]
-    if long_window_log > 0:
-        enc_cmd.append(f"--long={long_window_log}")
-    enc_cmd.extend(["-T0", "-f", "-q", "-o", str(recompressed)])
     mode_label = (
         f"zstd -{zstd_level} --long={long_window_log} -T0"
         if long_window_log > 0
         else f"zstd -{zstd_level} -T0"
     )
     try:
-        dec_proc = subprocess.Popen(
-            ["zstd", "-d", "-c", str(archive)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        assert dec_proc.stdout is not None
-        enc_proc = subprocess.Popen(
-            enc_cmd,
-            stdin=dec_proc.stdout,
-            stderr=subprocess.PIPE,
-        )
-        dec_proc.stdout.close()
-        _, enc_err = enc_proc.communicate()
-        _, dec_err = dec_proc.communicate()
-        if dec_proc.returncode != 0:
-            raise CiArtifactArchiveError(
-                f"zstd -d failed (exit {dec_proc.returncode}): "
-                f"{dec_err.decode('utf-8', errors='replace').strip()}"
+        try:
+            asyncio.run(
+                _make_archive_client().recompress_zst(
+                    archive,
+                    recompressed,
+                    zstd_level=zstd_level,
+                    long_window_log=long_window_log,
+                )
             )
-        if enc_proc.returncode != 0:
-            raise CiArtifactArchiveError(
-                f"zstd -{zstd_level} failed (exit {enc_proc.returncode}): "
-                f"{enc_err.decode('utf-8', errors='replace').strip()}"
-            )
+        except AsyncArchiveError as exc:
+            raise CiArtifactArchiveError(str(exc)) from exc
         after_bytes = recompressed.stat().st_size
         elapsed = time.monotonic() - started
         if after_bytes < before_bytes:

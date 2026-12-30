@@ -17,6 +17,7 @@ per scenario so reported medians are meaningful.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -31,7 +32,20 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncUvClient,
+    RequirementSpec,
+    SoldrVersionRequest,
+    StdioMode,
+    UvPipInstallRequest,
+    UvVenvRequest,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -258,6 +272,13 @@ def _sample(
     no_build_isolation: bool,
     backend_source: Path | None,
 ) -> Sample:
+    started = time.perf_counter()
+    env = _env.snapshot()
+    if backend_source:
+        source_root = str(backend_source / "src")
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (source_root, env.get("PYTHONPATH")) if part
+        )
     if frontend == _PIP_FRONTEND:
         install_args = [
             str(_python_path(venv)),
@@ -267,45 +288,51 @@ def _sample(
             "--disable-pip-version-check",
             "--no-deps",
         ]
+        if no_build_isolation:
+            install_args.append("--no-build-isolation")
+        if reinstall:
+            install_args.append("--force-reinstall")
+        if editable:
+            install_args.append("-e")
+        install_args.append(str(project))
+        result = _run(install_args, cwd=project, env=_env.child_env(env))
+        rc = result.returncode
+        output_text = result.stdout
     else:
-        install_args = [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(_python_path(venv)),
-            "--no-deps",
-        ]
-    if no_build_isolation:
-        install_args.append("--no-build-isolation")
-    if reinstall:
-        install_args.append(
-            "--force-reinstall" if frontend == _PIP_FRONTEND else "--reinstall"
+        uv_client = AsyncUvClient()
+        req = UvPipInstallRequest(
+            python=_python_path(venv),
+            requirements=(RequirementSpec(str(project)),),
+            no_deps=True,
+            no_build_isolation=no_build_isolation,
+            reinstall=reinstall,
+            editable=editable,
+            deadline_secs=1800.0,
         )
-    if editable:
-        install_args.append("-e")
-    install_args.append(str(project))
-
-    started = time.perf_counter()
-    env = _env.snapshot()
-    if backend_source:
-        source_root = str(backend_source / "src")
-        env["PYTHONPATH"] = os.pathsep.join(
-            part for part in (source_root, env.get("PYTHONPATH")) if part
+        install_args = list(uv_client.manifest.render(req).argv)
+        uv_res = asyncio.run(
+            uv_client.pip_install(
+                req,
+                cwd=project,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.MERGE_STDERR,
+                check=False,
+            )
         )
-    result = _run(install_args, cwd=project, env=_env.child_env(env))
+        rc = uv_res.returncode
+        output_text = uv_res.stdout
     elapsed = time.perf_counter() - started
     log_path = output_dir / "logs" / f"{scenario}-r{repetition}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(result.stdout, encoding="utf-8")
+    log_path.write_text(output_text, encoding="utf-8")
     return Sample(
         scenario=scenario,
         repetition=repetition,
         elapsed_s=round(elapsed, 3),
-        returncode=result.returncode,
+        returncode=rc,
         command=install_args,
         log=str(log_path),
-        phase_lines=_phase_counts(result.stdout),
+        phase_lines=_phase_counts(output_text),
     )
 
 
@@ -313,23 +340,33 @@ def _prepare_venv(
     root: Path, name: str, *, seed: bool, install_setuptools: bool
 ) -> Path:
     venv = root / f"venv-{name}"
-    args = ["uv", "venv"]
-    if seed:
-        args.append("--seed")
-    args.append(str(venv))
-    result = _run(args)
-    if result.returncode:
-        raise RuntimeError(result.stdout)
+    uv = AsyncUvClient()
+    venv_res = asyncio.run(
+        uv.venv(
+            UvVenvRequest(venv_dir=venv, seed=seed),
+            stdio_mode=StdioMode.MERGE_STDERR,
+            check=False,
+        )
+    )
+    if venv_res.returncode:
+        raise RuntimeError(venv_res.stdout)
     python = _python_path(venv)
     if not python.is_file():
         raise RuntimeError(f"uv did not create the expected interpreter: {python}")
     if install_setuptools:
-        result = _run(
-            ["uv", "pip", "install", "--python", str(python), "setuptools>=64"]
+        pip_res = asyncio.run(
+            uv.pip_install(
+                UvPipInstallRequest(
+                    python=python,
+                    requirements=(RequirementSpec("setuptools>=64"),),
+                ),
+                stdio_mode=StdioMode.MERGE_STDERR,
+                check=False,
+            )
         )
-        if result.returncode:
+        if pip_res.returncode:
             raise RuntimeError(
-                f"could not install setuptools in benchmark venv:\n{result.stdout}"
+                f"could not install setuptools in benchmark venv:\n{pip_res.stdout}"
             )
     return venv
 
@@ -343,10 +380,15 @@ def _metadata(
     force_reinstall: bool,
     backend_source: Path | None,
 ) -> Metadata:
-    tool_versions = [
-        _run(command).stdout.strip()
-        for command in (["uv", "--version"], ["soldr", "--version"])
-    ]
+    uv_client = AsyncUvClient()
+    soldr_client = AsyncSoldrClient()
+
+    async def _query() -> list[str]:
+        uv_ver = (await uv_client.version()).raw
+        soldr_out = await soldr_client.execute(SoldrVersionRequest(), check=False)
+        return [uv_ver, soldr_out.stdout.strip()]
+
+    tool_versions = asyncio.run(_query())
     return Metadata(
         platform=sys.platform,
         python=sys.version.split()[0],

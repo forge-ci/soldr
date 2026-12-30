@@ -31,6 +31,7 @@ risks most.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from dataclasses import asdict, dataclass
@@ -50,10 +51,10 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitOptions,
     DiffFilter,
     DiffRevision,
-    GitClient,
-    GitOptions,
     OptionalLocks,
     Revision,
 )
@@ -140,7 +141,9 @@ def decide_windows_e2e(
     return Decision(True, f"platform-sensitive path changed: {sensitive[0]}")
 
 
-def _pull_request_paths(event: dict) -> list[str]:
+async def _pull_request_paths(event: object) -> list[str]:
+    if not isinstance(event, dict):
+        return []
     pull_request = event.get("pull_request")
     if not isinstance(pull_request, dict):
         return []
@@ -154,7 +157,9 @@ def _pull_request_paths(event: dict) -> list[str]:
         return []
 
     return list(
-        GitClient(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)).diff_paths(
+        await AsyncGitClient(
+            Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        ).diff_paths(
             Revision(base_sha),
             DiffRevision(Revision(head_sha)),
             triple_dot=True,
@@ -166,6 +171,8 @@ def _pull_request_paths(event: dict) -> list[str]:
 
 
 def _labels(event: dict) -> list[str]:
+    if not isinstance(event, dict):
+        return []
     pull_request = event.get("pull_request")
     if not isinstance(pull_request, dict):
         return []
@@ -191,7 +198,7 @@ def main() -> int:
     if args.event_path:
         event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     paths = (
-        _pull_request_paths(event)
+        asyncio.run(_pull_request_paths(event))
         if args.event_name == "pull_request" and not args.full
         else []
     )

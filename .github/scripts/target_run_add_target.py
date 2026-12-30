@@ -18,11 +18,25 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrRustupTargetAddRequest,
+    StdioMode,
+)
 
 
 def required_value(value: str) -> str:
@@ -39,20 +53,16 @@ def provision_target(
     *,
     channel: str,
     target: str,
-    run: Callable[..., Any] = subprocess.run,
+    run: Callable[..., Any] | None = None,
 ) -> None:
     """Install ``target`` in the already-provisioned ``channel`` via Soldr."""
 
-    command: Sequence[str] = [
-        str(soldr),
-        "rustup",
-        "target",
-        "add",
-        target,
-        "--toolchain",
-        channel,
-    ]
-    run(command, check=True)
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+    request = SoldrRustupTargetAddRequest(channel=channel, target=target)
+    if run is not None:
+        run(list(client.manifest.render(request).argv), check=True)
+        return
+    asyncio.run(client.execute(request, stdio_mode=StdioMode.INHERIT, check=True))
 
 
 def main(argv: list[str]) -> int:
@@ -64,7 +74,7 @@ def main(argv: list[str]) -> int:
 
     try:
         provision_target(args.soldr, channel=args.channel, target=args.target)
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, subprocess.CalledProcessError, AsyncSoldrError) as error:
         print(
             f"failed to provision {args.target} through Soldr: {error}", file=sys.stderr
         )

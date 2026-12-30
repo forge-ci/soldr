@@ -55,7 +55,6 @@ class AdmissionStep(Enum):
 
 class Gate(Enum):
     EVERY_PR = "${{ github.event.pull_request.number != null }}"
-    CHECK_PYTHON = "${{ inputs.check-pr-python }}"
     RUN_JANITOR = "${{ fromJSON(needs.plan.outputs.plan).run_janitor }}"
     RUN_BUDGET = "${{ fromJSON(needs.plan.outputs.plan).run_budget }}"
 
@@ -111,8 +110,6 @@ class WorkflowConcurrency:
 class PreInputs:
     run_janitor: bool | Gate
     run_budget: bool | Gate | None = None
-    check_owner: bool | None = None
-    check_python: Gate | None = None
 
 
 @dataclass(frozen=True)
@@ -151,7 +148,6 @@ class Step:
     inputs: tuple[ActionInput, ...]
     uses: str
     run: str
-    checks_python: bool
     checkout: Checkout | None
     directory: str
     continue_on_error: bool
@@ -193,7 +189,6 @@ class Workflow:
     triggers: tuple[Trigger, ...]
     jobs: tuple[Job, ...]
     has_concurrency: bool
-    python_default: bool | None
     concurrency: WorkflowConcurrency | None = None
 
     def job(self, key: JobId) -> Job:
@@ -232,8 +227,6 @@ def parse_inputs(raw: object) -> PreInputs:
     if not isinstance(raw, dict) or set(raw) - {
         "run-janitor",
         "run-budget",
-        "check-owner-attestation",
-        "check-pr-python",
     }:
         raise ValueError("invalid CI Pre inputs")
     janitor = raw["run-janitor"]
@@ -245,10 +238,6 @@ def parse_inputs(raw: object) -> PreInputs:
             if budget is None
             else (budget if isinstance(budget, bool) else Gate(budget))
         ),
-        check_owner=_boolean(raw["check-owner-attestation"])
-        if "check-owner-attestation" in raw
-        else None,
-        check_python=Gate(raw["check-pr-python"]) if "check-pr-python" in raw else None,
     )
 
 
@@ -285,8 +274,6 @@ def parse_step(raw: object) -> Step:
         inputs=inputs,
         uses=uses,
         run=_text(raw.get("run", "")),
-        checks_python=_text(raw.get(Field.CONDITION.value, ""))
-        == Gate.CHECK_PYTHON.value,
         checkout=checkout,
         directory=_text(raw.get("working-directory", "")),
         continue_on_error=_boolean(raw.get("continue-on-error", False)),
@@ -358,15 +345,15 @@ def load_workflow(source: WorkflowFile) -> Workflow:
     events = raw.get("on", raw.get(True))
     if not isinstance(events, dict):
         raise ValueError(f"invalid workflow triggers: {path}")
-    default = None
     triggers = []
     for name, options in events.items():
         event = Event(name)
         if event is Event.CALL:
-            declared = options["inputs"]["check-pr-python"]
-            if declared["type"] != "boolean":
-                raise ValueError("check-pr-python must be boolean")
-            default = _boolean(declared["default"])
+            for input_name in ("run-janitor", "run-budget"):
+                declared = options["inputs"][input_name]
+                if declared["type"] != "boolean":
+                    raise ValueError(f"{input_name} must be boolean")
+                _boolean(declared["default"])
         details = options if isinstance(options, dict) else {}
         if event in {Event.PUSH, Event.PR, Event.RUN, Event.QUEUE}:
             if not isinstance(options, dict) or set(details) - {
@@ -400,6 +387,5 @@ def load_workflow(source: WorkflowFile) -> Workflow:
             for key, job in raw[Field.JOBS.value].items()
         ),
         has_concurrency=top_concurrency is not None,
-        python_default=default,
         concurrency=top_concurrency,
     )
