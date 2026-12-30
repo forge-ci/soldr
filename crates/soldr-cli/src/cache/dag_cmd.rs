@@ -406,9 +406,13 @@ pub(crate) async fn run_cache_peer_command(
             let (addr, handle) = serve_once(bind_addr, &code, &block, store.chunks(), None)
                 .map_err(SoldrError::Other)?;
             eprintln!("serving block {block_id} on {addr}");
-            let bytes = crate::platform::wait::join_for(handle, std::time::Duration::from_secs(30))
-                .map_err(|(_, err)| SoldrError::Other(format!("peer serve thread failed: {err}")))?
-                .map_err(SoldrError::Other)?;
+            let bytes = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                crate::platform::wait::join_for(handle, std::time::Duration::from_secs(30))
+            })
+            .await
+            .map_err(|e| SoldrError::Other(format!("peer serve task failed: {e}")))?
+            .map_err(|(_, err)| SoldrError::Other(format!("peer serve thread failed: {err}")))?
+            .map_err(SoldrError::Other)?;
             if json || parent_json {
                 let payload = serde_json::json!({
                     "schema_version": JSON_SCHEMA_VERSION,
@@ -432,8 +436,13 @@ pub(crate) async fn run_cache_peer_command(
             let peer_addr: SocketAddr = addr
                 .parse()
                 .map_err(|e| SoldrError::Other(format!("invalid --addr `{addr}`: {e}")))?;
-            let (block, metrics) = receive_once(peer_addr, &code, &block_id, store.chunks())
-                .map_err(SoldrError::Other)?;
+            let chunks = store.chunks().clone();
+            let (block, metrics) = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                receive_once(peer_addr, &code, &block_id, &chunks)
+            })
+            .await
+            .map_err(|e| SoldrError::Other(format!("peer receive task failed: {e}")))?
+            .map_err(SoldrError::Other)?;
             store.put_block(&block).map_err(SoldrError::Other)?;
             if json || parent_json {
                 super::print_json(&metrics)?;
