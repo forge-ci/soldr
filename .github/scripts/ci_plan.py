@@ -1175,8 +1175,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # - Push to main (non-full): hosted `Lint` runs `run_lint_full_steps=True`
     #   and `build-linux-x64` (`needs: [ci-mode, lint]`) starts only after it
     #   succeeds, so re-running Step 1 (`5m 31s`) inside Linux x64 is redundant.
-    # External PRs, unattested merge_group, full mode, schedules, and dispatches
-    # keep the full ci-test DAG.
+    # Protected workflow edits require a separate host Lint check. CI summary
+    # requires its success, so do not repeat it in the queue test job.
     skip_attested_lint = (
         (not is_closed)
         and (not draft_skip)
@@ -1186,7 +1186,11 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
                 inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
                 and (skip_lint or trusted_writer_pr_attested or owner_unattested)
             )
-            or (inp.event is CiEventKind.PUSH and run_lint and run_lint_full_steps)
+            or (
+                inp.event in (CiEventKind.PUSH, CiEventKind.MERGE_GROUP)
+                and run_lint
+                and run_lint_full_steps
+            )
         )
     )
     # soldr#5475: exclude `soldr-ui` and disable `soldr-cli`'s default `ui`

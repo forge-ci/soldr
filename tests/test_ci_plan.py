@@ -222,11 +222,12 @@ def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group(
     assert external_pr.owner_unattested is False
     assert external_pr.skip_attested_lint is False
 
-    # Unattested non-owner merge_group must also retain the full ci-test DAG.
+    # A required hosted fallback owns lint even when queue trust rejects a receipt.
     unattested_mq = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
     )
-    assert unattested_mq.skip_attested_lint is False
+    assert unattested_mq.run_lint and unattested_mq.run_lint_full_steps
+    assert unattested_mq.skip_attested_lint is True
 
     # Main pushes retain full lint coverage without building Linux.
     for push_mode in ("minimal", "test"):
