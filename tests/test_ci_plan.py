@@ -81,8 +81,10 @@ def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
     )
     assert plan.run_lint != plan.run_lint_docs
     assert plan.run_lint_full_steps is plan.run_lint
-    if plan.run_lint and event in {"pull_request", "merge_group", "push"}:
+    if plan.run_lint and event in {"pull_request", "push"}:
         assert plan.rust_lint_scope is PLAN.RustLintScope.FULL_CROSS
+    if plan.run_lint and event == "merge_group":
+        assert plan.rust_lint_scope is PLAN.RustLintScope.HOST_ONLY
     assert plan.run_build_linux_x64 == (
         plan.run_build_linux_x64_serial or plan.run_build_linux_x64_mq
     )
@@ -156,7 +158,7 @@ def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_only() -> N
     assert full_docs.run_build_linux_x64 is False
 
 
-def test_attested_pr_and_merge_group_skip_hosted_lint_and_builds() -> None:
+def test_attested_pr_and_queue_skip_lint_but_only_queue_builds() -> None:
     pr = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="pull_request", owner_verified="true")
     )
@@ -175,20 +177,20 @@ def test_attested_pr_and_merge_group_skip_hosted_lint_and_builds() -> None:
     assert mq.skip_lint is True
     assert mq.run_lint is False
     assert mq.run_lint_docs is True
-    assert mq.run_build_linux_x64 is False
+    assert mq.run_build_linux_x64 is True
     assert mq.run_build_linux_x64_serial is False
-    assert mq.run_build_linux_x64_mq is False
+    assert mq.run_build_linux_x64_mq is True
     assert mq.expected_lint_result is PLAN.ExpectedJobResult.NEVER
     assert mq.skip_attested_lint is True
 
 
-def test_unattested_merge_group_and_pr_run_lint_without_linux_builds() -> None:
+def test_unattested_queue_and_pr_run_host_and_cross_lint_respectively() -> None:
     mq = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
     )
     assert mq.run_lint is True
-    assert mq.run_build_linux_x64 is False
-    assert mq.run_build_linux_x64_mq is False
+    assert mq.run_build_linux_x64 is True
+    assert mq.run_build_linux_x64_mq is True
     assert mq.run_build_linux_x64_serial is False
     assert mq.expected_lint_result is PLAN.ExpectedJobResult.NEVER
 
@@ -423,7 +425,7 @@ def test_headless_ci_test_never_enabled_on_full_push_schedule_dispatch_or_closed
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_non_rust_minimal_pr_and_merge_group_skip_linux_build_but_keep_lint(
+def test_non_rust_minimal_pr_and_queue_keep_lint_but_only_queue_builds(
     event: str,
 ) -> None:
     plan = PLAN.compute_ci_plan(
@@ -433,10 +435,10 @@ def test_non_rust_minimal_pr_and_merge_group_skip_linux_build_but_keep_lint(
     assert plan.effective_docs_only is False
     assert plan.run_lint is True
     assert plan.run_lint_docs is False
-    assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64 is (event == "merge_group")
 
 
-def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
+def test_docs_only_merge_group_runs_lint_docs_and_builds_linux() -> None:
     plan = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", docs_only=True, rust_changed=False)
     )
@@ -444,7 +446,7 @@ def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
     assert plan.rust_changed is False
     assert plan.run_lint_docs is True
     assert plan.run_lint is False
-    assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64 is True
 
 
 @pytest.mark.parametrize(
@@ -458,7 +460,7 @@ def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
         ("pull_request", "test"),
     ],
 )
-def test_only_scheduled_and_release_runs_build_linux(event: str, mode: str) -> None:
+def test_linux_builds_run_for_queue_schedule_and_release(event: str, mode: str) -> None:
     plan = PLAN.compute_ci_plan(
         _inp(
             mode=mode,
@@ -468,7 +470,9 @@ def test_only_scheduled_and_release_runs_build_linux(event: str, mode: str) -> N
             rust_changed=False,
         )
     )
-    assert plan.run_build_linux_x64 is (event in {"schedule", "workflow_dispatch"})
+    assert plan.run_build_linux_x64 is (
+        event in {"merge_group", "schedule", "workflow_dispatch"}
+    )
 
 
 def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_diff(
@@ -504,10 +508,10 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     )
     plan_skip = json.loads(kv_skip["plan"])
     assert plan_skip["rust_changed"] is False
-    assert plan_skip["run_build_linux_x64"] is False
+    assert plan_skip["run_build_linux_x64"] is True
     assert plan_skip["run_lint"] is True
 
-    # Unknown changes are treated as Rust changes, but cannot enable a queue build.
+    # Unknown changes are treated as Rust changes. The queue builds either way.
     out_closed = tmp_path / "closed.out"
     monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
     rc = PLAN.main(
@@ -529,7 +533,7 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     )
     plan_closed = json.loads(kv_closed["plan"])
     assert plan_closed["rust_changed"] is True
-    assert plan_closed["run_build_linux_x64"] is False
+    assert plan_closed["run_build_linux_x64"] is True
 
 
 @pytest.mark.parametrize(
@@ -714,7 +718,7 @@ def test_skip_python_tests_decoupled_for_attested_writer_prs_and_closed_elsewher
     None
 ):
     """soldr#5634, #5821: attested writer PRs keep skip_python_tests=True on both
-    minimal and test/target-scoped runs; main push, full mode, schedule, dispatch,
+    minimal and test/target-scoped runs. Merge groups, pushes, full mode, schedules,
     external/fork PRs, and unattested PRs ALWAYS keep skip_python_tests=False."""
     assert (
         PLAN.compute_ci_plan(
@@ -732,7 +736,7 @@ def test_skip_python_tests_decoupled_for_attested_writer_prs_and_closed_elsewher
         PLAN.compute_ci_plan(
             _inp(mode="minimal", event="merge_group", gate_skip_lint=True)
         ).skip_python_tests
-        is True
+        is False
     )
     for case in (
         _inp(mode="minimal", event="pull_request", owner_verified="false"),
@@ -879,7 +883,9 @@ def test_non_pr_events_never_allow_draft_skip(event: str, mode: str) -> None:
         )
     )
     assert sched.draft_skip is False
-    assert sched.run_build_linux_x64 is (event in {"schedule", "workflow_dispatch"})
+    assert sched.run_build_linux_x64 is (
+        event in {"merge_group", "schedule", "workflow_dispatch"}
+    )
 
     contract_raw = json.loads(
         (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
@@ -1206,7 +1212,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     )
     assert zero_plan["diff_base_sha"] == parent_sha
 
-    # 3. merge_group with docs/tests diff -> skip_no_rust
+    # 3. Queue lint stays host-only even on a docs/tests diff.
     mg_event = tmp_path / "mg.json"
     mg_event.write_text(
         json.dumps({"merge_group": {"base_sha": base_sha, "head_sha": head_sha}}),
@@ -1240,7 +1246,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     assert mg_plan["signed_main_lint"] is False
     assert mg_plan["run_queue_cache_janitor"] is False
     assert mg_plan["is_pull_request"] is False
-    assert mg_plan["rust_lint_scope"] == "full_cross"
+    assert mg_plan["rust_lint_scope"] == "host_only"
     assert mg_plan["expected_head_sha"] == head_sha
     assert mg_plan["trusted_script_ref"] == head_sha
 
@@ -1738,6 +1744,10 @@ def _assert_no_builds(plan) -> None:
     assert not plan.run_build_linux_x64
     assert not plan.run_build_linux_x64_mq
     assert not plan.run_build_linux_x64_serial
+    _assert_no_cross_or_smoke_jobs(plan)
+
+
+def _assert_no_cross_or_smoke_jobs(plan) -> None:
     assert not plan.run_test_tier
     assert not plan.run_macos_recovery_replay
     assert not plan.run_full_e2e
@@ -1753,10 +1763,10 @@ def _assert_no_builds(plan) -> None:
     assert plan.selector_domains == ""
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+@pytest.mark.parametrize("event", ["pull_request", "push"])
 @pytest.mark.parametrize("mode", ["minimal", "test", "full"])
 @pytest.mark.parametrize("external", [False, True])
-def test_automatic_events_never_schedule_builds_even_with_all_targets(
+def test_pr_and_push_never_schedule_builds_even_with_all_targets(
     event: str, mode: str, external: bool
 ) -> None:
     plan = PLAN.compute_ci_plan(
@@ -1778,3 +1788,36 @@ def test_automatic_events_never_schedule_builds_even_with_all_targets(
         )
     )
     _assert_no_builds(plan)
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test", "full"])
+@pytest.mark.parametrize("gate_skip_lint", [False, True])
+@pytest.mark.parametrize("docs_only", [False, True])
+@pytest.mark.parametrize("rust_changed", [False, True])
+def test_queue_always_tests_python_and_only_builds_linux_x64(
+    mode: str, gate_skip_lint: bool, docs_only: bool, rust_changed: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="merge_group",
+            gate_skip_lint=gate_skip_lint,
+            docs_only=docs_only,
+            rust_changed=rust_changed,
+            target_scope=PLAN.TargetScopePlan(
+                cross_shared=True,
+                packaging_wheels=True,
+                pep517=True,
+                smoke_gates=True,
+                selector_domains=("sysroot",),
+            ),
+        )
+    )
+    assert plan.run_build_linux_x64
+    assert plan.run_build_linux_x64_mq
+    assert not plan.run_build_linux_x64_serial
+    assert not plan.skip_python_tests
+    assert plan.skip_lint is (gate_skip_lint and mode == "minimal")
+    if plan.run_lint:
+        assert plan.rust_lint_scope is PLAN.RustLintScope.HOST_ONLY
+    _assert_no_cross_or_smoke_jobs(plan)

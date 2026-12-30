@@ -119,8 +119,8 @@ def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
     assert "route" not in jobs
     assert "runs-on" in jobs["ci-mode"]["outputs"]
     assert "docs_only" in jobs["ci-mode"]["outputs"]
-    # The legacy queue job remains gated by the planner, which disables
-    # builds for merge groups regardless of the lint result.
+    # The queue starts its Linux host job directly from ci-mode, even
+    # when valid proof lets it skip hosted lint.
     mq_linux = jobs["build-linux-x64-mq"]
     mq_needs = mq_linux["needs"]
     mq_needs_list = [mq_needs] if isinstance(mq_needs, str) else list(mq_needs)
@@ -131,12 +131,15 @@ def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
         mq_linux["if"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
+    assert mq_linux["uses"] == "./.github/workflows/_build-and-test.yml"
+    assert mq_linux["with"]["target"] == "x86_64-unknown-linux-gnu"
+    assert mq_linux["with"]["source_ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
     assert "build-linux-x64-mq" in jobs["ci-summary"]["needs"]
     assert "lint" in jobs["ci-summary"]["needs"]
 
 
 def test_build_lanes_use_typed_plan_without_cancelled_bridge() -> None:
-    """The planner admits builds only for scheduled and release workflows."""
+    """Queue builds use the direct Linux job. Nightly and release builds use the serial job."""
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
