@@ -121,3 +121,85 @@ def test_main_lint_rechecks_exact_key_after_success() -> None:
     assert (
         lint.count("target/dylint/libraries") == lint.count("target/dylint/target") == 3
     )
+
+
+def test_consumer_workflow_is_independent_of_publication() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    lint = workflow.split("\n  lint:\n")[1].split("\n  signed-lint:")[0]
+    prepare = lint.split("id: host_dylint")[1].split("      - name:")[0]
+    assert "run_lint_full_steps" in prepare
+    assert "signed_main_lint" not in prepare
+    assert "steps.dylint_trees.outputs.cache-hit" in prepare
+    attach = lint.split("Attach restored Dylint trees to the node cache slot")[1]
+    assert "signed_main_lint" in attach.split("      - name:")[0]
+
+
+@pytest.mark.parametrize("event", ["merge_group", "pull_request"])
+@pytest.mark.parametrize("node", [True, False])
+def test_consumer_writes_stay_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str, node: bool
+) -> None:
+    import sys
+
+    import hosted_dylint as subject
+
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "outputs"
+    env = {
+        **ENV,
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "FORGE_SAVE_TO_ACTIONS": "1",
+        "FORGE_CACHE_WARM": str(int(node)),
+        "FORGE_SEED_DYLINT": str(int(not node)),
+        "SOLDR_CACHE_DIR": str(tmp_path / "host-ci"),
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        subject.dylint_toolchain_channel,
+        "resolve",
+        lambda _: subject.dylint_toolchain_channel.DylintToolchain(CHANNEL, "6.6.0"),
+    )
+    root = tmp_path / "target/dylint/target"
+    if node:
+        root.parent.mkdir(parents=True)
+        root.symlink_to(tmp_path / "dylint-trees/target")
+        root.resolve().mkdir(parents=True)
+    unit = root / ABI / HOST / "debug/build/soldr-platform/abc"
+    (unit / "out").mkdir(parents=True)
+    (unit / "fingerprint").mkdir()
+    (unit / "out/libsoldr_platform-abc.rmeta").write_bytes(b"metadata")
+    (unit / "fingerprint/lib-soldr_platform").write_text("0" * 16)
+    monkeypatch.setattr(
+        sys, "argv", ["hosted_dylint.py", "prepare", "" if node else "true"]
+    )
+    lane = tmp_path / "target/lint-targets" / f"dylint-{HOST}" / "dylint/target"
+    monkeypatch.setenv("FORGE_TRUST", "fork")
+    subject.main()
+    assert not lane.exists()
+    monkeypatch.setenv("FORGE_TRUST", "trusted")
+    with monkeypatch.context() as missing:
+        missing.setenv("FORGE_CACHE_WARM", "0")
+        missing.setattr(sys, "argv", ["hosted_dylint.py", "prepare", "false"])
+        subject.main()
+        assert not lane.exists()
+    (unit / "redirect").symlink_to(tmp_path)
+    subject.main()
+    assert not lane.exists()
+    (unit / "redirect").unlink()
+    redirect = tmp_path / "target/host"
+    redirect.symlink_to(root)
+    subject.main()
+    assert not (root / "linux").exists()
+    redirect.unlink()
+    subject.main()
+    private = lane / unit.relative_to(root) / "out/libsoldr_platform-abc.rmeta"
+    assert private.read_bytes() == b"metadata"
+    private.write_bytes(b"changed")
+    assert (unit / "out/libsoldr_platform-abc.rmeta").read_bytes() == b"metadata"
+    monkeypatch.setattr(sys, "argv", ["hosted_dylint.py", "stage"])
+    subject.main()
+    assert "publish_dylint=true" not in output.read_text()
+    assert "staged=false" in output.read_text()
