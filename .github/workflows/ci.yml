@@ -227,6 +227,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/check_pr_python_policy.py
+            .github/scripts/prefetch_proof_blobs.py
             .github/scripts/forge_route.py
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
@@ -351,7 +352,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-            head_sha="$(python3 .github/scripts/prefetch_proof_blobs.py resolve-head)"
+            head_sha="$(python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py resolve-head)"
             python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$head_sha"
           else
             python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA"
@@ -368,11 +369,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-        run: >-
-          python3 .github/scripts/prefetch_proof_blobs.py prefetch
-          --base-sha "$BASE_SHA"
-          --head-sha "$HEAD_SHA"
-          --reclaim-dir .ci-head
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py prefetch --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --reclaim-dir .ci-head
+          else
+            python3 .github/scripts/prefetch_proof_blobs.py prefetch --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --reclaim-dir .ci-head
+          fi
       # Verify PR lint receipts under unified GATE-008 contributor-permission
       # policy (soldr#5579 Phase 3B): same-repo writers may present local
       # stamps; external/fork contributors strictly verify 2-stage OIDC
