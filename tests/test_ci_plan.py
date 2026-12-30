@@ -1403,7 +1403,9 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
         PLAN.TargetScopePlan(cross_shared=True, selector_domains=("core", "sysroot")),
     ],
 )
-def test_target_family_changes_preserve_attestation_without_builds(scope: object) -> None:
+def test_target_family_changes_preserve_attestation_without_builds(
+    scope: object,
+) -> None:
     plan = PLAN.compute_ci_plan(
         _inp(
             mode="minimal",
