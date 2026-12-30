@@ -757,7 +757,7 @@ def test_python_package_runs_both_checks_together_and_propagates_failure(
 @pytest.mark.parametrize("missing", ["Python tests", GATE._SDIST_CHECK])
 def test_python_package_rejects_missing_coverage(missing: str) -> None:
     remaining = [check for check in GATE.checks() if check.name != missing]
-    with pytest.raises(ValueError, match="requires pytest and one sdist check"):
+    with pytest.raises(ValueError, match="requires PyZest and one sdist check"):
         GATE._select_lane_checks(
             remaining, GATE.LaneSelector.PYTHON_PACKAGE, include_rust=False
         )

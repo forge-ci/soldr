@@ -70,7 +70,7 @@ pub(crate) fn root_from(start: &Path, manifest_root: Option<&Path>) -> Result<Pa
 }
 
 /// Directories never searched when auto-detecting Python files.
-const SKIPPED_DIRS: [&str; 19] = [
+const SKIPPED_DIRS: [&str; 20] = [
     ".git",
     ".venv",
     "venv",

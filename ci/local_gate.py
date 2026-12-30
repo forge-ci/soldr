@@ -1217,12 +1217,12 @@ def _select_lane_checks(
         case LaneSelector.PY_POLICY:
             return [c for c in available if c.name == PY_POLICY_NAME]
         case LaneSelector.PYTHON_PACKAGE:
-            # Hosted fallback only. Leave the attested pytest and packaging
+            # Hosted fallback only. Leave the attested PyZest and packaging
             # checks in their original lanes and reuse their exact commands.
             suites = [c for c in available if c.lane is Lane.PYTHON_TESTS]
             packaging = [c for c in available if c.name == _SDIST_CHECK]
             if not suites or len(packaging) != 1:
-                raise ValueError("Python fallback requires pytest and one sdist check")
+                raise ValueError("Python fallback requires PyZest and one sdist check")
             return [*suites, *packaging]
         case LaneSelector.LINT:
             wanted: tuple[Lane, ...] = (
