@@ -94,6 +94,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         "local-gate.toml",
         "ci-attestations.yml",
         ".github/scripts/forge_route.py",
+        ".github/scripts/ci_event.py",
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
@@ -114,8 +115,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     # soldr#5442: skip redundant base checkout on merge_group/push/schedule;
     # retain it on pull_request/workflow_dispatch for base-repo isolation.
     assert selector_step.get("if") == (
-        "${{ github.event_name == 'pull_request' || "
-        "github.event_name == 'workflow_dispatch' }}"
+        "${{ github.base_ref || github.event.pull_request || inputs.candidate_sha }}"
     )
     selector = selector_step["with"]
     assert selector.get("filter") == "blob:none"
@@ -123,6 +123,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         ".github/scripts/check_pr_python_policy.py",
         ".github/scripts/prefetch_proof_blobs.py",
         ".github/scripts/forge_route.py",
+        ".github/scripts/ci_event.py",
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
@@ -179,10 +180,7 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
     assert py_idx < prep_idx < verify_idx < gate_idx
 
     prep = steps[prep_idx]
-    assert (
-        prep.get("if")
-        == "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
-    )
+    assert prep.get("if") == "${{ fromJSON(steps.edge.outputs.event).prefetch_proofs }}"
     env = prep.get("env") or {}
     assert (
         env.get("BASE_SHA")
@@ -193,10 +191,8 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
         == "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
     )
     body = str(prep.get("run") or "")
-    assert (
-        "python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py prefetch" in body
-    )
-    assert "python3 .github/scripts/prefetch_proof_blobs.py prefetch" in body
+    assert env["SCRIPT_DIR"] == "${{ fromJSON(steps.edge.outputs.event).script_dir }}"
+    assert 'python3 "$SCRIPT_DIR/prefetch_proof_blobs.py" prefetch' in body
     assert "--base-sha" in body
     assert "--head-sha" in body
     assert "--reclaim-dir .ci-head" in body

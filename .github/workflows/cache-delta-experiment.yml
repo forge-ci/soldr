@@ -88,7 +88,7 @@ jobs:
         # before the release-auto workflow has built and published
         # the matching tarball; setup-soldr fetches by tag, so an
         # unpublished version 404s here.
-        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
@@ -192,7 +192,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+      - uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
           cook-delta: false
@@ -315,7 +315,7 @@ jobs:
     name: Side-by-side comparison
     needs: [delta, baseline]
     if: ${{ always() && !cancelled() }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     # A single step that formats the two jobs' outputs into a markdown table
     # -- seconds of work (soldr#1978 item 8; RUN-006 forge-quick routing).
     timeout-minutes: 5

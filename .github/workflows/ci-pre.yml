@@ -36,7 +36,7 @@ permissions:
 env:
   # zackees/ci.yml#6 / check_pr_cache_keys.py: every PR-reachable cache save
   # carries this tag; empty outside a pull request.
-  PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  PR_CACHE_TAG: ${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
   # soldr#5601: fold `cache_budget_plan.py --surface ci-pre` directly into Step 1
@@ -63,7 +63,7 @@ jobs:
     if: ${{ inputs.run-janitor }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # One sweep at a time, repository-wide, and never cancelled mid-delete.
     concurrency:
@@ -120,7 +120,7 @@ jobs:
     if: ${{ inputs.run-budget }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # soldr#3047: cache size is advisory, warn-only by owner policy. When a
     # family is over budget this job prunes it (the janitor's plan_sweep,

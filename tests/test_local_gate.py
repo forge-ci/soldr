@@ -504,9 +504,9 @@ def test_loc_ceiling_runs_on_non_pr_events_without_base_ref(
     assert "swallowed_stdio_ratchet.py" not in out
 
 
-def test_python_lint_uses_soldr_and_uvx_ci_lint_is_unified() -> None:
+def test_python_and_ci_lints_use_soldr() -> None:
     all_checks = {c.name: c.argv for c in GATE.checks()}
-    assert all_checks["Python lint"] == ("soldr", "lint", "python", "--check")
+    assert all_checks["Python lint"] == ("soldr", "lint", "--just-python", "--check")
     assert not any(
         tool in argv
         for argv in all_checks.values()
@@ -514,11 +514,8 @@ def test_python_lint_uses_soldr_and_uvx_ci_lint_is_unified() -> None:
     )
     py_policy = all_checks["Python policy ratchet (PY-002..PY-005)"]
     gate_mirror = all_checks["Local gate mirrors the remote quick gate (GATE-001/002)"]
-    assert (
-        py_policy[: py_policy.index("ci-lint")]
-        == (gate_mirror[: gate_mirror.index("ci-lint")])
-    )
-    assert "--with" in py_policy and "pyyaml" in py_policy
+    assert py_policy == ("soldr", "lint", "--only", "py-policy")
+    assert gate_mirror == ("soldr", "lint", "--only", "ci-lint")
 
 
 def test_merge_group_passes_resolved_base_ref_into_checks_and_runs_cleanly(
@@ -637,7 +634,9 @@ def test_merge_group_fallback_only_checks_host(
         GATE.main(["--lane", "lint", "--rust-lint-scope", "full_cross", "--list"]) == 0
     )
     out = capsys.readouterr().out
-    assert "soldr lint rust --check --host-only --only clippy --only dylint" in out
+    assert (
+        "soldr lint --just-rust --check --host-only --only clippy --only dylint" in out
+    )
     assert "--cross-dylint" not in out
     assert "ci/push_rust_lint.py" not in out
 
@@ -655,7 +654,10 @@ def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
         GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
     )
     out = capsys.readouterr().out
-    assert "soldr lint rust --check --cross-dylint --only clippy --only dylint" in out
+    assert (
+        "soldr lint --just-rust --check --cross-dylint --only clippy --only dylint"
+        in out
+    )
     assert "ci/push_rust_lint.py" not in out
     assert f"loc_ratchet.py --base-ref {base_sha}" in out
 
@@ -666,10 +668,22 @@ def test_policy_selector_and_guards_use_the_repo_pin() -> None:
         checks, GATE.parse_lane_selector("py-policy"), include_rust=False
     )
     assert len(policy) == 1
-    assert "py" in policy[0].argv and "lint" in policy[0].argv
+    assert policy[0].argv == ("soldr", "lint", "--only", "py-policy")
     entry = next(check for check in checks if "lint-entrypoint" in check.argv)
     assert entry.lane is GATE.Lane.GUARDS
-    assert entry.argv[: len(GATE.CI_LINT_UVX_PREFIX)] == GATE.CI_LINT_UVX_PREFIX
+    for check in checks:
+        if check.lane in (GATE.Lane.GUARDS, GATE.Lane.PY_STATIC) and check.argv[:2] == (
+            "soldr",
+            "lint",
+        ):
+            assert check.launches_soldr, check.name
+    assert entry.argv[:-1] == (
+        "soldr",
+        "lint",
+        "--only",
+        "lint-entrypoint",
+        "--base-ref",
+    )
 
 
 def test_attestation_guards_cover_step_five_without_repeating_hosted_policy() -> None:
@@ -678,7 +692,7 @@ def test_attestation_guards_cover_step_five_without_repeating_hosted_policy() ->
     for selector in (GATE.Lane.GUARDS, GATE.LaneSelector.ATTEST_GUARDS):
         selected = GATE._select_lane_checks(available, selector, include_rust=False)
         assert [c.argv for c in selected].count(policy) == 1
-        pinned = [c for c in selected if "local-gate" in c.argv and "lint" in c.argv]
+        pinned = [c for c in selected if c.name == GATE.PINNED_GATE_NAME]
         # The current attest-plan has its own pinned CI step. A legacy
         # plan must still cover that check through the guard script.
         assert len(pinned) == (1 if selector is GATE.Lane.GUARDS else 0)
@@ -710,7 +724,7 @@ def test_hosted_proof_follows_the_same_plan_as_driver_setup(
     )
     out = capsys.readouterr().out
     assert ("--only clippy --only dylint" in out) is planned
-    assert ("soldr lint rust --check --host-only --only fmt" in out) is planned
+    assert ("soldr lint --just-rust --check --host-only --only fmt" in out) is planned
 
 
 @pytest.mark.parametrize("include_rust", [False, True])

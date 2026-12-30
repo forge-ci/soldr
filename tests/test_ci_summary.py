@@ -606,7 +606,7 @@ def test_merge_summary_runs_even_when_selector_or_required_cells_fail() -> None:
     assert summary, "a skipped Full coverage job is not a merge summary"
     assert summary["name"] == "CI summary"
     # The closing-PR run only cancels its queued siblings; it reports nothing.
-    assert summary["if"] == "${{ always() && github.event.action != 'closed' }}"
+    assert summary["if"] == "${{ always() && needs.ci-mode.result != 'skipped' }}"
     assert set(jobs["full-coverage"]["needs"]) <= set(summary["needs"])
     assert {"lint-docs", "build-linux-x64-mq", "full-coverage"} <= set(summary["needs"])
 

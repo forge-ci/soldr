@@ -20,7 +20,7 @@
 name: Cache Budget
 # Versioned causal receipt for whole-event compute accounting. The Actions
 # API exposes this title even when the default branch SHA advances mid-run.
-run-name: ${{ github.event_name == 'workflow_run' && format('ci-cost-parent-v1={0}', github.event.workflow_run.id) || 'Cache Budget' }}
+run-name: ${{ github.event.workflow_run.id && format('ci-cost-parent-v1={0}', github.event.workflow_run.id) || 'Cache Budget' }}
 
 on:
   pull_request:
@@ -42,8 +42,8 @@ on:
 # dispatches keep independent, non-cancelling groups so closing PR A never
 # cancels PR B's cache deletion and distinct MQ sweeps never cancel each other.
 concurrency:
-  group: cache-budget-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') }}
+  group: cache-budget-${{ github.event_name }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || (github.event.workflow_run.id && github.event.workflow_run.head_branch) || (!github.event.schedule && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ !!github.event.schedule || (github.event.workflow_run.id && github.event.workflow_run.head_branch == 'main') }}
 
 permissions:
   contents: read
@@ -54,13 +54,12 @@ jobs:
   # compute one mutually-exclusive janitor/cleanup plan in stdlib Python as a
   # single typed JSON `plan` output AND resolve 3-tier quick-runs-on (DO
   # forge-quick -> Dell forge-pool -> GitHub hosted last resort) in one
-  # container. Skipped on cancelled workflow_run completions (which never saved
+  # container. The plan suppresses work on cancelled runs (which never saved
   # a new Tier-2 cache generation, soldr#3342).
   # ci-plan: .github/scripts/cache_budget_plan.py::CacheBudgetPlan
   plan:
     name: Plan cache maintenance
-    if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -70,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || github.sha }}
+          ref: ${{ github.event.pull_request.number && github.event.repository.default_branch || github.sha }}
           filter: blob:none
           persist-credentials: false
           sparse-checkout: |
@@ -137,7 +136,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: 9386559e4b302462bb32e74893df368889c518bf
+          ref: 659f0684647f41a63c6f91b02477453d83527f8d
           path: .ci-lint
           filter: blob:none
           persist-credentials: false

@@ -103,13 +103,13 @@ env:
   # carries `pr-<N>` in its key, so the ci-pre janitor can delete it once
   # the PR closes. Empty outside a pull request, so main keys are
   # unchanged. Enforced by .github/scripts/check_pr_cache_keys.py.
-  PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  PR_CACHE_TAG: ${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
   route:
     name: Route runners
     if: ${{ inputs.use_forge_pool && inputs.runs_on == '' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     continue-on-error: true
     outputs:
@@ -262,7 +262,7 @@ jobs:
       # lane's target-specific compiler/SDK setup and passes the real
       # target/profile shape.
       - name: Setup soldr build cache (Rust toolchain only)
-        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
@@ -543,7 +543,7 @@ jobs:
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
-        uses: zackees/setup-soldr/cook@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr/cook@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           cache: ${{ steps.target_plan.outputs.cook_enabled }}
           # soldr#3019: fatal on `main`, a warning on pull requests.
@@ -958,21 +958,21 @@ jobs:
       # zackees/ci.yml#6: the SDKs are immutable downloads shared with main;
       # a PR restores main's entries above but never saves its own copies.
       - name: Save MSVC CRT+SDK (via XWIN_CACHE_DIR)
-        if: steps.target_plan.outputs.save_xwin_cache_eligible == 'true' && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_xwin_cache_eligible == 'true' && !github.event.pull_request && steps.xwin_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       - name: Save Apple SDK (x86_64)
-        if: steps.target_plan.outputs.save_apple_sdk_x64_eligible == 'true' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_apple_sdk_x64_eligible == 'true' && !github.event.pull_request && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Save Apple SDK (aarch64)
-        if: steps.target_plan.outputs.save_apple_sdk_arm64_eligible == 'true' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_apple_sdk_arm64_eligible == 'true' && !github.event.pull_request && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64

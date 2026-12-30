@@ -2073,6 +2073,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = _parse_cli_args(parser, argv)
     report = check_gen043g_workflows_dir(args.workflows_dir, repo_root=args.repo_root)
+    from gha_event_guard import check_tree
+
+    event_errors = check_tree(args.repo_root or args.workflows_dir.parents[1])
+    for error in event_errors:
+        print(error.format_line())
+    if event_errors:
+        print(f"error: EXPR-010 failed with {len(event_errors)} decision(s)")
     if not report.in_sync:
         print(
             f"error: GEN-043g (EXPR-009) failed with {len(report.violations)} "
@@ -2081,8 +2088,10 @@ def main(argv: list[str] | None = None) -> int:
         for violation in report.violations:
             print(f"  - {violation.format_line()}")
         return 1
+    if event_errors:
+        return 1
     print(
-        f"gha_workflow_ast: GEN-043g (EXPR-009) clean in {report.path} (0 violations)."
+        f"gha_workflow_ast: GEN-043g (EXPR-009, EXPR-010) clean in {report.path} (0 violations)."
     )
     return 0
 

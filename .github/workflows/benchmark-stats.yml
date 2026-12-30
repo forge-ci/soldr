@@ -52,7 +52,7 @@ jobs:
   # benchmark runner on an ordinary main push.
   gate:
     name: Decide whether to run
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     # Coordination only (fetch-depth-250 checkout + perf_gate.py).
     timeout-minutes: 5
     outputs:
@@ -82,28 +82,9 @@ jobs:
       - name: Evaluate activity gate
         id: check
         shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ github.event_name }}" in
-            workflow_dispatch)
-              echo "workflow_dispatch — bypassing gate; run unconditionally."
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "reason=bypass: workflow_dispatch" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-            schedule)
-              python3 .github/scripts/perf_gate.py --mode schedule --hours 24 --limit 200 --ref HEAD --checkout-depth 250
-              ;;
-            push)
-              python3 .github/scripts/perf_gate.py --mode push --hours 24 --limit 200 --ref HEAD --checkout-depth 250
-              ;;
-            *)
-              echo "Unknown event ${{ github.event_name }} — running to be safe."
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "reason=bypass: unknown event=${{ github.event_name }}" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
+        run: >-
+          python3 .github/scripts/perf_gate.py --mode "$GITHUB_EVENT_NAME"
+          --hours 24 --limit 200 --ref HEAD --checkout-depth 250
       - name: Decide Pages publication eligibility
         id: pages
         shell: bash
@@ -143,7 +124,7 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: pre-seeds ~/.rustup before setup-soldr puts soldr on PATH (soldr#1340)
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
           # setup-soldr#629: optional S3 remote build cache (DO Spaces).

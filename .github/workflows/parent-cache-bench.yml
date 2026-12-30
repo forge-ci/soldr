@@ -105,9 +105,9 @@ jobs:
       # soldr#4632: passed to bench/parent_cache_bench.py as flags. The
       # schedule always runs the nightly shape: both layouts, no control, and
       # a floor on the in-tree sibling only (see the header note).
-      LAYOUTS: ${{ github.event_name == 'schedule' && 'in-tree,external' || inputs.layouts || 'in-tree' }}
-      HIT_FLOORS: ${{ github.event_name == 'schedule' && 'in-tree=0.95' || inputs.hit_floors || '' }}
-      CONTROL_FLAG: ${{ (github.event_name == 'schedule' || inputs.no_control) && '--no-control' || '--control' }}
+      LAYOUTS: ${{ github.event.schedule && 'in-tree,external' || inputs.layouts || 'in-tree' }}
+      HIT_FLOORS: ${{ github.event.schedule && 'in-tree=0.95' || inputs.hit_floors || '' }}
+      CONTROL_FLAG: ${{ (github.event.schedule || inputs.no_control) && '--no-control' || '--control' }}
       JSON_OUT: ${{ github.workspace }}/parent-cache-bench/result.json
       # soldr#1322 — soldr's zccache/crgx fetch reads SOLDR_GITHUB_TOKEN
       # for authenticated GitHub Releases lookups (5,000/hr) instead of

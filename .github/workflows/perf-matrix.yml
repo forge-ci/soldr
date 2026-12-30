@@ -97,7 +97,7 @@ jobs:
     # Coordination only; observed 0.1 min across 20 runs. soldr#1978 item 8.
     timeout-minutes: 5
     name: Decide whether to run
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
       reason:     ${{ steps.check.outputs.reason }}
@@ -122,17 +122,9 @@ jobs:
       - name: Evaluate activity gate
         id: check
         shell: bash
-        run: |
-          set -euo pipefail
-          # workflow_dispatch: explicit human request → always run.
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              echo "workflow_dispatch — bypassing gate; run unconditionally."
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "reason=bypass: workflow_dispatch" >> "$GITHUB_OUTPUT"
-              exit 0
-          fi
-          # The only other trigger is the nightly activity check.
-          python3 .github/scripts/perf_gate.py --mode schedule --hours 24 --limit 200 --ref HEAD --checkout-depth 250
+        run: >-
+          python3 .github/scripts/perf_gate.py --mode "$GITHUB_EVENT_NAME"
+          --hours 24 --limit 200 --ref HEAD --checkout-depth 250
 
   setup:
     # Scope resolution only; observed 0.1 min across 20 runs. soldr#1978 item 8.
@@ -146,7 +138,7 @@ jobs:
     name: setup
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     outputs:
       platforms: ${{ steps.parse.outputs.platforms }}
       fixtures:  ${{ steps.parse.outputs.fixtures }}
@@ -155,7 +147,7 @@ jobs:
       - name: Parse scope
         id: parse
         env:
-          EVENT:    ${{ github.event_name }}
+          IS_MANUAL: ${{ !!github.event.inputs }}
           REF_NAME: ${{ github.ref_name }}
           IN_PLAT:  ${{ inputs.platforms }}
           IN_FIX:   ${{ inputs.fixtures }}
@@ -165,7 +157,7 @@ jobs:
 
           PLAT="all"; FIX="all"; SCEN="all"; SOURCE="default"
 
-          if [[ "${EVENT}" == "workflow_dispatch" ]]; then
+          if [[ "$IS_MANUAL" == true ]]; then
             PLAT="${IN_PLAT:-linux}"
             FIX="${IN_FIX:-all}"
             SCEN="${IN_SCEN:-all}"
@@ -179,7 +171,7 @@ jobs:
             echo ""
             echo "| axis | value |"
             echo "| --- | --- |"
-            echo "| event | ${EVENT} |"
+            echo "| event | $GITHUB_EVENT_NAME |"
             echo "| ref | ${REF_NAME} |"
             echo "| source | ${SOURCE} |"
             echo "| platforms | ${PLAT} |"

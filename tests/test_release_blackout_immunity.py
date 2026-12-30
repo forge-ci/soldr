@@ -52,7 +52,7 @@ AUTO_RELEASE_YML = WORKFLOWS / "auto-release.yml"
 WATCHDOG_YML = WORKFLOWS / "release-watchdog.yml"
 
 FORGE_QUICK_RUNS_ON = (
-    "${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request'"
+    "${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request)"
     " || github.event.pull_request.head.repo.full_name == github.repository)"
     " && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}"
 )

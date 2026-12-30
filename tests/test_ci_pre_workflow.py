@@ -113,7 +113,7 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert contract.OWNER not in {job.key for job in ci.jobs}
     mode = ci.job(contract.MODE)
     assert mode.needs == frozenset()
-    assert mode.condition == "${{ github.event.action != 'closed' }}"
+    assert mode.condition == "${{ !github.event.pull_request.closed_at }}"
     assert not mode.continue_on_error
     ci_policy = mode.step(contract.AdmissionStep.SCAN)
     ci_verifier = mode.step(contract.AdmissionStep.VERIFY)
@@ -145,7 +145,7 @@ def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> N
 
 
 FORGE_QUICK_RUNS_ON = (
-    "${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request'"
+    "${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request)"
     " || github.event.pull_request.head.repo.full_name == github.repository)"
     " && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}"
 )
@@ -223,7 +223,7 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
     assert first.uses == contract.PRE_WORKFLOW
     assert first.inputs == PreInputs(run_janitor=False)
     assert first.condition == (
-        "${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
+        "${{ !(github.event.pull_request || github.event.merge_group || github.base_ref) }}"
     )
     assert first.permissions == Permissions(
         contents=Access.READ, actions=Access.WRITE, pull_requests=Access.READ
@@ -266,15 +266,14 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     assert "github.event.pull_request.number" in budget.concurrency.group
     assert "github.event.workflow_run.head_branch" in budget.concurrency.group
     assert budget.concurrency.cancel_in_progress == (
-        "${{ github.event_name == 'schedule'"
-        " || (github.event_name == 'workflow_run'"
+        "${{ !!github.event.schedule"
+        " || (github.event.workflow_run.id"
         " && github.event.workflow_run.head_branch == 'main') }}"
     )
     plan = budget.job(contract.PLAN)
     assert plan.timeout == 5
-    assert (
-        plan.condition == "${{ github.event.workflow_run.conclusion != 'cancelled' }}"
-    )
+    # Cancellation belongs to CacheBudgetPlan, which disables all work.
+    assert not plan.condition
     assert plan.outputs == ("plan", "quick-runs-on")
     assert "run_closed_pr_cleanup" not in plan.outputs
     assert "cache_budget_plan.py" in plan.commands

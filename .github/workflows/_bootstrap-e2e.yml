@@ -47,7 +47,7 @@ env:
   # carries `pr-<N>` in its key, so the ci-pre janitor can delete it once
   # the PR closes. Empty outside a pull request, so main keys are
   # unchanged. Enforced by .github/scripts/check_pr_cache_keys.py.
-  PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  PR_CACHE_TAG: ${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
   bootstrap-e2e:
@@ -157,7 +157,7 @@ jobs:
       # install only.
       # The setup action prepares the requested toolchain through Soldr.
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
         with:
@@ -254,7 +254,7 @@ jobs:
           & "${{ steps.soldr_binary.outputs.path }}" --version
 
       - name: Stop setup-soldr builder cache before bootstrap test
-        uses: zackees/setup-soldr/cleanup@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr/cleanup@d50ad0c70e473612c7b69f3620745df21e468df8
 
       - name: Hand off bootstrap broker to source revision
         shell: pwsh

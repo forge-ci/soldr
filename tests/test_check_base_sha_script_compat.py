@@ -56,6 +56,13 @@ def test_real_repo_passes_and_covers_all_base_sha_sites(mod) -> None:
             )
         )
     scripts_seen = {inv.script_rel for inv in invocations}
+    assert ".github/scripts/ci_event.py" in scripts_seen
+    assert ".github/scripts/forge_route.py" in scripts_seen
+    assert {
+        inv.subcommand
+        for inv in invocations
+        if inv.script_rel == ".github/scripts/prefetch_proof_blobs.py"
+    } == {"resolve-head", "prefetch"}
     assert ".github/scripts/ci_mode.py" in scripts_seen
     assert ".github/scripts/ci_plan.py" in scripts_seen
     assert ".github/scripts/ci_full_coverage.py" in scripts_seen
@@ -63,6 +70,31 @@ def test_real_repo_passes_and_covers_all_base_sha_sites(mod) -> None:
     assert ".github/scripts/check_cache_budget.py" in scripts_seen
     assert ".github/scripts/cache_budget_plan.py" in scripts_seen
     assert asyncio.run(mod.check_repo(ROOT, base_ref=None)) == []
+
+
+def test_script_dir_is_resolved_only_in_its_own_step(mod, tmp_path: Path) -> None:
+    _write(tmp_path, ".github/scripts/tool.py", BASE_SCRIPT)
+    _write(
+        tmp_path,
+        ".github/workflows/ci.yml",
+        """\
+jobs:
+  check:
+    steps:
+      - uses: actions/checkout@abc123
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .ci-selector
+      - env:
+          PLANNER: ${{ fromJSON(steps.edge.outputs.event).script_dir }}
+        run: python3 "${PLANNER}/tool.py" --head-only-option
+      - run: python3 "$PLANNER/tool.py" --unrelated
+""",
+    )
+    violations = asyncio.run(mod.check_repo(tmp_path, base_ref=None))
+    assert len(violations) == 1
+    assert violations[0].violation is mod.ViolationKind.UNKNOWN_FLAG
+    assert "--head-only-option" in violations[0].detail
 
 
 def test_unknown_flag_in_base_sha_workflow_fails(mod, tmp_path: Path) -> None:

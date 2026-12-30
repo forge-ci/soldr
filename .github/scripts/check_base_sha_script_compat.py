@@ -36,7 +36,7 @@ import re
 import shlex
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
@@ -333,6 +333,12 @@ def _parse_with_mapping(
     return _WithMapping(ref=with_ref, path=with_path, sparse=with_sparse, next_idx=idx)
 
 
+@dataclass(frozen=True)
+class _ScriptBinding:
+    name: str
+    path: str
+
+
 @dataclass
 class _StepAccumulator:
     start_line: int
@@ -342,6 +348,41 @@ class _StepAccumulator:
     with_sparse: frozenset[str] | None = None
     run_text: str | None = None
     run_line: int = 1
+    script_env: list[_ScriptBinding] = field(default_factory=list)
+
+
+def _script_env(
+    lines: Sequence[str], idx: int, indent: int, acc: _StepAccumulator
+) -> int:
+    """Resolve the reviewed alternatives of typed script paths, never arbitrary shell."""
+    while idx < len(lines):
+        line = lines[idx]
+        if line.strip() and _indent_of(line) <= indent:
+            break
+        idx += 1
+        key, sep, value = line.strip().partition(":")
+        if not sep or not key.isidentifier():
+            continue
+        expr = _strip_quotes(value.strip())
+        if re.fullmatch(
+            r"\$\{\{\s*fromJSON\(steps\.[\w-]+\.outputs\.event\)\.script_dir\s*\}\}",
+            expr,
+        ):
+            # ci_event.plan chooses this directory on a reviewed PR or dispatch.
+            acc.script_env.append(_ScriptBinding(key, ".ci-selector/.github/scripts"))
+        elif path := re.search(r"'(\.ci-selector/\.github/scripts/[\w.-]+\.py)'", expr):
+            acc.script_env.append(_ScriptBinding(key, path.group(1)))
+    return idx
+
+
+def _reviewed_run(acc: _StepAccumulator) -> str | None:
+    script = acc.run_text
+    if script is None:
+        return None
+    for binding in acc.script_env:
+        key, path = binding.name, binding.path
+        script = re.sub(rf"\$(?:\{{{key}\}}|{key}\b)", path, script)
+    return script
 
 
 # stringly: edge
@@ -359,6 +400,8 @@ def _consume_step_field(
     if key == "uses":
         acc.uses = _strip_quotes(val.split("#", 1)[0].strip())
         return idx + 1
+    if key == "env" and not val:
+        return _script_env(lines, idx + 1, key_indent, acc)
     if key == "with" and not val:
         mapping = _parse_with_mapping(lines, idx + 1, key_indent)
         acc.with_ref = mapping.ref
@@ -407,7 +450,7 @@ def _parse_step_block(
             with_ref=acc.with_ref,
             with_path=acc.with_path,
             with_sparse=acc.with_sparse,
-            run_text=acc.run_text,
+            run_text=_reviewed_run(acc),
             run_line=acc.run_line,
         ),
         next_idx=idx,
@@ -599,12 +642,17 @@ def _extract_python_script_call(tokens: Sequence[str]) -> _PythonScriptCall | No
     if head == "uv":
         for j in range(idx + 1, len(tokens) - 1):
             if _PYTHON_BIN_RE.match(Path(tokens[j]).name):
-                script = tokens[j + 1]
-                if script.endswith(".py") and not script.startswith("-"):
-                    return _PythonScriptCall(script=script, args=tuple(tokens[j + 2 :]))
+                call = _python_script_args(tokens, j)
+                if call is not None:
+                    return call
         return None
-    if not _PYTHON_BIN_RE.match(head):
-        return None
+    return _python_script_args(tokens, idx) if _PYTHON_BIN_RE.match(head) else None
+
+
+def _python_script_args(tokens: Sequence[str], idx: int) -> _PythonScriptCall | None:
+    """Read a script argument after the interpreter and optional isolated flag."""
+    if idx + 1 < len(tokens) and tokens[idx + 1] == "-I":
+        idx += 1
     if idx + 1 >= len(tokens):
         return None
     script = tokens[idx + 1]
@@ -675,6 +723,14 @@ def _invocations_from_run_step(
         return []
     found: list[ScriptInvocation] = []
     shell_lines = _join_shell_continuations(step.run_text)
+    # Also inspect command substitutions such as head_sha="$(python3 ...)".
+    shell_lines += [
+        match.group(1)
+        for line in shell_lines
+        for match in re.finditer(
+            r"\$\((python[\d.]*\s+[^()]+)\)", _strip_shell_comment(line)
+        )
+    ]
     arrays = _collect_bash_arrays(shell_lines)
     probed = _find_feature_probed_scripts(shell_lines)
     for s_line in shell_lines:

@@ -214,7 +214,7 @@ def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() ->
 def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_steps() -> (
     None
 ):
-    """Prevent drift between `soldr lint python`, `ci/local_gate.py`, and `lint_attest_steps.rs` (soldr#5629)."""
+    """Prevent drift between `soldr lint --just-python`, `ci/local_gate.py`, and `lint_attest_steps.rs` (soldr#5629)."""
     pyproject = tomllib.loads(
         (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )
@@ -234,7 +234,7 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
     sys.path.insert(0, str(REPO_ROOT / "ci"))
     import local_gate
 
-    assert ("Python lint", ("soldr", "lint", "python", "--check")) in (
+    assert ("Python lint", ("soldr", "lint", "--just-python", "--check")) in (
         local_gate.PYTHON_LINT_CHECKS
     )
     attest_src = (

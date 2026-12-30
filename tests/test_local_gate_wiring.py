@@ -294,14 +294,6 @@ def test_contributor_entrypoints_use_soldr_lint_gate() -> None:
         if not path.is_file():
             continue
         source = path.read_text(encoding="utf-8")
-        if path == ROOT / "ci/local_gate.py":
-            # The mirrored CI lane runs this policy probe before Soldr is installed.
-            source = re.sub(
-                r'"ci-lint",\s+"local-gate",\s+"lint",\s+"--repo",\s+"\."',
-                "",
-                source,
-                count=1,
-            )
         violations.extend(
             f"{path.relative_to(ROOT)}:{source.count(chr(10), 0, match.start()) + 1}"
             for match in legacy.finditer(source)
@@ -430,7 +422,7 @@ def test_pull_requests_run_the_tests_on_the_pool() -> None:
         encoding="utf-8"
     )
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "github.event_name == 'pull_request'" in workflow
+    assert "github.event.pull_request.number" in workflow
     assert "fromJSON(inputs.runs_on)" in workflow
     assert "runs_on: ${{ needs.ci-mode.outputs.runs-on }}" in ci
 

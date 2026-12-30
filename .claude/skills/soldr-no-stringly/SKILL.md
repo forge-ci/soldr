@@ -71,5 +71,5 @@ planner pattern (`ci_plan.py`, `release_plan.py`):
 uv run --no-project python .github/scripts/lint_stringly.py
 uv run --no-project python .github/scripts/env_access_ratchet.py
 uv run --no-project python .github/scripts/env_flag_boundary.py
-soldr lint python --check
+soldr lint --just-python --check
 ```
