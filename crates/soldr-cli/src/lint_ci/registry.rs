@@ -23,6 +23,7 @@ pub trait CiRule {
 pub fn rules(root: Option<&std::path::Path>) -> Vec<Box<dyn CiRule>> {
     vec![
         Box::new(CrossCompileSurface),
+        Box::new(super::managed::ManagedDefaults),
         Box::new(super::canonical_invocation::CanonicalInvocation::new(root)),
     ]
 }

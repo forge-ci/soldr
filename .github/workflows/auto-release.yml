@@ -373,9 +373,7 @@ jobs:
           "$driver" --version
 
       # ── Build release binary ──
-      # soldr#5465: decide compile parallelism once in release_plan.py so
-      # 16-vCPU Forge Dell runners run uncapped while 4-vCPU hosted fallback
-      # runners retain the safe cap=2 (after setup_ci_swap.sh above).
+      # Record the runner fleet and managed admission policy after swap setup.
       - name: Configure release build concurrency (soldr#5465)
         if: ${{ !matrix.is_native_arm64_musl }}
         shell: bash

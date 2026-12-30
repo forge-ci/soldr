@@ -46,7 +46,6 @@ import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 DEFAULT_MACOS_ARM64_RUNNER = "macos-15"
-HOSTED_RELEASE_BUILD_JOBS = 2
 
 
 class RunnerFleet(Enum):
@@ -60,7 +59,6 @@ class ConcurrencyPolicy(Enum):
     """Compile parallelism policy for release matrix build legs."""
 
     UNCAPPED = "uncapped"
-    HOSTED_CAP = "hosted-cap"
 
 
 def _assert_never(value: NoReturn) -> NoReturn:
@@ -605,16 +603,9 @@ class BuildConcurrencyDecision:
 
     def github_env_entries(self) -> tuple[OutputEntry, ...]:
         """Lines to append to ``GITHUB_ENV`` (omit job caps when uncapped)."""
-        entries: list[OutputEntry] = [
-            OutputEntry("RELEASE_BUILD_CONCURRENCY_POLICY", _policy_wire(self.policy))
-        ]
-        if self.cargo_build_jobs is not None:
-            entries.append(
-                OutputEntry(EnvKey.CARGO_BUILD_JOBS.value, str(self.cargo_build_jobs))
-            )
-        if self.soldr_jobs is not None:
-            entries.append(OutputEntry(EnvKey.SOLDR_JOBS.value, str(self.soldr_jobs)))
-        return tuple(entries)
+        return (
+            OutputEntry("RELEASE_BUILD_CONCURRENCY_POLICY", _policy_wire(self.policy)),
+        )
 
     def output_entries(self) -> tuple[OutputEntry, ...]:
         return (
@@ -647,19 +638,12 @@ def _policy_wire(policy: ConcurrencyPolicy) -> str:
 def compute_build_concurrency(
     inp: BuildConcurrencyInput,
 ) -> BuildConcurrencyDecision:
-    """Uncap 16-vCPU Forge Dell release runners; cap 4-vCPU hosted fallback."""
-    if inp.forge_ci:
-        return BuildConcurrencyDecision(
-            fleet=RunnerFleet.FORGE_DELL,
-            policy=ConcurrencyPolicy.UNCAPPED,
-            cargo_build_jobs=None,
-            soldr_jobs=None,
-        )
+    """Soldr admits compiles on both fleets (#5939)."""
     return BuildConcurrencyDecision(
-        fleet=RunnerFleet.HOSTED,
-        policy=ConcurrencyPolicy.HOSTED_CAP,
-        cargo_build_jobs=HOSTED_RELEASE_BUILD_JOBS,
-        soldr_jobs=HOSTED_RELEASE_BUILD_JOBS,
+        fleet=RunnerFleet.FORGE_DELL if inp.forge_ci else RunnerFleet.HOSTED,
+        policy=ConcurrencyPolicy.UNCAPPED,
+        cargo_build_jobs=None,
+        soldr_jobs=None,
     )
 
 
@@ -667,14 +651,10 @@ def apply_build_concurrency(
     env: MutableMapping[str, str], decision: BuildConcurrencyDecision
 ) -> None:
     """Apply a ``BuildConcurrencyDecision`` to a mutable child environment."""
-    if decision.cargo_build_jobs is None:
-        env.pop(EnvKey.CARGO_BUILD_JOBS.value, None)
-    else:
-        env[EnvKey.CARGO_BUILD_JOBS.value] = str(decision.cargo_build_jobs)
-    if decision.soldr_jobs is None:
-        env.pop(EnvKey.SOLDR_JOBS.value, None)
-    else:
-        env[EnvKey.SOLDR_JOBS.value] = str(decision.soldr_jobs)
+    if decision.cargo_build_jobs is not None or decision.soldr_jobs is not None:
+        raise ValueError("release job counts must be managed by Soldr")
+    env.pop(EnvKey.CARGO_BUILD_JOBS.value, None)
+    env.pop(EnvKey.SOLDR_JOBS.value, None)
 
 
 @dataclass(frozen=True)
@@ -2304,7 +2284,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_build_env = sub.add_parser(
         "build-env",
-        help="configure CARGO_BUILD_JOBS / SOLDR_JOBS for Forge Dell vs hosted release legs",
+        help="record managed build concurrency for Forge Dell and hosted release legs",
     )
     p_build_env.add_argument("--forge-ci", default="")
     p_build_env.add_argument("--github-env", default="")

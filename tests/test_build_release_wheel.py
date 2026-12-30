@@ -39,8 +39,8 @@ def test_environment_preserves_unrelated_caller_arguments() -> None:
     assert env["MATURIN_PEP517_ARGS"] == "--features tokio-console"
     assert env["SOLDR_PEP517_PROFILE"] == "release"
     assert env["SOLDR_RELEASE_CI"] == "1"
-    assert env["CARGO_BUILD_JOBS"] == "2"
-    assert env["SOLDR_JOBS"] == "2"
+    assert "CARGO_BUILD_JOBS" not in env
+    assert "SOLDR_JOBS" not in env
 
 
 def test_environment_preserves_stricter_concurrency_limits() -> None:
@@ -112,9 +112,7 @@ def test_source_build_environment_removes_cross_target_state() -> None:
     )
     assert env == {
         "KEEP": "yes",
-        "CARGO_BUILD_JOBS": "2",
         "RUSTUP_TOOLCHAIN": "nightly-2026-11-13",
-        "SOLDR_JOBS": "2",
     }
 
 

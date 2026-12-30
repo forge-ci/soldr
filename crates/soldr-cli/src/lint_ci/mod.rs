@@ -25,6 +25,7 @@
 mod canonical_invocation;
 mod canonical_tokens;
 pub mod cross_compile_surface;
+mod managed;
 pub mod model;
 mod python_surface;
 pub mod registry;
@@ -76,11 +77,19 @@ pub fn gate(root: &Path, format: OutputFormat) -> Result<i32, SoldrError> {
 
 /// Scan `root`, run every rule, apply suppressions, and build the report.
 pub fn analyze(root: &Path) -> CiLintReport {
-    let files: Vec<ScannedFile> = scan::discover(root)
+    let paths = scan::discover(root);
+    let files: Vec<ScannedFile> = paths
         .iter()
         .filter_map(|path| scan::scan_file(root, path))
         .collect();
-    analyze_with_rules(&files, registry::rules(Some(root)))
+    let mut findings = analyze_with_rules(&files, registry::rules(Some(root))).findings;
+    let extra: Vec<_> = scan::managed_launchers(root)
+        .iter()
+        .filter(|path| paths.binary_search(path).is_err())
+        .filter_map(|path| scan::scan_file(root, path))
+        .collect();
+    findings.extend(analyze_with_rules(&extra, vec![Box::new(managed::ManagedDefaults)]).findings);
+    sorted_report(findings)
 }
 
 /// Rule execution + suppression, factored out for in-memory unit tests.
@@ -104,6 +113,10 @@ fn analyze_with_rules(
             findings.push(finding);
         }
     }
+    sorted_report(findings)
+}
+
+fn sorted_report(mut findings: Vec<Finding>) -> CiLintReport {
     findings.sort_by(|a, b| {
         (a.file.as_str(), a.line, a.rule.as_str()).cmp(&(b.file.as_str(), b.line, b.rule.as_str()))
     });
@@ -234,3 +247,6 @@ mod tests {
         assert_eq!(report.schema_version, model::SCHEMA_VERSION);
     }
 }
+
+#[cfg(test)]
+mod managed_tests;

@@ -2,8 +2,8 @@
 //! door, not here. Computed Python argv and shell expansions stay runtime work.
 
 #[derive(Debug)]
-struct Word {
-    value: String,
+pub(super) struct Word {
+    pub(super) value: String,
     quoted: bool,
 }
 
@@ -66,7 +66,7 @@ pub(super) fn invocations(text: &str) -> Vec<Vec<String>> {
     commands
 }
 
-fn words(text: &str) -> Vec<Word> {
+pub(super) fn words(text: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut chars = text.chars().peekable();
     let mut value = String::new();

@@ -12,7 +12,7 @@ name: macOS universal2 probe
 
 on:
   # Dispatch-only. This is a probe, not a gate: it costs ~40 min of runner time
-  # (two uncached cross-builds plus an emulated macOS boot) and nothing else
+  # (two cross-builds plus an emulated macOS boot) and nothing else
   # depends on it, so it should never fire on a push.
   workflow_dispatch:
 
@@ -54,22 +54,8 @@ jobs:
             build_tests: false
     env:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
-      # soldr#2781. `soldr-daemon` at -C opt-level=3 -C codegen-units=1 is the
-      # memory high-water mark of this build, and at default parallelism on a
-      # 4-core/16 GB hosted runner it gets OOM-killed: rustc exits 255 and soldr
-      # prints "compiler process was terminated by a Unix signal ... Reduce
-      # CARGO_BUILD_JOBS and SOLDR_JOBS". Seen on the aarch64 lane while x86_64
-      # passed in the same run, so it is a resource race rather than anything
-      # architecture-specific. Same fix worked locally.
-      CARGO_BUILD_JOBS: '1'
-      SOLDR_JOBS: '1'
     steps:
-      # soldr-daemon compiles at -C opt-level=3 -C codegen-units=1, which is the
-      # memory peak of this build, and a hosted runner OOM-kills it: rustc dies
-      # on a signal and soldr reports "terminated by a Unix signal". It is
-      # genuinely marginal rather than systematic -- with JOBS=2 the aarch64
-      # lane passed while x86_64 lost, in the same run. JOBS=1 plus real swap
-      # headroom removes the coin flip. /mnt is the runner's big scratch disk.
+      # Keep swap for the soldr-daemon codegen peak (#2781). Soldr admits compiles.
       - name: Add swap headroom for the codegen-units=1 peak
         run: |
           set -euo pipefail
@@ -89,20 +75,6 @@ jobs:
           toolchain-file: rust-toolchain.toml
           lockfile: Cargo.lock
           target-dir: target
-          # Uncached on purpose, for two reasons that turned out to be the same
-          # blocker. (1) yank-audit aborts the run when the RESTORED dependency
-          # closure contains a yanked crate, and Cargo.lock currently resolves
-          # chacha20 0.10.1 (yanked) via rand 0.10.2 -- so every run that
-          # restored a cache died before compiling anything, and deleting the
-          # poisoned entries only bought one run. With no cache restored there
-          # is no restored closure to audit. (2) `cache: false` also exports
-          # SOLDR_BUILD_CACHE_MODE=off, so the soldr daemon is never invoked --
-          # which removes the most likely real source of the "compiler process
-          # was terminated by a Unix signal" kills that soldr's own diagnostic
-          # attributes to OOM (a 4-core/16GB runner does not OOM compiling
-          # running-process in 20 seconds).
-          # The cost is a cold build. This is a probe; correctness first.
-          cache: false
 
       # One triple per job on purpose. `soldr prepare` exports SDKROOT, CC_*,
       # CFLAGS_* and PATH for ONE target shape; preparing both in a single job

@@ -1323,6 +1323,28 @@ The suite is an extensible **registry of independent rules**. Adding a new CI
 policy is a bounded module + one registration entry; the public command surface
 does not change.
 
+#### Managed build defaults (`managed-build-defaults`)
+
+Plain `soldr lint` and `soldr lint --ci-only` report consumer overrides as
+errors, even without a canonical Cargo profile. Remove compiler job counts
+including computed `-j` / `--jobs`, `CARGO_BUILD_JOBS`, `SOLDR_JOBS` and
+Cargo `build.jobs`. Leave frontend width, compiler wrappers and native
+caching to Soldr. Keep the default test run parallel. A named Nextest group
+or a filtered rerun can serialize tests that contend for shared state.
+
+The rule checks workflow environment entries, shell commands, Python argv
+and environment assignments, Cargo config, Nextest profiles, Dockerfiles
+and launchers such as `bosn.toml`. It recognizes a literal option with a
+computed value. It does not execute scripts or resolve arbitrary indirection.
+Use the inline suppression below on a measured negative control and record
+what it compares. Package-manager and Docker layer caches are independent.
+
+In Soldr itself, the orchestration experiment compares explicit counts with
+an automatic row. The workspace timeout retry selects only the timed-out
+test names, and private test roots preserve operator settings (#4210).
+The Dylint 6.6.0 compiler crash workaround (#4967) stays in the Dylint
+toolchain code. It must not become a workspace Rust flag.
+
 #### Rule: `cross-compile-surface`
 
 Enforces that Apple Darwin (`*-apple-darwin`) and Windows MSVC

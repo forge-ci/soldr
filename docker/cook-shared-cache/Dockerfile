@@ -120,12 +120,6 @@ RUN printf 'export PATH="/opt/soldr-bootstrap/bin:/usr/local/cargo/bin:$PATH"\n'
 # for the official `rust` image but pinning it makes future image
 # migrations safe.
 ENV CARGO_HOME=/root/.cargo
-# Docker Desktop exposes many host CPUs but this development VM has only
-# about 8 GiB of RAM. Two concurrent rustc processes keep large crates below
-# the cgroup limit; higher automatic fan-out repeatedly OOM-kills cold test
-# graph builds and is slower overall because Cargo must start over.
-ENV CARGO_BUILD_JOBS=2 \
-    SOLDR_JOBS=2
 # This is a development/smoke image: make the effective Cargo profiles
 # explicit so a future workspace-profile change cannot turn the local loop
 # into optimized or LTO codegen. High codegen-unit counts and incremental

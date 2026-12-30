@@ -57,16 +57,12 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     BindMount,
     ContainerPath,
     DockerBuildRequest,
-    DockerEnvVar,
     DockerRunRequest,
     ImageRef,
     StdioMode,
     VolumeMount,
     VolumeName,
 )
-
-import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # --- baked-in configuration -------------------------------------------------
 
@@ -183,10 +179,6 @@ async def build_wheel_async(client: AsyncDockerClient, *, release: bool) -> int:
         volume_mounts=(
             VolumeMount(VolumeName(volumes.target), ContainerPath("/work/target")),
             VolumeMount(VolumeName(volumes.soldr), ContainerPath("/root/.soldr")),
-        ),
-        env_vars=(
-            DockerEnvVar("CARGO_BUILD_JOBS", _env.get(EnvKey.CARGO_BUILD_JOBS, "2")),
-            DockerEnvVar("SOLDR_JOBS", _env.get(EnvKey.SOLDR_JOBS, "2")),
         ),
         workdir=ContainerPath("/work"),
     )

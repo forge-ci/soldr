@@ -22,7 +22,7 @@ git archive "$revision" | tar -xf - -C "$dest"
     sample tests test --workspace --no-run
     # Edits accumulate in this archive only. Each change has unique bytes.
     for n in 1 2 3; do
-        soldr --no-cache cargo clean "${packages[@]}"
+        soldr cargo clean "${packages[@]}"
         sample "warm$n" build -p soldr-cli
         sed -i "s/CRITICAL_FREE_PERCENT: f64 = .*;/CRITICAL_FREE_PERCENT: f64 = 5.$n;/" crates/soldr-cli/src/gc/pressure.rs
         sample "gc$n" build -p soldr-cli
@@ -33,7 +33,7 @@ git archive "$revision" | tar -xf - -C "$dest"
     done
     export SOLDR_CACHE_DIR="$PWD/managed-cache"
     for n in 1 2; do
-        soldr --no-cache cargo clean "${packages[@]}"
+        soldr cargo clean "${packages[@]}"
         uv run --no-project --python 3.13 python "$runner" --managed "$revision" "results/managed$n" build -p soldr-cli
     done
 )

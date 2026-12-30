@@ -1,9 +1,4 @@
-"""Compile caps are step-scoped, and every cap states its reason (soldr#3148).
-
-CLAUDE.md, "Concurrency caps are a last resort": a cap that has to stay should
-sit at *step* scope, never job scope. A job-level `env:` block applies to every
-subsequent step and silently serializes unrelated work.
-"""
+"""All workflow scopes must leave compiler concurrency to Soldr (#5939)."""
 
 from __future__ import annotations
 
@@ -14,13 +9,6 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 CAPS = {"CARGO_BUILD_JOBS", "SOLDR_JOBS"}
-
-# Job-level caps that remain, each with the reason its workflow states.
-JOB_SCOPE_EXCEPTIONS = {
-    # workflow_dispatch-only probe; its job comment records the soldr-daemon
-    # codegen-units=1 kill it caps against (soldr#2781).
-    ("macos-universal2-probe.yml", "build-slice"),
-}
 
 
 def _load(name: str) -> dict:
@@ -65,7 +53,7 @@ def _step(name: str, job: str, step_name: str) -> Step:
     raise KeyError(step_name)
 
 
-def test_no_workflow_or_job_scope_caps_outside_the_named_exceptions() -> None:
+def test_no_workflow_or_job_or_step_scope_caps() -> None:
     offenders = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -73,9 +61,11 @@ def test_no_workflow_or_job_scope_caps_outside_the_named_exceptions() -> None:
             offenders.append((path.name, "<workflow>"))
         for job_id, job in (document.get("jobs") or {}).items():
             if CAPS & set((job or {}).get("env") or {}):
-                if (path.name, job_id) not in JOB_SCOPE_EXCEPTIONS:
-                    offenders.append((path.name, job_id))
-    assert not offenders, f"job/workflow-scoped compile caps: {offenders}"
+                offenders.append((path.name, job_id))
+            for step in job.get("steps", []):
+                if CAPS & set(step.get("env") or {}):
+                    offenders.append((path.name, job_id, step.get("name")))
+    assert not offenders, f"workflow compile caps: {offenders}"
 
 
 def test_bootstrap_e2e_builds_are_uncapped() -> None:
@@ -118,7 +108,7 @@ def test_setup_soldr_action_shares_the_managed_compiler_cache() -> None:
     assert stores == [".soldr-dogfood/cache/zccache/daemon-state"] * 2
 
 
-def test_cook_size_gate_caps_only_the_isolated_cook() -> None:
+def test_cook_size_gate_leaves_the_isolated_cook_uncapped() -> None:
     build = _step(
         "cook-size-gate.yml", "cook-size-gate", "Build soldr CLI (ci-release)"
     )
@@ -130,5 +120,4 @@ def test_cook_size_gate_caps_only_the_isolated_cook() -> None:
     )
     assert cook.env_value("ZCCACHE_DISABLE") is None
     assert cook.env_value("SOLDR_CACHE_DIR") is not None
-    assert cook.env_value("CARGO_BUILD_JOBS") == "1"
-    assert cook.env_value("SOLDR_JOBS") == "1"
+    assert not cook.has_cap()

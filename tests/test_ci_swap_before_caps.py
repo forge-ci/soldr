@@ -41,24 +41,23 @@ def _enlarges_swap(step: dict) -> bool:
 
 
 @pytest.mark.parametrize(("workflow", "job"), JOBS)
-def test_swap_is_enabled_before_the_first_compile_cap(workflow: str, job: str) -> None:
+def test_swap_is_enabled_before_the_uncapped_build(workflow: str, job: str) -> None:
     steps = _steps(workflow, job)
     capped = [index for index, step in enumerate(steps) if _sets_cap(step)]
     swap = [index for index, step in enumerate(steps) if _enlarges_swap(step)]
-    assert capped, f"{workflow}:{job} no longer sets a compile cap; update this test"
-    assert swap, f"{workflow}:{job} caps compile parallelism without enlarging swap"
-    assert swap[0] < capped[0], (
-        f"{workflow}:{job} enlarges swap at step {swap[0]}, after its first cap at "
-        f"step {capped[0]}"
+    assert not capped, f"{workflow}:{job} must leave compiler admission to Soldr"
+    build = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name") == "Build soldr CLI (ci-release)"
     )
+    assert swap and swap[0] < build
 
 
 def test_auto_release_build_keeps_swap_before_concurrency_planner_and_drops_hardcoded_caps() -> (
     None
 ):
-    # soldr#5465: 16-vCPU Forge Dell release legs run uncapped; the 4-vCPU
-    # hosted fallback cap is decided by `release_plan.py build-env` after
-    # `setup_ci_swap.sh` enlarges swap.
+    # Keep swap headroom before the planner on both fleets.
     steps = _steps("auto-release.yml", "build")
     assert not any(_sets_cap(step) for step in steps), (
         "auto-release.yml:build must not hardcode CARGO_BUILD_JOBS / SOLDR_JOBS "
