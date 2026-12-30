@@ -645,6 +645,13 @@ jobs:
           RUST_LINT_SCOPE: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --just-python --rust-lint-scope "${RUST_LINT_SCOPE:-}" --compile-proof "$COMPILE_PROOF"
 
+      # Preserve only the Linux host analysis across ephemeral lane cleanup.
+      - name: Connect hosted Dylint analysis
+        id: host_dylint
+        if: fromJSON(needs.ci-mode.outputs.plan).signed_main_lint && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps
+        continue-on-error: true
+        run: uv run --no-project --python 3.13 python .github/scripts/hosted_dylint.py prepare
+
       - name: Rust lint (Clippy, Dylint and Cargo policy)
         env:
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
@@ -667,6 +674,35 @@ jobs:
               || true
             timeout -k 10s 30s "$soldr_bin" broker remove || true
           fi
+
+      # A warm slot skips restore. A concurrent main run may also have
+      # published during lint. Recheck before staging and let cache/save
+      # reserve the immutable key if two producers still race (#5931).
+      - name: Check hosted Dylint foundation freshness
+        id: freshness_dylint_trees
+        if: steps.host_dylint.outputs.publish_dylint == 'true' && steps.dylint_trees.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/dylint/libraries
+            target/dylint/target
+          key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
+          lookup-only: true
+
+      - name: Stage hosted Dylint foundation
+        id: dylint_trees_stage
+        if: steps.freshness_dylint_trees.outcome == 'success' && steps.freshness_dylint_trees.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: uv run --no-project --python 3.13 python .github/scripts/hosted_dylint.py stage
+
+      - name: Save hosted Dylint foundation
+        if: steps.dylint_trees_stage.outputs.staged == 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/dylint/libraries
+            target/dylint/target
+          key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
 
       - name: Release forge environment
         if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}

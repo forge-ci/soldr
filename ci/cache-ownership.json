@@ -90,6 +90,7 @@
         "build-and-test-dylint-trees-freshness",
         "build-and-test-dylint-driver-freshness",
         "ci-lint-dylint-trees",
+        "ci-lint-dylint-freshness",
         "ci-lint-dylint-driver-cache"
       ],
       "rationale": "The ci-test Dylint foundation (soldr#3017) plus setup-soldr's ci-tests layer. dylint-foundation-* is main-gated via a restore/save split in soldr#3047 and pruned to its newest generation on main (soldr#3216: the key hashes the lint sources, so each lint change otherwise leaves a ~413 MiB generation behind). dylint-driver-* (soldr#2349) is the cargo-dylint driver plus the prepared-plan marker, version-keyed and under 1 MiB. The dylint-nightly-* toolchain cache soldr#2349 also added here was retired by soldr#3216: at 452 MiB it put this family at ~0.85 GiB against its allocation, no other family had measured headroom to cover it, and it saved about 15 s per host run."
@@ -305,6 +306,14 @@
       "mechanism": "actions/cache",
       "tier": "dylint-foundation",
       "rationale": "soldr#5572: restore the dylint-foundation-v2 libraries and analysis target trees in ci.yml's lint job when FORGE_SEED_DYLINT == '1' (mirroring _build-and-test.yml) so hosted Lint avoids cold nightly builds of soldr_dylints."
+    },
+    {
+      "id": "ci-lint-dylint-freshness",
+      "workflow": "ci.yml",
+      "step": "Check hosted Dylint foundation freshness",
+      "mechanism": "actions/cache",
+      "tier": "dylint-foundation",
+      "rationale": "soldr#5931: lookup-only recheck before trusted main Lint publishes an absent pair under the existing immutable key."
     },
     {
       "id": "ci-lint-dylint-driver-cache",
