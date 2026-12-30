@@ -64,25 +64,40 @@ impl Footprint {
 /// unreadable entries are skipped so a partial figure is still usable by GC.
 pub fn measure(path: &Path) -> (u64, u64) {
     let mut footprint = Footprint::default();
-    walk(path, &mut footprint);
+    walk(path, &mut footprint, &|| false);
     footprint.finish()
 }
 
-fn walk(path: &Path, footprint: &mut Footprint) {
+/// Discard a partial walk on interruption. Partial hardlink counts are never
+/// usable for either accounting or deciding whether to evict a target.
+pub(super) fn measure_yielding(path: &Path, stop: &dyn Fn() -> bool) -> Option<(u64, u64)> {
+    let mut footprint = Footprint::default();
+    walk(path, &mut footprint, stop).then(|| footprint.finish())
+}
+
+fn walk(path: &Path, footprint: &mut Footprint, stop: &dyn Fn() -> bool) -> bool {
+    if stop() {
+        return false;
+    }
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return;
+        return true;
     };
     if metadata.file_type().is_symlink() {
-        return;
+        return true;
     }
     if metadata.is_file() {
         footprint.add_file(&metadata);
-        return;
+        return true;
     }
     let Ok(entries) = std::fs::read_dir(path) else {
-        return;
+        return true;
     };
-    for entry in entries.flatten() {
+    for (index, entry) in entries.flatten().enumerate() {
+        // Bound the work in flat directories without probing the lease
+        // directory for every file.
+        if index.is_multiple_of(128) && stop() {
+            return false;
+        }
         // `DirEntry::file_type` does not follow a link; `metadata` does. Using
         // the latter made the symlink guard dead and let cycles recurse (#1662).
         let Ok(entry_type) = entry.file_type() else {
@@ -92,13 +107,16 @@ fn walk(path: &Path, footprint: &mut Footprint) {
             continue;
         }
         if entry_type.is_dir() {
-            walk(&entry.path(), footprint);
+            if !walk(&entry.path(), footprint, stop) {
+                return false;
+            }
         } else if entry_type.is_file() {
             if let Ok(metadata) = entry.metadata() {
                 footprint.add_file(&metadata);
             }
         }
     }
+    true
 }
 
 #[cfg(test)]

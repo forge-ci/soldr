@@ -282,6 +282,69 @@ fn scan_drops_missing_rows_and_keeps_candidates() {
 }
 
 #[test]
+fn daemon_scan_skips_young_trees_and_discards_partial_sizing_on_contention() {
+    let dir = TemporaryDirectory::new().unwrap();
+    let db = dir.path().join("targets.sqlite3");
+    let (_, target) = make_workspace(dir.path(), "repo", 4096);
+    for i in 0..300 {
+        std::fs::write(target.join(format!("file-{i}")), [42]).unwrap();
+    }
+    let now = current_unix_seconds().unwrap();
+    TargetRegistry::open(&db)
+        .unwrap()
+        .upsert_with_time(&target, now - 30 * 86_400)
+        .unwrap();
+    let options = GcOptions {
+        older_than_seconds: 86_400,
+        larger_than_bytes: 1024,
+        dev_roots: vec![dir.path().to_path_buf()],
+        dry_run: true,
+    };
+    // A fresh filesystem mtime protects even a stale registry row. Give
+    // the scan enough polls to read that row but not to walk the tree.
+    let polls = std::cell::Cell::new(0);
+    let waiter = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= 5
+    };
+    assert!(scan_candidates_yielding(&db, &options, &waiter)
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    let report = scan_released(&db, &options).unwrap();
+    assert_eq!(report.skipped[0].size_bytes, directory_size(&target));
+    backdate(&target, 30 * 86_400);
+    polls.set(0);
+    assert!(scan_candidates_yielding(&db, &options, &waiter)
+        .unwrap()
+        .is_none());
+    assert!(target.exists());
+    let result = scan_candidates_yielding(&db, &options, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].size_bytes, report.skipped[0].size_bytes);
+    let too_large = GcOptions {
+        larger_than_bytes: result[0].size_bytes + 1,
+        ..options.clone()
+    };
+    assert!(scan_candidates_yielding(&db, &too_large, &|| false)
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    std::fs::write(
+        target.join(super::super::target_registry::GC_PIN_MARKER),
+        [],
+    )
+    .unwrap();
+    backdate(&target, 30 * 86_400);
+    assert!(scan_candidates_yielding(&db, &options, &|| false)
+        .unwrap()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn scan_filters_by_age_and_size() {
     let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();

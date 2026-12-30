@@ -496,6 +496,35 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
 }
 
 #[test]
+fn workspace_scan_yields_to_a_build_waiting_after_lease_acquisition() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    let books =
+        crate::cache_lib::artifact_lease::LeaseDirectory::at(temp.path().join("books")).unwrap();
+    let _maintenance = crate::cache_lib::build_active::MaintenanceLease::try_acquire(&paths)
+        .unwrap()
+        .unwrap();
+    let waiters = paths.root.join("build-leases").join("waiters");
+    std::fs::create_dir_all(&waiters).unwrap();
+    let waiter = std::fs::File::create(waiters.join("build.wait")).unwrap();
+    kernal_api::fs_try_lock_exclusive(&waiter).unwrap();
+    let result = run_local_components(
+        &paths,
+        &crate::cache_lib::builds_db(&paths),
+        MaintenanceKind::Pressure,
+        SystemTime::now(),
+        false,
+        false,
+        false,
+        &ShutdownSignal::default(),
+        Some(&books),
+    );
+    assert!(result.yielded_to_build);
+    assert_eq!(result.workspace_targets, ComponentOutcome::default());
+    drop(waiter);
+}
+
+#[test]
 fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let books =

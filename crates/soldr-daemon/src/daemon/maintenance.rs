@@ -415,6 +415,7 @@ async fn run_once_with_lease_state(
     if !context.shutdown.is_requested() {
         run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
     }
+    let yielded = local.as_ref().is_ok_and(|out| out.yielded_to_build);
     match local {
         Ok(local) => apply_local_outcomes(context, kind, now, scheduled, local, &mut status),
         Err(error) => {
@@ -423,7 +424,8 @@ async fn run_once_with_lease_state(
     }
     RunOnceOutcome {
         status,
-        lease_acquired: true,
+        // Retry the unfinished full pass on the next tick.
+        lease_acquired: !yielded,
     }
 }
 
@@ -494,6 +496,8 @@ fn apply_local_outcomes(
     if context.shutdown.is_requested() {
         // Components were left out, so this pass completed nothing.
         status.deferred_reason = Some("stopped_before_completion".to_string());
+    } else if local.yielded_to_build && local_components_succeeded(status) {
+        status.deferred_reason = Some("build_active".to_string());
     } else if local_components_succeeded(status) {
         status.successful_at_ms = Some(unix_millis(now));
         if kind == MaintenanceKind::Full
@@ -705,6 +709,7 @@ use retired_status::legacy_zccache_outcome;
 
 #[derive(Default)]
 struct LocalOutcomes {
+    yielded_to_build: bool,
     cook: ComponentOutcome,
     history: ComponentOutcome,
     pep517_targets: ComponentOutcome,
@@ -816,8 +821,15 @@ fn run_local_components(
 
     if let Ok(config) = &config {
         if has_action(GcCategoryId::WorkspaceTargets) && !shutdown.is_requested() {
-            out.workspace_targets =
-                sweep_workspace_targets(paths, config, kind, &|| shutdown.is_requested());
+            let waiting = std::cell::Cell::new(false);
+            out.workspace_targets = sweep_workspace_targets(paths, config, kind, &|| {
+                waiting.set(crate::cache_lib::build_active::any_waiting(paths));
+                shutdown.is_requested() || waiting.get()
+            });
+            if waiting.get() {
+                out.yielded_to_build = true;
+                return out;
+            }
         }
     }
     if has_action(GcCategoryId::DaemonEvents) && !shutdown.is_requested() {
@@ -865,8 +877,9 @@ pub(crate) fn sweep_workspace_targets(
         dry_run: false,
     };
     // Phase 1 — open, snapshot the rows, drop the handle before returning.
-    let report = match gc::scan_released(&db_path, &options) {
-        Ok(report) => report,
+    let candidates = match gc::scan_candidates_yielding(&db_path, &options, give_way) {
+        Ok(Some(candidates)) => candidates,
+        Ok(None) => return ComponentOutcome::default(),
         Err(error) => {
             return ComponentOutcome {
                 error: Some(error.to_string()),
@@ -877,12 +890,14 @@ pub(crate) fn sweep_workspace_targets(
     // Phase 2 — sizing and recursive deletion, with no database handle
     // held. The long, unbounded part of the sweep lives entirely here.
     fs_phase_barrier();
-    let outcomes: Vec<_> = report
-        .candidates
+    let outcomes: Vec<_> = candidates
         .into_iter()
-        .take_while(|_| !give_way() && !crate::cache_lib::build_active::any_waiting(paths))
+        .take_while(|_| !give_way())
         .map(gc::delete_candidate_dir)
         .collect();
+    if outcomes.is_empty() {
+        return ComponentOutcome::default();
+    }
     // Phase 3 — bounded reopen: every directory is already gone, so this
     // is one write txn per deleted row and nothing else.
     let registry = match TargetRegistry::open(&db_path) {
