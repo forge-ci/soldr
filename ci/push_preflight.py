@@ -9,7 +9,7 @@ Runs the ultra-fast static guards in parallel on every `./push`:
 
 Also runs `.github/scripts/test_target_run_ownership.py` path-scoped ONLY when
 the branch diff (or working tree) touches `crates/**/tests/**` or
-`ci/target-run-ownership.json` (never unconditional full pytest).
+`ci/target-run-ownership.json` (never unconditional full PyZest).
 """
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
@@ -193,10 +193,10 @@ def build_fast_guards(
                 argv=(
                     *PY_RUN,
                     "--with",
-                    "pytest",
+                    "pyzest==0.2.3",
                     "python",
                     "-m",
-                    "pytest",
+                    "pyzest",
                     "-q",
                     OWNERSHIP_TEST_REL,
                 ),

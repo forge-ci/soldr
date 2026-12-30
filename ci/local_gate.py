@@ -111,10 +111,11 @@ _SDIST_CHECK = "Verify PyPI sdist packaging"
 PY = ("uv", "run", "--no-project", "--python", "3.13")
 
 
-def pytest_max_processes(cpu_count: int | None = None) -> int:
-    """Bounded xdist worker cap for `python-tests` (soldr#5634): min(cpu_count, 16)."""
-    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return max(2, min(cores, 16))
+def python_workers(cpu_count: int | None = None) -> int:
+    """Bounded automatic PyZest worker count for `python-tests` (soldr#5634): min(cpu_count, 16)."""
+    available = getattr(os, "process_cpu_count", os.cpu_count)
+    cores = cpu_count if cpu_count is not None else (available() or 1)
+    return max(1, min(cores, 16))
 
 
 PINNED_GATE_NAME = "Local gate mirrors the remote quick gate (GATE-001/002)"
@@ -495,25 +496,19 @@ def checks(base: str | None = None) -> list[Check]:
             (
                 *PY,
                 "--with",
-                "pytest",
+                "pyzest==0.2.3",
                 "--with",
                 "pyyaml",
-                "--with",
-                "pytest-xdist",
                 "--with",
                 f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
                 "python",
                 "-m",
-                "pytest",
+                "pyzest",
                 "tests/",
                 ".github/scripts/",
                 "-q",
                 "-n",
-                "auto",
-                "--maxprocesses",
-                str(pytest_max_processes()),
-                "--dist",
-                "worksteal",
+                str(python_workers()),
             ),
             Lane.PYTHON_TESTS,
             slow=True,

@@ -84,6 +84,7 @@ const SKIPPED_DIRS: [&str; 19] = [
     ".mypy_cache",
     ".ruff_cache",
     ".pytest_cache",
+    ".rustest_cache",
     ".eggs",
     "build",
     "dist",

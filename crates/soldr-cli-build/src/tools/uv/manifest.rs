@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use soldr_core::core::{ChildEnvPolicy, EnvKey, ManagedCommand};
 
+use crate::tools::python::PythonModule;
 use crate::tools::{
     ExactPin, GitHubPin, OfflinePolicy, PythonVersion, TimeoutProfile, ToolError, ToolManifest,
     ToolSource, WheelUrl,
@@ -352,8 +353,9 @@ pub enum UvRequest<'a> {
         root: &'a Path,
         excludes: &'a [&'a str],
     },
-    /// `uv run [--offline] [--no-project] [--python <ver>] pytest <args...>`
-    RunPytest {
+    /// `uv run [--offline] [--no-project] [--python <ver>] <runner> <args...>`
+    RunPythonSuite {
+        runner: PythonModule,
         python: Option<PythonVersion>,
         no_project: bool,
         forwarded_args: &'a [String],
@@ -611,7 +613,8 @@ impl ToolManifest for Manifest {
                 root,
                 excludes,
             } => self.append_uvx_py_lint(&mut managed, pin, root, excludes),
-            UvRequest::RunPytest {
+            UvRequest::RunPythonSuite {
+                runner,
                 python,
                 no_project,
                 forwarded_args,
@@ -624,7 +627,7 @@ impl ToolManifest for Manifest {
                 if let Some(py) = python {
                     managed.args(["--python", py.as_str()]);
                 }
-                managed.arg("pytest").args(forwarded_args);
+                managed.arg(runner.as_str()).args(forwarded_args);
             }
         }
         managed.into_command()

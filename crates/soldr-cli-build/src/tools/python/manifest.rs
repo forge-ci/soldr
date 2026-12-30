@@ -13,6 +13,7 @@ use crate::tools::{TimeoutProfile, ToolManifest};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PythonModule {
     Pytest,
+    Pyzest,
     Pip,
     Build,
     Wheel,
@@ -22,9 +23,19 @@ pub enum PythonModule {
 }
 
 impl PythonModule {
-    const fn as_str(self) -> &'static str {
+    /// Recognize supported test runners at the user command boundary.
+    pub fn test_runner(name: &str) -> Option<Self> {
+        match name {
+            "pyzest" => Some(Self::Pyzest),
+            "pytest" => Some(Self::Pytest),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Pytest => "pytest",
+            Self::Pyzest => "pyzest",
             Self::Pip => "pip",
             Self::Build => "build",
             Self::Wheel => "wheel",
