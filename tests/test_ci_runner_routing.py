@@ -295,10 +295,9 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
         == "${{ steps.policy.outputs.eligible || 'false' }}"
     )
     # Older reviewed planners must get neither new CLI option.
-    assert (
-        "grep -q -- '--lint-lease-eligible' .ci-selector/.github/scripts/ci_plan.py"
-        in plan_step["run"]
-    )
+    assert ".ci-selector/.github/scripts/ci_plan.py --help" in plan_step["run"]
+    assert "grep -q -- '--lint-lease-eligible'" in plan_step["run"]
+    assert "grep -q -- '--tests-verified'" in plan_step["run"]
     direct_step = next(
         step for step in lint_pool["steps"] if step.get("id") == "direct"
     )

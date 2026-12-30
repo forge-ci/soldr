@@ -428,12 +428,14 @@ jobs:
           plan_out="$(mktemp)"
           lint_route_args=(--lint-pool-eligible "$PLAN_LINT_POOL_ELIGIBLE" --lint-lease-eligible "$PLAN_LINT_LEASE_ELIGIBLE")
           proof_args=()
-          if [ -f .ci-selector/.github/scripts/verified_job_proofs.py ]; then
-            proof_args=(--tests-verified "$PLAN_TESTS_VERIFIED")
-          fi
-          # Older reviewed planners omit the routing fields and use hosted Lint.
-          if [ -f .ci-selector/.github/scripts/ci_plan.py ] && grep -q -- '--lint-lease-eligible' .ci-selector/.github/scripts/ci_plan.py; then
-            proof_args+=("${lint_route_args[@]}")
+          # The prior reviewed planner predates queue proofs and lint routing.
+          if [ -f .ci-selector/.github/scripts/ci_plan.py ] && python3 .ci-selector/.github/scripts/ci_plan.py --help > "$plan_out.help"; then
+            if grep -q -- '--tests-verified' "$plan_out.help"; then
+              proof_args=(--tests-verified "$PLAN_TESTS_VERIFIED")
+            fi
+            if grep -q -- '--lint-lease-eligible' "$plan_out.help"; then
+              proof_args+=("${lint_route_args[@]}")
+            fi
           fi
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
             python3 .ci-selector/.github/scripts/ci_plan.py "${proof_args[@]}" --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
