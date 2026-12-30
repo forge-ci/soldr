@@ -488,6 +488,8 @@ class CiPlan:
     docs_only: bool
     skip_lint: bool
     skip_python_tests: bool
+    skip_sdist: bool
+    skip_python_job: bool
     owner_unattested: bool
     effective_docs_only: bool
     rust_changed: bool
@@ -804,6 +806,9 @@ def _collect_intentionally_skipped(
         skipped.add(LINT_JOB)
     else:
         skipped |= adapter.docs_jobs
+    if effective_skip_lint:
+        skipped.add("python-tests")
+        skipped |= adapter.docs_jobs
     if expected_build is ExpectedJobResult.SKIPPED:
         skipped |= {HOST_JOB_SERIAL, HOST_JOB_MQ}
     elif uses_mq_host:
@@ -977,6 +982,10 @@ def compute_required_job_plan(
             required |= adapter.docs_jobs
         else:
             required |= lint_and_build
+        if effective_skip_lint:
+            required -= adapter.docs_jobs
+            if event is CiEventKind.PULL_REQUEST:
+                required.discard("python-tests")
         if uses_mq_host:
             required.discard(HOST_JOB_SERIAL)
             required.update({HOST_JOB_MQ, "python-tests"})
@@ -1100,7 +1109,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
     # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
     # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
-    # completely and satisfy Lint via `lint-docs`. `build-linux-x64` depends
+    # completely once CI mode verifies the receipt. `build-linux-x64` depends
     # only on `[ci-mode]` (never `lint`) so Stage-3 target / test lanes run
     # cleanly with plain implicit `success()` and zero `!cancelled()` bridges
     # or GEN-043e transitive-skip hazards.
@@ -1149,8 +1158,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         has_stage3_e2e=has_stage3_e2e,
     )
 
-    run_lint_docs = not (is_closed or draft_skip) and (skip_lint or effective_docs_only)
-    run_lint = not (is_closed or draft_skip or run_lint_docs)
+    run_lint_docs = not (is_closed or draft_skip or skip_lint) and effective_docs_only
+    run_lint = not (is_closed or draft_skip or skip_lint or run_lint_docs)
     run_build_linux_x64_serial = product_validation and not effective_docs_only
     run_build_linux_x64_mq = inp.event is CiEventKind.MERGE_GROUP
     run_build_linux_x64 = run_build_linux_x64_serial or run_build_linux_x64_mq
@@ -1234,6 +1243,10 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         docs_only=inp.docs_only,
         skip_lint=skip_lint,
         skip_python_tests=skip_python_tests,
+        # Older base planners have no packaging proof. A missing field must
+        # keep the hosted check and its job alive throughout the rollout.
+        skip_sdist=skip_lint,
+        skip_python_job=skip_python_tests and skip_lint,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,

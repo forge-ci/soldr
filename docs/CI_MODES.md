@@ -6,6 +6,8 @@
 
 For Rust changes, cross-target Clippy and Dylint through `soldr lint` provide compile proof. Trusted `Ci-Proof:` receipts covering the plan satisfy the gate. Missing or invalid proof runs hosted lint with the installed driver. Forks do not inherit writer trust. Lint checks compilation without proving final linking or runtime behavior. Nightly and release jobs verify linking and runtime behavior across platforms.
 
+The guard lane validates a disposable PyPI source archive during attestation. A verified writer PR reuses that result and its Python test proof. CI mode verifies the receipt directly, so no placeholder lint worker is needed. Advisory cache accounting runs on main and maintenance events.
+
 ### `ci-full` PR Ban Policy
 
 The `ci-full` label is banned on PRs. Neither `ci-test` nor a replay label enables a product build. Use `target-replay.yml` separately for manual target-scoped diagnostics. Only a nightly schedule or a release candidate `workflow_dispatch` with its exact `candidate_sha` runs the product matrix and requires `Full coverage`.
@@ -112,7 +114,7 @@ See [`QUALITY_POLICIES.md`](QUALITY_POLICIES.md) and
 
 ## Fast merge queue: deferred full matrix
 
-Soldr has a host-test exception to the fleet default. Every merge group, including docs-only and attested changes, must pass the Linux x64 build, unit and integration tests with Nextest, and the full Python suite. These jobs start in parallel after planning. A verified attestation can satisfy lint only. Hosted Rust lint fallback uses the host toolchain only.
+Soldr has a host-test exception to the fleet default. Every merge group, including docs-only and attested changes, must pass the Linux x64 build, unit and integration tests with Nextest, and the full Python suite. These jobs start in parallel after planning. Soldr uses one workspace Nextest invocation with the CI profile and the managed build cache. The queue disables verdict reuse so every candidate runs unit, guard and integration tests without partition filters. A verified attestation can satisfy lint only. Hosted Rust lint fallback uses the host toolchain only.
 
 Cross-compilation tests, native macOS and Windows jobs, wheels, and platform smoke tests stay in the nightly and exact-SHA release cycles.
 

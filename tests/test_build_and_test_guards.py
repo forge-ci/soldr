@@ -821,21 +821,32 @@ def test_headless_ui_decoupling_contract() -> None:
             in stage_body
         )
 
-    # ci.yml plumbs ci_plan.py's typed JSON plan identically into both
+    # ci.yml passes the same typed headless decision into both
     # build-linux-x64 and build-linux-x64-mq (soldr#5563), and hosted lint
     # unconditionally builds its driver headless (soldr#5572).
     assert "plan: ${{ steps.plan.outputs.plan }}" in ci
     ci_doc = yaml.safe_load(ci)
     serial_with = ci_doc["jobs"]["build-linux-x64"]["with"]
-    mq_with = ci_doc["jobs"]["build-linux-x64-mq"]["with"]
-    assert serial_with == mq_with
+    mq = ci_doc["jobs"]["build-linux-x64-mq"]["steps"][-1]
     assert (
         serial_with["headless"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}"
     )
     assert (
-        mq_with["headless"]
+        mq["env"]["HEADLESS"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}"
+    )
+    assert mq["env"]["SOLDR_VERDICTS"] == "off"
+    # Published bootstrap drivers do not all support ci-test --stage.
+    # One full run avoids skew between unit and integration filters.
+    assert "soldr ci-test --stage" not in mq["run"]
+    assert "soldr cargo build --locked -p soldr-nextest-wrapper" in mq["run"]
+    assert "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=" in mq["run"]
+    assert "export NEXTEST_TEST_THREADS=$((cpus < 16 ? cpus : 16))" in mq["run"]
+    assert mq["run"].count("soldr cargo nextest run") == 1
+    assert (
+        'soldr cargo nextest run --locked --workspace --profile ci --no-fail-fast "${args[@]}"'
+        in mq["run"]
     )
     assert (
         "soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features"

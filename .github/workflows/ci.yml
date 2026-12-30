@@ -92,7 +92,9 @@ jobs:
   # shared `cache-janitor` concurrency group inside CI runs; cache-budget.yml
   # owns repo-wide sweeps and ci.yml's queue-cache-janitor owns main pushes.
   ci-pre:
-    if: ${{ github.event.action != 'closed' }}
+    # Advisory cache accounting runs on main and maintenance events.
+    # PR close and queue completion already have dedicated cleanup.
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
     name: CI Pre
     uses: ./.github/workflows/ci-pre.yml
     with:
@@ -464,7 +466,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
-      - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
+      - run: echo "documentation-only change (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
   # Reserve Lint's leased Dell runner just-in-time after `ci-mode`, and only
   # when Lint will run full hosted Rust attestation steps (`run_lint_full_steps`).
@@ -745,17 +747,12 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # soldr#5692: route Python tests off heavy Rust `forge-pool` Dell slots onto
-  # ephemeral `ubuntu-24.04` (matching `pr-attest` above; pytest + apt ripgrep +
-  # maturin sdist exceed `forge-quick`'s 256 MiB / allowlist envelope under RUN-004).
-  # Intentionally absent from `local-gate.toml` `[gate.trust].skip` because the
-  # PyPI sdist packaging step stays hosted on every non-draft run; heavy pytest /
-  # ripgrep steps skip via `CiPlan.skip_python_tests` on attested PRs only.
-  # Every merge group runs the full Python suite.
+  # The guard lane checks packaging at attestation time. Keep the hosted
+  # Python suite and sdist fallback when the selector cannot verify proof.
   python-tests:
     name: Python tests
     needs: [ci-mode]
-    if: ${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}
+    if: ${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip && !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -771,27 +768,28 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
-      - name: Attested Python tests (GATE-008)
-        if: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
-        run: echo "Python tests satisfied by signed local attestation (GATE-008, see CI mode)"
       # The Nextest launch guard's tests call rg directly.
       - name: Install ripgrep
-        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
         run: |
           if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
-        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
       # soldr#4698: verify sdist packaging on every PR so manifest/include regressions
       # never wait until auto-release.yml.
+      - uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
+        with:
+          toolchain: 1.100.1
+          prebuild-deps: none
+          cache: false
+          cook-delta: false
       - name: Verify PyPI sdist packaging (soldr#4698)
-        run: |
-          uv run --no-project --python 3.13 --with maturin python .github/scripts/build_release_sdist.py build --out "$RUNNER_TEMP/sdist-check"
-          rm -rf "$RUNNER_TEMP/sdist-check"
+        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
+        run: uv run --no-project --python 3.13 --with maturin python .github/scripts/build_release_sdist.py check
 
   # Per-platform `build workspace + run unit/smoke tests` jobs.
   # Each is a thin caller of the `_build-and-test.yml` template so
@@ -847,22 +845,57 @@ jobs:
 
   # Every merge group tests the Linux host in parallel with Python.
   # Attestation can cover lint only. Platform tests stay in nightly and release CI.
+  # Use the installed driver for the queue. Nextest builds the workspace
+  # under test, including the CLI and its isolation wrapper, once.
   build-linux-x64-mq:
     name: Linux x64 (merge queue)
     needs: [ci-mode]
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}
+    runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on) }}
+    timeout-minutes: 30
     permissions:
       contents: read
-    uses: ./.github/workflows/_build-and-test.yml
-    with:
-      runs_on: ${{ needs.ci-mode.outputs.runs-on }}
-      runner: ubuntu-24.04
-      target: x86_64-unknown-linux-gnu
-      source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
-      dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
-      skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
-      headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
-      cache_invalidation_expected: ${{ fromJSON(needs.ci-mode.outputs.plan).cache_invalidation_expected || false }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.ci-mode.outputs.checkout_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+      - uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+        with:
+          toolchain: 1.100.1
+          ci-tests: true
+          prebuild-deps: none
+          cook-delta: false
+      - name: Compile and run queue tests
+        shell: bash
+        env:
+          # Cache compiled binaries and execute all tests on every candidate.
+          SOLDR_VERDICTS: "off"
+          HEADLESS: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
+        run: |
+          set -euo pipefail
+          unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS
+          driver=$(command -v soldr)
+          real_cargo=$(soldr rustup which cargo)
+          guard="$RUNNER_TEMP/soldr-ci-cargo-guard"
+          python3 .github/scripts/install_ci_cargo_guard.py --source-soldr "$driver" --real-cargo "$real_cargo" --output-dir "$guard"
+          export SOLDR_REAL_CARGO="$real_cargo"
+          export CARGO="$(<"$guard/allowed-cargo-path")"
+          export SOLDR_NEXTEST_RESTORE_CARGO="$CARGO"
+          export PATH="$guard/trap:$PATH"
+          args=(--target x86_64-unknown-linux-gnu)
+          if [[ "$HEADLESS" == "true" ]]; then
+            args+=(--no-default-features --exclude soldr-ui)
+          fi
+          soldr cargo build --locked -p soldr-nextest-wrapper --target x86_64-unknown-linux-gnu
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}/x86_64-unknown-linux-gnu/debug/soldr-nextest-wrapper"
+          # Match the CI test ceiling. Unbounded forks starve time-sensitive tests on large hosts.
+          cpus=$(nproc)
+          export NEXTEST_TEST_THREADS=$((cpus < 16 ? cpus : 16))
+          soldr cargo nextest run --locked --workspace --profile ci --no-fail-fast "${args[@]}"
 
   pep517-daemon-smoke:
     needs: [ci-mode, build-linux-x64]
@@ -2062,6 +2095,7 @@ jobs:
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
+      CI_E2E_BOOTSTRAP: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').run_e2e_bootstrap }}
       CI_MODE: ${{ needs.ci-mode.outputs.mode }}
       CI_TRUSTED: ${{ needs.ci-mode.outputs.trusted }}
       CI_SKIP_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').skip_lint }}
@@ -2120,7 +2154,7 @@ jobs:
       # `gh run rerun --failed` (`--prior-attempts`), causing reruns of failed
       # target-run shards to fail with HTTP 404. Failed runs rely on R2 TTL.
       - name: Purge ephemeral run artifacts from Forge artifact cache
-        if: ${{ success() && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
+        if: ${{ success() && env.CI_E2E_BOOTSTRAP == 'true' && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
         env:
           FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
         run: |

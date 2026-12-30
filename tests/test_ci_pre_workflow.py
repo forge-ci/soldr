@@ -260,6 +260,9 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
     assert first.key == contract.PRE
     assert first.uses == contract.PRE_WORKFLOW
     assert first.inputs == PreInputs(run_janitor=False)
+    assert first.condition == (
+        "${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
+    )
     assert first.permissions == Permissions(
         contents=Access.READ, actions=Access.WRITE, pull_requests=Access.READ
     )
