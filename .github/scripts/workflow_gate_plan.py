@@ -20,6 +20,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections.abc import Mapping
@@ -352,6 +353,35 @@ class TargetRunPlanInput:
     target_execution: TargetExecution
     run_pep517_smoke: bool
     extended_replay: bool
+    require_wasm: bool = False
+    event: EventKind = EventKind.OTHER
+    ref: str = ""
+    source_ref: str = ""
+    sha: str = ""
+
+
+# stringly: edge
+def _archive_variant(inp: TargetRunPlanInput) -> str:
+    """Only native hosted lanes with a budgeted target and component set."""
+    if inp.target_execution is not TargetExecution.NATIVE or inp.use_forge_pool:
+        return ""
+    if (
+        inp.runs_on == "windows-2025"
+        and inp.require_wasm
+        and inp.target
+        in {
+            "x86_64-pc-windows-msvc",
+            "x86_64-pc-windows-gnu",
+        }
+    ):
+        return f"{inp.target}-wasm32-wasip1-threads"
+    if (
+        inp.runs_on == "macos-15"
+        and not inp.require_wasm
+        and is_aarch64_darwin(inp.target)
+    ):
+        return "aarch64-apple-darwin-llvm-tools-preview"
+    return ""
 
 
 def _normalize_runs_on_json(raw: str) -> str:
@@ -365,6 +395,15 @@ def _normalize_runs_on_json(raw: str) -> str:
     if isinstance(parsed, (str, list)):
         return json.dumps(parsed, separators=(",", ":"))
     return json.dumps(cleaned)
+
+
+# stringly: edge
+def _is_main_ref(ref: str) -> bool:
+    return ref == "refs/heads/main"
+
+
+def _archive_pin(manifest: Path) -> str:
+    return hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
 def decide_target_run(inp: TargetRunPlanInput) -> tuple[OutputEntry, ...]:
@@ -390,7 +429,16 @@ def decide_target_run(inp: TargetRunPlanInput) -> tuple[OutputEntry, ...]:
         else _normalize_runs_on_json(inp.runs_on)
     )
 
+    variant = _archive_variant(inp)
+    write_archives = (
+        bool(variant)
+        and inp.event in (EventKind.SCHEDULE, EventKind.WORKFLOW_DISPATCH)
+        and _is_main_ref(inp.ref)
+        and (not inp.source_ref or inp.source_ref == inp.sha)
+    )
     return (
+        OutputEntry("archive_variant", variant),
+        OutputEntry("write_archives", bool_wire(write_archives)),
         OutputEntry("timeout_minutes", str(timeout_minutes)),
         OutputEntry("runs_on", runs_on_json),
         OutputEntry("is_recovery", bool_wire(is_recovery)),
@@ -442,6 +490,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_tr = sub.add_parser("target-run")
     p_tr.add_argument("--target", required=True)
+    p_tr.add_argument("--require-wasm", default="false")
+    p_tr.add_argument("--source-ref", default="")
     p_tr.add_argument("--runs-on", required=True)
     p_tr.add_argument("--pool-runs-on", default="")
     p_tr.add_argument("--use-forge-pool", default="false")
@@ -502,8 +552,15 @@ def main(argv: list[str] | None = None) -> int:
                     target_execution=parse_target_execution(args.target_execution),
                     run_pep517_smoke=parse_bool(args.run_pep517_smoke),
                     extended_replay=parse_bool(args.extended_replay),
+                    require_wasm=parse_bool(args.require_wasm),
+                    source_ref=args.source_ref,
+                    event=parse_event_kind(env.get(EnvKey.GITHUB_EVENT_NAME.value, "")),
+                    ref=env.get(EnvKey.GITHUB_REF.value, ""),
+                    sha=env.get(EnvKey.GITHUB_SHA.value, ""),
                 )
             )
+            manifest = Path(__file__).resolve().parents[2] / "rust-toolchain.toml"
+            entries += (OutputEntry("archive_pin", _archive_pin(manifest)),)
         case _:
             _assert_never(cmd)
 

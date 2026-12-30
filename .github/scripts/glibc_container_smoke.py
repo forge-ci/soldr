@@ -57,6 +57,10 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 # because it is the canonical home for PyPA's manylinux images and does not
 # hit Docker Hub's anonymous-pull rate limit on shared CI runners.
 DEFAULT_IMAGE = "quay.io/pypa/manylinux2014_x86_64"
+PLATFORM = DockerPlatform("linux/amd64")
+# Cold Dell job daemons may need minutes to transfer and extract ~400 MB.
+PULL_DEADLINE_SECS = 900.0
+RUN_DEADLINE_SECS = 300.0
 
 
 def _make_client() -> AsyncDockerClient:
@@ -69,7 +73,8 @@ def _smoke_request(binary: Path, image: str) -> DockerRunRequest:
         image=ImageRef(image),
         command=(mount_target.value, "--version"),
         remove=True,
-        platform=DockerPlatform("linux/amd64"),
+        platform=PLATFORM,
+        require_local_image=True,
         bind_mounts=(
             BindMount(
                 source=str(binary.resolve()),
@@ -91,10 +96,18 @@ async def run_smoke_async(
 
     docker = client or _make_client()
     request = _smoke_request(binary, image)
-    plan = docker.manifest.render(request)
-    print(f"glibc_container_smoke: $ {shlex.join(plan.argv)}", flush=True)
     try:
-        result = await docker.run(request, deadline_secs=300.0, check=False)
+        if await docker.image_inspect(request.image, deadline_secs=30.0) is None:
+            print(
+                f"glibc_container_smoke: pulling {image} for {PLATFORM.value} (budget {PULL_DEADLINE_SECS:g}s)",
+                flush=True,
+            )
+            await docker.image_pull(
+                request.image, platform=PLATFORM, deadline_secs=PULL_DEADLINE_SECS
+            )
+        plan = docker.manifest.render(request)
+        print(f"glibc_container_smoke: $ {shlex.join(plan.argv)}", flush=True)
+        result = await docker.run(request, deadline_secs=RUN_DEADLINE_SECS, check=False)
     except AsyncDockerError as exc:
         if exc.kind is AsyncDockerErrorKind.UNAVAILABLE:
             raise SystemExit("glibc_container_smoke: docker is not on PATH") from exc

@@ -54,7 +54,10 @@ fn linux_arm64_plan_uses_catalogue_gnu_toolchain_without_zig() {
     let plan = plan_for_host("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu").unwrap();
     assert_eq!(plan.toolchain.family, "linux-gnu");
     assert_eq!(plan.toolchain.linker, "managed gcc");
-    assert_eq!(plan.platform.kind, "gnu-linux-sysroot");
+    assert_eq!(
+        plan.platform.kind,
+        super::plan::PlatformPlanKind::GnuLinuxSysroot
+    );
     assert_eq!(plan.platform.provider, "soldr-toolchain");
     assert!(plan.cache_identity.contains("gnu-linux-toolchain/"));
     let json = serde_json::to_string(&plan).unwrap();
@@ -99,7 +102,10 @@ fn linux_musl_plan_uses_catalogue_toolchain_without_zig() {
     let plan = plan_for_host("aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu").unwrap();
     assert_eq!(plan.toolchain.family, "linux-musl");
     assert_eq!(plan.toolchain.linker, "managed gcc");
-    assert_eq!(plan.platform.kind, "musl-linux-sysroot");
+    assert_eq!(
+        plan.platform.kind,
+        super::plan::PlatformPlanKind::MuslLinuxSysroot
+    );
     assert_eq!(plan.platform.provider, "soldr-toolchain");
     assert!(plan.cache_identity.contains("musl-linux-toolchain/"));
     let json = serde_json::to_string(&plan).unwrap();
@@ -121,12 +127,18 @@ fn the_reported_linux_plans_match_the_catalogue_lifecycle() {
     let plan = plan_for_host("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu").unwrap();
     assert_eq!(plan.toolchain.linker, "managed gcc");
     assert_eq!(plan.platform.provider, "soldr-toolchain");
-    assert_eq!(plan.platform.kind, "gnu-linux-sysroot");
+    assert_eq!(
+        plan.platform.kind,
+        super::plan::PlatformPlanKind::GnuLinuxSysroot
+    );
 
     let musl = plan_for_host("x86_64-unknown-linux-musl", "x86_64-unknown-linux-musl").unwrap();
     assert_eq!(musl.toolchain.linker, "managed gcc");
     assert_eq!(musl.platform.provider, "soldr-toolchain");
-    assert_eq!(musl.platform.kind, "musl-linux-sysroot");
+    assert_eq!(
+        musl.platform.kind,
+        super::plan::PlatformPlanKind::MuslLinuxSysroot
+    );
 }
 
 #[test]

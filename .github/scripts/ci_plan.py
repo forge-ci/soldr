@@ -3,9 +3,10 @@
 
 Runs inside `ci-mode` after `ci_mode.py` and the optional local-gate verifier,
 reusing `ci_path_policy.py` against the already-checked-out history so `ci-mode`
-emits flat, mutually-exclusive boolean outputs:
+emits one JSON plan for downstream jobs:
 
-- `skip_lint` — replaces the 11-op YAML ternary on `ci-mode.outputs.skip_lint`.
+- `skip_lint` records proof reuse for summary validation. The hosted lint job
+  and its runner selector both consume only `run_lint`.
 - `owner_unattested` — `true` iff `owner-attestation.outputs.verified == 'false'`.
 - `effective_docs_only` — `true` iff `docs_only` applies (PR, not full mode,
   not owner_unattested).
@@ -17,10 +18,8 @@ emits flat, mutually-exclusive boolean outputs:
   `path-selection` job on `merge_group` and downstream `ci.yml` gates).
 - `run_build_linux_x64` + `run_build_linux_x64_serial` +
   `run_build_linux_x64_mq` + `expected_lint_result` (`'success'` or `'never'`)
-  — routes minimal `merge_group` (soldr#5442) and attested minimal PRs where
-  `skip_lint == true` (soldr#5560) onto the direct `needs: [ci-mode]` host job
-  `build-linux-x64-mq` so `build-linux-x64` (`needs: [ci-mode, lint]`) drops
-  its `!cancelled()` bridge and uses plain implicit `success()`.
+  — every merge group runs the direct Linux x64 test job. Serial and
+  cross-platform builds are reserved for scheduled and release dispatch runs.
 - `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
   `mode != full` and lint was already proven by `owner-attestation`/local-gate
   (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
@@ -105,6 +104,35 @@ class AttestationVerdict(Enum):
     VERIFIED = "true"
     UNATTESTED = "false"
     NONE = ""
+
+
+class GateReason(Enum):
+    NOT_APPLICABLE = ""
+    TRUSTED = "trusted"
+    SURFACE_CHANGED = "surface-changed"
+    AUDIT = "audit-sample"
+    UNREADABLE = "queue-unreadable"
+    OTHER = "other"
+
+
+class DecisionReason(Enum):
+    EXACT_PROOF = "verified-writer-proof"
+    GATE = "trusted-local-gate"
+    PYTHON_PROOF = "verified-pytest-and-sdist"
+    NEED_PROOF = "missing-or-invalid-proof"
+    FULL = "full-validation"
+    POLICY = "event-policy"
+    DOCS = "docs-only"
+    INACTIVE = "closed-or-draft"
+    RUNTIME = "queue-requires-runtime-tests"
+
+
+@dataclass(frozen=True)
+class DecisionReasons:
+    gate: GateReason
+    lint: DecisionReason
+    python: DecisionReason
+    linux_queue: DecisionReason
 
 
 class PrEventAction(Enum):
@@ -470,6 +498,10 @@ class CiPlanInput:
     owner_verdict: AttestationVerdict
     gate_skip_lint: bool
     docs_only: bool
+    tests_verified: bool = False
+    gate_reason: GateReason = GateReason.NOT_APPLICABLE
+    lint_pool_eligible: bool = False
+    lint_lease_eligible: bool = False
     rust_changed: bool = True
     ui_changed: bool = True
     cache_invalidation_expected: bool = False
@@ -486,10 +518,13 @@ class CiPlanInput:
 
 @dataclass(frozen=True)
 class CiPlan:
+    reasons: DecisionReasons
     draft_skip: bool
     docs_only: bool
     skip_lint: bool
     skip_python_tests: bool
+    skip_sdist: bool
+    skip_python_job: bool
     owner_unattested: bool
     effective_docs_only: bool
     rust_changed: bool
@@ -498,6 +533,8 @@ class CiPlan:
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
+    allow_lint_pool: bool
+    run_lint_lease: bool
     run_pr_attest: bool
     run_build_linux_x64: bool
     run_build_linux_x64_serial: bool
@@ -748,6 +785,15 @@ def _compute_effective_docs_only(
     )
 
 
+def is_routine_ci(event: CiEventKind) -> bool:
+    """Tier and path flags cannot opt ordinary CI into the release matrix."""
+    return event in (
+        CiEventKind.PULL_REQUEST,
+        CiEventKind.MERGE_GROUP,
+        CiEventKind.PUSH,
+    )
+
+
 def _uses_direct_host_job(
     mode: CiModeKind,
     event: CiEventKind,
@@ -755,22 +801,8 @@ def _uses_direct_host_job(
     skip_lint: bool,
     has_stage3_e2e: bool = False,
 ) -> bool:
-    """Return True when Linux x64 runs directly via `build-linux-x64-mq` (`needs: [ci-mode]`).
-
-    Minimal `merge_group` runs start Linux x64 in parallel with Lint (soldr#5442),
-    and attested minimal PR runs skip Lint altogether (soldr#5560). Routing both to
-    the direct `needs: [ci-mode]` host job lets `build-linux-x64` (`needs:
-    [ci-mode, lint]`) drop its `!cancelled()` bridge and eliminates all GEN-043e
-    transitive-skip-consumer hazards in `ci.yml`. Whenever any Stage-3 E2E / wheel
-    / smoke lane is active (`has_stage3_e2e`), host validation MUST stay on serial
-    `build-linux-x64` so downstream `needs: [ci-mode, build-linux-x64]` jobs never
-    inherit a skipped host ancestor (soldr#5821).
-    """
-    if has_stage3_e2e:
-        return False
-    return mode is CiModeKind.MINIMAL and (
-        event is CiEventKind.MERGE_GROUP or skip_lint
-    )
+    """Every queue candidate runs the Linux host independently of lint."""
+    return event is CiEventKind.MERGE_GROUP
 
 
 def expected_build_linux_x64_result(
@@ -782,16 +814,8 @@ def expected_build_linux_x64_result(
     draft_skip: bool = False,
     has_stage3_e2e: bool = False,
 ) -> ExpectedJobResult:
-    """Return whether Linux x64 host validation is expected to succeed or be skipped."""
-    if draft_skip and event is CiEventKind.PULL_REQUEST:
-        return ExpectedJobResult.SKIPPED
-    if has_stage3_e2e:
-        return ExpectedJobResult.SUCCESS
-    if (
-        mode is CiModeKind.MINIMAL
-        and _is_path_scoped_event(event)
-        and (effective_docs_only or not run_build_linux_x64)
-    ):
+    """Queue and release coverage cannot be waived by a planner output or draft flag."""
+    if event in (CiEventKind.PULL_REQUEST, CiEventKind.PUSH):
         return ExpectedJobResult.SKIPPED
     return ExpectedJobResult.SUCCESS
 
@@ -818,6 +842,9 @@ def _collect_intentionally_skipped(
     if effective_docs_only or effective_skip_lint:
         skipped.add(LINT_JOB)
     else:
+        skipped |= adapter.docs_jobs
+    if effective_skip_lint:
+        skipped.add("python-tests")
         skipped |= adapter.docs_jobs
     if expected_build is ExpectedJobResult.SKIPPED:
         skipped |= {HOST_JOB_SERIAL, HOST_JOB_MQ}
@@ -915,6 +942,7 @@ def compute_required_job_plan(
     event: CiEventKind,
     docs_only: bool,
     skip_lint: bool = False,
+    skip_python_job: bool = False,
     run_build_linux_x64: bool = True,
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
@@ -935,9 +963,10 @@ def compute_required_job_plan(
     `RequiredJobPlan` so outcomes and requirements can never diverge (#5447).
     """
     effective_draft_skip = draft_skip and (event is CiEventKind.PULL_REQUEST)
+    routine = is_routine_ci(event)
     extra_target_jobs: frozenset[str] = (
         frozenset()
-        if effective_draft_skip
+        if effective_draft_skip or routine
         else planned_target_jobs(
             run_e2e_bootstrap=run_e2e_bootstrap,
             run_linux_gnu_e2e=run_linux_gnu_e2e,
@@ -950,8 +979,10 @@ def compute_required_job_plan(
             run_smoke_gates=run_smoke_gates,
         )
     )
-    has_stage3_e2e = (not effective_draft_skip) and (
-        bool(extra_target_jobs) or (mode is not CiModeKind.MINIMAL)
+    has_stage3_e2e = (
+        not routine
+        and not effective_draft_skip
+        and (bool(extra_target_jobs) or (mode is not CiModeKind.MINIMAL))
     )
     effective_docs_only = (not effective_draft_skip) and _compute_effective_docs_only(
         mode=mode,
@@ -961,10 +992,7 @@ def compute_required_job_plan(
         has_stage3_e2e=has_stage3_e2e,
     )
     effective_skip_lint = (
-        (not effective_draft_skip)
-        and skip_lint
-        and (mode is CiModeKind.MINIMAL)
-        and (not has_stage3_e2e)
+        (not effective_draft_skip) and skip_lint and (mode is not CiModeKind.FULL)
     )
     expected_build = expected_build_linux_x64_result(
         mode=mode,
@@ -984,31 +1012,35 @@ def compute_required_job_plan(
         if effective_skip_lint
         else adapter.minimal_jobs
     )
-    if uses_mq_host and HOST_JOB_SERIAL in lint_and_build:
-        lint_and_build = (lint_and_build - {HOST_JOB_SERIAL}) | {HOST_JOB_MQ}
-
     if effective_draft_skip:
         required: set[str] = {"ci-mode"}
     else:
         required = {"ci-mode"} | set(adapter.always_jobs)
-        if mode is CiModeKind.MINIMAL:
-            if effective_docs_only:
-                required |= adapter.docs_jobs
-            else:
-                if expected_build is ExpectedJobResult.SKIPPED:
-                    lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
-                required |= lint_and_build | extra_target_jobs
-        elif mode is CiModeKind.TEST:
-            required |= lint_and_build | adapter.test_jobs | extra_target_jobs
-        elif mode is CiModeKind.FULL:
-            required |= (
-                lint_and_build
-                | adapter.test_jobs
-                | extra_target_jobs
-                | full_required_jobs
-                | {"full-coverage"}
-            )
+        if effective_docs_only:
+            required |= adapter.docs_jobs
+        else:
+            required |= lint_and_build
+        if effective_skip_lint:
+            required -= adapter.docs_jobs
 
+        if uses_mq_host:
+            required.discard(HOST_JOB_SERIAL)
+            required.update({HOST_JOB_MQ, "python-tests"})
+        elif routine:
+            required -= {HOST_JOB_SERIAL, HOST_JOB_MQ}
+        else:
+            required |= extra_target_jobs
+            if mode in (CiModeKind.TEST, CiModeKind.FULL):
+                required |= adapter.test_jobs
+            if mode is CiModeKind.FULL:
+                required |= full_required_jobs | {"full-coverage"}
+
+    if (
+        effective_skip_lint
+        and skip_python_job
+        and event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+    ):
+        required.discard("python-tests")
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
         not uses_mq_host
     )
@@ -1069,6 +1101,49 @@ def _is_main_ref(ref: str) -> bool:
     return ref == "refs/heads/main"
 
 
+def _queue_lint_proven(inp: CiPlanInput) -> bool:
+    """Only a minimal merge group can reuse either form of queue proof.
+
+    A PR uses a separate owner receipt for every non-full mode. The queue
+    restriction must never narrow the PR decision.
+    """
+    return (
+        inp.event is CiEventKind.MERGE_GROUP
+        and inp.mode is CiModeKind.MINIMAL
+        and (inp.gate_skip_lint or inp.owner_verdict is AttestationVerdict.VERIFIED)
+    )
+
+
+def _decision_reasons(
+    inp: CiPlanInput, *, inactive: bool, skip_lint: bool, skip_python: bool, docs: bool
+) -> DecisionReasons:
+    if inactive:
+        lint = python = DecisionReason.INACTIVE
+    elif inp.mode is CiModeKind.FULL:
+        lint = python = DecisionReason.FULL
+    elif inp.event not in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
+        lint = python = DecisionReason.POLICY
+    else:
+        lint = DecisionReason.DOCS if docs else DecisionReason.NEED_PROOF
+        if skip_lint:
+            lint = (
+                DecisionReason.EXACT_PROOF
+                if inp.owner_verdict is AttestationVerdict.VERIFIED
+                else DecisionReason.GATE
+            )
+        python = (
+            DecisionReason.PYTHON_PROOF if skip_python else DecisionReason.NEED_PROOF
+        )
+    return DecisionReasons(
+        gate=inp.gate_reason,
+        lint=lint,
+        python=python,
+        linux_queue=DecisionReason.RUNTIME
+        if inp.event is CiEventKind.MERGE_GROUP
+        else DecisionReason.POLICY,
+    )
+
+
 def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     """Compute mutually-exclusive, flat CI lane decisions."""
     is_closed = (
@@ -1090,81 +1165,25 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and is_draft_skip_eligible(is_draft_pr=inp.is_draft_pr, pr_labels=active_labels)
     )
     owner_unattested = inp.owner_verdict is AttestationVerdict.UNATTESTED
-    run_full_e2e = (
-        (not is_closed) and (not draft_skip) and (inp.mode is CiModeKind.FULL)
+    # forge-ci/ci.yml#799. Event eligibility precedes mode, labels and path
+    # classification. A FULL fork PR must never acquire a product build.
+    product_validation = inp.event in (
+        CiEventKind.SCHEDULE,
+        CiEventKind.WORKFLOW_DISPATCH,
     )
-    run_test_tier = (
-        (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
-    )
-
-    # A minimal PR's changed paths describe impact, not permission to start
-    # the platform matrix (#5892). Keep full validation on its explicit tier.
-    scope = (
-        normalize_target_scope(inp.target_scope)
-        if (
-            not is_closed
-            and not draft_skip
-            and inp.event is CiEventKind.PULL_REQUEST
-            and inp.mode is not CiModeKind.MINIMAL
-        )
-        else TargetScopePlan()
-    )
-    run_linux_gnu_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.linux_gnu or scope.cross_shared)
-    )
-    run_linux_musl_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.linux_musl or scope.cross_shared)
-    )
-    run_windows_msvc_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.windows_msvc or scope.cross_shared)
-    )
-    run_windows_gnu_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.windows_gnu or scope.cross_shared)
-    )
-    run_macos_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.macos or scope.cross_shared)
-    )
-    run_wheel_cross = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.packaging_wheels)
-    )
-    run_pep517_smoke = (
-        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.pep517)
-    )
-    run_smoke_gates = (
-        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.smoke_gates)
-    )
-    run_e2e_bootstrap = (
-        (not is_closed)
-        and (not draft_skip)
-        and (
-            run_test_tier
-            or run_full_e2e
-            or run_linux_gnu_e2e
-            or run_linux_musl_e2e
-            or run_windows_msvc_e2e
-            or run_windows_gnu_e2e
-            or run_macos_e2e
-            or run_wheel_cross
-        )
-    )
-    has_stage3_e2e = run_e2e_bootstrap or run_pep517_smoke or run_smoke_gates
-    selector_domains = (
-        ""
-        if (is_closed or draft_skip or run_full_e2e)
-        else ",".join(scope.selector_domains)
-    )
+    run_full_e2e = product_validation and inp.mode is CiModeKind.FULL
+    run_test_tier = product_validation and inp.mode is not CiModeKind.MINIMAL
+    run_linux_gnu_e2e = run_full_e2e
+    run_linux_musl_e2e = run_full_e2e
+    run_windows_msvc_e2e = run_full_e2e
+    run_windows_gnu_e2e = run_full_e2e
+    run_macos_e2e = run_full_e2e
+    run_wheel_cross = run_full_e2e
+    run_pep517_smoke = run_full_e2e
+    run_smoke_gates = run_full_e2e
+    run_e2e_bootstrap = run_test_tier
+    has_stage3_e2e = run_test_tier
+    selector_domains = ""
 
     pr_attested_skip = (
         inp.event is CiEventKind.PULL_REQUEST
@@ -1173,35 +1192,23 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     trusted_writer_pr_attested = (
         (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
     )
-    queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
-    # Attested lint skip is strictly limited to runs with no Stage-3 jobs behind
-    # serial `build-linux-x64` (`needs: [ci-mode, lint]`) so downstream target /
-    # test / full lanes never inherit a skipped lint ancestor (soldr#5446, #5447,
-    # #5522, #5821 Choice A). When an attested writer PR runs target-scoped or
-    # `ci-test` lanes, `lint` runs only lightweight ~20s hosted checks
-    # (`run_lint_full_steps=False`) while `skip_python_tests` and
-    # `skip_attested_lint` remain True.
+    queue_attested_skip = _queue_lint_proven(inp)
+    # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
+    # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
+    # completely once CI mode verifies the receipt. `build-linux-x64` depends
+    # only on `[ci-mode]` (never `lint`) so Stage-3 target / test lanes run
+    # cleanly with plain implicit `success()` and zero `!cancelled()` bridges
+    # or GEN-043e transitive-skip hazards.
     skip_lint = (
         (not is_closed)
         and (not draft_skip)
-        and (inp.mode is CiModeKind.MINIMAL)
-        and (not has_stage3_e2e)
+        and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
         and (pr_attested_skip or queue_attested_skip)
     )
-    # soldr#5634, #5821: decouple Python test attestation reuse from target
-    # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) and
-    # trusted minimal merge_group. Pushes to main, full mode, schedules,
-    # dispatches, external/fork PRs, and unattested PRs ALWAYS run full pytest.
-    # Draft PRs without opt-in labels skip the `python-tests` job altogether.
-    skip_python_tests = draft_skip or (
-        (not is_closed)
-        and (inp.mode is not CiModeKind.FULL)
-        and (not inp.is_external_pr)
-        and (
-            pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
-        )
-    )
+    # A lint-only receipt cannot replace pytest or the packaging guard.
+    skip_python_job = skip_lint and inp.tests_verified
+    skip_python_tests = draft_skip or skip_python_job
 
     is_path_scoped = _is_path_scoped_event(inp.event)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
@@ -1227,43 +1234,19 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         has_stage3_e2e=has_stage3_e2e,
     )
 
-    # soldr#5440, #5821: skip Linux x64 Rust build/test on minimal PR /
-    # merge_group when zero Rust/build inputs changed AND no Stage-3 target/smoke
-    # lane depends on `build-linux-x64`. Always run on push, schedule, dispatch,
-    # ci-test, full mode, or any active target-family / wheel / smoke lane.
-    skip_rust_build = (
-        is_path_scoped
-        and (not effective_rust_changed or trusted_writer_pr_attested)
-        and (not has_stage3_e2e)
-        and (inp.mode is CiModeKind.MINIMAL)
+    needs_lint = not (is_closed or draft_skip or skip_lint)
+    run_lint_docs = needs_lint and effective_docs_only
+    run_lint = needs_lint and not effective_docs_only
+    run_build_linux_x64_serial = product_validation and not effective_docs_only
+    run_build_linux_x64_mq = inp.event is CiEventKind.MERGE_GROUP
+    run_build_linux_x64 = run_build_linux_x64_serial or run_build_linux_x64_mq
+    run_lint_full_steps = run_lint
+    # A classless pool may serve trusted jobs without a lease. Neither a
+    # missing policy decision nor an external PR can request a Dell runner.
+    allow_lint_pool = (
+        run_lint_full_steps and not inp.is_external_pr and inp.lint_pool_eligible
     )
-
-    if is_closed or draft_skip:
-        run_lint_docs = False
-        run_lint = False
-        run_build_linux_x64 = False
-    else:
-        run_lint_docs = skip_lint or effective_docs_only
-        run_lint = not run_lint_docs
-        run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
-
-    # soldr#5442, #5560, #5821: minimal merge_group runs (parallel with Lint)
-    # and attested minimal PRs (`skip_lint == true`, zero Stage-3 lanes) execute
-    # Linux x64 directly after `ci-mode` via `build-linux-x64-mq` so
-    # `build-linux-x64` (`needs: [ci-mode, lint]`) never bridges skipped Lint.
-    run_build_linux_x64_mq = run_build_linux_x64 and _uses_direct_host_job(
-        inp.mode,
-        inp.event,
-        skip_lint=skip_lint,
-        has_stage3_e2e=has_stage3_e2e,
-    )
-    run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
-
-    run_lint_full_steps = (not draft_skip) and (
-        (inp.event is CiEventKind.PUSH) or owner_unattested
-    )
-    # soldr#5579 Phase 3B: external/fork PRs without a verified OIDC receipt run
-    # Stage 1 sandboxed `pr-attest` on ephemeral GitHub-hosted ubuntu-24.04.
+    run_lint_lease = allow_lint_pool and inp.lint_lease_eligible
     run_pr_attest = (
         (not is_closed)
         and (not draft_skip)
@@ -1284,8 +1267,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # - Push to main (non-full): hosted `Lint` runs `run_lint_full_steps=True`
     #   and `build-linux-x64` (`needs: [ci-mode, lint]`) starts only after it
     #   succeeds, so re-running Step 1 (`5m 31s`) inside Linux x64 is redundant.
-    # External PRs, unattested merge_group, full mode, schedules, and dispatches
-    # keep the full ci-test DAG.
+    # Protected workflow edits require a separate host Lint check. CI summary
+    # requires its success, so do not repeat it in the queue test job.
     skip_attested_lint = (
         (not is_closed)
         and (not draft_skip)
@@ -1295,7 +1278,11 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
                 inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
                 and (skip_lint or trusted_writer_pr_attested or owner_unattested)
             )
-            or (inp.event is CiEventKind.PUSH and run_lint and run_lint_full_steps)
+            or (
+                inp.event in (CiEventKind.PUSH, CiEventKind.MERGE_GROUP)
+                and run_lint
+                and run_lint_full_steps
+            )
         )
     )
     # soldr#5475: exclude `soldr-ui` and disable `soldr-cli`'s default `ui`
@@ -1316,17 +1303,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and _is_main_ref(inp.ref)
         and (not inp.repo_private)
     )
-    run_macos_recovery_replay = (
-        inp.event is CiEventKind.PULL_REQUEST
-        and inp.pr_action is PrEventAction.LABELED
-        and PrLabel.from_raw(inp.pr_label) is PrLabel.MACOS_REPLAY
-    )
+    # A replay label must not start a native build on a PR.
+    run_macos_recovery_replay = False
     is_pull_request = inp.event is CiEventKind.PULL_REQUEST
     signed_main_lint = (
         (not is_closed) and (not draft_skip) and (inp.event is CiEventKind.PUSH)
     )
     run_queue_cache_janitor = inp.event is CiEventKind.PUSH
-    if inp.mode is CiModeKind.FULL:
+    if inp.event is CiEventKind.MERGE_GROUP:
+        rust_lint_scope = RustLintScope.HOST_ONLY
+    elif run_lint or inp.mode is CiModeKind.FULL:
         rust_lint_scope = RustLintScope.FULL_CROSS
     elif inp.rust_lint_scope is not None:
         rust_lint_scope = inp.rust_lint_scope
@@ -1336,10 +1322,21 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         rust_lint_scope = RustLintScope.FULL_CROSS
 
     return CiPlan(
+        reasons=_decision_reasons(
+            inp,
+            inactive=is_closed or draft_skip,
+            skip_lint=skip_lint,
+            skip_python=skip_python_job,
+            docs=run_lint_docs,
+        ),
         draft_skip=draft_skip,
         docs_only=inp.docs_only,
         skip_lint=skip_lint,
         skip_python_tests=skip_python_tests,
+        # Older base planners have no packaging proof. A missing field must
+        # keep the hosted check and its job alive throughout the rollout.
+        skip_sdist=skip_python_job,
+        skip_python_job=draft_skip or skip_python_job,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,
@@ -1348,6 +1345,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
+        allow_lint_pool=allow_lint_pool,
+        run_lint_lease=run_lint_lease,
         run_pr_attest=run_pr_attest,
         run_build_linux_x64=run_build_linux_x64,
         run_build_linux_x64_serial=run_build_linux_x64_serial,
@@ -1647,6 +1646,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
     parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
+    parser.add_argument("--tests-verified", default="false")
+    parser.add_argument("--gate-reason", default="")
+    parser.add_argument("--lint-pool-eligible", default="false")
+    parser.add_argument("--lint-lease-eligible", default="false")
     parser.add_argument("--gate-skip-lint", default="false")
     parser.add_argument("--repo-private", default="false")
     parser.add_argument("--docs-only", default="")
@@ -1751,8 +1754,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK, env)
     author_perm = _resolve_env(env, EnvKey.AUTHOR_PERMISSION).lower()
-    is_external_pr = is_fork or (
-        bool(author_perm) and author_perm not in {"admin", "maintain", "write"}
+    is_external_pr = event_kind is CiEventKind.PULL_REQUEST and (
+        is_fork
+        or (bool(author_perm) and author_perm not in {"admin", "maintain", "write"})
     )
     is_draft_pr = parse_bool(args.draft) if args.draft.strip() else meta.is_draft_pr
     expected_head_sha = resolve_expected_head_sha(
@@ -1776,6 +1780,13 @@ def main(argv: list[str] | None = None) -> int:
             repo_private=parse_bool(args.repo_private),
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
+            tests_verified=parse_bool(args.tests_verified),
+            gate_reason=next(
+                (reason for reason in GateReason if reason.value == args.gate_reason),
+                GateReason.OTHER,
+            ),
+            lint_pool_eligible=parse_bool(args.lint_pool_eligible),
+            lint_lease_eligible=parse_bool(args.lint_lease_eligible),
             docs_only=docs_only,
             rust_changed=rust_changed,
             ui_changed=ui_changed,

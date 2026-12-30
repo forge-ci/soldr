@@ -13,7 +13,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NewType, TypedDict, cast
@@ -204,6 +204,7 @@ class ExpectedBuildResult(Enum):
 
 _HOST_JOB_SERIAL = "build-linux-x64"
 _HOST_JOB_MQ = "build-linux-x64-mq"
+_PYTHON_JOB = "python-tests"
 
 
 # stringly: edge
@@ -218,10 +219,11 @@ def _parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) 
     raw = outputs_map.get(key)
     if isinstance(raw, str):
         cleaned = raw.strip().lower()
-        if cleaned == "false":
-            return False
         if cleaned == "true":
             return True
+        # Python runs from the typed plan. A stale flat false must not hide a skip.
+        if cleaned == "false" and key != "skip_python_tests":
+            return False
     plan_raw = outputs_map.get("plan")
     if isinstance(plan_raw, str) and plan_raw.strip():
         try:
@@ -272,24 +274,7 @@ def _expected_from_plan(
 
 
 # stringly: edge
-def _unexpected_skipped_build_failure(
-    needs: JsonDocument, *, skip_build: bool
-) -> list[str]:
-    if not skip_build:
-        return []
-    failures: list[str] = []
-    for job_name in (_HOST_JOB_SERIAL, _HOST_JOB_MQ):
-        entry = needs.get(job_name)
-        if not isinstance(entry, Mapping):
-            continue
-        state = cast(Mapping[str, object], entry).get("result")
-        if state not in ("skipped", "success"):
-            failures.append(f"{job_name}: {state or 'missing'}")
-    return failures
-
-
-# stringly: edge
-def _unexpected_draft_skipped_job_failure(
+def _unexpected_skipped_job_failures(
     needs: JsonDocument, *, skipped_jobs: frozenset[str]
 ) -> list[str]:
     failures: list[str] = []
@@ -503,6 +488,7 @@ def parse_sanitized_pr_selection(
 class PlannedLaneFlagsJson(TypedDict):
     """Typed JSON serialization of `PlannedLaneFlags`."""
 
+    skip_python_job: bool
     run_e2e_bootstrap: bool
     run_linux_gnu_e2e: bool
     run_linux_musl_e2e: bool
@@ -518,6 +504,7 @@ class PlannedLaneFlagsJson(TypedDict):
 class PlannedLaneFlags:
     """Optional per-family planned-lane booleans from `ci-mode.outputs.plan` (#5827)."""
 
+    skip_python_job: bool = False
     run_e2e_bootstrap: bool = False
     run_linux_gnu_e2e: bool = False
     run_linux_musl_e2e: bool = False
@@ -543,6 +530,7 @@ class PlannedLaneFlags:
 
     def to_json_obj(self) -> PlannedLaneFlagsJson:
         payload: PlannedLaneFlagsJson = {
+            "skip_python_job": self.skip_python_job,
             "run_e2e_bootstrap": self.run_e2e_bootstrap,
             "run_linux_gnu_e2e": self.run_linux_gnu_e2e,
             "run_linux_musl_e2e": self.run_linux_musl_e2e,
@@ -559,6 +547,9 @@ class PlannedLaneFlags:
 def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
     """Read optional per-family lane booleans from `outputs.plan` (default False for base.sha compat)."""
     return PlannedLaneFlags(
+        skip_python_job=parse_ci_mode_output_bool(
+            needs, "skip_python_job", default=False
+        ),
         run_e2e_bootstrap=parse_ci_mode_output_bool(
             needs, "run_e2e_bootstrap", default=False
         ),
@@ -585,74 +576,6 @@ def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
             needs, "run_smoke_gates", default=False
         ),
     )
-
-
-def planned_lane_jobs(lanes: PlannedLaneFlags) -> frozenset[str]:
-    """Map active per-family `CiPlan` booleans to exact `ci.yml` required job IDs."""
-    job_id = ci_summary_diagnostics.CiJobId
-    wire = ci_summary_diagnostics.ci_job_wire
-    jobs: set[str] = set()
-    if lanes.run_e2e_bootstrap:
-        jobs.add(wire(job_id.E2E_CROSS_BOOTSTRAP_SOLDR))
-    if lanes.run_linux_gnu_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_LINUX_X64_GNU_BUILD),
-                wire(job_id.E2E_LINUX_ARM64_BUILD),
-                wire(job_id.E2E_LINUX_ARM64),
-            }
-        )
-    if lanes.run_linux_musl_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_LINUX_X64_MUSL_BUILD),
-                wire(job_id.E2E_LINUX_X64_MUSL),
-                wire(job_id.E2E_LINUX_ARM64_MUSL_BUILD),
-                wire(job_id.E2E_LINUX_ARM64_MUSL),
-            }
-        )
-    if lanes.run_windows_msvc_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_WINDOWS_X64_BUILD),
-                wire(job_id.E2E_WINDOWS_X64),
-                wire(job_id.E2E_WINDOWS_ARM64_BUILD),
-                wire(job_id.E2E_WINDOWS_ARM64),
-            }
-        )
-    if lanes.run_windows_gnu_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_WINDOWS_X64_GNU_BUILD),
-                wire(job_id.E2E_WINDOWS_X64_GNU),
-            }
-        )
-    if lanes.run_macos_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_MACOS_X64_BUILD),
-                wire(job_id.E2E_MACOS_X64),
-                wire(job_id.E2E_MACOS_ARM64_BUILD),
-                wire(job_id.E2E_MACOS_ARM64),
-            }
-        )
-    if lanes.run_wheel_cross:
-        jobs.update(
-            {
-                wire(job_id.WHEEL_CROSS_POLICY),
-                wire(job_id.WHEEL_CROSS_VERIFY),
-            }
-        )
-    if lanes.run_pep517_smoke:
-        jobs.add(wire(job_id.PEP517_DAEMON_SMOKE))
-    if lanes.run_smoke_gates:
-        jobs.update(
-            {
-                wire(job_id.SETUP_SOLDR_ACTION),
-                wire(job_id.COOK_SIZE_GATE),
-            }
-        )
-    return frozenset(jobs)
 
 
 @dataclass(frozen=True)
@@ -698,7 +621,9 @@ def build_required_job_plan(
     parsed_mode = ci_plan.parse_ci_mode(mode_str)
     parsed_event = ci_plan.parse_ci_event(event_name)
     full_required: frozenset[str] = frozenset()
-    if parsed_mode is ci_plan.CiModeKind.FULL:
+    if parsed_mode is ci_plan.CiModeKind.FULL and not ci_plan.is_routine_ci(
+        parsed_event
+    ):
         prelim = ci_plan.compute_required_job_plan(
             adapter=contract,
             full_required_jobs=frozenset(),
@@ -716,7 +641,8 @@ def build_required_job_plan(
                 skip_lint=prelim.skip_lint,
             )
         )
-    base_plan = ci_plan.compute_required_job_plan(
+    lanes = planned_lanes or PlannedLaneFlags()
+    return ci_plan.compute_required_job_plan(
         adapter=contract,
         full_required_jobs=full_required,
         mode=parsed_mode,
@@ -727,28 +653,7 @@ def build_required_job_plan(
         owner_unattested=owner_unattested,
         raw_docs_only=raw_docs_only,
         draft_skip=draft_skip,
-    )
-    lanes = planned_lanes or PlannedLaneFlags()
-    extra_planned: frozenset[str] = (
-        frozenset() if base_plan.draft_skip else planned_lane_jobs(lanes)
-    )
-    if not extra_planned:
-        return base_plan
-    required = set(base_plan.required_jobs) | set(extra_planned)
-    host_build_job = base_plan.host_build_job
-    intentionally_skipped = set(base_plan.intentionally_skipped_jobs)
-    if host_build_job == _HOST_JOB_MQ and _HOST_JOB_MQ in required:
-        required.remove(_HOST_JOB_MQ)
-        required.add(_HOST_JOB_SERIAL)
-        host_build_job = _HOST_JOB_SERIAL
-        intentionally_skipped.discard(_HOST_JOB_SERIAL)
-        intentionally_skipped.add(_HOST_JOB_MQ)
-    intentionally_skipped -= required
-    return replace(
-        base_plan,
-        host_build_job=host_build_job,
-        required_jobs=frozenset(required),
-        intentionally_skipped_jobs=frozenset(intentionally_skipped),
+        **lanes.to_json_obj(),
     )
 
 
@@ -801,13 +706,13 @@ def _event_mode_policy_failures(
     if parsed_event is _GitHubEvent.SCHEDULE and parsed_mode is not ci_mode_enum.FULL:
         failures.append("nightly schedule requires full CI")
     if parsed_event is _GitHubEvent.PUSH and parsed_mode is not ci_mode_enum.TEST:
-        # Linux-only post-merge tier; the hosted matrix is nightly/dispatch.
+        # Main pushes retain the TEST policy tier without product builds.
         failures.append("push to main requires the test tier")
     if parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode not in (
         ci_mode_enum.MINIMAL,
         ci_mode_enum.FULL,
     ):
-        failures.append("merge queue requires the linux host lane or full CI")
+        failures.append("merge queue requires minimal or full CI")
     trusted_queue = (
         parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode is ci_mode_enum.MINIMAL
     )
@@ -850,7 +755,15 @@ def evaluate_summary_plan(
         trusted=trusted,
         skip_lint=requested_skip_lint,
     )
-    skip_build = plan.expected_build_linux_x64 is ci_plan.ExpectedJobResult.SKIPPED
+    # An attestation-only Python job can report success without running pytest.
+    if (
+        plan.event is ci_plan.CiEventKind.MERGE_GROUP
+        and parse_ci_mode_output_bool(needs, "skip_python_tests", default=False)
+        and _PYTHON_JOB in plan.required_jobs
+    ):
+        failures.append(
+            "merge queue requires Python proof before skipping tests (skip_python_tests=true)"
+        )
     failures += ci_full_coverage.coverage_failures(
         ci_full_coverage.JsonDocument(
             {
@@ -863,13 +776,17 @@ def evaluate_summary_plan(
         expected_sha=expected_sha,
         selected_sha=selected_sha,
     )
-    failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
-    if plan.draft_skip:
-        failures += _unexpected_draft_skipped_job_failure(
-            needs, skipped_jobs=plan.intentionally_skipped_jobs
-        )
+    if ci_plan.is_routine_ci(plan.event):
+        skipped = plan.intentionally_skipped_jobs
+        if not plan.draft_skip:
+            skipped = skipped.intersection({_HOST_JOB_SERIAL, _HOST_JOB_MQ})
+        failures += _unexpected_skipped_job_failures(needs, skipped_jobs=skipped)
     failures += [div.detail for div in plan.divergences]
-    if parsed_mode is ci_mode_enum.FULL and not plan.draft_skip:
+    if (
+        parsed_mode is ci_mode_enum.FULL
+        and not plan.draft_skip
+        and not ci_plan.is_routine_ci(plan.event)
+    ):
         failures += ci_full_coverage.coverage_failures(
             ci_full_coverage.JsonDocument(full.as_map()),
             ci_full_coverage.JsonDocument(needs.as_map()),
@@ -2036,6 +1953,51 @@ def _audit_and_enrich(
     )
 
 
+_JobResultWire = NewType("_JobResultWire", str)
+
+
+class _CiModeNeedEntry(TypedDict, total=False):
+    """Wire shape of the `needs.ci-mode` entry at the summary boundary."""
+
+    result: _JobResultWire | None
+
+
+def parse_ci_mode_upstream_failure(needs: JsonDocument, mode_input: str) -> str | None:
+    """Return a clear diagnostic when `ci-mode` failed before emitting `outputs.plan`."""
+    if mode_input.strip():
+        return None
+    selector = needs.get("ci-mode")
+    if not isinstance(selector, Mapping):
+        return None
+    raw_result = cast(_CiModeNeedEntry, selector).get("result")
+    if not isinstance(raw_result, str) or not raw_result.strip():
+        return None
+    if parse_job_conclusion(raw_result) is _JobConclusion.SUCCESS:
+        return None
+    return (
+        f"upstream job 'ci-mode' concluded '{raw_result}' before emitting "
+        "outputs.plan (inspect the CI mode job logs)"
+    )
+
+
+def _fallback_pr_banned_failures(
+    session: SummarySession,
+    *,
+    event_name: str,
+    trigger_event: JsonDocument | None,
+    current_event: JsonDocument | None,
+) -> list[str]:
+    try:
+        return _collect_pr_banned_failures(
+            adapter=session.adapter,
+            event_name=event_name,
+            trigger_event=trigger_event,
+            current_event=current_event,
+        )
+    except (ValueError, TypeError, KeyError):
+        return []
+
+
 def main() -> int:
     global _active_deadline
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2095,34 +2057,17 @@ def main() -> int:
             draft_skip=_parse_draft_skip(needs),
             planned_lanes=parse_planned_lanes(needs),
         )
-        try:
-            result = _evaluate_live_summary(
+        upstream_ci_mode_failure = parse_ci_mode_upstream_failure(needs, env.mode_input)
+        if upstream_ci_mode_failure is not None:
+            fallback_bans = _fallback_pr_banned_failures(
                 session,
-                inputs=inputs,
+                event_name=env.event_name,
                 trigger_event=event_doc,
                 current_event=current_event,
-                deadline=deadline,
             )
-        except (ValueError, TypeError, KeyError) as error:
-            safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
-                str(error), secrets=env.secrets()
-            )
-            fallback_bans: list[str] = []
-            try:
-                fallback_bans = _collect_pr_banned_failures(
-                    adapter=session.adapter,
-                    event_name=env.event_name,
-                    trigger_event=event_doc,
-                    current_event=current_event,
-                )
-            except (ValueError, TypeError, KeyError):
-                fallback_bans = []
             result = EvaluationResult(
                 plan=None,
-                failures=[
-                    *fallback_bans,
-                    f"invalid CI contract or selection: {safe_err}",
-                ],
+                failures=[*fallback_bans, upstream_ci_mode_failure],
                 infrastructure_jobs=[],
                 diagnostics=[],
                 reason_pairs=(),
@@ -2131,6 +2076,39 @@ def main() -> int:
                 cancellation_note="",
                 policy_failures=tuple(fallback_bans),
             )
+        else:
+            try:
+                result = _evaluate_live_summary(
+                    session,
+                    inputs=inputs,
+                    trigger_event=event_doc,
+                    current_event=current_event,
+                    deadline=deadline,
+                )
+            except (ValueError, TypeError, KeyError) as error:
+                safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
+                    str(error), secrets=env.secrets()
+                )
+                fallback_bans = _fallback_pr_banned_failures(
+                    session,
+                    event_name=env.event_name,
+                    trigger_event=event_doc,
+                    current_event=current_event,
+                )
+                result = EvaluationResult(
+                    plan=None,
+                    failures=[
+                        *fallback_bans,
+                        f"invalid CI contract or selection: {safe_err}",
+                    ],
+                    infrastructure_jobs=[],
+                    diagnostics=[],
+                    reason_pairs=(),
+                    first_cause=None,
+                    cancelled_siblings=(),
+                    cancellation_note="",
+                    policy_failures=tuple(fallback_bans),
+                )
 
         _write_summary_report(
             session,
@@ -2161,14 +2139,14 @@ def main() -> int:
                 "## Draft PR — heavy CI skipped\n\n"
                 "Heavy CI build/test lanes (`Linux x64`, `Python tests`, `Lint`, "
                 "cross-builds) were skipped because this PR is a Draft without an "
-                "opt-in label (`ci-run-draft`, `ci-test`, or `ci-full`).\n\n"
+                "opt-in label (`ci-run-draft` or `ci-test`).\n\n"
                 "- Mark the PR **Ready for review** (`ready_for_review`) to run full required CI.\n"
-                "- Or add label `ci-run-draft`, `ci-test`, or `ci-full` to opt in while in Draft.\n\n"
+                "- Or add label `ci-run-draft` or `ci-test` to opt in while in Draft.\n\n"
             )
             append_step_summary_markdown(env.step_summary_path, draft_md)
             print(
                 "::notice::Draft PR — heavy CI lanes skipped (soldr#5798). "
-                "Mark Ready for review or add `ci-run-draft`/`ci-test`/`ci-full` to run CI."
+                "Mark Ready for review or add `ci-run-draft`/`ci-test` to run CI."
             )
         for failure in result.failures:
             print(f"::error::CI summary failed: {failure}")

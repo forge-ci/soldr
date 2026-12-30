@@ -489,8 +489,8 @@ fn hydrate_single_scope(ctx: &HydrateSharedContext<'_>, scope: &HydrateScope) ->
 /// invoked from a member subdirectory (`ADV3-12(2)`).
 fn resolve_hydrate_workspace_dir(args: &[String]) -> Option<PathBuf> {
     let manifest_path =
-        cli_manifest_path(args).or_else(crate::trampoline::find_nearest_manifest)?;
-    Some(resolve_workspace_root_from_manifest(&manifest_path))
+        cli_manifest_path(args).or_else(crate::trampoline::find_nearest_manifest_normalized)?;
+    Some(resolve_workspace_root_from_manifest(manifest_path.as_path()).into_path_buf())
 }
 
 async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {

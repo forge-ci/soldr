@@ -52,3 +52,33 @@ def test_execution_modes_no_longer_include_dockur() -> None:
     assert runner.EXECUTION_MODES == frozenset(
         {"native", "x86_64-rosetta", "x86_64-recovery"}
     )
+
+
+@pytest.mark.parametrize("mode", ["native", "x86_64-rosetta"])
+def test_replay_inherits_color_and_output_streams(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    command = [
+        "soldr",
+        "replay-nextest",
+        "--runner",
+        "cargo-nextest",
+        "--",
+        "nextest",
+        "run",
+    ]
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--execution", mode, "--", *command])
+    calls: list[list[str]] = []
+
+    # No env, stdout or stderr overrides: the packaged runner inherits the
+    # workflow's forced colors even with a pipe instead of a terminal.
+    def inherit(argv: list[str], *, check: bool) -> None:
+        assert check
+        calls.append(argv)
+
+    monkeypatch.setattr(runner.subprocess, "run", inherit)
+    assert runner.main() == 0
+    prefix = [] if mode == "native" else ["arch", "-x86_64"]
+    assert calls == [[*prefix, *command]]

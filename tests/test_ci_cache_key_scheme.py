@@ -133,7 +133,7 @@ def test_baseline_zero_deps_has_no_rust_cache_namespace() -> None:
     """No job in baseline-zero-deps keeps a `ws-release-*` rust-cache key.
 
     zackees/ci.yml CACHE-025 bans Swatinem/rust-cache with no exceptions
-    (maintainer decision 2026-10-02), so the bootstrap job builds uncached.
+    (maintainer decision 2026-10-02), so bootstrap restores managed compiler objects.
     """
     assert shared_keys("baseline-zero-deps.yml") == []
 

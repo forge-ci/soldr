@@ -228,7 +228,8 @@ def test_build_linux_x64_uses_implicit_success_without_cancelled_bridge() -> Non
     nodes = {node.job_id: node for node in build_dag_nodes(doc)}
 
     serial = nodes["build-linux-x64"]
-    assert serial.needs == ("ci-mode", "lint")
+    assert serial.needs == ("ci-mode",)
+    assert "lint" not in serial.needs
     assert serial.status_policy is StatusPolicy.IMPLICIT_SUCCESS
     assert (
         serial.raw_if

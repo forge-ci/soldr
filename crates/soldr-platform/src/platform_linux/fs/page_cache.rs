@@ -8,7 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Linux `BTRFS_SUPER_MAGIC` (`<linux/magic.h>`).
-const BTRFS_SUPER_MAGIC: u64 = 0x9123_683E;
+const BTRFS_SUPER_MAGIC: i128 = 0x9123_683E;
 
 /// Linux `FS_NOCOW_FL` (`<linux/fs.h>`, `chattr +C`).
 const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
@@ -56,7 +56,8 @@ fn fd_is_btrfs(fd: std::os::fd::RawFd) -> bool {
     }
     // SAFETY: `fstatfs` returned 0 so `stat` is initialized.
     let stat = unsafe { stat.assume_init() };
-    (stat.f_type as u64) == BTRFS_SUPER_MAGIC
+    // libc exposes f_type as signed or unsigned depending on the Linux ABI.
+    i128::from(stat.f_type) == BTRFS_SUPER_MAGIC
 }
 
 pub(crate) fn is_btrfs_path(path: &Path) -> bool {
@@ -142,8 +143,10 @@ mod tests {
     #[test]
     fn ioctl_constants_match_linux_fs_h_on_64_bit() {
         if std::mem::size_of::<libc::c_long>() == 8 {
-            assert_eq!(fs_ioc_getflags() as u64, 0x8008_6601);
-            assert_eq!(fs_ioc_setflags() as u64, 0x4008_6602);
+            // musl uses signed int for ioctl requests. Widening GETFLAGS to
+            // u64 would sign-extend its direction bit. Compare in the ABI type.
+            assert_eq!(fs_ioc_getflags(), 0x8008_6601_u32 as libc::Ioctl);
+            assert_eq!(fs_ioc_setflags(), 0x4008_6602_u32 as libc::Ioctl);
         }
     }
 }

@@ -555,7 +555,7 @@ pub(crate) fn prepare_nested_library_build(
 
     let mut rewritten = args.to_vec();
     let mut changed = false;
-    let mut locked_stores: Vec<PathBuf> = Vec::new();
+    let mut locked_stores: Vec<crate::core::NormalizedPath> = Vec::new();
     let mut store_locks: Vec<freshness::NestedStoreWriteLock> = Vec::new();
     let mut stamps: Vec<freshness::PendingFreshnessStamp> = Vec::new();
     let mut index = 0;

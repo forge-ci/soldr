@@ -75,7 +75,8 @@ pub(crate) struct RustLaneRules {
 
 impl RustLaneRules {
     pub(crate) fn load(root: &Path) -> Option<Self> {
-        let text = fs::read_to_string(root.join("local-gate.toml")).ok()?;
+        let path = crate::core::NormalizedPath::new(root).join("local-gate.toml");
+        let text = fs::read_to_string(path.as_path()).ok()?;
         Self::parse(&text)
     }
 
@@ -241,8 +242,11 @@ pub(crate) fn is_rust_compile_input(path: &str, rules: Option<&RustLaneRules>) -
 }
 
 fn crate_custom_build_script(root: &Path, crate_name: &str) -> Option<String> {
-    let manifest_path = root.join("crates").join(crate_name).join("Cargo.toml");
-    let text = fs::read_to_string(&manifest_path).ok()?;
+    let manifest_path = crate::core::NormalizedPath::new(root)
+        .join("crates")
+        .join(crate_name)
+        .join("Cargo.toml");
+    let text = fs::read_to_string(manifest_path.as_path()).ok()?;
     let value: toml::Value = toml::from_str(&text).ok()?;
     value
         .get("package")?
@@ -256,8 +260,8 @@ fn rust_source_has_target_conditional_cfg(root: &Path, rel_path: &str) -> bool {
     if !rel_path.ends_with(".rs") {
         return false;
     }
-    let full_path = root.join(rel_path);
-    let Ok(contents) = fs::read_to_string(&full_path) else {
+    let full_path = crate::core::NormalizedPath::new(root).join(rel_path);
+    let Ok(contents) = fs::read_to_string(full_path.as_path()) else {
         return false;
     };
     // Detect target-conditional `#[cfg(...)]` / `#[cfg_attr(...)]` attributes

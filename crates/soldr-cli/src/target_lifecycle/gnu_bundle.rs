@@ -145,8 +145,8 @@ pub(super) async fn apply_gnu_sysroot_overlays(
     let base = target_triple.as_str();
     let target_spec = crate::core::TargetSpec::Known(target_triple);
     // soldr#3771: the conda glibc 2.17 sysroot has no libuuid.
-    match crate::fetch::libuuid_sysroot::ensure_libuuid_sysroot(paths, base).await {
-        Ok(root) => crate::fetch::libuuid_sysroot::overlay_env(env, base, &root),
+    match crate::fetch::libuuid_sysroot::ensure_libuuid_sysroot_normalized(paths, base).await {
+        Ok(root) => crate::fetch::libuuid_sysroot::overlay_env(env, base, root.as_path()),
         Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
     }
     // Layer glibc-2.17 ALSA (libasound) and XCB (libxcb + xorgproto +
@@ -154,15 +154,23 @@ pub(super) async fn apply_gnu_sysroot_overlays(
     // without host glibc leakage.
     match crate::fetch::alsa_sysroot::ensure_alsa_sysroot(paths, base).await {
         Ok(root) => {
-            crate::fetch::alsa_sysroot::overlay_env(env, base, &root);
-            crate::blessed_build::prepend_pkg_config_path_for_target(prep, &target_spec, &root);
+            crate::fetch::alsa_sysroot::overlay_env(env, base, root.as_path());
+            crate::blessed_build::prepend_pkg_config_path_for_target(
+                prep,
+                &target_spec,
+                root.as_path(),
+            );
         }
         Err(err) => eprintln!("soldr: managed alsa unavailable for {base}: {err}"),
     }
     match crate::fetch::xcb_sysroot::ensure_xcb_sysroot(paths, base).await {
         Ok(root) => {
-            crate::fetch::xcb_sysroot::overlay_env(env, base, &root);
-            crate::blessed_build::prepend_pkg_config_path_for_target(prep, &target_spec, &root);
+            crate::fetch::xcb_sysroot::overlay_env(env, base, root.as_path());
+            crate::blessed_build::prepend_pkg_config_path_for_target(
+                prep,
+                &target_spec,
+                root.as_path(),
+            );
         }
         Err(err) => eprintln!("soldr: managed xcb unavailable for {base}: {err}"),
     }

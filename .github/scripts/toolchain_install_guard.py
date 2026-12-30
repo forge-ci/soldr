@@ -66,7 +66,6 @@ FROM_SOURCE = "builds soldr from source before any soldr exists in the job"
 NOT_MIGRATED = "replaceable, not migrated yet (soldr#4846 remaining row)"
 
 ALLOWLIST: tuple[Allowed, ...] = (
-    Allowed(".github/workflows/baseline-zero-deps.yml", 1, FROM_SOURCE),
     Allowed(".github/workflows/parent-cache-bench.yml", 1, FROM_SOURCE),
     Allowed(
         ".github/workflows/build-all-from-linux.yml",

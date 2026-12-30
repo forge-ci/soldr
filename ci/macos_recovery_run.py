@@ -1045,7 +1045,7 @@ def _stage_nextest_run(partition: str) -> list[str]:
         "  # no-progress timeout (runs 33928513384, 33935578999). The exit code",
         "  # is carried through a file because Recovery's sh has no PIPESTATUS.",
         "  # shellcheck disable=SC2086",
-        '  ( "$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest run $REUSE_ARGS \\',
+        '  ( CARGO_TERM_COLOR=always FORCE_COLOR=1 CLICOLOR_FORCE=1 PY_COLORS=1 "$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest run $REUSE_ARGS \\',
         '      --workspace-remap "$WORK/workspace" \\',
         "      --profile target-run \\",
         f"      --partition {partition} \\",

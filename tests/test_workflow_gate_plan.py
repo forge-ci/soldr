@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import sys
 from collections.abc import Mapping
@@ -385,3 +386,81 @@ def test_perf_cold_warm_gate_cli_plan_failure_with_empty_run_cold_fails_closed(
         == 0
     )
     assert gate_out.read_text(encoding="utf-8").strip() == "allow_warm_build=false"
+
+
+@pytest.mark.parametrize(
+    ("target", "runner", "wasm", "expected"),
+    [
+        (
+            "x86_64-pc-windows-msvc",
+            "windows-2025",
+            True,
+            "x86_64-pc-windows-msvc-wasm32-wasip1-threads",
+        ),
+        (
+            "x86_64-pc-windows-gnu",
+            "windows-2025",
+            True,
+            "x86_64-pc-windows-gnu-wasm32-wasip1-threads",
+        ),
+        (
+            "aarch64-apple-darwin",
+            "macos-15",
+            False,
+            "aarch64-apple-darwin-llvm-tools-preview",
+        ),
+        ("aarch64-apple-darwin", "macos-15", True, ""),
+        ("x86_64-pc-windows-msvc", "windows-2025", False, ""),
+        ("aarch64-pc-windows-msvc", "windows-11-arm", True, ""),
+        ("x86_64-pc-windows-gnu", "self-hosted", True, ""),
+        ("x86_64-unknown-linux-gnu", "ubuntu-24.04", True, ""),
+    ],
+)
+def test_only_budgeted_native_downloads(
+    target: str, runner: str, wasm: bool, expected: str
+) -> None:
+    from dataclasses import replace
+
+    inp = PLAN.TargetRunPlanInput(
+        target=target,
+        runs_on=runner,
+        pool_runs_on="dell",
+        use_forge_pool=False,
+        target_execution=PLAN.TargetExecution.NATIVE,
+        run_pep517_smoke=False,
+        extended_replay=False,
+        require_wasm=wasm,
+        event=PLAN.EventKind.SCHEDULE,
+        ref="refs/heads/main",
+        source_ref="a" * 40,
+        sha="a" * 40,
+    )
+
+    def output(key: str, **changes: Any) -> str:
+        entries = PLAN.decide_target_run(replace(inp, **changes))
+        return next(entry.value for entry in entries if entry.key == key)
+
+    assert output("archive_variant") == expected
+    assert output("write_archives") == ("true" if expected else "false")
+    assert output("write_archives", event=PLAN.EventKind.WORKFLOW_DISPATCH) == (
+        "true" if expected else "false"
+    )
+    assert output("archive_variant", use_forge_pool=True) == ""
+    for execution in (
+        PLAN.TargetExecution.X86_64_RECOVERY,
+        PLAN.TargetExecution.X86_64_ROSETTA,
+    ):
+        assert output("archive_variant", target_execution=execution) == ""
+    assert output("write_archives", event=PLAN.EventKind.PULL_REQUEST) == "false"
+    assert output("write_archives", ref="refs/heads/topic") == "false"
+    assert output("write_archives", source_ref="b" * 40) == "false"
+
+
+def test_archive_pin_covers_component_changes(tmp_path: Path) -> None:
+    pin = tmp_path / "rust-toolchain.toml"
+    pin.write_text('channel = "1.100.1"', encoding="utf-8")
+    old = PLAN._archive_pin(pin)
+    pin.write_text('channel = "1.100.1"\ncomponents = ["clippy"]', encoding="utf-8")
+    new = PLAN._archive_pin(pin)
+    assert old != new
+    assert new == hashlib.sha256(pin.read_bytes()).hexdigest()

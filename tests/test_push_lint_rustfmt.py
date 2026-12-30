@@ -141,7 +141,15 @@ def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
         return False
 
     def fake_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
-        assert cmd == ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+        assert cmd == [
+            "soldr",
+            "lint",
+            "rust",
+            "--check",
+            "--host-only",
+            "--only",
+            "fmt",
+        ]
         assert cwd == Path.cwd()
         assert check is False
         events.append("rustfmt")
@@ -182,7 +190,7 @@ def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
     assert events == expected
 
 
-def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
+def test_main_requires_ci_policy_on_rust_unchanged_fast_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     push_lint = _load_push_lint(monkeypatch, "push_lint_unchanged_fmt_test")
@@ -200,10 +208,18 @@ def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
         assert check_clean is True
         return True
 
-    def unexpected_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
-        raise AssertionError(
-            f"rustfmt must not run on rust/all/unchanged fast-path: {cmd}"
-        )
+    def policy_check(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
+        assert cmd == [
+            "soldr",
+            "lint",
+            "rust",
+            "--check",
+            "--host-only",
+            "--only",
+            "fmt",
+        ]
+        events.append("ci-policy")
+        return _FakeResult(returncode=0)
 
     def fake_run_lint(
         _base: str,
@@ -232,11 +248,11 @@ def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
         "can_use_python_tests_unchanged",
         fake_py_tests_unchanged,
     )
-    monkeypatch.setattr(push_lint.subprocess, "run", unexpected_run)
+    monkeypatch.setattr(push_lint.subprocess, "run", policy_check)
     monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
 
     assert push_lint.main() == 0
-    assert events == ["lint", "stamp"]
+    assert events == ["ci-policy", "lint", "stamp"]
     assert stamped == [
         [
             "general/all/lint-policy",

@@ -131,6 +131,11 @@ class Lane(Enum):
     PYTHON_TESTS = "python-tests"
 
 
+class CompileProof(Enum):
+    REQUIRED = "true"
+    DEFERRED = "false"
+
+
 class LaneSelector(Enum):
     """CLI `--lane` selection (either an individual lane or an alias)."""
 
@@ -185,6 +190,7 @@ LANES: tuple[Lane, ...] = tuple(Lane)
 CROSS_TARGETS = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 # `--lane lint` is exactly the remote Lint job (GATE-001 mirror).
 LINT_ALIAS: tuple[Lane, ...] = (Lane.PY_STATIC, Lane.GUARDS)
+_SDIST_CHECK = "Verify PyPI sdist packaging"
 PY = ("uv", "run", "--no-project", "--python", "3.13")
 PY_DIRS = (
     "src",
@@ -281,6 +287,7 @@ class Check:
     # Diff ratchets compare against the PR base: they run locally and on
     # pull_request events, and are skipped on a push to main (nothing to diff).
     needs_base: bool = False
+    launches_soldr: bool = False
     # Run after every parallel check, alone: `soldr ci-test` saturates every
     # core by itself.
     exclusive: bool = False
@@ -320,6 +327,12 @@ def checks(base: str | None = None) -> list[Check]:
     explicit_base = base
     base = base or _base_ref()
     lint = [
+        Check(
+            "Verify PyPI sdist packaging",
+            (*script("build_release_sdist.py", "--with", "maturin"), "check"),
+            Lane.GUARDS,
+            launches_soldr=True,
+        ),
         # Must compare against the MERGE BASE, not the base tip. A branch
         # behind main differs from the tip in files it never touched, so a
         # tip comparison attributes main's own changes to this PR -- caught
@@ -1136,7 +1149,9 @@ def _run_plain(check: Check) -> Result:
             )
     proc = run_captured(
         list(check.argv),
-        scrub_soldr_reentrancy=(check.lane is Lane.PYTHON_TESTS),
+        scrub_soldr_reentrancy=(
+            check.lane is Lane.PYTHON_TESTS or check.launches_soldr
+        ),
     )
     return Result(check, proc.returncode, time.monotonic() - start, proc.output)
 
@@ -1313,6 +1328,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="git base ref or commit SHA for merge-base ratchets",
     )
     parser.add_argument(
+        "--compile-proof",
+        type=CompileProof,
+        default=CompileProof.REQUIRED,
+        help="Use the trusted planner decision shared with hosted driver setup",
+    )
+    parser.add_argument(
         "--rust-lint-scope",
         default="",
         choices=("", "skip_no_rust", "host_only", "full_cross"),
@@ -1338,7 +1359,9 @@ def _select_lane_checks(
             wanted: tuple[Lane, ...] = (
                 (*LINT_ALIAS, Lane.RUST) if include_rust else LINT_ALIAS
             )
-            return [c for c in available if c.lane in wanted]
+            # Packaging is attested in GUARDS. CI owns its fallback in the Python
+            # job, which installs Soldr even when the Lint runner has no Rust tools.
+            return [c for c in available if c.lane in wanted and c.name != _SDIST_CHECK]
         case Lane():
             return [c for c in available if c.lane is selector]
         case _:
@@ -1429,7 +1452,38 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     base_ref = lint_base(effective_base_ref, signed_main=signed_main, event=event)
     available = checks(base_ref) if base_ref else checks()
     rust_lint_scope = cast(str, args.rust_lint_scope).strip()
-    if rust_lint_scope:
+    # CI passes the planned scope explicitly. Every unproven Rust change
+    # must run the full target matrix even without a writer attestation.
+    # During rollout the reviewed base may still allocate a Python-only
+    # lint runner and delegate compile checks to the host validation job.
+    hosted_compile_proof = (
+        lane_selector is LaneSelector.LINT
+        and args.compile_proof is CompileProof.REQUIRED
+        and bool(rust_lint_scope)
+    )
+    if hosted_compile_proof:
+        available = [
+            replace(
+                c,
+                argv=(
+                    "soldr",
+                    "lint",
+                    "rust",
+                    "--check",
+                    "--host-only"
+                    if event is GitHubEvent.MERGE_GROUP
+                    else "--cross-dylint",
+                    "--only",
+                    "clippy",
+                    "--only",
+                    "dylint",
+                ),
+            )
+            if "ci/push_rust_lint.py" in c.argv
+            else c
+            for c in available
+        ]
+    elif rust_lint_scope:
         available = [
             replace(c, argv=(*c.argv, "--rust-lint-scope", rust_lint_scope))
             if "ci/push_rust_lint.py" in c.argv
@@ -1437,7 +1491,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             for c in available
         ]
     selected = _select_lane_checks(
-        available, lane_selector, include_rust=(hosted_attestation or signed_main)
+        available,
+        lane_selector,
+        include_rust=(hosted_attestation or signed_main or hosted_compile_proof),
     )
     if base_ref is None and event not in (
         GitHubEvent.NONE,

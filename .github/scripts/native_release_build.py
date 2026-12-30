@@ -220,12 +220,9 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     if _is_darwin_target(target):
         env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
 
-    # `--no-cache` avoids the resident embedded daemon behind the old
-    # Linux-hosted cross-build memory collision.
     run(
         [
             str(driver),
-            "--no-cache",
             "build",
             "--release",
             "--target",
@@ -268,7 +265,7 @@ def build_dev_binary(driver: Path, target: str) -> None:
     """Build the dev-channel `soldr` exactly like main CI's host driver.
 
     Dev binaries run only on the NixOS Dells and are optimised for build
-    time: no `--no-cache`, none of the public release's portability settings.
+    time without the public release's portability settings.
     Like that CI step this unsets the global job caps setup-soldr may export
     and builds into the workspace `target/`; the binary lands in
     `target/<target>/debug/`.

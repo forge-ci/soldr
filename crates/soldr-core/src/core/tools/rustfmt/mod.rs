@@ -6,7 +6,7 @@
 pub mod manifest;
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
@@ -159,7 +159,7 @@ impl<'a> RustfmtTool<'a> {
     pub async fn check_files(
         &self,
         flags: RustfmtCheckFlags<'_>,
-        files: &[PathBuf],
+        files: &[&Path],
     ) -> Result<RustfmtCheckOutcome, RustfmtError> {
         let policy = self.build_policy();
         let output = crate::core::tools::execute_async(
@@ -187,6 +187,8 @@ impl<'a> RustfmtTool<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::platform::host::facts::{os as host_os, HostOs};
 
@@ -212,7 +214,8 @@ mod tests {
     fn check_files_classifies_formatted_diff_and_unexpected_exit_on_single_thread_rt() {
         crate::core::tools::block_on_single_thread(async {
             let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-            let sample = vec![dir.path().join("lib.rs")];
+            let sample_path = dir.path().join("lib.rs");
+            let sample = [sample_path.as_path()];
             let flags = RustfmtCheckFlags {
                 edition: Some("2021"),
                 skip_children: true,
@@ -273,7 +276,8 @@ mod tests {
         crate::core::tools::block_on_single_thread(async {
             let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let slow_bin = write_sleeping_fake_rustfmt(dir.path(), "fake-rustfmt-slow");
-            let sample = vec![dir.path().join("lib.rs")];
+            let sample_path = dir.path().join("lib.rs");
+            let sample = [sample_path.as_path()];
 
             // Pre-cancelled token refuses to spawn and returns promptly.
             let token = CancellationToken::new();

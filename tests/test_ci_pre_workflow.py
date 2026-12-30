@@ -260,6 +260,9 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
     assert first.key == contract.PRE
     assert first.uses == contract.PRE_WORKFLOW
     assert first.inputs == PreInputs(run_janitor=False)
+    assert first.condition == (
+        "${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
+    )
     assert first.permissions == Permissions(
         contents=Access.READ, actions=Access.WRITE, pull_requests=Access.READ
     )
@@ -970,7 +973,7 @@ def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:
     build_step = next(
         step
         for step in ci_doc["jobs"]["lint"]["steps"]
-        if step.get("name") == "Build Soldr for hosted attestation"
+        if step.get("name") == "Record hosted attestation reason"
     )
     assert (
         build_step["env"]["OWNER_ATTESTATION_REASON"]

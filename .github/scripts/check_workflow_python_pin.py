@@ -104,6 +104,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/settings_audit.py",
         ".github/scripts/sign_pr_attestation.py",
         ".github/scripts/verify_github_release_assets.py",
+        ".github/scripts/verified_job_proofs.py",
         ".github/scripts/verify_owner_attestation.py",
         ".github/scripts/wheel_lane_policy.py",
         ".github/scripts/windows_e2e_policy.py",

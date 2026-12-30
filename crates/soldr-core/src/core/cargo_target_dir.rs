@@ -91,6 +91,12 @@ impl CargoTargetDirInputs {
 
 /// The directory Cargo will build into, or `None` when nothing sets it
 /// explicitly and no `Cargo.toml` anchors the default.
+pub fn resolve_cargo_target_dir_normalized(
+    inputs: &CargoTargetDirInputs,
+) -> Option<crate::core::NormalizedPath> {
+    resolve_cargo_target_dir(inputs).map(crate::core::NormalizedPath::from)
+}
+
 pub fn resolve_cargo_target_dir(inputs: &CargoTargetDirInputs) -> Option<PathBuf> {
     let parsed = crate::cargo_args::CargoInvocation::parse(&inputs.args);
     let from_cwd = |value: &OsStr| relative_to(&inputs.cwd, value);

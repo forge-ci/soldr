@@ -647,3 +647,17 @@ jobs:
 
 def test_real_tree_has_no_unpruned_appending_prefix_cache() -> None:
     assert guard.prefix_cache_problems(WORKFLOW_DIR) == []
+
+
+def test_read_only_restore_cannot_append_an_old_generation(tmp_path: Path) -> None:
+    restore_only = _prefix_cache_workflow(None).split("      - name: Save store")[0]
+    assert _r8(tmp_path, restore_only) == []
+
+
+def test_parent_directory_save_still_requires_pruning(tmp_path: Path) -> None:
+    template = _prefix_cache_workflow(None)
+    restore, save = template.split("      - name: Save store")
+    assert _r8(
+        tmp_path,
+        restore + "      - name: Save store" + save.replace("store/cook", "store"),
+    )

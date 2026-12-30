@@ -406,3 +406,120 @@ fn prepared_library_toolchain_covers_manifest_fires_without_building_libraries_m
         "cargo check must not take the library-toolchain fast path"
     );
 }
+
+fn build_dylint_child_cmd(
+    args: &[String],
+    plan: &crate::dylint_toolchain::DylintToolchainPlan,
+) -> std::process::Command {
+    build_child_cargo_command(&ChildCargoSpec {
+        fresh_units: Default::default(),
+        args,
+        cargo: Path::new("cargo"),
+        rustc: Path::new("rustc"),
+        trust_inherited_soldr_env: false,
+        build_like_cargo: true,
+        test_admission: TestAdmission::Disabled,
+        explicit_toolchain: None,
+        dylint_plan: Some(plan),
+        dylint_dependency_cook: false,
+        transitive_env_overrides: &[],
+    })
+    .expect("build child cargo command")
+    .command
+}
+
+/// Regression: a nested Dylint lint-library build (`cargo build --release ...`)
+/// must scrub inherited target-lifecycle `CARGO_TARGET_*_RUSTFLAGS`,
+/// `CARGO_TARGET_*_LINKER`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+/// `CARGO_BUILD_TARGET`, and catalogue `/syslib/` C-toolchain overrides so
+/// `dylint-link` -> system `cc` never receives an orphaned `--sysroot=...` +
+/// `-C link-self-contained=no` (which strips rustc's `-B.../gcc-ld` while
+/// keeping `-fuse-ld=lld`, failing with `collect2: fatal error: cannot find 'ld'`).
+/// Meanwhile, `cargo check` inside the same Dylint scope MUST preserve those
+/// target-lifecycle flags for workspace analysis.
+#[test]
+fn nested_dylint_library_build_scrubs_target_sysroot_rustflags_for_dylint_link() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let target_rustflags =
+        crate::core::EnvFamily::CargoTargetRustflags.target("x86_64-unknown-linux-gnu");
+    let target_linker =
+        crate::core::EnvFamily::CargoTargetLinker.target("x86_64-unknown-linux-gnu");
+    let target_cc = crate::core::EnvFamily::Cc.with_segment("x86_64_unknown_linux_gnu");
+    let _g_rf = crate::EnvVarGuard::set(
+        &target_rustflags,
+        "-C link-arg=-L/soldr/bin/syslib/libuuid/lib \
+         -C link-arg=-L/soldr/bin/syslib/alsa/lib \
+         -C link-arg=-L/soldr/bin/syslib/xcb/lib \
+         -C link-arg=--sysroot=/soldr/bin/syslib/gnu-linux-toolchain/gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/x86_64-conda-linux-gnu/sysroot \
+         -C link-self-contained=no",
+    );
+    let _g_linker = crate::EnvVarGuard::set(
+        &target_linker,
+        "/soldr/bin/syslib/gnu-linux-toolchain/gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/bin/x86_64-conda-linux-gnu-gcc",
+    );
+    let _g_cc = crate::EnvVarGuard::set(
+        &target_cc,
+        "/soldr/bin/syslib/gnu-linux-toolchain/gcc-13.3.0-glibc-2.17-1/linux-x64-gnu/package/bin/x86_64-conda-linux-gnu-gcc",
+    );
+    let _g_global =
+        crate::EnvVarGuard::set(crate::core::EnvKey::Rustflags, "-C link-self-contained=no");
+    let _g_encoded = crate::EnvVarGuard::set(
+        crate::core::EnvKey::CargoEncodedRustflags,
+        "-C\x1flink-self-contained=no",
+    );
+    let _g_build_target = crate::EnvVarGuard::set(
+        crate::core::EnvKey::CargoBuildTarget,
+        "x86_64-unknown-linux-gnu",
+    );
+    let _g_sysroot = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrGnuLinuxSysroot,
+        "/soldr/bin/syslib/gnu-linux-toolchain/sysroot",
+    );
+
+    let plan = crate::dylint_toolchain::DylintToolchainPlan::identity(
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu".to_string(),
+        "1.99.0-nightly".to_string(),
+        "deadbeef".to_string(),
+    );
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let lib_target = tmp.path().join("dylint-lib-target");
+    let build_args = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--target-dir".to_string(),
+        lib_target.to_string_lossy().into_owned(),
+    ];
+    let build_cmd = build_dylint_child_cmd(&build_args, &plan);
+    let env_entry = |cmd: &std::process::Command, key: &str| {
+        cmd.get_envs()
+            .find(|(name, _)| *name == std::ffi::OsStr::new(key))
+            .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+    };
+    for scrubbed_key in [
+        target_rustflags.name(),
+        target_linker.name(),
+        target_cc.name(),
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "SOLDR_GNU_LINUX_SYSROOT",
+    ] {
+        assert_eq!(
+            env_entry(&build_cmd, scrubbed_key),
+            Some(None),
+            "nested Dylint library build must explicitly scrub {scrubbed_key}"
+        );
+    }
+
+    let check_args = vec![
+        "check".to_string(),
+        "--workspace".to_string(),
+        "--target".to_string(),
+        "x86_64-unknown-linux-gnu".to_string(),
+    ];
+    let check_cmd = build_dylint_child_cmd(&check_args, &plan);
+    assert_ne!(env_entry(&check_cmd, target_rustflags.name()), Some(None));
+    assert_ne!(env_entry(&check_cmd, target_linker.name()), Some(None));
+}

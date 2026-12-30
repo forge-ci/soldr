@@ -115,6 +115,14 @@ class DockerImageListRequest:
 
 
 @dataclass(frozen=True)
+class DockerImagePullRequest:
+    """Acquire the requested image and platform before container execution."""
+
+    image: ImageRef
+    platform: DockerPlatform
+
+
+@dataclass(frozen=True)
 class DockerImageRemoveRequest:
     """Run ``docker image rm [--force] <images...>``."""
 
@@ -341,6 +349,7 @@ class DockerRunRequest:
     env_flag_style: EnvFlagStyle = EnvFlagStyle.SHORT
     workdir: ContainerPath | None = None
     stdin_bytes: bytes | None = None
+    require_local_image: bool = False
 
     def __post_init__(self) -> None:
         if self.remove and self.detach:
@@ -413,6 +422,7 @@ AsyncDockerRequest = (
     | DockerSwitchLinuxEngineRequest
     | DockerImageInspectRequest
     | DockerImageListRequest
+    | DockerImagePullRequest
     | DockerImageRemoveRequest
     | DockerBuildRequest
     | DockerBuildxVersionRequest
@@ -478,6 +488,7 @@ def _volume_inspect_field_wire(field: VolumeInspectField) -> str:
 def _append_run_runtime_flags(argv: list[str], req: DockerRunRequest) -> None:
     for flag, enabled in (
         ("--rm", req.remove),
+        ("--pull=never", req.require_local_image),
         ("-d", req.detach),
         ("--init", req.init),
         ("-i", req.interactive),
@@ -638,6 +649,12 @@ def _render_docker_op(program: str, request: AsyncDockerRequest) -> _RenderedDoc
                 else (program, "images")
             )
             return _RenderedDockerOp(AsyncToolId.DOCKER, "image_list", argv)
+        case DockerImagePullRequest(image=image, platform=platform):
+            return _RenderedDockerOp(
+                AsyncToolId.DOCKER,
+                "image_pull",
+                (program, "pull", "--platform", platform.value, image.value),
+            )
         case DockerImageRemoveRequest(images=images, force=force):
             argv_l = [program, "image", "rm"]
             if force:
@@ -860,6 +877,7 @@ __all__ = [
     "DockerExecRequest",
     "DockerImageInspectRequest",
     "DockerImageListRequest",
+    "DockerImagePullRequest",
     "DockerImageRemoveRequest",
     "DockerInfoRequest",
     "DockerInspectRequest",

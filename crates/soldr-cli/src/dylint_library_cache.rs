@@ -59,6 +59,54 @@ pub(crate) fn propagate_building_libraries_env(
     }
 }
 
+/// Scrub target-lifecycle linker, sysroot, and rustflags variables before
+/// compiling or testing a Dylint lint library.
+///
+/// Dylint lint libraries are host-native `rustc_private` cdylibs linked via
+/// `dylint-link` (which invokes system `cc`) and loaded in-process by host
+/// `dylint-driver`. Inheriting target-lifecycle `CARGO_TARGET_<HOST>_RUSTFLAGS`
+/// (which carries `--sysroot=.../bin/syslib/gnu-linux-toolchain/...`,
+/// `-L.../bin/syslib/{libuuid,alsa,xcb}/...`, and `-C link-self-contained=no`)
+/// causes `rustc` on `x86_64-unknown-linux-gnu` to still emit `-fuse-ld=lld`
+/// while withholding its self-contained `-B.../gcc-ld` directory, so
+/// `dylint-link`'s `cc` fails with `collect2: fatal error: cannot find 'ld'`.
+pub(crate) fn scrub_target_toolchain_env_for_library_build(command: &mut Command) {
+    command.env_remove_key(crate::core::EnvKey::Rustflags);
+    command.env_remove_key(crate::core::EnvKey::CargoEncodedRustflags);
+    command.env_remove_key(crate::core::EnvKey::CargoBuildTarget);
+    crate::core::env::remove_env_where(command, |name, value| {
+        let key = name.to_string_lossy();
+        if (key.starts_with("CARGO_TARGET_")
+            && (key.ends_with("_RUSTFLAGS") || key.ends_with("_LINKER")))
+            || matches!(
+                key.as_ref(),
+                "SOLDR_GNU_LINUX_SYSROOT"
+                    | "SOLDR_GNU_LINUX_TOOLCHAIN_ROOT"
+                    | "SOLDR_MUSL_LINUX_SYSROOT"
+                    | "SOLDR_MUSL_LINUX_TOOLCHAIN_ROOT"
+            )
+        {
+            return true;
+        }
+        let is_target_c_toolchain_key = key.starts_with("CC_")
+            || key.starts_with("CXX_")
+            || key.starts_with("AR_")
+            || key.starts_with("RANLIB_")
+            || key.starts_with("CFLAGS_")
+            || key.starts_with("CXXFLAGS_")
+            || key.starts_with("CXXSTDLIB")
+            || key.starts_with("CMAKE_")
+            || key.starts_with("PKG_CONFIG_");
+        if is_target_c_toolchain_key {
+            let val = value.to_string_lossy().replace('\\', "/");
+            if val.contains("/syslib/") {
+                return true;
+            }
+        }
+        false
+    });
+}
+
 /// Dylint execution flags needed when finalizing the child zccache plan.
 #[derive(Clone, Copy)]
 pub(crate) struct DylintCacheScope {

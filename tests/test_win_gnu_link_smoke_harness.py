@@ -236,10 +236,10 @@ def test_print_ascii_survives_non_ascii_input(smoke, capsys):
 
 
 def test_print_ascii_leaves_ordinary_text_alone(smoke, capsys):
-    smoke.print_ascii("$ soldr --no-cache build --target x86_64-pc-windows-gnu")
+    smoke.print_ascii("$ soldr build --target x86_64-pc-windows-gnu")
     assert (
         capsys.readouterr().out.strip()
-        == "$ soldr --no-cache build --target x86_64-pc-windows-gnu"
+        == "$ soldr build --target x86_64-pc-windows-gnu"
     )
 
 

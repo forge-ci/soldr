@@ -420,13 +420,26 @@ is why every family is sized against the family total, not the ceiling.
 
 | Group | ci.toml families |
 |---|---|
-| `pinned-immutable-download` | `rustup`, `xwin`, `apple-sdk`, `toolchain`, `soldr-mini`, `uv` |
+| `pinned-immutable-download` | `rustup`, `target-archives`, `xwin`, `apple-sdk`, `toolchain`, `soldr-mini`, `uv` |
 | `bootstrap-driver-binary` | `bootstrap-soldr` |
 | `cook-layer` | `cook` |
 | `dylint-foundation` | `dylint-foundation`, `dylint-driver` |
 | `setup-soldr-action-stores` | `compile`, `registry`, `dogfood-zccache` |
 | `experiment-lanes` | `soldr-bin`, `perf-build`, `cache-delta-exp`, `bootstrap-release`, `zigbuild-toolchain`, `perf-cold-warm-zccache`, `soldr-baseline`, `soldr-cook`, `soldr-delta` |
 | `zccache-unit` | `zccache-unit` |
+
+Hosted native replay restores only `.soldr-actions-cache/target-toolchain/archives`
+(#4854). Each `target-archives-v1-` key includes the target triple, lane-local
+components and the SHA-256 of `rust-toolchain.toml`. The janitor groups older digests
+by target and component set. No prefix restore is configured. Soldr verifies each archive against the Rust
+manifest and fetches missing or corrupt components. Every replay still runs
+toolchain provisioning and verification.
+
+Windows x64 MSVC and GNU include the Wasm target. Apple Silicon includes LLVM
+tools. Each variant has 185 MiB for a 180 MiB archive store plus packaging.
+Only shard zero on a scheduled or dispatched main run at the triggering SHA
+can populate a key. The store override ends before fixture replay. Manifests,
+installed toolchains and linked test products stay out of these entries.
 
 `check_cache_budget.py` warns (cache size is advisory: warn-only by owner
 policy, soldr#3047; over-budget families are pruned, never a red build) if a

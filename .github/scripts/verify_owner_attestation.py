@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -1480,17 +1480,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures = list(outcome.failures)
     except (KeyError, ValueError) as exc:
         failures = [sanitize_receipt_detail(str(exc))]
-    reason_out = (
-        _emit_failure_diagnostics(head_sha, base_sha, failures, trust)
-        if failures
-        else ""
-    )
+    reason_out = ""
+    if failures:
+        reason_out = _emit_failure_diagnostics(head_sha, base_sha, failures, trust)
+    output = Path(_env.require(EnvKey.GITHUB_OUTPUT))
     _write_verification_outputs(
-        Path(_env.require(EnvKey.GITHUB_OUTPUT)),
-        verified=not failures,
-        trust=trust,
-        reason_out=reason_out,
+        output, verified=not failures, trust=trust, reason_out=reason_out
     )
+    if not failures and author_permission in _WRITER_PERMISSIONS and not is_fork:
+        jobs = importlib.import_module("verified_job_proofs")
+        with output.open("a", encoding="utf-8") as out:
+            verified = jobs.verify_jobs(Path.cwd(), base_sha, head_sha).tests
+            print(f"tests_verified={str(verified).lower()}", file=out)
     return 0
 
 

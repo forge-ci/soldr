@@ -63,7 +63,8 @@ def test_source_bootstrap_installs_soldr_before_build():
     assert setup["with"]["prebuild-deps"] == "none"
     assert "soldr cargo build" in steps[build]["run"]
     assert "--target x86_64-unknown-linux-gnu" in steps[build]["run"]
-    assert steps[build]["env"]["SOLDR_RUSTC_WRAPPER"] == "none"
+    assert "SOLDR_RUSTC_WRAPPER" not in steps[build]["env"]
+    assert "verify_bootstrap_cache.py" in steps[build]["run"]
 
 
 @pytest.mark.skipif(

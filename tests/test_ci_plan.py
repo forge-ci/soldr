@@ -24,6 +24,7 @@ def _inp(
     repo_private: bool = False,
     owner_verified: str = "",
     gate_skip_lint: bool = False,
+    tests_verified: bool | None = None,
     docs_only: bool = False,
     rust_changed: bool = True,
     ui_changed: bool = True,
@@ -42,6 +43,9 @@ def _inp(
         ref=ref,
         repo_private=repo_private,
         owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
+        tests_verified=(
+            owner_verified == "true" if tests_verified is None else tests_verified
+        ),
         gate_skip_lint=gate_skip_lint,
         docs_only=docs_only,
         rust_changed=rust_changed,
@@ -79,7 +83,20 @@ def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
             docs_only=docs_only,
         )
     )
-    assert plan.run_lint != plan.run_lint_docs
+    # A queue receipt and a PR receipt have different mode constraints.
+    pr_reuse = event == "pull_request" and mode != "full" and owner_verified == "true"
+    queue_reuse = (
+        event == "merge_group"
+        and mode == "minimal"
+        and (gate_skip_lint or owner_verified == "true")
+    )
+    assert plan.skip_lint is (pr_reuse or queue_reuse)
+    assert sum((plan.run_lint, plan.run_lint_docs, plan.skip_lint)) == 1
+    assert plan.run_lint_full_steps is plan.run_lint
+    if plan.run_lint and event in {"pull_request", "push"}:
+        assert plan.rust_lint_scope is PLAN.RustLintScope.FULL_CROSS
+    if plan.run_lint and event == "merge_group":
+        assert plan.rust_lint_scope is PLAN.RustLintScope.HOST_ONLY
     assert plan.run_build_linux_x64 == (
         plan.run_build_linux_x64_serial or plan.run_build_linux_x64_mq
     )
@@ -109,7 +126,7 @@ def test_docs_only_push_to_main_runs_real_lint_never_lint_docs() -> None:
     assert plan.run_lint is True
     assert plan.run_lint_docs is False
     assert plan.run_lint_full_steps is True
-    assert plan.run_build_linux_x64 is True
+    assert plan.run_build_linux_x64 is False
     assert plan.run_signed_lint is True
 
 
@@ -127,9 +144,7 @@ def test_docs_only_minimal_pr_runs_lint_docs_and_skips_linux_build() -> None:
     assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
 
 
-def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build() -> (
-    None
-):
+def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_only() -> None:
     unattested = PLAN.compute_ci_plan(
         _inp(
             mode="minimal",
@@ -143,7 +158,7 @@ def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build()
     assert unattested.run_lint is True
     assert unattested.run_lint_docs is False
     assert unattested.run_lint_full_steps is True
-    assert unattested.run_build_linux_x64 is True
+    assert unattested.run_build_linux_x64 is False
 
     full_docs = PLAN.compute_ci_plan(
         _inp(mode="full", event="pull_request", owner_verified="true", docs_only=True)
@@ -152,16 +167,16 @@ def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build()
     assert full_docs.effective_docs_only is False
     assert full_docs.run_lint is True
     assert full_docs.run_lint_docs is False
-    assert full_docs.run_build_linux_x64 is True
+    assert full_docs.run_build_linux_x64 is False
 
 
-def test_attested_minimal_pr_uses_compile_proof_and_queue_runs_host_tests() -> None:
+def test_attested_pr_and_queue_skip_lint_but_only_queue_builds() -> None:
     pr = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="pull_request", owner_verified="true")
     )
     assert pr.skip_lint is True
     assert pr.run_lint is False
-    assert pr.run_lint_docs is True
+    assert pr.run_lint_docs is False
     assert pr.run_build_linux_x64 is False
     assert pr.run_build_linux_x64_serial is False
     assert pr.run_build_linux_x64_mq is False
@@ -173,7 +188,7 @@ def test_attested_minimal_pr_uses_compile_proof_and_queue_runs_host_tests() -> N
     )
     assert mq.skip_lint is True
     assert mq.run_lint is False
-    assert mq.run_lint_docs is True
+    assert mq.run_lint_docs is False
     assert mq.run_build_linux_x64 is True
     assert mq.run_build_linux_x64_serial is False
     assert mq.run_build_linux_x64_mq is True
@@ -181,8 +196,7 @@ def test_attested_minimal_pr_uses_compile_proof_and_queue_runs_host_tests() -> N
     assert mq.skip_attested_lint is True
 
 
-def test_merge_group_parallelizes_linux_x64_with_lint_while_pr_stays_serial() -> None:
-    """soldr#5442: unattested merge_group starts Linux x64 in parallel with Lint."""
+def test_unattested_queue_and_pr_run_host_and_cross_lint_respectively() -> None:
     mq = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
     )
@@ -194,10 +208,10 @@ def test_merge_group_parallelizes_linux_x64_with_lint_while_pr_stays_serial() ->
 
     pr = PLAN.compute_ci_plan(_inp(mode="minimal", event="pull_request"))
     assert pr.run_lint is True
-    assert pr.run_build_linux_x64 is True
-    assert pr.run_build_linux_x64_serial is True
+    assert pr.run_build_linux_x64 is False
+    assert pr.run_build_linux_x64_serial is False
     assert pr.run_build_linux_x64_mq is False
-    assert pr.expected_lint_result is PLAN.ExpectedJobResult.SUCCESS
+    assert pr.expected_lint_result is PLAN.ExpectedJobResult.NEVER
 
 
 def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group() -> (
@@ -220,15 +234,14 @@ def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group(
     assert external_pr.owner_unattested is False
     assert external_pr.skip_attested_lint is False
 
-    # Unattested non-owner merge_group must also retain the full ci-test DAG.
+    # A required hosted fallback owns lint even when queue trust rejects a receipt.
     unattested_mq = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
     )
-    assert unattested_mq.skip_attested_lint is False
+    assert unattested_mq.run_lint and unattested_mq.run_lint_full_steps
+    assert unattested_mq.skip_attested_lint is True
 
-    # Non-full pushes to main run full hosted `Lint` (`run_lint_full_steps=True`)
-    # before `build-linux-x64` (`needs: [ci-mode, lint]`), so omitting duplicate
-    # Step 1 inside Linux x64 preserves 100% coverage while saving ~5.5m (soldr#5692).
+    # Main pushes retain full lint coverage without building Linux.
     for push_mode in ("minimal", "test"):
         main_push = PLAN.compute_ci_plan(
             _inp(
@@ -240,7 +253,7 @@ def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group(
         )
         assert main_push.run_lint is True
         assert main_push.run_lint_full_steps is True
-        assert main_push.run_build_linux_x64_serial is True
+        assert main_push.run_build_linux_x64_serial is False
         assert main_push.skip_attested_lint is True
 
     # Full mode (ci-full), push in full mode, schedule, dispatch, and closed PRs never skip lint.
@@ -315,6 +328,8 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         [
             "--mode",
             "minimal",
+            "--tests-verified",
+            "true",
             "--owner-verified",
             "true",
             "--gate-skip-lint",
@@ -339,18 +354,28 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
     )
     assert set(kv) == {"plan"}
     assert json.loads(kv["plan"]) == {
+        "reasons": {
+            "gate": "",
+            "lint": "verified-writer-proof",
+            "python": "verified-pytest-and-sdist",
+            "linux_queue": "event-policy",
+        },
         "draft_skip": False,
         "docs_only": False,
         "skip_lint": True,
         "skip_python_tests": True,
+        "skip_sdist": True,
+        "skip_python_job": True,
         "owner_unattested": False,
         "effective_docs_only": False,
         "rust_changed": True,
         "ui_changed": True,
         "cache_invalidation_expected": False,
         "run_lint": False,
-        "run_lint_docs": True,
+        "run_lint_docs": False,
         "run_lint_full_steps": False,
+        "allow_lint_pool": False,
+        "run_lint_lease": False,
         "run_pr_attest": False,
         "run_build_linux_x64": False,
         "run_build_linux_x64_serial": False,
@@ -425,7 +450,7 @@ def test_headless_ci_test_never_enabled_on_full_push_schedule_dispatch_or_closed
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_non_rust_minimal_pr_and_merge_group_skip_linux_build_but_keep_lint(
+def test_non_rust_minimal_pr_and_queue_keep_lint_but_only_queue_builds(
     event: str,
 ) -> None:
     plan = PLAN.compute_ci_plan(
@@ -435,10 +460,10 @@ def test_non_rust_minimal_pr_and_merge_group_skip_linux_build_but_keep_lint(
     assert plan.effective_docs_only is False
     assert plan.run_lint is True
     assert plan.run_lint_docs is False
-    assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64 is (event == "merge_group")
 
 
-def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
+def test_docs_only_merge_group_runs_lint_docs_and_builds_linux() -> None:
     plan = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", docs_only=True, rust_changed=False)
     )
@@ -446,7 +471,7 @@ def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
     assert plan.rust_changed is False
     assert plan.run_lint_docs is True
     assert plan.run_lint is False
-    assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64 is True
 
 
 @pytest.mark.parametrize(
@@ -460,9 +485,7 @@ def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
         ("pull_request", "test"),
     ],
 )
-def test_push_full_and_test_tier_always_run_build_linux_x64(
-    event: str, mode: str
-) -> None:
+def test_linux_builds_run_for_queue_schedule_and_release(event: str, mode: str) -> None:
     plan = PLAN.compute_ci_plan(
         _inp(
             mode=mode,
@@ -472,7 +495,9 @@ def test_push_full_and_test_tier_always_run_build_linux_x64(
             rust_changed=False,
         )
     )
-    assert plan.run_build_linux_x64 is True
+    assert plan.run_build_linux_x64 is (
+        event in {"merge_group", "schedule", "workflow_dispatch"}
+    )
 
 
 def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_diff(
@@ -508,10 +533,10 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     )
     plan_skip = json.loads(kv_skip["plan"])
     assert plan_skip["rust_changed"] is False
-    assert plan_skip["run_build_linux_x64"] is False
+    assert plan_skip["run_build_linux_x64"] is True
     assert plan_skip["run_lint"] is True
 
-    # Unreadable diff (None) fails closed to rust_changed=true, run_build_linux_x64=true.
+    # Unknown changes are treated as Rust changes. The queue builds either way.
     out_closed = tmp_path / "closed.out"
     monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
     rc = PLAN.main(
@@ -539,7 +564,7 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
 @pytest.mark.parametrize(
     ("event", "action", "label", "expected"),
     [
-        ("pull_request", "labeled", "macos-replay", True),
+        ("pull_request", "labeled", "macos-replay", False),
         ("pull_request", "labeled", "ci-full", False),
         ("pull_request", "synchronize", "macos-replay", False),
         ("push", "labeled", "macos-replay", False),
@@ -686,6 +711,7 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         docs_only=sched.effective_docs_only,
         raw_docs_only=sched.docs_only,
         skip_lint=sched.skip_lint,
+        skip_python_job=sched.skip_python_job,
         run_build_linux_x64=sched.run_build_linux_x64,
         owner_unattested=sched.owner_unattested,
     )
@@ -693,15 +719,36 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
     assert req.effective_docs_only == sched.effective_docs_only
     assert req.run_build_linux_x64 == sched.run_build_linux_x64
     assert req.expected_lint_result is sched.expected_lint_result
-    assert "python-tests" in req.required_jobs
+    assert sched.skip_sdist is (sched.skip_lint and owner_verified == "true")
+    assert sched.skip_python_job is (sched.skip_sdist and sched.skip_python_tests)
+    assert ("python-tests" in req.required_jobs) is not sched.skip_python_tests
+    if event == "merge_group":
+        assert req.host_build_job == "build-linux-x64-mq"
+        assert req.run_build_linux_x64 and sched.run_build_linux_x64_mq
+        assert not sched.run_build_linux_x64_serial
+        expected = {"ci-mode", "build-linux-x64-mq"}
+        if not sched.skip_python_job:
+            expected.add("python-tests")
+        if not sched.skip_lint:
+            expected.add("lint-docs" if sched.run_lint_docs else "lint")
+        assert req.required_jobs == expected
     if mode in ("test", "full"):
         assert req.effective_docs_only is False
-        assert "build-linux-x64" in req.required_jobs
-        assert "e2e-linux-x64" in req.required_jobs
-        assert sched.skip_lint is False
+        builds_allowed = event in {"schedule", "workflow_dispatch"}
+        assert ("build-linux-x64" in req.required_jobs) is builds_allowed
+        assert ("e2e-linux-x64" in req.required_jobs) is builds_allowed
         if mode == "full" or event != "pull_request" or owner_verified != "true":
+            assert sched.skip_lint is False
             assert sched.skip_python_tests is False
         else:
+            assert sched.skip_lint is True
+            assert sched.run_lint is False
+            assert sched.run_lint_docs is False
+            assert sched.run_lint_full_steps is False
+            assert sched.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+            assert "lint" not in req.required_jobs
+            assert "lint-docs" not in req.required_jobs
+            assert "lint" in req.intentionally_skipped_jobs
             assert sched.skip_python_tests is True
 
 
@@ -709,7 +756,7 @@ def test_skip_python_tests_decoupled_for_attested_writer_prs_and_closed_elsewher
     None
 ):
     """soldr#5634, #5821: attested writer PRs keep skip_python_tests=True on both
-    minimal and test/target-scoped runs; main push, full mode, schedule, dispatch,
+    minimal and test/target-scoped runs. Merge groups, pushes, full mode, schedules,
     external/fork PRs, and unattested PRs ALWAYS keep skip_python_tests=False."""
     assert (
         PLAN.compute_ci_plan(
@@ -727,7 +774,7 @@ def test_skip_python_tests_decoupled_for_attested_writer_prs_and_closed_elsewher
         PLAN.compute_ci_plan(
             _inp(mode="minimal", event="merge_group", gate_skip_lint=True)
         ).skip_python_tests
-        is True
+        is False
     )
     for case in (
         _inp(mode="minimal", event="pull_request", owner_verified="false"),
@@ -797,7 +844,7 @@ def test_draft_pr_without_opt_in_label_skips_heavy_ci_lanes(
 @pytest.mark.parametrize(
     ("opt_in_label", "mode", "expected_full", "expected_test_tier"),
     [
-        ("ci-test", "test", False, True),
+        ("ci-test", "test", False, False),
         ("ci-run-draft", "minimal", False, False),
     ],
 )
@@ -819,7 +866,7 @@ def test_draft_pr_with_opt_in_label_runs_requested_lanes(
     )
     assert plan.draft_skip is False
     assert plan.run_lint is True
-    assert plan.run_build_linux_x64 is True
+    assert plan.run_build_linux_x64 is False
     assert plan.run_full_e2e is expected_full
     assert plan.run_test_tier is expected_test_tier
 
@@ -837,7 +884,7 @@ def test_ready_for_review_and_non_draft_pr_run_required_lanes() -> None:
     assert ready.draft_skip is False
     assert ready.run_build_linux_x64 is False
     assert ready.run_build_linux_x64_mq is False
-    assert ready.run_lint_docs is True
+    assert ready.run_lint_docs is False
 
     # Defense in depth: even if a payload sets both ready_for_review and draft=true,
     # ready_for_review never suppresses CI.
@@ -852,7 +899,7 @@ def test_ready_for_review_and_non_draft_pr_run_required_lanes() -> None:
     )
     assert ready_defensive.draft_skip is False
     assert ready_defensive.run_lint is True
-    assert ready_defensive.run_build_linux_x64 is True
+    assert ready_defensive.run_build_linux_x64 is False
 
 
 @pytest.mark.parametrize(
@@ -874,7 +921,9 @@ def test_non_pr_events_never_allow_draft_skip(event: str, mode: str) -> None:
         )
     )
     assert sched.draft_skip is False
-    assert sched.run_build_linux_x64 is True
+    assert sched.run_build_linux_x64 is (
+        event in {"merge_group", "schedule", "workflow_dispatch"}
+    )
 
     contract_raw = json.loads(
         (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
@@ -976,8 +1025,8 @@ def test_cli_reads_pull_request_draft_and_opt_in_labels_from_event_json(
         opt_in_out.read_text(encoding="utf-8").strip().split("=", 1)[1]
     )
     assert opt_in_plan["draft_skip"] is False
-    assert opt_in_plan["run_build_linux_x64"] is True
-    assert opt_in_plan["run_test_tier"] is True
+    assert opt_in_plan["run_build_linux_x64"] is False
+    assert opt_in_plan["run_test_tier"] is False
     assert opt_in_plan["skip_python_tests"] is False
 
 
@@ -1006,6 +1055,7 @@ def test_planner_and_required_job_plan_agree_for_draft_pr_skip(
         docs_only=sched.effective_docs_only,
         raw_docs_only=sched.docs_only,
         skip_lint=sched.skip_lint,
+        skip_python_job=sched.skip_python_job,
         run_build_linux_x64=sched.run_build_linux_x64,
         owner_unattested=sched.owner_unattested,
         draft_skip=sched.draft_skip,
@@ -1162,7 +1212,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     assert push_plan["signed_main_lint"] is True
     assert push_plan["run_queue_cache_janitor"] is True
     assert push_plan["is_pull_request"] is False
-    assert push_plan["rust_lint_scope"] == "host_only"
+    assert push_plan["rust_lint_scope"] == "full_cross"
     assert push_plan["expected_head_sha"] == head_sha
     assert push_plan["trusted_script_ref"] == head_sha
 
@@ -1201,7 +1251,7 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     )
     assert zero_plan["diff_base_sha"] == parent_sha
 
-    # 3. merge_group with docs/tests diff -> skip_no_rust
+    # 3. Queue lint stays host-only even on a docs/tests diff.
     mg_event = tmp_path / "mg.json"
     mg_event.write_text(
         json.dumps({"merge_group": {"base_sha": base_sha, "head_sha": head_sha}}),
@@ -1235,9 +1285,38 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     assert mg_plan["signed_main_lint"] is False
     assert mg_plan["run_queue_cache_janitor"] is False
     assert mg_plan["is_pull_request"] is False
-    assert mg_plan["rust_lint_scope"] == "skip_no_rust"
+    assert mg_plan["rust_lint_scope"] == "host_only"
     assert mg_plan["expected_head_sha"] == head_sha
     assert mg_plan["trusted_script_ref"] == head_sha
+
+    # ci_mode.py emits "unknown" outside PR events. Only the verified queue
+    # receipt determines writer trust on a merge group.
+    monkeypatch.setenv("AUTHOR_PERMISSION", "unknown")
+    proof_out = tmp_path / "queue-proof.out"
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--event-name",
+                "merge_group",
+                "--event-path",
+                str(mg_event),
+                "--github-sha",
+                head_sha,
+                "--owner-verified",
+                "true",
+                "--tests-verified",
+                "true",
+                "--github-output",
+                str(proof_out),
+            ]
+        )
+        == 0
+    )
+    verified = json.loads(proof_out.read_text(encoding="utf-8").split("=", 1)[1])
+    assert verified["skip_lint"] and verified["skip_python_job"]
+    assert not verified["run_lint"] and verified["run_build_linux_x64_mq"]
 
     # 4. workflow_dispatch with CANDIDATE_SHA -> expected_head_sha=cand_sha, full_cross
     wd_out = tmp_path / "wd.out"
@@ -1385,72 +1464,25 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
 
 
 @pytest.mark.parametrize(
-    ("scope", "expected_true", "expected_domains"),
+    "scope",
     [
-        (
-            PLAN.TargetScopePlan(linux_gnu=True, selector_domains=("sysroot",)),
-            {"run_linux_gnu_e2e"},
-            "sysroot",
-        ),
-        (
-            PLAN.TargetScopePlan(linux_musl=True, selector_domains=("toolchain",)),
-            {"run_linux_musl_e2e"},
-            "toolchain",
-        ),
-        (
-            PLAN.TargetScopePlan(windows_msvc=True, selector_domains=("platform",)),
-            {"run_windows_msvc_e2e"},
-            "platform",
-        ),
-        (
-            PLAN.TargetScopePlan(windows_gnu=True, selector_domains=("toolchain",)),
-            {"run_windows_gnu_e2e"},
-            "toolchain",
-        ),
-        (
-            PLAN.TargetScopePlan(macos=True, selector_domains=("platform", "sysroot")),
-            {"run_macos_e2e"},
-            "platform,sysroot",
-        ),
-        (
-            PLAN.TargetScopePlan(packaging_wheels=True, selector_domains=("wheel",)),
-            {"run_wheel_cross"},
-            "wheel",
-        ),
-        (
-            PLAN.TargetScopePlan(pep517=True, selector_domains=("wheel",)),
-            {"run_pep517_smoke"},
-            "wheel",
-        ),
-        (
-            PLAN.TargetScopePlan(smoke_gates=True),
-            {"run_smoke_gates"},
-            "",
-        ),
-        (
-            PLAN.TargetScopePlan(
-                cross_shared=True, selector_domains=("core", "sysroot")
-            ),
-            {
-                "run_linux_gnu_e2e",
-                "run_linux_musl_e2e",
-                "run_windows_msvc_e2e",
-                "run_windows_gnu_e2e",
-                "run_macos_e2e",
-            },
-            "core,sysroot",
-        ),
+        PLAN.TargetScopePlan(linux_gnu=True, selector_domains=("sysroot",)),
+        PLAN.TargetScopePlan(linux_musl=True, selector_domains=("toolchain",)),
+        PLAN.TargetScopePlan(windows_msvc=True, selector_domains=("platform",)),
+        PLAN.TargetScopePlan(windows_gnu=True, selector_domains=("toolchain",)),
+        PLAN.TargetScopePlan(macos=True, selector_domains=("platform", "sysroot")),
+        PLAN.TargetScopePlan(packaging_wheels=True, selector_domains=("wheel",)),
+        PLAN.TargetScopePlan(pep517=True, selector_domains=("wheel",)),
+        PLAN.TargetScopePlan(smoke_gates=True),
+        PLAN.TargetScopePlan(cross_shared=True, selector_domains=("core", "sysroot")),
     ],
 )
-def test_target_family_routing_schedules_only_affected_family_and_preserves_attestation(
+def test_target_family_changes_preserve_attestation_without_builds(
     scope: object,
-    expected_true: set[str],
-    expected_domains: str,
 ) -> None:
-    """An explicit test tier retains its target coverage during rollout."""
     plan = PLAN.compute_ci_plan(
         _inp(
-            mode="test",
+            mode="minimal",
             event="pull_request",
             owner_verified="true",
             docs_only=False,
@@ -1458,65 +1490,14 @@ def test_target_family_routing_schedules_only_affected_family_and_preserves_atte
             target_scope=scope,
         )
     )
-    all_family_flags = (
-        "run_linux_gnu_e2e",
-        "run_linux_musl_e2e",
-        "run_windows_msvc_e2e",
-        "run_windows_gnu_e2e",
-        "run_macos_e2e",
-        "run_wheel_cross",
-        "run_pep517_smoke",
-        "run_smoke_gates",
-    )
-    for flag in all_family_flags:
-        assert getattr(plan, flag) is (flag in expected_true), flag
-    assert plan.run_e2e_bootstrap is True
-    assert plan.run_full_e2e is False
-    assert plan.run_build_linux_x64 is True
-    assert plan.run_build_linux_x64_serial is True
-    assert plan.run_build_linux_x64_mq is False
-    # Choice A: preserve DAG safety (lint -> build-linux-x64 -> e2e-*) while
-    # decoupling python-tests + attested Rust lint reuse.
-    assert plan.skip_lint is False
-    assert plan.run_lint is True
+    _assert_no_builds(plan)
+    assert plan.skip_lint is True
+    assert plan.run_lint is False
+    assert plan.run_lint_docs is False
     assert plan.run_lint_full_steps is False
     assert plan.skip_python_tests is True
     assert plan.skip_attested_lint is True
-    assert plan.expected_lint_result is PLAN.ExpectedJobResult.SUCCESS
-    assert plan.selector_domains == expected_domains
-
-
-@pytest.mark.parametrize("verified", ["true", "false"])
-def test_minimal_pr_never_fans_out_from_shared_manifests(verified: str) -> None:
-    # Replay #5892. The base chose every family despite run_full_e2e=false.
-    scope = PLAN.ci_path_policy.classify_target_scope(
-        ["Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml"]
-    )
-    assert scope.cross_shared
-    plan = PLAN.compute_ci_plan(
-        _inp(
-            mode="minimal",
-            event="pull_request",
-            owner_verified=verified,
-            rust_changed=True,
-            target_scope=scope,
-        )
-    )
-    assert not any(
-        (
-            plan.run_e2e_bootstrap,
-            plan.run_linux_gnu_e2e,
-            plan.run_linux_musl_e2e,
-            plan.run_windows_msvc_e2e,
-            plan.run_windows_gnu_e2e,
-            plan.run_macos_e2e,
-            plan.run_wheel_cross,
-            plan.run_pep517_smoke,
-            plan.run_smoke_gates,
-        )
-    )
-    assert plan.run_lint is (verified != "true")
-    assert plan.run_build_linux_x64 is (verified != "true")
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
@@ -1533,6 +1514,10 @@ def test_full_mode_clean_room_enables_all_target_flags_and_disables_all_skips(
             target_scope=scope,
         )
     )
+    assert plan.run_macos_recovery_replay is False
+    assert plan.run_build_linux_x64_serial is True
+    assert plan.run_build_linux_x64_mq is False
+    assert plan.run_test_tier is True
     assert plan.run_full_e2e is True
     assert plan.run_e2e_bootstrap is True
     assert plan.run_linux_gnu_e2e is True
@@ -1558,7 +1543,7 @@ def test_compute_required_job_plan_includes_active_target_family_jobs() -> None:
         adapter=adapter,
         full_required_jobs=frozenset(),
         mode=PLAN.CiModeKind.MINIMAL,
-        event=PLAN.CiEventKind.PULL_REQUEST,
+        event=PLAN.CiEventKind.WORKFLOW_DISPATCH,
         docs_only=False,
         skip_lint=False,
         run_build_linux_x64=True,
@@ -1614,6 +1599,8 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
             [
                 "--mode",
                 "minimal",
+                "--tests-verified",
+                "true",
                 "--owner-verified",
                 "true",
                 "--event-name",
@@ -1639,6 +1626,9 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_with["skip_python_tests"] is True
     assert plan_with["skip_attested_lint"] is True
     assert plan_with["skip_lint"] is True
+    assert plan_with["run_lint"] is False
+    assert plan_with["run_lint_docs"] is False
+    assert plan_with["expected_lint_result"] == "never"
 
     out_without = tmp_path / "without_classifier.out"
     monkeypatch.delattr(PLAN.ci_path_policy, "classify_target_scope", raising=False)
@@ -1675,3 +1665,260 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_without["run_linux_gnu_e2e"] is False
     assert plan_without["run_e2e_bootstrap"] is False
     assert plan_without["skip_lint"] is True
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        PLAN.TargetScopePlan(),
+        PLAN.TargetScopePlan(cross_shared=True),
+        PLAN.TargetScopePlan(linux_gnu=True),
+        PLAN.TargetScopePlan(linux_musl=True),
+        PLAN.TargetScopePlan(windows_msvc=True),
+        PLAN.TargetScopePlan(windows_gnu=True),
+        PLAN.TargetScopePlan(macos=True),
+        PLAN.TargetScopePlan(packaging_wheels=True),
+        PLAN.TargetScopePlan(pep517=True),
+        PLAN.TargetScopePlan(smoke_gates=True),
+    ],
+)
+def test_attest_no_hosted_lint_matrix_across_modes_and_target_families(
+    mode: str, scope: object
+) -> None:
+    """Attested writer PRs skip hosted lint and target builds together."""
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="pull_request",
+            owner_verified="true",
+            is_external_pr=False,
+            is_draft_pr=False,
+            docs_only=False,
+            rust_changed=True,
+            target_scope=scope,
+        )
+    )
+    assert plan.skip_lint is True, (mode, scope)
+    assert plan.run_lint is False, (mode, scope)
+    assert plan.run_lint_docs is False, (mode, scope)
+    assert plan.run_lint_full_steps is False, (mode, scope)
+
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset(),
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.CiEventKind.PULL_REQUEST,
+        docs_only=plan.effective_docs_only,
+        raw_docs_only=plan.docs_only,
+        skip_lint=plan.skip_lint,
+        run_build_linux_x64=plan.run_build_linux_x64,
+        owner_unattested=plan.owner_unattested,
+        draft_skip=plan.draft_skip,
+        run_e2e_bootstrap=plan.run_e2e_bootstrap,
+        run_linux_gnu_e2e=plan.run_linux_gnu_e2e,
+        run_linux_musl_e2e=plan.run_linux_musl_e2e,
+        run_windows_msvc_e2e=plan.run_windows_msvc_e2e,
+        run_windows_gnu_e2e=plan.run_windows_gnu_e2e,
+        run_macos_e2e=plan.run_macos_e2e,
+        run_wheel_cross=plan.run_wheel_cross,
+        run_pep517_smoke=plan.run_pep517_smoke,
+        run_smoke_gates=plan.run_smoke_gates,
+    )
+    assert req.divergences == (), req.divergences
+    assert req.skip_lint is True
+    assert "lint" not in req.required_jobs
+    assert "lint-docs" not in req.required_jobs
+    assert "lint" in req.intentionally_skipped_jobs
+    assert req.expected_lint_result is plan.expected_lint_result
+
+    _assert_no_builds(plan)
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+    assert not req.required_jobs & (
+        {"build-linux-x64", "build-linux-x64-mq"}
+        | adapter.test_jobs
+        | PLAN.LINUX_GNU_E2E_JOBS
+        | PLAN.LINUX_MUSL_E2E_JOBS
+        | PLAN.WINDOWS_MSVC_E2E_JOBS
+        | PLAN.WINDOWS_GNU_E2E_JOBS
+        | PLAN.MACOS_E2E_JOBS
+        | PLAN.WHEEL_CROSS_JOBS
+        | PLAN.PEP517_SMOKE_JOBS
+        | PLAN.SMOKE_GATE_JOBS
+        | PLAN.E2E_PLATFORM_POLICY_JOBS
+    )
+
+
+def test_attest_no_hosted_lint_ci_yml_dag_never_skips_stage3_when_lint_skipped() -> (
+    None
+):
+    """ATTEST-NO-HOSTED-LINT: prove in `.github/workflows/ci.yml` that
+    `lint-pool` and `lint` both consume only `plan.run_lint`, and that
+    `lint` is NOT a transitive ancestor of `build-linux-x64` or any Stage-3
+    job so `lint.result == 'skipped'` never poisons Stage-3 scheduling."""
+    import yaml
+
+    doc = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    jobs = doc["jobs"]
+    expected_lint_gate = "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}"
+    assert jobs["lint-pool"]["if"] == expected_lint_gate
+    assert jobs["lint"]["if"] == expected_lint_gate
+
+    def _ancestors(job_id: str) -> set[str]:
+        seen: set[str] = set()
+        raw_needs = jobs[job_id].get("needs", [])
+        stack = [raw_needs] if isinstance(raw_needs, str) else list(raw_needs)
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            nxt = jobs[cur].get("needs", [])
+            stack.extend([nxt] if isinstance(nxt, str) else list(nxt))
+        return seen
+
+    stage3_and_host = (
+        {"build-linux-x64", "build-linux-x64-mq"}
+        | PLAN.LINUX_GNU_E2E_JOBS
+        | PLAN.LINUX_MUSL_E2E_JOBS
+        | PLAN.WINDOWS_MSVC_E2E_JOBS
+        | PLAN.WINDOWS_GNU_E2E_JOBS
+        | PLAN.MACOS_E2E_JOBS
+        | PLAN.WHEEL_CROSS_JOBS
+        | PLAN.PEP517_SMOKE_JOBS
+        | PLAN.SMOKE_GATE_JOBS
+        | PLAN.E2E_PLATFORM_POLICY_JOBS
+        | {"e2e-linux-x64", "reld-dogfood-proof-linux", "reld-live-fetch-windows-x64"}
+    )
+    for jid in sorted(stage3_and_host):
+        anc = _ancestors(jid)
+        assert "lint" not in anc, f"{jid} must not transitively need lint: {anc}"
+        assert "lint-pool" not in anc, (
+            f"{jid} must not transitively need lint-pool: {anc}"
+        )
+
+
+def _assert_no_builds(plan) -> None:
+    assert plan.run_lint_full_steps is plan.run_lint
+    if plan.run_lint:
+        assert plan.rust_lint_scope is PLAN.RustLintScope.FULL_CROSS
+    assert not plan.run_build_linux_x64
+    assert not plan.run_build_linux_x64_mq
+    assert not plan.run_build_linux_x64_serial
+    _assert_no_cross_or_smoke_jobs(plan)
+
+
+def _assert_no_cross_or_smoke_jobs(plan) -> None:
+    assert not plan.run_test_tier
+    assert not plan.run_macos_recovery_replay
+    assert not plan.run_full_e2e
+    assert not plan.run_e2e_bootstrap
+    assert not plan.run_linux_gnu_e2e
+    assert not plan.run_linux_musl_e2e
+    assert not plan.run_windows_msvc_e2e
+    assert not plan.run_windows_gnu_e2e
+    assert not plan.run_macos_e2e
+    assert not plan.run_wheel_cross
+    assert not plan.run_pep517_smoke
+    assert not plan.run_smoke_gates
+    assert plan.selector_domains == ""
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+@pytest.mark.parametrize("mode", ["minimal", "test", "full"])
+@pytest.mark.parametrize("external", [False, True])
+def test_pr_and_push_never_schedule_builds_even_with_all_targets(
+    event: str, mode: str, external: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            event=event,
+            mode=mode,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            is_external_pr=external and event == "pull_request",
+            owner_verified="false",
+            target_scope=PLAN.TargetScopePlan(
+                linux_gnu=True,
+                linux_musl=True,
+                cross_shared=True,
+                packaging_wheels=True,
+                pep517=True,
+                smoke_gates=True,
+                selector_domains=("sysroot",),
+            ),
+        )
+    )
+    _assert_no_builds(plan)
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test", "full"])
+@pytest.mark.parametrize("gate_skip_lint", [False, True])
+@pytest.mark.parametrize("docs_only", [False, True])
+@pytest.mark.parametrize("rust_changed", [False, True])
+def test_queue_always_tests_python_and_only_builds_linux_x64(
+    mode: str, gate_skip_lint: bool, docs_only: bool, rust_changed: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event="merge_group",
+            gate_skip_lint=gate_skip_lint,
+            docs_only=docs_only,
+            rust_changed=rust_changed,
+            target_scope=PLAN.TargetScopePlan(
+                cross_shared=True,
+                packaging_wheels=True,
+                pep517=True,
+                smoke_gates=True,
+                selector_domains=("sysroot",),
+            ),
+        )
+    )
+    assert plan.run_build_linux_x64
+    assert plan.run_build_linux_x64_mq
+    assert not plan.run_build_linux_x64_serial
+    assert not plan.skip_python_tests
+    assert plan.skip_lint is (gate_skip_lint and mode == "minimal")
+    if plan.run_lint:
+        assert plan.rust_lint_scope is PLAN.RustLintScope.HOST_ONLY
+    _assert_no_cross_or_smoke_jobs(plan)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("tests_verified", [False, True])
+def test_python_job_requires_separate_exact_test_proof(
+    event: str, tests_verified: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(event=event, owner_verified="true", tests_verified=tests_verified)
+    )
+    assert not plan.run_lint
+    assert plan.skip_python_job is tests_verified
+    assert plan.skip_python_tests is tests_verified
+    assert plan.skip_sdist is tests_verified
+    assert plan.run_build_linux_x64_mq is (event == "merge_group")
+
+
+@pytest.mark.parametrize("pool", [False, True])
+@pytest.mark.parametrize("lease", [False, True])
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("attested", [False, True])
+def test_lint_routing_requires_hosted_work_and_eligible_policy(
+    pool: bool, lease: bool, external: bool, attested: bool
+) -> None:
+    from dataclasses import replace
+
+    request = _inp(
+        owner_verified="true" if attested else "false", is_external_pr=external
+    )
+    plan = PLAN.compute_ci_plan(
+        replace(request, lint_pool_eligible=pool, lint_lease_eligible=lease)
+    )
+    assert plan.allow_lint_pool is (pool and not external and not attested)
+    assert plan.run_lint_lease is (plan.allow_lint_pool and lease)

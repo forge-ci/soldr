@@ -29,6 +29,7 @@ and ``.github/scripts/*.sh``:
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -49,6 +50,7 @@ REPO_ROOT = _SCRIPTS_DIR.parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))  # pyright: ignore[reportSysPathMutation]
 
+from _script_loader import load_script_module  # noqa: E402
 from _yaml_shell_scan import (  # noqa: E402  # pylint: disable=wrong-import-position
     NumberedLine,
     ShellHit,
@@ -56,6 +58,7 @@ from _yaml_shell_scan import (  # noqa: E402  # pylint: disable=wrong-import-pos
     YamlRunBlock,
     YamlRunSurface,
     extract_yaml_run_blocks,
+    join_continuations,
     scan_shell_lines,
     scan_shell_source,
     scan_yaml_source,
@@ -305,13 +308,82 @@ def _append_ratchet_failures(
                 failures.append(f"  detail: {item.format_line()}")
 
 
+SHELL_OUTPUT_COMMANDS = frozenset({"echo", "printf"})
+REPLAY_SUBCOMMAND = "replay-nextest"
+REPLAY_COLORS = {
+    "CARGO_TERM_COLOR": "always",
+    "FORCE_COLOR": "1",
+    "CLICOLOR_FORCE": "1",
+    "PY_COLORS": "1",
+}
+
+
+def replay_color_failures(path: str, lines: Sequence[NumberedLine]) -> list[str]:
+    """Check the actual execution command, ignoring list probes, echoes and comments."""
+    failures: list[str] = []
+    for line in join_continuations(lines):
+        if REPLAY_SUBCOMMAND not in line.text:
+            continue
+        try:
+            argv = shlex.split(line.text.lstrip().removeprefix("("))
+        except ValueError as exc:
+            failures.append(f"{path}:{line.lineno} cannot parse replay command ({exc})")
+            continue
+        if REPLAY_SUBCOMMAND not in argv or not any(
+            argv[i : i + 3] == ["--", "nextest", "run"] for i in range(len(argv))
+        ):
+            continue
+        env: dict[str, str] = {}
+        command = ""
+        for arg in argv:
+            key, sep, value = arg.partition("=")
+            if not sep:
+                command = arg
+                break
+            env[key] = value
+        if command in SHELL_OUTPUT_COMMANDS:
+            continue
+        for key, value in REPLAY_COLORS.items():
+            if env.get(key) != value:
+                failures.append(
+                    f"{path}:{line.lineno} [native-test-color] prefix the nextest replay with {key}={value}"
+                )
+    return failures
+
+
+def check_replay_colors(root: Path) -> list[str]:
+    failures: list[str] = []
+    for path in sorted((root / ".github/workflows").glob("*.y*ml")):
+        source = path.read_text(encoding="utf-8")
+        if REPLAY_SUBCOMMAND not in source:
+            continue
+        for block in extract_yaml_run_blocks(source):
+            failures.extend(
+                replay_color_failures(path.relative_to(root).as_posix(), block.lines)
+            )
+    # Recovery boots a single generated guest script, outside the host environment.
+    if root.resolve() == REPO_ROOT:
+        recovery = load_script_module(root / "ci/macos_recovery_run.py")
+        guest: str = recovery.build_guest_script()
+        failures.extend(
+            replay_color_failures(
+                "ci/macos_recovery_run.py (guest script)",
+                tuple(
+                    NumberedLine(i, line)
+                    for i, line in enumerate(guest.splitlines(), 1)
+                ),
+            )
+        )
+    return failures
+
+
 def check_repository(
     root: Path = REPO_ROOT,
     *,
     gh_baseline: dict[str, int] | None = None,
     git_baseline: dict[str, int] | None = None,
 ) -> tuple[str, ...]:
-    """Run all WSH-001..WSH-005 checks and return formatted failure lines."""
+    """Check shell launch policy and color propagation for native test replays."""
     violations = scan_repository(root)
     zero_rules = frozenset({GuardRule.WSH_001, GuardRule.WSH_002, GuardRule.WSH_003})
     failures: list[str] = [
@@ -331,6 +403,7 @@ def check_repository(
         violations,
         RAW_GIT_BASELINE if git_baseline is None else git_baseline,
     )
+    failures.extend(check_replay_colors(root))
     return tuple(failures)
 
 
@@ -354,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
             v.path for v in violations if v.rule is GuardRule.WSH_005
         )
         print(f"WSH-005 raw git by file: {dict(sorted(git_by_file.items()))}")
+        for failure in check_replay_colors(args.root):
+            print(failure)
         return 0
 
     failures = check_repository(args.root)
@@ -367,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     git_total = sum(RAW_GIT_BASELINE.values())
     print(
         f"workflow-shell-tool-guard: ok "
-        f"(WSH-001/002/003=0/0/0, WSH-004 gh={gh_total}, WSH-005 git={git_total})"
+        f"(native-test-color=0, WSH-001/002/003=0/0/0, WSH-004 gh={gh_total}, WSH-005 git={git_total})"
     )
     return 0
 

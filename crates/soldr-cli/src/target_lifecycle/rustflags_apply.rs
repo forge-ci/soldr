@@ -66,19 +66,20 @@ pub(super) fn cargo_config_rustflags_for_target(
     start_dir: &std::path::Path,
     target_triple: &str,
 ) -> Option<RustFlags> {
-    let user_home = crate::core::user_home_dir()
+    let user_home = crate::core::NormalizedPath::user_home_dir()
         .ok()
-        .map(|home| std::fs::canonicalize(&home).unwrap_or(home));
-    let current = std::fs::canonicalize(start_dir).unwrap_or_else(|_| start_dir.to_path_buf());
-    for dir in current.ancestors() {
+        .map(|home| crate::core::NormalizedPath::canonicalize_or_new(home.as_path()));
+    let current = crate::core::NormalizedPath::canonicalize_or_new(start_dir);
+    for dir in current.as_path().ancestors() {
         if user_home
-            .as_deref()
-            .is_some_and(|home| home.starts_with(dir))
+            .as_ref()
+            .is_some_and(|home| home.as_path().starts_with(dir))
         {
             break;
         }
+        let dir_norm = crate::core::NormalizedPath::new(dir);
         for relative in [".cargo/config.toml", ".cargo/config"] {
-            let Ok(contents) = std::fs::read_to_string(dir.join(relative)) else {
+            let Ok(contents) = std::fs::read_to_string(dir_norm.join(relative).as_path()) else {
                 continue;
             };
             let Ok(value) = toml::from_str::<toml::Value>(&contents) else {

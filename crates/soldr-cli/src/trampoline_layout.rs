@@ -105,6 +105,10 @@ pub(crate) fn find_nearest_manifest() -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn find_nearest_manifest_normalized() -> Option<crate::core::NormalizedPath> {
+    find_nearest_manifest().map(crate::core::NormalizedPath::from)
+}
+
 /// Resolve the `[bin]` name to build for unambiguous cases: explicit
 /// `--bin <NAME>`, a manifest default, or a single binary. Returns `Ok(None)`
 /// when ambiguity forces fall-through.

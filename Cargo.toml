@@ -67,6 +67,15 @@ targets = [
 # this key.
 dylint_targets = ["lib", "bins"]
 
+# Run workflow and compiler-cache checks on plain soldr lint as well as ./push.
+[[workspace.metadata.soldr.lint.check]]
+name = "workflow-tools"
+run = ["uv", "run", "--no-project", "--python", "3.13", "python", ".github/scripts/workflow_shell_tool_guard.py"]
+
+[[workspace.metadata.soldr.lint.check]]
+name = "cache-bypass"
+run = ["uv", "run", "--no-project", "--python", "3.13", "python", ".github/scripts/no_cache_ratchet.py"]
+
 [workspace.metadata.soldr.cargo]
 # soldr#4195 / soldr#5472: keep clippy, dylint, and nextest-compile on one
 # canonical workspace selection so every stage shares Cargo fingerprints and
@@ -86,6 +95,11 @@ unify = "auto"
 [workspace.metadata.soldr.cargo.alternates.cli-binary]
 packages = ["soldr-cli"]
 dev-targets = false
+
+# The setup action smoke validates the staged CLI against its own test binaries.
+[workspace.metadata.soldr.cargo.alternates.cli-tests]
+packages = ["soldr-cli"]
+dev-targets = true
 
 # soldr#5574: headless Linux x64 CI (`soldr ci-test --no-default-features
 # --exclude soldr-ui`) skips the desktop UI stack (soldr#5475) and shares one

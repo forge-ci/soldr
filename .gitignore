@@ -215,3 +215,6 @@ act-run-*.log
 # are commit-message trailers and measurements belong in Actions artifacts or a
 # side branch, so nothing written here is repository content.
 /ci/fleet-evidence/
+
+# Isolated setup action smoke compiler store
+/.soldr-dogfood/

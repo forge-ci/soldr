@@ -73,6 +73,12 @@ pub(crate) fn existing_filesystem_probe_path(path: &std::path::Path) -> std::pat
     }
 }
 
+pub(crate) fn existing_filesystem_probe_path_normalized(
+    path: &std::path::Path,
+) -> crate::core::NormalizedPath {
+    crate::core::NormalizedPath::from(existing_filesystem_probe_path(path))
+}
+
 pub(super) fn cargo_disk_space_probe_path(args: &[String]) -> std::path::PathBuf {
     if let Some(target_dir) = soldr_core::cargo_args::CargoInvocation::parse(args).target_dir {
         return absolutize_path(target_dir);

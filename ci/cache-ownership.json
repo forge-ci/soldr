@@ -37,6 +37,7 @@
     },
     "pinned-immutable-download": {
       "ci_toml_families": [
+        "target-archives",
         "rustup",
         "xwin",
         "apple-sdk",
@@ -47,6 +48,7 @@
       "evict": "newest-per-lineage",
       "evict_rationale": "Pinned, sha-verified downloads any job can re-fetch. The newest entry of each lineage (the key with digit runs normalized, e.g. soldr-mini-v2-linux-x64-glibc-v<ver>) is what current jobs restore and is never evicted; older versions of the same download are evicted least-recently-used first until the family fits (zackees/ci.yml#6).",
       "entries": [
+        "target-run-rust-archives",
         "bootstrap-e2e-rustup-toolchain",
         "build-and-test-rustup-toolchain",
         "cross-build-xwin-sdk",
@@ -207,6 +209,14 @@
       "mechanism": "actions/cache",
       "tier": "attestation-evidence",
       "rationale": "One sub-KiB JSON per run listing the verdict keys that run recorded; restored by prefix by a later job to rekey and hydrate exactly those verdicts. Run-id keyed, so it churns per run and is never a build product."
+    },
+    {
+      "id": "target-run-rust-archives",
+      "workflow": "_ci-target-run.yml",
+      "step": "Restore verified Rust component downloads",
+      "mechanism": "actions/cache",
+      "tier": "pinned-immutable-download",
+      "rationale": "The three hosted native target/component variants reuse only checksum-verified Rust distribution archives (#4854). No manifests, installed toolchains, fixtures or linked tests enter this cache."
     },
     {
       "id": "bootstrap-e2e-rustup-toolchain",

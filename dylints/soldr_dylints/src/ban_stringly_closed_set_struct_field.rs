@@ -79,12 +79,6 @@ const LEGACY_BARE_FIELD_ALLOWLIST: &[(&str, &str, &str)] = &[
         "TimingUnit",
         "outcome",
     ),
-    // #5753 Item #1 / #5698 — target lifecycle
-    (
-        "crates/soldr-cli/src/target_lifecycle.rs",
-        "PlatformPlan",
-        "kind",
-    ),
     // #5753 Item #3 — daemon / broker deadlines
     ("crates/soldr-cli/src/broker_deadlines.rs", "Cause", "kind"),
     // #5753 Item #5 / #6 / #12 — target triples & catalogue/wheel surfaces

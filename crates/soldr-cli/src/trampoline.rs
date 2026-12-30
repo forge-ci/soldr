@@ -630,7 +630,8 @@ fn trailing_user_args(args: &[String]) -> Vec<String> {
 #[path = "trampoline_layout.rs"]
 mod layout;
 pub(crate) use layout::{
-    compute_layout, effective_target_triple, find_nearest_manifest, resolve_bin_name,
+    compute_layout, effective_target_triple, find_nearest_manifest,
+    find_nearest_manifest_normalized, resolve_bin_name,
 };
 
 // ---------------------------------------------------------------------------

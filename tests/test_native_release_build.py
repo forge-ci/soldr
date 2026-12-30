@@ -103,7 +103,8 @@ def test_matrix_build_uses_the_blessed_build_surface(monkeypatch) -> None:
     )
     build = [c for c in commands if "build" in c and "clean" not in c]
     assert len(build) == 1
-    assert build[0][1:4] == ["--no-cache", "build", "--release"]
+    assert build[0][1:3] == ["build", "--release"]
+    assert "--no-cache" not in build[0]
     assert "rustup" not in build[0]
     # `--locked` is deliberately absent here; adding it is a behavior change.
     assert "--locked" not in build[0]
@@ -196,12 +197,13 @@ def test_the_workflow_invokes_matrix_binary_and_keeps_the_profile_env() -> None:
     )
 
 
-def test_release_matrix_build_keeps_no_cache(monkeypatch) -> None:
+def test_release_matrix_build_uses_managed_cache(monkeypatch) -> None:
     commands = _record_matrix_build(
         monkeypatch, "x86_64-unknown-linux-gnu", github_env=None
     )
     build = [c for c in commands if "build" in c and "clean" not in c]
-    assert build[0][1:4] == ["--no-cache", "build", "--release"]
+    assert build[0][1:3] == ["build", "--release"]
+    assert "--no-cache" not in build[0]
 
 
 def test_dev_build_is_cached_and_is_main_cis_driver_build(monkeypatch) -> None:

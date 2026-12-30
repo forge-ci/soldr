@@ -47,11 +47,13 @@ from .async_docker_manifest import (
     DockerExecRequest,
     DockerImageInspectRequest,
     DockerImageListRequest,
+    DockerImagePullRequest,
     DockerImageRemoveRequest,
     DockerInfoRequest,
     DockerInspectRequest,
     DockerLabel,
     DockerLogsRequest,
+    DockerPlatform,
     DockerPsRequest,
     DockerRemoveRequest,
     DockerRunRequest,
@@ -94,6 +96,7 @@ def _check_outcome(
     *,
     stderr_tail: bytes = b"",
     check_exit: bool = False,
+    include_timeout_progress: bool = False,
 ) -> int:
     match outcome.reason:
         case TerminationReason.COMPLETED:
@@ -114,10 +117,16 @@ def _check_outcome(
                 )
             return rc
         case TerminationReason.TIMED_OUT:
+            detail = "docker command timed out"
+            if include_timeout_progress:
+                progress = (outcome.stderr or outcome.stdout)[-1024:].decode(
+                    "utf-8", errors="replace"
+                )
+                detail += f" after {plan.policy.deadline_secs:g}s: {progress.strip()}"
             raise AsyncDockerError(
                 AsyncDockerErrorKind.TIMEOUT,
                 plan.operation,
-                "docker command timed out",
+                detail,
                 partial=outcome.partial,
                 extra_secrets=plan.extra_secrets,
             )
@@ -280,7 +289,12 @@ class AsyncDockerClient:
             cwd=cwd,
         )
         outcome = await self._transport(plan)
-        rc = _check_outcome(plan, outcome, check_exit=check)
+        rc = _check_outcome(
+            plan,
+            outcome,
+            check_exit=check,
+            include_timeout_progress=isinstance(request, DockerImagePullRequest),
+        )
         return DockerCommandResult(
             returncode=rc,
             stdout=outcome.stdout.decode("utf-8", errors="replace"),
@@ -366,6 +380,19 @@ class AsyncDockerClient:
         if stdout_path is not None:
             return parse_image_inspect(stdout_path.read_text(encoding="utf-8"))
         return parse_image_inspect(res.stdout)
+
+    async def image_pull(
+        self,
+        image: ImageRef,
+        *,
+        platform: DockerPlatform,
+        deadline_secs: float,
+    ) -> DockerCommandResult:
+        return await self._execute(
+            DockerImagePullRequest(image=image, platform=platform),
+            deadline_secs=deadline_secs,
+            check=True,
+        )
 
     async def image_list(
         self,

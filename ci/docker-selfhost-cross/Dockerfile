@@ -48,13 +48,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         g++ \
         cmake \
         make \
+        python3-venv \
         pkg-config \
         git \
     && rm -rf /var/lib/apt/lists/*
 
+# Bootstrap only the published driver in the disposable image.
+RUN python3 -m venv /opt/soldr-bootstrap && /opt/soldr-bootstrap/bin/pip install --upgrade soldr
 ENV CARGO_HOME=/root/.cargo \
     RUSTUP_HOME=/root/.rustup \
-    PATH=/root/.cargo/bin:$PATH
+    PATH=/opt/soldr-bootstrap/bin:/root/.cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal \
  && rustup target add \
         x86_64-unknown-linux-gnu \
@@ -65,7 +68,7 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --
         aarch64-apple-darwin \
         x86_64-pc-windows-msvc \
         aarch64-pc-windows-msvc \
- && rustc --version
+ && soldr rustc --version
 
 COPY ci/docker-selfhost-cross/run.sh /opt/run.sh
 RUN chmod +x /opt/run.sh

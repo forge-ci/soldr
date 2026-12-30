@@ -52,7 +52,7 @@ def main() -> int:
             parser.error(f"--soldr command not found on PATH: {args.soldr}")
     else:
         soldr = str(soldr_arg.resolve())
-    command = [str(soldr), "--no-cache", "build", "--target", args.target]
+    command = [str(soldr), "build", "--target", args.target]
     print(f"$ {' '.join(command)}  (cwd={fixture})", flush=True)
     result = subprocess.run(command, cwd=fixture, check=False)
     if result.returncode:

@@ -86,7 +86,7 @@ jobs:
         if: ${{ inputs.check-pr-python }}
         with:
           repository: forge-ci/ci.yml
-          ref: 67cde9f3d0ad120b6a2dc6f191821225577aee84
+          ref: 9386559e4b302462bb32e74893df368889c518bf
           path: .ci-lint
           sparse-checkout: ci_lint
           persist-credentials: false

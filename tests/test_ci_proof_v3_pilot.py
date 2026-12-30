@@ -940,3 +940,113 @@ def test_diff_domains_helper_is_pure_sorted_and_fail_closed(
         "rust_ui",
         "wheel_packaging",
     )
+
+
+@pytest.mark.parametrize("merge_method", [True, False])
+def test_exact_writer_queue_proofs_and_guard_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_method: bool
+) -> None:
+    trust = pytest.importorskip("ci_lint.gate_trust")
+    mode = load_script_module(".github/scripts/ci_mode.py", "ci_mode")
+    jobs = load_script_module(
+        ".github/scripts/verified_job_proofs.py", "soldr_job_proofs"
+    )
+    pilot = _load_pilot(monkeypatch)
+    sample = _init_pilot_repo(tmp_path)
+    repo, base = sample.root, sample.base
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    guard = """def checks():
+    lint = [Check("Verify PyPI sdist packaging", (*script("build_release_sdist.py", "--with", "maturin"), "check"), Lane.GUARDS, launches_soldr=True)]
+    return lint
+"""
+    start = _commit_files(
+        repo,
+        "ci surface edit",
+        {
+            "ci/local_gate.py": guard,
+            ".github/scripts/build_release_sdist.py": "print('test')\n",
+            ".github/workflows/ci.yml": "name: changed\n",
+        },
+    )
+    lint_only = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+        secs=1,
+        head=start,
+        amend=True,
+        policy_rev=base,
+    ).head_sha
+    monkeypatch.setenv("GITHUB_REPOSITORY", "forge-ci/soldr")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    assert jobs.verify_jobs(repo, base, lint_only) == jobs.Coverage(True, False)
+    head = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE, pilot.SurfaceId.SOLDR_PYTHON_TESTS),
+        secs=2,
+        head=lint_only,
+        amend=True,
+        policy_rev=base,
+    ).head_sha
+    assert jobs.verify_jobs(repo, base, head) == jobs.Coverage(True, True)
+    # Mutating the checkout cannot substitute for the checked-in guard.
+    (repo / "ci/local_gate.py").write_text("raise RuntimeError()\n", encoding="utf-8")
+    assert jobs.verify_jobs(repo, base, head).tests
+    assert not jobs._sdist_guard(
+        "def checks():\n    return []\n" + guard.replace("def checks", "def dormant")
+    )
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    parents = ("-p", base, "-p", head) if merge_method else ("-p", base)
+    queue = _git(repo, "commit-tree", tree, *parents, "-m", "queue")
+    _git(repo, "checkout", "-q", "--detach", queue)
+    payload = tmp_path / "event.json"
+    payload.write_text(
+        json.dumps(
+            {
+                "merge_group": {
+                    "base_sha": base,
+                    "head_sha": queue,
+                    "head_ref": f"refs/heads/gh-readonly-queue/main/pr-42-{base}",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(payload))
+    monkeypatch.setenv("GITHUB_TOKEN", "test")
+
+    def current(*_args: object) -> object:
+        return {
+            "pull_request": {
+                "head": {"sha": head, "repo": {"full_name": "forge-ci/soldr"}},
+                "base": {"ref": "main", "repo": {"full_name": "forge-ci/soldr"}},
+                "labels": [],
+            }
+        }
+
+    monkeypatch.setattr(mode, "lookup_current_pull_request", current)
+    monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "write")
+    monkeypatch.setattr(trust, "audit_sampled", lambda *_: False)
+
+    def verify(reason: str = "surface-changed") -> object:
+        return jobs.verify_jobs(repo, base, queue, trust_reason=reason)
+
+    assert verify() == jobs.Coverage(True, True)
+    assert verify("trusted") == jobs.Coverage(True, True)
+    for why in (
+        "audit-sample",
+        "queue-unreadable",
+        "compositional-queue-trust",
+        "full-label",
+        "",
+    ):
+        assert verify(why) == jobs.Coverage()
+    monkeypatch.setattr(trust, "audit_sampled", lambda *_: True)
+    assert verify() == jobs.Coverage()
+    monkeypatch.setattr(trust, "audit_sampled", lambda *_: False)
+    monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "read")
+    assert verify() == jobs.Coverage()
+    monkeypatch.setattr(mode, "lookup_author_permission", lambda *_: "write")
+    # A newer PR with a different tree cannot lend receipts to an old queue job.
+    head = base
+    assert verify() == jobs.Coverage()

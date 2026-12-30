@@ -2,7 +2,7 @@
 # In-container entrypoint for the self-hosting cross-compile proof.
 #
 # 1. Build the seed soldr driver for the native linux-x86_64 host with
-#    bare cargo (the one allowed bootstrap — no soldr exists yet).
+#    the published Soldr compiler cache.
 # 2. Assert the CROSS toolchain (clang / lld / llvm-ar) is NOT on PATH,
 #    so a successful cross build can only mean soldr provisioned it.
 # 3. `soldr build --release --target <T>` — must self-provision LLVM
@@ -17,11 +17,9 @@ echo "=================================================================="
 echo "soldr#1309 self-hosting cross proof — target: $target"
 echo "=================================================================="
 
-# ---- 1. seed soldr driver (bare cargo, native host) --------------------
-echo "::group::seed: cargo build -p soldr-cli (native x86_64-unknown-linux-gnu)"
-# RUSTC_WRAPPER unset: the seed is the thing that will engage caching for
-# everything downstream — no chicken-and-egg.
-RUSTC_WRAPPER="" cargo build --release \
+# ---- 1. seed soldr driver (managed cache, native host) --------------------
+echo "::group::seed: soldr cargo build -p soldr-cli (native x86_64-unknown-linux-gnu)"
+soldr cargo build --release \
     --package soldr-cli --bin soldr \
     --target x86_64-unknown-linux-gnu
 seed_dir="$(pwd)/target/x86_64-unknown-linux-gnu/release"

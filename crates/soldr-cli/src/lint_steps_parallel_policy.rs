@@ -155,8 +155,8 @@ pub(super) fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Pa
     let cpu_count = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4);
-    let probe = cargo_front_door::existing_filesystem_probe_path(base_target_dir);
-    let available_disk_bytes = cargo_front_door::available_space(&probe).ok();
+    let probe = cargo_front_door::existing_filesystem_probe_path_normalized(base_target_dir);
+    let available_disk_bytes = cargo_front_door::available_space(probe.as_path()).ok();
     compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
         concurrency,
         cpu_count,

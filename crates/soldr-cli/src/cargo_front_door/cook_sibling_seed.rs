@@ -119,6 +119,19 @@ pub(super) struct UnitCandidate {
 /// Requires `workspace_root` to lie inside a listed worktree (never returning
 /// unrelated roots when `containing` is `None`) and deduplicates by canonical
 /// path (`ADV3-18`).
+pub async fn discover_sibling_worktrees_normalized(
+    workspace_root: &Path,
+) -> Result<Vec<crate::core::NormalizedPath>, SoldrError> {
+    discover_sibling_worktrees(workspace_root)
+        .await
+        .map(|paths| {
+            paths
+                .into_iter()
+                .map(crate::core::NormalizedPath::from)
+                .collect()
+        })
+}
+
 pub async fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>, SoldrError> {
     let git = crate::core::tools::git::Git::with_deadline(
         workspace_root,
@@ -496,6 +509,11 @@ fn resolve_sibling_paths(from_sibling: &Path) -> Result<(PathBuf, PathBuf), Sold
     }
 }
 
+pub(super) fn resolve_active_cargo_home_normalized(
+) -> Result<crate::core::NormalizedPath, SoldrError> {
+    resolve_active_cargo_home().map(crate::core::NormalizedPath::from)
+}
+
 pub(super) fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
     if let Some(raw) = crate::core::toolchain_homes::ToolchainEnv::from_process()
         .cargo_home
@@ -509,6 +527,14 @@ pub(super) fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
         .filter(|v| !v.is_empty())
         .map(|h| PathBuf::from(h).join(".cargo"))
         .ok_or_else(|| SoldrError::Other("cannot resolve CARGO_HOME (HOME unset)".into()))
+}
+
+pub(super) fn resolve_profile_dir_normalized(
+    target_root: &Path,
+    triple: Option<&str>,
+    profile: &ProfileDirName,
+) -> crate::core::NormalizedPath {
+    crate::core::NormalizedPath::from(resolve_profile_dir(target_root, triple, profile))
 }
 
 pub(super) fn resolve_profile_dir(

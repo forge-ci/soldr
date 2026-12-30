@@ -322,3 +322,10 @@ path = "junit-ci.xml"
 report-name = "soldr-ci"
 store-success-output = false
 store-failure-output = true
+
+# These probes must spawn and capture output before subsecond deadlines.
+# Reserve the Linux queue's 16 test slots without extending the deadlines.
+[[profile.ci.overrides]]
+platform = { target = 'cfg(target_os = "linux")' }
+filter = 'test(=probe_timeout_preserves_stderr_and_kills_descendants) + test(=core::tools::async_transport::tests::timeout_preserves_partial_output_and_reaps_child)'
+threads-required = 16

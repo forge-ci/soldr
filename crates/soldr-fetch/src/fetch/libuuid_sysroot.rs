@@ -53,6 +53,16 @@ pub async fn ensure_libuuid_sysroot(
     .await
 }
 
+/// Typed [`ensure_libuuid_sysroot`] returning a [`crate::core::NormalizedPath`].
+pub async fn ensure_libuuid_sysroot_normalized(
+    paths: &SoldrPaths,
+    target_triple: &str,
+) -> Result<crate::core::NormalizedPath, SoldrError> {
+    ensure_libuuid_sysroot(paths, target_triple)
+        .await
+        .map(crate::core::NormalizedPath::from)
+}
+
 /// Layer a materialized libuuid bundle at `root` onto the prepared GNU
 /// target environment `env`.
 ///

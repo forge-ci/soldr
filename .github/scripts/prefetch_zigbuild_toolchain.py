@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch verified cargo-zigbuild from the catalogue and stage Zig + cargo-zigbuild.
+"""Fetch the verified Zig cross-build tools from the catalogue and stage them.
 
 Replaces the inline ``python3 -c`` JSON parsing and raw ``tar -xaf`` block in
 ``.github/workflows/baseline-zero-deps.yml`` (soldr#5719, soldr#5511).

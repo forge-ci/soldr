@@ -11,7 +11,7 @@
 # `local-gate.toml`, and declaring both is a GATE-001 violation.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "forge-ci/ci.yml@67cde9f3d0ad120b6a2dc6f191821225577aee84"
+linter  = "forge-ci/ci.yml@9386559e4b302462bb32e74893df368889c518bf"
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Cross-compiled from a Linux host (soldr cross), executed on its own runner.
@@ -131,8 +131,10 @@ solo-tombstone = { prefix = "solo-tombstone-v1-", max = "1MB", evict = "lru" }
 #    longer than one job, so it is not a same-run artifact.
 verdict-manifest       = { prefix = "soldr-verdict-manifest-v1-",          max = "1MB",    evict = "lru" }
 
-# -- group pinned-immutable-download (janitor: newest-per-lineage), 1056 MiB.
+# -- group pinned-immutable-download (janitor: newest-per-lineage), 1611 MiB.
 rustup                 = { prefix = "rustup-",                             max = "240MB",  evict = "lru" }
+# Only checksum-verified component downloads, keyed by target and Rust pin.
+target-archives = { prefix = "target-archives-v1-", max = "185MB", evict = "lru", shapes = { windows-msvc = { max = "185MB" }, windows-gnu = { max = "185MB" }, macos-arm64 = { max = "185MB" } } }
 xwin                   = { prefix = "soldr-xwin-cache-", max = "140MB", evict = "lru", shapes = { x86-64 = { max = "140MB" }, aarch64 = { max = "140MB" } } }
 apple-sdk              = { prefix = "soldr-apple-sdk-", max = "60MB", evict = "lru", shapes = { x86-64 = { max = "60MB" }, aarch64 = { max = "60MB" } } }
 # Two writers (linux-x64 171.6 MB, windows-x64 155.0 MB live). `per = "os"`
@@ -161,7 +163,7 @@ cook                   = { via = "setup-soldr:cook", max = "655MB", min = "1MB",
 dylint-foundation      = { prefix = "dylint-foundation-",                  max = "600MB",  evict = "lru" }
 dylint-driver          = { prefix = "dylint-driver-",                      max = "8MB",    evict = "lru" }
 
-# -- group setup-soldr-action-stores (janitor: newest), 282 MiB.
+# -- group setup-soldr-action-stores (janitor: newest), 866 MiB.
 # `compile` has no live entries in the 2026-11-05 REST listing
 # (after merge-group run 41942905548); every setup-soldr caller sets
 # build-cache: false. Retain the 1 MiB minimum per historical writer; return 962 MiB
@@ -170,7 +172,9 @@ dylint-driver          = { prefix = "dylint-driver-",                      max =
 # enabling a writer: these allowances do not cover the former linked trees.
 compile                = { via = "setup-soldr:build-cache",   max = "1MB", lockfile = true, min = "1MB", evict = "lru", promote = "ancestor", shapes = { linux-x64 = { max = "1MB" }, windows-x64 = { max = "1MB" } } }
 registry               = { via = "setup-soldr:cargo-registry", max = "140MB", lockfile = true, per = "none", evict = "lru" }
-dogfood-zccache        = { prefix = "setup-soldr-dogfood-zccache-", max = "70MB", evict = "lru", shapes = { current = { max = "70MB" }, previous = { max = "70MB" } } }
+# The Linux smoke build alone wrote 2.6 GiB uncompressed on run 52659171899.
+# A local build plus Nextest compile compressed to 646 MiB. Reserve 724 MiB.
+dogfood-zccache        = { prefix = "setup-soldr-dogfood-zccache-", max = "724MB", evict = "lru" }
 
 # -- group experiment-lanes (janitor: lru, pooled across the group), 496 MiB.
 #    The cache is the subject under test in these workflows.
@@ -184,14 +188,14 @@ soldr-baseline         = { prefix = "soldr-baseline-",                     max =
 soldr-cook             = { prefix = "soldr-cook-",                         max = "32MB",   evict = "lru" }
 soldr-delta            = { prefix = "soldr-delta-",                        max = "16MB",   evict = "lru" }
 
-# -- group zccache-unit (janitor: newest), 3053 MiB. Merge-group run
+# -- group zccache-unit (janitor: newest), 2036 MiB. Merge-group run
 #    41942905548 (2026-11-05T00:39Z) measured 3 entries / 2.54 GiB against
 #    2091 MiB. The 2026-11-05 REST listing has two genuine main
-#    generations, 890.52 / 915.80 MiB: no foreign prefixes. Budget three
-#    generations at the larger measured size + ~11% headroom (3053 MiB).
-#    Fund the 962 MiB increase from compile's disabled writers above; keep
+#    generations, 890.52 / 915.80 MiB: no foreign prefixes. Budget two
+#    generations at the larger measured size + ~11% headroom (2036 MiB).
+#    Transfer the third generation to the setup action smoke build. Keep
 #    the repository ceiling unchanged. Older generations remain evictable.
-zccache-unit           = { prefix = "zccache-unit-", max = "1018MB", evict = "lru", shapes = { g1 = { max = "1018MB" }, g2 = { max = "1018MB" }, g3 = { max = "1017MB" } } }
+zccache-unit           = { prefix = "zccache-unit-", max = "1018MB", evict = "lru", shapes = { g1 = { max = "1018MB" }, g2 = { max = "1018MB" } } }
 
 # Ancestor promotion (CACHE-024, zackees/ci.yml#335). Standardizing on
 # setup-soldr's ancestor encoding -- shortest parent-edge distance from a live

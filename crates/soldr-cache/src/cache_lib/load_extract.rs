@@ -99,8 +99,23 @@ fn validate_load_inputs(opts: &LoadOptions<'_>) -> Result<()> {
 /// When [`LoadOptions::mtimes_only`] is `true`, only the manifest entry
 /// is consumed; any `cache/...` entry in the archive is rejected as a
 /// hard error (the producer should not have included one).
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
+    load_inner(
+        opts,
+        load_worker_count_override(),
+        #[cfg(test)]
+        None,
+    )
+}
+
+// Keep the process-wide override at the public boundary so fixtures can
+// exercise a specific pool size without mutating shared libtest state.
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+fn load_inner(
+    opts: &LoadOptions<'_>,
+    worker_override: Option<usize>,
+    #[cfg(test)] after_extract: Option<&extract_test_hooks::Hook>,
+) -> Result<LoadReport> {
     validate_load_inputs(opts)?;
     let start = std::time::Instant::now();
 
@@ -152,7 +167,7 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
     // otherwise rayon picks its default (num_cpus). The pool we build here
     // is also what the per-file extract workers run on, so this single
     // knob governs all load-time parallelism.
-    let effective_threads = load_worker_count_override().or(opts.threads);
+    let effective_threads = worker_override.or(opts.threads);
     let pool = Arc::new(build_pool(effective_threads)?);
     let extract_workers = pool.current_num_threads().max(1);
     // Holds the mtime-replay coordinator thread once we've parsed the manifest.
@@ -298,6 +313,8 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
                 Arc::clone(&extract_error),
                 Arc::clone(&cache_files_counter),
                 profile.as_ref().map(Arc::clone),
+                #[cfg(test)]
+                after_extract,
             )?);
         }
         let dispatch = extract_dispatch
@@ -497,6 +514,7 @@ impl ExtractDispatch {
         err_slot: Arc<Mutex<Option<SaveLoadError>>>,
         counter: Arc<AtomicU64>,
         profile: Option<Arc<ExtractProfile>>,
+        #[cfg(test)] after_extract: Option<&extract_test_hooks::Hook>,
     ) -> Result<Self> {
         let n_workers = n_workers.max(1);
         // Bounded queue. 64 = trade-off between (1) the driver getting
@@ -512,6 +530,8 @@ impl ExtractDispatch {
             let err_slot = Arc::clone(&err_slot);
             let counter = Arc::clone(&counter);
             let profile = profile.as_ref().map(Arc::clone);
+            #[cfg(test)]
+            let after_extract = after_extract.map(Arc::clone);
             let spawned = std::thread::Builder::new()
                 .name(format!("soldr-load-{worker_idx}"))
                 .spawn(move || {
@@ -549,6 +569,10 @@ impl ExtractDispatch {
                         }
                         if is_regular {
                             counter.fetch_add(1, Ordering::Relaxed);
+                            #[cfg(test)]
+                            if let Some(hook) = &after_extract {
+                                hook(&job.dest);
+                            }
                         }
                         if let (Some(prof), Some(t0)) = (profile.as_ref(), job_start) {
                             let us = t0.elapsed().as_micros() as u64;

@@ -3,12 +3,12 @@
 //! All `gdb` flags and `-ex` commands live strictly inside this manifest.
 //! `render` is pure and side-effect-free.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use crate::core::tools::ToolManifest;
-use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
+use crate::core::{ChildEnvPolicy, ManagedCommand, NormalizedPath, SoldrError};
 
 /// Validated specification for a non-interactive batch full backtrace across
 /// all threads of a live PID (`gdb --quiet --batch --nx ... -p <pid>`).
@@ -39,12 +39,12 @@ pub(super) enum GdbRequest {
 }
 
 pub(super) struct GdbManifest {
-    gdb_bin: PathBuf,
+    gdb_bin: NormalizedPath,
     deadline: Duration,
 }
 
 impl GdbManifest {
-    pub(super) fn new(gdb_bin: PathBuf, deadline: Duration) -> Self {
+    pub(super) fn new(gdb_bin: NormalizedPath, deadline: Duration) -> Self {
         Self { gdb_bin, deadline }
     }
 }
@@ -61,7 +61,8 @@ impl ToolManifest for GdbManifest {
     }
 
     fn render(&self, request: GdbRequest) -> Command {
-        let mut cmd = ManagedCommand::new(&self.gdb_bin, ChildEnvPolicy::Probe).into_command();
+        let mut cmd =
+            ManagedCommand::new(self.gdb_bin.as_path(), ChildEnvPolicy::Probe).into_command();
         match request {
             GdbRequest::BatchBacktraceAll(spec) => {
                 cmd.args([
@@ -111,7 +112,7 @@ mod tests {
     #[test]
     fn golden_render_batch_backtrace_all() {
         let manifest = GdbManifest::new(
-            PathBuf::from("/opt/debug tools/gdb"),
+            NormalizedPath::new("/opt/debug tools/gdb"),
             Duration::from_secs(12),
         );
         let spec = GdbBatchBacktraceSpec::new(7777).expect("valid pid");

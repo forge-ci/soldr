@@ -634,11 +634,24 @@ def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
     assert "Compiling noisy-crate" not in printed
 
 
-def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
+def test_merge_group_fallback_only_checks_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    assert (
+        GATE.main(["--lane", "lint", "--rust-lint-scope", "full_cross", "--list"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "soldr lint rust --check --host-only --only clippy --only dylint" in out
+    assert "--cross-dylint" not in out
+    assert "ci/push_rust_lint.py" not in out
+
+
+def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """GEN-043g: --rust-lint-scope forwards to ci/push_rust_lint.py and signed
+    """GEN-043g: hosted proof covers all targets even with a narrow hint and signed
     main lint prefers BASE_SHA (from CiPlan.diff_base_sha) before HEAD^."""
     base_sha = "c" * 40
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
@@ -647,7 +660,48 @@ def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
         GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
     )
     out = capsys.readouterr().out
-    assert (
-        f"ci/push_rust_lint.py --base-ref {base_sha} --rust-lint-scope host_only" in out
-    )
+    assert "soldr lint rust --check --cross-dylint --only clippy --only dylint" in out
+    assert "ci/push_rust_lint.py" not in out
     assert f"loc_ratchet.py --base-ref {base_sha}" in out
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_hosted_proof_follows_the_same_plan_as_driver_setup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], planned: bool
+) -> None:
+    for key in ("SOLDR_HOSTED_LINT_ATTESTATION", "SOLDR_SIGNED_MAIN_LINT"):
+        monkeypatch.delenv(key, raising=False)
+    assert (
+        GATE.main(
+            [
+                "--lane",
+                "lint",
+                "--rust-lint-scope",
+                "full_cross",
+                "--compile-proof",
+                str(planned).lower(),
+                "--list",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert ("--only clippy --only dylint" in out) is planned
+    assert ("soldr cargo fmt" in out) is planned
+
+
+@pytest.mark.parametrize("include_rust", [False, True])
+def test_sdist_runs_in_proof_and_python_fallback_not_hosted_lint(
+    include_rust: bool,
+) -> None:
+    available = GATE.checks()
+    guards = GATE._select_lane_checks(
+        available, GATE.Lane.GUARDS, include_rust=include_rust
+    )
+    packaging = [c for c in guards if c.name == GATE._SDIST_CHECK]
+    assert len(packaging) == 1
+    lint = GATE._select_lane_checks(
+        available, GATE.LaneSelector.LINT, include_rust=include_rust
+    )
+    assert packaging[0] not in lint
+    assert all(c in lint for c in guards if c not in packaging)

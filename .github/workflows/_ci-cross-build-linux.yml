@@ -46,6 +46,11 @@ on:
         description: |
           Optional commit SHA to checkout. Defaults to the workflow's
           implicit ref via actions/checkout default behavior.
+      bootstrap_receipt:
+        type: string
+        required: false
+        default: ''
+        description: Source driver transport, exact producer key, length and digest.
       bootstrap_artifact_name:
         type: string
         default: ""
@@ -152,40 +157,11 @@ jobs:
       # window can push a lane into the `cargo install zccache` fallback
       # (~700 s of source compile) — observed in run 28731872479.
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
-      # soldr#3138: the job-wide `CARGO_BUILD_JOBS: "1"` / `SOLDR_JOBS: "1"`
-      # that used to live here has moved to the two true-bootstrap steps that
-      # actually need it (the `RUSTC_WRAPPER: ""` steps below).
-      #
-      # The original reasoning (soldr#2453/#2781) was sound for its time: these
-      # lanes disable every build-cache layer, so an all-miss Stage C can have
-      # several memory-heavy rustc/clang children resident at once on a 4-vCPU
-      # runner, and the published zccache crate is a single enormous
-      # compilation unit. But these two variables size the *shared* ceiling
-      # that Cargo's producer queue and the embedded zccache admission gate
-      # both draw from, so pinning them at one serialized every small unit as
-      # well -- roughly 560 s of wrapped compile work in this lane (catalogue
-      # lifecycle 200 s, target clippy 185 s, nextest archive 115 s, cross-build
-      # 60 s) running one child at a time.
-      #
-      # What replaced it: since zccache 1.13.11 the embedded service grants
-      # amalgamation crates and measured heavy links *exclusive* admission
-      # (`crates/soldr-daemon/src/amalgamation.rs`), so the one huge unit still
-      # compiles alone while ordinary units run N-wide. That is strictly better
-      # than a global cap -- it protects the same unit without serializing the
-      # rest. The swap headroom below is the other half, and this workflow's
-      # own history already recorded which of the two actually closed the
-      # signal-kill: "Bounding CARGO_BUILD_JOBS/SOLDR_JOBS (above) narrowed but
-      # did not close the signal-kill; the swap headroom is the safety valve
-      # that does."
-      #
-      # Exclusive admission requires the wrapper. The two `RUSTC_WRAPPER: ""`
-      # bootstrap steps below run with no zccache at all, so the gate cannot
-      # engage there and they keep the cap explicitly.
-      # Keep the developer-facing profile default responsive while reducing
-      # LLVM worker fan-out for this memory-constrained CI-only build.
+      # Managed compiler admission also applies to the local GNU proof driver.
       CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout
+        id: bootstrap_checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
@@ -390,7 +366,7 @@ jobs:
       # and fans it out to every cross lane. Manual callers that omit
       # `bootstrap_artifact_name` retain the older blessed-lane fallback.
       - name: Download shared bootstrap soldr artifact
-        if: inputs.bootstrap_artifact_name != ''
+        if: inputs.bootstrap_artifact_name != '' && startsWith(inputs.bootstrap_receipt, 'github:')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.bootstrap_artifact_name }}
@@ -398,14 +374,14 @@ jobs:
 
       - name: Unpack shared bootstrap soldr artifact
         if: inputs.bootstrap_artifact_name != ''
+        timeout-minutes: 6
         shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          BOOTSTRAP_RECEIPT: ${{ inputs.bootstrap_receipt }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/ci_artifact_archive.py unpack \
-            --archive "$RUNNER_TEMP/soldr-bin/${{ inputs.bootstrap_artifact_name }}.tar.zst" \
-            --dest "$RUNNER_TEMP/soldr-bin" \
-            --if-exists \
-            --remove-archive
+          python3 .github/scripts/bootstrap_artifact.py --sha "${{ steps.bootstrap_checkout.outputs.commit }}" consume --receipt "$BOOTSTRAP_RECEIPT"
 
       # soldr#3456: the soldr built from this checkout must not share a
       # node-cache root with the setup-soldr daemon of another version.
@@ -430,19 +406,6 @@ jobs:
       - name: Bootstrap soldr for SDK / blessed-build prep
         if: steps.target_plan.outputs.need_local_bootstrap == 'true' && steps.bootstrap_cache.outputs.cache-hit != 'true'
         shell: bash
-        env:
-          # Keep the throwaway bootstrap uncached while still routing the
-          # Rust toolchain through soldr.
-          RUSTC_WRAPPER: ""
-          # soldr#3138: with no wrapper there is no embedded service, so the
-          # exclusive-admission gate that protects the amalgamated zccache
-          # unit everywhere else cannot engage here. Per-crate
-          # `codegen-units = 1` (see `[profile.ci-bootstrap.package.zccache]`,
-          # whose comment states this same reason) plus this cap are the only
-          # protection on this step. Scoped to the step rather than the job so
-          # the wrapped compiles in this lane are not serialized with it.
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
         run: |
           set -euo pipefail
           # soldr#1282 — --profile ci-bootstrap drops LTO + codegen-units=1
@@ -450,7 +413,7 @@ jobs:
           # binary keeps profile.release; this only affects the bootstrap
           # binary that lives inside the same lane and is deleted at
           # post-step cleanup.
-          soldr --no-cache cargo build --profile ci-bootstrap --package soldr-cli \
+          soldr cargo build --profile ci-bootstrap --package soldr-cli \
             --bin soldr \
             --target x86_64-unknown-linux-gnu
           mkdir -p "$RUNNER_TEMP/soldr-bin"
@@ -714,7 +677,7 @@ jobs:
             test "$(dd if="$binary" bs=1 count=2 2>/dev/null)" = "MZ"
           fi
 
-      # soldr#2996: main CI already builds a ci-bootstrap soldr from this same
+      # soldr#2996: main CI already builds a dev soldr from this same
       # SHA in `e2e-cross-bootstrap-soldr`, fans it out as an artifact, and
       # exports SOLDR_BINARY pointing at it -- so rebuilding it here produced a
       # byte-equivalent binary at ~87 s per GNU lane. ci.yml:606-610 added that
@@ -725,21 +688,35 @@ jobs:
       # Manual callers that omit `bootstrap_artifact_name` receive no artifact
       # and never reach the "Expose bootstrap soldr on PATH" step, so they
       # still build the proof driver locally.
+      - name: Restore trusted bootstrap compiler objects
+        id: compiler_seed
+        if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .soldr-dogfood/cache/zccache/daemon-state
+          key: setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build current Soldr GNU proof driver
         if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         shell: bash
         env:
-          RUSTC_WRAPPER: ""
-          # soldr#3138: same reason as the bootstrap step above --
-          # RUSTC_WRAPPER="" leaves no admission gate to rely on. Keep the cap
-          # here, not job-wide.
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/gnu-proof-driver-soldr
+          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           set -euo pipefail
-          soldr cargo build --profile ci-bootstrap \
-            --package soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
+          # Match the seed producer’s platform-default linker for this build only.
+          unset SOLDR_LINKER
+          mirror=()
+          if [[ -n "${FORGE_CARGO_MIRROR_CONFIG:-}" ]]; then
+            mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
+          fi
+          soldr cargo build --profile dev --package soldr-cli --bin soldr \
+            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
+          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
 
       # soldr#2236: prove the GNU lifecycle with a separate consumer, not
       # only Soldr's own dependency graph.  The script prepares the target,
@@ -751,10 +728,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The fanned-out bootstrap artifact is this SHA's ci-bootstrap soldr.
+          # The fanned-out bootstrap artifact is this SHA's dev soldr.
           # Manual callers without that artifact fall back to the copy the
           # step above builds in-tree.
-          proof_driver="${SOLDR_BINARY:-target/x86_64-unknown-linux-gnu/ci-bootstrap/soldr}"
+          proof_driver="${SOLDR_BINARY:-target/x86_64-unknown-linux-gnu/debug/soldr}"
           test -x "$proof_driver"
           python3 .github/scripts/gnu_linux_toolchain_e2e.py \
             --soldr "$proof_driver" \

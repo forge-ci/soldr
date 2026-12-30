@@ -115,7 +115,7 @@ impl Context {
 pub(super) fn metadata_command(cargo: &Path, args: &[String], cwd: &Path) -> std::process::Command {
     let selector = super::crates::metadata_selector(args);
     let manifest_path = selector.windows(2).find_map(|pair| {
-        (pair[0] == "--manifest-path").then(|| std::path::PathBuf::from(&pair[1]))
+        (pair[0] == "--manifest-path").then(|| crate::core::NormalizedPath::new(&pair[1]))
     });
     let mut command =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {

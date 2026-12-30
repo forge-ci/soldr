@@ -4,7 +4,7 @@
 //! side-effect-free.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -105,7 +105,7 @@ pub enum RustfmtRequest<'a> {
     /// Non-mutating format check over an explicit slice of `.rs` files.
     CheckFiles {
         flags: RustfmtCheckFlags<'a>,
-        files: &'a [PathBuf],
+        files: &'a [&'a Path],
     },
 }
 
@@ -185,10 +185,10 @@ mod tests {
 
     #[test]
     fn check_files_renders_exact_flags_and_separator_before_paths() {
-        let files = vec![
-            PathBuf::from("src/lib.rs"),
-            PathBuf::from("src/with spaces.rs"),
-            PathBuf::from("-leading-dash.rs"),
+        let files = [
+            Path::new("src/lib.rs"),
+            Path::new("src/with spaces.rs"),
+            Path::new("-leading-dash.rs"),
         ];
         let manifest = Manifest::new(RustfmtOptions {
             executable: RustfmtExecutable::Path(Path::new("/opt/rust/bin/rustfmt")),
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(version.get_program(), "rustfmt");
         assert_eq!(args_of(&version), vec!["--version"]);
 
-        let files = vec![PathBuf::from("main.rs")];
+        let files = [Path::new("main.rs")];
         let check = manifest.render(RustfmtRequest::CheckFiles {
             flags: RustfmtCheckFlags::default(),
             files: &files,

@@ -57,7 +57,11 @@ fn incompatible(value: &str, strip_catalogue_sysroot: bool) -> bool {
             }
         }
         if let Some(lib_dir) = normalized.strip_prefix("-L") {
-            if lib_dir.contains("/syslib/libuuid-sysroot/") {
+            if lib_dir.contains("/syslib/libuuid-sysroot/")
+                || lib_dir.contains("/syslib/libuuid/")
+                || lib_dir.contains("/syslib/alsa/")
+                || lib_dir.contains("/syslib/xcb/")
+            {
                 return true;
             }
         }
@@ -104,6 +108,9 @@ fn has_catalogue_sysroot_link_arg(args: &[String]) -> bool {
             && (normalized.contains("/syslib/gnu-linux-toolchain/")
                 || normalized.contains("/syslib/musl-linux-toolchain/")))
             || normalized.contains("/syslib/libuuid-sysroot/")
+            || normalized.contains("/syslib/libuuid/")
+            || normalized.contains("/syslib/alsa/")
+            || normalized.contains("/syslib/xcb/")
     })
 }
 
@@ -162,9 +169,9 @@ fn is_catalogue_linux_gcc(linker: &str) -> bool {
     let normalized = linker.replace('\\', "/");
     let is_catalogue_linux_dir = normalized.contains("/syslib/gnu-linux-toolchain/")
         || normalized.contains("/syslib/musl-linux-toolchain/");
-    let is_catalogue_gcc = stem.ends_with("-conda-linux-gnu-gcc")
-        || stem.ends_with("-linux-musl-gcc")
-        || stem.ends_with("-linux-gnu-gcc");
+    let is_catalogue_gcc = stem
+        .strip_suffix("-gcc")
+        .is_some_and(|prefix| !prefix.is_empty());
     is_catalogue_linux_dir && is_catalogue_gcc
 }
 

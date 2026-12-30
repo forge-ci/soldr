@@ -96,3 +96,34 @@ def test_fixture_is_pinned_to_the_embedded_zccache_source() -> None:
         f"cook fixture is pinned to zccache {pinned}, but Soldr embeds "
         f"{expected}; update the fixture ref with the dependency"
     )
+
+
+def test_linux_cook_smokes_provision_native_linker_before_setup() -> None:
+    """Both full-CI smokes can land on a Dell image without clang or lld."""
+    import yaml
+
+    for workflow, job in (
+        ("setup-soldr-action.yml", "smoke"),
+        ("cook-size-gate.yml", "cook-size-gate"),
+    ):
+        document = yaml.safe_load(
+            WORKFLOW.with_name(workflow).read_text(encoding="utf-8")
+        )
+        steps = document["jobs"][job]["steps"]
+        checkout = next(
+            s for s in steps if s.get("uses", "").startswith("actions/checkout@")
+        )
+        setup = next(
+            s for s in steps if s.get("uses", "").startswith("zackees/setup-soldr@")
+        )
+        tools = [
+            s
+            for s in steps
+            if s.get("run") == "bash .github/scripts/ensure_linux_build_tools.sh"
+        ]
+        assert len(tools) == 1, workflow
+        step = tools[0]
+        assert steps.index(checkout) < steps.index(step) < steps.index(setup)
+        assert step["if"] == "runner.os == 'Linux'"
+        assert step["shell"] == "bash"
+        assert step.get("working-directory", ".") == checkout["with"].get("path", ".")

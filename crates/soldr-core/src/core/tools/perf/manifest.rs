@@ -3,19 +3,19 @@
 //! All `perf` subcommands and flags live strictly inside this manifest.
 //! `render` is pure and side-effect-free.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use crate::core::tools::ToolManifest;
-use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
+use crate::core::{ChildEnvPolicy, ManagedCommand, NormalizedPath, SoldrError};
 
 /// Validated specification for `perf record -F <freq> -g -p <pid> -o <out> -- sleep <secs>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerfRecordSpec {
     pid: u32,
     frequency_hz: u32,
-    output_path: PathBuf,
+    output_path: NormalizedPath,
     duration_secs: u32,
 }
 
@@ -24,7 +24,7 @@ impl PerfRecordSpec {
     pub fn new(
         pid: u32,
         frequency_hz: u32,
-        output_path: impl Into<PathBuf>,
+        output_path: impl AsRef<Path>,
         duration_secs: u32,
     ) -> Result<Self, SoldrError> {
         if pid == 0 || i32::try_from(pid).is_err() {
@@ -42,12 +42,12 @@ impl PerfRecordSpec {
                 message: "perf record: sampling duration must be positive".to_owned(),
             });
         }
-        let output_path = output_path.into();
-        validate_path("perf record output path", &output_path)?;
+        let raw_output = output_path.as_ref();
+        validate_path("perf record output path", raw_output)?;
         Ok(Self {
             pid,
             frequency_hz,
-            output_path,
+            output_path: NormalizedPath::new(raw_output),
             duration_secs,
         })
     }
@@ -64,7 +64,7 @@ impl PerfRecordSpec {
 
     #[must_use]
     pub fn output_path(&self) -> &Path {
-        &self.output_path
+        self.output_path.as_path()
     }
 
     #[must_use]
@@ -76,20 +76,22 @@ impl PerfRecordSpec {
 /// Validated specification for `perf script -i <input_path>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerfScriptSpec {
-    input_path: PathBuf,
+    input_path: NormalizedPath,
 }
 
 impl PerfScriptSpec {
     /// Construct and validate a `perf script` specification.
-    pub fn new(input_path: impl Into<PathBuf>) -> Result<Self, SoldrError> {
-        let input_path = input_path.into();
-        validate_path("perf script input path", &input_path)?;
-        Ok(Self { input_path })
+    pub fn new(input_path: impl AsRef<Path>) -> Result<Self, SoldrError> {
+        let raw_input = input_path.as_ref();
+        validate_path("perf script input path", raw_input)?;
+        Ok(Self {
+            input_path: NormalizedPath::new(raw_input),
+        })
     }
 
     #[must_use]
     pub fn input_path(&self) -> &Path {
-        &self.input_path
+        self.input_path.as_path()
     }
 }
 
@@ -99,12 +101,12 @@ pub(super) enum PerfRequest<'a> {
 }
 
 pub(super) struct PerfManifest {
-    perf_bin: PathBuf,
+    perf_bin: NormalizedPath,
     deadline: Duration,
 }
 
 impl PerfManifest {
-    pub(super) fn new(perf_bin: PathBuf, deadline: Duration) -> Self {
+    pub(super) fn new(perf_bin: NormalizedPath, deadline: Duration) -> Self {
         Self { perf_bin, deadline }
     }
 }
@@ -121,7 +123,8 @@ impl ToolManifest for PerfManifest {
     }
 
     fn render(&self, request: PerfRequest<'_>) -> Command {
-        let mut cmd = ManagedCommand::new(&self.perf_bin, ChildEnvPolicy::Probe).into_command();
+        let mut cmd =
+            ManagedCommand::new(self.perf_bin.as_path(), ChildEnvPolicy::Probe).into_command();
         match request {
             PerfRequest::RecordPid(spec) => {
                 cmd.args([
@@ -173,7 +176,8 @@ mod tests {
 
     #[test]
     fn golden_render_record_pid_and_script_input() {
-        let manifest = PerfManifest::new(PathBuf::from("/usr/bin/perf"), Duration::from_secs(5));
+        let manifest =
+            PerfManifest::new(NormalizedPath::new("/usr/bin/perf"), Duration::from_secs(5));
         let record_spec = PerfRecordSpec::new(4242, 99, "/tmp/my dir/on-cpu.perf.data", 1)
             .expect("valid record spec");
         let record_cmd = manifest.render(PerfRequest::RecordPid(&record_spec));

@@ -110,6 +110,11 @@ pub fn ensure_temp_root() -> PathBuf {
     }
 }
 
+/// [`ensure_temp_root`] wrapped as a [`super::NormalizedPath`].
+pub fn ensure_temp_root_normalized() -> super::NormalizedPath {
+    super::NormalizedPath::from(ensure_temp_root())
+}
+
 /// [`temp_root_for`], created on disk. Same degradation rule as
 /// [`ensure_temp_root`].
 pub fn ensure_temp_root_for(paths: &SoldrPaths) -> PathBuf {

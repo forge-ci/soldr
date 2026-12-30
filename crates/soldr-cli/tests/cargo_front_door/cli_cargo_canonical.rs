@@ -5,6 +5,32 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+// Explicit-host builds prepare the target before reaching our fake Cargo.
+// Seed the same sealed offline layout as the wheel fixtures.
+fn seed_host_bundle(root: &std::path::Path, host: &str) {
+    use soldr_cli::fetch::gnu_linux_toolchain::{
+        GnuLinuxToolchainTarget, GNU_LINUX_TOOLCHAIN_VERSION,
+    };
+    let Some(target) = GnuLinuxToolchainTarget::for_triple(host) else {
+        return;
+    };
+    let bundle = root
+        .join("soldr-cache/bin/syslib/gnu-linux-toolchain")
+        .join(GNU_LINUX_TOOLCHAIN_VERSION)
+        .join(target.slug());
+    let prefix = target.compiler_prefix();
+    let package = bundle.join("package");
+    let bin = package.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for dir in ["include", "lib"] {
+        fs::create_dir_all(package.join(prefix).join("sysroot/usr").join(dir)).unwrap();
+    }
+    for tool in ["gcc", "g++", "ar", "ranlib", "ld", "readelf"] {
+        write_fake_script(&bin.join(format!("{prefix}-{tool}")), "#!/bin/sh\nexit 0\n");
+    }
+    soldr_cli::fetch::syslib_common::seal_gnu_linux_bundle(&bundle).unwrap();
+}
+
 struct Fixture {
     root: PathBuf,
     log: PathBuf,
@@ -54,6 +80,7 @@ impl Fixture {
         let (_, rustc, _) = install_fake_toolchain(&root.join("rustc.log"));
         let rustup_home = root.join("rustup-home");
         let host = soldr_cli::core::TargetTriple::host().unwrap().triple();
+        seed_host_bundle(&root, &host);
         seed_fake_toolchain_dir(
             &rustup_home
                 .join("toolchains")
@@ -85,6 +112,8 @@ impl Fixture {
             .env_key(soldr_cli::core::EnvKey::CanonicalLog, &log)
             .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
             .env_key(soldr_cli::core::EnvKey::Path, path)
+            .env_key(soldr_cli::core::EnvKey::SoldrUseLegacyVendoredSys, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
             .env_key(soldr_cli::core::EnvKey::NoColor, "1")
             .env_remove_key(soldr_cli::core::EnvKey::SoldrRoot)
@@ -463,6 +492,7 @@ impl ManagedLintCanonicalFixture {
         let (_, rustc, _) = install_fake_toolchain(&root.join("rustc.log"));
         let rustup_home = root.join("rustup-home");
         let host = soldr_cli::core::TargetTriple::host().unwrap().triple();
+        seed_host_bundle(&root, &host);
         let toolchain_dir = rustup_home
             .join("toolchains")
             .join(format!("1.98.1-{host}"));
@@ -529,6 +559,8 @@ impl ManagedLintCanonicalFixture {
             )
             .env_key(soldr_cli::core::EnvKey::CargoNetOffline, "1")
             .env_key(soldr_cli::core::EnvKey::Path, &self.path)
+            .env_key(soldr_cli::core::EnvKey::SoldrUseLegacyVendoredSys, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
             .env_key(soldr_cli::core::EnvKey::NoColor, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrTargetBlockFreeGb, "0")

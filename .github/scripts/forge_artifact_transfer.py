@@ -34,7 +34,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -1295,6 +1295,51 @@ def _try_daemon_handoff(
             file=sys.stderr,
         )
     return None
+
+
+class _HandoffAck(TypedDict):
+    job_id: str
+    key: str
+    size_bytes: int
+    sha256: str
+
+
+# pyrighter: edge
+def queue_local_archive(key: str, path: Path, digest: FileDigest) -> bool:
+    """Queue already-compressed bytes without any direct WAN upload.
+
+    A missing daemon selects GitHub. Once a daemon accepts the job, its
+    persisted queue owns registration retries, including registered=false.
+    """
+    daemon = _default_daemon_url()
+    if not daemon:
+        return False
+    try:
+        response = _stream_put_file(
+            f"{daemon.rstrip('/')}/v1/handoff/{key}",
+            path,
+            headers={
+                "Content-Length": str(digest.size_bytes),
+                "Content-Type": "application/zstd",
+                "X-Artifact-Sha256": digest.sha256,
+                "X-Artifact-Priority": "high",
+                "X-Artifact-Ttl-Secs": "604800",
+            },
+            timeout=120.0,
+        )
+    except ConnectionRefusedError:
+        return False
+    if response.status != 202:
+        raise RuntimeError(f"bootstrap handoff failed HTTP {response.status}")
+    data: _HandoffAck = json.loads(response.body_text)
+    if (
+        not data.get("job_id")
+        or data.get("key") != key
+        or data.get("size_bytes") != digest.size_bytes
+        or data.get("sha256") != digest.sha256
+    ):
+        raise RuntimeError("invalid bootstrap handoff acknowledgement")
+    return True
 
 
 def cmd_handoff(args: argparse.Namespace) -> int:

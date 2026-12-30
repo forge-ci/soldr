@@ -100,6 +100,10 @@ _DIR_WORKFLOWS = "workflows"
 _RUST_RAW_PREFIX = "r"
 
 NO_CACHE_FLAG_RE = re.compile(r"(?<!-)--no-cache(?![-\w])")
+WRAPPER_DISABLED_RE = re.compile(
+    r"""\b(?:SOLDR_)?RUSTC_WRAPPER['"]?\s*[:=]\s*(?:['"]\s*(?:none)?\s*['"]|none(?=$|[\s,}])|$)""",
+    re.IGNORECASE,
+)
 CACHE_ENABLED_OFF_RE = re.compile(
     r"\bSOLDR_CACHE_ENABLED\s*[:=]\s*['\"]?(?:0|false|no|off)\b['\"]?",
     re.IGNORECASE,
@@ -137,6 +141,7 @@ class FileKind(Enum):
 class HitKind(Enum):
     NO_CACHE_FLAG = "no-cache-flag"
     CACHE_ENABLED_OFF = "cache-enabled-off"
+    WRAPPER_DISABLED = "wrapper-disabled"
 
 
 class DiffKind(Enum):
@@ -201,12 +206,12 @@ class BaselineViolation:
         if self.kind is DiffKind.NEW_FILE:
             return (
                 f"  NEW    {self.rel_path}: {self.actual} hit(s) "
-                "(not allowed; --no-cache / SOLDR_CACHE_ENABLED=0 is restricted to tests, #5675)"
+                "(cache bypass is restricted to tests, #5675)"
             )
         if self.kind is DiffKind.GREW:
             return (
                 f"  GREW   {self.rel_path}: {self.baseline} -> {self.actual} hit(s) "
-                "(do not add new --no-cache / SOLDR_CACHE_ENABLED=0 sites, #5675)"
+                "(do not add compiler-cache bypasses, #5675)"
             )
         if self.kind is DiffKind.REMOVED_FILE:
             return (
@@ -481,6 +486,15 @@ def _scan_line(rel_posix: str, lineno: int, raw_line: str) -> list[Hit]:
                 excerpt=raw_line.strip()[:120],
             )
         )
+    if WRAPPER_DISABLED_RE.search(cleaned):
+        hits.append(
+            Hit(
+                rel_path=rel_posix,
+                line=lineno,
+                kind=HitKind.WRAPPER_DISABLED,
+                excerpt=raw_line.strip(),
+            )
+        )
     for _ in CACHE_ENABLED_OFF_RE.finditer(cleaned):
         hits.append(
             Hit(
@@ -497,7 +511,14 @@ def scan_source(rel_posix: str, source: str, kind: FileKind) -> tuple[Hit, ...]:
     """Scan one file's text for disallowed `--no-cache` / `SOLDR_CACHE_ENABLED=0` hits."""
     if rel_posix in THIRD_PARTY_MANIFEST_RELS:
         return ()
-    if "--no-cache" not in source and "SOLDR_CACHE_ENABLED" not in source:
+    if not any(
+        key in source
+        for key in (
+            "--no-cache",
+            "SOLDR_CACHE_ENABLED",
+            "RUSTC_WRAPPER",
+        )
+    ):
         return ()
 
     hits: list[Hit] = []

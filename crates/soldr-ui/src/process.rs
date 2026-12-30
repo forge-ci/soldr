@@ -8,10 +8,14 @@ use soldr_core::core::tools::soldr_ui::{SoldrUiRequest, SoldrUiTool};
 
 static TOOL: std::sync::OnceLock<SoldrUiTool> = std::sync::OnceLock::new();
 
-pub fn set_executable(path: std::path::PathBuf) -> Result<(), String> {
-    let tool = SoldrUiTool::new(path).map_err(|err| err.to_string())?;
+pub fn set_executable(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(), soldr_core::core::SoldrError> {
+    let tool = SoldrUiTool::new(path)?;
     TOOL.set(tool)
-        .map_err(|_| "UI executable is already configured".to_owned())
+        .map_err(|_| soldr_core::core::SoldrError::InvalidConfiguration {
+            message: "UI executable is already configured".to_owned(),
+        })
 }
 
 pub async fn command(request: SoldrUiRequest) -> Reply {

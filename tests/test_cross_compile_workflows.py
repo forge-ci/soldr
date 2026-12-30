@@ -342,7 +342,7 @@ def test_windows_msvc_ci_builds_and_archives_real_tests() -> None:
     assert '-path "*/$ci_profile/deps/soldr"' in cross
     assert 'dd if="$binary" bs=1 count=2' in cross
     assert (
-        "              soldr --no-cache cargo xwin build "
+        "              soldr cargo xwin build "
         "--target x86_64-pc-windows-msvc\n"
         "              ls -l target/x86_64-pc-windows-msvc/debug/hellowin.exe"
         in baseline
@@ -508,21 +508,34 @@ def test_archived_source_tests_use_only_runtime_workspace_resolution() -> None:
     )
 
 
-def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
+def test_platform_e2e_requires_successful_policy_and_single_ci_plan_gate() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     policy = _job_block(ci, "windows-e2e-policy", "e2e-cross-bootstrap-soldr")
-    x64_build = _job_block(ci, "e2e-windows-x64-build", "e2e-windows-x64")
-    arm64_build = _job_block(ci, "e2e-windows-arm64-build", "e2e-windows-arm64")
 
     assert "windows_e2e_policy.py" in policy
     assert "fetch-depth: 0" in policy
     assert "plan: ${{ steps.policy.outputs.plan }}" in policy
-    for block in [x64_build, arm64_build]:
-        assert "windows-e2e-policy" in block
-        assert (
-            "fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e" in block
-        )
-        assert "fast-build" not in block
+    jobs = yaml.safe_load(ci)["jobs"]
+    groups = {
+        "run_linux_gnu_e2e": ("linux-arm64-build", "linux-arm64"),
+        "run_linux_musl_e2e": (
+            "linux-x64-musl-build",
+            "linux-x64-musl",
+            "linux-arm64-musl-build",
+            "linux-arm64-musl",
+        ),
+        "run_macos_e2e": ("macos-x64-build",),
+        "run_windows_msvc_e2e": ("windows-x64-build", "windows-arm64-build"),
+        "run_windows_gnu_e2e": ("windows-x64-gnu-build",),
+    }
+    for field, targets in groups.items():
+        for target in targets:
+            job = jobs[f"e2e-{target}"]
+            assert "windows-e2e-policy" in job["needs"]
+            assert (
+                job["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan)." + field + " }}"
+            )
+    assert "needs.windows-e2e-policy.outputs.plan" not in ci
 
     windows_section = ci[ci.index("# ---------- Windows x64") :]
     assert "github.event.pull_request.labels" not in windows_section
@@ -540,11 +553,7 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
     # 2. The broader gate still protects macOS x64 in full mode. ARM64 is
     #    explicitly requested by ci-test as well, so it bypasses path policy.
     assert "# ci-plan: .github/scripts/windows_e2e_policy.py::WindowsE2ePlan" in ci
-    assert (
-        "fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e"
-        in _job_block(ci, "e2e-macos-x64-build")
-    )
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job_block(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in _job_block(
         ci, "e2e-macos-arm64-build"
     )
     assert "fast-build" not in _job_block(ci, "e2e-macos-x64-build")
@@ -558,7 +567,7 @@ def test_cross_workflow_bootstraps_toolchain_dependencies_through_soldr() -> Non
         'soldr prepare --target "${{ inputs.target }}" --github-env "$GITHUB_ENV"'
         in cross
     )
-    assert "soldr --no-cache cargo build --profile ci-bootstrap" in cross
+    assert "soldr cargo build --profile ci-bootstrap" in cross
     for unmanaged_installer in [
         "sudo apt-get",
         "mlugg/setup-zig",
@@ -672,9 +681,10 @@ def test_linux_zig_cross_lanes_use_current_checkout_soldr_bootstrap() -> None:
 def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     block = _job_block(ci, "build-linux-x64", "build-linux-x64-mq")
-    # The serial gate stays behind the real Lint job and CI mode. A docs-only
-    # PR reports a cheap Lint context, so the host lane skips only that case.
-    assert "\n    needs: [ci-mode, lint]\n" in block
+    # `build-linux-x64` depends directly on `ci-mode` (never `lint`) so
+    # attested writer PRs with Stage-3 lanes can skip hosted `lint` without
+    # transitive-skip poisoning.
+    assert "\n    needs: [ci-mode]\n" in block
     assert (
         "\n    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}\n"
         in block
@@ -697,9 +707,9 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # producer runs AFTER the host (stage 3), so the host always takes the
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in producer_header
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap" in producer_header
     assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
-    assert re.search(r"(?m)^    needs: \[ci-mode, lint\]$", host)
+    assert re.search(r"(?m)^    needs: \[ci-mode\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
     # no longer asks for it; the template skips the download on an empty name.
@@ -758,7 +768,7 @@ def test_pep517_platform_smokes_run_on_pull_requests() -> None:
     # downstream build-backend replay remains separate from this matrix.
     assert '"name":"macos-arm64"' not in block
     assert '"name":"windows-x64"' in block
-    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in block
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_pep517_smoke" in block
     assert "fromJSON('[" in block
 
     replay = (WORKFLOWS / "macos-recovery-replay.yml").read_text(encoding="utf-8")
@@ -928,10 +938,10 @@ def test_normal_gnu_lifecycle_has_no_zig_fallback() -> None:
 
 
 def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
-    """#2453: cache-disabled hosted lanes must retain memory headroom.
+    """#2453: cold hosted lanes must retain memory headroom.
 
     #3047 (following #2996): Swatinem/rust-cache was retired from this lane --
-    `soldr cook` is the only durable dependency cache left here, so the old
+    the bootstrap uses managed compiler objects in addition to cook. The old
     `shared-key: cross-build-<target>-v7` assertion is inverted below into a
     regression guard against reintroducing rust-cache.
     """
@@ -940,8 +950,9 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
 
     cross_job = _job_block(cross, "cross-build", "")
     wheel_job = _job_block(ci, "wheel-cross-verify")
-    assert 'CARGO_BUILD_JOBS: "1"' in cross_job
-    assert 'SOLDR_JOBS: "1"' in cross_job
+    assert "CARGO_BUILD_JOBS:" not in cross_job
+    assert "SOLDR_JOBS:" not in cross_job
+    assert "verify_bootstrap_cache.py" in cross_job
     assert "Enlarge swap (OOM headroom)" in cross_job
     # soldr#5010: wheel-cross-verify relies on soldr-daemon's adaptive and
     # exclusive amalgamation admission plus hosted swap headroom instead of
@@ -950,8 +961,7 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert "SOLDR_JOBS:" not in wheel_job
     assert "Enlarge swap (OOM headroom)" in wheel_job
     assert 'CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"' in cross_job
-    # soldr#3047 / soldr#2996: cook is the only durable dependency cache in
-    # this lane now -- Swatinem/rust-cache (and its shared-key) must not
+    # soldr#3047 / soldr#2996: Swatinem/rust-cache (and its shared-key) must not
     # reappear as a step. The retirement is explained in a prose comment
     # that names the action for context, so check for the `uses:` line
     # specifically rather than the bare word.
@@ -977,13 +987,13 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert archive_run.index("unset CARGO_BUILD_JOBS SOLDR_JOBS") < archive_run.index(
         "soldr cargo nextest archive \\"
     )
-    for bootstrap in (
-        "Bootstrap soldr for SDK / blessed-build prep",
-        "Build current Soldr GNU proof driver",
-    ):
-        step = _step_block(cross, bootstrap)
-        assert 'RUSTC_WRAPPER: ""' in step
-        assert 'CARGO_BUILD_JOBS: "1"' in step and 'SOLDR_JOBS: "1"' in step
+    managed = _step_block(cross, "Bootstrap soldr for SDK / blessed-build prep")
+    for flag in ("--no-cache", "RUSTC_WRAPPER:", "CARGO_BUILD_JOBS:", "SOLDR_JOBS:"):
+        assert flag not in managed
+    step = _step_block(cross, "Build current Soldr GNU proof driver")
+    assert "RUSTC_WRAPPER" not in step
+    assert "verify_bootstrap_cache.py" in step
+    assert "CARGO_BUILD_JOBS:" not in step and "SOLDR_JOBS:" not in step
 
 
 def test_external_zccache_bootstraps_get_exclusive_service_access() -> None:

@@ -118,7 +118,9 @@ const BUILD_HISTORY_RETRY_POLL: Duration = Duration::from_millis(25);
 // reach into `crate::cargo_front_door::*` using the names that existed
 // on the flat file. Re-export them from the sub-modules so the public
 // API is byte-for-byte identical after the split.
-pub(crate) use disk::{available_space, existing_filesystem_probe_path};
+pub(crate) use disk::{
+    available_space, existing_filesystem_probe_path, existing_filesystem_probe_path_normalized,
+};
 #[cfg(test)]
 pub(crate) use disk::{low_disk_warning_for_free_bytes, low_disk_warning_for_path};
 pub(crate) use inputs::cargo_target_triple;

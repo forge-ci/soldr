@@ -61,20 +61,22 @@ where
     let Ok(entries) = fs::read_dir(root) else {
         return Ok(0);
     };
+    let normalized_root = crate::core::NormalizedPath::new(root);
     let mut deleted = 0usize;
     for entry in entries.flatten() {
-        let child = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&child) else {
+        let child = normalized_root.join(entry.file_name());
+        let child = child.as_path();
+        let Ok(meta) = fs::symlink_metadata(child) else {
             continue;
         };
         if !meta.file_type().is_dir() {
             continue;
         }
-        if is_subvol(&child) {
-            delete_btrfs_subvol(&child)?;
+        if is_subvol(child) {
+            delete_btrfs_subvol(child)?;
             deleted += 1;
         } else {
-            deleted += clear_nested_btrfs_subvolumes(&child, is_subvol, delete_btrfs_subvol)?;
+            deleted += clear_nested_btrfs_subvolumes(child, is_subvol, delete_btrfs_subvol)?;
         }
     }
     Ok(deleted)

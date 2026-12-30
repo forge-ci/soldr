@@ -121,10 +121,6 @@ WIN_E2E_PLAN: PlanRef[WindowsE2ePlan] = plan_ref(
     script_path=WIN_E2E_SCRIPT_REL,
 )
 
-GATE_SKIP_LINT: Expr[bool] = Expr(
-    "fromJSON(needs.ci-mode.outputs.skip_lint)",
-    (ci_job_wire(CiJobId.CI_MODE),),
-)
 MACOS_X64_BUILD_OK: Expr[bool] = Expr(
     "needs.e2e-macos-x64-build.result == 'success'",
     (ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD),),
@@ -155,32 +151,17 @@ class CiWorkflowContract:
     lint_signed_main_expr: str
     lint_diff_base_expr: str
     lint_rust_scope_expr: str
-    python_tests_skip_expr: str
-    python_tests_run_expr: str
     cancel_is_pr_expr: str
     expected_head_sha_expr: str
     trusted_script_ref_expr: str
 
 
-def _or_expr(*exprs: Expr[bool]) -> Expr[bool]:
-    """Logical disjunction of typed boolean expressions (base.sha rollout fallback)."""
-    if not exprs:
-        raise ValueError("_or_expr requires at least one Expr[bool]")
-    seen: list[str] = []
-    for expr in exprs:
-        for job in expr.needs_jobs:
-            if job not in seen:
-                seen.append(job)
-    return Expr(" || ".join(e.raw for e in exprs), tuple(seen))
-
-
 def build_contract() -> CiWorkflowContract:
     """Construct the `# pyright: strict` typed contract for `ci.yml`."""
-    draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
     run_lint = CI_PLAN.field(lambda p: p.run_lint)
     run_lint_docs = CI_PLAN.field(lambda p: p.run_lint_docs)
     run_lint_full_steps = CI_PLAN.field(lambda p: p.run_lint_full_steps)
-    skip_python_tests = CI_PLAN.field(lambda p: p.skip_python_tests)
+    skip_python_job = CI_PLAN.field(lambda p: p.skip_python_job)
     run_signed_lint = CI_PLAN.field(lambda p: p.run_signed_lint)
     run_pr_attest = CI_PLAN.field(lambda p: p.run_pr_attest)
     run_build_serial = CI_PLAN.field(lambda p: p.run_build_linux_x64_serial)
@@ -207,24 +188,17 @@ def build_contract() -> CiWorkflowContract:
     is_pull_request = CI_PLAN.field(lambda p: p.is_pull_request)
     expected_head_sha = CI_PLAN.field(lambda p: p.expected_head_sha)
     trusted_script_ref = CI_PLAN.field(lambda p: p.trusted_script_ref)
-    run_platform_e2e = WIN_E2E_PLAN.field(lambda p: p.run_platform_e2e)
-    run_windows_e2e = WIN_E2E_PLAN.field(lambda p: p.run_windows_e2e)
-
     test_tier_gate = when_plan(run_test_tier)
-    bootstrap_gate = when_plan(_or_expr(run_e2e_bootstrap, run_test_tier))
-    windows_policy_gate = when_plan(_or_expr(run_e2e_bootstrap, run_full_e2e))
-    linux_gnu_floor_gate = when_plan(_or_expr(run_linux_gnu_e2e, run_full_e2e))
-    linux_gnu_platform_gate = when_plan(and_expr(run_linux_gnu_e2e, run_platform_e2e))
-    linux_musl_platform_gate = when_plan(and_expr(run_linux_musl_e2e, run_platform_e2e))
-    macos_x64_build_gate = when_plan(and_expr(run_macos_e2e, run_platform_e2e))
-    macos_arm64_build_gate = when_plan(_or_expr(run_macos_e2e, run_test_tier))
-    windows_msvc_build_gate = when_plan(and_expr(run_windows_msvc_e2e, run_windows_e2e))
-    windows_msvc_run_gate = when_plan(_or_expr(run_windows_msvc_e2e, run_full_e2e))
-    windows_gnu_build_gate = when_plan(and_expr(run_windows_gnu_e2e, run_windows_e2e))
-    windows_gnu_run_gate = when_plan(_or_expr(run_windows_gnu_e2e, run_full_e2e))
-    wheel_policy_gate = when_plan(_or_expr(run_wheel_cross, run_full_e2e))
-    pep517_gate = when_plan(_or_expr(run_pep517_smoke, run_full_e2e))
-    smoke_gates_gate = when_plan(_or_expr(run_smoke_gates, run_full_e2e))
+    bootstrap_gate = when_plan(run_e2e_bootstrap)
+    windows_policy_gate = when_plan(run_e2e_bootstrap)
+    linux_gnu_gate = when_plan(run_linux_gnu_e2e)
+    linux_musl_platform_gate = when_plan(run_linux_musl_e2e)
+    macos_build_gate = when_plan(run_macos_e2e)
+    windows_msvc_gate = when_plan(run_windows_msvc_e2e)
+    windows_gnu_gate = when_plan(run_windows_gnu_e2e)
+    wheel_policy_gate = when_plan(run_wheel_cross)
+    pep517_gate = when_plan(run_pep517_smoke)
+    smoke_gates_gate = when_plan(run_smoke_gates)
 
     return CiWorkflowContract(
         planners=(
@@ -243,10 +217,13 @@ def build_contract() -> CiWorkflowContract:
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT_DOCS), when_plan(run_lint_docs)
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.LINT_POOL), when_plan(run_lint)),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.LINT_POOL),
+                when_plan(run_lint),
+            ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT),
-                when_plan(and_expr(run_lint, not_expr(GATE_SKIP_LINT))),
+                when_plan(run_lint),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.SIGNED_LINT), when_plan(run_signed_lint)
@@ -255,7 +232,8 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.PR_ATTEST), when_plan(run_pr_attest)
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.PYTHON_TESTS), when_plan(not_expr(draft_skip))
+                ci_job_wire(CiJobId.PYTHON_TESTS),
+                when_plan(not_expr(skip_python_job)),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64), when_plan(run_build_serial)
@@ -272,14 +250,12 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR), bootstrap_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), linux_gnu_floor_gate
+                ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), linux_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), linux_gnu_platform_gate
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), linux_gnu_gate
             ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64), linux_gnu_platform_gate
-            ),
+            JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_ARM64), linux_gnu_gate),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL_BUILD), linux_musl_platform_gate
             ),
@@ -294,36 +270,34 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL), linux_musl_platform_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), macos_x64_build_gate
+                ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), macos_build_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_X64),
                 when_plan(and_expr(run_macos_e2e, MACOS_X64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), macos_arm64_build_gate
+                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), macos_build_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64),
                 when_plan(and_expr(run_macos_e2e, MACOS_ARM64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_msvc_build_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_msvc_gate
+            ),
+            JobGateExpectation(ci_job_wire(CiJobId.E2E_WINDOWS_X64), windows_msvc_gate),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64), windows_msvc_run_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), windows_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gnu_build_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_msvc_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), windows_gnu_run_gate
-            ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_msvc_build_gate
-            ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), windows_msvc_run_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), windows_msvc_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.WHEEL_CROSS_POLICY), wheel_policy_gate
@@ -376,26 +350,6 @@ def build_contract() -> CiWorkflowContract:
                 f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
             ),
             WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "dylint_test_targets",
-                run_full_e2e.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "skip_attested_lint",
-                skip_attested_lint.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "headless",
-                headless_ci_test.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "cache_invalidation_expected",
-                f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
-            ),
-            WithInputExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64), "run_reld_live_fetch", "true"
             ),
         ),
@@ -413,8 +367,6 @@ def build_contract() -> CiWorkflowContract:
             "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
             f"{rust_lint_scope.field_path[0]} }}}}"
         ),
-        python_tests_skip_expr=skip_python_tests.as_gha(),
-        python_tests_run_expr=not_expr(skip_python_tests).as_gha(),
         cancel_is_pr_expr=(
             "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
             f"{is_pull_request.field_path[0]} }}}}"
@@ -430,7 +382,7 @@ def build_contract() -> CiWorkflowContract:
     )
 
 
-def _check_lint_and_python_step_expressions(
+def _check_lint_step_expressions(
     issues: list[str],
     jobs: dict[str, ParsedJob],
     contract: CiWorkflowContract,
@@ -447,14 +399,6 @@ def _check_lint_and_python_step_expressions(
         for label, expected in required_lint:
             if expected not in lint_job.raw_body:
                 issues.append(f"jobs.lint {label}: missing {expected!r}")
-    py_job = jobs.get(ci_job_wire(CiJobId.PYTHON_TESTS))
-    if py_job is not None:
-        for expected in (
-            contract.python_tests_skip_expr,
-            contract.python_tests_run_expr,
-        ):
-            if expected not in py_job.raw_body:
-                issues.append(f"jobs.python-tests steps: missing {expected!r}")
 
 
 def _check_step_expressions(
@@ -462,7 +406,7 @@ def _check_step_expressions(
     jobs: dict[str, ParsedJob],
     contract: CiWorkflowContract,
 ) -> None:
-    _check_lint_and_python_step_expressions(issues, jobs, contract)
+    _check_lint_step_expressions(issues, jobs, contract)
     for job_id in (
         ci_job_wire(CiJobId.FULL_COVERAGE),
         ci_job_wire(CiJobId.CI_SUMMARY),

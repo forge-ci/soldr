@@ -99,7 +99,7 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     )
 
 
-def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
+def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
     """soldr#5442, #5522: owner-attestation & route are folded into root job
     ci-mode (no skipped ancestor), path-selection is skipped on merge_group,
     and Linux x64 starts in parallel with Lint on merge_group."""
@@ -118,9 +118,20 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     # Separate route job is collapsed into ci-mode.
     assert "route" not in jobs
     assert "runs-on" in jobs["ci-mode"]["outputs"]
-    assert "docs_only" in jobs["ci-mode"]["outputs"]
-    # On merge_group, build-linux-x64-mq starts directly after ci-mode in
-    # parallel with lint (no blocking needs edge on lint or lint-pool).
+    outputs = jobs["ci-mode"]["outputs"]
+    assert outputs["plan"] == "${{ steps.plan.outputs.plan }}"
+    # A second representation can disagree with the decision used by CI summary.
+    assert {
+        "skip_lint",
+        "docs_only",
+        "owner_unattested",
+        "run_build_linux_x64",
+    }.isdisjoint(outputs)
+    assert not any(
+        "fromJSON(steps.plan.outputs.plan" in value for value in outputs.values()
+    )
+    # The queue starts its Linux host job directly from ci-mode, even
+    # when valid proof lets it skip hosted lint.
     mq_linux = jobs["build-linux-x64-mq"]
     mq_needs = mq_linux["needs"]
     mq_needs_list = [mq_needs] if isinstance(mq_needs, str) else list(mq_needs)
@@ -131,13 +142,17 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
         mq_linux["if"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
+    checkout, *_, tests = mq_linux["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
+    assert "--target x86_64-unknown-linux-gnu" in tests["run"]
+    assert tests["env"]["SOLDR_VERDICTS"] == "off"
     assert "build-linux-x64-mq" in jobs["ci-summary"]["needs"]
     assert "lint" in jobs["ci-summary"]["needs"]
 
 
-def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> None:
-    """soldr#5560: build-linux-x64 drops !cancelled() and uses implicit success()
-    behind lint, while attested minimal PRs and merge_group use build-linux-x64-mq."""
+def test_build_lanes_use_typed_plan_without_cancelled_bridge() -> None:
+    """Queue builds use the direct Linux job. Nightly and release builds use the serial job."""
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -162,12 +177,12 @@ def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> 
         (
             "e2e-cross-bootstrap-soldr",
             "build-linux-x64",
-            "${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap }}",
         ),
         (
             "e2e-macos-arm64-build",
             "e2e-cross-bootstrap-soldr",
-            "${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e }}",
         ),
         (
             "reld-dogfood-proof-linux",
@@ -470,19 +485,18 @@ def test_cli_exits_nonzero_with_clear_stderr_on_banned_ci_full_label(
     assert not out_path.exists()
 
 
-def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
+def test_linux_e2e_cells_require_planned_build_tiers() -> None:
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
     assert "fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e" in _job(
         "e2e-linux-arm64-build"
     )
 
 
-def test_dispatch_requires_full_sha_and_push_is_linux_only() -> None:
+def test_dispatch_requires_full_sha_and_push_keeps_test_mode() -> None:
     assert MODE.select_mode("workflow_dispatch", {}, SHA) == MODE.ModeSelection(
         MODE.CiMode.FULL, SHA
     )
-    # A main push must not fan out to hosted macOS/Windows-arm runners: the
-    # full matrix is the exact-SHA dispatch (release gate), nightly or ci-full.
+    # The planner keeps pushes build-free even though mode selection returns TEST.
     assert MODE.select_mode("push", {"after": SHA}, "") == MODE.ModeSelection(
         MODE.CiMode.TEST, SHA
     )
@@ -642,7 +656,7 @@ def test_expensive_smokes_run_only_on_smoke_gates_or_full_mode_on_candidate_sha(
         job = _job(name)
         assert "needs: [ci-mode, build-linux-x64]" in job
         assert "fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates" in job
-        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in job
+        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" not in job
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
         workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
         triggers = workflow.split("on:\n", 1)[1].split("permissions:", 1)[0]
@@ -874,7 +888,7 @@ def test_full_smokes_receive_no_repository_secrets(job) -> None:
     assert "secrets:" not in _job(job)
 
 
-def test_merge_queue_runs_linux_lane_on_exact_group_identity():
+def test_merge_queue_selects_minimal_mode_on_exact_group_identity():
     event = {"merge_group": {"head_sha": SHA}}
     assert MODE.select_mode("merge_group", event, "") == MODE.ModeSelection(
         MODE.CiMode.MINIMAL, SHA
@@ -1005,3 +1019,59 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
     text = " ".join(str(step) for step in job["steps"])
     for retired in ("attest keys", "attest resolve", "att1-", "actions/cache"):
         assert retired not in text, retired
+
+
+def test_target_run_caches_only_verified_component_archives() -> None:
+    jobs = yaml.safe_load((WORKFLOW.parent / "_ci-target-run.yml").read_text())["jobs"]
+    plan = jobs["plan"]
+    assert "rust-toolchain.toml" in plan["steps"][0]["with"]["sparse-checkout"]
+    for output in ("archive_variant", "archive_pin", "write_archives"):
+        assert plan["outputs"][output] == "${{ steps.plan.outputs." + output + " }}"
+    steps = jobs["target-run"]["steps"]
+    by_name = {step.get("name"): step for step in steps}
+    restore = by_name["Restore verified Rust component downloads"]
+    save = by_name["Save verified Rust component downloads"]
+    assert restore["if"] == "needs.plan.outputs.archive_variant != ''"
+    assert restore["with"] == {
+        "path": ".soldr-actions-cache/target-toolchain/archives",
+        "key": "target-archives-v1-${{ needs.plan.outputs.archive_variant }}-${{ needs.plan.outputs.archive_pin }}",
+    }
+    assert save["with"] == {
+        "path": restore["with"]["path"],
+        "key": "${{ steps.target_archives.outputs.cache-primary-key }}",
+    }
+    assert "strategy.job-index == 0" in save["if"]
+    assert "fromJSON(needs.plan.outputs.write_archives)" in save["if"]
+    assert "steps.target_archives.outputs.cache-hit != 'true'" in save["if"]
+    scope = by_name["Scope archive budget to hosted provisioning"]
+    reset = by_name["Return replay fixtures to default toolchain storage"]
+    assert scope["if"] == reset["if"] == restore["if"]
+    assert "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB=180" in scope["run"]
+    assert (
+        'SOLDR_TOOLCHAIN_STORE=$GITHUB_WORKSPACE/.soldr-actions-cache/target-toolchain"'
+        in scope["run"]
+    )
+    assert 'SOLDR_TOOLCHAIN_STORE="' in reset["run"]
+    assert 'SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB="' in reset["run"]
+    order = [
+        restore,
+        scope,
+        by_name["Provision pinned Rust toolchain through soldr"],
+        by_name["Verify pinned Rust toolchain"],
+        by_name["Provision native ARM rust-objcopy runtime"],
+        save,
+        reset,
+        by_name["Run owned pre-built native tests"],
+    ]
+    assert sorted(order, key=steps.index) == order
+
+
+def test_ci_job_conditions_read_at_most_one_planner_decision() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for name, job in jobs.items():
+        condition = str(job.get("if", ""))
+        # Count across all producers, even when each plan is read only once.
+        assert (
+            len(re.findall(r"fromJSON\(needs\.[\w-]+\.outputs\.plan\b", condition)) <= 1
+        ), name
+        assert "needs.ci-mode.outputs.skip_lint" not in condition, name

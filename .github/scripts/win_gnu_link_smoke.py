@@ -12,16 +12,12 @@ build a minimal crate through the blessed surface and assert the emitted binary
 is a **PE32+ x86-64** image. The PE parse is pure and unit-tested by
 `test_win_gnu_link_smoke.py`; the `smoke` subcommand wires it to a real build.
 
-`--no-cache` is deliberate: it exercises the *toolchain/link* path, which is
-what this lane guards, and side-steps an unrelated embedded-cache defect on
-win-gnu output (no `.pdb` is produced, so the cache's compiler-output
-materialization trips — soldr#2347). Conflating that cache defect with a link
-regression here would make the canary lie.
+The fixture runs through the same managed build cache as production.
 
 Subcommands
 -----------
   smoke --soldr <bin> [--target x86_64-pc-windows-gnu] [--summary <file>]
-        create a fixture, `soldr build --no-cache --target ...`, assert the
+        create a fixture, `soldr build --target ...`, assert the
         output is a PE32+ x86-64 executable. Exit non-zero on any failure.
   assert-pe --path <file>
         assert one existing file is a PE32+ x86-64 image (used in tests/ad hoc).
@@ -167,7 +163,7 @@ def render_summary(target: str, exe: str, ok: bool, reason: str, *, marks: bool)
         verdict = ("PASS: " if ok else "FAIL: ") + reason
     return (
         f"## win-gnu link smoke ({target})\n\n"
-        f"- build: `soldr --no-cache build --target {target}`\n"
+        f"- build: `soldr build --target {target}`\n"
         f"- output: `{os.path.basename(exe)}`\n"
         f"- verdict: {verdict}\n"
     )
@@ -187,7 +183,7 @@ def cmd_smoke(args: argparse.Namespace) -> int:
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         crate = _write_fixture(tmp)
-        cmd = [soldr, "--no-cache", "build", "--target", args.target]
+        cmd = [soldr, "build", "--target", args.target]
         print_ascii(f"$ {' '.join(cmd)}  (cwd={crate})")
         proc = subprocess.run(cmd, cwd=crate, check=False)
         if proc.returncode != 0:
