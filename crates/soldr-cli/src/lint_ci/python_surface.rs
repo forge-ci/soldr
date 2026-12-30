@@ -268,6 +268,12 @@ fn elements(tokens: &[Token], from: usize) -> Vec<Option<String>> {
     let mut depth = 0u32;
     for token in tokens.iter().skip(from) {
         match &token.kind {
+            // Top-level keyword arguments configure the Python process
+            // (cwd, env, etc.). They never add a positional test filter.
+            Kind::Punct('=') if depth == 0 => {
+                current = None;
+                break;
+            }
             Kind::Punct(')' | ']' | '}') if depth == 0 => break,
             Kind::Punct(',') if depth == 0 => {
                 out.extend(current.take());
@@ -359,7 +365,11 @@ fn environment_names(tokens: &[Token]) -> std::collections::BTreeSet<&str> {
             Kind::Punct(')' | ']' | '}') => {
                 calls.pop();
             }
-            Kind::Name(key) if key == "env" || (key == "values" && calls.last() == Some(&true)) => {
+            Kind::Name(key)
+                if key == "env"
+                    || (matches!(key.as_str(), "values" | "base")
+                        && calls.last() == Some(&true)) =>
+            {
                 if let [Token {
                     kind: Kind::Punct('='),
                     ..

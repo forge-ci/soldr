@@ -112,6 +112,9 @@ fn tokenize(text: &str, shell: bool) -> Vec<Word> {
             let mut operator = String::from(ch);
             if let Some(next) = chars.next_if(|c| matches!(c, '&' | '<' | '>' | '|')) {
                 operator.push(next);
+                if operator == "<<" && chars.next_if_eq(&'<').is_some() {
+                    operator.push('<');
+                }
             }
             words.push(Word {
                 value: operator,

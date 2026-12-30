@@ -306,6 +306,23 @@ fn managed_locations_5939() {
 }
 
 const COMMAND_BOUNDARIES: &[(&str,&str,bool)] = &[
+    ("ci/check.sh", "printf 'SOLDR_NATIVE_CACHE=%d\\n' 0 >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "printf 'RUST_TEST_THREADS=%d\\n' 1 >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "printf 'NEXTEST_TEST_THREADS=%d\\n' 4 >> \"$GITHUB_ENV\" ", false),
+    ("ci/check.sh", "printf 'SOLDR_NATIVE_CACHE=%d\\n' 1 >> \"$GITHUB_ENV\" ", false),
+    ("ci/check.sh", "bash <<< 'soldr cargo build -j2'", true),
+    ("ci/check.sh", "cat <<< 'SOLDR_NATIVE_CACHE=0' >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "cat <<< 'SOLDR_NATIVE_CACHE=0'", false),
+    ("ci/check.sh", "soldr cargo test -- --test-threads=1 <<< 'data'", true),
+    ("ci/check.sh", "soldr cargo build --target $(host_triple) --jobs 2", true),
+    ("ci/check.sh", "echo $(soldr cargo build --jobs 2)", true),
+    ("ci/check.sh", "soldr ci-test -- shared --nocapture", false),
+    ("ci/check.sh", "soldr cargo nextest run --no-tests warn --test-threads 1", true),
+    ("ci/check.sh", "soldr test -- shared --nocapture", false),
+    ("ci/check.sh", "soldr test -- --nocapture", true),
+    ("ci/run.py", "opts={\"SOLDR_JOBS\":\"2\"}\n_env.child_env(base=opts)", true),
+    ("ci/run.py", "await asyncio.create_subprocess_exec(\"soldr\",\"cargo\",\"nextest\",\"run\",\"--test-threads=1\",cwd=root)", true),
+    ("ci/run.py", "subprocess.run([\"bash\",\"-lc\",\"echo hi\\nsoldr build -j1\"])", true),
     ("ci/run.py", "values: dict[EnvKey, str] = {\n    EnvKey.CARGO_BUILD_JOBS: \"2\",\n    EnvKey.SOLDR_JOBS: \"2\",\n}\nenv = _env.child_env(base, values=values)", true),
     ("ci/run.py", "values = {EnvKey.SOLDR_JOBS:\"2\"}\nprint(values)", false),
     ("ci/run.py", "values = {EnvKey.SOLDR_JOBS:\"2\"}\nreport(values=values)", false),
@@ -354,4 +371,29 @@ fn managed_command_boundaries_5939() {
         .filter(|(path, text, deny)| rejects(path, text) != *deny)
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn managed_local_config_5939() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("team.toml"), "[build]\njobs = 2\n").unwrap();
+    for (cmd, want) in [
+        ("echo soldr cargo build --config team.toml", false),
+        ("soldr cargo run -- --config team.toml", false),
+        ("soldr cargo build --config ./team.toml", true),
+        ("soldr cargo --config=team.toml build", true),
+    ] {
+        std::fs::write(root.join("lint"), cmd).unwrap();
+        assert_eq!(
+            analyze(root)
+                .findings
+                .iter()
+                .any(|hit| hit.file == "team.toml"
+                    && hit.line == 2
+                    && hit.rule == "managed-build-defaults"),
+            want,
+            "{cmd}"
+        );
+    }
 }
