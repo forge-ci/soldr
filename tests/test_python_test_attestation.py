@@ -402,11 +402,13 @@ def test_verified_python_and_packaging_skip_hosted_job_together() -> None:
     )
     assert py_job["runs-on"] == "ubuntu-24.04"
     steps = {step.get("name"): step for step in py_job["steps"]}
-    for name in (
-        "Install ripgrep",
-        "Run Python suites",
-    ):
-        assert "if" not in steps[name]
+    assert "if" not in steps["Install ripgrep"]
+    assert steps["Run Python suites"]["if"] == (
+        "${{ fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}"
+    )
+    assert steps["Run Python suites"]["run"].endswith("--lane python-tests")
+    assert py_job["steps"][-2]["name"] == "Install Soldr for sdist metadata"
+    assert py_job["steps"][-1]["run"].endswith("--lane python-package --jobs 2")
     for step in py_job["steps"][-2:]:
         assert step["if"] == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}"
 

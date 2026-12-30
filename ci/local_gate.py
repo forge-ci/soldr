@@ -16,6 +16,8 @@ List this gate's checks with
 - `tests` runs workspace tests in an isolated soldr root (GATE-005).
 - `python-tests` runs the Python suite. Native macOS and Linux ARM tests
   stay remote.
+- `python-package` runs the Python suite and sdist check concurrently
+  on one hosted runner. Failure of either check fails the job.
 
 A failed check prints a bounded tail and the path to its full output under
 `<git-dir>/local-gate/logs/<run-id>/` (#3564). Any failure exits 1.
@@ -1219,6 +1221,14 @@ def _select_lane_checks(
             return guards
         case LaneSelector.PY_POLICY:
             return [c for c in available if c.name == PY_POLICY_NAME]
+        case LaneSelector.PYTHON_PACKAGE:
+            # Hosted fallback only. Leave the attested pytest and packaging
+            # checks in their original lanes and reuse their exact commands.
+            suites = [c for c in available if c.lane is Lane.PYTHON_TESTS]
+            packaging = [c for c in available if c.name == _SDIST_CHECK]
+            if not suites or len(packaging) != 1:
+                raise ValueError("Python fallback requires pytest and one sdist check")
+            return [*suites, *packaging]
         case LaneSelector.LINT:
             wanted: tuple[Lane, ...] = (
                 (*LINT_ALIAS, Lane.RUST) if include_rust else LINT_ALIAS

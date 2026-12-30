@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 from conftest import load_script_module
 
@@ -465,13 +466,22 @@ def test_live_repo_passes_indirect_launch_and_manifest_guard() -> None:
     assert GUARD.PY_INDIRECT_BASELINE == {}
     assert GUARD.RUST_INDIRECT_BASELINE == {}
     assert GUARD.RUST_RAW_REGISTERED_TOOL_BASELINE == {}
-    assert GUARD.collect_repo_findings(ROOT) == []
     assert GUARD.audit_all_tool_roots(ROOT) == []
     assert (
         REGISTRY.validate_registry_against_workspace(REGISTRY.load_registry(ROOT), ROOT)
         == []
     )
-    assert GUARD.main([]) == 0
+    # Assert on the CLI's real scan instead of scanning the entire repo twice.
+    collect = GUARD.collect_repo_findings
+
+    def checked_scan(root: Path) -> list[object]:
+        findings = collect(root)
+        assert findings == []
+        return findings
+
+    with patch.object(GUARD, "collect_repo_findings", side_effect=checked_scan) as scan:
+        assert GUARD.main([]) == 0
+        scan.assert_called_once_with(ROOT)
 
 
 def test_fixed_executables_require_an_exact_renderer_even_for_passthrough_tools() -> (

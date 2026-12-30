@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
@@ -725,6 +726,41 @@ def test_hosted_proof_follows_the_same_plan_as_driver_setup(
     out = capsys.readouterr().out
     assert ("--only clippy --only dylint" in out) is planned
     assert ("soldr lint --just-rust --check --host-only --only fmt" in out) is planned
+
+
+@pytest.mark.parametrize("failure", [None, "Python tests", GATE._SDIST_CHECK])
+def test_python_package_runs_both_checks_together_and_propagates_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str | None
+) -> None:
+    rendezvous = threading.Barrier(2, timeout=5)
+    expected = {
+        check.name: check.argv
+        for check in GATE.checks()
+        if check.lane is GATE.Lane.PYTHON_TESTS or check.name == GATE._SDIST_CHECK
+    }
+    assert set(expected) == {"Python tests", GATE._SDIST_CHECK}
+    seen: list[str] = []
+
+    def run(check):
+        assert check.argv == expected[check.name]
+        seen.append(check.name)
+        rendezvous.wait()
+        return GATE.Result(check, int(check.name == failure), 0.1, "")
+
+    monkeypatch.setattr(GATE, "_run", run)
+    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=tmp_path))
+    result = GATE.main(["--lane", "python-package", "--jobs", "2"])
+    assert result == int(failure is not None)
+    assert sorted(seen) == sorted(expected)
+
+
+@pytest.mark.parametrize("missing", ["Python tests", GATE._SDIST_CHECK])
+def test_python_package_rejects_missing_coverage(missing: str) -> None:
+    remaining = [check for check in GATE.checks() if check.name != missing]
+    with pytest.raises(ValueError, match="requires pytest and one sdist check"):
+        GATE._select_lane_checks(
+            remaining, GATE.LaneSelector.PYTHON_PACKAGE, include_rust=False
+        )
 
 
 @pytest.mark.parametrize("include_rust", [False, True])

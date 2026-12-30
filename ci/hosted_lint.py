@@ -54,6 +54,7 @@ class LaneSelector(Enum):
     ALL = "all"
     LINT = "lint"
     PY_POLICY = "py-policy"
+    PYTHON_PACKAGE = "python-package"
     ATTEST_GUARDS = "attest-guards"
 
 
@@ -143,6 +144,7 @@ def gate_parser(description: str | None) -> argparse.ArgumentParser:
         lane_wire(LaneSelector.ALL),
         lane_wire(LaneSelector.LINT),
         lane_wire(LaneSelector.PY_POLICY),
+        lane_wire(LaneSelector.PYTHON_PACKAGE),
         lane_wire(LaneSelector.ATTEST_GUARDS),
         *(lane_wire(lane) for lane in LANES),
     )

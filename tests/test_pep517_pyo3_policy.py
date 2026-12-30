@@ -1320,13 +1320,27 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
             "     ('CARGO_TERM_PROGRESS_WHEN', 'CARGO_TERM_COLOR', 'NO_COLOR')}))\n"
             "print('done', flush=True)\n"
         )
-        self.backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=_env.child_env(self._child_env("5"))
+        # setup-soldr sets CARGO_TERM_COLOR=always. Test the defaults in a
+        # clean child and verify that explicit caller settings still win.
+        clean = _env.child_env(
+            self._child_env("5"),
+            remove=(
+                EnvKey.CARGO_TERM_PROGRESS_WHEN,
+                EnvKey.CARGO_TERM_COLOR,
+                EnvKey.NO_COLOR,
+            ),
         )
-        emitted = json.loads(marker.read_text())
-        self.assertEqual(emitted["CARGO_TERM_PROGRESS_WHEN"], "never")
-        self.assertEqual(emitted["CARGO_TERM_COLOR"], "never")
-        self.assertEqual(emitted["NO_COLOR"], "1")
+        for color in ("never", "always"):
+            with self.subTest(color=color):
+                values = {} if color == "never" else {EnvKey.CARGO_TERM_COLOR: color}
+                self.backend._run_pep517_streaming(
+                    [sys.executable, "-u", "-c", code],
+                    env=_env.child_env(clean, values=values),
+                )
+                emitted = json.loads(marker.read_text())
+                self.assertEqual(emitted["CARGO_TERM_PROGRESS_WHEN"], "never")
+                self.assertEqual(emitted["CARGO_TERM_COLOR"], color)
+                self.assertEqual(emitted["NO_COLOR"], "1")
 
 
 if __name__ == "__main__":
