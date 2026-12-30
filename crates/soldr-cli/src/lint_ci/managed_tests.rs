@@ -13,6 +13,11 @@ fn rejects(path: &str, text: &str) -> bool {
 #[test]
 fn managed_pins_and_bypasses_5939() {
     for (path, line) in [
+        (
+            "lint.py",
+            "env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, '2')",
+        ),
+        ("lint.py", "env.set_key(EnvKey.SOLDR_JOBS, '4')"),
         ("Makefile", "\t@soldr --no-cache cargo build"),
         ("Makefile", "\t$(SOLDR) build -j2"),
         ("lint.sh", "uv run soldr build -- --jobs 4"),

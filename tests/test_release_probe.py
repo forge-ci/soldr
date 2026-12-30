@@ -325,6 +325,7 @@ def _write_slow_worker(slow_worker: Path, pid_file: Path) -> None:
         encoding="utf-8",
     )
 
+
 def test_live_async_release_probe_timeout_no_orphan_and_heartbeat(
     tmp_path: Path,
 ) -> None:

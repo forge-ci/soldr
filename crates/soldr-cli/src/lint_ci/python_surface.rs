@@ -320,6 +320,7 @@ fn environment_writes(tokens: &[Token], writes: &mut Vec<EnvWrite>) {
     };
     for (i, token) in tokens.iter().enumerate() {
         let named_key = i >= 2 && name(i - 2) == "EnvKey";
+        let key_start = if named_key { i - 2 } else { i };
         let key = match &token.kind {
             Kind::Str(k) | Kind::Name(k) if k.contains('_') => k,
             _ => continue,
@@ -333,9 +334,9 @@ fn environment_writes(tokens: &[Token], writes: &mut Vec<EnvWrite>) {
             Some(Kind::Punct(']')) if kind(end + 1) == Some(&Kind::Punct('=')) => end + 2,
             Some(Kind::Punct(':')) if named_key || matches!(token.kind, Kind::Str(_)) => end + 1,
             Some(Kind::Punct(','))
-                if i >= 2
+                if key_start >= 2
                     && matches!(
-                        name(i - 2),
+                        name(key_start - 2),
                         "setdefault" | "set_key" | "DockerEnvVar" | "putenv"
                     ) =>
             {
