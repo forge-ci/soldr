@@ -71,7 +71,7 @@ credential. Local-only restores need neither URL nor tracker. The current
 format accepts raw slices up to 4 MiB, 65536 pieces and a 16 MiB plan.
 No file is published at output until every piece verifies. JSON reports
 payload bytes by source, reused pieces, reassignments, corrupt responses,
-first verified piece and restore time. Timing excludes final materialization.
+first verified piece and restore time. Restore timing includes final materialization.
 
 For an isolated Signal deployment with authenticated tracker routes, add
 a token_file pointing to a fresh audience-bound OIDC token and an allowed

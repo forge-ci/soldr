@@ -428,7 +428,13 @@ impl Discovery {
     }
 }
 
-fn materialize(store: &ChunkStore, block: &CacheBlock, dest: &Path) -> io::Result<()> {
+fn materialize(
+    store: &ChunkStore,
+    block: &CacheBlock,
+    dest: &Path,
+    started: Instant,
+    report: &mut Report,
+) -> io::Result<()> {
     let dir = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -436,6 +442,9 @@ fn materialize(store: &ChunkStore, block: &CacheBlock, dest: &Path) -> io::Resul
     let mut output = kernal_api::fs::TemporaryFile::new_in(dir)?;
     for piece in &block.manifest.chunks {
         output.write_all(&read_verified(store, piece)?)?;
+        report
+            .first_verified_ms
+            .get_or_insert_with(|| started.elapsed().as_millis());
     }
     output.persist(dest).map_err(|e| e.error)?;
     Ok(())
@@ -444,7 +453,27 @@ fn materialize(store: &ChunkStore, block: &CacheBlock, dest: &Path) -> io::Resul
 /// A supervisor supplies both the private plan and a separate, trusted block pin.
 /// No tracker reply can change the URL, policy or output path.
 pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report> {
+    let started = Instant::now();
     let plan = read_plan(path, pin)?;
+    let block = &plan.block;
+    let mut report = Report::default();
+    if let Some(dest) = &plan.output {
+        // A recorded block can be verified directly into the staging file.
+        // No discovery, database rewrite or second digest pass on a warm hit.
+        if store.get_block(pin).map_err(io::Error::other)?.is_some()
+            && materialize(store.chunks(), block, dest, started, &mut report).is_ok()
+        {
+            report.local_pieces = block.manifest.chunks.len();
+            report.restore_ms = started.elapsed().as_millis();
+            return Ok(report);
+        }
+    }
+    report = transfer_plan(store, plan, started).await?;
+    report.restore_ms = started.elapsed().as_millis();
+    Ok(report)
+}
+
+async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Result<Report> {
     let block = &plan.block;
     let mut report = Report::default();
     let local = block
@@ -519,7 +548,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
             }
             store.put_block(block).map_err(io::Error::other)?;
             if let Some(dest) = &plan.output {
-                materialize(store.chunks(), block, dest)?;
+                materialize(store.chunks(), block, dest, started, &mut report)?;
             }
             Ok::<_, io::Error>(())
         };
