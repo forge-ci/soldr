@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 
 _CI_DIR = Path(__file__).resolve().parent
 _ROOT = _CI_DIR.parent
@@ -2845,6 +2845,32 @@ def format_annotations_json(run_id: int, annotations: Sequence[CheckAnnotation])
     return json.dumps(payload, default=_json_enum_default, indent=2)
 
 
+class _CliArgs(NamedTuple):
+    repo: str
+    timeout: float
+    annotations: int | None
+    emit_json: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.repo, str)
+        or not isinstance(raw.timeout, float)
+        or not isinstance(raw.annotations, int | None)
+        or not isinstance(raw.emit_json, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        repo=raw.repo,
+        timeout=raw.timeout,
+        annotations=raw.annotations,
+        emit_json=raw.emit_json,
+    )
+
+
 async def _main_async(
     argv: Sequence[str] | None = None,
     *,
@@ -2875,7 +2901,7 @@ async def _main_async(
         dest="emit_json",
         help="emit machine-readable JSON",
     )
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
 
     if args.annotations is not None:
         try:

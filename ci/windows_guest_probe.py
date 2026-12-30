@@ -1371,8 +1371,25 @@ def _set_output(name: str, value: str) -> None:
             output.write(f"{name}={value}\n")
 
 
+@dataclass(frozen=True)
+class ProbeArgs:
+    mode: ProbeMode
+    repo: str
+    artifact: str
+    scratch: str
+    output: str
+    run_id: str
+    guest_edition: str
+    timeout_seconds: int
+    export_disk: str
+    export_dir: str | None
+    disk_run_id: str
+    repository: str | None
+    budget_manifest: str | None
+
+
 async def _cold_body_async(
-    ctx: ProbeContext, progress: RunProgress, args: argparse.Namespace
+    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs
 ) -> None:
     storage = ctx.storage
     storage.mkdir()
@@ -1440,7 +1457,7 @@ async def _cold_body_async(
 
 
 async def _restore_body_async(
-    ctx: ProbeContext, progress: RunProgress, args: argparse.Namespace
+    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs
 ) -> None:
     storage = ctx.storage
     download = ctx.scratch / "download"
@@ -1511,7 +1528,7 @@ async def _remove_container(name: str) -> str | None:
     return None
 
 
-async def run_probe_async(args: argparse.Namespace) -> int:  # noqa: C901
+async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
     mode = parse_probe_mode(getattr(args, "mode", "cold"))
     repository = getattr(args, "repository", None) or _env.get(EnvKey.GITHUB_REPOSITORY)
     if mode is ProbeMode.DELETE_ARTIFACT:
@@ -1677,11 +1694,11 @@ async def run_probe_async(args: argparse.Namespace) -> int:  # noqa: C901
     return 1 if host.cleanup_error else 0
 
 
-def run_probe(args: argparse.Namespace) -> int:
+def run_probe(args: ProbeArgs) -> int:
     return asyncio.run(run_probe_async(args))
 
 
-def main() -> int:
+def parse_cli() -> ProbeArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode", choices=("cold", "restore", "delete-artifact"), default="cold"
@@ -1716,7 +1733,25 @@ def main() -> int:
     missing = [name for name in required if getattr(args, name) in (None, "")]
     if missing:
         parser.error(f"--mode {args.mode} requires: {', '.join(missing)}")
-    return run_probe(args)
+    return ProbeArgs(
+        mode=parse_probe_mode(args.mode),
+        repo=args.repo or "",
+        artifact=args.artifact or "",
+        scratch=args.scratch or "",
+        output=args.output or "",
+        run_id=args.run_id or "",
+        guest_edition=args.guest_edition,
+        timeout_seconds=args.timeout_seconds,
+        export_disk=args.export_disk,
+        export_dir=args.export_dir,
+        disk_run_id=args.disk_run_id or "",
+        repository=args.repository,
+        budget_manifest=args.budget_manifest,
+    )
+
+
+def main() -> int:
+    return run_probe(parse_cli())
 
 
 if __name__ == "__main__":

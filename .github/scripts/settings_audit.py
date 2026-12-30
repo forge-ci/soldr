@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -1329,6 +1329,21 @@ def _load_baseline_spec(path: Path) -> BaselineSpec:
     return parse_baseline(parsed)
 
 
+class _CliArgs(NamedTuple):
+    repo: str
+    baseline: Path
+    coverage_policy: CoveragePolicy
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        repo=raw.repo,
+        baseline=raw.baseline,
+        coverage_policy=parse_coverage_policy(raw.coverage_policy),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1346,8 +1361,8 @@ def main(argv: list[str] | None = None) -> int:
             "zero verified required controls"
         ),
     )
-    args = parser.parse_args(argv)
-    policy = parse_coverage_policy(str(args.coverage_policy))
+    args = parse_cli_args(parser, argv)
+    policy = args.coverage_policy
     cred = _resolve_credential()
 
     try:

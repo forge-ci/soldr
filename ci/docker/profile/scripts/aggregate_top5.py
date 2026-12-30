@@ -28,6 +28,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 # Folded-stack lines end with a whitespace-separated integer sample count.
 # Everything before the last space is the semicolon-joined stack.
@@ -72,12 +73,23 @@ def _normalize_leaf(leaf: str) -> str:
     return leaf or "<unknown>"
 
 
-def main() -> int:  # noqa: C901
+class CliArgs(NamedTuple):
+    out_dir: Path
+    scenarios: list[str]
+    top_n: int
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--scenarios", nargs="+", required=True)
     parser.add_argument("--top-n", type=int, default=5)
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(out_dir=raw.out_dir, scenarios=raw.scenarios, top_n=raw.top_n)
+
+
+def main() -> int:  # noqa: C901
+    args = parse_cli()
 
     out_dir: Path = args.out_dir
     scenarios: list[str] = args.scenarios

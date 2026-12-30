@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -168,6 +168,30 @@ def download_verified(metadata: AssetMetadata, destination: Path) -> Path:
         return extract_verified(archive, destination)
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    version: str
+    output_dir: Path
+    origin: str | None
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.target, str)
+        or not isinstance(raw.version, str)
+        or not isinstance(raw.output_dir, Path)
+        or not isinstance(raw.origin, str | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        target=raw.target,
+        version=raw.version,
+        output_dir=raw.output_dir,
+        origin=raw.origin,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -181,7 +205,7 @@ def main() -> int:
             "redirect manifest's origins then the built-ins, with failover."
         ),
     )
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
 
     metadata = resolve_catalogued_metadata(
         target=args.target,

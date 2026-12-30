@@ -46,7 +46,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -656,13 +656,30 @@ async def _evaluate_cli(
     return 0
 
 
-async def _main_async(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    report: bool
+    update_baseline: bool
+    require_base: bool
+    base_ref: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--require-base", action="store_true")
     parser.add_argument("--base-ref", default=DEFAULT_BASE_REF)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        report=raw.report,
+        update_baseline=raw.update_baseline,
+        require_base=raw.require_base,
+        base_ref=raw.base_ref,
+    )
+
+
+async def _main_async(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     allowlist = load_allowlist(
         ALLOWLIST.read_text(encoding="utf-8") if ALLOWLIST.exists() else None

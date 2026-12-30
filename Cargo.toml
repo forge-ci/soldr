@@ -66,6 +66,8 @@ targets = [
 # env_flag_boundary.py). `soldr lint`, `soldr ci-test` and `./push` all read
 # this key.
 dylint_targets = ["lib", "bins"]
+# Pin the planner even when bootstrapping with an older default.
+python.pyrighter = { mode = "all", version = "0.6.0" }
 
 # Use the same guard and policy implementations locally and at attestation.
 [[workspace.metadata.soldr.lint.check]]

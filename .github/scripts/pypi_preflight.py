@@ -26,7 +26,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -291,6 +291,25 @@ def _run_wheel_mode(
     return 0
 
 
+class _CliArgs(NamedTuple):
+    dist: str
+    project: str
+    file_limit_bytes: int
+    project_limit_bytes: int
+    min_headroom_bytes: int | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        dist=raw.dist,
+        project=raw.project,
+        file_limit_bytes=raw.file_limit_bytes,
+        project_limit_bytes=raw.project_limit_bytes,
+        min_headroom_bytes=raw.min_headroom_bytes,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", default="dist")
@@ -306,12 +325,12 @@ def main(argv: list[str] | None = None) -> int:
             "project_limit - current_bytes < min_headroom_bytes"
         ),
     )
-    args = parser.parse_args(argv)
-    project = cast(str, args.project)
-    file_limit = cast(int, args.file_limit_bytes)
-    project_limit = cast(int, args.project_limit_bytes)
-    min_headroom = cast(int | None, args.min_headroom_bytes)
-    dist_arg = cast(str, args.dist)
+    args = parse_cli_args(parser, argv)
+    project = args.project
+    file_limit = args.file_limit_bytes
+    project_limit = args.project_limit_bytes
+    min_headroom = args.min_headroom_bytes
+    dist_arg = args.dist
 
     if min_headroom is not None:
         return _run_headroom_mode(

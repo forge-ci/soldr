@@ -12,12 +12,13 @@ import json
 import re
 import tomllib
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from graphlib import TopologicalSorter
 from itertools import combinations
 from pathlib import Path
+from typing import NamedTuple, NewType
 
 
 class EdgeKind(Enum):
@@ -35,9 +36,12 @@ def parse_edge_kind(raw: EdgeKind | str) -> EdgeKind:
     raise ValueError(f"unknown edge kind: {raw!r}")
 
 
+GraphNode = NewType("GraphNode", str)
+
+
 @dataclass(frozen=True)
 class Edge:
-    source: str
+    source: GraphNode
     target: str | None
     kind: EdgeKind
     condition: str
@@ -91,7 +95,7 @@ def manifest_edges(root: Path) -> list[Edge]:
                         if target in names:
                             result.append(
                                 Edge(
-                                    data["package"]["name"],
+                                    GraphNode(data["package"]["name"]),
                                     target,
                                     kind,
                                     cfg,
@@ -139,7 +143,7 @@ def analyze(
     edges: list[Edge],
     weights: dict[str, float] | None = None,
     kinds: tuple[EdgeKind | str, ...] = (EdgeKind.NORMAL,),
-    siblings: list[str] | None = None,
+    siblings: Sequence[str] | None = None,
 ) -> Analysis:
     """Contract mutually reachable nodes, then find the longest weighted chain."""
     allowed = {parse_edge_kind(kind) for kind in kinds}
@@ -403,7 +407,7 @@ def module_edges(src: Path, external: dict[str, str]) -> list[Edge]:
             site = f"{unit.path.relative_to(src).as_posix()}:{line}"
             edges.append(
                 Edge(
-                    unit.group,
+                    GraphNode(unit.group),
                     target,
                     EdgeKind.DEV if dev else EdgeKind.NORMAL,
                     " && ".join(conditions),
@@ -478,11 +482,21 @@ def report(root: Path, package: str, sample: Path | None) -> Report:
     )
 
 
+class _CliArgs(NamedTuple):
+    package: str
+    sample: Path | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(package=raw.package, sample=raw.sample)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", default="soldr-cli")
     parser.add_argument("--sample", type=Path, help="cli_partition sample.json")
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     result = report(Path(__file__).resolve().parents[1], args.package, args.sample)
     print(
         json.dumps(

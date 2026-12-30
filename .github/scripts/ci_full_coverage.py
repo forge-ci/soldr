@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # Resolve the adapter from the same reviewed checkout as this policy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -234,6 +234,36 @@ def coverage_failures(
     return failures
 
 
+class _CliArgs(NamedTuple):
+    contract: Path | None
+    expected_sha: str | None
+    selected_sha: str | None
+    report: Path | None
+    event_name: str
+    pr_labels_json: str
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.contract, Path | None)
+        or not isinstance(raw.expected_sha, str | None)
+        or not isinstance(raw.selected_sha, str | None)
+        or not isinstance(raw.report, Path | None)
+        or not isinstance(raw.event_name, str)
+        or not isinstance(raw.pr_labels_json, str)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        contract=raw.contract,
+        expected_sha=raw.expected_sha,
+        selected_sha=raw.selected_sha,
+        report=raw.report,
+        event_name=raw.event_name,
+        pr_labels_json=raw.pr_labels_json,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--contract", type=Path)
@@ -242,7 +272,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--event-name", default="")
     parser.add_argument("--pr-labels-json", default="")
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     contract_path = args.contract or ROOT / "ci" / "canonical-targets.json"
     raw = contract_path.read_bytes()
     contract = JsonDocument(json.loads(raw))
@@ -266,7 +296,7 @@ def main() -> int:
         selected_sha=args.selected_sha,
         skip_lint=skip_lint,
     )
-    if args.report:
+    if args.report and args.expected_sha and args.selected_sha:
         jobs = sorted(required_jobs(contract, skip_lint=skip_lint))
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(

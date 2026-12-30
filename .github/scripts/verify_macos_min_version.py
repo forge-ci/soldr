@@ -44,6 +44,7 @@ import argparse
 import struct
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # The per-arch ceilings, mirroring
 # `crates/soldr-cli/src/blessed_build/darwin_arch.rs`. They must stay in
@@ -147,6 +148,25 @@ def minimum_os(data: bytes) -> "tuple[int, int, int]":
     raise MachOError("no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX load command")
 
 
+class _CliArgs(NamedTuple):
+    binaries: list[str]
+    max_min_os: str | None
+    target: str | None
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not all(isinstance(item, str) for item in raw.binaries)
+        or not isinstance(raw.max_min_os, str | None)
+        or not isinstance(raw.target, str | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(binaries=raw.binaries, max_min_os=raw.max_min_os, target=raw.target)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", help="Mach-O binaries to inspect")
@@ -168,7 +188,7 @@ def main(argv: "list[str] | None" = None) -> int:
             "is given."
         ),
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     if args.max_min_os is not None:
         requested = args.max_min_os

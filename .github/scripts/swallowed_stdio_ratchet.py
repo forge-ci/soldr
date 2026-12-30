@@ -102,6 +102,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -612,7 +613,13 @@ def _print_inventory(inventory: list[Violation]) -> None:
         print(f"  - {violation.path}:{violation.line}: {violation.text}")
 
 
-async def _main_async(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    base_ref: str
+    base_sha: str | None
+    list_all: bool
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -629,7 +636,12 @@ async def _main_async(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the full current inventory (burn-down tracking) and exit 0",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(base_ref=raw.base_ref, base_sha=raw.base_sha, list_all=raw.list_all)
+
+
+async def _main_async(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     if args.list_all:
         _print_inventory(await full_inventory())

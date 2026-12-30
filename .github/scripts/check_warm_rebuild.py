@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 # Colour can wrap the verb on either side, so escapes are stripped before
 # matching rather than woven into the pattern.
@@ -59,7 +60,12 @@ def recompiled_crates(output: str) -> "list[str]":
     return seen
 
 
-def main(argv: "list[str] | None" = None) -> int:
+class CliArgs(NamedTuple):
+    log: str
+    allow: int
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", help="output of the repeated build")
     parser.add_argument(
@@ -68,7 +74,12 @@ def main(argv: "list[str] | None" = None) -> int:
         default=0,
         help="tolerate up to N recompiled crates (default 0)",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(log=raw.log, allow=raw.allow)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = parse_cli(argv)
 
     path = Path(args.log)
     try:

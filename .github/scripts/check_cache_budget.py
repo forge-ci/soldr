@@ -130,7 +130,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 # Use typed ci/_tools client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -1959,6 +1959,62 @@ async def prune_over_budget(
     return OverBudgetPrune([e for e in entries if id(e) not in gone], deleted, failures)
 
 
+class _CliArgs(NamedTuple):
+    manifest: pathlib.Path
+    from_json: pathlib.Path | None
+    repo: str
+    require_live: bool
+    prune: bool
+    apply: bool
+    event_name: str
+    ref: str
+    prune_over_budget: bool
+    max_deletes: int
+    sweep_only: bool
+    delete_ref: str | None
+    forge_ci: bool
+    hosted: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.manifest, pathlib.Path)
+        or not isinstance(raw.from_json, pathlib.Path | None)
+        or not isinstance(raw.repo, str)
+        or not isinstance(raw.require_live, bool)
+        or not isinstance(raw.prune, bool)
+        or not isinstance(raw.apply, bool)
+        or not isinstance(raw.event_name, str)
+        or not isinstance(raw.ref, str)
+        or not isinstance(raw.prune_over_budget, bool)
+        or not isinstance(raw.max_deletes, int)
+        or not isinstance(raw.sweep_only, bool)
+        or not isinstance(raw.delete_ref, str | None)
+        or not isinstance(raw.forge_ci, bool)
+        or not isinstance(raw.hosted, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        manifest=raw.manifest,
+        from_json=raw.from_json,
+        repo=raw.repo,
+        require_live=raw.require_live,
+        prune=raw.prune,
+        apply=raw.apply,
+        event_name=raw.event_name,
+        ref=raw.ref,
+        prune_over_budget=raw.prune_over_budget,
+        max_deletes=raw.max_deletes,
+        sweep_only=raw.sweep_only,
+        delete_ref=raw.delete_ref,
+        forge_ci=raw.forge_ci,
+        hosted=raw.hosted,
+    )
+
+
 async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2036,7 +2092,7 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
         action="store_true",
         help="enforce the GitHub-hosted 9.5 GiB [cache].budget and per-family limits",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     forge_ci = (
         True
         if args.forge_ci

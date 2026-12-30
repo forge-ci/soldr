@@ -19,6 +19,7 @@ import asyncio
 import sys
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -163,12 +164,23 @@ def smoke_wheel(*, expected_version: str, dist: Path, venv: Path) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    expected_version: str
+    dist: Path
+    venv: Path
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-version", required=True)
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--venv", type=Path, default=Path(".venv"))
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(expected_version=raw.expected_version, dist=raw.dist, venv=raw.venv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     try:
         smoke_wheel(
             expected_version=args.expected_version, dist=args.dist, venv=args.venv

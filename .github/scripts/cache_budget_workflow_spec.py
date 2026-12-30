@@ -20,7 +20,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 _T = TypeVar("_T")
 
@@ -414,6 +414,20 @@ def check_workflow_drift(workflow_path: Path = DEFAULT_WORKFLOW) -> DriftReport:
     )
 
 
+class _CliArgs(NamedTuple):
+    check: bool
+    workflow: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.check, bool) or not isinstance(raw.workflow, Path):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(check=raw.check, workflow=raw.workflow)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -428,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_WORKFLOW,
         help="path to cache-budget.yml (defaults to .github/workflows/cache-budget.yml)",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     report = check_workflow_drift(args.workflow)
     if not report.in_sync:
         print(f"error: {report.path} drifted from CacheBudgetPlan typed workflow spec:")

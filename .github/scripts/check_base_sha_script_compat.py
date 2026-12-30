@@ -39,6 +39,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -1035,6 +1036,17 @@ async def check_repo(
     return violations
 
 
+class _CliArgs(NamedTuple):
+    repo_root: Path
+    base_ref: str
+    no_base: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(repo_root=raw.repo_root, base_ref=raw.base_ref, no_base=raw.no_base)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1046,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip base-commit skew check (validate HEAD scripts and sparse-checkout only)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     base_ref = None if args.no_base else args.base_ref
     violations = asyncio.run(check_repo(args.repo_root.resolve(), base_ref=base_ref))
     if violations:

@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -276,6 +276,16 @@ def evaluate_fleet_patch_lease(inp: LeaseEvaluationInput) -> LeaseEvaluation:
     )
 
 
+class _CliArgs(NamedTuple):
+    lease_file: Path
+    now: str
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(lease_file=raw.lease_file, now=raw.now)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
@@ -289,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="override current UTC time (ISO-8601, for deterministic testing)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     now: datetime | None = None
     if args.now.strip():
         now = parse_iso_utc(args.now)

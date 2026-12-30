@@ -10,6 +10,7 @@ import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -46,13 +47,37 @@ def is_elf_amd64(path: Path) -> ElfVerdict:
     return ElfVerdict(True, "ELF64 x86-64")
 
 
+class _CliArgs(NamedTuple):
+    soldr: str
+    fixture: Path
+    target: str
+    summary: Path | None
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.soldr, str)
+        or not isinstance(raw.fixture, Path)
+        or not isinstance(raw.target, str)
+        or not isinstance(raw.summary, Path | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        soldr=raw.soldr,
+        fixture=raw.fixture,
+        target=raw.target,
+        summary=raw.summary,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", required=True)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--target", default="x86_64-unknown-linux-gnu")
     parser.add_argument("--summary", type=Path)
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
 
     fixture = args.fixture.resolve()
     soldr_arg = Path(args.soldr)

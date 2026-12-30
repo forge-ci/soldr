@@ -111,7 +111,7 @@ import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import yaml
 
@@ -1127,6 +1127,22 @@ def check(manifest_path: pathlib.Path, workflow_dir: pathlib.Path) -> list[str]:
     return problems
 
 
+class _CliArgs(NamedTuple):
+    manifest: pathlib.Path
+    workflow_dir: pathlib.Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.manifest, pathlib.Path) or not isinstance(
+        raw.workflow_dir, pathlib.Path
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(manifest=raw.manifest, workflow_dir=raw.workflow_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1141,7 +1157,7 @@ def main(argv: list[str] | None = None) -> int:
         default=WORKFLOW_DIR,
         help="directory of workflow YAML to scan (default: .github/workflows)",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     problems = check(args.manifest, args.workflow_dir)
     if problems:

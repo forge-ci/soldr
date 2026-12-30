@@ -15,6 +15,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parents[1]
 REGISTRY = REPO / "docs" / "env.json"
@@ -68,12 +69,21 @@ def render(registry: dict) -> str:
     return HEADER + "\n".join(member(name) for name in names) + "\n"
 
 
+class _CliArgs(NamedTuple):
+    check: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(check=raw.check)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--check", action="store_true", help="fail when the module is stale"
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     rendered = render(json.loads(REGISTRY.read_text(encoding="utf-8")))
     if args.check:
         current = MODULE.read_text(encoding="utf-8") if MODULE.exists() else ""

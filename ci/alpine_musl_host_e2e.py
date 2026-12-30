@@ -10,6 +10,7 @@ import asyncio
 import shlex
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -112,11 +113,25 @@ async def _run_acceptance_async(
         return exc.returncode or 1
 
 
+class _CliArgs(NamedTuple):
+    image: str
+    timeout_seconds: int
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.image, str) or not isinstance(raw.timeout_seconds, int):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(image=raw.image, timeout_seconds=raw.timeout_seconds)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--timeout-seconds", type=int, default=600)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     return asyncio.run(
         _run_acceptance_async(
             args.image,

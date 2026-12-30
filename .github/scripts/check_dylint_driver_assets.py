@@ -56,6 +56,7 @@ import pathlib
 import re
 import sys
 from dataclasses import dataclass
+from typing import NamedTuple
 
 _SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -492,11 +493,21 @@ def failure_report(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    repo_root: pathlib.Path
+    origin: str | None
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=pathlib.Path, default=REPO_ROOT)
     parser.add_argument("--origin", default=None)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(repo_root=raw.repo_root, origin=raw.origin)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     repo_root: pathlib.Path = args.repo_root
     try:

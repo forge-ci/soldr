@@ -186,13 +186,30 @@ def _labels(event: dict) -> list[str]:
     ]
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    event_name: str
+    event_path: str
+    github_output: str
+    full: bool
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     parser.add_argument("--full", action="store_true")
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        event_name=raw.event_name,
+        event_path=raw.event_path,
+        github_output=raw.github_output,
+        full=raw.full,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
 
     event: dict = {}
     if args.event_path:

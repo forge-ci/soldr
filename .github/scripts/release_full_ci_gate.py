@@ -11,6 +11,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 # Dependency-free typed Git client also works when invoked by absolute path.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -174,13 +175,37 @@ async def verify_candidate(sha: str) -> None:
         raise GateError("candidate is not a merged commit reachable from main")
 
 
+class _CliArgs(NamedTuple):
+    candidate_sha: str
+    ci_run_id: int | None
+    repository: str | None
+    verify_candidate: bool
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.candidate_sha, str)
+        or not isinstance(raw.ci_run_id, int | None)
+        or not isinstance(raw.repository, str | None)
+        or not isinstance(raw.verify_candidate, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        candidate_sha=raw.candidate_sha,
+        ci_run_id=raw.ci_run_id,
+        repository=raw.repository,
+        verify_candidate=raw.verify_candidate,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--ci-run-id", type=int)
     parser.add_argument("--repository")
     parser.add_argument("--verify-candidate", action="store_true")
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     if args.verify_candidate:
         asyncio.run(verify_candidate(args.candidate_sha))
         return 0

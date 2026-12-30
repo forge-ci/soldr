@@ -33,6 +33,7 @@ import pathlib
 import re
 import sys
 from dataclasses import dataclass
+from typing import NamedTuple
 
 # `run: >` or `run: >-` (optionally with an indentation indicator), then the
 # indented block that follows it. Both spellings occur in this repo: `run:` on
@@ -73,10 +74,23 @@ def offending_blocks(text: str) -> list[OffendingBlock]:
     return found
 
 
+class _CliArgs(NamedTuple):
+    workflows: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.workflows, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(workflows=raw.workflows)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflows", default=".github/workflows")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     problems: list[str] = []
     for path in sorted(pathlib.Path(args.workflows).glob("*.yml")):

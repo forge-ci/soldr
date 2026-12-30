@@ -8,9 +8,11 @@ import json
 import math
 import random
 from dataclasses import asdict, dataclass
+from enum import Enum
 from heapq import heapreplace
 from pathlib import Path
 from statistics import median
+from typing import NamedTuple
 
 WEIGHTS = {"gc": 20, "dispatch": 20, "warm": 25, "tests": 35}
 TOLERANCE = 0.03
@@ -306,13 +308,30 @@ def model(root: Path, plan: dict) -> dict[str, Estimate]:
     return results
 
 
+class _ScoreMode(Enum):
+    SCORE = "score"
+    MODEL = "model"
+
+
+class _CliArgs(NamedTuple):
+    mode: _ScoreMode
+    plan: Path
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if not isinstance(raw.mode, str) or not isinstance(raw.plan, Path):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(mode=_ScoreMode(raw.mode), plan=raw.plan)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("score", "model"))
     parser.add_argument("plan", type=Path)
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     plan = read(args.plan)
-    if args.mode == "score":
+    if args.mode is _ScoreMode.SCORE:
         result = asdict(score(args.plan.parent, plan))
     else:
         result = {k: asdict(v) for k, v in model(args.plan.parent, plan).items()}

@@ -34,6 +34,7 @@ import argparse
 import re
 from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 TOOLCHAIN_ROW = re.compile(
     r'<toolchain\s+home_origin="(?P<origin>[^"]*)"\s+binary="(?P<binary>[^"]*)"',
@@ -140,7 +141,13 @@ def _logs(target: Path) -> "list[Path]":
     return [target] if target.exists() else []
 
 
-def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
+class CliArgs(NamedTuple):
+    target: str
+    managed_root: list[str]
+    report_flips: bool
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", help="a build-log XML file, or a directory of them")
     parser.add_argument(
@@ -157,7 +164,16 @@ def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
             "consecutive builds (diagnostic; never changes the exit code)"
         ),
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        target=raw.target,
+        managed_root=raw.managed_root,
+        report_flips=raw.report_flips,
+    )
+
+
+def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
+    args = parse_cli(argv)
 
     if not args.managed_root and not args.report_flips:
         print("check_toolchain_homes: no --managed-root given; nothing to check")

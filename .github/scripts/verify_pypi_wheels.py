@@ -44,7 +44,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, NoReturn, cast
+from typing import Any, Callable, NamedTuple, NoReturn, cast
 
 PYPI_JSON = "https://pypi.org/pypi/soldr/{version}/json"
 
@@ -567,13 +567,39 @@ def format_wait_report(outcome: WaitOutcome) -> str:
     return "\n".join(lines)
 
 
+class _CliArgs(NamedTuple):
+    version: str
+    max_attempts: int
+    timeout_seconds: float
+    poll_seconds: float
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.version, str)
+        or not isinstance(raw.max_attempts, int)
+        or not isinstance(raw.timeout_seconds, float)
+        or not isinstance(raw.poll_seconds, float)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        version=raw.version,
+        max_attempts=raw.max_attempts,
+        timeout_seconds=raw.timeout_seconds,
+        poll_seconds=raw.poll_seconds,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release version, e.g. v0.9.1")
     parser.add_argument("--max-attempts", type=int, default=60)
     parser.add_argument("--timeout-seconds", type=float, default=1800.0)
     parser.add_argument("--poll-seconds", type=float, default=15.0)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     outcome = poll_pypi_wheels(
         args.version,

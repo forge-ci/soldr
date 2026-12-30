@@ -57,7 +57,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypedDict, cast
+from typing import NamedTuple, Protocol, TypedDict, cast
 
 _SCRIPT_ROOT = Path(__file__).resolve().parent
 if str(_SCRIPT_ROOT) not in sys.path:
@@ -1124,6 +1124,16 @@ def _collect_failures(
     return failures
 
 
+class _CliArgs(NamedTuple):
+    report: bool
+    inventory: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(report=raw.report, inventory=raw.inventory)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1136,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print all launch sites and per-family totals as JSON Lines.",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     if args.inventory:
         for record in inventory(REPO_ROOT):
             print(json.dumps(record, sort_keys=True))

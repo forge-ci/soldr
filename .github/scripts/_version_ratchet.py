@@ -28,7 +28,7 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NewType, cast
 
 _CORE_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
@@ -45,12 +45,15 @@ class SemVer:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
+CapScope = NewType("CapScope", str)
+
+
 @dataclass(frozen=True)
 class VersionCap:
     """One scheduled ratchet ceiling that activates once workspace >= ``at_version``."""
 
     at_version: SemVer
-    scope: str
+    scope: CapScope
     max_total: int
     rationale: str
     retire_at: SemVer | None = None
@@ -220,7 +223,7 @@ def _parse_one_version_cap(item: object) -> VersionCap:
             )
     return VersionCap(
         at_version=at_version,
-        scope=scope,
+        scope=CapScope(scope),
         max_total=max_total,
         rationale=rationale,
         retire_at=retire_at,

@@ -29,6 +29,7 @@ import sys
 import tempfile
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -56,12 +57,17 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 )
 
 
-def parse_args() -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    soldr_bin: str
+
+
+def parse_args() -> _CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--soldr-bin", required=True, help="Path to a built soldr binary."
     )
-    return parser.parse_args()
+    raw = parser.parse_args()
+    return _CliArgs(soldr_bin=raw.soldr_bin)
 
 
 def find_reld_under(home: pathlib.Path) -> list[pathlib.Path]:

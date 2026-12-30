@@ -21,6 +21,7 @@ import shlex
 import sys
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -145,13 +146,39 @@ def smoke_binary(*, target: str, binary: str, expected: str, target_dir: Path) -
     print(f"musl smoke test — soldr version --json output: {json_output.strip()}")
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    binary: str
+    expected_version: str
+    target_dir: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.target, str)
+        or not isinstance(raw.binary, str)
+        or not isinstance(raw.expected_version, str)
+        or not isinstance(raw.target_dir, Path)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        target=raw.target,
+        binary=raw.binary,
+        expected_version=raw.expected_version,
+        target_dir=raw.target_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--expected-version", required=True)
     parser.add_argument("--target-dir", type=Path, default=Path("target"))
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     try:
         smoke_binary(
             target=args.target,

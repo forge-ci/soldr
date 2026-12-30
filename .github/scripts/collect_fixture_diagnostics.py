@@ -43,6 +43,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -306,6 +307,29 @@ def collect(
     return index
 
 
+class _CliArgs(NamedTuple):
+    output: Path
+    root: list[Path] | None
+    prefix: list[str] | None
+    max_file_bytes: int
+    max_total_bytes: int
+    max_depth: int
+    strict: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        output=raw.output,
+        root=raw.root,
+        prefix=raw.prefix,
+        max_file_bytes=raw.max_file_bytes,
+        max_total_bytes=raw.max_total_bytes,
+        max_depth=raw.max_depth,
+        strict=raw.strict,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -319,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit non-zero on a collection error (off by default: diagnostics never gate a job).",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     roots = args.root if args.root else default_roots()
     prefixes = tuple(args.prefix) if args.prefix else DEFAULT_PREFIXES

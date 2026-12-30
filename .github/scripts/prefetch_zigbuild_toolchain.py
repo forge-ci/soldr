@@ -19,7 +19,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import NamedTuple, cast
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCRIPTS_DIR.parents[1]
@@ -214,12 +214,27 @@ def stage_zigbuild_toolchain(
     return ZigbuildStageResult(cargo_zigbuild=cargo_zigbuild, zig_binary=zig_bin)
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    dest_dir: Path
+    zig_archive: Path
+    origin: str | None
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dest-dir", type=Path, required=True)
     parser.add_argument("--zig-archive", type=Path, required=True)
     parser.add_argument("--origin", default=None)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        dest_dir=raw.dest_dir,
+        zig_archive=raw.zig_archive,
+        origin=raw.origin,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     result = stage_zigbuild_toolchain(
         dest_dir=args.dest_dir,

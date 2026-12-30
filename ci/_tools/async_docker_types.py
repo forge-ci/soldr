@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Any, cast
+from typing import Any, NewType, cast
 
 from ._async_transport import PartialOutputStatus, redact_sensitive
 
@@ -173,16 +173,29 @@ class MountStyle(Enum):
     MOUNT_FLAG = "mount-flag"
 
 
+MountSource = NewType("MountSource", str)
+
+
 @dataclass(frozen=True)
 class BindMount:
     """Validated host-to-container bind mount."""
 
-    source: str
+    source: MountSource
     target: ContainerPath
     read_only: bool = False
     style: MountStyle = MountStyle.VOLUME_FLAG
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        source: str,
+        target: ContainerPath,
+        read_only: bool = False,
+        style: MountStyle = MountStyle.VOLUME_FLAG,
+    ) -> None:
+        object.__setattr__(self, "source", MountSource(source))
+        object.__setattr__(self, "target", target)
+        object.__setattr__(self, "read_only", read_only)
+        object.__setattr__(self, "style", style)
         if not self.source:
             raise ValueError("bind mount source must be non-empty")
         reject_control_chars(self.source, "bind mount source")
@@ -429,7 +442,7 @@ class ImageInspect:
 class ContainerMount:
     """One mount entry from ``docker inspect`` JSON."""
 
-    source: str
+    source: MountSource
     destination: str
 
 
@@ -517,7 +530,9 @@ def _parse_mounts(raw_mounts: object) -> tuple[ContainerMount, ...]:
             src = entry_map.get("Source")
             dst = entry_map.get("Destination")
             if isinstance(src, str) and isinstance(dst, str):
-                mounts_list.append(ContainerMount(source=src, destination=dst))
+                mounts_list.append(
+                    ContainerMount(source=MountSource(src), destination=dst)
+                )
     return tuple(mounts_list)
 
 

@@ -38,6 +38,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -90,7 +91,28 @@ def locate_shim(name: str, root: pathlib.Path | None) -> pathlib.Path | None:
     return None
 
 
-def parse_args() -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    soldr_bin: str
+    package: str
+    repo_root: str
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.soldr_bin, str)
+        or not isinstance(raw.package, str)
+        or not isinstance(raw.repo_root, str)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        soldr_bin=raw.soldr_bin,
+        package=raw.package,
+        repo_root=raw.repo_root,
+    )
+
+
+def parse_args() -> _CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--soldr-bin",
@@ -107,7 +129,7 @@ def parse_args() -> argparse.Namespace:
         default=".",
         help="Repository root (defaults to the current directory).",
     )
-    return parser.parse_args()
+    return _parse_cli_args(parser)
 
 
 def force_rebuild(repo_root: pathlib.Path) -> None:

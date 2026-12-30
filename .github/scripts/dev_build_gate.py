@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 _ROOT = Path(__file__).resolve().parents[2]
 for _p in (_ROOT / "src", _ROOT / "ci"):
@@ -502,7 +502,149 @@ async def ensure_tag(
     return TagState.CREATED
 
 
-def cmd_gate(args: argparse.Namespace) -> int:
+class _DevCommand(Enum):
+    GATE = "gate"
+    PUBLISH = "publish"
+    COLLECT = "collect"
+    PACKAGE = "package"
+    VERSION = "version"
+    PRUNE = "prune"
+
+
+class _GateArgs(NamedTuple):
+    repository: str
+    candidate_sha: str
+    force: bool
+
+
+class _PublishArgs(NamedTuple):
+    repository: str
+    candidate_sha: str
+    dist: str
+    built_by: str
+
+
+class _CollectArgs(NamedTuple):
+    repository: str
+    dist: str
+    out: str
+    target: str
+
+
+class _PackageArgs(NamedTuple):
+    repository: str
+    target: str
+    commit: str
+    out: str
+    build_dir: str | None
+
+
+class _VersionArgs(NamedTuple):
+    repository: str
+    cargo_toml: str
+
+
+class _PruneArgs(NamedTuple):
+    repository: str
+    keep: int
+
+
+def _parse_gate_args(raw: argparse.Namespace) -> _GateArgs:
+    if (
+        not isinstance(raw.repository, str)
+        or not isinstance(raw.candidate_sha, str)
+        or not isinstance(raw.force, bool)
+    ):
+        raise ValueError("Invalid parsed gate arguments")
+    return _GateArgs(
+        repository=raw.repository,
+        candidate_sha=raw.candidate_sha,
+        force=raw.force,
+    )
+
+
+def _parse_publish_args(raw: argparse.Namespace) -> _PublishArgs:
+    if (
+        not isinstance(raw.repository, str)
+        or not isinstance(raw.candidate_sha, str)
+        or not isinstance(raw.dist, str)
+        or not isinstance(raw.built_by, str)
+    ):
+        raise ValueError("Invalid parsed publish arguments")
+    return _PublishArgs(
+        repository=raw.repository,
+        candidate_sha=raw.candidate_sha,
+        dist=raw.dist,
+        built_by=raw.built_by,
+    )
+
+
+def _parse_collect_args(raw: argparse.Namespace) -> _CollectArgs:
+    if (
+        not isinstance(raw.repository, str)
+        or not isinstance(raw.dist, str)
+        or not isinstance(raw.out, str)
+        or not isinstance(raw.target, str)
+    ):
+        raise ValueError("Invalid parsed collect arguments")
+    return _CollectArgs(
+        repository=raw.repository,
+        dist=raw.dist,
+        out=raw.out,
+        target=raw.target,
+    )
+
+
+def _parse_package_args(raw: argparse.Namespace) -> _PackageArgs:
+    if (
+        not isinstance(raw.repository, str)
+        or not isinstance(raw.target, str)
+        or not isinstance(raw.commit, str)
+        or not isinstance(raw.out, str)
+        or not isinstance(raw.build_dir, str | None)
+    ):
+        raise ValueError("Invalid parsed package arguments")
+    return _PackageArgs(
+        repository=raw.repository,
+        target=raw.target,
+        commit=raw.commit,
+        out=raw.out,
+        build_dir=raw.build_dir,
+    )
+
+
+def _parse_version_args(raw: argparse.Namespace) -> _VersionArgs:
+    if not isinstance(raw.repository, str) or not isinstance(raw.cargo_toml, str):
+        raise ValueError("Invalid parsed version arguments")
+    return _VersionArgs(repository=raw.repository, cargo_toml=raw.cargo_toml)
+
+
+def _parse_prune_args(raw: argparse.Namespace) -> _PruneArgs:
+    if not isinstance(raw.repository, str) or not isinstance(raw.keep, int):
+        raise ValueError("Invalid parsed prune arguments")
+    return _PruneArgs(repository=raw.repository, keep=raw.keep)
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _GateArgs | _PublishArgs | _CollectArgs | _PackageArgs | _VersionArgs | _PruneArgs:
+    raw = parser.parse_args(argv)
+    match _DevCommand(raw.cmd):
+        case _DevCommand.GATE:
+            return _parse_gate_args(raw)
+        case _DevCommand.PUBLISH:
+            return _parse_publish_args(raw)
+        case _DevCommand.COLLECT:
+            return _parse_collect_args(raw)
+        case _DevCommand.PACKAGE:
+            return _parse_package_args(raw)
+        case _DevCommand.VERSION:
+            return _parse_version_args(raw)
+        case _DevCommand.PRUNE:
+            return _parse_prune_args(raw)
+
+
+def cmd_gate(args: _GateArgs) -> int:
     sha, repo = require_sha(str(args.candidate_sha)), str(args.repository)
     compare = cast(GitHubObject, _api(f"repos/{repo}/compare/main...{sha}"))
     pulls = cast(Sequence[GitHubObject], _api(f"repos/{repo}/commits/{sha}/pulls"))
@@ -579,7 +721,7 @@ def workspace_version(cargo_toml: Path) -> str:
     return "v" + str(data["workspace"]["package"]["version"])
 
 
-def cmd_version(args: argparse.Namespace) -> int:
+def cmd_version(args: _VersionArgs) -> int:
     print(workspace_version(Path(str(args.cargo_toml))))
     return 0
 
@@ -653,7 +795,7 @@ def package_steps(
     ]
 
 
-def cmd_package(args: argparse.Namespace) -> int:
+def cmd_package(args: _PackageArgs) -> int:
     commit = require_sha(str(args.commit))
     target = str(args.target)
     version = workspace_version(Path("Cargo.toml"))
@@ -690,7 +832,7 @@ def cmd_package(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_collect(args: argparse.Namespace) -> int:
+def cmd_collect(args: _CollectArgs) -> int:
     print(collect_archive(Path(str(args.dist)), Path(str(args.out)), str(args.target)))
     return 0
 
@@ -781,7 +923,7 @@ async def publish_dev_release(
     return 0
 
 
-def cmd_publish(args: argparse.Namespace) -> int:
+def cmd_publish(args: _PublishArgs) -> int:
     return asyncio.run(
         publish_dev_release(
             sha=str(args.candidate_sha),
@@ -792,7 +934,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
     )
 
 
-async def _cmd_prune_async(args: argparse.Namespace) -> int:
+async def _cmd_prune_async(args: _PruneArgs) -> int:
     repo = str(args.repository)
     client = GhClient()
     out = await client.list_releases_ndjson(repo)
@@ -807,7 +949,7 @@ async def _cmd_prune_async(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_prune(args: argparse.Namespace) -> int:
+def cmd_prune(args: _PruneArgs) -> int:
     return asyncio.run(_cmd_prune_async(args))
 
 
@@ -843,18 +985,20 @@ def main(argv: list[str] | None = None) -> int:
     version.add_argument("--cargo-toml", default="Cargo.toml")
     prune = sub.add_parser("prune")
     prune.add_argument("--keep", type=int, default=20)
-    args = parser.parse_args(argv)
-    if args.cmd == "collect":
+    args = _parse_cli_args(parser, argv)
+    if isinstance(args, _CollectArgs):
         return cmd_collect(args)
-    if args.cmd == "package":
+    if isinstance(args, _PackageArgs):
         return cmd_package(args)
-    if args.cmd == "version":
+    if isinstance(args, _VersionArgs):
         return cmd_version(args)
     if not args.repository:
         raise GateError("--repository (or GITHUB_REPOSITORY) is required")
-    return {"gate": cmd_gate, "publish": cmd_publish, "prune": cmd_prune}[args.cmd](
-        args
-    )
+    if isinstance(args, _GateArgs):
+        return cmd_gate(args)
+    if isinstance(args, _PublishArgs):
+        return cmd_publish(args)
+    return cmd_prune(args)
 
 
 if __name__ == "__main__":

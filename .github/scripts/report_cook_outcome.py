@@ -39,6 +39,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -75,12 +76,25 @@ def classify(ran: bool, hit: bool, layer: str) -> Outcome:
     )
 
 
+class _CliArgs(NamedTuple):
+    target: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.target, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(target=raw.target)
+
+
 def main(
     argv: list[str] | None = None, *, lookup: Callable[[EnvKey], str | None] = _env.get
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     ran = truthy(lookup(EnvKey.COOK_RAN))
     hit = truthy(lookup(EnvKey.COOK_HIT))

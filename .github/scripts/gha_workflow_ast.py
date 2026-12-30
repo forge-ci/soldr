@@ -35,7 +35,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TypeAlias
+from typing import NamedTuple, NewType, TypeAlias
 
 import yaml
 
@@ -757,11 +757,14 @@ def parse_workflow_file(path: Path) -> WorkflowAst:
 # --- Layer 2: `${{ ... }}` Extractor & Recursive-Descent Expression AST -------
 
 
+ExpressionText = NewType("ExpressionText", str)
+
+
 @dataclass(frozen=True)
 class ExprSpan:
     """One extracted GitHub Actions expression substring with 1-indexed file position."""
 
-    source: str
+    source: ExpressionText
     line: int
     col: int
 
@@ -881,7 +884,7 @@ def extract_expr_spans(
         if body:
             spans.append(
                 ExprSpan(
-                    source=body,
+                    source=ExpressionText(body),
                     line=scalar.line_at_offset(open_idx),
                     col=scalar.value_span.col,
                 )
@@ -894,7 +897,7 @@ def extract_expr_spans(
         if stripped:
             return (
                 ExprSpan(
-                    source=stripped,
+                    source=ExpressionText(stripped),
                     line=scalar.value_span.line,
                     col=scalar.value_span.col,
                 ),
@@ -2025,6 +2028,29 @@ def check_gen043g_workflows_dir(
     )
 
 
+class _CliArgs(NamedTuple):
+    check_all: bool
+    workflows_dir: Path
+    repo_root: Path | None
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.check_all, bool)
+        or not isinstance(raw.workflows_dir, Path)
+        or not isinstance(raw.repo_root, Path | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        check_all=raw.check_all,
+        workflows_dir=raw.workflows_dir,
+        repo_root=raw.repo_root,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2045,7 +2071,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="repository root used to resolve # ci-plan: script paths",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     report = check_gen043g_workflows_dir(args.workflows_dir, repo_root=args.repo_root)
     if not report.in_sync:
         print(

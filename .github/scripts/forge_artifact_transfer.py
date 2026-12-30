@@ -34,7 +34,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, NamedTuple, TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -667,7 +667,86 @@ def exchange_github_oidc_token(
     )
 
 
-def _resolve_auth_token(args: argparse.Namespace) -> str | None:
+class _HandoffArgs(NamedTuple):
+    key: str
+    paths: list[str]
+    base_dir: str | None
+    daemon_url: str | None
+    cache_url: str
+    token: str | None
+    oidc: bool
+    ttl_secs: int | None
+    priority: str
+    compress: str
+    force_python: bool
+
+
+class _FetchArgs(NamedTuple):
+    key: str
+    out: str
+    extract: bool
+    daemon_url: str | None
+    cache_url: str
+    token: str | None
+    oidc: bool
+    wait_secs: int
+    force_python: bool
+    prior_attempts: bool
+
+
+class _PurgeArgs(NamedTuple):
+    cache_url: str
+    prefix: str
+    token: str | None
+    oidc: bool
+    best_effort: bool
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _HandoffArgs | _FetchArgs | _PurgeArgs:
+    raw = parser.parse_args(argv)
+    if raw.cmd == "handoff":
+        return _HandoffArgs(
+            key=raw.key,
+            paths=raw.paths,
+            base_dir=raw.base_dir,
+            daemon_url=raw.daemon_url,
+            cache_url=raw.cache_url,
+            token=raw.token,
+            oidc=raw.oidc,
+            ttl_secs=raw.ttl_secs,
+            priority=raw.priority,
+            compress=raw.compress,
+            force_python=raw.force_python,
+        )
+    if raw.cmd == "fetch":
+        return _FetchArgs(
+            key=raw.key,
+            out=raw.out,
+            extract=raw.extract,
+            daemon_url=raw.daemon_url,
+            cache_url=raw.cache_url,
+            token=raw.token,
+            oidc=raw.oidc,
+            wait_secs=raw.wait_secs,
+            force_python=raw.force_python,
+            prior_attempts=raw.prior_attempts,
+        )
+    if raw.cmd == "purge-prefix":
+        return _PurgeArgs(
+            cache_url=raw.cache_url,
+            prefix=raw.prefix,
+            token=raw.token,
+            oidc=raw.oidc,
+            best_effort=raw.best_effort,
+        )
+    return parser.error("unknown subcommand")
+
+
+def _resolve_auth_token(
+    args: _HandoffArgs | _FetchArgs | _PurgeArgs,
+) -> str | None:
     static_token = _optional_str(getattr(args, "token", None))
     use_oidc = bool(getattr(args, "oidc", False)) or _default_use_oidc()
     should_try_oidc = _oidc_env_available() and (use_oidc or not static_token)
@@ -1077,7 +1156,7 @@ def _maybe_append_native_flag(
 
 def _build_native_handoff_cmd(
     native: str,
-    args: argparse.Namespace,
+    args: _HandoffArgs,
     *,
     supports_priority: bool | None = None,
     supports_compress: bool | None = None,
@@ -1223,7 +1302,7 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
 
 
 def _run_native_handoff(
-    native: str, args: argparse.Namespace, *, token: str | None = None
+    native: str, args: _HandoffArgs, *, token: str | None = None
 ) -> int:
     cmd = _build_native_handoff_cmd(native, args, token=token)
     res = _run_native_cmd(cmd)
@@ -1342,7 +1421,7 @@ def queue_local_archive(key: str, path: Path, digest: FileDigest) -> bool:
     return True
 
 
-def cmd_handoff(args: argparse.Namespace) -> int:
+def cmd_handoff(args: _HandoffArgs) -> int:
     token = _resolve_auth_token(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
@@ -1616,7 +1695,7 @@ def _try_local_lan_fetch(
 
 def _build_native_fetch_cmd(
     native: str,
-    args: argparse.Namespace,
+    args: _FetchArgs,
     *,
     supports_daemon_url: bool | None = None,
     token: str | None = None,
@@ -1655,7 +1734,7 @@ def _build_native_fetch_cmd(
 
 def _run_native_fetch(
     native: str,
-    args: argparse.Namespace,
+    args: _FetchArgs,
     *,
     supports_daemon_url: bool | None = None,
     token: str | None = None,
@@ -1824,7 +1903,7 @@ def _lookup_head_sha256(
         )
 
 
-def _resolve_fetch_daemon_url(args: argparse.Namespace) -> str | None:
+def _resolve_fetch_daemon_url(args: _FetchArgs) -> str | None:
     if hasattr(args, "daemon_url"):
         return _optional_str(args.daemon_url)
     return _default_daemon_url()
@@ -1832,7 +1911,7 @@ def _resolve_fetch_daemon_url(args: argparse.Namespace) -> str | None:
 
 def _try_local_lan_fetch_and_extract(
     daemon_url: str,
-    args: argparse.Namespace,
+    args: _FetchArgs,
     start: float,
 ) -> bool:
     out_path = Path(args.out)
@@ -1874,7 +1953,7 @@ def _try_local_lan_fetch_and_extract(
 def _download_from_lease(
     base: str,
     lease: LeaseResponse,
-    args: argparse.Namespace,
+    args: _FetchArgs,
     tmp_tar: Path,
     *,
     token: str | None = None,
@@ -1936,7 +2015,7 @@ def _download_from_lease(
 def _dispatch_native_fetch(
     native: str,
     daemon_url: str | None,
-    args: argparse.Namespace,
+    args: _FetchArgs,
     start: float,
     *,
     token: str | None = None,
@@ -1968,7 +2047,7 @@ def prior_attempt_keys(key: str) -> list[str]:
     return [f"{head}{n}{tail}" for n in range(attempt - 1, 0, -1)]
 
 
-def cmd_fetch(args: argparse.Namespace) -> int:
+def cmd_fetch(args: _FetchArgs) -> int:
     fallbacks = (
         prior_attempt_keys(args.key) if getattr(args, "prior_attempts", False) else []
     )
@@ -1976,12 +2055,19 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         return _fetch_one(args)
     keys = [args.key, *fallbacks]
     for idx, key in enumerate(keys):
-        attempt_args = argparse.Namespace(**vars(args))
-        attempt_args.key = key
-        if idx > 0:
-            # Earlier attempts' producers are finished: a missing key will not
-            # appear later, so do not wait on 404 (in-flight 409s still wait).
-            attempt_args.wait_secs = 0
+        # Missing earlier attempts cannot appear later. In-flight 409s still wait.
+        attempt_args = _FetchArgs(
+            key=key,
+            out=args.out,
+            extract=args.extract,
+            daemon_url=_resolve_fetch_daemon_url(args),
+            cache_url=args.cache_url,
+            token=getattr(args, "token", None),
+            oidc=getattr(args, "oidc", False),
+            wait_secs=args.wait_secs if idx == 0 else 0,
+            force_python=args.force_python,
+            prior_attempts=args.prior_attempts,
+        )
         last = idx == len(keys) - 1
         try:
             rc = _fetch_one(attempt_args)
@@ -2002,7 +2088,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 1
 
 
-def _fetch_one(args: argparse.Namespace) -> int:
+def _fetch_one(args: _FetchArgs) -> int:
     start = time.monotonic()
     daemon_url = _resolve_fetch_daemon_url(args)
     native = shutil.which("forge-artifact")
@@ -2088,7 +2174,7 @@ def purge_prefix(
     return PurgePrefixResult(deleted=deleted, bytes_reclaimed=bytes_reclaimed)
 
 
-def cmd_purge_prefix(args: argparse.Namespace) -> int:
+def cmd_purge_prefix(args: _PurgeArgs) -> int:
     best_effort = bool(getattr(args, "best_effort", False))
     try:
         token = _resolve_auth_token(args)
@@ -2173,14 +2259,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
-    if args.cmd == "handoff":
+    args = parse_cli_args(_build_parser(), argv)
+    if isinstance(args, _HandoffArgs):
         return cmd_handoff(args)
-    if args.cmd == "fetch":
+    if isinstance(args, _FetchArgs):
         return cmd_fetch(args)
-    if args.cmd == "purge-prefix":
-        return cmd_purge_prefix(args)
-    return 2
+    return cmd_purge_prefix(args)
 
 
 if __name__ == "__main__":

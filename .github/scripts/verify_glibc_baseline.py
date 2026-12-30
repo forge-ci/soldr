@@ -36,6 +36,7 @@ import asyncio
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -111,6 +112,16 @@ def _readelf_versions(binary: str) -> "tuple[int, str]":
     return res.returncode, res.combined
 
 
+class _CliArgs(NamedTuple):
+    binaries: list[str]
+    max_glibc: str
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(binaries=raw.binaries, max_glibc=raw.max_glibc)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", help="ELF binaries to inspect")
@@ -123,7 +134,7 @@ def main(argv: "list[str] | None" = None) -> int:
             "floor so the value ratchets rather than blocking a release."
         ),
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     ceiling = parse_version(args.max_glibc)
     if not ceiling:

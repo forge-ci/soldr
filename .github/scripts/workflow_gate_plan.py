@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, TypedDict, cast
+from typing import NamedTuple, NoReturn, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -463,6 +463,162 @@ def _resolve_event_text(env: Mapping[str, str], event_path_arg: str) -> str:
     return ""
 
 
+class _BenchmarkPagesArgs(NamedTuple):
+    command: str
+    event_name: str
+    ref: str
+    default_branch: str
+    github_output: str
+
+
+class _MacosRecoveryReplayArgs(NamedTuple):
+    command: str
+    event_name: str
+    event_path: str
+    label_name: str
+    github_output: str
+
+
+class _PerfColdWarmArgs(NamedTuple):
+    command: str
+    run_mode: PerfRunMode
+    fixture: str
+    github_output: str
+
+
+class _PerfColdWarmGateArgs(NamedTuple):
+    command: str
+    run_cold: str
+    github_output: str
+
+
+class _TargetRunArgs(NamedTuple):
+    command: str
+    target: str
+    require_wasm: str
+    source_ref: str
+    runs_on: str
+    pool_runs_on: str
+    use_forge_pool: str
+    target_execution: str
+    run_pep517_smoke: str
+    extended_replay: str
+    github_output: str
+
+
+def _parse_benchmark_pages_args(raw: argparse.Namespace) -> _BenchmarkPagesArgs:
+    if (
+        not isinstance(raw.event_name, str)
+        or not isinstance(raw.ref, str)
+        or not isinstance(raw.default_branch, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed benchmark-pages arguments")
+    return _BenchmarkPagesArgs(
+        command=raw.command,
+        event_name=raw.event_name,
+        ref=raw.ref,
+        default_branch=raw.default_branch,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_macos_recovery_replay_args(
+    raw: argparse.Namespace,
+) -> _MacosRecoveryReplayArgs:
+    if (
+        not isinstance(raw.event_name, str)
+        or not isinstance(raw.event_path, str)
+        or not isinstance(raw.label_name, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed macos-recovery-replay arguments")
+    return _MacosRecoveryReplayArgs(
+        command=raw.command,
+        event_name=raw.event_name,
+        event_path=raw.event_path,
+        label_name=raw.label_name,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_perf_cold_warm_args(raw: argparse.Namespace) -> _PerfColdWarmArgs:
+    if (
+        not isinstance(raw.run_mode, str)
+        or not isinstance(raw.fixture, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed perf-cold-warm arguments")
+    return _PerfColdWarmArgs(
+        command=raw.command,
+        run_mode=parse_perf_run_mode(raw.run_mode),
+        fixture=raw.fixture,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_perf_cold_warm_gate_args(raw: argparse.Namespace) -> _PerfColdWarmGateArgs:
+    if not isinstance(raw.run_cold, str) or not isinstance(raw.github_output, str):
+        raise ValueError("Invalid parsed perf-cold-warm-gate arguments")
+    return _PerfColdWarmGateArgs(
+        command=raw.command,
+        run_cold=raw.run_cold,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_target_run_args(raw: argparse.Namespace) -> _TargetRunArgs:
+    if (
+        not isinstance(raw.target, str)
+        or not isinstance(raw.require_wasm, str)
+        or not isinstance(raw.source_ref, str)
+        or not isinstance(raw.runs_on, str)
+        or not isinstance(raw.pool_runs_on, str)
+        or not isinstance(raw.use_forge_pool, str)
+        or not isinstance(raw.target_execution, str)
+        or not isinstance(raw.run_pep517_smoke, str)
+        or not isinstance(raw.extended_replay, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed target-run arguments")
+    return _TargetRunArgs(
+        command=raw.command,
+        target=raw.target,
+        require_wasm=raw.require_wasm,
+        source_ref=raw.source_ref,
+        runs_on=raw.runs_on,
+        pool_runs_on=raw.pool_runs_on,
+        use_forge_pool=raw.use_forge_pool,
+        target_execution=raw.target_execution,
+        run_pep517_smoke=raw.run_pep517_smoke,
+        extended_replay=raw.extended_replay,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> (
+    _BenchmarkPagesArgs
+    | _MacosRecoveryReplayArgs
+    | _PerfColdWarmArgs
+    | _PerfColdWarmGateArgs
+    | _TargetRunArgs
+):
+    raw = parser.parse_args(argv)
+    match parse_command(raw.command):
+        case CommandKind.BENCHMARK_PAGES:
+            return _parse_benchmark_pages_args(raw)
+        case CommandKind.MACOS_RECOVERY_REPLAY:
+            return _parse_macos_recovery_replay_args(raw)
+        case CommandKind.PERF_COLD_WARM:
+            return _parse_perf_cold_warm_args(raw)
+        case CommandKind.PERF_COLD_WARM_GATE:
+            return _parse_perf_cold_warm_gate_args(raw)
+        case CommandKind.TARGET_RUN:
+            return _parse_target_run_args(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -500,12 +656,11 @@ def main(argv: list[str] | None = None) -> int:
     p_tr.add_argument("--extended-replay", default="false")
     p_tr.add_argument("--github-output", default="")
 
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     env = _env.snapshot()
-    cmd = parse_command(args.command)
 
-    match cmd:
-        case CommandKind.BENCHMARK_PAGES:
+    match args:
+        case _BenchmarkPagesArgs():
             event_name = args.event_name.strip() or env.get(
                 EnvKey.GITHUB_EVENT_NAME.value, ""
             )
@@ -515,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
                 ref=ref,
                 default_branch=args.default_branch,
             )
-        case CommandKind.MACOS_RECOVERY_REPLAY:
+        case _MacosRecoveryReplayArgs():
             event_name = args.event_name.strip() or env.get(
                 EnvKey.GITHUB_EVENT_NAME.value, ""
             )
@@ -526,12 +681,12 @@ def main(argv: list[str] | None = None) -> int:
                 event=parse_event_kind(event_name),
                 label_name=label_name,
             )
-        case CommandKind.PERF_COLD_WARM:
+        case _PerfColdWarmArgs():
             entries = decide_perf_cold_warm(
-                run_mode=parse_perf_run_mode(args.run_mode),
+                run_mode=args.run_mode,
                 fixture=parse_perf_fixture(args.fixture),
             )
-        case CommandKind.PERF_COLD_WARM_GATE:
+        case _PerfColdWarmGateArgs():
             gate_input = PerfColdWarmGateInput(
                 needs=parse_needs_json(env.get("NEEDS_JSON", "{}")),
                 run_cold=parse_strict_bool(args.run_cold),
@@ -542,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_cold=gate_input.run_cold,
                 cancelled=gate_input.cancelled,
             )
-        case CommandKind.TARGET_RUN:
+        case _TargetRunArgs():
             entries = decide_target_run(
                 TargetRunPlanInput(
                     target=args.target,
@@ -562,7 +717,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest = Path(__file__).resolve().parents[2] / "rust-toolchain.toml"
             entries += (OutputEntry("archive_pin", _archive_pin(manifest)),)
         case _:
-            _assert_never(cmd)
+            _assert_never(args)
 
     out = args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
     if out:

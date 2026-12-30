@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple
 
 fcntl: ModuleType | None
 try:
@@ -305,10 +306,19 @@ def dry_run(base: Path, *, now: float) -> list[StaleRoot]:
     return found
 
 
+class _CliArgs(NamedTuple):
+    base: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(base=raw.base)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="List removable lint bootstrap roots.")
     parser.add_argument("--base", type=Path, required=True)
-    base = Path(parser.parse_args(argv).base)
+    base = Path(parse_cli_args(parser, argv).base)
     found = dry_run(base, now=time.time())
     for item in found:
         print(f"would remove {item.path} ({item.why.value})")

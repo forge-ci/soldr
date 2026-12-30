@@ -51,7 +51,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 for _bootstrap_dir in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -368,7 +368,39 @@ async def run_expect_fail(runner: DylintRunner) -> int:
         APP_MAIN.write_text(original, encoding="utf-8")
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    docker: bool
+    host: bool
+    expect_fail: bool
+    warm_clean_target: bool
+    soldr_home: str | None
+    dylint_driver_dir: str | None
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.docker, bool)
+        or not isinstance(raw.host, bool)
+        or not isinstance(raw.expect_fail, bool)
+        or not isinstance(raw.warm_clean_target, bool)
+        or not isinstance(raw.soldr_home, str | None)
+        or not isinstance(raw.dylint_driver_dir, str | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        docker=raw.docker,
+        host=raw.host,
+        expect_fail=raw.expect_fail,
+        warm_clean_target=raw.warm_clean_target,
+        soldr_home=raw.soldr_home,
+        dylint_driver_dir=raw.dylint_driver_dir,
+    )
+
+
+def parse_args(argv: list[str]) -> _CliArgs:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -404,7 +436,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         f"(default: {DOCKER_DEFAULT_DYLINT_DRIVER_DIR} in Docker, "
         f"{HOST_DEFAULT_DYLINT_DRIVER_DIR} on host)",
     )
-    return parser.parse_args(argv)
+    return _parse_cli_args(parser, argv)
 
 
 async def _main_async(

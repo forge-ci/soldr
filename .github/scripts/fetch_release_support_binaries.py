@@ -37,7 +37,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from urllib.parse import urljoin
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -537,7 +537,32 @@ def load_toolchain_index(origin: str) -> ToolchainIndex:
     return ToolchainIndex(origin, document)
 
 
-def stage_support_binaries(args: argparse.Namespace) -> None:
+class CliArgs(NamedTuple):
+    target: str
+    driver: Path
+    package_dir: Path
+    origin: str | None
+    issue_url: str
+    repo_root: Path
+    github_env: Path
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    if raw.github_env is None:
+        parser.error("--github-env is required outside GitHub Actions")
+    return CliArgs(
+        target=raw.target,
+        driver=raw.driver,
+        package_dir=raw.package_dir,
+        origin=raw.origin,
+        issue_url=raw.issue_url,
+        repo_root=raw.repo_root,
+        github_env=raw.github_env,
+    )
+
+
+def stage_support_binaries(args: CliArgs) -> None:
     output_dir: Path = args.package_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     # Every later fetch (per-tool catalogues, relative descriptor URLs) stays
@@ -583,9 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--issue-url", default=DEFAULT_ISSUE_URL)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--github-env", type=Path, default=_env.get(EnvKey.GITHUB_ENV))
-    args = parser.parse_args(argv)
-    if args.github_env is None:
-        parser.error("--github-env is required outside GitHub Actions")
+    args = parse_cli(parser, argv)
     try:
         stage_support_binaries(args)
     except (OSError, AsyncSoldrError, SupportBinaryError) as error:

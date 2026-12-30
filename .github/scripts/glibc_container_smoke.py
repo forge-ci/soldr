@@ -35,6 +35,7 @@ import asyncio
 import shlex
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -157,7 +158,12 @@ async def _main_async(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    image: str
+    binaries: list[Path]
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--image",
@@ -165,7 +171,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Container image to run the binary inside (default: {DEFAULT_IMAGE}).",
     )
     parser.add_argument("binaries", nargs="+", type=Path)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(image=raw.image, binaries=raw.binaries)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     return asyncio.run(_main_async(args.binaries, args.image))
 
 

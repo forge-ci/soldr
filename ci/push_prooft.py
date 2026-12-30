@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (_ROOT / "src", _ROOT / "ci"):
@@ -664,6 +664,25 @@ def _publish_steps(
             print(f"prooft: {runner._pr(repo, step, branch, remote)}", flush=True)
 
 
+class CliArgs(NamedTuple):
+    prove_only: bool
+    no_pr: bool
+    base: str
+    remote: str
+    dry_run: bool
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        prove_only=raw.prove_only,
+        no_pr=raw.no_pr,
+        base=raw.base,
+        remote=raw.remote,
+        dry_run=raw.dry_run,
+    )
+
+
 async def _main_async(argv: list[str]) -> int:
     from attest_sla import (
         AttestExecutionMode,
@@ -697,7 +716,7 @@ async def _main_async(argv: list[str]) -> int:
     parser.add_argument("--base", default="main")
     parser.add_argument("--remote", default="origin")
     parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args(argv)
+    args = parse_cli(parser, argv)
     repo = prooft.open(".")
     opts = runner.Options(
         base=args.base, remote=args.remote, pr=not args.no_pr, push=not args.prove_only

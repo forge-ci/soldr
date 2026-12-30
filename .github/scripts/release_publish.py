@@ -32,8 +32,9 @@ import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
@@ -548,6 +549,34 @@ def info_name(version: str) -> str:
     return f"soldr-{version}-info.json"
 
 
+class _PublishCommand(Enum):
+    ENSURE_TAG = "ensure-tag"
+    CREATE_DRAFT = "create-draft"
+    WRITE_INFO = "write-info"
+    PUBLISH = "publish"
+
+
+class _CliArgs(NamedTuple):
+    command: _PublishCommand
+    tag: str
+    sha: str
+    repo: str
+    dist: str
+    run_id: str
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        command=_PublishCommand(raw.command),
+        tag=raw.tag,
+        sha=raw.sha,
+        repo=raw.repo,
+        dist=raw.dist,
+        run_id=raw.run_id,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -560,9 +589,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--run-id", default=_env.get(EnvKey.GITHUB_RUN_ID, ""))
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
-    if args.command == "write-info":
+    if args.command is _PublishCommand.WRITE_INFO:
         dist = Path(args.dist)
         info = release_info(
             dist,
@@ -576,9 +605,9 @@ def main(argv: list[str] | None = None) -> int:
         target.write_text(json.dumps(asdict(info), indent=2) + "\n", encoding="utf-8")
         print(f"wrote {target} ({len(info.files)} files)")
         return 0
-    if args.command == "publish":
+    if args.command is _PublishCommand.PUBLISH:
         return asyncio.run(publish_release(args.repo, args.tag))
-    if args.command == "ensure-tag":
+    if args.command is _PublishCommand.ENSURE_TAG:
         return asyncio.run(ensure_tag(args.repo, args.tag, args.sha))
     try:
         return asyncio.run(

@@ -30,7 +30,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -720,6 +720,44 @@ def resolve_metadata(
     )
 
 
+class _CliArgs(NamedTuple):
+    tool: str
+    origin: str | None
+    tool_manifest_url: str | None
+    platform: str
+    arch: str
+    extra: str | None
+    version: str
+    json: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.tool, str)
+        or not isinstance(raw.origin, str | None)
+        or not isinstance(raw.tool_manifest_url, str | None)
+        or not isinstance(raw.platform, str)
+        or not isinstance(raw.arch, str)
+        or not isinstance(raw.extra, str | None)
+        or not isinstance(raw.version, str)
+        or not isinstance(raw.json, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        tool=raw.tool,
+        origin=raw.origin,
+        tool_manifest_url=raw.tool_manifest_url,
+        platform=raw.platform,
+        arch=raw.arch,
+        extra=raw.extra,
+        version=raw.version,
+        json=raw.json,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tool", help="Tool name under the soldr-toolchain origin.")
@@ -753,21 +791,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--json", action="store_true", help="emit selected asset metadata as JSON"
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
-    kwargs = {
-        "tool": args.tool,
-        "origin": args.origin,
-        "tool_manifest_url_override": args.tool_manifest_url,
-        "platform": args.platform,
-        "arch": args.arch,
-        "extra": args.extra,
-        "version": args.version,
-    }
-    if args.json:
-        print(json.dumps(resolve_metadata(**kwargs), sort_keys=True))
-    else:
-        print(resolve_url(**kwargs))
+    resolve = resolve_metadata if args.json else resolve_url
+    result = resolve(
+        tool=args.tool,
+        origin=args.origin,
+        tool_manifest_url_override=args.tool_manifest_url,
+        platform=args.platform,
+        arch=args.arch,
+        extra=args.extra,
+        version=args.version,
+    )
+    print(json.dumps(result, sort_keys=True) if args.json else result)
     return 0
 
 

@@ -22,6 +22,7 @@ import shlex
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 TRAP_EXIT_CODE = 86
 TRAP_MESSAGE = (
@@ -159,13 +160,37 @@ def install_guard(
     )
 
 
+class _CliArgs(NamedTuple):
+    source_soldr: Path
+    real_cargo: Path
+    output_dir: Path
+    platform: str | None
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.source_soldr, Path)
+        or not isinstance(raw.real_cargo, Path)
+        or not isinstance(raw.output_dir, Path)
+        or not isinstance(raw.platform, str | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        source_soldr=raw.source_soldr,
+        real_cargo=raw.real_cargo,
+        output_dir=raw.output_dir,
+        platform=raw.platform,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-soldr", required=True, type=Path)
     parser.add_argument("--real-cargo", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--platform", choices=("posix", "windows"))
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
 
     try:
         paths = install_guard(

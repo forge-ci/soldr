@@ -9,7 +9,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -122,12 +122,27 @@ def read_sample(path: Path, names: set[str]) -> Sample:
         return Sample(bench.CacheCounts(), bench.CacheCounts())
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    build_log: Path
+    test_log: Path
+    cache_matched_key: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-log", type=Path, required=True)
     parser.add_argument("--test-log", type=Path, required=True)
     parser.add_argument("--cache-matched-key", default="")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        build_log=raw.build_log,
+        test_log=raw.test_log,
+        cache_matched_key=raw.cache_matched_key,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     warm = bool(args.cache_matched_key.strip())
     try:
         names = parse_dependency_names(ROOT / "Cargo.lock")

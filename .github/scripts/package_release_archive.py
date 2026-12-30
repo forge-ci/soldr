@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -113,7 +114,18 @@ def package_archive(
     return output
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    version: str
+    target: str
+    runner_os: str
+    package_dir: Path
+    output_dir: Path
+    driver_dir: Path
+    label: str
+    allow_empty: bool
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--target", required=True)
@@ -133,7 +145,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip cleanly instead of failing when --package-dir has nothing staged.",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        version=raw.version,
+        target=raw.target,
+        runner_os=raw.runner_os,
+        package_dir=raw.package_dir,
+        output_dir=raw.output_dir,
+        driver_dir=raw.driver_dir,
+        label=raw.label,
+        allow_empty=raw.allow_empty,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     try:
         package_archive(
             version=args.version,

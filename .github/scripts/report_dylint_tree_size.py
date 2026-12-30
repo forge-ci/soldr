@@ -81,6 +81,7 @@ import pathlib
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -272,6 +273,25 @@ def emit_github_output(name: str, value: str) -> None:
         handle.write(f"{name}={value}\n")
 
 
+class _CliArgs(NamedTuple):
+    target_root: str
+    cache_hit: list[str] | None
+    library_stage_skip_marker: pathlib.Path | None
+    library_stage_skip_marker_before: str | None
+    snapshot_library_marker: pathlib.Path | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        target_root=raw.target_root,
+        cache_hit=raw.cache_hit,
+        library_stage_skip_marker=raw.library_stage_skip_marker,
+        library_stage_skip_marker_before=raw.library_stage_skip_marker_before,
+        snapshot_library_marker=raw.snapshot_library_marker,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-root", default="target")
@@ -313,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             "--library-stage-skip-marker-before after ci-test."
         ),
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     if args.snapshot_library_marker is not None:
         state = marker_state(args.snapshot_library_marker)

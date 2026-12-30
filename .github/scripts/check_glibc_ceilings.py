@@ -60,6 +60,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 SCRIPT = "verify_glibc_baseline.py"
 
@@ -175,10 +176,19 @@ def check_release_ceilings(repo_root: Path) -> int:
     return 0
 
 
+class _CliArgs(NamedTuple):
+    repo_root: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(repo_root=raw.repo_root)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", default=".", type=Path)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     seen: dict[str, list[str]] = {}
     for relative in OWN_BINARY_WORKFLOWS:

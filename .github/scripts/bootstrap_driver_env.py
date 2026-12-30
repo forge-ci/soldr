@@ -40,7 +40,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -240,7 +240,21 @@ def render_shell_exports(plan: BootstrapDriverPlan) -> str:
     return "\n".join(lines)
 
 
-def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    target: str
+    soldr_bin: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.target, str) or not isinstance(raw.soldr_bin, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(target=raw.target, soldr_bin=raw.soldr_bin)
+
+
+def _parse_args(argv: list[str] | None) -> _CliArgs:
     parser = argparse.ArgumentParser(
         description="Emit bash overrides aligning bootstrap soldr driver builds with $source_soldr."
     )
@@ -254,14 +268,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="soldr",
         help="Bootstrap soldr executable name or path (default: soldr).",
     )
-    return parser.parse_args(argv)
+    return _parse_cli_args(parser, argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     plan = resolve_bootstrap_driver_plan(
-        target=cast(str, args.target),
-        soldr_bin=cast(str, args.soldr_bin),
+        target=args.target,
+        soldr_bin=args.soldr_bin,
     )
     output = render_shell_exports(plan)
     if output:

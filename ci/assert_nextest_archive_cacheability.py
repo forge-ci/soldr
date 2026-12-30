@@ -46,6 +46,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -799,7 +800,15 @@ def emit_memory_pressure(label: str) -> int:
     return 0
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:
+class CliArgs(NamedTuple):
+    image: str
+    keep_volumes: bool
+    suffix: str | None
+    explain_report: list[str] | None
+    memory_pressure: str | None
+
+
+def parse_args(argv: list[str]) -> CliArgs:
     parser = argparse.ArgumentParser(
         description=(
             "Run a Docker/Linux cold-clean-warm nextest archive build and fail "
@@ -842,7 +851,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "exit. Used by the harness from inside the container."
         ),
     )
-    return parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        image=raw.image,
+        keep_volumes=raw.keep_volumes,
+        suffix=raw.suffix,
+        explain_report=raw.explain_report,
+        memory_pressure=raw.memory_pressure,
+    )
 
 
 @dataclass(frozen=True)
@@ -1148,7 +1164,7 @@ def _evaluate_and_report_outcome(outcome: HarnessOutcome) -> int:
     return 0
 
 
-def _run_cacheability_main(args: argparse.Namespace) -> int:
+def _run_cacheability_main(args: CliArgs) -> int:
     if not docker_available():
         print(
             "error: docker is not available or the daemon is not reachable",

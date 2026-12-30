@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 CEILING = 1000
 ROOTS = ("crates",)
@@ -65,10 +66,19 @@ def violations() -> list[OverCeiling]:
     return over
 
 
+class _CliArgs(NamedTuple):
+    ceiling: int
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(ceiling=raw.ceiling)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ceiling", type=int, default=CEILING)
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
 
     over = [item for item in violations() if item.lines > args.ceiling]
     if over:

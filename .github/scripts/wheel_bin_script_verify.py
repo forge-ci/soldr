@@ -27,6 +27,7 @@ import argparse
 import sys
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 MIN_PRIMARY_BIN_BYTES = 2 * 1024 * 1024
 
@@ -96,11 +97,21 @@ def verify(dist: Path, binary_name: str) -> None:
     )
 
 
+class _CliArgs(NamedTuple):
+    binary: str
+    dist: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(binary=raw.binary, dist=raw.dist)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--dist", default="dist", type=Path)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     verify(args.dist, args.binary)
     return 0
 

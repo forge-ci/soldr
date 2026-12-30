@@ -14,8 +14,9 @@ import importlib
 import re
 import sys
 from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
-from typing import Final, TypedDict, cast
+from typing import Final, NamedTuple, TypedDict, cast
 
 for _root in (
     Path(__file__).resolve().parents[2] / "src",
@@ -216,13 +217,27 @@ def _queue_writer(repo: Path, base: str, head: str) -> str | None:
     return pr_head
 
 
+class _ProofEvent(Enum):
+    PUSH = "push"
+    MERGE_GROUP = "merge_group"
+    PULL_REQUEST = "pull_request"
+    OTHER = "other"
+
+
+def _parse_proof_event(raw: object) -> _ProofEvent:
+    # Trust checks require exact event names, including for queue run receipts.
+    if isinstance(raw, str):
+        try:
+            return _ProofEvent(raw)
+        except ValueError:
+            return _ProofEvent.OTHER
+    return _ProofEvent.OTHER
+
+
 _MAIN: Final = "refs/heads/main"
 _QUEUE_WORKFLOW: Final = ".github/workflows/ci.yml"
-_QUEUE_EVENT: Final = "merge_group"
 _CLOSED: Final = "closed"
 _SUCCESS: Final = "success"
-_PUSH: Final = "push"
-_POST_MERGE: Final = "not-pull-request"
 _LANES: Final = frozenset({"rust", "py-static"})
 _COMPONENTS: Final = frozenset(
     {"python/all/pyrighter", "python/all/ruff-check", "python/all/ruff-format"}
@@ -330,7 +345,7 @@ def _merged_writer(repo: Path, base: str, head: str) -> str | None:
     if not any(
         run["repository"]["full_name"] == _SCOPE
         and run["path"] == _QUEUE_WORKFLOW
-        and run["event"] == _QUEUE_EVENT
+        and _parse_proof_event(run["event"]) is _ProofEvent.MERGE_GROUP
         and run["head_branch"] == branch
         and run["head_sha"] == head
         and run["conclusion"] == _SUCCESS
@@ -371,12 +386,27 @@ def _signable(repo: Path, base: str, writer: str) -> bool:
 
 
 # stringly: edge (pinned GATE-008 decision and GitHub event)
+class _TrustReason(Enum):
+    TRUSTED = "trusted"
+    SURFACE_CHANGED = "surface-changed"
+    POST_MERGE = "not-pull-request"
+    UNVERIFIED = ""
+
+
+def _parse_trust_reason(reason: str) -> _TrustReason:
+    try:
+        return _TrustReason(reason)
+    except ValueError:
+        # An unknown reason must never select the already-verified PR path.
+        return _TrustReason.UNVERIFIED
+
+
 def verify_jobs(
     repo: Path,
     base: str,
     head: str,
     *,
-    trust_reason: str | None = None,
+    trust_reason: _TrustReason | str | None = None,
     protected_main: bool = False,
 ) -> Coverage:
     """PR callers must already have verified a same-repository writer."""
@@ -386,20 +416,23 @@ def verify_jobs(
         or not _SHA.fullmatch(head)
     ):
         return Coverage()
+    if isinstance(trust_reason, str):
+        trust_reason = _parse_trust_reason(trust_reason)
     queue = trust_reason is not None
-    event = _env.get(EnvKey.GITHUB_EVENT_NAME)
-    push = event == _PUSH
-    if push and (not protected_main or trust_reason != _POST_MERGE):
+    event = _parse_proof_event(_env.get(EnvKey.GITHUB_EVENT_NAME))
+    push = event is _ProofEvent.PUSH
+    if push and (not protected_main or trust_reason is not _TrustReason.POST_MERGE):
         return Coverage()
     if (
         not push
         and queue
         and (
-            event != "merge_group" or trust_reason not in {"trusted", "surface-changed"}
+            event is not _ProofEvent.MERGE_GROUP
+            or trust_reason not in {_TrustReason.TRUSTED, _TrustReason.SURFACE_CHANGED}
         )
     ):
         return Coverage()
-    if not queue and event != "pull_request":
+    if not queue and event is not _ProofEvent.PULL_REQUEST:
         return Coverage()
     try:
         if _git(repo, "rev-parse", "HEAD") != head:
@@ -429,17 +462,32 @@ def verify_jobs(
         return Coverage()
 
 
+class _CliArgs(NamedTuple):
+    trust_reason: _TrustReason
+    protected_main: bool
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if not isinstance(raw.trust_reason, str) or not isinstance(raw.protected_main, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        trust_reason=_parse_trust_reason(raw.trust_reason),
+        protected_main=_env.flag_value(raw.protected_main),
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trust-reason", default="")
     parser.add_argument("--protected-main", choices=("true", "false"), default="false")
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     result = verify_jobs(
         Path.cwd(),
         _env.require(EnvKey.BASE_SHA),
         _env.require(EnvKey.HEAD_SHA),
         trust_reason=args.trust_reason,
-        protected_main=args.protected_main == "true",
+        protected_main=args.protected_main,
     )
     with Path(_env.require(EnvKey.GITHUB_OUTPUT)).open("a", encoding="utf-8") as out:
         print(f"verified={str(result.lint).lower()}", file=out)

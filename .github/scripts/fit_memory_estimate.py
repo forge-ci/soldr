@@ -53,9 +53,10 @@ import argparse
 import hashlib
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, NamedTuple, TypedDict
 
 JOURNAL_NAME = "compile_journal.jsonl"
 
@@ -101,6 +102,35 @@ class PeakRecord:
     tree_peak: int | None
 
 
+class PeakWire(TypedDict):
+    crate_name: str | None
+    is_test: bool | None
+    lto: str | None
+    exclusive: bool | None
+    estimate_bytes: int
+    measured_bytes: int
+    measured_over_estimate: float | None
+
+
+class HistoryWire(TypedDict):
+    joined: int
+    without_history: int
+    under_predicted: int
+    max_measured_over_history: float | None
+
+
+class ReportWire(TypedDict):
+    estimates: int
+    joined: int
+    unmeasured: int
+    unjoined: int
+    measured_source: str
+    under_predicted: int
+    max_measured_over_estimate: float | None
+    worst_under_predictions: list[PeakWire]
+    history: HistoryWire
+
+
 @dataclass(frozen=True)
 class PeakPair:
     crate_name: object
@@ -110,6 +140,17 @@ class PeakPair:
     estimate_bytes: int
     measured_bytes: int
     measured_over_estimate: float | None
+
+    def to_wire(self) -> PeakWire:
+        return PeakWire(
+            crate_name=self.crate_name if isinstance(self.crate_name, str) else None,
+            is_test=self.is_test if isinstance(self.is_test, bool) else None,
+            lto=self.lto if isinstance(self.lto, str) else None,
+            exclusive=self.exclusive if isinstance(self.exclusive, bool) else None,
+            estimate_bytes=self.estimate_bytes,
+            measured_bytes=self.measured_bytes,
+            measured_over_estimate=self.measured_over_estimate,
+        )
 
 
 @dataclass(frozen=True)
@@ -126,17 +167,48 @@ class HistoryReport:
     max_measured_over_history: float | None
 
 
+class MeasuredSource(Enum):
+    TREE = "tree"
+    CHILD = "child"
+
+    def to_wire(self) -> str:
+        return self.value
+
+
 @dataclass(frozen=True)
 class Report:
     estimates: int
     joined: int
     unmeasured: int
     unjoined: int
-    measured_source: str
+    measurement: MeasuredSource
     under_predicted: int
     max_measured_over_estimate: float | None
     worst_under_predictions: tuple[PeakPair, ...]
     history: HistoryReport
+
+    @property
+    def measured_source(self) -> str:
+        """Use the same field name and text as the published report."""
+        return self.measurement.to_wire()
+
+    def to_wire(self) -> ReportWire:
+        return ReportWire(
+            estimates=self.estimates,
+            joined=self.joined,
+            unmeasured=self.unmeasured,
+            unjoined=self.unjoined,
+            measured_source=self.measured_source,
+            under_predicted=self.under_predicted,
+            max_measured_over_estimate=self.max_measured_over_estimate,
+            worst_under_predictions=[p.to_wire() for p in self.worst_under_predictions],
+            history=HistoryWire(
+                joined=self.history.joined,
+                without_history=self.history.without_history,
+                under_predicted=self.history.under_predicted,
+                max_measured_over_history=self.history.max_measured_over_history,
+            ),
+        )
 
 
 def _read_jsonl(path: Path) -> Iterator[object]:
@@ -319,7 +391,7 @@ def analyze(
         joined=joined,
         unmeasured=unmeasured,
         unjoined=unjoined,
-        measured_source="tree" if used_tree else "child",
+        measurement=MeasuredSource.TREE if used_tree else MeasuredSource.CHILD,
         under_predicted=len(under),
         max_measured_over_estimate=max(ratios) if ratios else None,
         worst_under_predictions=tuple(under[:top]),
@@ -360,6 +432,23 @@ def _format_text(report: Report) -> str:
     return "\n".join(lines)
 
 
+class _CliArgs(NamedTuple):
+    estimates: list[Path]
+    journal: list[Path]
+    top: int
+    json: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        estimates=raw.estimates,
+        journal=raw.journal,
+        top=raw.top,
+        json=raw.json,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
@@ -378,10 +467,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--top", type=int, default=10)
     parser.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     report = analyze(args.estimates, args.journal, top=args.top)
     if args.json:
-        print(json.dumps(asdict(report), indent=2))
+        print(json.dumps(report.to_wire(), indent=2))
     else:
         print(_format_text(report))
     return 0

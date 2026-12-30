@@ -20,6 +20,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -152,7 +153,14 @@ def get_json(url: str, token: str) -> object:
         return json.loads(response.read().decode("utf-8"))
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    run_id: str
+    candidate_sha: str
+    repository: str
+    build_matrix: str
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--candidate-sha", required=True)
@@ -164,7 +172,17 @@ def main() -> int:
         required=True,
         help="the release build matrix JSON (release_completeness.py --build-matrix)",
     )
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        run_id=raw.run_id,
+        candidate_sha=raw.candidate_sha,
+        repository=raw.repository,
+        build_matrix=raw.build_matrix,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN) or ""
     api = f"https://api.github.com/repos/{args.repository}/actions/runs/{args.run_id}"
     raw_run = get_json(api, token)

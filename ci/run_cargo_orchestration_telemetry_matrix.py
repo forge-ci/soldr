@@ -20,6 +20,7 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple
 
 BASELINE_JOBS = "1,2,auto"
 RAISED_JOBS = 8
@@ -61,7 +62,12 @@ def matrix_arguments(source_soldr: Path, evidence_root: Path) -> list[str]:
     ]
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    source_soldr: Path
+    evidence_root: Path
+
+
+def parse_args(argv: list[str]) -> _CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--source-soldr",
@@ -80,7 +86,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error(f"--source-soldr is not an executable file: {parsed.source_soldr}")
     if parsed.evidence_root.exists():
         parser.error("--evidence-root must not already exist; every dispatch is cold")
-    return parsed
+    return _CliArgs(
+        source_soldr=parsed.source_soldr, evidence_root=parsed.evidence_root
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -36,7 +36,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, NamedTuple, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 _SRC_DIR = _BOOT_ROOT / "src"
@@ -1069,6 +1069,23 @@ def format_completeness_report(report: ReleaseCompletenessReport) -> str:
     return "\n".join(lines)
 
 
+class CliArgs(NamedTuple):
+    version: str | None
+    list_expected_github_assets: bool
+    build_matrix: bool
+    verify_execution_contract: bool
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        version=raw.version,
+        list_expected_github_assets=raw.list_expected_github_assets,
+        build_matrix=raw.build_matrix,
+        verify_execution_contract=raw.verify_execution_contract,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="release tag, e.g. v0.9.1")
@@ -1092,7 +1109,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail when a release-blocking target still has no execution job",
     )
-    opts = parser.parse_args(argv)
+    opts = parse_cli(parser, argv)
     if opts.build_matrix:
         print(
             json.dumps([asdict(row) for row in build_matrix()], separators=(",", ":"))

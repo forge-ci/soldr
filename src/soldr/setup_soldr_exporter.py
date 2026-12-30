@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import shutil
 from pathlib import Path
+from typing import NamedTuple
 
 HELPER_SCRIPT_PATHS = (
     Path("src/soldr/_async_process.py"),
@@ -216,7 +217,12 @@ def export_setup_soldr_bundle(source_root: Path, destination_root: Path) -> Path
     return destination_root
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+class CliArgs(NamedTuple):
+    destination: str
+    source_root: str
+
+
+def parse_args(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(
         description="Export the standalone public setup-soldr action bundle."
     )
@@ -229,7 +235,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=str(_module_repo_root()),
         help="Source soldr repository root. Defaults to the current checkout.",
     )
-    return parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(destination=raw.destination, source_root=raw.source_root)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -36,7 +36,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -1185,6 +1185,129 @@ def emit_summary(
     return 0
 
 
+class _PerfCommand(Enum):
+    CAPTURE_SESSION = "capture-session"
+    FLUSH_SHUTDOWN = "flush-shutdown"
+    VERIFY_REPORTS = "verify-reports"
+    EMIT_SUMMARY = "emit-summary"
+
+
+class _CaptureSessionArgs(NamedTuple):
+    report_dir: str
+    build_outcome: BuildOutcome
+    soldr_bin: str
+
+
+class _FlushShutdownArgs(NamedTuple):
+    phase: BenchPhase
+    report_dir: str
+    build_outcome: BuildOutcome
+    shutdown_timeout_seconds: int
+    soldr_bin: str
+
+
+class _VerifyReportsArgs(NamedTuple):
+    phase: BenchPhase
+    report_dir: str
+    cache_root: str
+    workspace_dir: str | None
+
+
+class _EmitSummaryArgs(NamedTuple):
+    phase: BenchPhase
+    fixture: str
+    build_outcome: BuildOutcome
+    elapsed_ms: str
+    cache_hit: str
+    cache_prefix: str
+    report_dir: str
+
+
+def _parse_capture_session_args(raw: argparse.Namespace) -> _CaptureSessionArgs:
+    if (
+        not isinstance(raw.report_dir, str)
+        or not isinstance(raw.build_outcome, str)
+        or not isinstance(raw.soldr_bin, str)
+    ):
+        raise ValueError("Invalid parsed capture-session arguments")
+    return _CaptureSessionArgs(
+        report_dir=raw.report_dir,
+        build_outcome=parse_build_outcome(raw.build_outcome),
+        soldr_bin=raw.soldr_bin,
+    )
+
+
+def _parse_flush_shutdown_args(raw: argparse.Namespace) -> _FlushShutdownArgs:
+    if (
+        not isinstance(raw.phase, str)
+        or not isinstance(raw.report_dir, str)
+        or not isinstance(raw.build_outcome, str)
+        or not isinstance(raw.shutdown_timeout_seconds, int)
+        or not isinstance(raw.soldr_bin, str)
+    ):
+        raise ValueError("Invalid parsed flush-shutdown arguments")
+    return _FlushShutdownArgs(
+        phase=parse_bench_phase(raw.phase),
+        report_dir=raw.report_dir,
+        build_outcome=parse_build_outcome(raw.build_outcome),
+        shutdown_timeout_seconds=raw.shutdown_timeout_seconds,
+        soldr_bin=raw.soldr_bin,
+    )
+
+
+def _parse_verify_reports_args(raw: argparse.Namespace) -> _VerifyReportsArgs:
+    if (
+        not isinstance(raw.phase, str)
+        or not isinstance(raw.report_dir, str)
+        or not isinstance(raw.cache_root, str)
+        or not isinstance(raw.workspace_dir, str | None)
+    ):
+        raise ValueError("Invalid parsed verify-reports arguments")
+    return _VerifyReportsArgs(
+        phase=parse_bench_phase(raw.phase),
+        report_dir=raw.report_dir,
+        cache_root=raw.cache_root,
+        workspace_dir=raw.workspace_dir,
+    )
+
+
+def _parse_emit_summary_args(raw: argparse.Namespace) -> _EmitSummaryArgs:
+    if (
+        not isinstance(raw.phase, str)
+        or not isinstance(raw.fixture, str)
+        or not isinstance(raw.build_outcome, str)
+        or not isinstance(raw.elapsed_ms, str)
+        or not isinstance(raw.cache_hit, str)
+        or not isinstance(raw.cache_prefix, str)
+        or not isinstance(raw.report_dir, str)
+    ):
+        raise ValueError("Invalid parsed emit-summary arguments")
+    return _EmitSummaryArgs(
+        phase=parse_bench_phase(raw.phase),
+        fixture=raw.fixture,
+        build_outcome=parse_build_outcome(raw.build_outcome),
+        elapsed_ms=raw.elapsed_ms,
+        cache_hit=raw.cache_hit,
+        cache_prefix=raw.cache_prefix,
+        report_dir=raw.report_dir,
+    )
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CaptureSessionArgs | _FlushShutdownArgs | _VerifyReportsArgs | _EmitSummaryArgs:
+    raw = parser.parse_args(argv)
+    match _PerfCommand(raw.subcommand):
+        case _PerfCommand.CAPTURE_SESSION:
+            return _parse_capture_session_args(raw)
+        case _PerfCommand.FLUSH_SHUTDOWN:
+            return _parse_flush_shutdown_args(raw)
+        case _PerfCommand.VERIFY_REPORTS:
+            return _parse_verify_reports_args(raw)
+        case _PerfCommand.EMIT_SUMMARY:
+            return _parse_emit_summary_args(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="subcommand", required=True)
@@ -1216,44 +1339,41 @@ def main(argv: list[str] | None = None) -> int:
     p_summary.add_argument("--cache-prefix", required=True)
     p_summary.add_argument("--report-dir", default="")
 
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
-    if args.subcommand == "capture-session":
+    if isinstance(args, _CaptureSessionArgs):
         capture_session_stats(Path(args.report_dir), soldr_bin=args.soldr_bin)
         return 0
 
-    if args.subcommand == "flush-shutdown":
+    if isinstance(args, _FlushShutdownArgs):
         return run_flush_and_shutdown(
-            parse_bench_phase(args.phase),
+            args.phase,
             Path(args.report_dir),
-            parse_build_outcome(args.build_outcome),
+            args.build_outcome,
             shutdown_timeout_seconds=args.shutdown_timeout_seconds,
             soldr_bin=args.soldr_bin,
         )
 
-    if args.subcommand == "verify-reports":
+    if isinstance(args, _VerifyReportsArgs):
         workspace = Path(args.workspace_dir) if args.workspace_dir else None
         verify_reports(
-            parse_bench_phase(args.phase),
+            args.phase,
             Path(args.report_dir),
             Path(args.cache_root),
             workspace_dir=workspace,
         )
         return 0
 
-    if args.subcommand == "emit-summary":
-        report_dir = Path(args.report_dir) if args.report_dir.strip() else None
-        return emit_summary(
-            parse_bench_phase(args.phase),
-            args.fixture,
-            parse_build_outcome(args.build_outcome),
-            args.elapsed_ms,
-            args.cache_hit,
-            args.cache_prefix,
-            report_dir,
-        )
-
-    return 2
+    report_dir = Path(args.report_dir) if args.report_dir.strip() else None
+    return emit_summary(
+        args.phase,
+        args.fixture,
+        args.build_outcome,
+        args.elapsed_ms,
+        args.cache_hit,
+        args.cache_prefix,
+        report_dir,
+    )
 
 
 if __name__ == "__main__":

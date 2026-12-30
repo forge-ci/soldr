@@ -32,10 +32,11 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, cast
 
 if TYPE_CHECKING:
     from _version_ratchet import (
+        CapScope,
         FeatureGate,
         SemVer,
         VersionCap,
@@ -57,6 +58,7 @@ else:
         _VR_MOD = importlib.util.module_from_spec(_VR_SPEC)
         sys.modules["_version_ratchet"] = _VR_MOD
         _VR_SPEC.loader.exec_module(_VR_MOD)
+    CapScope = _VR_MOD.CapScope
     FeatureGate = _VR_MOD.FeatureGate
     SemVer = _VR_MOD.SemVer
     VersionCap = _VR_MOD.VersionCap
@@ -111,18 +113,21 @@ THIRD_PARTY_NO_CACHE_RE = re.compile(
 )
 CFG_TEST_RE = re.compile(r"^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
+RUST_CORE_SCOPE = CapScope("rust_core")
+ALL_SCOPE = CapScope("all")
+
 DEFAULT_VERSION_CAPS: tuple[VersionCap, ...] = (
     VersionCap(
         at_version=SemVer(0, 9, 71),
         retire_at=SemVer(0, 9, 72),
-        scope="rust_core",
+        scope=RUST_CORE_SCOPE,
         max_total=0,
         rationale="Remove --no-cache from core Rust functionality and silent fallbacks (#5675 Layer 3)",
     ),
     VersionCap(
         at_version=SemVer(0, 9, 72),
         retire_at=SemVer(0, 9, 73),
-        scope="all",
+        scope=ALL_SCOPE,
         max_total=0,
         rationale="Burn down remaining non-test CI/release/smoke --no-cache sites to zero (#5675 Layer 4)",
     ),
@@ -765,7 +770,10 @@ def _check_baseline_and_version_caps(
         else read_workspace_version(repo_root)
     )
     totals = scope_totals(hits)
-    counts = {"rust_core": totals.rust_core, "all": totals.all_hits}
+    counts: dict[str, int] = {
+        RUST_CORE_SCOPE: totals.rust_core,
+        ALL_SCOPE: totals.all_hits,
+    }
     cap_violations = evaluate_version_caps(
         current_version, baseline.version_caps, counts
     )
@@ -796,6 +804,25 @@ def _check_baseline_and_version_caps(
     return 0
 
 
+class CliArgs(NamedTuple):
+    repo_root: Path
+    baseline: Path | None
+    version: str | None
+    report: bool
+    update_baseline: bool
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        repo_root=raw.repo_root,
+        baseline=raw.baseline,
+        version=raw.version,
+        report=raw.report,
+        update_baseline=raw.update_baseline,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
@@ -815,15 +842,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Rewrite the baseline file to match current repo counts (preserving version_caps)",
     )
-    args = parser.parse_args(argv)
-    repo_root = cast(Path, args.repo_root).resolve()
-    baseline_path = cast(Path | None, args.baseline)
-    version_override = cast(str | None, args.version)
+    args = parse_cli(parser, argv)
+    repo_root = args.repo_root.resolve()
+    baseline_path = args.baseline
+    version_override = args.version
 
     hits = scan_repo(repo_root)
     actual = summarize_counts(hits)
 
-    if cast(bool, args.report):
+    if args.report:
         for hit in hits:
             print(
                 f"{hit.rel_path}:{hit.line} [{_hit_kind_wire(hit.kind)}] {hit.excerpt}"
@@ -847,7 +874,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"no_cache_ratchet: {len(hits)} hit(s), zero allowed")
         return int(bool(hits))
 
-    if cast(bool, args.update_baseline):
+    if args.update_baseline:
         existing_doc = load_baseline(baseline_path) if baseline_path.is_file() else None
         existing_caps = (
             existing_doc.version_caps

@@ -223,7 +223,7 @@ import sys
 from collections import Counter
 from dataclasses import asdict, dataclass
 from enum import Enum
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 
 class _InvocationClass(Enum):
@@ -1135,6 +1135,31 @@ def _write_output(path: str, content: str, label: str) -> bool:
     return True
 
 
+class _CliArgs(NamedTuple):
+    paths: list[str]
+    top: int
+    min_count: int
+    no_dedupe: bool
+    json: bool
+    json_out: str | None
+    markdown: bool
+    markdown_out: str | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        paths=raw.paths,
+        top=raw.top,
+        min_count=raw.min_count,
+        no_dedupe=raw.no_dedupe,
+        json=raw.json,
+        json_out=raw.json_out,
+        markdown=raw.markdown,
+        markdown_out=raw.markdown_out,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1180,7 +1205,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="also write the markdown comment body to this file",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     journal_files = analyze_compile_journal.discover_journal_files(args.paths)
     if not journal_files:

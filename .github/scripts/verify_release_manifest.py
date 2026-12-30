@@ -45,6 +45,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # An UPPER_SNAKE assignment starting a word -- how a leaked $GITHUB_ENV
@@ -204,7 +205,12 @@ def structure_problems(manifest: dict) -> "list[str]":
     return problems
 
 
-def main(argv: "list[str] | None" = None) -> int:
+class CliArgs(NamedTuple):
+    manifest: str
+    package_dir: Path | None
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", help="path to manifest.json")
     parser.add_argument(
@@ -213,7 +219,12 @@ def main(argv: "list[str] | None" = None) -> int:
         default=None,
         help="directory holding the binaries, to verify digests against bytes",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(manifest=raw.manifest, package_dir=raw.package_dir)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = parse_cli(argv)
 
     try:
         manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))

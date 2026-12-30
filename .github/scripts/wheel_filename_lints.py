@@ -36,6 +36,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 
 def collect_wheels(dist: Path) -> list[Path]:
@@ -141,12 +142,23 @@ def lint_musllinux(dist: Path) -> None:
     print(f"musllinux_1_2 tag assertion OK for {len(wheels)} wheel(s)")
 
 
+class CliArgs(NamedTuple):
+    gate: str
+    expected_version: str | None
+    dist: Path
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(gate=raw.gate, expected_version=raw.expected_version, dist=raw.dist)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gate", choices=["version", "manylinux", "musllinux"])
     parser.add_argument("--expected-version", default=None)
     parser.add_argument("--dist", default="dist", type=Path)
-    args = parser.parse_args(argv)
+    args = parse_cli(parser, argv)
     if args.gate == "version":
         if not args.expected_version:
             parser.error("version gate requires --expected-version")

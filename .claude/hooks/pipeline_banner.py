@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 _ROOT = Path(__file__).resolve().parents[2]
 for _entry in (_ROOT / "src", _ROOT / "ci"):
@@ -189,6 +189,25 @@ def fetch_or_load_status(
     return record
 
 
+class _CliArgs(NamedTuple):
+    repo: str
+    timeout: float
+    ttl: float
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.repo, str)
+        or not isinstance(raw.timeout, float)
+        or not isinstance(raw.ttl, float)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(repo=raw.repo, timeout=raw.timeout, ttl=raw.ttl)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -200,7 +219,7 @@ def main(
     parser.add_argument("--repo", default=pipeline_health.DEFAULT_REPO)
     parser.add_argument("--timeout", type=float, default=BANNER_TIMEOUT_SECS)
     parser.add_argument("--ttl", type=float, default=CACHE_TTL_SECS)
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
 
     try:
         record = fetch_or_load_status(

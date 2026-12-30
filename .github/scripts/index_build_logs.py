@@ -36,6 +36,7 @@ import pathlib
 import shutil
 import sys
 from dataclasses import dataclass
+from typing import NamedTuple
 
 # Suffixes worth indexing. `.log` covers the broker/daemon spawn logs, `.jsonl`
 # the compile journal + bringup timings, `.xml` the per-build toolchain-home
@@ -315,7 +316,16 @@ def _read_since_epoch(since_file: str | None) -> float | None:
         return None
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    root: list[str]
+    artifact_name: str | None
+    since_file: str | None
+    prune_stale: bool
+    keep_history_dirs: int
+    keep_build_xml: int
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--root",
@@ -350,7 +360,19 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_KEEP_BUILD_XML,
         help="fallback number of newest build XML logs to keep when --since-file is absent.",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        root=raw.root,
+        artifact_name=raw.artifact_name,
+        since_file=raw.since_file,
+        prune_stale=raw.prune_stale,
+        keep_history_dirs=raw.keep_history_dirs,
+        keep_build_xml=raw.keep_build_xml,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     roots = [pathlib.Path(root).expanduser() for root in args.root]
     if args.prune_stale:
         summary = prune_stale_logs(

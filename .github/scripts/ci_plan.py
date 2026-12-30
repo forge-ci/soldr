@@ -1689,7 +1689,21 @@ async def _resolve_ci_plan_paths(
     return _ResolvedCiPlanPaths(diff_base_sha=diff_base_sha, changed=changed)
 
 
-def main(argv: list[str] | None = None) -> int:
+@dataclass(frozen=True)
+class GateInvocation:
+    target: GateTarget
+    needs: ParsedNeeds
+    cancelled: bool
+    output: Path | None
+
+
+@dataclass(frozen=True)
+class PlanInvocation:
+    inputs: CiPlanInput
+    output: Path | None
+
+
+def parse_cli(argv: list[str] | None) -> GateInvocation | PlanInvocation:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
     parser.add_argument("--mode", default="")
@@ -1719,19 +1733,14 @@ def main(argv: list[str] | None = None) -> int:
     env = _env.snapshot()
     out = args.github_output.strip() or _resolve_env(env, EnvKey.GITHUB_OUTPUT)
 
+    output = Path(out) if out else None
     if args.gate.strip():
-        gate_target = parse_gate_target(args.gate)
-        if gate_target is GateTarget.BUILD_LINUX_X64:
-            parsed_needs = parse_needs_json(env.get("NEEDS_JSON", "{}"))
-            cancelled = parse_bool(env.get("WORKFLOW_CANCELLED", "false"))
-            entries = evaluate_build_linux_gate(parsed_needs, cancelled=cancelled)
-        else:  # pragma: no cover - exhaustive
-            raise AssertionError(f"unhandled gate target: {gate_target!r}")
-        if out:
-            _write_outputs(Path(out), entries)
-        summary = ", ".join(f"{e.key}={e.value}" for e in entries)
-        print(f"ci_plan gate ({args.gate}): {summary}")
-        return 0
+        return GateInvocation(
+            parse_gate_target(args.gate),
+            parse_needs_json(env.get("NEEDS_JSON", "{}")),
+            parse_bool(env.get("WORKFLOW_CANCELLED", "false")),
+            output,
+        )
 
     if not args.mode.strip():
         parser.error("--mode is required unless --gate is specified")
@@ -1749,11 +1758,14 @@ def main(argv: list[str] | None = None) -> int:
 
     mode = parse_ci_mode(args.mode)
     event_kind = parse_ci_event(event_name)
-    need_paths = (
+    need_selection = (
         not args.docs_only.strip()
         or not args.rust_changed.strip()
         or not args.ui_changed.strip()
         or not args.cache_invalidation_expected.strip()
+    )
+    need_paths = (
+        need_selection
         or not args.rust_lint_scope.strip()
         or event_kind is CiEventKind.PULL_REQUEST
     )
@@ -1769,12 +1781,7 @@ def main(argv: list[str] | None = None) -> int:
     diff_base_sha = resolved_paths.diff_base_sha
     changed = resolved_paths.changed
     detected: PathSelection | None = None
-    if (
-        not args.docs_only.strip()
-        or not args.rust_changed.strip()
-        or not args.ui_changed.strip()
-        or not args.cache_invalidation_expected.strip()
-    ):
+    if need_selection:
         detected = _detect_path_selection(event_name, changed)
     target_scope = _detect_target_scope(event_name, changed)
     meta = _event_action_and_label(event_text)
@@ -1821,7 +1828,7 @@ def main(argv: list[str] | None = None) -> int:
         event_text=event_text,
         github_sha=github_sha,
     )
-    plan = compute_ci_plan(
+    return PlanInvocation(
         CiPlanInput(
             mode=mode,
             event=event_kind,
@@ -1851,9 +1858,28 @@ def main(argv: list[str] | None = None) -> int:
             trusted_script_ref=trusted_script_ref,
             rust_lint_scope=lint_scope,
             target_scope=target_scope,
-        )
+        ),
+        output,
     )
-    encoded = write_typed_plan(plan, Path(out) if out else None)
+
+
+def main(argv: list[str] | None = None) -> int:
+    request = parse_cli(argv)
+    if isinstance(request, GateInvocation):
+        if request.target is GateTarget.BUILD_LINUX_X64:
+            entries = evaluate_build_linux_gate(
+                request.needs, cancelled=request.cancelled
+            )
+        else:  # pragma: no cover - exhaustive
+            raise AssertionError(f"unhandled gate target: {request.target!r}")
+        if request.output is not None:
+            _write_outputs(request.output, entries)
+        summary = ", ".join(f"{e.key}={e.value}" for e in entries)
+        print(f"ci_plan gate ({request.target.value}): {summary}")
+        return 0
+
+    plan = compute_ci_plan(request.inputs)
+    encoded = write_typed_plan(plan, request.output)
     print(f"ci_plan: plan={encoded}")
     return 0
 

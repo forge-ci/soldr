@@ -19,6 +19,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -516,6 +517,15 @@ def check_workflow_drift(
     )
 
 
+class _CliArgs(NamedTuple):
+    workflow: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(workflow=raw.workflow)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -530,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_WORKFLOW,
         help="path to ci.yml (defaults to .github/workflows/ci.yml)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     report = check_workflow_drift(args.workflow)
     if not report.in_sync:
         print(f"error: {report.path} drifted from CiPlan typed workflow spec:")

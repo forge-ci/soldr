@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Use typed async tool clients without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -210,7 +211,20 @@ def sibling_json(layout: str, result: BuildResult) -> dict:
     }
 
 
-def parse_args() -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    target: str
+    threshold: float
+    keep: bool
+    stall_profile_seconds: int
+    layouts: str
+    hit_floor: list[str]
+    hit_floors: str
+    control: bool
+    json_out: str | None
+    no_control: bool
+
+
+def parse_args() -> _CliArgs:
     parser = argparse.ArgumentParser(
         description="Parent-cache benchmark for soldr issue #352",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -281,10 +295,20 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Write the stage timings and sibling hit counts as JSON here.",
     )
-    args = parser.parse_args()
-    args.hit_floor += [s for s in args.hit_floors.split(",") if s]
-    args.no_control = not args.control
-    return args
+    raw = parser.parse_args()
+    raw.hit_floor += [s for s in raw.hit_floors.split(",") if s]
+    return _CliArgs(
+        target=raw.target,
+        threshold=raw.threshold,
+        keep=raw.keep,
+        stall_profile_seconds=raw.stall_profile_seconds,
+        layouts=raw.layouts,
+        hit_floor=raw.hit_floor,
+        hit_floors=raw.hit_floors,
+        control=raw.control,
+        json_out=raw.json_out,
+        no_control=not raw.control,
+    )
 
 
 class BenchTargetKind(Enum):

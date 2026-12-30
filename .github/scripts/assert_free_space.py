@@ -39,6 +39,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 GIB = 1024**3
 
@@ -201,7 +202,18 @@ def evaluate(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    path: Path
+    label: str
+    min_free_gib: float
+    min_free_bytes: int
+    reserve_gib: float
+    reserve_bytes: int
+    archive: Path | None
+    archive_multiple: float
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--path",
@@ -257,7 +269,21 @@ def main(argv: list[str] | None = None) -> int:
             "archive rather than a constant that silently stops being enough."
         ),
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        path=raw.path,
+        label=raw.label,
+        min_free_gib=raw.min_free_gib,
+        min_free_bytes=raw.min_free_bytes,
+        reserve_gib=raw.reserve_gib,
+        reserve_bytes=raw.reserve_bytes,
+        archive=raw.archive,
+        archive_multiple=raw.archive_multiple,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     absolute = max(int(args.min_free_gib * GIB), args.min_free_bytes)
     reserve = max(int(args.reserve_gib * GIB), args.reserve_bytes)

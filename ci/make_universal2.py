@@ -27,6 +27,7 @@ import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 MH_MAGIC_64 = 0xFEEDFACF
 MH_CIGAM_64 = 0xCFFAEDFE
@@ -121,11 +122,27 @@ def build(out: Path, inputs: list[Path]) -> None:
     print(f"wrote {out} ({out.stat().st_size} bytes, {len(slices)} slices)")
 
 
+class _CliArgs(NamedTuple):
+    output: Path
+    inputs: list[Path]
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.output, Path) or not all(
+        isinstance(item, Path) for item in raw.inputs
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(output=raw.output, inputs=raw.inputs)
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-o", "--output", required=True, type=Path)
     ap.add_argument("inputs", nargs="+", type=Path)
-    args = ap.parse_args(argv)
+    args = _parse_cli_args(ap, argv)
     if len(args.inputs) < 2:
         raise SystemExit("need at least two thin slices")
     build(args.output, args.inputs)

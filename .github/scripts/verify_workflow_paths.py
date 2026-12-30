@@ -40,6 +40,7 @@ import glob
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 PATHS_KEY = re.compile(r"^(\s*)(paths|paths-ignore):\s*(?:#.*)?$")
 LIST_ITEM = re.compile(r"^(\s*)-\s+(.*?)\s*$")
@@ -101,7 +102,12 @@ def matches_something(pattern: str, root: Path) -> bool:
     return bool(glob.glob(str(root / pattern), recursive=True))
 
 
-def main(argv: "list[str] | None" = None) -> int:
+class CliArgs(NamedTuple):
+    workflows: Path | None
+    root: Path | None
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--workflows",
@@ -115,7 +121,12 @@ def main(argv: "list[str] | None" = None) -> int:
         default=None,
         help="repository root the patterns are relative to",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(workflows=raw.workflows, root=raw.root)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = parse_cli(argv)
 
     here = Path(__file__).resolve().parents[2]
     workflows = args.workflows or (here / ".github" / "workflows")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from enum import Enum
+from typing import NamedTuple
 
 
 class LintPart(Enum):
@@ -98,6 +99,41 @@ def parse_lane_selector(raw: str) -> Lane | LaneSelector:
 LANES: tuple[Lane, ...] = tuple(Lane)
 
 
+class RustLintScope(Enum):
+    UNSET = ""
+    SKIP_NO_RUST = "skip_no_rust"
+    HOST_ONLY = "host_only"
+    FULL_CROSS = "full_cross"
+
+    def to_wire(self) -> str:
+        return self.value
+
+
+class _CliArgs(NamedTuple):
+    lane: Lane | LaneSelector
+    list: bool
+    prune: bool
+    jobs: int
+    base_ref: str | None
+    compile_proof: CompileProof
+    rust_lint_scope: RustLintScope
+    lint_part: LintPart
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        lane=parse_lane_selector(raw.lane),
+        list=raw.list,
+        prune=raw.prune,
+        jobs=raw.jobs,
+        base_ref=raw.base_ref,
+        compile_proof=raw.compile_proof,
+        rust_lint_scope=RustLintScope(raw.rust_lint_scope),
+        lint_part=raw.lint_part,
+    )
+
+
 def gate_parser(description: str | None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=description, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -136,8 +172,8 @@ def gate_parser(description: str | None) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--rust-lint-scope",
-        default="",
-        choices=("", "skip_no_rust", "host_only", "full_cross"),
+        default=RustLintScope.UNSET.to_wire(),
+        choices=tuple(scope.to_wire() for scope in RustLintScope),
         help="typed Rust lint scope from CiPlan (forwarded to ci/push_rust_lint.py)",
     )
     return parser

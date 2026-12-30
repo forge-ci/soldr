@@ -23,7 +23,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import NamedTuple, cast
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -366,7 +366,13 @@ async def run_hook(
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    target: str
+    hook: str
+    github_env: Path | None
+
+
+def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=sorted(RELEASE_TARGETS))
     parser.add_argument("--hook", required=True)
@@ -375,7 +381,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         help="Optional soldr prepare --github-env file for local/Docker reproduction.",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(target=raw.target, hook=raw.hook, github_env=raw.github_env)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_cli(argv)
     base_env = _env.snapshot()
     if args.github_env:
         base_env.update(read_github_env(args.github_env))

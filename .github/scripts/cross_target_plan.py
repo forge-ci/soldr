@@ -23,6 +23,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -245,6 +246,25 @@ def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
             handle.write(f"{entry.key}={entry.value}\n")
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    bootstrap_artifact: str
+    forge_node_cache: str
+    event_name: str
+    github_output: str
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        target=raw.target,
+        bootstrap_artifact=raw.bootstrap_artifact,
+        forge_node_cache=raw.forge_node_cache,
+        event_name=raw.event_name,
+        github_output=raw.github_output,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -252,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--forge-node-cache", default="")
     parser.add_argument("--event-name", default="")
     parser.add_argument("--github-output", default="")
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     env = _env.snapshot()
     event_name = args.event_name.strip() or env.get(EnvKey.GITHUB_EVENT_NAME.value, "")

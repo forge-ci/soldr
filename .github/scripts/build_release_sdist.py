@@ -26,7 +26,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -458,6 +458,41 @@ def smoke_sdist(
     )
 
 
+class _CheckArgs(NamedTuple):
+    version: str | None
+
+
+class _BuildArgs(NamedTuple):
+    out: Path
+    version: str | None
+    maturin_bin: str | None
+    max_bytes: int
+
+
+class _SmokeArgs(NamedTuple):
+    sdist: Path | None
+    dist: Path | None
+    version: str | None
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CheckArgs | _BuildArgs | _SmokeArgs:
+    raw = parser.parse_args(argv)
+    if raw.command == "check":
+        return _CheckArgs(version=raw.version)
+    if raw.command == "build":
+        return _BuildArgs(
+            out=raw.out,
+            version=raw.version,
+            maturin_bin=raw.maturin_bin,
+            max_bytes=raw.max_bytes,
+        )
+    if raw.command == "smoke":
+        return _SmokeArgs(sdist=raw.sdist, dist=raw.dist, version=raw.version)
+    return parser.error("unknown subcommand")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -480,13 +515,13 @@ def main(argv: list[str] | None = None) -> int:
     sdist_group.add_argument("--dist", type=Path)
     smoke_p.add_argument("--version", default=None)
 
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     version = (args.version or workspace_version()).lstrip("v")
 
-    if args.command == "check":
+    if isinstance(args, _CheckArgs):
         with tempfile.TemporaryDirectory(prefix="soldr-sdist-check-") as tmp:
             return main(["build", "--out", tmp])
-    if args.command == "build":
+    if isinstance(args, _BuildArgs):
         result = build_sdist(
             args.out,
             expected_version=version,
@@ -504,9 +539,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    sdist_path = (
-        args.sdist if args.sdist is not None else args.dist / f"soldr-{version}.tar.gz"
-    )
+    if args.sdist is not None:
+        sdist_path = args.sdist
+    else:
+        assert args.dist is not None
+        sdist_path = args.dist / f"soldr-{version}.tar.gz"
     failures = smoke_sdist(sdist_path, expected_version=version)
     if failures:
         for failure in failures:

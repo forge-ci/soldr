@@ -41,7 +41,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 # --------------------------------------------------------------------------
 # ELF (Linux)
@@ -358,10 +358,19 @@ _ADVICE = (
 )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    binaries: list[Path]
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", type=Path)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(binaries=raw.binaries)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     exit_code = 0
     for binary in args.binaries:

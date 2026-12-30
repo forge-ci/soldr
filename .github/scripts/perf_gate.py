@@ -76,6 +76,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -468,6 +469,35 @@ def emit_history_failure(failure: HistoryLookupFailure) -> None:
         )
 
 
+class _CliArgs(NamedTuple):
+    mode: GateMode
+    hours: int
+    limit: int
+    ref: str
+    checkout_depth: int | None
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.mode, str)
+        or not isinstance(raw.hours, int)
+        or not isinstance(raw.limit, int)
+        or not isinstance(raw.ref, str)
+        or not isinstance(raw.checkout_depth, int | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        mode=parse_gate_mode(raw.mode),
+        hours=raw.hours,
+        limit=raw.limit,
+        ref=raw.ref,
+        checkout_depth=raw.checkout_depth,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     ap.add_argument(
@@ -501,11 +531,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Configured actions/checkout fetch-depth for diagnostic advice.",
     )
-    args = ap.parse_args(argv)
+    args = _parse_cli_args(ap, argv)
 
     decision = asyncio.run(
         evaluate_gate(
-            parse_gate_mode(args.mode),
+            args.mode,
             args.hours,
             args.limit,
             args.ref,

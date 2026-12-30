@@ -41,6 +41,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -170,10 +171,19 @@ def check(workflows: Path) -> list[str]:
     return errors
 
 
+class _CliArgs(NamedTuple):
+    workflows: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(workflows=raw.workflows)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflows", type=Path, default=DEFAULT_WORKFLOWS)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     errors = check(args.workflows)
     if errors:
         print("error: PR-context cache saves must carry the pr-<N> key tag:")

@@ -27,7 +27,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 # Use regular-file capture without an installed Python dependency.
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -528,6 +528,32 @@ def _exercise(
     )
 
 
+class _CliArgs(NamedTuple):
+    expected_version: str
+    repo_root: Path
+    venv: Path
+    state_root: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.expected_version, str)
+        or not isinstance(raw.repo_root, Path)
+        or not isinstance(raw.venv, Path)
+        or not isinstance(raw.state_root, Path)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        expected_version=raw.expected_version,
+        repo_root=raw.repo_root,
+        venv=raw.venv,
+        state_root=raw.state_root,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -540,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--state-root", type=Path, default=Path(".published-dylint-state")
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     try:
         smoke(
             version=selected_version(args.expected_version),

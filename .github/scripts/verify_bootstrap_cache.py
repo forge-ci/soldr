@@ -7,6 +7,7 @@ import argparse
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _UNIT = re.compile(r"soldr\[cache\]\s+\S+\s+\[(HIT!|MISS)\]")
@@ -71,15 +72,32 @@ def main(path: Path, *, matched_key: str = "", release: bool = False) -> int:
     return 1
 
 
-def cli() -> int:
+class LogArgs(NamedTuple):
+    log: Path
+    cache_matched_key: str
+    release: bool
+
+
+class SeedArgs(NamedTuple):
+    seed_store: Path
+
+
+def parse_cli() -> LogArgs | SeedArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("log", nargs="?", type=Path)
     mode.add_argument("--seed-store", type=Path)
     parser.add_argument("--cache-matched-key", default="")
     parser.add_argument("--release", action="store_true")
-    args = parser.parse_args()
-    if args.seed_store is not None:
+    raw = parser.parse_args()
+    if raw.seed_store is not None:
+        return SeedArgs(raw.seed_store)
+    return LogArgs(raw.log, raw.cache_matched_key, raw.release)
+
+
+def cli() -> int:
+    args = parse_cli()
+    if isinstance(args, SeedArgs):
         if seed_ready(args.seed_store):
             return 0
         print(

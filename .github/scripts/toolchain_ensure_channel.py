@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 
 def extract_payload(text: str) -> Any:
@@ -79,10 +79,23 @@ def channel_from(payload: Any) -> str | None:
     return channel or None
 
 
+class _CliArgs(NamedTuple):
+    payload: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.payload, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(payload=raw.payload)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("payload", help="path to `toolchain ensure --json` output")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     try:
         with open(args.payload, encoding="utf-8") as handle:

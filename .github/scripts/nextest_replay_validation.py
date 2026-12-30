@@ -27,7 +27,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position,wrong-import-order
@@ -780,12 +780,63 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
-    command = parse_subcommand(str(args.command))
+class ReadPinArgs(NamedTuple):
+    target: str
+    artifact: str
+    pin_file: Path
 
+
+class MetadataArgs(NamedTuple):
+    target: str
+    artifact: str
+    metadata: Path
+    expected_version: str | None
+    pin_file: Path
+    print_version: bool
+
+
+class ReplayArgs(NamedTuple):
+    target: str
+    artifact: str
+    execution: ExecutionMode
+    soldr_bin: Path
+    nextest_bin: Path
+    metadata: Path
+    archive: Path
+    pin_file: Path
+
+
+def parse_cli(argv: Sequence[str] | None) -> ReadPinArgs | MetadataArgs | ReplayArgs:
+    raw = _build_parser().parse_args(argv)
+    command = parse_subcommand(raw.command)
     if command is Subcommand.READ_PIN:
+        return ReadPinArgs(raw.target, raw.artifact, raw.pin_file)
+    if command is Subcommand.VALIDATE_METADATA:
+        return MetadataArgs(
+            target=raw.target,
+            artifact=raw.artifact,
+            metadata=raw.metadata,
+            expected_version=raw.expected_version,
+            pin_file=raw.pin_file,
+            print_version=raw.print_version,
+        )
+    if command is Subcommand.VALIDATE_REPLAY:
+        return ReplayArgs(
+            target=raw.target,
+            artifact=raw.artifact,
+            execution=parse_execution_mode(raw.execution),
+            soldr_bin=raw.soldr_bin,
+            nextest_bin=raw.nextest_bin,
+            metadata=raw.metadata,
+            archive=raw.archive,
+            pin_file=raw.pin_file,
+        )
+    raise AssertionError(f"unhandled subcommand: {command}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_cli(argv)
+    if isinstance(args, ReadPinArgs):
         outcome = read_pinned_version(
             pin_file=args.pin_file,
             target=args.target,
@@ -798,7 +849,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(outcome.version)
         return 0
 
-    if command is Subcommand.VALIDATE_METADATA:
+    if isinstance(args, MetadataArgs):
         outcome = validate_metadata(
             metadata_path=args.metadata,
             target=args.target,
@@ -814,29 +865,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(outcome.version)
         return 0
 
-    if command is Subcommand.VALIDATE_REPLAY:
-        execution = parse_execution_mode(str(args.execution))
-        outcome = validate_replay(
-            target=args.target,
-            artifact=args.artifact,
-            execution=execution,
-            soldr_bin=args.soldr_bin,
-            nextest_bin=args.nextest_bin,
-            metadata_path=args.metadata,
-            archive_path=args.archive,
-            pin_file=args.pin_file,
-        )
-        if outcome.failure is not None or outcome.result is None:
-            assert outcome.failure is not None
-            print(format_failure(outcome.failure), file=sys.stderr)
-            return 1
-        print(
-            f"cargo-nextest version={outcome.result.actual_version} "
-            f"metadata={outcome.result.metadata_path} network=not-used"
-        )
-        return 0
-
-    raise AssertionError(f"unhandled subcommand: {command}")
+    outcome = validate_replay(
+        target=args.target,
+        artifact=args.artifact,
+        execution=args.execution,
+        soldr_bin=args.soldr_bin,
+        nextest_bin=args.nextest_bin,
+        metadata_path=args.metadata,
+        archive_path=args.archive,
+        pin_file=args.pin_file,
+    )
+    if outcome.failure is not None or outcome.result is None:
+        assert outcome.failure is not None
+        print(format_failure(outcome.failure), file=sys.stderr)
+        return 1
+    print(
+        f"cargo-nextest version={outcome.result.actual_version} "
+        f"metadata={outcome.result.metadata_path} network=not-used"
+    )
+    return 0
 
 
 if __name__ == "__main__":

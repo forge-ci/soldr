@@ -11,7 +11,9 @@ import os
 import shlex
 import stat
 import sys
+from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -138,20 +140,49 @@ def archive_roundtrip(*, target: str, profile: str, archive: Path) -> None:
     validate_pe(soldr_artifact, context="preserved Stage B")
 
 
+class _RoundtripPhase(Enum):
+    BUILD = "build"
+    ARCHIVE = "archive"
+
+
+class _CliArgs(NamedTuple):
+    phase: _RoundtripPhase
+    target: str
+    profile: str
+    archive: Path | None
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.phase, str)
+        or not isinstance(raw.target, str)
+        or not isinstance(raw.profile, str)
+        or not isinstance(raw.archive, Path | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        phase=_RoundtripPhase(raw.phase),
+        target=raw.target,
+        profile=raw.profile,
+        archive=raw.archive,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", required=True, choices=("build", "archive"))
     parser.add_argument("--target", required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--archive", type=Path)
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
 
     if not args.target.endswith("-pc-windows-msvc"):
         raise SystemExit(f"cache roundtrip only supports Windows MSVC: {args.target}")
     if not _env.get(EnvKey.ZCCACHE_CACHE_DIR):
         raise SystemExit("ZCCACHE_CACHE_DIR must select the job-local cache")
 
-    if args.phase == "build":
+    if args.phase is _RoundtripPhase.BUILD:
         build_roundtrip(target=args.target, profile=args.profile)
     else:
         if args.archive is None:

@@ -25,7 +25,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -213,6 +213,38 @@ def build_target_replay_plan(
     )
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    source_ref: str
+    run_target_tests: str
+    selector_domains: str
+    targets_file: Path
+    github_output: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.target, str)
+        or not isinstance(raw.source_ref, str)
+        or not isinstance(raw.run_target_tests, str)
+        or not isinstance(raw.selector_domains, str)
+        or not isinstance(raw.targets_file, Path)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        target=raw.target,
+        source_ref=raw.source_ref,
+        run_target_tests=raw.run_target_tests,
+        selector_domains=raw.selector_domains,
+        targets_file=raw.targets_file,
+        github_output=raw.github_output,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -246,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="path to GITHUB_OUTPUT file to append plan=<json>",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     try:
         catalog = load_canonical_targets(args.targets_file)

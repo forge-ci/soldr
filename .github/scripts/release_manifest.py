@@ -51,7 +51,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -284,7 +284,17 @@ def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    version: str
+    commit_sha: str
+    target: str
+    package_dir: Path
+    repo_root: Path
+    crgx_source_commit: str
+    cargo_chef_source_commit: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit-sha", required=True)
@@ -293,7 +303,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--crgx-source-commit", default="unknown")
     parser.add_argument("--cargo-chef-source-commit", default="unknown")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        version=raw.version,
+        commit_sha=raw.commit_sha,
+        target=raw.target,
+        package_dir=raw.package_dir,
+        repo_root=raw.repo_root,
+        crgx_source_commit=raw.crgx_source_commit,
+        cargo_chef_source_commit=raw.cargo_chef_source_commit,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     suffix = binary_suffix(args.target)
     package_dir: Path = args.package_dir

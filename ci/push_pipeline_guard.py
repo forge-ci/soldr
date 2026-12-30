@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _CI_DIR = Path(__file__).resolve().parent
 _ROOT = _CI_DIR.parent
@@ -307,6 +308,41 @@ def evaluate_push_guard(
     )
 
 
+class _CliArgs(NamedTuple):
+    repo: str
+    repo_root: Path
+    branch: str
+    pipeline_fix: bool
+    dry_run: bool
+    prove_only: bool
+    timeout: float
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.repo, str)
+        or not isinstance(raw.repo_root, Path)
+        or not isinstance(raw.branch, str)
+        or not isinstance(raw.pipeline_fix, bool)
+        or not isinstance(raw.dry_run, bool)
+        or not isinstance(raw.prove_only, bool)
+        or not isinstance(raw.timeout, float)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        repo=raw.repo,
+        repo_root=raw.repo_root,
+        branch=raw.branch,
+        pipeline_fix=raw.pipeline_fix,
+        dry_run=raw.dry_run,
+        prove_only=raw.prove_only,
+        timeout=raw.timeout,
+    )
+
+
 async def _main_async(
     argv: Sequence[str] | None = None,
     *,
@@ -321,7 +357,7 @@ async def _main_async(
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--prove-only", action="store_true")
     parser.add_argument("--timeout", type=float, default=GUARD_TIMEOUT_SECS)
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
 
     forwarded_flags: list[str] = []
     if args.dry_run:

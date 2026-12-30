@@ -68,6 +68,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -728,6 +729,37 @@ def _parse_daemon_running(raw_json: str) -> bool:
     return isinstance(payload, dict) and payload.get("running") is True  # pyright: ignore[reportUnknownMemberType]
 
 
+class CliArgs(NamedTuple):
+    target: str
+    expected_version: str
+    dist: Path
+    emit_guest_script: Path | None
+    share_dir: Path | None
+    verify_collected: Path | None
+    guest_exit_code: str | None
+    github_output: Path | None
+    require_wheel_import: bool
+    require_daemon_cache_smoke: bool
+    allow_unsigned: bool
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        target=raw.target,
+        expected_version=raw.expected_version,
+        dist=raw.dist,
+        emit_guest_script=raw.emit_guest_script,
+        share_dir=raw.share_dir,
+        verify_collected=raw.verify_collected,
+        guest_exit_code=raw.guest_exit_code,
+        github_output=raw.github_output,
+        require_wheel_import=raw.require_wheel_import,
+        require_daemon_cache_smoke=raw.require_daemon_cache_smoke,
+        allow_unsigned=raw.allow_unsigned,
+    )
+
+
 async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="rust target triple")
@@ -801,7 +833,7 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
             "non-main dry runs where Azure OIDC signing is unavailable, soldr#5396)"
         ),
     )
-    args = parser.parse_args(argv)
+    args = parse_cli(parser, argv)
 
     target: str = args.target
     version: str = args.expected_version
@@ -864,6 +896,7 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
         check_macho_architecture(soldr_bin, arch)
 
     if args.emit_guest_script is not None:
+        assert args.share_dir is not None  # validated before extracting artifacts
         # Recovery has no built-in Python/Xcode CLT, so execution moves into
         # a generated guest script. A pinned portable CPython makes the wheel
         # runtime check possible without pretending the Recovery image grew a

@@ -23,7 +23,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 _GIT_TIMEOUT_SECS = 60.0
@@ -497,6 +497,32 @@ def check_pr_python_policy(
     return 1 if result.grown or result.loose else 0
 
 
+class _CliArgs(NamedTuple):
+    repo: Path
+    base_sha: str
+    head_sha: str
+    exclude: list[str]
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.repo, Path)
+        or not isinstance(raw.base_sha, str)
+        or not isinstance(raw.head_sha, str)
+        or not all(isinstance(item, str) for item in raw.exclude)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        repo=raw.repo,
+        base_sha=raw.base_sha,
+        head_sha=raw.head_sha,
+        exclude=raw.exclude,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if sys.version_info < STDLIB_PYTHON_FLOOR:
         raise SystemExit("check_pr_python_policy.py requires Python 3.11+")
@@ -511,14 +537,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="GLOB",
         help="skip files matching GLOB (repeatable)",
     )
-    args = parser.parse_args(list(argv) if argv is not None else None)
-    excludes: tuple[str, ...] = (
-        tuple(cast(list[str], args.exclude)) if args.exclude else ()
-    )
+    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
+    excludes: tuple[str, ...] = tuple(args.exclude) if args.exclude else ()
     return check_pr_python_policy(
-        cast(Path, args.repo).resolve(),
-        cast(str, args.base_sha),
-        cast(str, args.head_sha),
+        args.repo.resolve(),
+        args.base_sha,
+        args.head_sha,
         excludes=excludes,
     )
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import Enum
+from typing import NewType
 
 CLI_JSON_SCHEMA_VERSION: int = 1
 CI_STAGE_REPORT_SCHEMA_VERSION: int = 1
@@ -86,6 +87,9 @@ class VersionPayload:
     root_dir: str | None
 
 
+CargoHomeSource = NewType("CargoHomeSource", str)
+
+
 @dataclass(frozen=True)
 class StatusPayload:
     """Typed payload for ``soldr status --json``."""
@@ -105,7 +109,7 @@ class StatusPayload:
     cache_bypasses: JsonObject
     adaptive_admission: JsonObject | None = None
     cargo_home: str | None = None
-    cargo_home_source: str | None = None
+    cargo_home_source: CargoHomeSource | None = None
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,7 @@ def decode_status_json(raw_text: str) -> StatusPayload:
         _require_key(obj, "command", context=context), expected=CliCommand.STATUS
     )
     _require_key(obj, "maintenance", context=context)
+    source = _optional_str(obj, "cargo_home_source", context=context)
     return StatusPayload(
         schema_version=schema_version,
         command=command,
@@ -514,7 +519,7 @@ def decode_status_json(raw_text: str) -> StatusPayload:
         ),
         adaptive_admission=_optional_object(obj, "adaptive_admission", context=context),
         cargo_home=_optional_str(obj, "cargo_home", context=context),
-        cargo_home_source=_optional_str(obj, "cargo_home_source", context=context),
+        cargo_home_source=CargoHomeSource(source) if source is not None else None,
     )
 
 

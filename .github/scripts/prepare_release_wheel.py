@@ -16,6 +16,7 @@ import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +181,30 @@ def build_wheel_canary(driver: Path, target: str, expected_version: str) -> None
     asyncio.run(build_wheel_canary_async(driver, target, expected_version))
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    expected_version: str
+    package_dir: Path
+    dist: Path
+    runner_os: str | None
+    driver_dir: Path
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser,
+    argv: Sequence[str] | None,
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        target=raw.target,
+        expected_version=raw.expected_version,
+        package_dir=raw.package_dir,
+        dist=raw.dist,
+        runner_os=raw.runner_os,
+        driver_dir=raw.driver_dir,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=WHEEL_TAGS, required=True)
@@ -188,7 +213,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--runner-os", choices=["Linux"], help="Run the GNU CI canary")
     parser.add_argument("--driver-dir", type=Path, default=Path("target/release"))
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     try:
         if args.runner_os:
             build_wheel_canary(

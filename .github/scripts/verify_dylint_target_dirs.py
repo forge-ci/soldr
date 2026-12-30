@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import NamedTuple
 
 HARMLESS_BOOKKEEPING_FILES = frozenset(
     {
@@ -48,6 +49,16 @@ def has_materialized_shared_dependencies(shared_target: Path) -> bool:
     return deps.is_dir() and any(path.is_file() for path in deps.iterdir())
 
 
+class _CliArgs(NamedTuple):
+    repo_root: Path
+    shared_target: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(repo_root=raw.repo_root, shared_target=raw.shared_target)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -62,7 +73,7 @@ def main() -> int:
         required=True,
         help="nightly-keyed target directory shared by every Dylint UI test",
     )
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     artifacts = local_dylint_target_artifacts(args.repo_root)
     if artifacts:
         paths = "\n".join(f"- {path.relative_to(args.repo_root)}" for path in artifacts)
