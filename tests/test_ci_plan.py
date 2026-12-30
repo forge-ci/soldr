@@ -360,6 +360,8 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_lint": False,
         "run_lint_docs": False,
         "run_lint_full_steps": False,
+        "allow_lint_pool": False,
+        "run_lint_lease": False,
         "run_pr_attest": False,
         "run_build_linux_x64": False,
         "run_build_linux_x64_serial": False,
@@ -1887,3 +1889,22 @@ def test_python_job_requires_separate_exact_test_proof(
     assert plan.skip_python_tests is tests_verified
     assert plan.skip_sdist is tests_verified
     assert plan.run_build_linux_x64_mq is (event == "merge_group")
+
+
+@pytest.mark.parametrize("pool", [False, True])
+@pytest.mark.parametrize("lease", [False, True])
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("attested", [False, True])
+def test_lint_routing_requires_hosted_work_and_eligible_policy(
+    pool: bool, lease: bool, external: bool, attested: bool
+) -> None:
+    from dataclasses import replace
+
+    request = _inp(
+        owner_verified="true" if attested else "false", is_external_pr=external
+    )
+    plan = PLAN.compute_ci_plan(
+        replace(request, lint_pool_eligible=pool, lint_lease_eligible=lease)
+    )
+    assert plan.allow_lint_pool is (pool and not external and not attested)
+    assert plan.run_lint_lease is (plan.allow_lint_pool and lease)

@@ -470,6 +470,8 @@ class CiPlanInput:
     gate_skip_lint: bool
     docs_only: bool
     tests_verified: bool = False
+    lint_pool_eligible: bool = False
+    lint_lease_eligible: bool = False
     rust_changed: bool = True
     ui_changed: bool = True
     cache_invalidation_expected: bool = False
@@ -500,6 +502,8 @@ class CiPlan:
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
+    allow_lint_pool: bool
+    run_lint_lease: bool
     run_pr_attest: bool
     run_build_linux_x64: bool
     run_build_linux_x64_serial: bool
@@ -1167,6 +1171,12 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     run_build_linux_x64_mq = inp.event is CiEventKind.MERGE_GROUP
     run_build_linux_x64 = run_build_linux_x64_serial or run_build_linux_x64_mq
     run_lint_full_steps = run_lint
+    # A classless pool may serve trusted jobs without a lease. Neither a
+    # missing policy decision nor an external PR can request a Dell runner.
+    allow_lint_pool = (
+        run_lint_full_steps and not inp.is_external_pr and inp.lint_pool_eligible
+    )
+    run_lint_lease = allow_lint_pool and inp.lint_lease_eligible
     run_pr_attest = (
         (not is_closed)
         and (not draft_skip)
@@ -1258,6 +1268,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
+        allow_lint_pool=allow_lint_pool,
+        run_lint_lease=run_lint_lease,
         run_pr_attest=run_pr_attest,
         run_build_linux_x64=run_build_linux_x64,
         run_build_linux_x64_serial=run_build_linux_x64_serial,
@@ -1558,6 +1570,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
     parser.add_argument("--tests-verified", default="false")
+    parser.add_argument("--lint-pool-eligible", default="false")
+    parser.add_argument("--lint-lease-eligible", default="false")
     parser.add_argument("--gate-skip-lint", default="false")
     parser.add_argument("--repo-private", default="false")
     parser.add_argument("--docs-only", default="")
@@ -1689,6 +1703,8 @@ def main(argv: list[str] | None = None) -> int:
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
             tests_verified=parse_bool(args.tests_verified),
+            lint_pool_eligible=parse_bool(args.lint_pool_eligible),
+            lint_lease_eligible=parse_bool(args.lint_lease_eligible),
             docs_only=docs_only,
             rust_changed=rust_changed,
             ui_changed=ui_changed,

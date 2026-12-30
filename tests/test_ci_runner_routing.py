@@ -40,7 +40,7 @@ ROUTED_QUICK_WHEN_GREEN = (
     "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
     " && fromJSON(needs.route.outputs.quick-runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
 )
-ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.ci-mode.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 # soldr#5442: ci.yml folds `route` into the single `ci-mode` planner job.
 CI_ROUTED = "${{ fromJSON(needs.ci-mode.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 CI_ROUTED_QUICK = (
@@ -282,20 +282,42 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     assert lint_pool["continue-on-error"] is True
     assert lint_pool["permissions"]["id-token"] == "write"
     assert _needs(lint_pool) == ["ci-mode"]
-    light_step = next(step for step in lint_pool["steps"] if step.get("id") == "light")
-    assert (
-        light_step["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}"
+    assert {"lease-eligible", "lease-fallback", "pool-unavailable"}.isdisjoint(
+        planner["outputs"]
     )
-    assert 'runs-on="ubuntu-24.04"' in light_step["run"]
+    plan_step = next(step for step in planner["steps"] if step.get("id") == "plan")
+    assert (
+        plan_step["env"]["PLAN_LINT_LEASE_ELIGIBLE"]
+        == "${{ steps.policy.outputs.lease-eligible || 'false' }}"
+    )
+    assert (
+        plan_step["env"]["PLAN_LINT_POOL_ELIGIBLE"]
+        == "${{ steps.policy.outputs.eligible || 'false' }}"
+    )
+    # Older reviewed planners must get neither new CLI option.
+    assert (
+        "grep -q -- '--lint-lease-eligible' .ci-selector/.github/scripts/ci_plan.py"
+        in plan_step["run"]
+    )
+    direct_step = next(
+        step for step in lint_pool["steps"] if step.get("id") == "direct"
+    )
+    assert (
+        direct_step["if"]
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).allow_lint_pool }}"
+    )
+    assert direct_step["env"]["POOL_ROUTE"] == "${{ needs.ci-mode.outputs.runs-on }}"
+    assert (
+        lint_pool["outputs"]["runs-on"]
+        == "${{ steps.lint.outputs.runs-on || steps.direct.outputs.runs-on || '\"ubuntu-24.04\"' }}"
+    )
     lint_step = next(step for step in lint_pool["steps"] if step.get("id") == "lint")
     assert (
         lint_step["uses"]
         == "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
     )
     assert (
-        lint_step["if"]
-        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps && fromJSON(needs.ci-mode.outputs.lease-eligible) }}"
+        lint_step["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_lease }}"
     )
     assert "lint-pool" in _needs(jobs["lint"])
 
