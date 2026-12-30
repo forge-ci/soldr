@@ -17,10 +17,8 @@ emits flat, mutually-exclusive boolean outputs:
   `path-selection` job on `merge_group` and downstream `ci.yml` gates).
 - `run_build_linux_x64` + `run_build_linux_x64_serial` +
   `run_build_linux_x64_mq` + `expected_lint_result` (`'success'` or `'never'`)
-  — routes minimal `merge_group` (soldr#5442) and attested minimal PRs where
-  `skip_lint == true` (soldr#5560) onto the direct `needs: [ci-mode]` host job
-  `build-linux-x64-mq` so `build-linux-x64` (`needs: [ci-mode, lint]`) drops
-  its `!cancelled()` bridge and uses plain implicit `success()`.
+  — product builds run on scheduled and release dispatch events only.
+  The legacy merge queue job remains disabled.
 - `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
   `mode != full` and lint was already proven by `owner-attestation`/local-gate
   (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
@@ -748,6 +746,15 @@ def _compute_effective_docs_only(
     )
 
 
+def is_routine_ci(event: CiEventKind) -> bool:
+    """Tier and path flags cannot opt ordinary CI into product builds."""
+    return event in (
+        CiEventKind.PULL_REQUEST,
+        CiEventKind.MERGE_GROUP,
+        CiEventKind.PUSH,
+    )
+
+
 def _uses_direct_host_job(
     mode: CiModeKind,
     event: CiEventKind,
@@ -755,22 +762,8 @@ def _uses_direct_host_job(
     skip_lint: bool,
     has_stage3_e2e: bool = False,
 ) -> bool:
-    """Return True when Linux x64 runs directly via `build-linux-x64-mq` (`needs: [ci-mode]`).
-
-    Minimal `merge_group` runs start Linux x64 in parallel with Lint (soldr#5442),
-    and attested minimal PR runs skip Lint altogether (soldr#5560). Routing both to
-    the direct `needs: [ci-mode]` host job lets `build-linux-x64` (`needs:
-    [ci-mode, lint]`) drop its `!cancelled()` bridge and eliminates all GEN-043e
-    transitive-skip-consumer hazards in `ci.yml`. Whenever any Stage-3 E2E / wheel
-    / smoke lane is active (`has_stage3_e2e`), host validation MUST stay on serial
-    `build-linux-x64` so downstream `needs: [ci-mode, build-linux-x64]` jobs never
-    inherit a skipped host ancestor (soldr#5821).
-    """
-    if has_stage3_e2e:
-        return False
-    return mode is CiModeKind.MINIMAL and (
-        event is CiEventKind.MERGE_GROUP or skip_lint
-    )
+    """Keep the legacy MQ output false even for an attested queue candidate."""
+    return False
 
 
 def expected_build_linux_x64_result(
@@ -782,16 +775,8 @@ def expected_build_linux_x64_result(
     draft_skip: bool = False,
     has_stage3_e2e: bool = False,
 ) -> ExpectedJobResult:
-    """Return whether Linux x64 host validation is expected to succeed or be skipped."""
-    if draft_skip and event is CiEventKind.PULL_REQUEST:
-        return ExpectedJobResult.SKIPPED
-    if has_stage3_e2e:
-        return ExpectedJobResult.SUCCESS
-    if (
-        mode is CiModeKind.MINIMAL
-        and _is_path_scoped_event(event)
-        and (effective_docs_only or not run_build_linux_x64)
-    ):
+    """Release coverage cannot be waived by a planner output or draft flag."""
+    if is_routine_ci(event):
         return ExpectedJobResult.SKIPPED
     return ExpectedJobResult.SUCCESS
 
@@ -935,9 +920,10 @@ def compute_required_job_plan(
     `RequiredJobPlan` so outcomes and requirements can never diverge (#5447).
     """
     effective_draft_skip = draft_skip and (event is CiEventKind.PULL_REQUEST)
+    routine = is_routine_ci(event)
     extra_target_jobs: frozenset[str] = (
         frozenset()
-        if effective_draft_skip
+        if effective_draft_skip or routine
         else planned_target_jobs(
             run_e2e_bootstrap=run_e2e_bootstrap,
             run_linux_gnu_e2e=run_linux_gnu_e2e,
@@ -950,8 +936,10 @@ def compute_required_job_plan(
             run_smoke_gates=run_smoke_gates,
         )
     )
-    has_stage3_e2e = (not effective_draft_skip) and (
-        bool(extra_target_jobs) or (mode is not CiModeKind.MINIMAL)
+    has_stage3_e2e = (
+        not routine
+        and not effective_draft_skip
+        and (bool(extra_target_jobs) or (mode is not CiModeKind.MINIMAL))
     )
     effective_docs_only = (not effective_draft_skip) and _compute_effective_docs_only(
         mode=mode,
@@ -981,30 +969,22 @@ def compute_required_job_plan(
         if effective_skip_lint
         else adapter.minimal_jobs
     )
-    if uses_mq_host and HOST_JOB_SERIAL in lint_and_build:
-        lint_and_build = (lint_and_build - {HOST_JOB_SERIAL}) | {HOST_JOB_MQ}
-
     if effective_draft_skip:
         required: set[str] = {"ci-mode"}
     else:
         required = {"ci-mode"} | set(adapter.always_jobs)
-        if mode is CiModeKind.MINIMAL:
-            if effective_docs_only:
-                required |= adapter.docs_jobs
-            else:
-                if expected_build is ExpectedJobResult.SKIPPED:
-                    lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
-                required |= lint_and_build | extra_target_jobs
-        elif mode is CiModeKind.TEST:
-            required |= lint_and_build | adapter.test_jobs | extra_target_jobs
-        elif mode is CiModeKind.FULL:
-            required |= (
-                lint_and_build
-                | adapter.test_jobs
-                | extra_target_jobs
-                | full_required_jobs
-                | {"full-coverage"}
-            )
+        if effective_docs_only:
+            required |= adapter.docs_jobs
+        else:
+            required |= lint_and_build
+        if routine:
+            required -= {HOST_JOB_SERIAL, HOST_JOB_MQ}
+        else:
+            required |= extra_target_jobs
+            if mode in (CiModeKind.TEST, CiModeKind.FULL):
+                required |= adapter.test_jobs
+            if mode is CiModeKind.FULL:
+                required |= full_required_jobs | {"full-coverage"}
 
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
         not uses_mq_host

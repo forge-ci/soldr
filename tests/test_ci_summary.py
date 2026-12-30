@@ -111,15 +111,15 @@ def test_green_aggregate_cannot_hide_one_unsuccessful_platform(state):
             " (execution unproven; runner capacity does not waive required "
             "coverage; rerun the lane)"
         )
-    assert expected in check(needs)
+    assert expected in check(needs, event_name="schedule")
 
 
 def test_full_pass_binds_candidate_and_includes_the_test_tier():
-    assert check(passing()) == []
-    assert check(passing(), selected_sha="b" * 40)
+    assert check(passing(), event_name="schedule") == []
+    assert check(passing(), event_name="schedule", selected_sha="b" * 40)
     needs = passing()
     del needs["extra-test"]
-    assert "extra-test: missing" in check(needs)
+    assert "extra-test: missing" in check(needs, event_name="schedule")
 
 
 @pytest.mark.parametrize("permission", ["read", "triage", "none", "unknown", ""])
@@ -135,9 +135,7 @@ def test_trusted_minimal_does_not_require_skipped_full_jobs():
         for job in ["ci-mode", "path-selection", "lint", "host"]
     }
     assert check(needs, mode="minimal", author_permission="write") == []
-    assert check(needs, mode="test", author_permission="write") == [
-        "extra-test: missing"
-    ]
+    assert check(needs, mode="test", author_permission="write") == []
     assert check(
         needs, mode="minimal", author_permission="write", event_name="workflow_dispatch"
     )
@@ -194,9 +192,7 @@ def test_docs_gate_requires_successful_ci_mode_and_docs_lint():
     assert check(needs, docs_only=True)
 
 
-def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
-    """soldr#5442: merge_group runs build-linux-x64-mq in parallel with lint;
-    ci-summary must fail if either lint or build-linux-x64-mq fails/skips."""
+def test_merge_group_requires_lint_and_python_without_linux_or_mq_build():
     real_adapter = json.loads((ROOT / "ci/summary-contract.json").read_text())
     real_full = json.loads((ROOT / "ci/canonical-targets.json").read_text())
 
@@ -219,7 +215,7 @@ def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
         "lint": {"result": "success"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
-        "build-linux-x64-mq": {"result": "success"},
+        "build-linux-x64-mq": {"result": "skipped"},
         "path-selection": {"result": "skipped"},
     }
     assert check_real(green) == []
@@ -229,10 +225,17 @@ def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
     assert "build-linux-x64-mq: failure" in check_real(
         {**green, "build-linux-x64-mq": {"result": "failure"}}
     )
-    assert "build-linux-x64-mq: skipped" in check_real(
-        {**green, "build-linux-x64-mq": {"result": "skipped"}}
+    assert (
+        check_real(
+            {
+                k: v
+                for k, v in green.items()
+                if k not in {"build-linux-x64", "build-linux-x64-mq"}
+            }
+        )
+        == []
     )
-    # Attested merge_group skips lint -> requires lint-docs + build-linux-x64-mq.
+    # Attested queue candidates require lint-docs and Python tests.
     attested = {
         **green,
         "lint": {"result": "skipped"},
@@ -251,9 +254,9 @@ def test_unknown_mode_fails_clearly():
         check(passing(), mode="")
 
 
-def test_merge_queue_accepts_linux_lane_or_full():
+def test_merge_queue_accepts_minimal_or_full():
     assert check(passing(), event_name="merge_group") == []
-    assert "merge queue requires the linux host lane or full CI" in check(
+    assert "merge queue requires minimal or full CI" in check(
         passing(), event_name="merge_group", mode="test"
     )
 
@@ -359,7 +362,7 @@ def test_build_only_target_cannot_pass_summary():
         doc(passing()),
         mode="full",
         docs_only=False,
-        event_name="pull_request",
+        event_name="schedule",
         author_permission="read",
         expected_sha=SHA,
         selected_sha=SHA,
@@ -1060,7 +1063,7 @@ def test_path_scoped_non_rust_run_accepts_skipped_build_linux_x64(event_name):
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
-def test_unexpectedly_skipped_build_linux_x64_still_fails_when_required(event_name):
+def test_stale_host_selector_cannot_require_a_product_build(event_name):
     contract = _real_contract_adapter()
     host_job = (
         "build-linux-x64-mq" if event_name == "merge_group" else "build-linux-x64"
@@ -1084,7 +1087,7 @@ def test_unexpectedly_skipped_build_linux_x64_still_fails_when_required(event_na
         selected_sha=SHA,
         run_build_linux_x64=True,
     )
-    assert f"{host_job}: skipped" in failures
+    assert failures == []
 
 
 @pytest.mark.parametrize("bad_state", ["failure", "cancelled", "abandoned"])
@@ -1122,7 +1125,7 @@ def test_failed_or_cancelled_build_linux_x64_fails_even_when_waived(bad_state):
         ("pull_request", "test"),
     ],
 )
-def test_non_minimal_or_push_never_waives_skipped_build_linux_x64(event_name, mode):
+def test_only_release_fails_on_skipped_build_linux_x64(event_name, mode):
     contract = _real_contract_adapter()
     needs = {
         job: {"result": "success"}
@@ -1143,10 +1146,13 @@ def test_non_minimal_or_push_never_waives_skipped_build_linux_x64(event_name, mo
         selected_sha=SHA,
         run_build_linux_x64=False,
     )
-    assert "build-linux-x64: skipped" in failures
+    if event_name in {"schedule", "workflow_dispatch"}:
+        assert "build-linux-x64: skipped" in failures
+    else:
+        assert failures == []
 
 
-@pytest.mark.parametrize("run_build_output, expected_exit", [("false", 0), ("true", 1)])
+@pytest.mark.parametrize("run_build_output, expected_exit", [("false", 0), ("true", 0)])
 def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
     tmp_path, monkeypatch, run_build_output, expected_exit
 ):
@@ -1181,9 +1187,7 @@ def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
     )
     assert SUMMARY.main() == expected_exit
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["expected_build_linux_x64"] == (
-        "skipped" if run_build_output == "false" else "success"
-    )
+    assert report["expected_build_linux_x64"] == "skipped"
     assert report["success"] is (expected_exit == 0)
 
 
@@ -1385,9 +1389,7 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
     )
     assert legacy_diag.runner_assigned is False
 
-    # Live #5560 path: attested minimal PR routes to build-linux-x64-mq;
-    # if build-linux-x64-mq is skipped without runner assignment, summary
-    # emits causal diagnosis and never fetches logs for the skipped job.
+    # Historical selector flags cannot revive a product build on a PR.
     mq_url = (
         "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824373999"
     )
@@ -1443,26 +1445,15 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
         lambda *_args, **_kwargs: pytest.fail("must not fetch logs for a skipped job"),
     )
 
-    assert SUMMARY.main() == 1
-    stdout = capsys.readouterr().out
+    assert SUMMARY.main() == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    step_md = step_summary_path.read_text(encoding="utf-8")
-
-    assert report["success"] is False
+    assert report["success"] is True
     assert report["candidate_kind"] == "pr_head"
     assert "PR #5433 head" in report["candidate_label"]
-    assert len(report["failures"]) == 1
-    diag_line = report["failures"][0]
-    for expected_fragment in (
-        "Required Linux x64 (merge queue) (build-linux-x64-mq) never started",
-        "No runner was assigned because the job was skipped, not queued",
-        mq_url,
-    ):
-        assert expected_fragment in diag_line, expected_fragment
-        assert expected_fragment in stdout, expected_fragment
-    assert mq_url in step_md
-    assert report["diagnostics"][0]["cause"] == "gate_denied"
-    assert report["diagnostics"][0]["runner_assigned"] is False
+    assert report["failures"] == []
+    assert "build-linux-x64-mq" not in report["required_jobs"]
+    assert not step_summary_path.exists()
+    assert "never started" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -1800,7 +1791,8 @@ def test_divergent_5433_planner_docs_shortcut_on_test_tier_is_reported(
         "planner/contract divergence" in f
         and "test tier" in f
         and "docs_only=true" in f
-        and "e2e-linux-x64" in f
+        and "python-tests" in f
+        and "e2e-linux-x64" not in f
         for f in report["failures"]
     )
     assert "planner/contract divergence" in out
@@ -2318,7 +2310,7 @@ def test_rerun_of_draft_skip_fails_closed_after_ready_or_opt_in_label(
     assert any("draft-skip" in f for f in report["failures"]), report["failures"]
 
 
-def test_draft_pr_with_opt_in_or_ready_pr_requires_full_lanes() -> None:
+def test_draft_pr_with_opt_in_or_ready_pr_requires_validation() -> None:
     """Draft PR opted in (draft_skip=False) or Ready PR still requires heavy lanes."""
     contract = _real_contract_adapter()
     needs = {
@@ -2339,7 +2331,7 @@ def test_draft_pr_with_opt_in_or_ready_pr_requires_full_lanes() -> None:
         selected_sha=SHA,
         draft_skip=False,
     )
-    assert "build-linux-x64: skipped" in failures
+    assert "build-linux-x64: skipped" not in failures
     assert "python-tests: skipped" in failures
     assert "lint: skipped" in failures
 
@@ -2530,7 +2522,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
 def test_planned_lane_flags_enforce_exact_required_job_completeness(
     plan_flag: str, expected_jobs: set[str]
 ) -> None:
-    """soldr#5827: every planned per-family lane boolean adds its exact job IDs."""
+    """soldr#5827: only release runs require the planned target jobs."""
     contract = _real_contract_adapter()
     full_doc = json.loads(
         (ROOT / "ci/canonical-targets.json").read_text(encoding="utf-8")
@@ -2555,11 +2547,20 @@ def test_planned_lane_flags_enforce_exact_required_job_completeness(
         event_name="pull_request",
         planned_lanes=lanes,
     )
-    assert expected_jobs <= set(plan.required_jobs)
-    assert "build-linux-x64" in plan.required_jobs
-    assert "build-linux-x64-mq" not in plan.required_jobs
-    assert "lint-docs" in plan.required_jobs
-    assert "lint" not in plan.required_jobs
+    assert set(plan.required_jobs) == {"ci-mode", "python-tests", "lint-docs"}
+    assert not expected_jobs.intersection(plan.required_jobs)
+    release_plan = SUMMARY.build_required_job_plan(
+        doc(contract),
+        doc(full_doc),
+        mode="full",
+        docs_only=False,
+        event_name="schedule",
+        planned_lanes=lanes,
+    )
+    assert expected_jobs <= set(release_plan.required_jobs)
+    assert {"build-linux-x64", "full-coverage", "lint", "python-tests"} <= set(
+        release_plan.required_jobs
+    )
 
 
 def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_compat(
@@ -2611,20 +2612,14 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
     assert SUMMARY.main() == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
-    assert {
-        "e2e-cross-bootstrap-soldr",
-        "e2e-linux-x64-gnu-build",
-        "e2e-linux-arm64-build",
-        "e2e-linux-arm64",
-    } <= set(report["required_jobs"])
+    assert set(report["required_jobs"]) == {"ci-mode", "python-tests", "lint-docs"}
 
-    # Unexpectedly skipping one planned lane MUST fail closed.
-    skipped_needs = {**green_needs, "e2e-linux-arm64": {"result": "skipped"}}
+    skipped_needs = {**green_needs, "python-tests": {"result": "skipped"}}
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(skipped_needs))
     assert SUMMARY.main() == 1
     bad_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert bad_report["success"] is False
-    assert any("e2e-linux-arm64" in f for f in bad_report["failures"])
+    assert any("python-tests" in f for f in bad_report["failures"])
 
     # Base-SHA compat: when plan JSON omits all per-family keys, they default to False.
     old_needs = {
@@ -2680,13 +2675,11 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
     )
     assert attested_plan.divergences == ()
     assert attested_plan.skip_lint is True
-    assert (
-        attested_plan.expected_lint_result is SUMMARY.ci_plan.ExpectedJobResult.SKIPPED
-    )
+    assert attested_plan.expected_lint_result is SUMMARY.ci_plan.ExpectedJobResult.NEVER
     assert "lint" not in attested_plan.required_jobs
     assert "lint-docs" in attested_plan.required_jobs
     assert "lint" in attested_plan.intentionally_skipped_jobs
-    assert "build-linux-x64" in attested_plan.required_jobs
+    assert "build-linux-x64" not in attested_plan.required_jobs
     assert (
         SUMMARY.summary_failures(
             doc(contract),
@@ -2863,7 +2856,8 @@ def test_runner_capacity_cancelled_is_classified_distinctly_and_stays_fail_close
         monkeypatch,
         needs=needs,
         attempt_jobs=attempt_jobs,
-        mode="minimal",
+        mode="full",
+        event_name="workflow_dispatch",
         run_id="58270001",
     )
     assert SUMMARY.main() == 1
@@ -2919,3 +2913,66 @@ def test_ci_mode_failure_reports_upstream_job_failure_not_unknown_empty_mode(
     ), report["failures"]
     assert "unknown CI mode" not in out
     assert not any("unknown CI mode" in f for f in report["failures"])
+
+
+@pytest.mark.parametrize(
+    ("event_name", "mode", "permission"),
+    [
+        ("pull_request", "full", "read"),
+        ("pull_request", "test", "write"),
+        ("pull_request", "minimal", "write"),
+        ("merge_group", "full", ""),
+        ("merge_group", "minimal", ""),
+        ("push", "test", ""),
+        ("push", "full", ""),
+    ],
+)
+def test_routine_ci_rejects_skipped_validation_even_with_stale_build_flags(
+    event_name: str, mode: str, permission: str
+) -> None:
+    adapter = doc(_real_contract_adapter())
+    full = doc(json.loads((ROOT / "ci/canonical-targets.json").read_text()))
+    lanes = SUMMARY.PlannedLaneFlags(
+        run_e2e_bootstrap=True,
+        run_linux_gnu_e2e=True,
+        run_linux_musl_e2e=True,
+        run_windows_msvc_e2e=True,
+        run_windows_gnu_e2e=True,
+        run_macos_e2e=True,
+        run_wheel_cross=True,
+        run_pep517_smoke=True,
+        run_smoke_gates=True,
+    )
+    plan = SUMMARY.build_required_job_plan(
+        adapter,
+        full,
+        mode=mode,
+        docs_only=False,
+        event_name=event_name,
+        planned_lanes=lanes,
+    )
+    assert set(plan.required_jobs) == {"ci-mode", "lint", "python-tests"}
+    green = {job: {"result": "success"} for job in plan.required_jobs}
+    for skipped in (None, "ci-mode", "lint", "python-tests"):
+        needs = green if skipped is None else {**green, skipped: {"result": "skipped"}}
+        failures = SUMMARY.summary_failures(
+            adapter,
+            full,
+            doc(needs),
+            mode=mode,
+            docs_only=False,
+            event_name=event_name,
+            author_permission=permission,
+            expected_sha=SHA,
+            selected_sha=SHA,
+            planned_lanes=lanes,
+        )
+        if skipped is None:
+            expected = (
+                ["push to main requires the test tier"]
+                if event_name == "push" and mode == "full"
+                else []
+            )
+            assert failures == expected
+        else:
+            assert f"{skipped}: skipped" in failures

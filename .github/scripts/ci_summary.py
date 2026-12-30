@@ -13,7 +13,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NewType, TypedDict, cast
@@ -587,74 +587,6 @@ def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
     )
 
 
-def planned_lane_jobs(lanes: PlannedLaneFlags) -> frozenset[str]:
-    """Map active per-family `CiPlan` booleans to exact `ci.yml` required job IDs."""
-    job_id = ci_summary_diagnostics.CiJobId
-    wire = ci_summary_diagnostics.ci_job_wire
-    jobs: set[str] = set()
-    if lanes.run_e2e_bootstrap:
-        jobs.add(wire(job_id.E2E_CROSS_BOOTSTRAP_SOLDR))
-    if lanes.run_linux_gnu_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_LINUX_X64_GNU_BUILD),
-                wire(job_id.E2E_LINUX_ARM64_BUILD),
-                wire(job_id.E2E_LINUX_ARM64),
-            }
-        )
-    if lanes.run_linux_musl_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_LINUX_X64_MUSL_BUILD),
-                wire(job_id.E2E_LINUX_X64_MUSL),
-                wire(job_id.E2E_LINUX_ARM64_MUSL_BUILD),
-                wire(job_id.E2E_LINUX_ARM64_MUSL),
-            }
-        )
-    if lanes.run_windows_msvc_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_WINDOWS_X64_BUILD),
-                wire(job_id.E2E_WINDOWS_X64),
-                wire(job_id.E2E_WINDOWS_ARM64_BUILD),
-                wire(job_id.E2E_WINDOWS_ARM64),
-            }
-        )
-    if lanes.run_windows_gnu_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_WINDOWS_X64_GNU_BUILD),
-                wire(job_id.E2E_WINDOWS_X64_GNU),
-            }
-        )
-    if lanes.run_macos_e2e:
-        jobs.update(
-            {
-                wire(job_id.E2E_MACOS_X64_BUILD),
-                wire(job_id.E2E_MACOS_X64),
-                wire(job_id.E2E_MACOS_ARM64_BUILD),
-                wire(job_id.E2E_MACOS_ARM64),
-            }
-        )
-    if lanes.run_wheel_cross:
-        jobs.update(
-            {
-                wire(job_id.WHEEL_CROSS_POLICY),
-                wire(job_id.WHEEL_CROSS_VERIFY),
-            }
-        )
-    if lanes.run_pep517_smoke:
-        jobs.add(wire(job_id.PEP517_DAEMON_SMOKE))
-    if lanes.run_smoke_gates:
-        jobs.update(
-            {
-                wire(job_id.SETUP_SOLDR_ACTION),
-                wire(job_id.COOK_SIZE_GATE),
-            }
-        )
-    return frozenset(jobs)
-
-
 @dataclass(frozen=True)
 class SelectionInputs:
     """The resolved mode and identity supplied by the workflow."""
@@ -698,7 +630,9 @@ def build_required_job_plan(
     parsed_mode = ci_plan.parse_ci_mode(mode_str)
     parsed_event = ci_plan.parse_ci_event(event_name)
     full_required: frozenset[str] = frozenset()
-    if parsed_mode is ci_plan.CiModeKind.FULL:
+    if parsed_mode is ci_plan.CiModeKind.FULL and not ci_plan.is_routine_ci(
+        parsed_event
+    ):
         prelim = ci_plan.compute_required_job_plan(
             adapter=contract,
             full_required_jobs=frozenset(),
@@ -716,7 +650,8 @@ def build_required_job_plan(
                 skip_lint=prelim.skip_lint,
             )
         )
-    base_plan = ci_plan.compute_required_job_plan(
+    lanes = planned_lanes or PlannedLaneFlags()
+    return ci_plan.compute_required_job_plan(
         adapter=contract,
         full_required_jobs=full_required,
         mode=parsed_mode,
@@ -727,35 +662,7 @@ def build_required_job_plan(
         owner_unattested=owner_unattested,
         raw_docs_only=raw_docs_only,
         draft_skip=draft_skip,
-    )
-    lanes = planned_lanes or PlannedLaneFlags()
-    extra_planned: frozenset[str] = (
-        frozenset() if base_plan.draft_skip else planned_lane_jobs(lanes)
-    )
-    if not extra_planned:
-        return base_plan
-    required = set(base_plan.required_jobs) | set(extra_planned)
-    host_build_job = base_plan.host_build_job
-    expected_lint_result = base_plan.expected_lint_result
-    intentionally_skipped = set(base_plan.intentionally_skipped_jobs)
-    if host_build_job == _HOST_JOB_MQ and _HOST_JOB_MQ in required:
-        required.remove(_HOST_JOB_MQ)
-        required.add(_HOST_JOB_SERIAL)
-        host_build_job = _HOST_JOB_SERIAL
-        intentionally_skipped.discard(_HOST_JOB_SERIAL)
-        intentionally_skipped.add(_HOST_JOB_MQ)
-        expected_lint_result = (
-            ci_plan.ExpectedJobResult.SKIPPED
-            if base_plan.skip_lint
-            else ci_plan.ExpectedJobResult.SUCCESS
-        )
-    intentionally_skipped -= required
-    return replace(
-        base_plan,
-        host_build_job=host_build_job,
-        expected_lint_result=expected_lint_result,
-        required_jobs=frozenset(required),
-        intentionally_skipped_jobs=frozenset(intentionally_skipped),
+        **lanes.to_json_obj(),
     )
 
 
@@ -808,13 +715,13 @@ def _event_mode_policy_failures(
     if parsed_event is _GitHubEvent.SCHEDULE and parsed_mode is not ci_mode_enum.FULL:
         failures.append("nightly schedule requires full CI")
     if parsed_event is _GitHubEvent.PUSH and parsed_mode is not ci_mode_enum.TEST:
-        # Linux-only post-merge tier; the hosted matrix is nightly/dispatch.
+        # Main pushes retain the TEST policy tier without product builds.
         failures.append("push to main requires the test tier")
     if parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode not in (
         ci_mode_enum.MINIMAL,
         ci_mode_enum.FULL,
     ):
-        failures.append("merge queue requires the linux host lane or full CI")
+        failures.append("merge queue requires minimal or full CI")
     trusted_queue = (
         parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode is ci_mode_enum.MINIMAL
     )
@@ -876,7 +783,11 @@ def evaluate_summary_plan(
             needs, skipped_jobs=plan.intentionally_skipped_jobs
         )
     failures += [div.detail for div in plan.divergences]
-    if parsed_mode is ci_mode_enum.FULL and not plan.draft_skip:
+    if (
+        parsed_mode is ci_mode_enum.FULL
+        and not plan.draft_skip
+        and not ci_plan.is_routine_ci(plan.event)
+    ):
         failures += ci_full_coverage.coverage_failures(
             ci_full_coverage.JsonDocument(full.as_map()),
             ci_full_coverage.JsonDocument(needs.as_map()),
