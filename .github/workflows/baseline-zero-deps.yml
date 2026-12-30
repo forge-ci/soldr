@@ -65,7 +65,7 @@ jobs:
           submodules: recursive
 
       - name: Set up published source compiler
-        uses: zackees/setup-soldr@ba33200475ec848f809e1ca3e278e8c40513d0cc
+        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
         with:
           job-status: ${{ job.status }}
           toolchain: 1.100.1
