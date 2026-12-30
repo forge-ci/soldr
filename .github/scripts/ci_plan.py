@@ -1087,78 +1087,25 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and is_draft_skip_eligible(is_draft_pr=inp.is_draft_pr, pr_labels=active_labels)
     )
     owner_unattested = inp.owner_verdict is AttestationVerdict.UNATTESTED
-    run_full_e2e = (
-        (not is_closed) and (not draft_skip) and (inp.mode is CiModeKind.FULL)
+    # forge-ci/ci.yml#799. Event eligibility precedes mode, labels and path
+    # classification. A FULL fork PR must never acquire a product build.
+    product_validation = inp.event in (
+        CiEventKind.SCHEDULE,
+        CiEventKind.WORKFLOW_DISPATCH,
     )
-    run_test_tier = (
-        (not is_closed) and (not draft_skip) and (inp.mode is not CiModeKind.MINIMAL)
-    )
-
-    # Deterministic per-target-family scope (soldr#5821/#5822): applies on open
-    # non-draft-skipped pull_request events; merge_group stays fast host-only
-    # and full mode forces every target family on with clean-room full replay
-    # (`selector_domains=""`).
-    scope = (
-        normalize_target_scope(inp.target_scope)
-        if (not is_closed and not draft_skip and inp.event is CiEventKind.PULL_REQUEST)
-        else TargetScopePlan()
-    )
-    run_linux_gnu_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.linux_gnu or scope.cross_shared)
-    )
-    run_linux_musl_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.linux_musl or scope.cross_shared)
-    )
-    run_windows_msvc_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.windows_msvc or scope.cross_shared)
-    )
-    run_windows_gnu_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.windows_gnu or scope.cross_shared)
-    )
-    run_macos_e2e = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.macos or scope.cross_shared)
-    )
-    run_wheel_cross = (
-        (not is_closed)
-        and (not draft_skip)
-        and (run_full_e2e or scope.packaging_wheels)
-    )
-    run_pep517_smoke = (
-        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.pep517)
-    )
-    run_smoke_gates = (
-        (not is_closed) and (not draft_skip) and (run_full_e2e or scope.smoke_gates)
-    )
-    run_e2e_bootstrap = (
-        (not is_closed)
-        and (not draft_skip)
-        and (
-            run_test_tier
-            or run_full_e2e
-            or run_linux_gnu_e2e
-            or run_linux_musl_e2e
-            or run_windows_msvc_e2e
-            or run_windows_gnu_e2e
-            or run_macos_e2e
-            or run_wheel_cross
-        )
-    )
-    has_stage3_e2e = run_e2e_bootstrap or run_pep517_smoke or run_smoke_gates
-    selector_domains = (
-        ""
-        if (is_closed or draft_skip or run_full_e2e)
-        else ",".join(scope.selector_domains)
-    )
+    run_full_e2e = product_validation and inp.mode is CiModeKind.FULL
+    run_test_tier = product_validation and inp.mode is not CiModeKind.MINIMAL
+    run_linux_gnu_e2e = run_full_e2e
+    run_linux_musl_e2e = run_full_e2e
+    run_windows_msvc_e2e = run_full_e2e
+    run_windows_gnu_e2e = run_full_e2e
+    run_macos_e2e = run_full_e2e
+    run_wheel_cross = run_full_e2e
+    run_pep517_smoke = run_full_e2e
+    run_smoke_gates = run_full_e2e
+    run_e2e_bootstrap = run_test_tier
+    has_stage3_e2e = run_test_tier
+    selector_domains = ""
 
     pr_attested_skip = (
         inp.event is CiEventKind.PULL_REQUEST
@@ -1221,46 +1168,12 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         has_stage3_e2e=has_stage3_e2e,
     )
 
-    # soldr#5440, #5821: skip Linux x64 Rust build/test on minimal PR /
-    # merge_group when zero Rust/build inputs changed AND no Stage-3 target/smoke
-    # lane depends on `build-linux-x64`. Always run on push, schedule, dispatch,
-    # ci-test, full mode, or any active target-family / wheel / smoke lane.
-    skip_rust_build = (
-        is_path_scoped
-        and (not effective_rust_changed)
-        and (not has_stage3_e2e)
-        and (inp.mode is CiModeKind.MINIMAL)
-    )
-
-    if is_closed or draft_skip:
-        run_lint_docs = False
-        run_lint = False
-        run_build_linux_x64 = False
-    else:
-        run_lint_docs = skip_lint or effective_docs_only
-        run_lint = not run_lint_docs
-        run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
-
-    # soldr#5442, #5560, #5821: minimal merge_group runs (parallel with Lint)
-    # and attested minimal PRs (`skip_lint == true`, zero Stage-3 lanes) execute
-    # Linux x64 directly after `ci-mode` via `build-linux-x64-mq` so
-    # `build-linux-x64` (`needs: [ci-mode, lint]`) never bridges skipped Lint.
-    run_build_linux_x64_mq = run_build_linux_x64 and _uses_direct_host_job(
-        inp.mode,
-        inp.event,
-        skip_lint=skip_lint,
-        has_stage3_e2e=has_stage3_e2e,
-    )
-    run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
-
-    run_lint_full_steps = (
-        (not is_closed)
-        and (not draft_skip)
-        and (not skip_lint)
-        and ((inp.event is CiEventKind.PUSH) or owner_unattested)
-    )
-    # soldr#5579 Phase 3B: external/fork PRs without a verified OIDC receipt run
-    # Stage 1 sandboxed `pr-attest` on ephemeral GitHub-hosted ubuntu-24.04.
+    run_lint_docs = not (is_closed or draft_skip) and (skip_lint or effective_docs_only)
+    run_lint = not (is_closed or draft_skip or run_lint_docs)
+    run_build_linux_x64 = product_validation and not effective_docs_only
+    run_build_linux_x64_serial = run_build_linux_x64
+    run_build_linux_x64_mq = False
+    run_lint_full_steps = run_lint
     run_pr_attest = (
         (not is_closed)
         and (not draft_skip)
@@ -1313,17 +1226,14 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and _is_main_ref(inp.ref)
         and (not inp.repo_private)
     )
-    run_macos_recovery_replay = (
-        inp.event is CiEventKind.PULL_REQUEST
-        and inp.pr_action is PrEventAction.LABELED
-        and PrLabel.from_raw(inp.pr_label) is PrLabel.MACOS_REPLAY
-    )
+    # A replay label must not start a native build on a PR.
+    run_macos_recovery_replay = False
     is_pull_request = inp.event is CiEventKind.PULL_REQUEST
     signed_main_lint = (
         (not is_closed) and (not draft_skip) and (inp.event is CiEventKind.PUSH)
     )
     run_queue_cache_janitor = inp.event is CiEventKind.PUSH
-    if inp.mode is CiModeKind.FULL:
+    if run_lint or inp.mode is CiModeKind.FULL:
         rust_lint_scope = RustLintScope.FULL_CROSS
     elif inp.rust_lint_scope is not None:
         rust_lint_scope = inp.rust_lint_scope

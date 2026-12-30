@@ -970,7 +970,7 @@ def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:
     build_step = next(
         step
         for step in ci_doc["jobs"]["lint"]["steps"]
-        if step.get("name") == "Build Soldr for hosted attestation"
+        if step.get("name") == "Record hosted attestation reason"
     )
     assert (
         build_step["env"]["OWNER_ATTESTATION_REASON"]

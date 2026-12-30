@@ -1429,7 +1429,17 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     base_ref = lint_base(effective_base_ref, signed_main=signed_main, event=event)
     available = checks(base_ref) if base_ref else checks()
     rust_lint_scope = cast(str, args.rust_lint_scope).strip()
-    if rust_lint_scope:
+    # CI passes the planned scope explicitly. Every unproven Rust change
+    # must run the full target matrix even without a writer attestation.
+    hosted_compile_proof = lane_selector is LaneSelector.LINT and bool(rust_lint_scope)
+    if hosted_compile_proof:
+        available = [
+            replace(c, argv=("soldr", "lint", "rust", "--check", "--cross-dylint", "--only", "rust"))
+            if "ci/push_rust_lint.py" in c.argv
+            else c
+            for c in available
+        ]
+    elif rust_lint_scope:
         available = [
             replace(c, argv=(*c.argv, "--rust-lint-scope", rust_lint_scope))
             if "ci/push_rust_lint.py" in c.argv
@@ -1437,7 +1447,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             for c in available
         ]
     selected = _select_lane_checks(
-        available, lane_selector, include_rust=(hosted_attestation or signed_main)
+        available, lane_selector, include_rust=(hosted_attestation or signed_main or hosted_compile_proof)
     )
     if base_ref is None and event not in (
         GitHubEvent.NONE,

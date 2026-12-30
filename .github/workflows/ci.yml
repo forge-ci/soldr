@@ -36,10 +36,8 @@ on:
   # queue head for this event.
   merge_group:
     types: [checks_requested]
-  # Fast-queue deferral: pull_request/merge_group validate the linux x64 host
-  # lane plus any deterministic path-scoped target families (a main push adds
-  # the `test` tier, still Linux-only); the full matrix runs on this nightly
-  # schedule and exact-SHA candidate dispatch (`ci-full` is banned on PRs).
+  # forge-ci/ci.yml#799. PR, merge queue and main pushes use cross-target
+  # lint proof. Only nightly and exact-SHA release runs build products.
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -59,7 +57,7 @@ permissions:
 # macOS target-runs (one waited 83m40s to do 117s of work).
 #
 # Pushes to main are never cancelled or coalesced (each keys on run_id), so
-# every landed commit gets its Linux `test`-tier result. Releases do not read
+# every landed commit gets its policy result. Releases do not read
 # that run: auto-release.yml is dispatch-only and requires an explicit
 # `CI full <sha>` dispatch (release_full_ci_gate.py).
 concurrency:
@@ -625,41 +623,21 @@ jobs:
         shell: bash
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
-      # The bootstrap release predates the cross-Clippy compiler fixes.
-      # Use the checked-out Soldr for the hosted attestation, as Linux x64
-      # does for its ci-test driver. Hand off the bootstrap daemon/broker
-      # cleanly and keep setup-soldr's persistent SOLDR_CACHE_DIR so
-      # cross-target SDKs/syslibs are reused instead of re-downloaded on
-      # every hosted lint run.
-      # soldr#5572: build the headless driver (`--no-default-features`, since
-      # Lint never renders UI) into `${{ github.workspace }}/target` (inside
-      # `ZCCACHE_WORKTREE_ROOT` so zccache remaps `-L dependency=`/`--extern`
-      # per soldr#3141) using the host debug layout shared with host Clippy
-      # (no orphaned `target/x86_64-unknown-linux-gnu/` dir, soldr#5122).
-      - name: Build Soldr for hosted attestation
+      # Use the installed driver. Building the product to run lint would
+      # reintroduce a Linux build on every unattested PR and merge group.
+      - name: Record hosted attestation reason
         if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         shell: bash
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
           OWNER_ATTESTATION_REASON: ${{ needs.ci-mode.outputs.owner_attestation_reason }}
         run: |
           if [ -n "${OWNER_ATTESTATION_REASON:-}" ]; then
             mkdir -p "$RUNNER_TEMP/soldr-hosted-lint"
             printf '%s\n' "$OWNER_ATTESTATION_REASON" > "$RUNNER_TEMP/soldr-hosted-lint/owner-attestation-reason.txt"
           fi
-          soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features
-          install -D "$CARGO_TARGET_DIR/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
-          soldr cache shutdown --shutdown-timeout-seconds 30 || soldr zccache stop
-          soldr broker remove
-          printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"
-          if [ -z "${SOLDR_CACHE_DIR:-}" ]; then
-            printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
-          fi
 
       - name: Local gate (lint lane)
         env:
-          # The preceding handoff runs in this job's dedicated runner home.
-          SOLDR_BROKER_REPLACE_ON_SKEW: "1"
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}
           BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}

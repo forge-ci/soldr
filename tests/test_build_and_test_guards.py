@@ -913,14 +913,10 @@ def test_hosted_lint_builds_headless_driver_in_workspace_and_restores_dylint_see
     setup = _step_body(lint_job, "Set up Soldr bootstrap for hosted attestation")
     assert re.search(r"^\s+linker: platform-default\s*$", setup, re.M)
 
-    build = _step_body(lint_job, "Build Soldr for hosted attestation")
-    assert "CARGO_TARGET_DIR: ${{ github.workspace }}/target" in build
-    assert "CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-hosted-lint" not in build
-    assert 'rm -rf "$CARGO_TARGET_DIR"' not in build
-    assert "--no-default-features" in build
-    assert "headless_ci_test" not in build
-    assert 'install -D "$CARGO_TARGET_DIR/debug/soldr"' in build
-    assert "--target x86_64-unknown-linux-gnu" not in build
+    # The hosted fallback uses the installed driver, including untrusted PRs.
+    assert "soldr cargo build" not in lint_job
+    assert "soldr build --" not in lint_job
+    assert "soldr-hosted-lint/bin" not in lint_job
 
     dylint_id = _step_body(lint_job, "Resolve Dylint nightly + cargo-dylint version")
     assert "if: env.FORGE_SEED_DYLINT == '1'" in dylint_id
