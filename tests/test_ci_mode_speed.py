@@ -329,3 +329,53 @@ def test_ci_mode_workflow_eliminates_ci_head_and_gates_mq_priority_lane() -> Non
     priority_if = str(priority.get("if") or "")
     assert "fromJSON(steps.edge.outputs.event).is_queue" in priority_if
     assert "steps.policy.outputs.eligible == 'true'" in priority_if
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_reviewed_pr_history_preserves_head_and_real_merge_base(
+    tmp_path: Path, diverged: bool
+) -> None:
+    """Normal PRs stay shallow. Old branches expand before the first diff."""
+    prefetch = load_script_module(
+        REPO_ROOT / ".github/scripts/prefetch_proof_blobs.py", "pr_history_prefetch"
+    )
+    state = _init_git_repo(tmp_path)
+    origin = state.root
+    _git(origin, "config", "uploadpack.allowFilter", "true")
+    for index in range(13):
+        _git(origin, "commit", "--allow-empty", "-qm", f"prehistory {index}")
+    fork_point = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "switch", "-qc", "topic")
+    for index in range(15 if diverged else 1):
+        _git(origin, "commit", "--allow-empty", "-qm", f"head {index}")
+    head = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "switch", "-q", "main")
+    if diverged:
+        _git(origin, "commit", "--allow-empty", "-qm", "new base")
+    base = _git(origin, "rev-parse", "HEAD")
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "remote", "add", "origin", origin.as_uri())
+    _git(repo, "fetch", "--depth=12", "--filter=blob:none", "origin", head)
+    _git(repo, "checkout", "-q", "--detach", head)
+    assert (
+        prefetch.main(
+            [
+                "prepare-pr",
+                "--repo-root",
+                str(repo),
+                "--base-sha",
+                base,
+                "--head-sha",
+                head,
+            ]
+        )
+        == 0
+    )
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _git(repo, "rev-parse", "origin/main") == base
+    assert _git(repo, "merge-base", base, head) == fork_point
+    assert _git(repo, "rev-parse", "--is-shallow-repository") == (
+        "false" if diverged else "true"
+    )
