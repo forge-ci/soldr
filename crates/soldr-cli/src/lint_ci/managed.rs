@@ -1,5 +1,5 @@
 //! Keep consumer entrypoints on Soldr's managed compiler and test defaults (#5939).
-use super::canonical_tokens::words;
+use super::canonical_tokens::{shell_words, Word};
 use super::model::{Finding, Severity};
 use super::registry::CiRule;
 use super::scan::ScannedFile;
@@ -151,6 +151,16 @@ fn test_scope(args: &[&str]) -> bool {
         } else if matches!(
             key,
             "--" | "--exact"
+                | "--no-fail-fast"
+                | "--fail-fast"
+                | "--no-run"
+                | "--frozen"
+                | "--offline"
+                | "--no-default-features"
+                | "--no-tests"
+                | "--benches"
+                | "--bins"
+                | "--examples"
                 | "--no-capture"
                 | "--nocapture"
                 | "--release"
@@ -179,11 +189,15 @@ fn test_scope(args: &[&str]) -> bool {
 }
 
 fn command(args: &[&str]) -> Option<Override> {
+    invocation(args, false)
+}
+
+fn invocation(args: &[&str], github_env: bool) -> Option<Override> {
     let head = *args.first()?;
     if matches!(
         head,
         "echo" | "printf" | "print" | "grep" | "rg" | "git" | "unset"
-    ) && !args.iter().any(|a| a.contains("GITHUB_ENV"))
+    ) && !github_env
     {
         return None;
     }
@@ -203,7 +217,12 @@ fn command(args: &[&str]) -> Option<Override> {
         }
     }
     let mut compiler = false;
-    let mut nextest = false;
+    let mut nextest = args.windows(2).any(|w| {
+        matches!(
+            w[0].rsplit('/').next(),
+            Some("soldr" | "$SOLDR" | "soldr.exe")
+        ) && matches!(w[1], "test" | "ci-test")
+    });
     let mut cargo_run = false;
     let mut serial = false;
 
@@ -283,10 +302,32 @@ fn shell(text: &str) -> Option<Override> {
         .trim_start_matches(['@', '+', '-'])
         .replace("$(SOLDR)", "soldr")
         .replace("$(CARGO)", "cargo");
-    let tokens = words(&text);
-    let args: Vec<_> = tokens.iter().map(|w| w.value.as_str()).collect();
-    args.split(|s| matches!(*s, ";" | "&" | "|" | ")"))
-        .find_map(command)
+    let tokens = shell_words(&text);
+    tokens
+        .split(|word| {
+            !word.quoted && matches!(word.value.as_str(), ";" | "&" | "|" | "(" | ")" | "{" | "}")
+        })
+        .find_map(shell_invocation)
+}
+
+fn shell_invocation(tokens: &[Word]) -> Option<Override> {
+    let mut args = Vec::new();
+    let mut github_env = false;
+    let mut words = tokens.iter();
+    while let Some(word) = words.next() {
+        if !word.quoted && word.value.starts_with(['<', '>', '&']) {
+            if let Some(dest) = words.next() {
+                github_env |= word.value.contains('>')
+                    && matches!(
+                        dest.value.as_str(),
+                        "$GITHUB_ENV" | "${GITHUB_ENV}" | "$env:GITHUB_ENV"
+                    );
+            }
+        } else {
+            args.push(word.value.as_str());
+        }
+    }
+    invocation(&args, github_env)
 }
 
 fn yaml_env(text: &str) -> Option<Override> {
@@ -325,7 +366,16 @@ fn config_value(section: &str, key: &str, item: &toml_edit::Item) -> Option<Over
             frontend(&text).then_some(Override::Frontend)
         }
         ("env", _) => assignment(key, &text),
-        ("alias", _) => shell(&format!("cargo {text}")),
+        ("alias", _) => {
+            if let Some(array) = value.as_array() {
+                let args: Vec<_> = std::iter::once("cargo")
+                    .chain(array.iter().filter_map(toml_edit::Value::as_str))
+                    .collect();
+                command(&args)
+            } else {
+                shell(&format!("cargo {text}"))
+            }
+        }
         ("profile", "test-threads") if value.as_integer() == Some(1) => Some(Override::Serial),
         _ => None,
     }
@@ -544,7 +594,11 @@ impl CiRule for ManagedDefaults {
                 }
             }
             for line in &file.python_commands {
-                if let Some(hit) = shell(&line.original) {
+                let hit = match &line.argv {
+                    Some(argv) => command(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+                    None => shell(&line.original),
+                };
+                if let Some(hit) = hit {
                     report(line.line, hit);
                 }
             }

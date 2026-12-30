@@ -198,7 +198,13 @@ pub(super) fn blank_docstrings(text: &str) -> String {
 
 /// Commands handed to process calls and literal argv lists, as
 /// `(1-based line, shell text)`.
-pub(super) fn commands(text: &str, writes: &mut Vec<EnvWrite>) -> Vec<(u32, String)> {
+pub(super) struct Invocation {
+    pub line: u32,
+    pub text: String,
+    pub argv: Option<Vec<String>>,
+}
+
+pub(super) fn commands(text: &str, writes: &mut Vec<EnvWrite>) -> Vec<Invocation> {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = lex(&chars);
     environment_writes(&tokens, writes);
@@ -280,7 +286,7 @@ fn elements(tokens: &[Token], from: usize) -> Vec<Option<String>> {
     out
 }
 
-fn push_argv(out: &mut Vec<(u32, String)>, line: u32, argv: &[Option<String>]) {
+fn push_argv(out: &mut Vec<Invocation>, line: u32, argv: &[Option<String>]) {
     let shell = argv
         .first()
         .and_then(Option::as_deref)
@@ -292,13 +298,27 @@ fn push_argv(out: &mut Vec<(u32, String)>, line: u32, argv: &[Option<String>]) {
             _ => OPAQUE,
         })
         .collect();
-    push_shell(out, line, &words.join(" "));
+    // Cross-target checks consume the legacy command display. Policy checks
+    // consume the original elements: a quoted TOML value is one argument.
+    out.push(Invocation {
+        line,
+        text: words.join(" "),
+        argv: Some(
+            argv.iter()
+                .map(|a| a.as_deref().unwrap_or(OPAQUE).to_owned())
+                .collect(),
+        ),
+    });
 }
 
-fn push_shell(out: &mut Vec<(u32, String)>, line: u32, text: &str) {
+fn push_shell(out: &mut Vec<Invocation>, line: u32, text: &str) {
     for (offset, command) in (0u32..).zip(text.lines()) {
         if !command.trim().is_empty() {
-            out.push((line + offset, command.to_string()));
+            out.push(Invocation {
+                line: line + offset,
+                text: command.to_owned(),
+                argv: None,
+            });
         }
     }
 }
@@ -315,20 +335,48 @@ pub(super) struct EnvWrite {
 // Follow environment bindings (including annotated assignments and names
 // passed to a child with env=). An arbitrary mapping is not an environment.
 fn environment_names(tokens: &[Token]) -> std::collections::BTreeSet<&str> {
-    tokens
-        .windows(3)
-        .filter_map(|w| match (&w[0].kind, &w[1].kind, &w[2].kind) {
-            (Kind::Name(key), Kind::Punct('='), Kind::Name(value))
-                if key == "env" && value != "dict" =>
-            {
-                Some(value.as_str())
+    let mut bindings = std::collections::BTreeSet::new();
+    let mut calls = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            Kind::Punct('(' | '[' | '{') => {
+                let child = token.kind == Kind::Punct('(')
+                    && i > 0
+                    && matches!(&tokens[i-1].kind, Kind::Name(n) if n=="child_env");
+                calls.push(child);
+                if child {
+                    if let Some(Token {
+                        kind: Kind::Name(value),
+                        ..
+                    }) = tokens.get(i + 1)
+                    {
+                        if !matches!(tokens.get(i + 2).map(|t| &t.kind), Some(Kind::Punct('='))) {
+                            bindings.insert(value.as_str());
+                        }
+                    }
+                }
             }
-            (Kind::Name(key), Kind::Punct('('), Kind::Name(value)) if key == "child_env" => {
-                Some(value.as_str())
+            Kind::Punct(')' | ']' | '}') => {
+                calls.pop();
             }
-            _ => None,
-        })
-        .collect()
+            Kind::Name(key) if key == "env" || (key == "values" && calls.last() == Some(&true)) => {
+                if let [Token {
+                    kind: Kind::Punct('='),
+                    ..
+                }, Token {
+                    kind: Kind::Name(value),
+                    ..
+                }, ..] = &tokens[i + 1..]
+                {
+                    if value != "dict" {
+                        bindings.insert(value.as_str());
+                    }
+                }
+            }
+            Kind::Name(_) | Kind::Str(_) | Kind::Punct(_) | Kind::Newline => {}
+        }
+    }
+    bindings
 }
 
 fn environment_context(tokens: &[Token], bindings: &std::collections::BTreeSet<&str>) -> bool {

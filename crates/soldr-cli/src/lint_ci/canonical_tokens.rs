@@ -4,7 +4,7 @@
 #[derive(Debug)]
 pub(super) struct Word {
     pub(super) value: String,
-    quoted: bool,
+    pub(super) quoted: bool,
 }
 
 /// Shell commands, literal command strings in script/config wrappers, and
@@ -66,7 +66,15 @@ pub(super) fn invocations(text: &str) -> Vec<Vec<String>> {
     commands
 }
 
-pub(super) fn words(text: &str) -> Vec<Word> {
+fn words(text: &str) -> Vec<Word> {
+    tokenize(text, false)
+}
+
+pub(super) fn shell_words(text: &str) -> Vec<Word> {
+    tokenize(text, true)
+}
+
+fn tokenize(text: &str, shell: bool) -> Vec<Word> {
     let mut words = Vec::new();
     let mut chars = text.chars().peekable();
     let mut value = String::new();
@@ -89,6 +97,26 @@ pub(super) fn words(text: &str) -> Vec<Word> {
                     value.push(inner);
                 }
             }
+        } else if shell && (matches!(ch, '<' | '>') || (ch == '&' && chars.peek() == Some(&'>'))) {
+            // An unquoted decimal fd belongs to the redirect only when adjacent.
+            if !quoted && value.bytes().all(|b| b.is_ascii_digit()) {
+                value.clear();
+            }
+            if !value.is_empty() {
+                words.push(Word {
+                    value: std::mem::take(&mut value),
+                    quoted,
+                });
+            }
+            quoted = false;
+            let mut operator = String::from(ch);
+            if let Some(next) = chars.next_if(|c| matches!(c, '&' | '<' | '>' | '|')) {
+                operator.push(next);
+            }
+            words.push(Word {
+                value: operator,
+                quoted: false,
+            });
         } else if ch.is_whitespace()
             || ";&|()[]".contains(ch)
             || (ch == ',' && (quoted || value.is_empty()))
