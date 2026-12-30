@@ -91,6 +91,11 @@ def test_successful_run_passes(mod, monkeypatch, tmp_path):
 
     async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
         assert plan.argv[0] == "docker"
+        if plan.operation == "image_inspect":
+            return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
+        assert plan.operation == "run"
+        assert plan.policy.deadline_secs == 300.0
+        assert "--pull=never" in plan.argv
         assert "--version" in plan.argv
         return _outcome(returncode=0, stdout=b"soldr 0.9.21\n")
 
@@ -105,6 +110,8 @@ def test_nonzero_exit_fails(mod, monkeypatch, tmp_path):
     binary.write_bytes(b"\x7fELF")
 
     async def fake_transport(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if _plan.operation == "image_inspect":
+            return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
         return _outcome(returncode=1, stderr=b"version `GLIBC_2.39' not found\n")
 
     monkeypatch.setattr(
@@ -118,6 +125,8 @@ def test_silent_success_is_treated_as_suspicious(mod, monkeypatch, tmp_path):
     binary.write_bytes(b"\x7fELF")
 
     async def fake_transport(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if _plan.operation == "image_inspect":
+            return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
         return _outcome(returncode=0, stdout=b"")
 
     monkeypatch.setattr(
@@ -136,6 +145,8 @@ def test_custom_image_is_used(mod, monkeypatch, tmp_path):
     seen: dict[str, tuple[str, ...]] = {}
 
     async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if plan.operation == "image_inspect":
+            return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
         seen["command"] = plan.argv
         return _outcome(returncode=0, stdout=b"soldr 0.9.21\n")
 
@@ -144,3 +155,55 @@ def test_custom_image_is_used(mod, monkeypatch, tmp_path):
     )
     assert mod.main(["--image", "centos:7", str(binary)]) == 0
     assert "centos:7" in seen["command"]
+
+
+@pytest.mark.parametrize("pull_result", ["success", "failed", "timeout"])
+def test_cold_pull_has_separate_budget_and_fails_closed(
+    mod, tmp_path, monkeypatch, capsys, pull_result
+):
+    binary = tmp_path / "soldr"
+    binary.write_bytes(b"\x7fELF")
+    calls: list[str] = []
+
+    async def transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        calls.append(plan.operation)
+        if plan.operation == "image_inspect":
+            return _outcome(returncode=1)
+        if plan.operation == "image_pull":
+            assert plan.argv == (
+                "docker",
+                "pull",
+                "--platform",
+                "linux/amd64",
+                "centos:7",
+            )
+            assert plan.policy.deadline_secs == 900.0
+            if pull_result == "timeout":
+                return _outcome(
+                    reason=TerminationReason.TIMED_OUT,
+                    returncode=None,
+                    stdout=b"layer pending",
+                )
+            if pull_result == "failed":
+                return _outcome(returncode=1, stderr=b"registry unavailable")
+            return _outcome()
+        assert plan.operation == "run"
+        assert plan.policy.deadline_secs == 300.0
+        assert "--pull=never" in plan.argv
+        return _outcome(stdout=b"soldr 0.9.21\n")
+
+    monkeypatch.setattr(
+        mod, "_make_client", lambda: AsyncDockerClient(transport=transport)
+    )
+    status = mod.main(["--image", "centos:7", str(binary)])
+    if pull_result == "success":
+        assert status == 0
+        assert calls == ["image_inspect", "image_pull", "run"]
+    else:
+        assert status == 1
+        assert calls == ["image_inspect", "image_pull"]
+        stderr = capsys.readouterr().err
+        assert "image_pull" in stderr
+        assert (
+            "layer pending" if pull_result == "timeout" else "registry unavailable"
+        ) in stderr
