@@ -1089,6 +1089,8 @@ jobs:
   # identical ~5 minute compiles. Restore/build it once, then fan out the
   # resulting artifact to those lanes.
   e2e-cross-bootstrap-soldr:
+    outputs:
+      bootstrap_receipt: ${{ steps.bootstrap_handoff.outputs.receipt }}
     name: bootstrap soldr for darwin/msvc cross-builds
     needs: [ci-mode, build-linux-x64]
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
@@ -1102,13 +1104,19 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        id: bootstrap_checkout
         with:
           submodules: recursive
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
+      - name: Setup Python for bootstrap transfer
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
       - name: Restore cached bootstrap soldr binary
         id: bootstrap_cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/soldr-bin
           # soldr#2451: key on the commit SHA, NOT hashFiles('crates/**', ...).
@@ -1163,6 +1171,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A legacy restore must already identify this checkout. Never
+          # rewrite a stale marker and execute the cached binary first.
+          if [[ "${{ steps.bootstrap_cache.outputs.cache-hit }}" == true ]]; then
+            python3 .github/scripts/bootstrap_artifact.py --sha "${{ steps.bootstrap_checkout.outputs.commit }}" check
+          fi
           chmod +x "$RUNNER_TEMP/soldr-bin/soldr"
           "$RUNNER_TEMP/soldr-bin/soldr" --version
           printf '%s\n' "${{ needs.ci-mode.outputs.checkout_sha }}" > "$RUNNER_TEMP/soldr-bin/source-sha"
@@ -1184,7 +1197,22 @@ jobs:
           ls -lh "$RUNNER_TEMP/soldr-bin/soldr" \
             "$RUNNER_TEMP/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst"
 
+      # A successful local handoff owns all registration and upload retries.
+      # Only the GitHub route uploads an artifact through Actions.
+      - name: Register bootstrap soldr artifact
+        id: bootstrap_handoff
+        timeout-minutes: 3
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          AUTHOR_PERMISSION: ${{ needs.ci-mode.outputs.author_permission }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/bootstrap_artifact.py --sha "${{ steps.bootstrap_checkout.outputs.commit }}" publish \
+            --runner "${{ runner.environment }}" --permission "$AUTHOR_PERMISSION"
+
       - name: Upload bootstrap soldr artifact
+        if: startsWith(steps.bootstrap_handoff.outputs.receipt, 'github:')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: soldr-ci-bootstrap-linux-gnu
@@ -1230,6 +1258,7 @@ jobs:
       artifact_name: soldr-ci-e2e-linux-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       # No paired target-run consumer (see comment above); don't upload an
       # unread ~500 MiB artifact over the shared WAN uplink (gh-runner#558).
       upload_test_archive: false
@@ -1252,6 +1281,7 @@ jobs:
       artifact_name: soldr-ci-e2e-linux-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
 
   e2e-linux-arm64:
     name: target-run aarch64-unknown-linux-gnu
@@ -1295,6 +1325,7 @@ jobs:
       artifact_name: soldr-ci-e2e-linux-x64-musl
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
 
   e2e-linux-x64-musl:
     name: target-run x86_64-unknown-linux-musl
@@ -1338,6 +1369,7 @@ jobs:
       artifact_name: soldr-ci-e2e-linux-arm64-musl
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
 
   e2e-linux-arm64-musl:
     name: target-run aarch64-unknown-linux-musl
@@ -1375,6 +1407,7 @@ jobs:
       artifact_name: soldr-ci-e2e-macos-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       upload_test_archive: true
       artifact_priority: high
 
@@ -1414,6 +1447,7 @@ jobs:
       artifact_name: soldr-ci-e2e-macos-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       upload_test_archive: true
       artifact_priority: high
 
@@ -1454,6 +1488,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       artifact_priority: high
 
   e2e-windows-x64:
@@ -1499,6 +1534,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       artifact_priority: high
 
   e2e-windows-x64-gnu:
@@ -1544,6 +1580,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      bootstrap_receipt: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
       artifact_priority: high
 
   e2e-windows-arm64:
@@ -1620,6 +1657,9 @@ jobs:
           python3 .github/scripts/wheel_lane_policy.py "${args[@]}"
 
   wheel-cross-verify:
+    permissions:
+      contents: read
+      id-token: write
     name: soldr wheel --target ${{ matrix.target }} (tag vs bytes)
     needs: [ci-mode, wheel-cross-policy, e2e-cross-bootstrap-soldr]
     # An empty matrix schedules zero jobs. See wheel_lane_policy.py.
@@ -1642,6 +1682,7 @@ jobs:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        id: bootstrap_checkout
         with:
           submodules: recursive
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1668,20 +1709,21 @@ jobs:
       # of soldr; this lane is about what `soldr wheel` does, not about
       # building soldr.
       - name: Download shared bootstrap soldr artifact
+        if: startsWith(needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt, 'github:')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: soldr-ci-bootstrap-linux-gnu
           path: ${{ runner.temp }}/soldr-bin
 
       - name: Unpack shared bootstrap soldr artifact
+        timeout-minutes: 6
         shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          BOOTSTRAP_RECEIPT: ${{ needs.e2e-cross-bootstrap-soldr.outputs.bootstrap_receipt }}
         run: |
           set -euo pipefail
-          python .github/scripts/ci_artifact_archive.py unpack \
-            --archive "$RUNNER_TEMP/soldr-bin/soldr-ci-bootstrap-linux-gnu.tar.zst" \
-            --dest "$RUNNER_TEMP/soldr-bin" \
-            --if-exists \
-            --remove-archive
+          python3 .github/scripts/bootstrap_artifact.py --sha "${{ steps.bootstrap_checkout.outputs.commit }}" consume --receipt "$BOOTSTRAP_RECEIPT"
 
       # soldr#3456: the soldr built from this checkout must not share a
       # node-cache root with the setup-soldr daemon of another version.

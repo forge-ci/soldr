@@ -46,6 +46,11 @@ on:
         description: |
           Optional commit SHA to checkout. Defaults to the workflow's
           implicit ref via actions/checkout default behavior.
+      bootstrap_receipt:
+        type: string
+        required: false
+        default: ''
+        description: Source driver transport, exact producer key, length and digest.
       bootstrap_artifact_name:
         type: string
         default: ""
@@ -186,6 +191,7 @@ jobs:
       CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout
+        id: bootstrap_checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
@@ -390,7 +396,7 @@ jobs:
       # and fans it out to every cross lane. Manual callers that omit
       # `bootstrap_artifact_name` retain the older blessed-lane fallback.
       - name: Download shared bootstrap soldr artifact
-        if: inputs.bootstrap_artifact_name != ''
+        if: inputs.bootstrap_artifact_name != '' && startsWith(inputs.bootstrap_receipt, 'github:')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.bootstrap_artifact_name }}
@@ -398,14 +404,14 @@ jobs:
 
       - name: Unpack shared bootstrap soldr artifact
         if: inputs.bootstrap_artifact_name != ''
+        timeout-minutes: 6
         shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          BOOTSTRAP_RECEIPT: ${{ inputs.bootstrap_receipt }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/ci_artifact_archive.py unpack \
-            --archive "$RUNNER_TEMP/soldr-bin/${{ inputs.bootstrap_artifact_name }}.tar.zst" \
-            --dest "$RUNNER_TEMP/soldr-bin" \
-            --if-exists \
-            --remove-archive
+          python3 .github/scripts/bootstrap_artifact.py --sha "${{ steps.bootstrap_checkout.outputs.commit }}" consume --receipt "$BOOTSTRAP_RECEIPT"
 
       # soldr#3456: the soldr built from this checkout must not share a
       # node-cache root with the setup-soldr daemon of another version.
