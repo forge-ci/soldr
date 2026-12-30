@@ -1,8 +1,8 @@
 //! API boundaries that must be rejected by the compiler (soldr#5300).
 //!
 //! These replace the `compile_fail` doctests. Each case compiles two snippets
-//! with `rustc --emit=metadata` against the rlibs this test binary was built
-//! from: a legal control, which proves the imports and the rlibs are usable, and
+//! with `soldr rustc --emit=metadata` against this build's dependencies.
+//! A legal control proves the imports and compiler metadata are usable, and
 //! the forbidden program, which must fail with exactly the expected error code.
 //! A `compile_fail` doctest had no control and passed on any error.
 //!
@@ -157,7 +157,10 @@ fn rustc(externs: &Externs, name: &str, source: &str) -> Output {
         ("soldr_platform", &externs.platform),
     ] {
         let mut flag = OsString::from(format!("{krate}="));
-        flag.push(path);
+        // Nightly can store only a stub in the rlib. Use the full metadata
+        // from that exact build, never an unrelated check-only artifact.
+        let metadata = path.with_extension("rmeta");
+        flag.push(if metadata.is_file() { &metadata } else { path });
         arguments.push("--extern".into());
         arguments.push(flag);
     }
