@@ -35,6 +35,8 @@ _FULL_LABEL: Final = "ci-full"
 _WRITER_PERMISSIONS: Final = frozenset({"admin", "maintain", "write"})
 _ENFORCE_MODE: Final = "enforce"
 _LINT_JOB: Final = "ci.yml:lint"
+_GUARDS_SURFACE: Final = "soldr-lint-guards"
+_GUARDS_DOMAIN: Final = "repo_all"
 _LOCAL_GATE_SURFACE: Final = "soldr-local-gate"
 _TESTS_SURFACE: Final = "soldr-python-tests"
 _TESTS_DOMAIN: Final = "python_tests"
@@ -148,8 +150,22 @@ def _coverage(repo: Path, base: str, head: str, *, queue: bool) -> Coverage:
         for s in valid
     )
     test_surface = policy.definition.proof_policy.surface(_TESTS_SURFACE)
+    # A verified writer with unchanged Rust emits separate guard and pytest
+    # proofs (#5911). Packaging runs in GUARDS. This grants no lint credit
+    # and leaves the queue and protected-main proof requirements unchanged.
+    guards = policy.definition.proof_policy.surface(_GUARDS_SURFACE)
+    packaging = lint or (
+        not queue
+        and guards is not None
+        and "general/all/lint-policy" in cast(tuple[str, ...], guards.proves_gates)
+        and any(
+            s.surface == _GUARDS_SURFACE
+            and _GUARDS_DOMAIN in cast(tuple[str, ...], s.domains)
+            for s in valid
+        )
+    )
     tests = (
-        lint
+        packaging
         and bool(
             test_surface
             and "ci.yml:python-tests" in cast(tuple[str, ...], test_surface.proves_jobs)

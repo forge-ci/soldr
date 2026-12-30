@@ -1028,6 +1028,55 @@ def test_diff_domains_helper_is_pure_sorted_and_fail_closed(
     )
 
 
+@pytest.mark.parametrize(
+    ("include_guards", "include_pytest"), [(False, True), (True, False), (True, True)]
+)
+def test_writer_with_unchanged_rust_needs_tests_and_packaging_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    include_guards: bool,
+    include_pytest: bool,
+) -> None:
+    pytest.importorskip("ci_lint.gate_trust")
+    jobs = load_script_module(
+        ".github/scripts/verified_job_proofs.py", "soldr_split_proofs"
+    )
+    pilot = _load_pilot(monkeypatch)
+    sample = _init_pilot_repo(tmp_path)
+    repo, base = sample.root, sample.base
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    start = _commit_files(
+        repo,
+        "python-only repair",
+        {
+            "ci/local_gate.py": (REPO_ROOT / "ci/local_gate.py").read_text(
+                encoding="utf-8"
+            ),
+            ".github/scripts/build_release_sdist.py": "print('test')\n",
+        },
+    )
+    surfaces = [pilot.SurfaceId.SOLDR_LINT_PYTHON]
+    if include_pytest:
+        surfaces.append(pilot.SurfaceId.SOLDR_PYTHON_TESTS)
+    if include_guards:
+        surfaces.append(pilot.SurfaceId.SOLDR_LINT_GUARDS)
+    head = asyncio.run(
+        pilot.emit_commit_proofs(
+            repo,
+            surfaces=tuple(surfaces),
+            secs=1,
+            head=start,
+            amend=True,
+            policy_rev=base,
+        )
+    ).head_sha
+    monkeypatch.setenv("GITHUB_REPOSITORY", "forge-ci/soldr")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    assert jobs.verify_jobs(repo, base, head) == jobs.Coverage(
+        False, include_guards and include_pytest
+    )
+
+
 @pytest.mark.parametrize("merge_method", [True, False])
 def test_exact_writer_queue_proofs_and_guard_coverage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge_method: bool
