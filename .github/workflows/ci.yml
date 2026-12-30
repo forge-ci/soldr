@@ -603,6 +603,10 @@ jobs:
             target/dylint/target
           key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
 
+      - name: Discard incomplete Dylint restore before attachment
+        if: env.FORGE_SEED_DYLINT == '1'
+        run: uv run --no-project --python 3.13 python .github/scripts/dylint_restore.py "${{ steps.dylint_trees.outputs.cache-hit }}"
+
       - name: Restore Dylint driver and prepared-plan marker
         if: env.FORGE_SEED_DYLINT == '1'
         id: dylint_driver_cache
