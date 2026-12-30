@@ -19,6 +19,8 @@ use soldr_fetch::fetch::RangeOrigin;
 
 use crate::cache_dag::{CacheBlock, ChunkRef, ChunkStore, DagStore};
 
+mod pair;
+use pair::PairSide;
 mod signal;
 mod wire;
 
@@ -65,6 +67,7 @@ struct Plan {
     #[serde(default)]
     allowed: BTreeMap<IpAddr, Locality>,
     seed: Option<Seed>,
+    pair_side: Option<PairSide>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,8 @@ pub struct Report {
     origin_bytes: u64,
     rejected_pieces: usize,
     reassigned: usize,
+    paired_origin_pieces: usize,
+    paired_rescues: usize,
     first_verified_ms: Option<u128>,
     restore_ms: u128,
 }
@@ -180,6 +185,7 @@ impl Source {
 struct Sequential<'a> {
     missing: BTreeMap<u32, &'a ChunkRef>,
     active: BTreeSet<u32>,
+    side: Option<PairSide>,
 }
 
 impl<'a> Sequential<'a> {
@@ -257,29 +263,27 @@ async fn restore(
     let stride = block.manifest.chunk_size;
     while !work.missing.is_empty() || !pending.is_empty() {
         while pending.len() < 4 {
-            let Some(piece) = work.next() else {
+            let Some((index, piece)) = work.assign(lanes, &unavailable, discovering) else {
                 break;
             };
             let budget = peer_budget(lanes);
-            let Some((index, lane)) = lanes
-                .iter_mut()
-                .enumerate()
-                .filter(|(i, l)| !l.failed && !l.busy && !unavailable.contains(&(*i, piece.index)))
-                .min_by_key(|(_, l)| l.locality.cost(l.ms))
-            else {
-                break;
-            };
+            let lane = &mut lanes[index];
+            let paired_peer = work.side.is_some() && lane.locality != Locality::Origin;
             work.start(piece);
             lane.busy = true;
             let source = lane.source.clone();
+            let origin = lane.locality == Locality::Origin;
             pending.push(async move {
                 let before = Instant::now();
-                let limit = if matches!(source, Source::Origin(_)) {
+                let limit = if origin {
                     Duration::from_secs(30)
+                } else if paired_peer {
+                    budget.min(Duration::from_secs(3))
                 } else {
                     budget
                 };
-                let result = timeout(limit, source.read(piece, stride)).await;
+                let result =
+                    timeout(limit, source.read_available(piece, stride, paired_peer)).await;
                 (index, piece, before.elapsed(), result)
             });
         }
@@ -315,11 +319,7 @@ async fn restore(
                     (lane.ms * 3 + ms) / 4
                 };
                 lane.bytes += piece.wire_len;
-                if lane.locality == Locality::Origin {
-                    report.origin_bytes += piece.wire_len;
-                } else {
-                    report.peer_bytes += piece.wire_len;
-                }
+                report.record_piece(lane.locality, work.side, piece);
             }
             Ok(Ok(data)) if data.is_empty() && lane.locality != Locality::Origin => {
                 unavailable.insert((index, piece.index));
@@ -544,7 +544,8 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
 async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Result<Report> {
     let block = &plan.block;
     let mut report = Report::default();
-    let work = missing_pieces(store.chunks(), block, &mut report);
+    let mut work = missing_pieces(store.chunks(), block, &mut report);
+    work.side = plan.side();
     let local = work.missing.is_empty();
     let mut lanes = Vec::new();
     let mut leases = Vec::new();
