@@ -1,5 +1,6 @@
 //! Fleet launcher regressions for #5939.
 use super::analyze;
+use soldr_core::core::env::EnvKey;
 
 fn rejects(path: &str, text: &str) -> bool {
     let file = super::scan::scan_text(path.into(), text);
@@ -12,6 +13,14 @@ fn rejects(path: &str, text: &str) -> bool {
 #[test]
 fn managed_pins_and_bypasses_5939() {
     for (path, line) in [
+        ("Makefile", "\t@soldr --no-cache cargo build"),
+        ("Makefile", "\t$(SOLDR) build -j2"),
+        ("lint.sh", "uv run soldr build -- --jobs 4"),
+        (
+            "lint.py",
+            "env.update({'KEEP':'yes', 'SOLDR_CACHE_ENABLED': '0'})",
+        ),
+        ("lint.py", "env.update(CARGO_BUILD_JOBS=str(n))"),
         ("action.yml", "env: {SOLDR_JOBS: 3}"),
         (
             "ci.yml",
@@ -68,13 +77,17 @@ fn managed_pins_and_bypasses_5939() {
 
 #[test]
 fn managed_controls_and_lookalikes_5939() {
-    for (path,line) in [
+    let disable = EnvKey::ZccacheDisable.name();
+    for (path, line) in [
+        ("ci.yml", "matrix:\n  CARGO_BUILD_JOBS: [1,2]"),
+        ("ci.yml", "outputs:\n  SOLDR_JOBS: ${{ steps.x.outputs.limit }}"),
+        ("lint.sh", "RUST_TEST_THREADS=1 soldr cargo test --test shared"),
         ("ci.yml", "name: soldr --no-cache cargo build"),
         ("ci.yml", "env:\n  MY_CARGO_BUILD_JOBS: 1\n  SOLDR_NATIVE_CACHE: true"),
         ("ci.yml", "with:\n  cache: false\n  target-cache: false"),
-        ("lint.sh", "unset CARGO_BUILD_JOBS SOLDR_JOBS; env -u ZCCACHE_DISABLE soldr build"),
-        ("lint.sh", "echo 'soldr build -j1'; rg ZCCACHE_DISABLE=1"),
-        ("lint.sh", "export RUSTC_WRAPPER=soldr; ZCCACHE_DISABLE=off soldr --no-cache-states build"),
+        ("lint.sh", &format!("unset CARGO_BUILD_JOBS SOLDR_JOBS; env -u {disable} soldr build")),
+        ("lint.sh", &format!("echo 'soldr build -j1'; rg {disable}=1")),
+        ("lint.sh", &format!("export RUSTC_WRAPPER=soldr; {disable}=off soldr --no-cache-states build")),
         ("lint.sh", "uv pip install --no-cache soldr; docker build --no-cache .; make -j2"),
         ("lint.sh", "soldr cargo run -- --jobs 1"),
         ("lint.sh", "soldr cargo test --test shared -- --test-threads=1"),
@@ -92,6 +105,7 @@ fn managed_controls_and_lookalikes_5939() {
 
 #[test]
 fn managed_defaults_5939() {
+    let disable = EnvKey::ZccacheDisable.name();
     let cases = [
         (
             ".github/workflows/build.yml",
@@ -106,7 +120,7 @@ fn managed_defaults_5939() {
             "subprocess.run(['soldr', 'cargo', 'check', '--jobs', str(cpu)])",
         ),
         ("scripts/build.sh", "export SOLDR_JOBS=$(nproc)"),
-        ("bosn.toml", "cmd = 'env ZCCACHE_DISABLE=1 soldr build'"),
+        ("bosn.toml", &format!("cmd = 'env {disable}=1 soldr build'")),
         ("Makefile", "\tsoldr --no-cache cargo check"),
         (".cargo/config.toml", "[build]\njobs = -1"),
         (

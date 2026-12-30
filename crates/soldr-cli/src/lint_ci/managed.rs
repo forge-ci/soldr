@@ -105,17 +105,18 @@ fn command(args: &[&str]) -> Option<Override> {
     }
     let mut compiler = false;
     let mut nextest = false;
+    let mut cargo_run = false;
     let mut serial = false;
     let mut scoped = false;
     for (i, &arg) in args.iter().enumerate() {
         let next = args.get(i + 1).copied().unwrap_or_default();
-        if let Some((key, value)) = arg.split_once('=') {
-            if let Some(hit) = assignment(key, value) {
-                return Some(hit);
-            }
-        } else if next == "=" {
-            if let Some(hit) = assignment(arg, args.get(i + 2).copied().unwrap_or_default()) {
-                return Some(hit);
+        let env = arg
+            .split_once('=')
+            .or_else(|| (next == "=").then(|| (arg, args.get(i + 2).copied().unwrap_or_default())));
+        if let Some(hit) = env.and_then(|(k, v)| assignment(k, v)) {
+            match hit {
+                Override::Serial => serial = true,
+                other => return Some(other),
             }
         }
         let name = arg
@@ -129,7 +130,8 @@ fn command(args: &[&str]) -> Option<Override> {
         if !compiler {
             continue;
         }
-        if arg == "--" && args[..i].contains(&"run") && !nextest {
+        cargo_run |= arg == "run" && !nextest;
+        if arg == "--" && cargo_run {
             break;
         }
         nextest |= arg == "nextest";
@@ -172,39 +174,14 @@ fn command(args: &[&str]) -> Option<Override> {
 }
 
 fn shell(text: &str) -> Option<Override> {
-    let tokens = words(text);
+    let text = text
+        .trim_start_matches(['@', '+', '-'])
+        .replace("$(SOLDR)", "soldr")
+        .replace("$(CARGO)", "cargo");
+    let tokens = words(&text);
     let args: Vec<_> = tokens.iter().map(|w| w.value.as_str()).collect();
     args.split(|s| matches!(*s, ";" | "&" | "|" | ")"))
         .find_map(command)
-}
-
-fn python_env(text: &str) -> Option<Override> {
-    let text = text.trim();
-    let (key, value) = if let Some((left, right)) = text
-        .split_once(']')
-        .and_then(|(left, rest)| Some((left, rest.trim().strip_prefix('=')?.trim())))
-        .filter(|(_, v)| !v.starts_with('='))
-    {
-        (left.rsplit_once('[')?.1, right)
-    } else if let Some((_, call)) = text
-        .split_once(".setdefault(")
-        .or_else(|| text.split_once("DockerEnvVar("))
-        .or_else(|| text.split_once(".set_key("))
-    {
-        call.trim_end_matches([')', ',']).split_once(',')?
-    } else {
-        let (left, right) = text.split_once(':')?;
-        let key = left.rsplit_once('{').map_or(left, |(_, k)| k).trim();
-        if !key.starts_with(['\'', '"']) && !key.starts_with("EnvKey.") {
-            return None;
-        }
-        (key, right)
-    };
-    let key = key
-        .trim()
-        .trim_start_matches("EnvKey.")
-        .trim_end_matches(".value");
-    assignment(key, value.trim().trim_end_matches(','))
 }
 
 fn yaml_env(text: &str) -> Option<Override> {
@@ -300,15 +277,37 @@ impl CiRule for ManagedDefaults {
                 config(source, &mut report);
                 continue;
             }
+            for write in &file.writes {
+                if let Some(hit) = assignment(&write.key, &write.value) {
+                    report(write.line, hit);
+                }
+            }
+            let yaml = file.rel_path.ends_with(".yml") || file.rel_path.ends_with(".yaml");
+            let mut mapping = None;
             for line in &file.lines {
-                if line.is_comment {
+                if file.python || line.is_comment || line.original.trim().is_empty() {
                     continue;
                 }
                 let text = line.original.trim();
-                let hit = if !line.is_command {
-                    yaml_env(text)
-                } else if file.python {
-                    python_env(text)
+                let hit = if yaml {
+                    let indent = line.original.len() - line.original.trim_start().len();
+                    if mapping.is_some_and(|level| indent <= level) {
+                        mapping = None;
+                    }
+                    let key = text.trim_start_matches("- ");
+                    if key.starts_with("env:") || key.starts_with("with:") {
+                        mapping = Some(indent + text.len() - key.len());
+                        yaml_env(key)
+                    } else if mapping.is_some() {
+                        yaml_env(text)
+                    } else if line.is_command {
+                        shell(
+                            key.strip_prefix("run:")
+                                .map_or(key, |s| s.trim().trim_matches(['\'', '"'])),
+                        )
+                    } else {
+                        None
+                    }
                 } else if file.rel_path.ends_with(".toml") {
                     text.split_once('=')
                         .and_then(|(key, value)| match key.trim() {
@@ -318,15 +317,7 @@ impl CiRule for ManagedDefaults {
                             _ => assignment(key, value),
                         })
                 } else {
-                    let text = text
-                        .trim_start_matches("- ")
-                        .strip_prefix("run:")
-                        .map_or(text, |s| s.trim().trim_matches(['\'', '"']));
-                    if file.rel_path.ends_with(".yml") || file.rel_path.ends_with(".yaml") {
-                        yaml_env(text).or_else(|| shell(text))
-                    } else {
-                        shell(text)
-                    }
+                    shell(text)
                 };
                 if let Some(hit) = hit {
                     report(line.line, hit);

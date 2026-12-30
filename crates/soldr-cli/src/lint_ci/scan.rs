@@ -58,7 +58,8 @@ pub struct LogicalLine {
 /// A scanned CI surface file with everything the rules need.
 #[derive(Clone, Debug)]
 pub struct ScannedFile {
-    pub python: bool,
+    pub(super) python: bool,
+    pub(super) writes: Vec<super::python_surface::EnvWrite>,
     pub config_source: Option<String>,
     /// Repo-root-relative path, `/`-separated.
     pub rel_path: String,
@@ -264,8 +265,9 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
     } else {
         text.to_string()
     };
+    let mut writes = Vec::new();
     let python_commands = if is_python {
-        python_command_lines(&source)
+        python_command_lines(&source, &mut writes)
     } else {
         Vec::new()
     };
@@ -285,6 +287,7 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
 
     ScannedFile {
         python: is_python,
+        writes,
         config_source: matches!(
             rel_path.as_str(),
             ".cargo/config" | ".cargo/config.toml" | ".config/nextest.toml"
@@ -299,8 +302,11 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
     }
 }
 
-fn python_command_lines(source: &str) -> Vec<LogicalLine> {
-    super::python_surface::commands(source)
+fn python_command_lines(
+    source: &str,
+    writes: &mut Vec<super::python_surface::EnvWrite>,
+) -> Vec<LogicalLine> {
+    super::python_surface::commands(source, writes)
         .into_iter()
         .map(|(line, command)| {
             let code = strip_inline_comment(&command);

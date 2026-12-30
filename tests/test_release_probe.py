@@ -312,18 +312,26 @@ async def _assert_pid_reaped(pid_file: Path, *, label: str) -> None:
     assert not _pid_alive(pid), f"{label} child pid={pid} still alive"
 
 
+def _write_slow_worker(slow_worker: Path, pid_file: Path) -> None:
+    # Cancellation can land between opening and flushing the PID file.
+    # Publish atomically so a visible PID is always usable for the reap check.
+    slow_worker.write_text(
+        "import os, pathlib, time\n"
+        f"pid = pathlib.Path({str(pid_file)!r})\n"
+        "temp = pid.with_suffix('.tmp')\n"
+        "temp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        "temp.replace(pid)\n"
+        "time.sleep(30.0)\n",
+        encoding="utf-8",
+    )
+
 def test_live_async_release_probe_timeout_no_orphan_and_heartbeat(
     tmp_path: Path,
 ) -> None:
     """RED -> GREEN: concurrent heartbeat advances while child blocks; timeout reaps child (#5723)."""
     pid_file = tmp_path / "child.pid"
     slow_worker = tmp_path / "slow_worker.py"
-    slow_worker.write_text(
-        "import os, pathlib, time\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
-        "time.sleep(30.0)\n",
-        encoding="utf-8",
-    )
+    _write_slow_worker(slow_worker, pid_file)
 
     async def _run() -> None:
         manifest = AsyncReleaseProbeManifest(worker_script=slow_worker)
@@ -358,12 +366,7 @@ def test_live_async_release_probe_cancellation_reaps_child(tmp_path: Path) -> No
     """RED -> GREEN: cooperative CancellationToken terminates probe cleanly without orphans (#5723)."""
     pid_file = tmp_path / "child_cancel.pid"
     slow_worker = tmp_path / "slow_worker_cancel.py"
-    slow_worker.write_text(
-        "import os, pathlib, time\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
-        "time.sleep(30.0)\n",
-        encoding="utf-8",
-    )
+    _write_slow_worker(slow_worker, pid_file)
 
     async def _run() -> None:
         token = CancellationToken()

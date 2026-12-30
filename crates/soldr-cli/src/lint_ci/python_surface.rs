@@ -198,9 +198,10 @@ pub(super) fn blank_docstrings(text: &str) -> String {
 
 /// Commands handed to process calls and literal argv lists, as
 /// `(1-based line, shell text)`.
-pub(super) fn commands(text: &str) -> Vec<(u32, String)> {
+pub(super) fn commands(text: &str, writes: &mut Vec<EnvWrite>) -> Vec<(u32, String)> {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = lex(&chars);
+    environment_writes(&tokens, writes);
     tokens.retain(|t| t.kind != Kind::Newline);
     let punct =
         |index: usize, c: char| matches!(tokens.get(index), Some(t) if t.kind == Kind::Punct(c));
@@ -299,5 +300,63 @@ fn push_shell(out: &mut Vec<(u32, String)>, line: u32, text: &str) {
         if !command.trim().is_empty() {
             out.push((line + offset, command.to_string()));
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct EnvWrite {
+    pub line: u32,
+    pub key: String,
+    pub value: String,
+}
+
+/// Use token boundaries so reads, comparisons, comments and quoted examples
+/// cannot masquerade as writes. Preserve computed widths as opaque values.
+fn environment_writes(tokens: &[Token], writes: &mut Vec<EnvWrite>) {
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    let name = |i: usize| match kind(i) {
+        Some(Kind::Name(n)) => n.as_str(),
+        _ => "",
+    };
+    for (i, token) in tokens.iter().enumerate() {
+        let named_key = i >= 2 && name(i - 2) == "EnvKey";
+        let key = match &token.kind {
+            Kind::Str(k) | Kind::Name(k) if k.contains('_') => k,
+            _ => continue,
+        };
+        let end = if named_key && name(i + 2) == "value" {
+            i + 3
+        } else {
+            i + 1
+        };
+        let value_index = match kind(end) {
+            Some(Kind::Punct(']')) if kind(end + 1) == Some(&Kind::Punct('=')) => end + 2,
+            Some(Kind::Punct(':')) if named_key || matches!(token.kind, Kind::Str(_)) => end + 1,
+            Some(Kind::Punct(','))
+                if i >= 2
+                    && matches!(
+                        name(i - 2),
+                        "setdefault" | "set_key" | "DockerEnvVar" | "putenv"
+                    ) =>
+            {
+                end + 1
+            }
+            Some(Kind::Punct('='))
+                if i > 0 && matches!(kind(i - 1), Some(Kind::Punct('(' | ','))) =>
+            {
+                end + 1
+            }
+            _ => continue,
+        };
+        let value = match kind(value_index) {
+            Some(Kind::Punct('=')) | None => continue,
+            Some(Kind::Str(v) | Kind::Name(v)) => v.clone(),
+            _ => OPAQUE.to_owned(),
+        };
+        writes.push(EnvWrite {
+            line: token.line,
+            key: key.clone(),
+            value,
+        });
     }
 }
