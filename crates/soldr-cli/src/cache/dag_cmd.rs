@@ -410,7 +410,7 @@ pub(crate) async fn run_cache_peer_command(
                 crate::platform::wait::join_for(handle, std::time::Duration::from_secs(30))
             })
             .await
-            .map_err(|e| SoldrError::Other(format!("peer serve task failed: {e}")))?
+            .map_err(std::io::Error::other)?
             .map_err(|(_, err)| SoldrError::Other(format!("peer serve thread failed: {err}")))?
             .map_err(SoldrError::Other)?;
             if json || parent_json {
@@ -441,7 +441,7 @@ pub(crate) async fn run_cache_peer_command(
                 receive_once(peer_addr, &code, &block_id, &chunks)
             })
             .await
-            .map_err(|e| SoldrError::Other(format!("peer receive task failed: {e}")))?
+            .map_err(std::io::Error::other)?
             .map_err(SoldrError::Other)?;
             store.put_block(&block).map_err(SoldrError::Other)?;
             if json || parent_json {
