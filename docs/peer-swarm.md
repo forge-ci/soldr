@@ -104,7 +104,13 @@ not replace the daemon or acknowledge durable remote publication.
 - Discovery runs alongside origin reads. Direct probes only target configured
   hosts. Initial connection elapsed time and a small locality preference
   seed the ordering. Completed requests update the moving average. Available
-  lanes take the next missing piece in order. A stalled, corrupt or departed
+  lanes take the earliest missing piece in manifest order. Retries are sorted
+  by index even when multiple connections drop out of order. At most four
+  requests run within an eight-piece window from the first outstanding gap.
+  An authoritative origin makes rarity a poor proxy for time to usable
+  data. A fast measured origin shortens the budget for slow peers. Without
+  that origin, peer recovery still follows the same sequential order.
+  A stalled, corrupt or departed
   source loses its lane. Keep the verified prefix and retry elsewhere.
 - A reader may leave without warning. Withdrawal and completion are best effort.
   Expiry handles killed jobs. Content failures stay separate from normal EOF.

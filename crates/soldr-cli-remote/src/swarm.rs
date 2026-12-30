@@ -1,7 +1,7 @@
 //! Explicit, fail-open peer acceleration for a *locally pinned* DAG manifest.
 //! Network peers can supply bytes only. They never choose the block, trust
 //! tier, fallback URL, destination, or network allowlist.
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -173,6 +173,53 @@ impl Source {
     }
 }
 
+/// Origin-backed streams reward completing the prefix, even when peers have
+/// different inventories. Limit speculation relative to the oldest hole.
+#[derive(Default)]
+struct Sequential<'a> {
+    missing: BTreeMap<u32, &'a ChunkRef>,
+    active: BTreeSet<u32>,
+}
+
+impl<'a> Sequential<'a> {
+    fn queue(&mut self, piece: &'a ChunkRef) {
+        self.finish(piece);
+        self.missing.insert(piece.index, piece);
+    }
+
+    fn next(&self) -> Option<&'a ChunkRef> {
+        let (&index, &piece) = self.missing.first_key_value()?;
+        if self
+            .active
+            .first()
+            .is_some_and(|&first| index.saturating_sub(first) >= 8)
+        {
+            return None;
+        }
+        Some(piece)
+    }
+
+    fn start(&mut self, piece: &ChunkRef) {
+        self.missing.remove(&piece.index);
+        self.active.insert(piece.index);
+    }
+
+    fn finish(&mut self, piece: &ChunkRef) {
+        self.active.remove(&piece.index);
+    }
+}
+
+fn peer_budget(lanes: &[Lane]) -> Duration {
+    // On fast origins abandon a straggler early and give the gap back to
+    // the next free source. Without an origin allow intentionally paced peers.
+    lanes
+        .iter()
+        .find(|l| l.locality == Locality::Origin && l.bytes > 0 && !l.failed)
+        .map_or(Duration::from_secs(30), |l| {
+            Duration::from_millis((l.ms * 3).clamp(150, 3000))
+        })
+}
+
 async fn restore(
     store: &ChunkStore,
     block: &CacheBlock,
@@ -182,7 +229,7 @@ async fn restore(
 ) -> io::Result<()> {
     let start = Instant::now();
     let mut seen = HashSet::new();
-    let mut work = VecDeque::new();
+    let mut work = Sequential::default();
     for piece in &block.manifest.chunks {
         if !seen.insert(&piece.blake3) {
             continue;
@@ -190,7 +237,7 @@ async fn restore(
         if read_verified(store, piece).is_ok() {
             report.local_pieces += 1;
         } else {
-            work.push_back(piece);
+            work.queue(piece);
         }
     }
     tokio::pin!(peers);
@@ -198,11 +245,12 @@ async fn restore(
     let mut pending = FuturesUnordered::new();
     let mut unavailable = HashSet::new();
     let stride = block.manifest.chunk_size;
-    while !work.is_empty() || !pending.is_empty() {
-        while !work.is_empty() && pending.len() < 4 {
-            let Some(piece) = work.front().copied() else {
+    while !work.missing.is_empty() || !pending.is_empty() {
+        while pending.len() < 4 {
+            let Some(piece) = work.next() else {
                 break;
             };
+            let budget = peer_budget(lanes);
             let Some((index, lane)) = lanes
                 .iter_mut()
                 .enumerate()
@@ -211,12 +259,16 @@ async fn restore(
             else {
                 break;
             };
-            work.pop_front();
+            work.start(piece);
             lane.busy = true;
             let source = lane.source.clone();
             pending.push(async move {
                 let before = Instant::now();
-                let limit = Duration::from_secs(30);
+                let limit = if matches!(source, Source::Origin(_)) {
+                    Duration::from_secs(30)
+                } else {
+                    budget
+                };
                 let result = timeout(limit, source.read(piece, stride)).await;
                 (index, piece, before.elapsed(), result)
             });
@@ -242,10 +294,16 @@ async fn restore(
         match result {
             Ok(Ok(data)) if valid(&data, piece) => {
                 commit(store, piece, &data)?;
+                work.finish(piece);
                 report
                     .first_verified_ms
                     .get_or_insert(start.elapsed().as_millis());
-                lane.ms = (lane.ms * 3 + elapsed.as_millis() as u64) / 4;
+                let ms = elapsed.as_millis() as u64;
+                lane.ms = if lane.bytes == 0 {
+                    ms
+                } else {
+                    (lane.ms * 3 + ms) / 4
+                };
                 lane.bytes += piece.wire_len;
                 if lane.locality == Locality::Origin {
                     report.origin_bytes += piece.wire_len;
@@ -256,7 +314,7 @@ async fn restore(
             Ok(Ok(data)) if data.is_empty() && lane.locality != Locality::Origin => {
                 unavailable.insert((index, piece.index));
                 report.reassigned += 1;
-                work.push_front(piece);
+                work.queue(piece);
             }
             failed => {
                 if matches!(failed,Ok(Ok(ref data)) if !data.is_empty() && data.len() as u64==piece.wire_len)
@@ -265,7 +323,7 @@ async fn restore(
                 }
                 report.reassigned += 1;
                 lane.failed = true;
-                work.push_front(piece);
+                work.queue(piece);
             }
         }
     }

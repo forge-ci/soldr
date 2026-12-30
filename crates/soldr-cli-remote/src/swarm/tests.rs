@@ -175,3 +175,36 @@ async fn unavailable_piece_does_not_consume_lease_or_disconnect_partial_seeder()
     task.abort();
     let _ = task.await;
 }
+
+#[test]
+fn sequential_window_prioritizes_earliest_gap_even_when_retries_arrive_out_of_order() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let (block, _) = make_block(&src, b"abcdefghijklmnop", 1);
+    let pieces = &block.manifest.chunks;
+    let mut work = Sequential::default();
+    for piece in pieces.iter().rev() {
+        work.queue(piece);
+    }
+    // The first piece stalls. Completing subsequent pieces never permits
+    // unbounded speculation past the first hole.
+    for expected in 0..8 {
+        let next = work.next().unwrap();
+        assert_eq!(next.index, expected);
+        work.start(next);
+        if expected > 2 {
+            work.finish(next);
+        }
+    }
+    assert!(work.next().is_none());
+    work.queue(&pieces[1]);
+    work.queue(&pieces[2]);
+    assert_eq!(work.next().unwrap().index, 1);
+    work.queue(&pieces[0]);
+    assert_eq!(work.next().unwrap().index, 0);
+    for piece in &pieces[..3] {
+        work.start(piece);
+        work.finish(piece);
+    }
+    assert_eq!(work.next().unwrap().index, 8);
+}
