@@ -286,6 +286,7 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "ci-pre",
         "python-tests",
         "signed-lint",
+        "signed-reused-lint",
         # soldr#5579 Phase 3B: Stage 1 sandboxed external-contributor PR attestation.
         "pr-attest",
         # Just-in-time Lint lease selector (SEC-002 requires id-token: write on

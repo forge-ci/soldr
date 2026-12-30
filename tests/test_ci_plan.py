@@ -384,6 +384,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "skip_attested_lint": True,
         "headless_ci_test": False,
         "run_signed_lint": False,
+        "run_signed_reused_lint": False,
         "run_full_e2e": False,
         "run_test_tier": False,
         "run_e2e_bootstrap": False,
@@ -1922,3 +1923,39 @@ def test_lint_routing_requires_hosted_work_and_eligible_policy(
     )
     assert plan.allow_lint_pool is (pool and not external and not attested)
     assert plan.run_lint_lease is (plan.allow_lint_pool and lease)
+
+
+def test_only_verified_main_push_reuses_lint_and_signs_its_receipts() -> None:
+    from dataclasses import replace
+
+    inp = replace(
+        _inp(mode="test", event="push", ref="refs/heads/main", tests_verified=True),
+        main_verified=True,
+        gate_reason=PLAN.GateReason.POST_MERGE,
+        lint_pool_eligible=True,
+        lint_lease_eligible=True,
+    )
+    plan = PLAN.compute_ci_plan(inp)
+    assert plan.skip_lint and plan.skip_attested_lint
+    assert not (plan.run_lint or plan.allow_lint_pool or plan.run_lint_lease)
+    assert plan.skip_python_job and plan.skip_sdist
+    assert plan.run_signed_reused_lint and not plan.run_signed_lint
+    lint_only = PLAN.compute_ci_plan(replace(inp, tests_verified=False))
+    assert (
+        lint_only.skip_lint
+        and not lint_only.skip_python_job
+        and not lint_only.skip_sdist
+    )
+    for change in (
+        {"main_verified": False},
+        {"ref": "refs/heads/staging"},
+        {"gate_reason": PLAN.GateReason.AUDIT},
+        {"gate_reason": PLAN.GateReason.OTHER},
+        {"event": PLAN.CiEventKind.SCHEDULE},
+        {"event": PLAN.CiEventKind.WORKFLOW_DISPATCH},
+        {"mode": PLAN.CiModeKind.FULL},
+        {"repo_private": True},
+    ):
+        fallback = PLAN.compute_ci_plan(replace(inp, **change))
+        assert fallback.run_lint and not fallback.skip_python_job
+        assert not fallback.run_signed_reused_lint
