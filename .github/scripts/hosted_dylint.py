@@ -11,8 +11,11 @@ from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
 
-import dylint_toolchain_channel
-from forge_env import (
+# The isolated CI interpreter (-I) omits the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+
+import dylint_toolchain_channel  # noqa: E402
+from forge_env import (  # noqa: E402
     DEFAULT_TARGET,
     CacheMode,
     GitHubEvent,
@@ -23,21 +26,27 @@ from forge_env import (
     stage_save_dylint_trees,
 )
 
-import soldr._env as _env
-from soldr._env import EnvKey
+import soldr._env as _env  # noqa: E402
+from soldr._env import EnvKey  # noqa: E402
 
 
-def can_publish(env: Mapping[str, str]) -> bool:
-    return (
+def parse_publication_permission(env: Mapping[str, str]) -> bool:
+    if (
         parse_github_event(env.get(EnvKey.GITHUB_EVENT_NAME.value, ""))
-        is GitHubEvent.PUSH
-        and env.get(EnvKey.GITHUB_REF.value) == "refs/heads/main"
-        and env.get(EnvKey.GITHUB_REPOSITORY.value) == "forge-ci/soldr"
-        and (
-            parse_cache_mode(env.get("FORGE_CACHE_MODE", "")),
-            parse_trust(env.get("FORGE_TRUST", "")),
-        )
-        in ((CacheMode.NODE, Trust.TRUSTED), (CacheMode.ACTIONS, Trust.HOSTED))
+        is not GitHubEvent.PUSH
+        or env.get(EnvKey.GITHUB_REF.value) != "refs/heads/main"
+        or env.get(EnvKey.GITHUB_REPOSITORY.value) != "forge-ci/soldr"
+    ):
+        return False
+    mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
+    trust = parse_trust(env.get("FORGE_TRUST", ""))
+    if mode is CacheMode.NODE:
+        # Node slots suppress routine uploads. Only fill a missing exact key.
+        return trust is Trust.TRUSTED
+    return (
+        mode is CacheMode.ACTIONS
+        and trust in (Trust.TRUSTED, Trust.HOSTED)
+        and _env.flag_value(env.get("FORGE_SAVE_TO_ACTIONS", ""))
     )
 
 
@@ -70,6 +79,21 @@ def prepare(workspace: Path, cache: Path) -> None:
     print(f"hosted Dylint: {lane} analysis={analysis.resolve()}")
 
 
+def _has_host_analysis(target: Path) -> bool:
+    # Cargo's build-dir layout pairs each output with a unit fingerprint.
+    for unit in target.glob("*/build/soldr-platform/*"):
+        metadata = unit / "out" / f"libsoldr_platform-{unit.name}.rmeta"
+        fingerprint = unit / "fingerprint/lib-soldr_platform"
+        if (
+            metadata.is_file()
+            and metadata.stat().st_size
+            and fingerprint.is_file()
+            and re.fullmatch(rb"[0-9a-f]{16}", fingerprint.read_bytes())
+        ):
+            return True
+    return False
+
+
 def stage(workspace: Path, cache: Path, channel: str) -> bool:
     """Require the host lane's active store and matching analysis, even on a warm node."""
     retained = _retained(workspace)
@@ -92,10 +116,7 @@ def stage(workspace: Path, cache: Path, channel: str) -> bool:
         or not library.is_file()
         or not library.stat().st_size
         or any(path.is_symlink() for path in analysis.rglob("*"))
-        or not any(
-            not p.is_symlink() and p.is_file() and p.stat().st_size
-            for p in (analysis / abi / DEFAULT_TARGET).rglob("libsoldr_platform*.rmeta")
-        )
+        or not _has_host_analysis(analysis / abi / DEFAULT_TARGET)
     ):
         return False
 
@@ -124,7 +145,7 @@ def main() -> None:
     action = Action(sys.argv[1])
     workspace = Path.cwd()
     cache = _env.get(EnvKey.SOLDR_CACHE_DIR)
-    eligible = can_publish(_env.snapshot())
+    eligible = parse_publication_permission(_env.snapshot())
     if action is Action.PREPARE:
         if eligible and cache:
             prepare(workspace, Path(cache))

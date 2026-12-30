@@ -702,7 +702,8 @@ jobs:
           path: |
             target/dylint/libraries
             target/dylint/target
-          key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
+          # PR_CACHE_TAG is empty on main and isolates any future PR writer.
+          key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}${{ env.PR_CACHE_TAG }}
 
       - name: Release forge environment
         if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}

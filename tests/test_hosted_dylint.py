@@ -42,15 +42,20 @@ ENV = {
 def test_refuse_untrusted_or_non_push(key: str, value: str) -> None:
     import hosted_dylint as subject
 
-    assert not subject.can_publish({**ENV, key: value})
+    assert not subject.parse_publication_permission({**ENV, key: value})
 
 
 def test_host_lane_survives_prune_and_stages_only_complete_pair(tmp_path: Path) -> None:
     import hosted_dylint as subject
 
-    assert subject.can_publish(ENV)
-    assert subject.can_publish(
-        {**ENV, "FORGE_TRUST": "hosted", "FORGE_CACHE_MODE": "actions"}
+    assert subject.parse_publication_permission(ENV)
+    actions = {**ENV, "FORGE_TRUST": "hosted", "FORGE_CACHE_MODE": "actions"}
+    assert not subject.parse_publication_permission(actions)
+    assert not subject.parse_publication_permission(
+        {**actions, "FORGE_SAVE_TO_ACTIONS": "0"}
+    )
+    assert subject.parse_publication_permission(
+        {**actions, "FORGE_SAVE_TO_ACTIONS": "1"}
     )
     root = tmp_path / "target/dylint"
     slot = tmp_path / "dylint-trees/target"
@@ -76,9 +81,15 @@ def test_host_lane_survives_prune_and_stages_only_complete_pair(tmp_path: Path) 
     (release / "unrelated.so").touch()
     assert not subject.stage(tmp_path, cache, CHANNEL)
     metadata = (
-        analysis.relative_to(lane / "dylint/target") / "libsoldr_platform-abc.rmeta"
+        analysis.relative_to(lane / "dylint/target")
+        / "build/soldr-platform/abc/out/libsoldr_platform-abc.rmeta"
     )
+    (slot / metadata).parent.mkdir(parents=True)
     (slot / metadata).write_bytes(b"analysis")
+    assert not subject.stage(tmp_path, cache, CHANNEL)
+    fingerprint = (slot / metadata).parents[1] / "fingerprint/lib-soldr_platform"
+    fingerprint.parent.mkdir()
+    fingerprint.write_text("0123456789abcdef")
     assert not subject.stage(tmp_path, cache, "nightly-2000-01-01")
     assert not subject.stage(tmp_path, tmp_path / "wrong", CHANNEL)
     (slot / "escape").symlink_to(tmp_path)
@@ -99,7 +110,8 @@ def test_main_lint_rechecks_exact_key_after_success() -> None:
     assert lint.index("--just-rust") < lint.index("id: freshness_dylint_trees")
     assert "lookup-only: true" in lint
     keys = [line for line in lint.splitlines() if "key: dylint-foundation-" in line]
-    assert len(keys) == 3 and len(set(keys)) == 1
+    assert len(keys) == 3
+    assert keys[0] == keys[1] == keys[2].removesuffix("${{ env.PR_CACHE_TAG }}")
     assert "steps.freshness_dylint_trees.outcome == 'success'" in lint
     assert "steps.host_dylint.outputs.publish_dylint == 'true'" in lint
     assert "steps.dylint_trees.outputs.cache-hit != 'true'" in lint
