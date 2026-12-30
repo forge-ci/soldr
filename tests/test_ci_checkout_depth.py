@@ -191,7 +191,9 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
         == "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
     )
     body = str(prep.get("run") or "")
-    assert "python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py prefetch" in body
+    assert (
+        "python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py prefetch" in body
+    )
     assert "python3 .github/scripts/prefetch_proof_blobs.py prefetch" in body
     assert "--base-sha" in body
     assert "--head-sha" in body

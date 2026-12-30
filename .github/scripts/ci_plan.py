@@ -106,6 +106,35 @@ class AttestationVerdict(Enum):
     NONE = ""
 
 
+class GateReason(Enum):
+    NOT_APPLICABLE = ""
+    TRUSTED = "trusted"
+    SURFACE_CHANGED = "surface-changed"
+    AUDIT = "audit-sample"
+    UNREADABLE = "queue-unreadable"
+    OTHER = "other"
+
+
+class DecisionReason(Enum):
+    EXACT_PROOF = "verified-writer-proof"
+    GATE = "trusted-local-gate"
+    PYTHON_PROOF = "verified-pytest-and-sdist"
+    NEED_PROOF = "missing-or-invalid-proof"
+    FULL = "full-validation"
+    POLICY = "event-policy"
+    DOCS = "docs-only"
+    INACTIVE = "closed-or-draft"
+    RUNTIME = "queue-requires-runtime-tests"
+
+
+@dataclass(frozen=True)
+class DecisionReasons:
+    gate: GateReason
+    lint: DecisionReason
+    python: DecisionReason
+    linux_queue: DecisionReason
+
+
 class PrEventAction(Enum):
     CLOSED = "closed"
     LABELED = "labeled"
@@ -470,6 +499,7 @@ class CiPlanInput:
     gate_skip_lint: bool
     docs_only: bool
     tests_verified: bool = False
+    gate_reason: GateReason = GateReason.NOT_APPLICABLE
     lint_pool_eligible: bool = False
     lint_lease_eligible: bool = False
     rust_changed: bool = True
@@ -488,6 +518,7 @@ class CiPlanInput:
 
 @dataclass(frozen=True)
 class CiPlan:
+    reasons: DecisionReasons
     draft_skip: bool
     docs_only: bool
     skip_lint: bool
@@ -1083,6 +1114,36 @@ def _queue_lint_proven(inp: CiPlanInput) -> bool:
     )
 
 
+def _decision_reasons(
+    inp: CiPlanInput, *, inactive: bool, skip_lint: bool, skip_python: bool, docs: bool
+) -> DecisionReasons:
+    if inactive:
+        lint = python = DecisionReason.INACTIVE
+    elif inp.mode is CiModeKind.FULL:
+        lint = python = DecisionReason.FULL
+    elif inp.event not in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
+        lint = python = DecisionReason.POLICY
+    else:
+        lint = DecisionReason.DOCS if docs else DecisionReason.NEED_PROOF
+        if skip_lint:
+            lint = (
+                DecisionReason.EXACT_PROOF
+                if inp.owner_verdict is AttestationVerdict.VERIFIED
+                else DecisionReason.GATE
+            )
+        python = (
+            DecisionReason.PYTHON_PROOF if skip_python else DecisionReason.NEED_PROOF
+        )
+    return DecisionReasons(
+        gate=inp.gate_reason,
+        lint=lint,
+        python=python,
+        linux_queue=DecisionReason.RUNTIME
+        if inp.event is CiEventKind.MERGE_GROUP
+        else DecisionReason.POLICY,
+    )
+
+
 def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     """Compute mutually-exclusive, flat CI lane decisions."""
     is_closed = (
@@ -1261,6 +1322,13 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         rust_lint_scope = RustLintScope.FULL_CROSS
 
     return CiPlan(
+        reasons=_decision_reasons(
+            inp,
+            inactive=is_closed or draft_skip,
+            skip_lint=skip_lint,
+            skip_python=skip_python_job,
+            docs=run_lint_docs,
+        ),
         draft_skip=draft_skip,
         docs_only=inp.docs_only,
         skip_lint=skip_lint,
@@ -1579,6 +1647,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
     parser.add_argument("--tests-verified", default="false")
+    parser.add_argument("--gate-reason", default="")
     parser.add_argument("--lint-pool-eligible", default="false")
     parser.add_argument("--lint-lease-eligible", default="false")
     parser.add_argument("--gate-skip-lint", default="false")
@@ -1712,6 +1781,10 @@ def main(argv: list[str] | None = None) -> int:
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
             tests_verified=parse_bool(args.tests_verified),
+            gate_reason=next(
+                (reason for reason in GateReason if reason.value == args.gate_reason),
+                GateReason.OTHER,
+            ),
             lint_pool_eligible=parse_bool(args.lint_pool_eligible),
             lint_lease_eligible=parse_bool(args.lint_lease_eligible),
             docs_only=docs_only,
