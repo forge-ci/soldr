@@ -718,8 +718,9 @@ fn dropping_dispatch_without_finish_still_waits_for_workers() {
 
     let dest = tmp.path().join("nested").join("payload.bin");
     {
-        let dispatch = ExtractDispatch::start(2, Arc::clone(&err_slot), Arc::clone(&counter), None)
-            .expect("start extract dispatch");
+        let dispatch =
+            ExtractDispatch::start(2, Arc::clone(&err_slot), Arc::clone(&counter), None, None)
+                .expect("start extract dispatch");
         dispatch
             .send(ExtractJob {
                 dest: dest.clone(),

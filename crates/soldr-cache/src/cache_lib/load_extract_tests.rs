@@ -186,33 +186,34 @@ fn straggler_worker_does_not_deadlock_load_shutdown() {
     })
     .unwrap();
 
-    // Synchronize the two extraction workers deterministically via channels:
-    // park `straggler.bin` until `fast.bin` has been extracted, then release
-    // the straggler and verify `load()` joins both monotonically without
-    // losing quorum (soldr#4767, soldr#5668).
-    let (fast_done_tx, fast_done_rx) = mpsc::channel::<()>();
-    let (straggler_entered_tx, straggler_entered_rx) = mpsc::channel::<()>();
+    // Park whichever worker publishes first, regardless of archive order.
+    // The #3098 staged-file hook holds the process-wide spawn/write lock:
+    // waiting there would prevent the sibling from ever opening its file.
+    let (fast_done_tx, fast_done_rx) = mpsc::channel();
+    let (straggler_entered_tx, straggler_entered_rx) = mpsc::channel();
     let (straggler_release_tx, straggler_release_rx) = mpsc::channel::<()>();
     let straggler_release_rx = std::sync::Mutex::new(straggler_release_rx);
-    *extract_test_hooks::HOOK.lock() = Some(std::sync::Arc::new(move |staged: &Path| {
-        let name = staged.to_string_lossy();
-        if name.contains("fast.bin") {
-            let _ = fast_done_tx.send(());
-        } else if name.contains("straggler.bin") {
-            let _ = straggler_entered_tx.send(());
-            let _ = straggler_release_rx
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let after_extract: extract_test_hooks::Hook = Arc::new(move |_| {
+        let worker = std::thread::current().id();
+        if first.swap(false, Ordering::Relaxed) {
+            straggler_entered_tx.send(worker).unwrap();
+            straggler_release_rx
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .recv_timeout(Duration::from_secs(30));
+                .recv_timeout(Duration::from_secs(30))
+                .expect("first worker must remain parked until the sibling finishes");
+        } else {
+            fast_done_tx.send(worker).unwrap();
         }
-    }));
+    });
 
     let (done_tx, done_rx) = mpsc::channel();
     let archive_clone = archive.clone();
     let restore_clone = restore.clone();
     let ws_clone = ws.clone();
     let loader = std::thread::spawn(move || {
-        let res = load(&LoadOptions {
+        let opts = LoadOptions {
             archive: &archive_clone,
             cache_dir: Some(&restore_clone),
             workspace: Some(&ws_clone),
@@ -220,25 +221,25 @@ fn straggler_worker_does_not_deadlock_load_shutdown() {
             mtimes_only: false,
             profile_extract: false,
             auto_defender_exclude: false,
-        });
-        let _ = done_tx.send(res);
+        };
+        let _ = done_tx.send(load_inner(&opts, None, Some(&after_extract)));
     });
 
-    straggler_entered_rx
+    let parked = straggler_entered_rx
         .recv_timeout(Duration::from_secs(30))
         .expect("straggler worker must reach its hook");
-    fast_done_rx
+    let sibling = fast_done_rx
         .recv_timeout(Duration::from_secs(30))
         .expect("fast sibling worker must finish while straggler is parked");
-    let _ = straggler_release_tx.send(());
+    assert_ne!(parked, sibling);
+    straggler_release_tx.send(()).unwrap();
 
     let outcome = done_rx.recv_timeout(Duration::from_secs(30));
-    *extract_test_hooks::HOOK.lock() = None;
 
     let report = outcome
         .expect("soldr#4767 deadlock: load() hung past 30s after straggler worker finished")
         .expect("load() must succeed");
-    let _ = loader.join();
+    loader.join().unwrap();
     assert_eq!(report.cache_files_restored, 2);
     assert_eq!(report.source_files_in_manifest, 2);
     assert_eq!(
@@ -290,7 +291,7 @@ fn single_thread_load_with_workspace_replay_and_backpressure_completes() {
     })
     .unwrap();
 
-    let report = load(&LoadOptions {
+    let opts = LoadOptions {
         archive: &archive,
         cache_dir: Some(&restore),
         workspace: Some(&ws),
@@ -298,8 +299,9 @@ fn single_thread_load_with_workspace_replay_and_backpressure_completes() {
         mtimes_only: false,
         profile_extract: false,
         auto_defender_exclude: false,
-    })
-    .expect("single-thread load with workspace replay must succeed");
+    };
+    let report = load_inner(&opts, None, None)
+        .expect("single-thread load with workspace replay must succeed");
     assert_eq!(report.cache_files_restored, 80);
     assert_eq!(report.source_files_in_manifest, 16);
 }
