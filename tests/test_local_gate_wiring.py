@@ -1024,3 +1024,17 @@ def test_fleet_evidence_dumps_are_not_tracked(tmp_path: Path) -> None:
             check=True,
         )
     assert listing.read_text(encoding="utf-8").strip() == ""
+
+
+def test_python_gate_runs_published_pyzest_without_xdist() -> None:
+    suite = next(check for check in GATE.checks() if check.name == "Python tests")
+    assert "pyzest==0.2.3" in suite.argv
+    assert suite.argv[suite.argv.index("-m") + 1] == "pyzest"
+    assert not {"pytest-xdist", "--maxprocesses", "--dist"}.intersection(suite.argv)
+    assert {"tests/", ".github/scripts/"}.issubset(suite.argv)
+
+
+def test_python_workers_respect_single_core_and_ceiling() -> None:
+    assert GATE.python_workers(1) == 1
+    assert GATE.python_workers(8) == 8
+    assert GATE.python_workers(128) == 16

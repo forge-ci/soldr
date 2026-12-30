@@ -62,10 +62,11 @@ fn build_python_suite_command(
                     _ => (false, rest),
                 };
                 if let Some((runner, tail)) = rest.split_first() {
-                    if runner == "pytest" {
+                    if let Some(runner) = PythonModule::test_runner(runner) {
                         return Ok(
                             UvTool::new(UvOptions::new(resolved).with_cwd(workspace_root))
-                                .plan_command(UvRequest::RunPytest {
+                                .plan_command(UvRequest::RunPythonSuite {
+                                    runner,
                                     python: None,
                                     no_project,
                                     forwarded_args: tail,
@@ -80,14 +81,11 @@ fn build_python_suite_command(
         if let Some((flag, rest)) = args.split_first() {
             if flag == "-m" {
                 if let Some((module, tail)) = rest.split_first() {
-                    if module == "pytest" {
+                    if let Some(module) = PythonModule::test_runner(module) {
                         return Ok(PythonTool::new(
                             PythonOptions::new(resolved.as_os_str()).with_cwd(workspace_root),
                         )
-                        .plan_command(PythonRequest::RunModule {
-                            module: PythonModule::Pytest,
-                            args: tail,
-                        }));
+                        .plan_command(PythonRequest::RunModule { module, args: tail }));
                     }
                 }
             }
@@ -147,24 +145,25 @@ mod tests {
 
     #[test]
     fn uv_pytest_and_python_m_pytest_route_through_typed_manifests() {
-        let uv_args: Vec<String> = ["run", "--no-project", "pytest", "-q"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let uv_cmd = build_python_suite_command(Path::new("/usr/bin/uv"), &uv_args, Path::new("."))
-            .expect("uv pytest command");
-        assert!(uv_cmd
-            .get_args()
-            .eq(["run", "--no-project", "pytest", "-q"]));
+        for runner in ["pyzest", "pytest"] {
+            let uv_args: Vec<String> = ["run", "--no-project", runner, "-q"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let uv_cmd =
+                build_python_suite_command(Path::new("/usr/bin/uv"), &uv_args, Path::new("."))
+                    .expect("uv pytest command");
+            assert!(uv_cmd.get_args().eq(["run", "--no-project", runner, "-q"]));
 
-        let py_args: Vec<String> = ["-m", "pytest", "-k", "smoke"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let py_cmd =
-            build_python_suite_command(Path::new("/usr/bin/python3"), &py_args, Path::new("."))
-                .expect("python -m pytest command");
-        assert!(py_cmd.get_args().eq(["-m", "pytest", "-k", "smoke"]));
+            let py_args: Vec<String> = ["-m", runner, "-k", "smoke"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let py_cmd =
+                build_python_suite_command(Path::new("/usr/bin/python3"), &py_args, Path::new("."))
+                    .expect("python -m pytest command");
+            assert!(py_cmd.get_args().eq(["-m", runner, "-k", "smoke"]));
+        }
 
         let custom_args: Vec<String> = ["-k", "fast"].into_iter().map(str::to_owned).collect();
         let custom_cmd = build_python_suite_command(

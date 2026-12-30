@@ -218,3 +218,4 @@ act-run-*.log
 
 # Isolated setup action smoke compiler store
 /.soldr-dogfood/
+.rustest_cache/

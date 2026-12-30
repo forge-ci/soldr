@@ -10,7 +10,15 @@ use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
 use zccache::fingerprint::{walk_files, CacheDecision, TwoLayerCache};
 
-const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".venv", "node_modules"];
+const EXCLUDED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    ".venv",
+    "node_modules",
+    ".rustest_cache",
+    ".pytest_cache",
+    "__pycache__",
+];
 
 /// Build-affecting environment variables folded into the fingerprint key.
 const KEY_ENV_VARS: &[EnvKey] = &[
@@ -173,6 +181,10 @@ mod tests {
 
         // Writes inside target/ are excluded -> still Skip.
         std::fs::write(workspace.join("target/scratch.o"), "ignored").unwrap();
+        for dir in [".rustest_cache", ".pytest_cache", "__pycache__"] {
+            std::fs::create_dir_all(workspace.join(dir)).unwrap();
+            std::fs::write(workspace.join(dir).join("generated"), "ignored").unwrap();
+        }
         assert!(matches!(
             check_with_cache_file(&workspace, &cache_file, false).unwrap(),
             FingerprintCheck::Skip

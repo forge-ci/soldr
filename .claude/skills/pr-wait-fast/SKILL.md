@@ -76,7 +76,7 @@ uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr> [--c
      ```
    - Focused Python test file (always name explicit `.py` file(s)):
      ```bash
-     uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_<name>.py -q
+     uv run --no-project --python 3.13 --with pyzest==0.2.3 --with pyyaml python -m pyzest tests/test_<name>.py -q
      ```
 4. Publish the fix via `./push` (or `./push --pipeline-fix` if fixing a red
    pipeline) and run this skill again.

@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           bash --version | head -1
-          uv run --no-project --python 3.13 --with pytest python -m pytest \
+          uv run --no-project --python 3.13 --with pyzest==0.2.3 python -m pyzest \
             tests/test_install_sh_smoke.py -q
 
       - name: Verify setup-soldr pin matches dev

@@ -59,7 +59,7 @@ soldr test  # Prescribed host-validation DAG (Clippy + Nextest + Dylint + doctes
 soldr test -p soldr-cli -- guards  # Scoped Rust guard tests
 soldr lint --check --cross-dylint  # Run Rust, Python and CI policy on the host for all declared platforms
 ./lint  # zccache fp cached soldr lint (default: python --check; pass rust|all for Rust)
-uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py -k name  # Named Python test
+uv run --no-project --python 3.13 --with pyzest==0.2.3 --with pyyaml python -m pyzest tests/test_x.py -k name  # Named Python test
 ./push  # Lint, prooft-attest, push --force-with-lease, open/reuse PR
 ```
 
