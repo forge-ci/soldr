@@ -83,11 +83,13 @@ pub fn analyze(root: &Path) -> CiLintReport {
         .filter_map(|path| scan::scan_file(root, path))
         .collect();
     let mut findings = analyze_with_rules(&files, registry::rules(Some(root))).findings;
-    let extra: Vec<_> = scan::managed_launchers(root)
+    let mut extra: Vec<_> = scan::managed_launchers(root)
         .iter()
         .filter(|path| paths.binary_search(path).is_err())
         .filter_map(|path| scan::scan_file(root, path))
         .collect();
+    let configs = managed::local_configs(root, files.iter().chain(&extra));
+    extra.extend(configs);
     findings.extend(analyze_with_rules(&extra, vec![Box::new(managed::ManagedDefaults)]).findings);
     sorted_report(findings)
 }

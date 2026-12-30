@@ -304,3 +304,96 @@ fn managed_locations_5939() {
         assert_eq!(hits,lines,"{text}");
     }
 }
+
+const COMMAND_BOUNDARIES: &[(&str,&str,bool)] = &[
+    ("ci/check.sh", "printf 'SOLDR_NATIVE_CACHE=%d\\n' 0 >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "printf 'RUST_TEST_THREADS=%d\\n' 1 >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "printf 'NEXTEST_TEST_THREADS=%d\\n' 4 >> \"$GITHUB_ENV\" ", false),
+    ("ci/check.sh", "printf 'SOLDR_NATIVE_CACHE=%d\\n' 1 >> \"$GITHUB_ENV\" ", false),
+    ("ci/check.sh", "bash <<< 'soldr cargo build -j2'", true),
+    ("ci/check.sh", "cat <<< 'SOLDR_NATIVE_CACHE=0' >> \"$GITHUB_ENV\" ", true),
+    ("ci/check.sh", "cat <<< 'SOLDR_NATIVE_CACHE=0'", false),
+    ("ci/check.sh", "soldr cargo test -- --test-threads=1 <<< 'data'", true),
+    ("ci/check.sh", "soldr cargo build --target $(host_triple) --jobs 2", true),
+    ("ci/check.sh", "echo $(soldr cargo build --jobs 2)", true),
+    ("ci/check.sh", "soldr ci-test -- shared --nocapture", false),
+    ("ci/check.sh", "soldr cargo nextest run --no-tests warn --test-threads 1", true),
+    ("ci/check.sh", "soldr test -- shared --nocapture", false),
+    ("ci/check.sh", "soldr test -- --nocapture", true),
+    ("ci/run.py", "opts={\"SOLDR_JOBS\":\"2\"}\n_env.child_env(base=opts)", true),
+    ("ci/run.py", "await asyncio.create_subprocess_exec(\"soldr\",\"cargo\",\"nextest\",\"run\",\"--test-threads=1\",cwd=root)", true),
+    ("ci/run.py", "subprocess.run([\"bash\",\"-lc\",\"echo hi\\nsoldr build -j1\"])", true),
+    ("ci/run.py", "values: dict[EnvKey, str] = {\n    EnvKey.CARGO_BUILD_JOBS: \"2\",\n    EnvKey.SOLDR_JOBS: \"2\",\n}\nenv = _env.child_env(base, values=values)", true),
+    ("ci/run.py", "values = {EnvKey.SOLDR_JOBS:\"2\"}\nprint(values)", false),
+    ("ci/run.py", "values = {EnvKey.SOLDR_JOBS:\"2\"}\nreport(values=values)", false),
+    ("ci/run.py", "opts = {EnvKey.SOLDR_JOBS:str(n)}\n_env.child_env(base, remove=(key,), values=opts)", true),
+    ("ci/run.py", "subprocess.run([\"soldr\",\"cargo\",\"build\",\"--config\",\"build.jobs = 2\"])", true),
+    ("ci/run.py", "subprocess.run(['soldr','cargo','build','--config','build.rustflags = [\"-Zthreads=1\"]'])", true),
+    ("ci/run.py", "subprocess.run(['soldr','cargo','build','--config','build.rustc-wrapper = \"\"'])", true),
+    ("ci/run.py", "subprocess.run([\"soldr\",\"cargo\",\"build\",\"--config\",f\"build.jobs = {n}\"])", true),
+    ("ci/run.py", "subprocess.run([\"soldr\",\"cargo\",\"build\",\"--config\",\"build.target-dir = '--jobs 2'\"])", false),
+    ("ci/run.py", "subprocess.run([\"soldr\",\"cargo\",\"nextest\",\"run\",\"--filterset\",\"test(foo) | test(bar)\",\"--test-threads=1\"])", false),
+    ("ci/run.py", "subprocess.run([\"bash\",\"-lc\",\"(soldr cargo build -j2)\"])", true),
+    ("ci/run.py", "subprocess.run([\"soldr\",\"cargo\",\"test\",\">/dev/null\",\"--\",\"--test-threads=1\"])", false),
+    ("ci/check.sh", "soldr cargo test -- --test-threads=1 >/dev/null", true),
+    ("ci/check.sh", "(soldr cargo nextest run --no-fail-fast --test-threads 1 2>&1) | tee log", true),
+    ("ci/check.sh", "soldr cargo nextest run --no-fail-fast shared --test-threads=1", false),
+    ("ci/check.sh", "soldr cargo nextest run --no-fail-fast --test-threads=1", true),
+    ("ci/check.sh", "soldr cargo test shared -- --test-threads=1 > log 2>&1", false),
+    ("ci/check.sh", "soldr cargo test -- --test-threads=1>log", true),
+    ("ci/check.sh", "echo \"SOLDR_NATIVE_CACHE=0\">>\"$GITHUB_ENV\"", true),
+    ("ci/check.sh", "printf \"RUST_TEST_THREADS=1\\n\">>\"${GITHUB_ENV}\"", true),
+    ("ci/check.sh", "echo \"SOLDR_NATIVE_CACHE=0\">>\"$GITHUB_OUTPUT\"", false),
+    ("ci/check.sh", "(env -u CARGO_BUILD_JOBS soldr cargo build --jobs \"$N\")", true),
+    ("ci/check.sh", "{ soldr cargo test -- --test-threads=1 >out; }", true),
+    ("ci/check.sh", "soldr test -- --no-capture", true),
+    ("ci/check.sh", "soldr test -- --no-fail-fast shared --test-threads=1", false),
+    ("ci/check.sh", "soldr cargo test -- --nocapture", false),
+    (".cargo/config.toml", "[alias]\nserial = [\"test\", \"--\", \"--test-threads=1\"]", true),
+    (".cargo/config.toml", "[alias]\nslow = ['build', '--config', 'build.jobs = 1']", true),
+    (".cargo/config.toml", "[alias]\nlocal = \"nextest run --no-fail-fast shared --test-threads=1\"", false),
+    (".github/workflows/check.yml", "steps:\n  - run: >-\n      soldr cargo build\n      -j 2", true),
+    (".github/workflows/check.yml", "steps:\n  - run: >\n      soldr build\n      --no-cache", true),
+    (".github/workflows/check.yml", "steps:\n  - run: >+\n      soldr rustc -Zunstable-options\n      --jobs-frontend=2 --print cfg", true),
+    (".github/workflows/check.yml", "steps:\n  - run: >-\n      soldr cargo build\n\n      docker build --no-cache .", false),
+    (".github/workflows/check.yml", "steps:\n  - run: >-\n      echo begin\n\n      soldr cargo build\n      --jobs ${{ matrix.n }}", true),
+    (".github/workflows/check.yml", "steps:\n  - run: |\n      soldr cargo build\n      docker build --no-cache .", false),
+    (".github/workflows/check.yml", "steps:\n  - run: >-\n      soldr cargo build\n        docker build --no-cache .", false),
+    (".github/workflows/check.yml", "env:\n  SOLDR_NATIVE_CACHE: ${{ matrix.apple && '0' || '1' }}", true),
+    (".github/workflows/check.yml", "env:\n  CARGO_BUILD_JOBS: ${{ matrix.n && '1' || '4' }}", true),
+    (".github/workflows/check.yml", "env:\n  SOLDR_CACHE_ENABLED: ${{ matrix.n && '1' || 'off' }}", true),
+];
+
+#[test]
+fn managed_command_boundaries_5939() {
+    let failures: Vec<_> = COMMAND_BOUNDARIES
+        .iter()
+        .filter(|(path, text, deny)| rejects(path, text) != *deny)
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn managed_local_config_5939() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("team.toml"), "[build]\njobs = 2\n").unwrap();
+    for (cmd, want) in [
+        ("echo soldr cargo build --config team.toml", false),
+        ("soldr cargo run -- --config team.toml", false),
+        ("soldr cargo build --config ./team.toml", true),
+        ("soldr cargo --config=team.toml build", true),
+    ] {
+        std::fs::write(root.join("lint"), cmd).unwrap();
+        assert_eq!(
+            analyze(root)
+                .findings
+                .iter()
+                .any(|hit| hit.file == "team.toml"
+                    && hit.line == 2
+                    && hit.rule == "managed-build-defaults"),
+            want,
+            "{cmd}"
+        );
+    }
+}

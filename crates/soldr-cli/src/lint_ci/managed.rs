@@ -1,10 +1,11 @@
 //! Keep consumer entrypoints on Soldr's managed compiler and test defaults (#5939).
-use super::canonical_tokens::words;
+use super::canonical_tokens::{shell_words, Word};
 use super::model::{Finding, Severity};
 use super::registry::CiRule;
 use super::scan::ScannedFile;
 use soldr_core::core::env::EnvKey;
 use soldr_core::core::env_flag::{flag_value, is_off_value};
+use soldr_core::core::NormalizedPath;
 
 pub(super) struct ManagedDefaults;
 
@@ -103,6 +104,11 @@ fn cache_off(value: &str) -> bool {
 
 fn github_printf(args: &[&str]) -> Option<Override> {
     let (format, values) = args.split_first()?;
+    // Literal decimal and string conversions both consume one argument.
+    let format = format
+        .replace("%d", "%s")
+        .replace("%i", "%s")
+        .replace("%u", "%s");
     let mut values = values.iter().take_while(|v| !v.starts_with('>')).peekable();
     let mut rendered = String::new();
     loop {
@@ -127,7 +133,10 @@ fn github_printf(args: &[&str]) -> Option<Override> {
 }
 
 fn test_scope(args: &[&str]) -> bool {
-    let Some(mut at) = args.iter().position(|s| matches!(*s, "nextest" | "test")) else {
+    let Some(mut at) = args
+        .iter()
+        .position(|s| matches!(*s, "nextest" | "test" | "ci-test"))
+    else {
         return false;
     };
     at += 1;
@@ -151,6 +160,15 @@ fn test_scope(args: &[&str]) -> bool {
         } else if matches!(
             key,
             "--" | "--exact"
+                | "--no-fail-fast"
+                | "--fail-fast"
+                | "--no-run"
+                | "--frozen"
+                | "--offline"
+                | "--no-default-features"
+                | "--benches"
+                | "--bins"
+                | "--examples"
                 | "--no-capture"
                 | "--nocapture"
                 | "--release"
@@ -179,11 +197,24 @@ fn test_scope(args: &[&str]) -> bool {
 }
 
 fn command(args: &[&str]) -> Option<Override> {
+    invocation(args, false)
+}
+
+fn soldr_test(args: &[&str]) -> bool {
+    args.windows(2).any(|w| {
+        matches!(
+            w[0].rsplit('/').next(),
+            Some("soldr" | "$SOLDR" | "soldr.exe")
+        ) && matches!(w[1], "test" | "ci-test")
+    })
+}
+
+fn invocation(args: &[&str], github_env: bool) -> Option<Override> {
     let head = *args.first()?;
     if matches!(
         head,
         "echo" | "printf" | "print" | "grep" | "rg" | "git" | "unset"
-    ) && !args.iter().any(|a| a.contains("GITHUB_ENV"))
+    ) && !github_env
     {
         return None;
     }
@@ -192,7 +223,7 @@ fn command(args: &[&str]) -> Option<Override> {
             .get(1)
             .is_some_and(|s| matches!(*s, "-c" | "-lc" | "-Command"))
     {
-        return shell(args.get(2)?);
+        return args.get(2)?.replace("\\\n", " ").lines().find_map(shell);
     }
     if head == "printf" {
         return github_printf(&args[1..]);
@@ -203,7 +234,7 @@ fn command(args: &[&str]) -> Option<Override> {
         }
     }
     let mut compiler = false;
-    let mut nextest = false;
+    let mut nextest = soldr_test(args);
     let mut cargo_run = false;
     let mut serial = false;
 
@@ -283,10 +314,69 @@ fn shell(text: &str) -> Option<Override> {
         .trim_start_matches(['@', '+', '-'])
         .replace("$(SOLDR)", "soldr")
         .replace("$(CARGO)", "cargo");
-    let tokens = words(&text);
-    let args: Vec<_> = tokens.iter().map(|w| w.value.as_str()).collect();
-    args.split(|s| matches!(*s, ";" | "&" | "|" | ")"))
-        .find_map(command)
+    // A command substitution is a nested command, not an argv boundary
+    // for the outer process. Keep its dollar token as an opaque argument.
+    let mut outer = Vec::new();
+    let mut current: Vec<Word> = Vec::new();
+    for word in shell_words(&text) {
+        if !word.quoted
+            && word.value == "("
+            && current.last().is_some_and(|w| w.value.ends_with('$'))
+        {
+            outer.push(std::mem::take(&mut current));
+        } else if !word.quoted
+            && matches!(word.value.as_str(), ";" | "&" | "|" | "(" | ")" | "{" | "}")
+        {
+            if let Some(hit) = shell_invocation(&current) {
+                return Some(hit);
+            }
+            current.clear();
+            if word.value == ")" {
+                if let Some(parent) = outer.pop() {
+                    current = parent;
+                }
+            }
+        } else {
+            current.push(word);
+        }
+    }
+    shell_invocation(&current)
+}
+
+fn shell_invocation(tokens: &[Word]) -> Option<Override> {
+    let mut args = Vec::new();
+    let mut github_env = false;
+    let mut here = None;
+    let mut words = tokens.iter();
+    while let Some(word) = words.next() {
+        if !word.quoted && word.value.starts_with(['<', '>', '&']) {
+            if let Some(dest) = words.next() {
+                if word.value == "<<<" {
+                    here = Some(dest.value.as_str());
+                }
+                github_env |= word.value.contains('>')
+                    && matches!(
+                        dest.value.as_str(),
+                        "$GITHUB_ENV" | "${GITHUB_ENV}" | "$env:GITHUB_ENV"
+                    );
+            }
+        } else {
+            args.push(word.value.as_str());
+        }
+    }
+    if let Some(input) = here {
+        match args.first().copied() {
+            Some("bash" | "sh" | "zsh") => return input.lines().find_map(shell),
+            Some("cat") if github_env => {
+                return input.lines().find_map(|line| {
+                    let (key, value) = line.split_once('=')?;
+                    assignment(key, value)
+                })
+            }
+            _ => {}
+        }
+    }
+    invocation(&args, github_env)
 }
 
 fn yaml_env(text: &str) -> Option<Override> {
@@ -325,7 +415,16 @@ fn config_value(section: &str, key: &str, item: &toml_edit::Item) -> Option<Over
             frontend(&text).then_some(Override::Frontend)
         }
         ("env", _) => assignment(key, &text),
-        ("alias", _) => shell(&format!("cargo {text}")),
+        ("alias", _) => {
+            if let Some(array) = value.as_array() {
+                let args: Vec<_> = std::iter::once("cargo")
+                    .chain(array.iter().filter_map(toml_edit::Value::as_str))
+                    .collect();
+                command(&args)
+            } else {
+                shell(&format!("cargo {text}"))
+            }
+        }
         ("profile", "test-threads") if value.as_integer() == Some(1) => Some(Override::Serial),
         _ => None,
     }
@@ -544,11 +643,98 @@ impl CiRule for ManagedDefaults {
                 }
             }
             for line in &file.python_commands {
-                if let Some(hit) = shell(&line.original) {
+                let hit = match &line.argv {
+                    Some(argv) => command(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+                    None => shell(&line.original),
+                };
+                if let Some(hit) = hit {
                     report(line.line, hit);
                 }
             }
         }
         findings
+    }
+}
+
+/// Scan literal Cargo configuration paths relative to the consumer checkout.
+/// Do not follow dynamic paths, external symlinks or application arguments.
+pub(super) fn local_configs<'a>(
+    root: &std::path::Path,
+    files: impl Iterator<Item = &'a ScannedFile>,
+) -> Vec<ScannedFile> {
+    let Ok(root) = NormalizedPath::try_canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    for file in files {
+        let lines = if file.python {
+            &file.python_commands
+        } else {
+            &file.lines
+        };
+        for line in lines {
+            if !line.is_command || line.is_comment || !line.original.contains("--config") {
+                continue;
+            }
+            if let Some(argv) = &line.argv {
+                config_paths(argv.iter().map(String::as_str), &mut paths);
+            } else {
+                let tokens = shell_words(&line.original);
+                for group in tokens
+                    .split(|w| !w.quoted && matches!(w.value.as_str(), ";" | "|" | "&" | "(" | ")"))
+                {
+                    config_paths(group.iter().map(|w| w.value.as_str()), &mut paths);
+                }
+            }
+        }
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let path = NormalizedPath::try_canonicalize(root.join(path)).ok()?;
+            let relative = path
+                .strip_prefix(&root)
+                .ok()?
+                .as_path()
+                .to_str()?
+                .replace('\\', "/");
+            if matches!(
+                relative.as_str(),
+                ".cargo/config.toml" | ".cargo/config" | ".config/nextest.toml"
+            ) || !path.as_path().is_file()
+            {
+                return None;
+            }
+            let source = std::fs::read_to_string(path).ok()?;
+            let mut file = super::scan::scan_text(relative, &source);
+            file.config_source = Some(source);
+            Some(file)
+        })
+        .collect()
+}
+
+fn config_paths<'a>(
+    mut words: impl Iterator<Item = &'a str>,
+    paths: &mut std::collections::BTreeSet<String>,
+) {
+    for word in words.by_ref() {
+        match word.rsplit(['/', '\\']).next() {
+            Some("echo" | "printf" | "git" | "grep" | "rg") => return,
+            Some("soldr" | "cargo" | "soldr.exe" | "cargo.exe" | "$SOLDR" | "$CARGO") => break,
+            _ => {}
+        }
+    }
+    while let Some(arg) = words.next() {
+        if arg == "--" {
+            break;
+        }
+        let value = if arg == "--config" {
+            words.next()
+        } else {
+            arg.strip_prefix("--config=")
+        };
+        if let Some(path) = value.filter(|p| !p.is_empty() && !p.contains(['=', '$'])) {
+            paths.insert(path.to_owned());
+        }
     }
 }

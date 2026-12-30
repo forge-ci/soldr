@@ -53,6 +53,7 @@ pub struct LogicalLine {
     /// keys such as `name:`, `key:`, or `description:`). For shell/Python/
     /// PowerShell helper scripts every non-comment line is a command.
     pub is_command: bool,
+    pub argv: Option<Vec<String>>,
 }
 
 /// A scanned CI surface file with everything the rules need.
@@ -312,16 +313,23 @@ fn python_command_lines(
 ) -> Vec<LogicalLine> {
     super::python_surface::commands(source, writes)
         .into_iter()
-        .map(|(line, command)| {
-            let code = strip_inline_comment(&command);
-            LogicalLine {
-                line,
-                tool_code: strip_balanced_quotes(&code),
-                original: code,
-                is_comment: false,
-                is_command: true,
-            }
-        })
+        .map(
+            |super::python_surface::Invocation {
+                 line,
+                 text: command,
+                 argv,
+             }| {
+                let code = strip_inline_comment(&command);
+                LogicalLine {
+                    line,
+                    tool_code: strip_balanced_quotes(&code),
+                    original: code,
+                    is_comment: false,
+                    is_command: true,
+                    argv,
+                }
+            },
+        )
         .collect()
 }
 
@@ -337,7 +345,7 @@ fn build_logical_lines(physical: &[&str], is_yaml: bool) -> Vec<LogicalLine> {
         yaml_command_flags(physical)
     } else {
         // Non-YAML helper script: every physical line is a command surface.
-        vec![true; physical.len()]
+        vec![CommandLine::Literal; physical.len()]
     };
 
     let mut out = Vec::new();
@@ -346,8 +354,18 @@ fn build_logical_lines(physical: &[&str], is_yaml: bool) -> Vec<LogicalLine> {
         let start = (idx + 1) as u32;
         let first = physical[idx];
         let is_comment = first.trim_start().starts_with('#');
-        let is_command = command_flags[idx];
-        let mut code = strip_inline_comment(first);
+        let is_command = command_flags[idx] != CommandLine::Outside;
+        let mut folded = first.to_string();
+        // YAML folds only adjacent non-empty, normally indented lines.
+        // Paragraph breaks and more-indented blocks retain their newlines.
+        while command_flags[idx] == CommandLine::Folded
+            && command_flags.get(idx + 1) == Some(&CommandLine::Folded)
+        {
+            idx += 1;
+            folded.push(' ');
+            folded.push_str(physical[idx].trim_start());
+        }
+        let mut code = strip_inline_comment(&folded);
         // Join shell backslash-continuations (the continuation lines are
         // absorbed into this logical command).
         while code.trim_end().ends_with('\\') && idx + 1 < physical.len() {
@@ -363,6 +381,7 @@ fn build_logical_lines(physical: &[&str], is_yaml: bool) -> Vec<LogicalLine> {
             original: code,
             is_comment,
             is_command,
+            argv: None,
         });
         idx += 1;
     }
@@ -371,18 +390,25 @@ fn build_logical_lines(physical: &[&str], is_yaml: bool) -> Vec<LogicalLine> {
 
 /// Classify each physical YAML line as a command surface or not by tracking
 /// `run:` inline values and `run: |` / `run: >` block scalars.
-fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandLine {
+    Outside,
+    Literal,
+    Folded,
+}
+
+fn yaml_command_flags(physical: &[&str]) -> Vec<CommandLine> {
     #[derive(Clone, Copy)]
     enum State {
         Outside,
         /// A `run:` block scalar was opened at this key indent; the content
         /// indent is not known until the first non-blank content line.
-        Pending(usize),
+        Pending(usize, CommandLine),
         /// Inside a block scalar whose content is indented to this column.
-        InBlock(usize),
+        InBlock(usize, CommandLine),
     }
 
-    let mut flags = vec![false; physical.len()];
+    let mut flags = vec![CommandLine::Outside; physical.len()];
     let mut state = State::Outside;
 
     for (idx, raw) in physical.iter().enumerate() {
@@ -391,7 +417,7 @@ fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
 
         loop {
             match state {
-                State::Pending(key_indent) => {
+                State::Pending(key_indent, kind) => {
                     if blank {
                         break;
                     }
@@ -399,13 +425,17 @@ fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
                         state = State::Outside;
                         continue;
                     }
-                    state = State::InBlock(indent);
-                    flags[idx] = true;
+                    state = State::InBlock(indent, kind);
+                    flags[idx] = kind;
                     break;
                 }
-                State::InBlock(content_indent) => {
+                State::InBlock(content_indent, kind) => {
                     if blank || indent >= content_indent {
-                        flags[idx] = true;
+                        flags[idx] = if !blank && indent == content_indent {
+                            kind
+                        } else {
+                            CommandLine::Literal
+                        };
                         break;
                     }
                     // Dedent ends the block; re-evaluate this line fresh.
@@ -415,8 +445,8 @@ fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
                 State::Outside => {
                     if let Some(kind) = run_declaration(raw) {
                         match kind {
-                            RunKind::Block => state = State::Pending(indent),
-                            RunKind::Inline => flags[idx] = true,
+                            RunKind::Block(style) => state = State::Pending(indent, style),
+                            RunKind::Inline => flags[idx] = CommandLine::Literal,
                         }
                     }
                     break;
@@ -429,7 +459,7 @@ fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
 
 enum RunKind {
     /// `run: |` / `run: >` — content lives on following indented lines.
-    Block,
+    Block(CommandLine),
     /// `run: <command>` — the command is on this line.
     Inline,
 }
@@ -443,7 +473,11 @@ fn run_declaration(raw: &str) -> Option<RunKind> {
     }
     let value = rest.strip_prefix("run:")?.trim();
     if value.is_empty() || value.starts_with('|') || value.starts_with('>') {
-        Some(RunKind::Block)
+        Some(RunKind::Block(if value.starts_with('>') {
+            CommandLine::Folded
+        } else {
+            CommandLine::Literal
+        }))
     } else {
         Some(RunKind::Inline)
     }
