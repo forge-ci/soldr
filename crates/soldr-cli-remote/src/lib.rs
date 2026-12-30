@@ -16,4 +16,5 @@ mod oauth;
 pub mod peer;
 pub mod retention;
 pub mod snapshot;
+pub mod swarm;
 pub mod wire;

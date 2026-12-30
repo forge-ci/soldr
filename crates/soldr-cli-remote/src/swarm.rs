@@ -1,0 +1,530 @@
+//! Explicit, fail-open peer acceleration for a *locally pinned* DAG manifest.
+//! Network peers can supply bytes only. They never choose the block, trust
+//! tier, fallback URL, destination, or network allowlist.
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::io::{self, Read, Write};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use kernal_api::http::{Client, Limits, Method, Request};
+use kernal_api::p2p::{Connection, Endpoint, RelayMode, SecretKey};
+use kernal_api::rt::{
+    futures_util::{stream::FuturesUnordered, StreamExt},
+    tokio::{self, time::timeout},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::cache_dag::{CacheBlock, ChunkRef, ChunkStore, DagStore};
+
+mod signal;
+mod wire;
+
+const MAX_PIECE: usize = 4 << 20;
+const PROBE: Duration = Duration::from_millis(750);
+const STALL: Duration = Duration::from_secs(3);
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Locality {
+    Lan,
+    Zone,
+    Region,
+    Unknown,
+    Origin,
+}
+impl Locality {
+    // A small initial preference, never a hard routing rule.
+    pub(crate) fn cost(self, elapsed_ms: u64) -> u64 {
+        elapsed_ms.saturating_add(match self {
+            Self::Lan => 0,
+            Self::Zone => 2,
+            Self::Region => 5,
+            Self::Unknown => 10,
+            Self::Origin => 8,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    block: CacheBlock,
+    origin: Option<String>,
+    output: Option<PathBuf>,
+    token_file: Option<PathBuf>,
+    #[serde(default)]
+    allowed: BTreeMap<IpAddr, Locality>,
+    seed: Option<Seed>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seed {
+    ip: IpAddr,
+    bytes_per_second: u64,
+    seconds: u64,
+    signer_hex: String,
+}
+
+#[derive(Default, Serialize)]
+pub struct Report {
+    local_pieces: usize,
+    peer_bytes: u64,
+    origin_bytes: u64,
+    rejected_pieces: usize,
+    reassigned: usize,
+    first_verified_ms: Option<u128>,
+    restore_ms: u128,
+}
+
+fn validate(block: &CacheBlock, pin: &str) -> io::Result<()> {
+    if block.block_id != pin
+        || block.manifest.chunks.len() > 65536
+        || !(1..=MAX_PIECE).contains(&block.manifest.chunk_size)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for (i, p) in block.manifest.chunks.iter().enumerate() {
+        if p.index as usize != i
+            || p.wire_len == 0
+            || p.wire_len > block.manifest.chunk_size as u64
+            || (i + 1 < block.manifest.chunks.len()
+                && p.wire_len != block.manifest.chunk_size as u64)
+            || p.raw_len != p.wire_len
+            || p.raw_blake3 != p.blake3
+            || crate::attestation_v2::decode_hex_fixed::<32>(&p.blake3).is_none()
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    block.verify(None).map_err(io::Error::other)
+}
+
+fn valid(data: &[u8], piece: &ChunkRef) -> bool {
+    data.len() as u64 == piece.wire_len && zccache::hash::hash_bytes(data).to_hex() == piece.blake3
+}
+
+fn read_verified(store: &ChunkStore, piece: &ChunkRef) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(store.chunk_path(&piece.blake3))?;
+    let mut data = Vec::new();
+    file.take(piece.wire_len + 1).read_to_end(&mut data)?;
+    if !valid(&data, piece) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(data)
+}
+
+fn commit(store: &ChunkStore, piece: &ChunkRef, data: &[u8]) -> io::Result<()> {
+    // Caller verified before staging. Replace a damaged local entry atomically.
+    let path = store.chunk_path(&piece.blake3);
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = kernal_api::fs::TemporaryFile::new_in(dir)?;
+    tmp.write_all(data)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[derive(Clone)]
+enum Source {
+    Peer(Connection),
+    Origin(Client, String),
+}
+struct Lane {
+    source: Source,
+    locality: Locality,
+    ms: u64,
+    busy: bool,
+    failed: bool,
+    bytes: u64,
+}
+impl Source {
+    async fn read(&self, p: &ChunkRef, stride: usize) -> io::Result<Vec<u8>> {
+        match self {
+            Source::Peer(c) => wire::fetch(c, p.index, p.wire_len as usize).await,
+            Source::Origin(client, url) => {
+                let start = u64::from(p.index) * stride as u64;
+                let range = format!("bytes={start}-{}", start + p.wire_len - 1);
+                let response = client
+                    .execute(Request {
+                        method: Method::Get,
+                        url,
+                        headers: &[("range", &range), ("accept-encoding", "identity")],
+                        body: &[],
+                    })
+                    .await?;
+                if response.status() != 206 && !(start == 0 && response.status() == 200) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                response.into_bytes().await
+            }
+        }
+    }
+}
+
+async fn restore(
+    store: &ChunkStore,
+    block: &CacheBlock,
+    lanes: &mut Vec<Lane>,
+    peers: impl std::future::Future<Output = Vec<Lane>>,
+    report: &mut Report,
+) -> io::Result<()> {
+    let start = Instant::now();
+    let mut seen = HashSet::new();
+    let mut work = VecDeque::new();
+    for piece in &block.manifest.chunks {
+        if !seen.insert(&piece.blake3) {
+            continue;
+        }
+        if read_verified(store, piece).is_ok() {
+            report.local_pieces += 1;
+        } else {
+            work.push_back(piece);
+        }
+    }
+    tokio::pin!(peers);
+    let mut discovering = true;
+    let mut pending = FuturesUnordered::new();
+    let stride = block.manifest.chunk_size;
+    while !work.is_empty() || !pending.is_empty() {
+        while !work.is_empty() && pending.len() < 4 {
+            let Some((index, lane)) = lanes
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, l)| !l.failed && !l.busy)
+                .min_by_key(|(_, l)| l.locality.cost(l.ms))
+            else {
+                break;
+            };
+            let Some(piece) = work.pop_front() else {
+                break;
+            };
+            lane.busy = true;
+            let source = lane.source.clone();
+            pending.push(async move {
+                let before = Instant::now();
+                let limit = if matches!(source, Source::Origin(..)) {
+                    Duration::from_secs(30)
+                } else {
+                    STALL
+                };
+                let result = timeout(limit, source.read(piece, stride)).await;
+                (index, piece, before.elapsed(), result)
+            });
+        }
+        // Keep origin moving even when the tracker is absent or slow.
+        let event = tokio::select! {
+            extra = &mut peers, if discovering => {
+                lanes.extend(extra);
+                discovering = false;
+                continue;
+            }
+            next = pending.next(), if !pending.is_empty() => next,
+            else => None,
+        };
+        let Some((index, piece, elapsed, result)) = event else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no verified source for missing cache pieces",
+            ));
+        };
+        let lane = &mut lanes[index];
+        lane.busy = false;
+        match result {
+            Ok(Ok(data)) if valid(&data, piece) => {
+                commit(store, piece, &data)?;
+                report
+                    .first_verified_ms
+                    .get_or_insert(start.elapsed().as_millis());
+                lane.ms = (lane.ms * 3 + elapsed.as_millis() as u64) / 4;
+                lane.bytes += piece.wire_len;
+                if lane.locality == Locality::Origin {
+                    report.origin_bytes += piece.wire_len;
+                } else {
+                    report.peer_bytes += piece.wire_len;
+                }
+            }
+            failed => {
+                if matches!(failed,Ok(Ok(ref data)) if !data.is_empty() && data.len() as u64==piece.wire_len)
+                {
+                    report.rejected_pieces += 1;
+                }
+                report.reassigned += 1;
+                lane.failed = true;
+                work.push_front(piece);
+            }
+        }
+    }
+    report.restore_ms = start.elapsed().as_millis();
+    Ok(())
+}
+
+struct Discovery {
+    tracker: signal::Tracker,
+    endpoint: Endpoint,
+    key: [u8; 32],
+}
+
+impl Discovery {
+    async fn open(file: &Path) -> io::Result<Self> {
+        let tracker = signal::Tracker::new(file)?;
+        let key = tracker.key().await?;
+        let endpoint = Endpoint::bind(SecretKey::generate(), None, RelayMode::Default).await?;
+        Ok(Self {
+            tracker,
+            key,
+            endpoint,
+        })
+    }
+
+    async fn lanes(
+        &self,
+        block: &CacheBlock,
+        allowed: &BTreeMap<IpAddr, Locality>,
+    ) -> Vec<(Lane, signal::Lease)> {
+        let requester = self.endpoint.id();
+        let Ok(peers) = self.tracker.discover(block, requester).await else {
+            return Vec::new();
+        };
+        let mut attempts = FuturesUnordered::new();
+        for peer in peers {
+            let Some(&locality) = allowed.get(&peer.addr.ip()) else {
+                continue;
+            };
+            if locality == Locality::Origin
+                || peer
+                    .lease
+                    .verify(&self.key, peer.id, requester, block, now())
+                    .is_err()
+            {
+                continue;
+            }
+            attempts.push(async move {
+                let start = Instant::now();
+                let connection = timeout(
+                    PROBE,
+                    wire::connect(&self.endpoint, peer.id, peer.addr, &peer.lease),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                let lane = Lane {
+                    source: Source::Peer(connection),
+                    locality,
+                    ms: start.elapsed().as_millis() as u64,
+                    busy: false,
+                    failed: false,
+                    bytes: 0,
+                };
+                Some((lane, peer.lease))
+            });
+        }
+        let mut result = Vec::new();
+        while let Some(attempt) = attempts.next().await {
+            if let Some(lane) = attempt {
+                result.push(lane);
+            }
+        }
+        result
+    }
+
+    async fn seed(
+        &self,
+        block: &CacheBlock,
+        chunks: &ChunkStore,
+        seed: &Seed,
+        announced: &mut Option<std::net::SocketAddr>,
+    ) {
+        if !(1..=90).contains(&seed.seconds)
+            || !(65536..=125_000_000).contains(&seed.bytes_per_second)
+            || !block.attestations.iter().any(|a| {
+                a.public_key_hex == seed.signer_hex && a.verify_for_block(&block.block_id).is_ok()
+            })
+        {
+            return;
+        }
+        let Some(socket) = self
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(|s| s.is_ipv4() == seed.ip.is_ipv4())
+        else {
+            return;
+        };
+        let addr = (seed.ip, socket.port()).into();
+        self.endpoint.set_alpns(&[wire::ALPN]);
+        let id = self.endpoint.id();
+        if self
+            .tracker
+            .announce(block, id, addr, now() + seed.seconds)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        *announced = Some(addr);
+        let seeder = wire::Seeder {
+            endpoint: self.endpoint.clone(),
+            key: self.key,
+            block: Arc::new(block.clone()),
+            chunks: chunks.clone(),
+            bytes_per_second: seed.bytes_per_second,
+        };
+        let _ = timeout(Duration::from_secs(seed.seconds), seeder.serve()).await;
+    }
+}
+
+fn materialize(store: &ChunkStore, block: &CacheBlock, dest: &Path) -> io::Result<()> {
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut output = kernal_api::fs::TemporaryFile::new_in(dir)?;
+    for piece in &block.manifest.chunks {
+        output.write_all(&read_verified(store, piece)?)?;
+    }
+    output.persist(dest).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// A supervisor supplies both the private plan and a separate, trusted block pin.
+/// No tracker reply can change the URL, policy or output path.
+pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(16 << 20)
+        .read_to_end(&mut bytes)?;
+    let plan: Plan = serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    validate(&plan.block, pin)?;
+    let block = &plan.block;
+    let mut report = Report::default();
+    let local = block
+        .manifest
+        .chunks
+        .iter()
+        .all(|p| read_verified(store.chunks(), p).is_ok());
+    let mut lanes = Vec::new();
+    let mut leases = Vec::new();
+    let (publish, receive) = tokio::sync::oneshot::channel();
+    let mut discovery = None;
+    let mut announced = None;
+    // Dropping this branch cancels startup, probes and active serving immediately.
+    let result = {
+        let network = async {
+            if let Some(file) = &plan.token_file {
+                if (!local || plan.seed.is_some())
+                    && soldr_fetch::fetch::ForgeSignalClient::new().is_ok()
+                {
+                    discovery = timeout(PROBE, Discovery::open(file))
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                }
+            }
+            let Some(d) = &discovery else {
+                return;
+            };
+            let lookup = async {
+                let mut extra = Vec::new();
+                if !local && !plan.allowed.is_empty() {
+                    for (lane, lease) in
+                        timeout(Duration::from_secs(2), d.lanes(block, &plan.allowed))
+                            .await
+                            .unwrap_or_default()
+                    {
+                        extra.push(lane);
+                        leases.push(lease);
+                    }
+                }
+                let _ = publish.send(extra);
+            };
+            let serve = async {
+                if let Some(seed) = &plan.seed {
+                    d.seed(block, store.chunks(), seed, &mut announced).await;
+                }
+            };
+            tokio::join!(lookup, serve);
+        };
+        if !local {
+            if let Some(url) = plan.origin {
+                if !url.starts_with("https://") {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                soldr_fetch::fetch::ForgeSignalClient::new()?;
+                let client = Client::new(Limits {
+                    max_body_bytes: MAX_PIECE as u64,
+                    max_redirects: 0,
+                    ..Limits::default()
+                })?;
+                lanes.push(Lane {
+                    source: Source::Origin(client, url),
+                    locality: Locality::Origin,
+                    ms: 10,
+                    busy: false,
+                    failed: false,
+                    bytes: 0,
+                });
+            }
+        }
+        let transfer = async {
+            if local {
+                report.local_pieces = block.manifest.chunks.len();
+            } else {
+                restore(
+                    store.chunks(),
+                    block,
+                    &mut lanes,
+                    async { receive.await.unwrap_or_default() },
+                    &mut report,
+                )
+                .await?;
+            }
+            store.put_block(block).map_err(io::Error::other)?;
+            if let Some(dest) = &plan.output {
+                materialize(store.chunks(), block, dest)?;
+            }
+            Ok::<_, io::Error>(())
+        };
+        if local && plan.output.is_none() && plan.seed.is_some() {
+            let result = transfer.await;
+            if result.is_ok() {
+                network.await;
+            }
+            result
+        } else {
+            tokio::pin!(transfer);
+            tokio::select! {result=&mut transfer=>result,()=network=>transfer.await}
+        }
+    };
+    if let Some(d) = &discovery {
+        // A missing acknowledgement also expires automatically. Never delay a
+        // completed foreground job to wait for a remote cleanup operation.
+        let _ = timeout(Duration::from_millis(150), async {
+            if let Some(addr) = announced {
+                let _ = d.tracker.announce(block, d.endpoint.id(), addr, 0).await;
+            }
+            let offset = lanes.len().saturating_sub(leases.len());
+            for (lease, lane) in leases.iter().zip(lanes.iter().skip(offset)) {
+                let _ = d
+                    .tracker
+                    .complete(lease, lane.bytes, report.restore_ms as u64)
+                    .await;
+            }
+        })
+        .await;
+    }
+    result?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests;

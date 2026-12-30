@@ -313,4 +313,4 @@ pub fn download_block_multi_peer(
 
 #[cfg(test)]
 #[path = "cache_peer_engine_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -52,7 +52,7 @@ impl ChunkPeer for MockPeer {
     }
 }
 
-fn make_block(
+pub(crate) fn make_block(
     store: &ChunkStore,
     data: &[u8],
     chunk_size: usize,

@@ -1,0 +1,139 @@
+use super::*;
+use crate::attestation_v2::AttestationSigner;
+use crate::cache_peer_engine::tests::make_block;
+use kernal_api::fs::TemporaryDirectory;
+
+async fn endpoint() -> Endpoint {
+    Endpoint::bind(SecretKey::generate(), None, RelayMode::Default)
+        .await
+        .unwrap()
+}
+
+fn address(ep: &Endpoint) -> std::net::SocketAddr {
+    let port = ep
+        .bound_sockets()
+        .into_iter()
+        .find(|a| a.is_ipv4())
+        .unwrap()
+        .port();
+    ([127, 0, 0, 1], port).into()
+}
+
+fn lane(conn: Connection, locality: Locality) -> Lane {
+    Lane {
+        source: Source::Peer(conn),
+        locality,
+        ms: 1,
+        busy: false,
+        failed: false,
+        bytes: 0,
+    }
+}
+
+#[tokio::test(crate = "kernal_api::rt::tokio")]
+async fn swarm_recovers_on_another_authorized_peer_and_rejects_replay() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let dst = ChunkStore::new(tmp.path().join("dst"));
+    let data = b"12345678abcdefghijklmnop";
+    let (block, _) = make_block(&src, data, 4);
+    let signer = AttestationSigner::from_seed([7; 32], None);
+    let seed = endpoint().await;
+    let reader = endpoint().await;
+    let other = endpoint().await;
+    seed.set_alpns(&[wire::ALPN]);
+    other.set_alpns(&[wire::ALPN]);
+    let lease = signal::signed_lease(&signer, seed.id(), reader.id(), &block, now());
+    assert!(lease
+        .verify(
+            &signer.public_key_bytes(),
+            seed.id(),
+            other.id(),
+            &block,
+            now()
+        )
+        .is_err());
+    assert!(lease
+        .verify(
+            &signer.public_key_bytes(),
+            seed.id(),
+            reader.id(),
+            &block,
+            lease.expires_at
+        )
+        .is_err());
+    let task = tokio::spawn(
+        wire::Seeder {
+            endpoint: seed.clone(),
+            key: signer.public_key_bytes(),
+            block: Arc::new(block.clone()),
+            chunks: src.clone(),
+            bytes_per_second: 10_000_000,
+        }
+        .serve(),
+    );
+    let good = wire::connect(&reader, seed.id(), address(&seed), &lease)
+        .await
+        .unwrap();
+    assert!(wire::connect(&reader, seed.id(), address(&seed), &lease)
+        .await
+        .is_err());
+    // Second authorized endpoint sends a clean FIN in the middle of a piece.
+    let partial = async {
+        let conn = other.accept().await.unwrap().unwrap();
+        let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+        let _ = rx.read_to_end(4).await.unwrap();
+        tx.write_all(b"12").await.unwrap();
+        tx.finish().unwrap();
+        conn
+    };
+    let transfer = async {
+        let failing = reader
+            .connect_direct(other.id(), address(&other), wire::ALPN)
+            .await
+            .unwrap();
+        let mut lanes = vec![lane(failing, Locality::Lan), lane(good, Locality::Region)];
+        let mut report = Report::default();
+        restore(&dst, &block, &mut lanes, async { Vec::new() }, &mut report)
+            .await
+            .unwrap();
+        assert_eq!(report.reassigned, 1);
+        assert_eq!(report.rejected_pieces, 0);
+        assert_eq!(report.peer_bytes, data.len() as u64);
+        assert_eq!(dst.assemble_bytes(&block.manifest).unwrap(), data);
+        assert!(!dst.has_chunk(&zccache::hash::hash_bytes(b"12").to_hex()));
+    };
+    let _ = timeout(Duration::from_secs(6), async {
+        tokio::join!(partial, transfer)
+    })
+    .await
+    .unwrap();
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test(crate = "kernal_api::rt::tokio")]
+async fn swarm_resumes_verified_pieces_and_preserves_existing_output_on_miss() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let store = DagStore::open(tmp.path()).unwrap();
+    let (block, _) = make_block(store.chunks(), b"12345678", 4);
+    let dest = tmp.path().join("result");
+    let plan = tmp.path().join("plan");
+    std::fs::write(
+        &plan,
+        serde_json::to_vec(&serde_json::json!({"block":block,"output":dest})).unwrap(),
+    )
+    .unwrap();
+    assert!(run(&store, &plan, "wrong").await.is_err());
+    let local = run(&store, &plan, &block.block_id).await.unwrap();
+    assert_eq!(local.local_pieces, 2);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"12345678");
+    std::fs::write(
+        store.chunks().chunk_path(&block.manifest.chunks[1].blake3),
+        b"bad!",
+    )
+    .unwrap();
+    assert!(run(&store, &plan, &block.block_id).await.is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"12345678");
+    assert!(read_verified(store.chunks(), &block.manifest.chunks[0]).is_ok());
+}
