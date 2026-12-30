@@ -698,7 +698,7 @@ def test_sdist_runs_in_proof_and_python_fallback_not_hosted_lint(
     guards = GATE._select_lane_checks(
         available, GATE.Lane.GUARDS, include_rust=include_rust
     )
-    packaging = [c for c in guards if "build_release_sdist.py" in " ".join(c.argv)]
+    packaging = [c for c in guards if c.name == GATE._SDIST_CHECK]
     assert len(packaging) == 1
     lint = GATE._select_lane_checks(
         available, GATE.LaneSelector.LINT, include_rust=include_rust
