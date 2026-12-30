@@ -96,12 +96,13 @@ def test_remote_offload_success_hands_off_to_prooft_push(
         return 0
 
     def fake_exec(cmd: list[str], child_env: Mapping[str, str]) -> int:
+        assert child_env["UV_PYTHON"] == "3.13"
         execed.append(ExecCall.from_exec(cmd, child_env))
         return 0
 
     code = push.main(
         ["--no-pr"],
-        env=_env.child_env({}),
+        env=_env.child_env({"UV_PYTHON": "3.15"}),
         repo_root=repo_root,
         run_cmd=fake_run,
         exec_prooft=fake_exec,

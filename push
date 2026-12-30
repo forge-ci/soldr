@@ -919,6 +919,8 @@ def main(
         if preflight_code != 0:
             return preflight_code
     prooft_env = dict(environ)
+    # Nested uv invocations inherit the prooft environment, even with a caller override.
+    prooft_env["UV_PYTHON"] = GATE_PYTHON
     prooft_env.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=remote)
     if not should_bypass_remote(raw_argv, environ) and soldr_is_paired(environ):
         prooft_env.setdefault("SOLDR_REMOTE_BUILD", "1")

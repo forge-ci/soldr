@@ -42,15 +42,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
     assert policy["lanes"] == {
         "rust": {
             "stage": "lint",
-            "run": [
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "python",
-                "ci/push_lint.py",
-            ],
+            "run": ["uv", "run", "--no-project", "python", "ci/push_lint.py"],
         }
     }
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))

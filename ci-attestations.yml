@@ -18,7 +18,7 @@ version: 1
 lanes:
   rust:
     stage: lint
-    run: [uv, run, --no-project, --python, "3.13", python, ci/push_lint.py]
+    run: [uv, run, --no-project, python, ci/push_lint.py]
 gates:
   rust/all/ci-static: {lane: rust}          # fmt, all-target Check/Clippy/Dylint, lint workspaces
   rust/all/unchanged: {lane: rust}          # fail-closed fast-path: 0 Rust inputs changed vs verified base
