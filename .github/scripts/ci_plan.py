@@ -1070,6 +1070,19 @@ def _is_main_ref(ref: str) -> bool:
     return ref == "refs/heads/main"
 
 
+def _queue_lint_proven(inp: CiPlanInput) -> bool:
+    """Only a minimal merge group can reuse either form of queue proof.
+
+    A PR uses a separate owner receipt for every non-full mode. The queue
+    restriction must never narrow the PR decision.
+    """
+    return (
+        inp.event is CiEventKind.MERGE_GROUP
+        and inp.mode is CiModeKind.MINIMAL
+        and (inp.gate_skip_lint or inp.owner_verdict is AttestationVerdict.VERIFIED)
+    )
+
+
 def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     """Compute mutually-exclusive, flat CI lane decisions."""
     is_closed = (
@@ -1118,9 +1131,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     trusted_writer_pr_attested = (
         (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
     )
-    queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and (
-        inp.gate_skip_lint or inp.owner_verdict is AttestationVerdict.VERIFIED
-    )
+    queue_attested_skip = _queue_lint_proven(inp)
     # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
     # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
     # completely once CI mode verifies the receipt. `build-linux-x64` depends
@@ -1132,9 +1143,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (not draft_skip)
         and (inp.mode is not CiModeKind.FULL)
         and (not inp.is_external_pr)
-        and (
-            pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
-        )
+        and (pr_attested_skip or queue_attested_skip)
     )
     # A lint-only receipt cannot replace pytest or the packaging guard.
     skip_python_job = skip_lint and inp.tests_verified

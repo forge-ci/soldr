@@ -83,6 +83,14 @@ def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
             docs_only=docs_only,
         )
     )
+    # A queue receipt and a PR receipt have different mode constraints.
+    pr_reuse = event == "pull_request" and mode != "full" and owner_verified == "true"
+    queue_reuse = (
+        event == "merge_group"
+        and mode == "minimal"
+        and (gate_skip_lint or owner_verified == "true")
+    )
+    assert plan.skip_lint is (pr_reuse or queue_reuse)
     assert sum((plan.run_lint, plan.run_lint_docs, plan.skip_lint)) == 1
     assert plan.run_lint_full_steps is plan.run_lint
     if plan.run_lint and event in {"pull_request", "push"}:
