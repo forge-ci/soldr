@@ -31,6 +31,8 @@ pub struct EmbeddedCacheSchema {
     /// Embedded zccache Rust artifact cache schema version
     /// (`zccache::artifact::RUST_ARTIFACT_CACHE_SCHEMA_VERSION`).
     pub artifact_cache_schema_version: u32,
+    /// Graph checkpoints evolve independently of the artifact and wire formats.
+    pub depgraph_version: u32,
 }
 
 impl EmbeddedCacheSchema {
@@ -39,16 +41,18 @@ impl EmbeddedCacheSchema {
         store_format_version: 1,
         zccache_protocol_version: zccache::protocol::PROTOCOL_VERSION,
         artifact_cache_schema_version: zccache::artifact::RUST_ARTIFACT_CACHE_SCHEMA_VERSION,
+        depgraph_version: zccache::depgraph::DEPGRAPH_VERSION,
     };
 
     /// Stable directory name beneath `daemon-state/` for this schema.
     #[must_use]
     pub fn dir_name(self) -> String {
         format!(
-            "embedded-v{}-schema-p{}-c{}",
+            "embedded-v{}-schema-p{}-c{}-g{}",
             self.store_format_version,
             self.zccache_protocol_version,
             self.artifact_cache_schema_version,
+            self.depgraph_version,
         )
     }
 
