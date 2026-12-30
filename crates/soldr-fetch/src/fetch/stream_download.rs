@@ -29,6 +29,7 @@ pub(crate) use download_mirror::send_asset_request;
 pub(super) use download_mirror::send_asset_request_with_source;
 pub(crate) mod forge_http;
 mod forge_pairing;
+pub(crate) mod swarm;
 pub use forge_pairing::ForgePairingClient;
 
 use std::io::Write;

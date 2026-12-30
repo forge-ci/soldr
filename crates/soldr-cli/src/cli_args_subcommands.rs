@@ -614,6 +614,13 @@ pub(crate) struct CachePeerArgs {
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum CachePeerSubcommand {
+    /// Restore verified pieces from a private supervisor plan and a pinned block.
+    Swarm {
+        #[arg(long, value_parser = |s: &str| crate::core::NormalizedPath::try_new(s).map_err(|e| e.to_string()))]
+        plan: crate::core::NormalizedPath,
+        #[arg(long)]
+        block_id: String,
+    },
     /// Serve one sealed block over a PAKE-authenticated direct TCP transit socket.
     Serve {
         #[arg(long, default_value = "127.0.0.1:0")]

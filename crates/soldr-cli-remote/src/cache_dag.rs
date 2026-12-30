@@ -254,6 +254,10 @@ impl ChunkStore {
         self.root.join("chunks").join(prefix).join(blake3)
     }
 
+    pub(crate) fn normalized_chunk_path(&self, digest: &str) -> crate::core::NormalizedPath {
+        crate::core::NormalizedPath::new(self.chunk_path(digest))
+    }
+
     pub fn has_chunk(&self, blake3: &str) -> bool {
         self.chunk_path(blake3).is_file()
     }

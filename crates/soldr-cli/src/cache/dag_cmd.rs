@@ -376,7 +376,7 @@ pub(crate) fn run_cache_audit_command(
     Ok(())
 }
 
-pub(crate) fn run_cache_peer_command(
+pub(crate) async fn run_cache_peer_command(
     args: CachePeerArgs,
     parent_json: bool,
 ) -> Result<(), SoldrError> {
@@ -386,6 +386,10 @@ pub(crate) fn run_cache_peer_command(
     };
     let store = DagStore::open(&store_root).map_err(SoldrError::Other)?;
     match args.command {
+        CachePeerSubcommand::Swarm { plan, block_id } => {
+            let report = soldr_cli_remote::swarm::run(&store, plan.as_path(), &block_id).await?;
+            super::print_json(&report)
+        }
         CachePeerSubcommand::Serve {
             bind,
             code,
@@ -402,9 +406,13 @@ pub(crate) fn run_cache_peer_command(
             let (addr, handle) = serve_once(bind_addr, &code, &block, store.chunks(), None)
                 .map_err(SoldrError::Other)?;
             eprintln!("serving block {block_id} on {addr}");
-            let bytes = crate::platform::wait::join_for(handle, std::time::Duration::from_secs(30))
-                .map_err(|(_, err)| SoldrError::Other(format!("peer serve thread failed: {err}")))?
-                .map_err(SoldrError::Other)?;
+            let bytes = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                crate::platform::wait::join_for(handle, std::time::Duration::from_secs(30))
+            })
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(|(_, err)| SoldrError::Other(format!("peer serve thread failed: {err}")))?
+            .map_err(SoldrError::Other)?;
             if json || parent_json {
                 let payload = serde_json::json!({
                     "schema_version": JSON_SCHEMA_VERSION,
@@ -428,8 +436,13 @@ pub(crate) fn run_cache_peer_command(
             let peer_addr: SocketAddr = addr
                 .parse()
                 .map_err(|e| SoldrError::Other(format!("invalid --addr `{addr}`: {e}")))?;
-            let (block, metrics) = receive_once(peer_addr, &code, &block_id, store.chunks())
-                .map_err(SoldrError::Other)?;
+            let chunks = store.chunks().clone();
+            let (block, metrics) = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                receive_once(peer_addr, &code, &block_id, &chunks)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(SoldrError::Other)?;
             store.put_block(&block).map_err(SoldrError::Other)?;
             if json || parent_json {
                 super::print_json(&metrics)?;
