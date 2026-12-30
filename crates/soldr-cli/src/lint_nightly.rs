@@ -1,4 +1,5 @@
 //! One published compiler for Cargo builds, Clippy and Dylint (#5935).
+use crate::core::NormalizedPath;
 use std::path::Path;
 
 use crate::core::{
@@ -13,23 +14,21 @@ use crate::fetch::toolchain_channels::{
 use crate::fetch::DylintDriverVersion;
 
 pub(super) fn validate(args: &[String]) -> Result<(), SoldrError> {
-    let mut scope = vec!["check".to_owned()];
-    scope.extend_from_slice(args);
-    let cwd = std::env::current_dir()?;
-    let explicit = soldr_core::cargo_args::CargoInvocation::parse(&scope).manifest_path;
-    let Some(path) = explicit.map(|path| cwd.join(path)).or_else(|| {
-        cwd.ancestors()
-            .map(|p| p.join("Cargo.toml"))
-            .find(|p| p.is_file())
+    let cwd = NormalizedPath::current_dir()?;
+    let Some(path) = crate::cargo_front_door::cli_manifest_path(args).or_else(|| {
+        cwd.as_path()
+            .ancestors()
+            .map(|p| NormalizedPath::new(p).join("Cargo.toml"))
+            .find(|p| p.as_path().is_file())
     }) else {
         return Ok(());
     };
-    let root = crate::cargo_front_door::resolve_workspace_root_from_manifest(&path);
+    let root = crate::cargo_front_door::resolve_workspace_root_from_manifest(path.as_path());
     let channels = load_cached_or_embedded_toolchain_channels(&SoldrPaths::new()?);
     let env = ToolchainEnvOverrides::from_process();
     check(root.as_path(), &channels, &env).and_then(|()| {
         // A member can shadow the root pin when invoked from its own directory.
-        if let Some(member) = path.parent().filter(|dir| *dir != root.as_path()) {
+        if let Some(member) = path.as_path().parent().filter(|dir| *dir != root.as_path()) {
             check(member, &channels, &env)?;
         }
         Ok(())
@@ -37,7 +36,7 @@ pub(super) fn validate(args: &[String]) -> Result<(), SoldrError> {
         message: format!(
             "{}: builds, Clippy and Dylint must use the same dated nightly provided by soldr-toolchain. \
              Set the root and Dylint rust-toolchain.toml channel to {} and align toolchain overrides. {error}",
-            path.display(), crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+            path.as_path().display(), crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
         ),
     })
 }

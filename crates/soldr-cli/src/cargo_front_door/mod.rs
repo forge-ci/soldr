@@ -49,7 +49,7 @@ pub(crate) mod cook_hydrate;
 pub(crate) mod cook_hydrate_profile;
 pub mod cook_sibling_seed;
 mod cook_sibling_seed_auto;
-pub(crate) use cook_sibling_seed_auto::resolve_workspace_root_from_manifest;
+pub(crate) use cook_sibling_seed_auto::{cli_manifest_path, resolve_workspace_root_from_manifest};
 mod cook_sibling_seed_build_dir;
 mod cook_sibling_seed_stage;
 mod darwin_embed;

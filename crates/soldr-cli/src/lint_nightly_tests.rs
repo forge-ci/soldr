@@ -76,13 +76,13 @@ fn workspace_allows_inheritance_and_rejects_split_compilers() {
         "[workspace]\n[workspace.metadata.dylint]\nlibraries=[{path='lint'}]\n",
     )
     .unwrap();
-    let lint = dir.path().join("lint");
-    fs::create_dir_all(&lint).unwrap();
+    let lint = NormalizedPath::new(dir.path()).join("lint");
+    fs::create_dir_all(lint.as_path()).unwrap();
     let env = ToolchainEnvOverrides::default();
     check(dir.path(), &channels(), &env).unwrap();
-    write_pin(&lint, PIN);
+    write_pin(lint.as_path(), PIN);
     check(dir.path(), &channels(), &env).unwrap();
-    write_pin(&lint, "nightly-2026-08-15");
+    write_pin(lint.as_path(), "nightly-2026-08-15");
     assert!(check(dir.path(), &channels(), &env).is_err());
 }
 
