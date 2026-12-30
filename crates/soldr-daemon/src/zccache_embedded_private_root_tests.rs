@@ -169,6 +169,16 @@ fn incompatible_cache_schemas_isolate_daemon_state_roots() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let current = EmbeddedCacheSchema::CURRENT;
+    let old_name = format!(
+        "embedded-v{}-schema-p{}-c{}",
+        current.store_format_version,
+        current.zccache_protocol_version,
+        current.artifact_cache_schema_version,
+    );
+    assert_eq!(
+        current.dir_name(),
+        format!("{old_name}-g{}", zccache::depgraph::DEPGRAPH_VERSION)
+    );
     let bumped_format = EmbeddedCacheSchema {
         store_format_version: current.store_format_version + 1,
         ..current
@@ -181,8 +191,17 @@ fn incompatible_cache_schemas_isolate_daemon_state_roots() {
         artifact_cache_schema_version: current.artifact_cache_schema_version + 1,
         ..current
     };
+    let bumped_graph = EmbeddedCacheSchema {
+        depgraph_version: current.depgraph_version + 1,
+        ..current
+    };
     let current_root = private_zccache_cache_root(&paths, &identity_for_schema(current));
-    for other in [bumped_format, bumped_protocol, bumped_artifact] {
+    for other in [
+        bumped_format,
+        bumped_protocol,
+        bumped_artifact,
+        bumped_graph,
+    ] {
         let other_root = private_zccache_cache_root(&paths, &identity_for_schema(other));
         assert_ne!(
             current_root, other_root,

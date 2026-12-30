@@ -324,6 +324,23 @@ where
         );
         return false;
     };
+    // Pre-schema stores have no format identity. Check once under the writer
+    // lock before either rename or the overlayfs copy fallback. An incompatible
+    // graph also prevents the next checkpoint from being written (#5919).
+    if is_schema_keyed_root(stable_root) {
+        use zccache::depgraph::{classify_load, DepGraphLoadOutcome};
+        let path = schema::EmbeddedCacheSchema::depgraph_path_in(sibling);
+        if !matches!(
+            classify_load(&path),
+            DepGraphLoadOutcome::Missing | DepGraphLoadOutcome::Loaded { .. }
+        ) {
+            eprintln!(
+                "soldr-daemon: skipping legacy store with incompatible dependency graph at {}",
+                path.display()
+            );
+            return false;
+        }
+    }
     match rename_dir(sibling, stable_root) {
         Ok(()) => {
             drop(lock);
@@ -755,6 +772,28 @@ mod tests {
     }
 
     #[test]
+    fn schema_keyed_store_skips_stale_legacy_graph_and_adopts_next_candidate() {
+        let (_temp, paths, parent) = fixture();
+        let stale = store(&parent, "embedded-v1-soldr-daemon-stale", 900);
+        let compatible = store(&parent, "embedded-v1-soldr-daemon-compatible", 500);
+        let snapshot = schema::EmbeddedCacheSchema::depgraph_path_in(&stale);
+        std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+        let mut header = zccache::depgraph::snapshot::DEPGRAPH_MAGIC.to_vec();
+        header.extend_from_slice(&(zccache::depgraph::DEPGRAPH_VERSION - 1).to_le_bytes());
+        header.extend_from_slice(&0_u64.to_le_bytes());
+        std::fs::write(&snapshot, &header).unwrap();
+        assert!(matches!(
+            zccache::depgraph::classify_load(&snapshot),
+            zccache::depgraph::DepGraphLoadOutcome::VersionMismatch { .. }
+        ));
+        let schema_root = parent.join(schema::EmbeddedCacheSchema::CURRENT.dir_name());
+        adopt_sibling_store(&paths, &schema_root, None).unwrap();
+        assert!(schema_root.is_dir());
+        assert!(!compatible.exists());
+        assert_eq!(std::fs::read(snapshot).unwrap(), header);
+    }
+
+    #[test]
     fn schema_keyed_store_adopts_idle_legacy_sibling_across_lineages() {
         let (_temp, paths, parent) = fixture();
         let bootstrap = lineage_store(
@@ -823,7 +862,9 @@ mod tests {
         std::fs::create_dir_all(legacy_ver.join("depgraph")).unwrap();
         std::fs::create_dir_all(legacy_ver.join("staging")).unwrap();
         std::fs::write(legacy_ver.join("artifacts").join("unit.o"), b"cached-obj").unwrap();
-        std::fs::write(legacy_ver.join("depgraph").join("depgraph.bin"), b"graph").unwrap();
+        let snapshot = schema::EmbeddedCacheSchema::depgraph_path_in(&legacy);
+        zccache::depgraph::save_to_file(&zccache::depgraph::DepGraph::new(), &snapshot).unwrap();
+        let graph = std::fs::read(snapshot).unwrap();
         std::fs::write(legacy_ver.join("staging").join("partial.tmp"), b"transient").unwrap();
         std::fs::write(legacy_ver.join("stale.pid"), b"12345").unwrap();
 
@@ -849,7 +890,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(adopted_ver.join("depgraph").join("depgraph.bin")).unwrap(),
-            b"graph"
+            graph
         );
         assert!(!adopted_ver.join(ZCCACHE_WRITER_LOCK_FILE).exists());
         assert!(!adopted_ver.join("staging").exists());
