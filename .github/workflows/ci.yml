@@ -812,9 +812,12 @@ jobs:
       - name: Install ripgrep
         run: |
           if command -v rg >/dev/null 2>&1; then exit 0; fi
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y ripgrep
+          if ! sudo apt-get install --no-install-recommends -y ripgrep; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends -y ripgrep
+          fi
       - name: Run Python suites
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
@@ -827,9 +830,11 @@ jobs:
           prebuild-deps: none
           cache: false
           cook-delta: false
-      - name: Verify PyPI sdist packaging (soldr#4698)
+      - name: Run Python suites and verify PyPI sdist packaging concurrently
         if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
-        run: uv run --no-project --python 3.13 --with maturin python .github/scripts/build_release_sdist.py check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-package --jobs 2
 
   # Per-platform `build workspace + run unit/smoke tests` jobs.
   # Each is a thin caller of the `_build-and-test.yml` template so

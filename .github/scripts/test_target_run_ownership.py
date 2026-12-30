@@ -794,20 +794,23 @@ class TargetRunOwnershipTests(unittest.TestCase):
         manifest = json.loads(
             (repo_root / "ci" / "target-run-ownership.json").read_text(encoding="utf-8")
         )
-        sources = "\n".join(
-            path.read_text(encoding="utf-8", errors="replace")
+        # Index function declarations once instead of scanning every crate
+        # again for each selector. Keep the original whole-identifier match.
+        declaration = re.compile(r"\bfn\s+(\w+)\b")
+        functions = {
+            name
             for path in (repo_root / "crates").rglob("*.rs")
-        )
+            for name in declaration.findall(
+                path.read_text(encoding="utf-8", errors="replace")
+            )
+        }
         stale = [
             selector["id"]
             for entries in manifest.values()
             if isinstance(entries, list)
             for selector in entries
             if isinstance(selector, dict) and "test_name" in selector
-            if not re.search(
-                rf"\bfn\s+{re.escape(selector['test_name'].split('::')[-1])}\b",
-                sources,
-            )
+            if selector["test_name"].split("::")[-1] not in functions
         ]
         self.assertEqual(stale, [], "selectors naming tests that no longer exist")
 
