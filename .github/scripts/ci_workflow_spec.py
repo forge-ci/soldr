@@ -121,10 +121,6 @@ WIN_E2E_PLAN: PlanRef[WindowsE2ePlan] = plan_ref(
     script_path=WIN_E2E_SCRIPT_REL,
 )
 
-GATE_SKIP_LINT: Expr[bool] = Expr(
-    "fromJSON(needs.ci-mode.outputs.skip_lint)",
-    (ci_job_wire(CiJobId.CI_MODE),),
-)
 MACOS_X64_BUILD_OK: Expr[bool] = Expr(
     "needs.e2e-macos-x64-build.result == 'success'",
     (ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD),),
@@ -243,11 +239,11 @@ def build_contract() -> CiWorkflowContract:
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT_POOL),
-                when_plan(and_expr(run_lint, not_expr(GATE_SKIP_LINT))),
+                when_plan(run_lint),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.LINT),
-                when_plan(and_expr(run_lint, not_expr(GATE_SKIP_LINT))),
+                when_plan(run_lint),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.SIGNED_LINT), when_plan(run_signed_lint)

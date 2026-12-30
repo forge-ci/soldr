@@ -180,15 +180,6 @@ jobs:
       # (soldr#5404, #5442, #5607): replaces 21 flat string-boolean outputs
       # with one frozen `CiPlan` JSON payload verified by `GEN-043f`.
       plan: ${{ steps.plan.outputs.plan }}
-      # GATE-008 trust-skip output (consumed as typed bool via fromJSON in `lint.if`).
-      # soldr#5798: guard `|| '{}'` so step failure/OOM never crashes job output evaluation.
-      skip_lint: ${{ fromJSON(steps.plan.outputs.plan || '{}').skip_lint }}
-      # Temporary base.sha compatibility bridge for pre-migration `ci_summary.py`
-      # checked out from `main` on PR runs; safe to drop once `ci_summary.py`
-      # reading `outputs.plan` lands on `main`.
-      docs_only: ${{ fromJSON(steps.plan.outputs.plan || '{}').docs_only }}
-      owner_unattested: ${{ fromJSON(steps.plan.outputs.plan || '{}').owner_unattested }}
-      run_build_linux_x64: ${{ fromJSON(steps.plan.outputs.plan || '{}').run_build_linux_x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -496,7 +487,7 @@ jobs:
   lint-pool:
     name: Select Lint runner
     needs: [ci-mode]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     continue-on-error: true
@@ -528,7 +519,7 @@ jobs:
   lint:
     name: Lint
     needs: [ci-mode, lint-pool]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
     runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90

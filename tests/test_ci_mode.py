@@ -118,7 +118,18 @@ def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
     # Separate route job is collapsed into ci-mode.
     assert "route" not in jobs
     assert "runs-on" in jobs["ci-mode"]["outputs"]
-    assert "docs_only" in jobs["ci-mode"]["outputs"]
+    outputs = jobs["ci-mode"]["outputs"]
+    assert outputs["plan"] == "${{ steps.plan.outputs.plan }}"
+    # A second representation can disagree with the decision used by CI summary.
+    assert {
+        "skip_lint",
+        "docs_only",
+        "owner_unattested",
+        "run_build_linux_x64",
+    }.isdisjoint(outputs)
+    assert not any(
+        "fromJSON(steps.plan.outputs.plan" in value for value in outputs.values()
+    )
     # The queue starts its Linux host job directly from ci-mode, even
     # when valid proof lets it skip hosted lint.
     mq_linux = jobs["build-linux-x64-mq"]

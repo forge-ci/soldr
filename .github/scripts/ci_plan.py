@@ -3,9 +3,10 @@
 
 Runs inside `ci-mode` after `ci_mode.py` and the optional local-gate verifier,
 reusing `ci_path_policy.py` against the already-checked-out history so `ci-mode`
-emits flat, mutually-exclusive boolean outputs:
+emits one JSON plan for downstream jobs:
 
-- `skip_lint` — replaces the 11-op YAML ternary on `ci-mode.outputs.skip_lint`.
+- `skip_lint` records proof reuse for summary validation. The hosted lint job
+  and its runner selector both consume only `run_lint`.
 - `owner_unattested` — `true` iff `owner-attestation.outputs.verified == 'false'`.
 - `effective_docs_only` — `true` iff `docs_only` applies (PR, not full mode,
   not owner_unattested).
@@ -1157,8 +1158,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         has_stage3_e2e=has_stage3_e2e,
     )
 
-    run_lint_docs = not (is_closed or draft_skip or skip_lint) and effective_docs_only
-    run_lint = not (is_closed or draft_skip or skip_lint or run_lint_docs)
+    needs_lint = not (is_closed or draft_skip or skip_lint)
+    run_lint_docs = needs_lint and effective_docs_only
+    run_lint = needs_lint and not effective_docs_only
     run_build_linux_x64_serial = product_validation and not effective_docs_only
     run_build_linux_x64_mq = inp.event is CiEventKind.MERGE_GROUP
     run_build_linux_x64 = run_build_linux_x64_serial or run_build_linux_x64_mq

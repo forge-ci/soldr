@@ -1700,7 +1700,7 @@ def test_attest_no_hosted_lint_ci_yml_dag_never_skips_stage3_when_lint_skipped()
     None
 ):
     """ATTEST-NO-HOSTED-LINT: prove in `.github/workflows/ci.yml` that
-    `lint-pool` and `lint` both gate on `run_lint && !skip_lint`, and that
+    `lint-pool` and `lint` both consume only `plan.run_lint`, and that
     `lint` is NOT a transitive ancestor of `build-linux-x64` or any Stage-3
     job so `lint.result == 'skipped'` never poisons Stage-3 scheduling."""
     import yaml
@@ -1709,10 +1709,7 @@ def test_attest_no_hosted_lint_ci_yml_dag_never_skips_stage3_when_lint_skipped()
         (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
     jobs = doc["jobs"]
-    expected_lint_gate = (
-        "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint "
-        "&& !fromJSON(needs.ci-mode.outputs.skip_lint) }}"
-    )
+    expected_lint_gate = "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}"
     assert jobs["lint-pool"]["if"] == expected_lint_gate
     assert jobs["lint"]["if"] == expected_lint_gate
 
