@@ -883,7 +883,12 @@ host-only behavior unchanged. Each cross Clippy pass runs `cargo clippy --target
 <triple>`, so it lands under Cargo's own `target/<triple>/` and never touches the
 host tree's fingerprints; the target's standard library is installed on demand
 through Soldr's managed `rustup target add` (idempotent, never a bare `rustup`).
-Dylint runs once for the host by default. `--cross-dylint` adds a custom-lint
+
+**Full lint attestation.** [Soldr policy](QUALITY_POLICIES.md#full-lint-attestation-across-platforms-5900)
+requires Clippy and Dylint on the host and all declared platforms by default.
+For the current CLI, use `soldr lint rust --check --cross-dylint` to request
+that scope. A plain local invocation runs Dylint once for the host by default.
+`--cross-dylint` adds a custom-lint
 pass for each selected target using the lint libraries' exact pinned nightly.
 Soldr installs that nightly's `rust-std` for each target on demand before the
 workspace check; the catalogued driver remains prebuilt. A failed cross pass
