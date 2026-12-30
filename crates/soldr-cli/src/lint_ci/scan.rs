@@ -290,7 +290,11 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
         writes,
         config_source: matches!(
             rel_path.as_str(),
-            ".cargo/config" | ".cargo/config.toml" | ".config/nextest.toml"
+            ".cargo/config"
+                | ".cargo/config.toml"
+                | ".config/nextest.toml"
+                | "bosn.toml"
+                | "local-gate.toml"
         )
         .then(|| text.to_owned()),
         rel_path,

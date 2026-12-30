@@ -1331,6 +1331,9 @@ including computed `-j` / `--jobs`, `CARGO_BUILD_JOBS`, `SOLDR_JOBS` and
 Cargo `build.jobs`. Leave frontend width, compiler wrappers and native
 caching to Soldr. Keep the default test run parallel. A named Nextest group
 or a filtered rerun can serialize tests that contend for shared state.
+Nextest `--build-jobs` overrides compilation separately from test threads.
+Use `--filterset` or a test name to scope serial reruns, including Nextest
+`--no-capture`. Plain libtest `--nocapture` leaves parallelism unchanged.
 
 The rule checks workflow environment entries, shell commands, Python argv
 and environment assignments, Cargo config, Nextest profiles, Dockerfiles
