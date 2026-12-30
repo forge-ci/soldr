@@ -98,6 +98,25 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 
 For the post-Wave-2 typed tool manifest qualification evidence bundle feeding `forge-ci/ci.yml#738` and `#5461`, see [`docs/TYPED_TOOLS_PILOT_QUALIFICATION.md`](TYPED_TOOLS_PILOT_QUALIFICATION.md).
 
+#### Full lint attestation across platforms ([#5900](https://github.com/forge-ci/soldr/issues/5900))
+
+By default, a full Rust lint attestation must cover **both Clippy and Dylint**
+on the host and every distinct target triple declared in the Soldr manifest.
+With no declared triples, the host is the complete platform set. Apply the
+repository's configured Dylint libraries and crate target kinds to each
+platform. Selecting libraries or binaries does not select a platform.
+
+The former policy allowing cross-target Dylint to be omitted by default is
+retired. Clients that still require an explicit switch must use
+`soldr lint rust --check --cross-dylint` for this gate. See the
+[CLI behavior](API.md#soldr-lint).
+
+Developers may narrow local runs explicitly. A host-only run with declared
+cross targets, a subset of platforms, or a missing toolchain cannot satisfy
+the full gate. Reuse trusted evidence only when it covers the required tools,
+platforms and inputs under the current policy. Run missing checks before
+issuing a full attestation. If they cannot run, leave the gate unsatisfied.
+
 ### 4.1 Escape-to-Rule Trigger (Mandatory Lint & Attestation Escape Post-Mortem)
 
 Whenever **any** bug escapes local attestation or lint into CI, code review, or production — including during structural refactors (such as `#5511` typed tool objects) or cross-language Rust + Python changes — the agent MUST run a **Lint & Attestation Escape Post-Mortem** before closing the fix:
