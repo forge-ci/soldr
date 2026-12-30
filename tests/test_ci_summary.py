@@ -2192,7 +2192,7 @@ def test_ci_yml_triggers_on_ready_for_review_and_respects_python_test_plan() -> 
     assert "ready_for_review" in pr_types
     assert (
         workflow["jobs"]["python-tests"]["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip && !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
+        == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
     )
 
 

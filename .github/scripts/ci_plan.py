@@ -1336,7 +1336,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         # Older base planners have no packaging proof. A missing field must
         # keep the hosted check and its job alive throughout the rollout.
         skip_sdist=skip_python_job,
-        skip_python_job=skip_python_job,
+        skip_python_job=draft_skip or skip_python_job,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,

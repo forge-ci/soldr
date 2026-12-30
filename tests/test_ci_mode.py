@@ -177,12 +177,12 @@ def test_build_lanes_use_typed_plan_without_cancelled_bridge() -> None:
         (
             "e2e-cross-bootstrap-soldr",
             "build-linux-x64",
-            "${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_e2e_bootstrap }}",
         ),
         (
             "e2e-macos-arm64-build",
             "e2e-cross-bootstrap-soldr",
-            "${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e || fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}",
+            "${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e }}",
         ),
         (
             "reld-dogfood-proof-linux",
@@ -1064,3 +1064,11 @@ def test_target_run_caches_only_verified_component_archives() -> None:
         by_name["Run owned pre-built native tests"],
     ]
     assert sorted(order, key=steps.index) == order
+
+
+def test_ci_job_conditions_read_at_most_one_planner_decision() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for name, job in jobs.items():
+        condition = str(job.get("if", ""))
+        assert condition.count("fromJSON(needs.ci-mode.outputs.plan)") <= 1, name
+        assert "needs.ci-mode.outputs.skip_lint" not in condition, name

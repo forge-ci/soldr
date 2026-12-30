@@ -387,8 +387,7 @@ def test_verified_python_and_packaging_skip_hosted_job_together() -> None:
     assert ci_mode_out["plan"] == "${{ steps.plan.outputs.plan }}"
     py_job = ci_doc["jobs"]["python-tests"]
     assert (
-        py_job["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip && !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
+        py_job["if"] == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
     )
     assert py_job["runs-on"] == "ubuntu-24.04"
     steps = {step.get("name"): step for step in py_job["steps"]}

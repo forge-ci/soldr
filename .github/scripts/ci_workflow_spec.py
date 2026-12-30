@@ -156,18 +156,6 @@ class CiWorkflowContract:
     trusted_script_ref_expr: str
 
 
-def _or_expr(*exprs: Expr[bool]) -> Expr[bool]:
-    """Logical disjunction of typed boolean expressions (base.sha rollout fallback)."""
-    if not exprs:
-        raise ValueError("_or_expr requires at least one Expr[bool]")
-    seen: list[str] = []
-    for expr in exprs:
-        for job in expr.needs_jobs:
-            if job not in seen:
-                seen.append(job)
-    return Expr(" || ".join(e.raw for e in exprs), tuple(seen))
-
-
 def build_contract() -> CiWorkflowContract:
     """Construct the `# pyright: strict` typed contract for `ci.yml`."""
     run_lint = CI_PLAN.field(lambda p: p.run_lint)
@@ -205,20 +193,20 @@ def build_contract() -> CiWorkflowContract:
     run_windows_e2e = WIN_E2E_PLAN.field(lambda p: p.run_windows_e2e)
 
     test_tier_gate = when_plan(run_test_tier)
-    bootstrap_gate = when_plan(_or_expr(run_e2e_bootstrap, run_test_tier))
-    windows_policy_gate = when_plan(_or_expr(run_e2e_bootstrap, run_full_e2e))
-    linux_gnu_floor_gate = when_plan(_or_expr(run_linux_gnu_e2e, run_full_e2e))
+    bootstrap_gate = when_plan(run_e2e_bootstrap)
+    windows_policy_gate = when_plan(run_e2e_bootstrap)
+    linux_gnu_floor_gate = when_plan(run_linux_gnu_e2e)
     linux_gnu_platform_gate = when_plan(and_expr(run_linux_gnu_e2e, run_platform_e2e))
     linux_musl_platform_gate = when_plan(and_expr(run_linux_musl_e2e, run_platform_e2e))
     macos_x64_build_gate = when_plan(and_expr(run_macos_e2e, run_platform_e2e))
-    macos_arm64_build_gate = when_plan(_or_expr(run_macos_e2e, run_test_tier))
+    macos_arm64_build_gate = when_plan(run_macos_e2e)
     windows_msvc_build_gate = when_plan(and_expr(run_windows_msvc_e2e, run_windows_e2e))
-    windows_msvc_run_gate = when_plan(_or_expr(run_windows_msvc_e2e, run_full_e2e))
+    windows_msvc_run_gate = when_plan(run_windows_msvc_e2e)
     windows_gnu_build_gate = when_plan(and_expr(run_windows_gnu_e2e, run_windows_e2e))
-    windows_gnu_run_gate = when_plan(_or_expr(run_windows_gnu_e2e, run_full_e2e))
-    wheel_policy_gate = when_plan(_or_expr(run_wheel_cross, run_full_e2e))
-    pep517_gate = when_plan(_or_expr(run_pep517_smoke, run_full_e2e))
-    smoke_gates_gate = when_plan(_or_expr(run_smoke_gates, run_full_e2e))
+    windows_gnu_run_gate = when_plan(run_windows_gnu_e2e)
+    wheel_policy_gate = when_plan(run_wheel_cross)
+    pep517_gate = when_plan(run_pep517_smoke)
+    smoke_gates_gate = when_plan(run_smoke_gates)
 
     return CiWorkflowContract(
         planners=(
