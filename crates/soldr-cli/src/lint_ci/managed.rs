@@ -103,12 +103,18 @@ fn cache_off(value: &str) -> bool {
 
 fn github_printf(args: &[&str]) -> Option<Override> {
     let (format, values) = args.split_first()?;
-    let mut values = values.iter().take_while(|v| !v.starts_with('>'));
-    let mut chunks = format.split("%s");
-    let mut rendered = chunks.next()?.to_owned();
-    for chunk in chunks {
-        rendered.push_str(values.next()?);
-        rendered.push_str(chunk);
+    let mut values = values.iter().take_while(|v| !v.starts_with('>')).peekable();
+    let mut rendered = String::new();
+    loop {
+        let mut chunks = format.split("%s");
+        rendered.push_str(chunks.next()?);
+        for chunk in chunks {
+            rendered.push_str(values.next().copied().unwrap_or_default());
+            rendered.push_str(chunk);
+        }
+        if !format.contains("%s") || values.peek().is_none() {
+            break;
+        }
     }
     rendered
         .replace("\\n", "\n")
@@ -160,7 +166,11 @@ fn test_scope(args: &[&str]) -> bool {
             continue;
         } else if key.starts_with('-') {
             // Option arguments such as a profile or package name aren't test filters.
-            at += usize::from(inline.is_none() && !word.starts_with("-j1"));
+            at += usize::from(
+                inline.is_none()
+                    && !word.starts_with("-j1")
+                    && args.get(at).is_some_and(|v| !v.starts_with('-')),
+            );
         } else if !word.is_empty() {
             return true;
         }
@@ -350,7 +360,11 @@ fn config(source: &str, report: &mut impl FnMut(u32, Override)) {
 
 // Keep the declaration's location for suppressions. Only argv used as a command
 // or appended to a compiler command is actionable.
-fn shell_arrays(file: &ScannedFile, report: &mut impl FnMut(u32, Override)) {
+fn shell_arrays(
+    file: &ScannedFile,
+    report: &mut impl FnMut(u32, Override),
+) -> std::collections::BTreeSet<u32> {
+    let mut declarations = std::collections::BTreeSet::new();
     let mut arrays = std::collections::BTreeMap::new();
     let mut lines = file.lines.iter();
     while let Some(line) = lines.next() {
@@ -368,11 +382,13 @@ fn shell_arrays(file: &ScannedFile, report: &mut impl FnMut(u32, Override)) {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 continue;
             }
+            declarations.insert(line.line);
             let mut body = rest.to_owned();
             while !body.trim_end().ends_with(')') {
                 let Some(next) = lines.next() else {
                     break;
                 };
+                declarations.insert(next.line);
                 body.push(' ');
                 body.push_str(&next.original);
             }
@@ -388,7 +404,11 @@ fn shell_arrays(file: &ScannedFile, report: &mut impl FnMut(u32, Override)) {
                     expanded = expanded
                         .replace(&format!("\"{reference}\""), value)
                         .replace(&reference, value);
-                    location = Some(*start);
+                    location = Some(if location.is_some() {
+                        line.line
+                    } else {
+                        *start
+                    });
                 }
             }
             if let Some(start) = location {
@@ -398,6 +418,7 @@ fn shell_arrays(file: &ScannedFile, report: &mut impl FnMut(u32, Override)) {
             }
         }
     }
+    declarations
 }
 
 fn launcher(item: &toml_edit::Item, source: &str, report: &mut impl FnMut(u32, Override)) {
@@ -408,9 +429,22 @@ fn launcher(item: &toml_edit::Item, source: &str, report: &mut impl FnMut(u32, O
                 .count() as u32;
             if matches!(key, "cmd" | "command" | "run") {
                 if let Some(script) = value.as_str() {
+                    let raw = value
+                        .span()
+                        .and_then(|span| source.get(span))
+                        .unwrap_or_default();
+                    let mut offset = 0;
                     for part in script.replace("\\\n", " ").lines() {
+                        if part.trim().is_empty() || part.trim_start().starts_with('#') {
+                            continue;
+                        }
+                        let start = raw[offset..].find(part).map(|i| offset + i);
                         if let Some(hit) = shell(part) {
-                            report(line, hit);
+                            let extra = start.map_or(0, |i| raw[..i].matches('\n').count() as u32);
+                            report(line + extra, hit);
+                        }
+                        if let Some(i) = start {
+                            offset = i + part.len();
                         }
                     }
                 } else if let Some(argv) = value.as_array() {
@@ -468,12 +502,18 @@ impl CiRule for ManagedDefaults {
                 }
             }
             let yaml = file.rel_path.ends_with(".yml") || file.rel_path.ends_with(".yaml");
-            if !file.python {
-                shell_arrays(file, &mut report);
-            }
+            let declarations = if file.python {
+                Default::default()
+            } else {
+                shell_arrays(file, &mut report)
+            };
             let mut mapping = None;
             for line in &file.lines {
-                if file.python || line.is_comment || line.original.trim().is_empty() {
+                if file.python
+                    || declarations.contains(&line.line)
+                    || line.is_comment
+                    || line.original.trim().is_empty()
+                {
                     continue;
                 }
                 let text = line.original.trim();

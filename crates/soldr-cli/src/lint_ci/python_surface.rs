@@ -323,13 +323,16 @@ fn environment_names(tokens: &[Token]) -> std::collections::BTreeSet<&str> {
             {
                 Some(value.as_str())
             }
+            (Kind::Name(key), Kind::Punct('('), Kind::Name(value)) if key == "child_env" => {
+                Some(value.as_str())
+            }
             _ => None,
         })
         .collect()
 }
 
 fn environment_context(tokens: &[Token], bindings: &std::collections::BTreeSet<&str>) -> bool {
-    let name = |t: &Token| matches!(&t.kind,Kind::Name(s) if s=="env" || s=="environ" || s.ends_with("_env") || bindings.contains(s.as_str()));
+    let name = |t: &Token| matches!(&t.kind,Kind::Name(s) if matches!(s.as_str(),"env"|"environment"|"environ") || s.ends_with("_env") || bindings.contains(s.as_str()));
     let start = tokens
         .iter()
         .rposition(|t| matches!(t.kind, Kind::Newline | Kind::Punct(';')))
@@ -337,8 +340,15 @@ fn environment_context(tokens: &[Token], bindings: &std::collections::BTreeSet<&
     let stmt = &tokens[start..];
     if stmt
         .windows(2)
-        .any(|w| name(&w[0]) && matches!(w[1].kind, Kind::Punct('=' | ':' | '[' | '.')))
+        .any(|w| name(&w[0]) && matches!(w[1].kind, Kind::Punct('=' | ':' | '[')))
     {
+        return true;
+    }
+    if stmt.windows(3).any(|w| {
+        name(&w[0])
+            && w[1].kind == Kind::Punct('.')
+            && matches!(&w[2].kind,Kind::Name(s) if matches!(s.as_str(),"update"|"setdefault"))
+    }) {
         return true;
     }
     stmt.iter().any(|t|matches!(&t.kind,Kind::Name(s) if matches!(s.as_str(),"putenv"|"DockerEnvVar"|"set_key"|"child_env")))

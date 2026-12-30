@@ -285,3 +285,20 @@ fn managed_followup_5939() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+fn managed_locations_5939() {
+    for (path,text,lines) in [
+        ("bosn.toml","[a]\n# soldr-lint-ci: allow managed-build-defaults -- control\ncmd='soldr build -j1'\n[b]\ncmd=\"\"\"\nsoldr build -j2\n\"\"\"",vec![6]),
+        ("ci.sh","a=(--jobs 2)\nz=(--release)\nsoldr build \"${a[@]}\" \"${z[@]}\"",vec![3]),
+        ("ci.sh","cmd=(soldr build --jobs 1)\necho \"${cmd[@]}\"",vec![]),
+        ("ci.sh","soldr cargo nextest run --no-fail-fast --test-threads 1",vec![1]),
+        ("ci.sh","printf '%s\\n' KEEP=1 SOLDR_NATIVE_CACHE=0 >> \"$GITHUB_ENV\"",vec![1]),
+        ("ci.py","settings = _env.snapshot()\nsettings['SOLDR_JOBS']='2'\nsubprocess.run(cmd,env=_env.child_env(settings))",vec![2]),
+        ("ci.py","print(os.environ.get('PATH'), {'SOLDR_JOBS':'metadata'})",vec![]),
+    ] {
+        let file=super::scan::scan_text(path.into(),text);
+        let hits=super::analyze_files(&[file]).findings.into_iter().filter(|f|f.rule=="managed-build-defaults").map(|f|f.line).collect::<Vec<_>>();
+        assert_eq!(hits,lines,"{text}");
+    }
+}
