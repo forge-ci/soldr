@@ -116,7 +116,7 @@ fn command(args: &[&str]) -> Option<Override> {
         if let Some(hit) = env.and_then(|(k, v)| assignment(k, v)) {
             match hit {
                 Override::Serial => serial = true,
-                other => return Some(other),
+                Override::Jobs | Override::Frontend | Override::Cache => return Some(hit),
             }
         }
         let name = arg

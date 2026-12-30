@@ -323,7 +323,7 @@ fn environment_writes(tokens: &[Token], writes: &mut Vec<EnvWrite>) {
         let key_start = if named_key { i - 2 } else { i };
         let key = match &token.kind {
             Kind::Str(k) | Kind::Name(k) if k.contains('_') => k,
-            _ => continue,
+            Kind::Str(_) | Kind::Name(_) | Kind::Punct(_) | Kind::Newline => continue,
         };
         let end = if named_key && name(i + 2) == "value" {
             i + 3
