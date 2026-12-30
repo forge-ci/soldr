@@ -138,6 +138,8 @@ def test_hosted_attestation_uses_installed_soldr() -> None:
     assert not any("soldr cargo build" in step.get("run", "") for step in lint["steps"])
     gate = steps["Local gate (lint lane)"]
     assert lint["steps"].index(setup) < lint["steps"].index(gate)
+    assert gate["env"]["COMPILE_PROOF"] == setup["if"]
+    assert '--compile-proof "$COMPILE_PROOF"' in gate["run"]
     assert "--rust-lint-scope" in gate["run"]
     assert "rust_lint_scope" in gate["env"]["RUST_LINT_SCOPE"]
     shutdown = steps["Shut down hosted lint Soldr daemon"]

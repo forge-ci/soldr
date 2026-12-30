@@ -131,6 +131,11 @@ class Lane(Enum):
     PYTHON_TESTS = "python-tests"
 
 
+class CompileProof(Enum):
+    REQUIRED = "true"
+    DEFERRED = "false"
+
+
 class LaneSelector(Enum):
     """CLI `--lane` selection (either an individual lane or an alias)."""
 
@@ -1313,6 +1318,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="git base ref or commit SHA for merge-base ratchets",
     )
     parser.add_argument(
+        "--compile-proof",
+        type=CompileProof,
+        default=CompileProof.REQUIRED,
+        help="Use the trusted planner decision shared with hosted driver setup",
+    )
+    parser.add_argument(
         "--rust-lint-scope",
         default="",
         choices=("", "skip_no_rust", "host_only", "full_cross"),
@@ -1431,7 +1442,13 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     rust_lint_scope = cast(str, args.rust_lint_scope).strip()
     # CI passes the planned scope explicitly. Every unproven Rust change
     # must run the full target matrix even without a writer attestation.
-    hosted_compile_proof = lane_selector is LaneSelector.LINT and bool(rust_lint_scope)
+    # During rollout the reviewed base may still allocate a Python-only
+    # lint runner and delegate compile checks to the host validation job.
+    hosted_compile_proof = (
+        lane_selector is LaneSelector.LINT
+        and args.compile_proof is CompileProof.REQUIRED
+        and bool(rust_lint_scope)
+    )
     if hosted_compile_proof:
         available = [
             replace(

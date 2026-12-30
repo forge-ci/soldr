@@ -650,3 +650,28 @@ def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
     assert "soldr lint rust --check --cross-dylint --only clippy --only dylint" in out
     assert "ci/push_rust_lint.py" not in out
     assert f"loc_ratchet.py --base-ref {base_sha}" in out
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_hosted_proof_follows_the_same_plan_as_driver_setup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], planned: bool
+) -> None:
+    for key in ("SOLDR_HOSTED_LINT_ATTESTATION", "SOLDR_SIGNED_MAIN_LINT"):
+        monkeypatch.delenv(key, raising=False)
+    assert (
+        GATE.main(
+            [
+                "--lane",
+                "lint",
+                "--rust-lint-scope",
+                "full_cross",
+                "--compile-proof",
+                str(planned).lower(),
+                "--list",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert ("--only clippy --only dylint" in out) is planned
+    assert ("soldr cargo fmt" in out) is planned

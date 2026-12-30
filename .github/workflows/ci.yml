@@ -641,8 +641,9 @@ jobs:
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}
           BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}
+          COMPILE_PROOF: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
           RUST_LINT_SCOPE: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}
-        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --rust-lint-scope "${RUST_LINT_SCOPE:-}"
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --rust-lint-scope "${RUST_LINT_SCOPE:-}" --compile-proof "$COMPILE_PROOF"
 
       - name: Shut down hosted lint Soldr daemon
         if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
