@@ -74,7 +74,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = REPO_ROOT / "dist" / "win-wheel"
 IMAGE = "soldr-win-wheel"
 TARGET = "x86_64-pc-windows-msvc"
-RUST_TOOLCHAIN = "1.100.1"
+RUST_TOOLCHAIN = "nightly-2026-11-13"
 
 BUILD_COMMAND = "soldr maturin build --target {target} --out /out {profile}"
 

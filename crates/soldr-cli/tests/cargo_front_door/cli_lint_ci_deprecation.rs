@@ -11,6 +11,12 @@ use std::process::{Command, Output};
 fn fixture(violating: bool) -> kernal_api::fs::TemporaryDirectory {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
+    let pin = soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
+    std::fs::write(
+        root.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel='{pin}'\n"),
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join(".git")).unwrap();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -333,5 +339,26 @@ fn lint_gate_forwards_an_explicit_subcommand_once() {
         };
         assert!(stdout.trim_end().ends_with(expected), "{stdout}");
         assert_eq!(stdout.matches("local-gate").count(), 1, "{stdout}");
+    }
+}
+
+#[test]
+fn stable_project_fails_before_ci_scan_even_in_a_nested_member() {
+    let dir = fixture(false);
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel='1.100.1'\n",
+    )
+    .unwrap();
+    let output = soldr(&dir.path().join("crates/a"), &["lint", "--only", "ci"]);
+    assert!(!output.status.success());
+    let stderr = text(&output.stderr);
+    for detail in [
+        "Cargo.toml",
+        "soldr-toolchain",
+        "1.100.1",
+        "nightly-2026-11-13",
+    ] {
+        assert!(stderr.contains(detail), "{stderr}");
     }
 }

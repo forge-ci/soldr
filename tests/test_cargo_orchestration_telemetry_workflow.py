@@ -77,7 +77,7 @@ def test_prepared_toolchain_and_source_binary_precede_telemetry() -> None:
     telemetry = workflow.index("- name: Run fixed cold Cargo orchestration matrix")
     assert python < prepare < source < cleanup < retire < telemetry
     assert 'python-version: "3.13"' in workflow
-    assert "toolchain: 1.100.1" in workflow
+    assert "toolchain: nightly-2026-11-13" in workflow
     assert "soldr cargo build -p soldr-cli --bin soldr" in workflow
     assert (
         "zackees/setup-soldr/cleanup@fefe6822a8832d7db550ea2baae70b17c0760dcd"

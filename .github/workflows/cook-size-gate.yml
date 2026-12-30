@@ -101,7 +101,7 @@ jobs:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           # soldr#2451: `cache: false` alone does NOT gate setup-soldr's
           # soldr-mini / build-cache / target-cache reuse layers, and this
           # lane runs the checkout-built soldr — every layer must be off so

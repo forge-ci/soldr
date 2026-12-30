@@ -328,6 +328,7 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
     let root = unique_temp_dir("lint-rust");
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace).expect("create isolated fixture workspace");
+    pin_lint_toolchain(&workspace);
     fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n")
         .expect("write minimal workspace manifest");
     let log = root.join("cargo.log");
@@ -366,6 +367,7 @@ fn lint_rust_ignores_ambient_parent_shell_scripts_and_never_invokes_shellcheck()
     }
     let workspace = parent.join("workspace");
     fs::create_dir_all(&workspace).expect("create workspace dir");
+    pin_lint_toolchain(&workspace);
     fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n")
         .expect("write workspace manifest");
     fs::write(
@@ -589,6 +591,7 @@ fn run_porcelain_lint(
     let root = unique_temp_dir(label);
     let workspace = root.join("workspace");
     fs::create_dir_all(workspace.join("src")).expect("workspace source dir");
+    pin_lint_toolchain(&workspace);
     fs::write(
         workspace.join("Cargo.toml"),
         "[package]\nname = \"lint_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
@@ -696,6 +699,7 @@ fn declared_lint_extra_runs_soldr_cargo_in_strict_mode() {
     let root = unique_temp_dir("lint-extra-strict-cargo");
     fs::create_dir_all(root.join("src")).expect("workspace source dir");
     let soldr = toml::Value::String(soldr_bin().to_string_lossy().into_owned());
+    pin_lint_toolchain(&root);
     fs::write(
         root.join("Cargo.toml"),
         format!(
@@ -930,6 +934,7 @@ fn python_lint_runs_pyrighter_by_default_and_passes_with_deps_from_pyproject() {
     );
 
     // Case 3: explicit `[workspace.metadata.soldr.lint.python.basedpyright]` still opts in to basedpyright.
+    pin_lint_toolchain(root.path());
     fs::write(
         root.path().join("Cargo.toml"),
         "[workspace]\n[workspace.metadata.soldr.lint.python.basedpyright]\nversion = \"1.40.0\"\n",
@@ -1079,6 +1084,7 @@ fn python_lint_detects_python_files_by_default_and_honors_opt_outs() {
 
     fs::write(root.path().join("pyproject.toml"), "").expect("reset root pyproject");
     for opt_out in ["python = false\nsteps = [\"python\"]", "steps = []"] {
+        pin_lint_toolchain(root.path());
         fs::write(
             root.path().join("Cargo.toml"),
             format!("[workspace]\n[workspace.metadata.soldr.lint]\n{opt_out}\n"),
@@ -1096,6 +1102,7 @@ fn python_lint_detects_python_files_by_default_and_honors_opt_outs() {
     .expect("manifest pyrighter=false");
     assert!(lint(&["--skip", "ruff"]).status.success());
 
+    pin_lint_toolchain(&nested);
     fs::write(
         nested.join("Cargo.toml"),
         "[workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"python\"]\n",
@@ -1183,6 +1190,7 @@ fn run_lint_extra_fixture(
         .map(|arg| toml::Value::String(arg.to_string()))
         .collect();
     let extra = toml::Value::Array(extra);
+    pin_lint_toolchain(&root);
     fs::write(
         root.join("Cargo.toml"),
         format!(
@@ -1203,4 +1211,13 @@ fn run_lint_extra_fixture(
         lint.env_key(EnvKey::UvCacheDir, cache);
     }
     lint.output().expect("run external lint")
+}
+
+fn pin_lint_toolchain(root: &Path) {
+    let nightly = soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
+    fs::write(
+        root.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel='{nightly}'\n"),
+    )
+    .unwrap();
 }

@@ -493,13 +493,17 @@ impl ManagedLintCanonicalFixture {
         let rustup_home = root.join("rustup-home");
         let host = soldr_cli::core::TargetTriple::host().unwrap().triple();
         seed_host_bundle(&root, &host);
-        let toolchain_dir = rustup_home
-            .join("toolchains")
-            .join(format!("1.98.1-{host}"));
+        let toolchain_dir = rustup_home.join("toolchains").join(format!(
+            "{}-{host}",
+            soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+        ));
         seed_fake_toolchain_dir(&toolchain_dir, b"fake-rustc", b"rustc-test-host\n");
         seed_rust_toolchain_toml(
             &root,
-            "[toolchain]\nchannel = \"1.98.1\"\nprofile = \"minimal\"\n",
+            &format!(
+                "[toolchain]\nchannel = '{}'\nprofile = 'minimal'\n",
+                soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+            ),
         );
         let rustup = install_logging_fake_rustup(&root.join("rustup.log"));
         let path = std::env::join_paths(

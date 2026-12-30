@@ -23,6 +23,9 @@ use std::time::Duration;
 #[path = "lint_attest_plan.rs"]
 pub(crate) mod attest_plan;
 
+#[path = "lint_nightly.rs"]
+mod nightly;
+
 #[path = "lint_cmd_strategy.rs"]
 mod lint_cmd_strategy;
 use lint_cmd_strategy::{
@@ -674,6 +677,7 @@ pub(crate) async fn run_lint(
         return Ok(0);
     }
     let canonical = normalize_suite(args)?;
+    nightly::validate(&canonical)?;
     let args = canonical.as_ref();
     if args.first().is_some_and(|arg| arg == "attest-plan") {
         return attest_plan::run(&args[1..], policy).await;

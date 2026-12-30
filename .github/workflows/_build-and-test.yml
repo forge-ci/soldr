@@ -214,7 +214,7 @@ jobs:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           # soldr#4622: do not export SOLDR_LINKER=fast. `soldr build` sets
           # the managed gcc as this target's linker, so `fast` was ignored
           # with a warning on every stage. rustc already passes
