@@ -770,11 +770,38 @@ def test_mismatched_or_malformed_permission_response_is_unknown(data) -> None:
     )
 
 
+def test_selector_rejects_a_different_checkout_without_sha_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tmp_path / "event.json"
+    output = tmp_path / "output"
+    event.write_text(json.dumps({"pull_request": {"head": {"sha": SHA}}}))
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(MODE, "lookup_author_permission", lambda *args: "write")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "ci_mode.py",
+            "--event-name",
+            "pull_request",
+            "--event-path",
+            str(event),
+            "--github-output",
+            str(output),
+        ],
+    )
+    with pytest.raises(ValueError, match="checked out .* expected " + SHA):
+        MODE.main()
+    assert not output.exists()
+
+
 def test_selector_executes_trusted_base_source_with_read_only_token() -> None:
     job = _job("ci-mode")
     assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in job
     assert "'.ci-selector/.github/scripts/ci_event.py'" in job
     assert 'python3 "$SCRIPT_DIR/ci_mode.py"' in job
+    assert "resolve-head" not in job
+    assert "--checked-out-sha" not in job
     assert "SCRIPT_DIR: ${{ fromJSON(steps.edge.outputs.event).script_dir }}" in job
     assert "GITHUB_TOKEN: ${{ github.token }}" in job
     assert "permissions:\n  contents: read" in WORKFLOW.read_text()

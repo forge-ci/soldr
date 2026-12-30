@@ -307,14 +307,9 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha || (fromJSON(steps.edge.outputs.event).use_workflow_sha && github.sha) || '' }}
           GITHUB_TOKEN: ${{ github.token }}
           SCRIPT_DIR: ${{ fromJSON(steps.edge.outputs.event).script_dir }}
-          REVIEWED: ${{ fromJSON(steps.edge.outputs.event).reviewed_selector }}
-        run: |
-          checkout_args=()
-          if [[ "$REVIEWED" == true ]]; then
-            head_sha="$(python3 "$SCRIPT_DIR/prefetch_proof_blobs.py" resolve-head)"
-            checkout_args=(--checked-out-sha "$head_sha")
-          fi
-          python3 "$SCRIPT_DIR/ci_mode.py" --candidate-sha "$CANDIDATE_SHA" "${checkout_args[@]}"
+        # The reviewed selector resolves HEAD from the candidate checkout
+        # and verifies it against the event before publishing any outputs.
+        run: python3 "$SCRIPT_DIR/ci_mode.py" --candidate-sha "$CANDIDATE_SHA"
       # soldr#5609, #5719, #5798, #5809: reclaim legacy `.ci-head` tmpfs,
       # cap git pack/grep memory + disable
       # auto-maintenance, and batch-prefetch missing `*.rs` blobs plus base/head
