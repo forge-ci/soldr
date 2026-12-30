@@ -76,6 +76,26 @@ fn prepend_to_path(command: &mut Command, dir: &Path) {
     );
 }
 
+/// Test fallback selection without inheriting a real reld, Clang or LLVM
+/// installation. The isolated PATH supplies the fake driver and ld.lld.
+fn without_reld() -> Command {
+    use soldr_cli::core::EnvKey;
+    let reld = format!("reld{}", std::env::consts::EXE_SUFFIX);
+    let path = isolated_test_path();
+    let dirs = std::env::split_paths(&path).filter(|dir| !dir.join(&reld).is_file());
+    let mut command = isolated_soldr_command();
+    command
+        .env_key(
+            EnvKey::Path,
+            std::env::join_paths(dirs).expect("isolated PATH"),
+        )
+        .env_remove_key(EnvKey::SoldrReldBin)
+        .env_remove_key(EnvKey::SoldrLlvmDir)
+        .env_remove_key(EnvKey::SoldrToolchainLower)
+        .env_remove_key(EnvKey::SoldrToolchainLowerStrict);
+    command
+}
+
 /// soldr#3262: reld is the default (and `fast`) linker. Assert it is injected
 /// the way `resolve_for_target` prescribes for the host: through clang
 /// `--ld-path=reld` on Linux (so the driver injects CRT) and macOS (rustc's
@@ -159,7 +179,7 @@ fn cargo_front_door_default_falls_back_to_rust_lld_without_reld() {
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let target_dir = cache_root.join("target");
-    let mut command = isolated_soldr_command();
+    let mut command = without_reld();
     command.current_dir(&cache_root);
     let output = command
         .args(["--no-cache", "cargo", "build", "--target-dir"])
@@ -222,7 +242,7 @@ fn cargo_front_door_rust_lld_injects_target_linker_env() {
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let target_dir = cache_root.join("target");
-    let mut command = isolated_soldr_command();
+    let mut command = without_reld();
     // soldr#3203: run outside this crate, whose workspace target is the suite's own `target/`.
     command.current_dir(&cache_root);
     let output = command

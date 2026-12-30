@@ -2014,7 +2014,7 @@ pub(crate) fn isolated_test_path() -> std::ffi::OsString {
     // any host whose `/usr/bin` has none (the managed fallback wants a
     // `CanonicalV2` catalogue entry and errors when it cannot fetch one), so
     // every fixture that reached the linker died on the shim instead of testing
-    // its subject. Prepend a hermetic stub carrying only `clang`: the pinning
+    // its subject. Prepend both `clang` and its `ld.lld` companion: the pinning
     // intent is preserved, and the driver resolves without a real LLVM.
     let fake_llvm = isolated_fake_llvm_dir();
     if matches!(
@@ -2080,17 +2080,16 @@ fn isolated_posix_utils_dir() -> PathBuf {
     .clone()
 }
 
-/// One process-wide fake LLVM bin directory holding just a `clang` stub.
-///
-/// `OnceLock` so the stub is created once per test binary rather than once per
-/// `isolated_test_path()` call, and so every test in a process shares the same
-/// directory (which keeps the path stable in failure output).
+/// Only native x86_64 GNU may rely on rustc supplying lld. Other Linux
+/// hosts also need a discoverable ld.lld, even though fake Cargo never links.
+/// Keep the directory stable across calls to `isolated_test_path()`.
 fn isolated_fake_llvm_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = unique_temp_dir("isolated-fake-llvm");
         let log = dir.join("clang-invocations.log");
         write_fake_script(&fake_script_path(&dir, "clang"), &fake_clang_script(&log));
+        write_fake_script(&fake_script_path(&dir, "ld.lld"), "#!/bin/sh\nexit 1\n");
         dir
     })
     .clone()
