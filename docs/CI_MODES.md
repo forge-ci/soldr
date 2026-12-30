@@ -1,50 +1,14 @@
 # CI modes
 
-The `CI` workflow (`.github/workflows/ci.yml`) selects one mode for each event. An ordinary maintainer pull request or `merge_group` entry runs `Lint` and the Linux x64 prescribed host validation (`soldr ci-test`). The Linux host job is not the whole platform matrix.
+## Compile proof on pull requests and in the merge queue
 
-A PR author without effective `write`, `maintain`, or `admin` permission on
-the base repository receives full tests without a label. Permission is queried
-anew on each run; unavailable, malformed, stale, or mismatched responses choose
-full. Fork origin, association strings, prior contributions, and bot identity
-do not grant trust. Label removal cannot downgrade an external author. The
-selector reports `author_permission` and `selector_schema=fleet-ci-mode/v1`,
-and executes from the trusted base SHA rather than the PR helper. The shared
-selector interface and remaining adoption work are described in
-[the fleet contract](FLEET_CI_CONTRACT.md). GitHub maps
-maintain to the API's write permission; custom role names alone grant nothing.
-See [GitHub's permission API](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user).
+[The fleet decision](https://github.com/forge-ci/ci.yml/issues/799) reserves product builds for nightly and exact-SHA release validation. Every PR, including a fork or a labeled PR, every merge group and every ordinary push skips Linux, macOS and Windows product builds. This includes test binaries, cross-builds, bootstrap executables, wheel packaging, native replay and smoke jobs. CI mode and path classification cannot override the event gate.
 
-External PRs must not merge until `Full coverage` proves every required cell
-succeeded on their candidate. Live external-PR proof and shared fleet adoption
-are tracked in [setup-soldr#523](https://github.com/zackees/setup-soldr/issues/523).
-External full runs are reported separately from the trusted routine compute budget.
-
-Add the `ci-test` label to run the extended Linux x64 target E2E cell
-(Linux-only; it does not allocate hosted macOS runners). Remove it to
-return to minimal coverage on the same PR head SHA. This does not run the
-complete platform matrix.
+For Rust changes, cross-target Clippy and Dylint through `soldr lint` provide compile proof. Trusted `Ci-Proof:` receipts covering the plan satisfy the gate. Missing or invalid proof runs hosted lint with the installed driver. Forks do not inherit writer trust. Lint checks compilation without proving final linking or runtime behavior. Nightly and release jobs own those checks.
 
 ### `ci-full` PR Ban Policy
 
-The `ci-full` PR label is **banned and rejected (fail closed)** on pull
-requests. Applying `ci-full` to a PR does not opt into the full matrix;
-instead, `ci_mode.py` / `ci_plan.py` fails the PR until the label is removed.
-Trusted PRs and `merge_group` entries rely on local/remote proofing
-(`./push` / `Ci-Proof:`) plus deterministic path/target-scoped routing
-(running `Lint` + Linux x64 `soldr ci-test` and only the target-scoped cells
-implicated by changed paths). For ad-hoc single-target verification on a
-branch or commit, dispatch `.github/workflows/target-replay.yml`
-(`workflow_dispatch`).
-
-Full mode runs every CI target in `ci/canonical-targets.json` and the platform
-smoke jobs, including replaying the macOS x64 archive on hosted
-`macos-15-intel` and the ARM64 archive on hosted `macos-15`. `Full coverage`
-fails when a required job is skipped, failed, cancelled, or missing, and
-rejects any supported target with no execution job. Full-matrix and hosted
-macOS runner allocations occur only for nightly `schedule` sweeps, `push` to
-`main`, untrusted external-author PR validation, or exact-SHA release
-`workflow_dispatch` (`candidate_sha`). Trusted PRs and `merge_group` runs
-remain Mac-free.
+The `ci-full` label is banned on PRs. Neither `ci-test` nor a replay label enables a product build. Use `target-replay.yml` separately for manual target-scoped diagnostics. Only a nightly schedule or a release candidate `workflow_dispatch` with its exact `candidate_sha` runs the product matrix and requires `Full coverage`.
 
 For a release candidate, dispatch `CI` with `candidate_sha` set to its full
 40-character commit SHA (normally through `ci/release.py start`). The mode job
@@ -63,13 +27,6 @@ setup-soldr's `target-wheel-hook` for GNU/Linux. The project's `auditwheel =
 sdists. Native ARM64 musl retains its explicit native builder: the catalogue
 compiler is x86_64-hosted and cannot execute on that runner (see
 [soldr#3435](https://github.com/forge-ci/soldr/issues/3435)).
-
-The normal `Lint` and `Linux x64` status names remain stable, while `CI summary`
-is the single required merge-queue check enforced by ruleset `25877035`. A full
-run additionally reports `Full coverage`. The runner-minute budget in
-[soldr#3344](https://github.com/forge-ci/soldr/issues/3344) is for all
-workflows caused by the event; it needs Actions job-duration measurements and
-cannot be inferred from this workflow's job count.
 
 Manual npm recovery is partial publication and requires `candidate_sha` and
 `full_ci_run_id` too. A completed main-workflow full run must prove that exact
@@ -113,27 +70,7 @@ The adapter replaces Soldr's smoke-job defaults; its complete test inventory
 must be reviewed and proven by live runs. Consumer rollout remains under
 [soldr#3345](https://github.com/forge-ci/soldr/issues/3345).
 
-`CI summary` is the stable required merge context (ruleset `25877035`) and runs
-with `always()` after the selector and required cells. It checks
-`ci/summary-contract.json` for minimal, documentation-only, and extended-test
-jobs; full mode additionally checks the canonical target contract and
-`Full coverage`. Every selected job must finish successfully on the selected
-candidate identity. An unresolved/external PR author cannot use a minimal or
-test summary, and a dispatch requires full mode. The summary fetches fresh
-current PR labels/head and repeats the permission lookup, including failed-job
-reruns that reuse earlier selector outputs. A former head, missing current
-metadata, or coverage below current labels fails closed, even when the old jobs
-passed. Revoked or unresolved write access refuses a minimal/test merge result;
-rerun the complete workflow to schedule full validation. Reports retain both
-permission observations. The summary uploads an attempt-specific
-`fleet-ci-summary/v1` diagnostic report with both contract digests, identity,
-permission class, outcomes, and failures.
-
-The `ci-test` label overrides documentation-only host/lint skips on trusted PRs
-so the extended Linux tier can execute its declared extra tests (`ci-full` is
-banned on PRs and fails closed). Minimal docs-only PRs require the
-documentation lint and a successful path-selection decision. Informational
-reld probes remain advisory and are not declared merge gates.
+The summary validates every selected job against the selected commit. A missing current head, stale permission evidence or inadequate coverage fails closed. A full trust check on an external PR still requires hosted validation. Only a scheduled or release event adds the canonical product matrix.
 
 Active repository ruleset `25877035` on `forge-ci/soldr` requires pull requests
 to land through the **merge queue** with `CI summary` green.
@@ -175,16 +112,7 @@ See [`QUALITY_POLICIES.md`](QUALITY_POLICIES.md) and
 
 ## Fast merge queue: deferred full matrix
 
-Trusted `pull_request` and `merge_group` runs select `minimal` (with
-deterministic path/target-scoped cells when relevant paths change): `Lint`
-plus `Linux x64` (the host `soldr ci-test` suite); applying `ci-full` on a PR
-is banned and fails closed. The merge queue (ruleset `25877035`) builds and
-merges up to five entries per group. The full matrix — every cross-build and
-target-run, wine, wheels, PEP 517 daemon smoke, cook size, setup-soldr smoke,
-reld live fetches and `Full coverage` — runs on every push to `main`, nightly
-(`schedule`), exact-SHA candidate `workflow_dispatch`, and untrusted
-external-author PRs. For ad-hoc single-target validation, dispatch
-`target-replay.yml`.
+The merge queue validates proof and policy for the merge group. The host and target product jobs stay skipped. Required lint and Python checks must still pass or have an authorized skip.
 
 The single required context is `CI summary`. Besides the tier contract it
 lists every job of its own run attempt through the Actions API and fails on any

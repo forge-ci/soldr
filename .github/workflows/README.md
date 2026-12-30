@@ -23,14 +23,9 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
 
 - **`ci.yml`** — The single pull-request and `merge_group` entry point, plus
   `push` to `main`, nightly full matrix (`schedule`), and exact-SHA release
-  validation (`workflow_dispatch` with `candidate_sha`). Trusted PRs and
-  `merge_group` run minimal (`Lint` + Linux x64 `soldr ci-test`) plus
-  deterministic path/target-scoped cells (`ci-full` is banned/rejected fail-closed
-  on PRs); the full matrix runs only on `push` to `main`, nightly `schedule`,
-  untrusted external-author PRs, and exact-SHA release `workflow_dispatch`.
-  Calls `ci-pre.yml` with `run-janitor: false`, evaluates `ci_mode.py` +
-  `ci_plan.py`, and emits the required `CI summary` check. See
-  [`docs/CI_MODES.md`](../../docs/CI_MODES.md).
+  validation (`workflow_dispatch` with `candidate_sha`). PRs, merge groups and main pushes use lint proof
+  without product builds. Only scheduled and release runs build products.
+  See [CI modes](../../docs/CI_MODES.md).
 - **`target-replay.yml`** — Manual `workflow_dispatch` workflow for ad-hoc
   single-target cross-build and native replay on a branch or commit (replaces
   the banned `ci-full` PR label for targeted platform verification).

@@ -839,7 +839,7 @@ def test_headless_ui_decoupling_contract() -> None:
     )
     assert (
         "soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features"
-        in ci
+        not in ci
     )
 
     # Shipped release builds must keep default `ui` enabled.
@@ -902,11 +902,8 @@ def test_codegen_plugin_alignment_and_compile_cache_budget_pin_uv_python_313() -
     assert "python3 .github/scripts/check_compile_cache_budget.py" not in budget_body
 
 
-def test_hosted_lint_builds_headless_driver_in_workspace_and_restores_dylint_seed() -> (
-    None
-):
-    """soldr#5572: hosted Lint keeps driver target inside workspace, stays headless,
-    avoids SOLDR_LINKER=fast, and restores Dylint caches when FORGE_SEED_DYLINT=1."""
+def test_hosted_lint_uses_installed_driver_and_restores_dylint_seed() -> None:
+    """An unproven PR must get cross lint without building the product."""
     ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
     lint_job = ci.split("  lint:\n", 1)[1].split("  signed-lint:\n", 1)[0]
 

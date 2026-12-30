@@ -1434,7 +1434,20 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     hosted_compile_proof = lane_selector is LaneSelector.LINT and bool(rust_lint_scope)
     if hosted_compile_proof:
         available = [
-            replace(c, argv=("soldr", "lint", "rust", "--check", "--cross-dylint", "--only", "rust"))
+            replace(
+                c,
+                argv=(
+                    "soldr",
+                    "lint",
+                    "rust",
+                    "--check",
+                    "--cross-dylint",
+                    "--only",
+                    "clippy",
+                    "--only",
+                    "dylint",
+                ),
+            )
             if "ci/push_rust_lint.py" in c.argv
             else c
             for c in available
@@ -1447,7 +1460,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             for c in available
         ]
     selected = _select_lane_checks(
-        available, lane_selector, include_rust=(hosted_attestation or signed_main or hosted_compile_proof)
+        available,
+        lane_selector,
+        include_rust=(hosted_attestation or signed_main or hosted_compile_proof),
     )
     if base_ref is None and event not in (
         GitHubEvent.NONE,

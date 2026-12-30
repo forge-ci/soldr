@@ -29,7 +29,7 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 | `version-gated-ratchet` | Version-gated policy ratchets (`at_version`) & risky-feature flag GC (`promote_at`); `soldr` pilot for `forge-ci/ci.yml` | [SKILL.md](.claude/skills/version-gated-ratchet/SKILL.md) |
 
 > [!IMPORTANT]
-> **CI modes ([docs/CI_MODES.md](docs/CI_MODES.md)):** `main` is protected by ruleset `25877035` (merge queue + required `CI summary`). The `ci-full` PR label is **banned/rejected** on PRs; PRs use local/remote proofing (`./push` / `Ci-Proof:`) + deterministic path/target-scoped lanes (`Lint` + Linux x64 `soldr ci-test` plus any triggered target cells). Use `target-replay.yml` (`workflow_dispatch`) for ad-hoc single-target checks and `ci/release.py` (`workflow_dispatch` `CI full <sha>`) for exact-SHA release validation. **Performance work -> read [PERF.md](PERF.md) FIRST** (branch naming `perf/<plat>-<fix>-<scen>` controls matrix scope).
+> **CI modes ([docs/CI_MODES.md](docs/CI_MODES.md))** — Ruleset `25877035` requires the merge queue and `CI summary`. PRs, merge groups and ordinary pushes never build products. Use `soldr lint` cross-target Clippy and Dylint with verified `Ci-Proof:` coverage. The `ci-full` PR label is banned. Use `target-replay.yml` for separate target-scoped diagnostics. Product builds run nightly or through exact-SHA release `workflow_dispatch` (`CI full <sha>`). Read [PERF.md](PERF.md) first for performance work.
 
 ## Task-to-Doc Routing
 

@@ -634,11 +634,11 @@ def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
     assert "Compiling noisy-crate" not in printed
 
 
-def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
+def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """GEN-043g: --rust-lint-scope forwards to ci/push_rust_lint.py and signed
+    """GEN-043g: hosted proof covers all targets even with a narrow hint and signed
     main lint prefers BASE_SHA (from CiPlan.diff_base_sha) before HEAD^."""
     base_sha = "c" * 40
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
@@ -647,7 +647,6 @@ def test_cli_rust_lint_scope_is_forwarded_and_signed_main_uses_base_sha(
         GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
     )
     out = capsys.readouterr().out
-    assert (
-        f"ci/push_rust_lint.py --base-ref {base_sha} --rust-lint-scope host_only" in out
-    )
+    assert "soldr lint rust --check --cross-dylint --only clippy --only dylint" in out
+    assert "ci/push_rust_lint.py" not in out
     assert f"loc_ratchet.py --base-ref {base_sha}" in out
