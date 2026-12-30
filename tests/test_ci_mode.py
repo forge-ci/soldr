@@ -99,7 +99,7 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     )
 
 
-def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
+def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
     """soldr#5442, #5522: owner-attestation & route are folded into root job
     ci-mode (no skipped ancestor), path-selection is skipped on merge_group,
     and Linux x64 starts in parallel with Lint on merge_group."""
@@ -119,8 +119,8 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     assert "route" not in jobs
     assert "runs-on" in jobs["ci-mode"]["outputs"]
     assert "docs_only" in jobs["ci-mode"]["outputs"]
-    # On merge_group, build-linux-x64-mq starts directly after ci-mode in
-    # parallel with lint (no blocking needs edge on lint or lint-pool).
+    # The legacy queue job remains gated by the planner, which disables
+    # builds for merge groups regardless of the lint result.
     mq_linux = jobs["build-linux-x64-mq"]
     mq_needs = mq_linux["needs"]
     mq_needs_list = [mq_needs] if isinstance(mq_needs, str) else list(mq_needs)
@@ -135,9 +135,8 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     assert "lint" in jobs["ci-summary"]["needs"]
 
 
-def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> None:
-    """soldr#5560: build-linux-x64 drops !cancelled() and uses implicit success()
-    behind lint, while attested minimal PRs and merge_group use build-linux-x64-mq."""
+def test_build_lanes_use_typed_plan_without_cancelled_bridge() -> None:
+    """The planner admits builds only for scheduled and release workflows."""
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -470,19 +469,18 @@ def test_cli_exits_nonzero_with_clear_stderr_on_banned_ci_full_label(
     assert not out_path.exists()
 
 
-def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
+def test_linux_e2e_cells_require_planned_build_tiers() -> None:
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
     assert "fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e" in _job(
         "e2e-linux-arm64-build"
     )
 
 
-def test_dispatch_requires_full_sha_and_push_is_linux_only() -> None:
+def test_dispatch_requires_full_sha_and_push_keeps_test_mode() -> None:
     assert MODE.select_mode("workflow_dispatch", {}, SHA) == MODE.ModeSelection(
         MODE.CiMode.FULL, SHA
     )
-    # A main push must not fan out to hosted macOS/Windows-arm runners: the
-    # full matrix is the exact-SHA dispatch (release gate), nightly or ci-full.
+    # The planner keeps pushes build-free even though mode selection returns TEST.
     assert MODE.select_mode("push", {"after": SHA}, "") == MODE.ModeSelection(
         MODE.CiMode.TEST, SHA
     )
@@ -874,7 +872,7 @@ def test_full_smokes_receive_no_repository_secrets(job) -> None:
     assert "secrets:" not in _job(job)
 
 
-def test_merge_queue_runs_linux_lane_on_exact_group_identity():
+def test_merge_queue_selects_minimal_mode_on_exact_group_identity():
     event = {"merge_group": {"head_sha": SHA}}
     assert MODE.select_mode("merge_group", event, "") == MODE.ModeSelection(
         MODE.CiMode.MINIMAL, SHA
