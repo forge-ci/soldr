@@ -155,8 +155,6 @@ class CiWorkflowContract:
     lint_signed_main_expr: str
     lint_diff_base_expr: str
     lint_rust_scope_expr: str
-    python_tests_skip_expr: str
-    python_tests_run_expr: str
     cancel_is_pr_expr: str
     expected_head_sha_expr: str
     trusted_script_ref_expr: str
@@ -176,11 +174,11 @@ def _or_expr(*exprs: Expr[bool]) -> Expr[bool]:
 
 def build_contract() -> CiWorkflowContract:
     """Construct the `# pyright: strict` typed contract for `ci.yml`."""
-    draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
     run_lint = CI_PLAN.field(lambda p: p.run_lint)
     run_lint_docs = CI_PLAN.field(lambda p: p.run_lint_docs)
     run_lint_full_steps = CI_PLAN.field(lambda p: p.run_lint_full_steps)
-    skip_python_tests = CI_PLAN.field(lambda p: p.skip_python_tests)
+    skip_python_job = CI_PLAN.field(lambda p: p.skip_python_job)
+    draft_skip = CI_PLAN.field(lambda p: p.draft_skip)
     run_signed_lint = CI_PLAN.field(lambda p: p.run_signed_lint)
     run_pr_attest = CI_PLAN.field(lambda p: p.run_pr_attest)
     run_build_serial = CI_PLAN.field(lambda p: p.run_build_linux_x64_serial)
@@ -258,7 +256,8 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.PR_ATTEST), when_plan(run_pr_attest)
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.PYTHON_TESTS), when_plan(not_expr(draft_skip))
+                ci_job_wire(CiJobId.PYTHON_TESTS),
+                when_plan(and_expr(not_expr(draft_skip), not_expr(skip_python_job))),
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.BUILD_LINUX_X64), when_plan(run_build_serial)
@@ -379,26 +378,6 @@ def build_contract() -> CiWorkflowContract:
                 f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
             ),
             WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "dylint_test_targets",
-                run_full_e2e.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "skip_attested_lint",
-                skip_attested_lint.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "headless",
-                headless_ci_test.as_gha(),
-            ),
-            WithInputExpectation(
-                ci_job_wire(CiJobId.BUILD_LINUX_X64_MQ),
-                "cache_invalidation_expected",
-                f"${{{{ {cache_invalidation_expected.raw} || false }}}}",
-            ),
-            WithInputExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64), "run_reld_live_fetch", "true"
             ),
         ),
@@ -416,8 +395,6 @@ def build_contract() -> CiWorkflowContract:
             "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
             f"{rust_lint_scope.field_path[0]} }}}}"
         ),
-        python_tests_skip_expr=skip_python_tests.as_gha(),
-        python_tests_run_expr=not_expr(skip_python_tests).as_gha(),
         cancel_is_pr_expr=(
             "${{ fromJSON(needs.ci-mode.outputs.plan || '{}')."
             f"{is_pull_request.field_path[0]} }}}}"
@@ -433,7 +410,7 @@ def build_contract() -> CiWorkflowContract:
     )
 
 
-def _check_lint_and_python_step_expressions(
+def _check_lint_step_expressions(
     issues: list[str],
     jobs: dict[str, ParsedJob],
     contract: CiWorkflowContract,
@@ -450,14 +427,6 @@ def _check_lint_and_python_step_expressions(
         for label, expected in required_lint:
             if expected not in lint_job.raw_body:
                 issues.append(f"jobs.lint {label}: missing {expected!r}")
-    py_job = jobs.get(ci_job_wire(CiJobId.PYTHON_TESTS))
-    if py_job is not None:
-        for expected in (
-            contract.python_tests_skip_expr,
-            contract.python_tests_run_expr,
-        ):
-            if expected not in py_job.raw_body:
-                issues.append(f"jobs.python-tests steps: missing {expected!r}")
 
 
 def _check_step_expressions(
@@ -465,7 +434,7 @@ def _check_step_expressions(
     jobs: dict[str, ParsedJob],
     contract: CiWorkflowContract,
 ) -> None:
-    _check_lint_and_python_step_expressions(issues, jobs, contract)
+    _check_lint_step_expressions(issues, jobs, contract)
     for job_id in (
         ci_job_wire(CiJobId.FULL_COVERAGE),
         ci_job_wire(CiJobId.CI_SUMMARY),

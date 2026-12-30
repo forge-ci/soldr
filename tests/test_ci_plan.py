@@ -79,7 +79,7 @@ def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
             docs_only=docs_only,
         )
     )
-    assert plan.run_lint != plan.run_lint_docs
+    assert sum((plan.run_lint, plan.run_lint_docs, plan.skip_lint)) == 1
     assert plan.run_lint_full_steps is plan.run_lint
     if plan.run_lint and event in {"pull_request", "push"}:
         assert plan.rust_lint_scope is PLAN.RustLintScope.FULL_CROSS
@@ -164,7 +164,7 @@ def test_attested_pr_and_queue_skip_lint_but_only_queue_builds() -> None:
     )
     assert pr.skip_lint is True
     assert pr.run_lint is False
-    assert pr.run_lint_docs is True
+    assert pr.run_lint_docs is False
     assert pr.run_build_linux_x64 is False
     assert pr.run_build_linux_x64_serial is False
     assert pr.run_build_linux_x64_mq is False
@@ -176,7 +176,7 @@ def test_attested_pr_and_queue_skip_lint_but_only_queue_builds() -> None:
     )
     assert mq.skip_lint is True
     assert mq.run_lint is False
-    assert mq.run_lint_docs is True
+    assert mq.run_lint_docs is False
     assert mq.run_build_linux_x64 is True
     assert mq.run_build_linux_x64_serial is False
     assert mq.run_build_linux_x64_mq is True
@@ -344,13 +344,15 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "docs_only": False,
         "skip_lint": True,
         "skip_python_tests": True,
+        "skip_sdist": True,
+        "skip_python_job": True,
         "owner_unattested": False,
         "effective_docs_only": False,
         "rust_changed": True,
         "ui_changed": True,
         "cache_invalidation_expected": False,
         "run_lint": False,
-        "run_lint_docs": True,
+        "run_lint_docs": False,
         "run_lint_full_steps": False,
         "run_pr_attest": False,
         "run_build_linux_x64": False,
@@ -694,18 +696,17 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
     assert req.effective_docs_only == sched.effective_docs_only
     assert req.run_build_linux_x64 == sched.run_build_linux_x64
     assert req.expected_lint_result is sched.expected_lint_result
-    assert "python-tests" in req.required_jobs
+    assert sched.skip_sdist is sched.skip_lint
+    assert sched.skip_python_job is (sched.skip_sdist and sched.skip_python_tests)
+    assert ("python-tests" in req.required_jobs) is not sched.skip_python_tests
     if event == "merge_group":
         assert req.host_build_job == "build-linux-x64-mq"
         assert req.run_build_linux_x64 and sched.run_build_linux_x64_mq
         assert not sched.run_build_linux_x64_serial and not sched.skip_python_tests
-        lint_job = "lint-docs" if sched.run_lint_docs else "lint"
-        assert req.required_jobs == {
-            "ci-mode",
-            "python-tests",
-            "build-linux-x64-mq",
-            lint_job,
-        }
+        expected = {"ci-mode", "python-tests", "build-linux-x64-mq"}
+        if not sched.skip_lint:
+            expected.add("lint-docs" if sched.run_lint_docs else "lint")
+        assert req.required_jobs == expected
     if mode in ("test", "full"):
         assert req.effective_docs_only is False
         builds_allowed = event in {"schedule", "workflow_dispatch"}
@@ -717,11 +718,11 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         else:
             assert sched.skip_lint is True
             assert sched.run_lint is False
-            assert sched.run_lint_docs is True
+            assert sched.run_lint_docs is False
             assert sched.run_lint_full_steps is False
             assert sched.expected_lint_result is PLAN.ExpectedJobResult.NEVER
             assert "lint" not in req.required_jobs
-            assert "lint-docs" in req.required_jobs
+            assert "lint-docs" not in req.required_jobs
             assert "lint" in req.intentionally_skipped_jobs
             assert sched.skip_python_tests is True
 
@@ -858,7 +859,7 @@ def test_ready_for_review_and_non_draft_pr_run_required_lanes() -> None:
     assert ready.draft_skip is False
     assert ready.run_build_linux_x64 is False
     assert ready.run_build_linux_x64_mq is False
-    assert ready.run_lint_docs is True
+    assert ready.run_lint_docs is False
 
     # Defense in depth: even if a payload sets both ready_for_review and draft=true,
     # ready_for_review never suppresses CI.
@@ -1437,7 +1438,7 @@ def test_target_family_changes_preserve_attestation_without_builds(
     _assert_no_builds(plan)
     assert plan.skip_lint is True
     assert plan.run_lint is False
-    assert plan.run_lint_docs is True
+    assert plan.run_lint_docs is False
     assert plan.run_lint_full_steps is False
     assert plan.skip_python_tests is True
     assert plan.skip_attested_lint is True
@@ -1569,7 +1570,7 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_with["skip_attested_lint"] is True
     assert plan_with["skip_lint"] is True
     assert plan_with["run_lint"] is False
-    assert plan_with["run_lint_docs"] is True
+    assert plan_with["run_lint_docs"] is False
     assert plan_with["expected_lint_result"] == "never"
 
     out_without = tmp_path / "without_classifier.out"
@@ -1647,7 +1648,7 @@ def test_attest_no_hosted_lint_matrix_across_modes_and_target_families(
     )
     assert plan.skip_lint is True, (mode, scope)
     assert plan.run_lint is False, (mode, scope)
-    assert plan.run_lint_docs is True, (mode, scope)
+    assert plan.run_lint_docs is False, (mode, scope)
     assert plan.run_lint_full_steps is False, (mode, scope)
 
     req = PLAN.compute_required_job_plan(
@@ -1674,7 +1675,7 @@ def test_attest_no_hosted_lint_matrix_across_modes_and_target_families(
     assert req.divergences == (), req.divergences
     assert req.skip_lint is True
     assert "lint" not in req.required_jobs
-    assert "lint-docs" in req.required_jobs
+    assert "lint-docs" not in req.required_jobs
     assert "lint" in req.intentionally_skipped_jobs
     assert req.expected_lint_result is plan.expected_lint_result
 

@@ -276,6 +276,7 @@ def verify_sdist_cargo_metadata(
                 continue
             res = run(
                 [
+                    "soldr",
                     "cargo",
                     "metadata",
                     "--offline",
@@ -411,6 +412,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
+    check_p = sub.add_parser(
+        "check", help="Validate a disposable sdist during attestation"
+    )
+    check_p.set_defaults(version=None)
     build_p = sub.add_parser("build", help="Build and validate the PyPI sdist")
     build_p.add_argument("--out", type=Path, default=Path("dist"))
     build_p.add_argument("--version", default=None)
@@ -428,6 +433,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     version = (args.version or workspace_version()).lstrip("v")
 
+    if args.command == "check":
+        with tempfile.TemporaryDirectory(prefix="soldr-sdist-check-") as tmp:
+            return main(["build", "--out", tmp])
     if args.command == "build":
         result = build_sdist(
             args.out,

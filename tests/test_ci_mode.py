@@ -131,9 +131,11 @@ def test_preflight_collapse_and_linux_jobs_use_typed_planner_gates() -> None:
         mq_linux["if"]
         == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
-    assert mq_linux["uses"] == "./.github/workflows/_build-and-test.yml"
-    assert mq_linux["with"]["target"] == "x86_64-unknown-linux-gnu"
-    assert mq_linux["with"]["source_ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
+    checkout, *_, tests = mq_linux["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
+    assert "--target x86_64-unknown-linux-gnu" in tests["run"]
+    assert tests["env"]["SOLDR_VERDICTS"] == "off"
     assert "build-linux-x64-mq" in jobs["ci-summary"]["needs"]
     assert "lint" in jobs["ci-summary"]["needs"]
 

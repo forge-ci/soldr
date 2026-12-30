@@ -378,38 +378,31 @@ def test_verifier_rejects_python_tests_unchanged_when_python_changed(
     assert verifier.verify(repo, base, good_head, now=now) == []
 
 
-def test_ci_yml_python_tests_wires_skip_python_tests_and_keeps_sdist_hosted() -> None:
+def test_verified_python_and_packaging_skip_hosted_job_together() -> None:
     ci_doc = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
     ci_mode_out = ci_doc["jobs"]["ci-mode"]["outputs"]
     assert ci_mode_out["plan"] == "${{ steps.plan.outputs.plan }}"
     py_job = ci_doc["jobs"]["python-tests"]
-    assert py_job["if"] == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}", (
-        "python-tests may skip only on draft_skip PRs (soldr#5798)"
-    )
-    assert py_job["runs-on"] == "ubuntu-24.04", (
-        "python-tests must stay off saturated Rust forge-pool slots (soldr#5692)"
-    )
-    steps = {step.get("name"): step for step in py_job["steps"] if step.get("name")}
     assert (
-        steps["Attested Python tests (GATE-008)"]["if"]
-        == "${{ fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}"
+        py_job["if"]
+        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip && !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
     )
-    assert (
-        steps["Install ripgrep"]["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}"
-    )
-    assert (
-        steps["Run Python suites"]["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}"
-    )
-    # PyPI sdist packaging check stays hosted on every PR (avoids Cargo lock
-    # contention inside local `soldr lint attest-plan`).
-    assert "if" not in steps["Verify PyPI sdist packaging (soldr#4698)"]
+    assert py_job["runs-on"] == "ubuntu-24.04"
+    steps = {step.get("name"): step for step in py_job["steps"]}
+    for name in (
+        "Install ripgrep",
+        "Run Python suites",
+    ):
+        assert "if" not in steps[name]
+    for step in py_job["steps"][-2:]:
+        assert step["if"] == "${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}"
 
     gate = load_script_module(
         REPO_ROOT / "ci" / "local_gate.py", "local_gate_py_tests_only"
     )
     py_test_checks = [c for c in gate.checks() if c.lane is gate.Lane.PYTHON_TESTS]
     assert [c.name for c in py_test_checks] == ["Python tests"]
+    guards = [c for c in gate.checks() if c.lane is gate.Lane.GUARDS]
+    assert any(c.name == "Verify PyPI sdist packaging" for c in guards)

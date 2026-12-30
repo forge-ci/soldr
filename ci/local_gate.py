@@ -325,6 +325,11 @@ def checks(base: str | None = None) -> list[Check]:
     explicit_base = base
     base = base or _base_ref()
     lint = [
+        Check(
+            "Verify PyPI sdist packaging",
+            (*script("build_release_sdist.py", "--with", "maturin"), "check"),
+            Lane.GUARDS,
+        ),
         # Must compare against the MERGE BASE, not the base tip. A branch
         # behind main differs from the tip in files it never touched, so a
         # tip comparison attributes main's own changes to this PR -- caught

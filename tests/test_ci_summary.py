@@ -164,10 +164,17 @@ def test_trusted_without_skip_lint_requires_the_minimal_gate():
         )
         == []
     )
-    # With the stand-in required (skip_lint), the same green run is incomplete.
-    assert check(
-        needs, mode="minimal", author_permission="admin", trusted=True, skip_lint=True
-    ) == ["docs-lint: missing"]
+    # Verified heads require no stand-in job.
+    assert (
+        check(
+            needs,
+            mode="minimal",
+            author_permission="admin",
+            trusted=True,
+            skip_lint=True,
+        )
+        == []
+    )
 
 
 def test_skip_lint_requires_the_stand_in_and_the_host_suite():
@@ -231,11 +238,11 @@ def test_merge_group_requires_lint_python_and_mq_build():
     )
     for job in ("python-tests", "build-linux-x64-mq"):
         assert f"{job}: skipped" in check_real({**green, job: {"result": "skipped"}})
-    # Attested queue candidates require lint-docs and Python tests.
+    # Attested queue candidates require Linux and Python tests.
     attested = {
         **green,
         "lint": {"result": "skipped"},
-        "lint-docs": {"result": "success"},
+        "lint-docs": {"result": "skipped"},
     }
     assert check_real(attested, trusted=True, skip_lint=True) == []
     for outputs in (
@@ -1668,8 +1675,9 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
     assert report["candidate_kind"] == (
         "merge_group_tree" if event_name == "merge_group" else "pr_head"
     )
-    assert "python-tests" in report["required_jobs"]
-    assert report["outcomes"]["python-tests"] == "success"
+    assert ("python-tests" in report["required_jobs"]) is (event_name == "merge_group")
+    if event_name == "merge_group":
+        assert report["outcomes"]["python-tests"] == "success"
 
     # Legitimate docs-only skip on minimal PR / merge_group also passes.
     docs_needs = {
@@ -2175,9 +2183,7 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
 # ---------------------------------------------------------------------------
 
 
-def test_ci_yml_triggers_on_ready_for_review_and_gates_python_tests_on_draft_skip() -> (
-    None
-):
+def test_ci_yml_triggers_on_ready_for_review_and_respects_python_test_plan() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
@@ -2186,7 +2192,7 @@ def test_ci_yml_triggers_on_ready_for_review_and_gates_python_tests_on_draft_ski
     assert "ready_for_review" in pr_types
     assert (
         workflow["jobs"]["python-tests"]["if"]
-        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip }}"
+        == "${{ !fromJSON(needs.ci-mode.outputs.plan).draft_skip && !fromJSON(needs.ci-mode.outputs.plan).skip_python_job }}"
     )
 
 
@@ -2570,7 +2576,7 @@ def test_planned_lane_flags_enforce_exact_required_job_completeness(
         event_name="pull_request",
         planned_lanes=lanes,
     )
-    assert set(plan.required_jobs) == {"ci-mode", "python-tests", "lint-docs"}
+    assert set(plan.required_jobs) == {"ci-mode"}
     assert not expected_jobs.intersection(plan.required_jobs)
     release_plan = SUMMARY.build_required_job_plan(
         doc(contract),
@@ -2601,7 +2607,7 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
     green_needs = {
         "ci-mode": {"result": "success", "outputs": {"plan": plan_json}},
         "lint": {"result": "skipped"},
-        "lint-docs": {"result": "success"},
+        "lint-docs": {"result": "skipped"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "success"},
         "build-linux-x64-mq": {"result": "skipped"},
@@ -2635,14 +2641,18 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
     assert SUMMARY.main() == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
-    assert set(report["required_jobs"]) == {"ci-mode", "python-tests", "lint-docs"}
+    assert set(report["required_jobs"]) == {"ci-mode"}
 
-    skipped_needs = {**green_needs, "python-tests": {"result": "skipped"}}
+    attested = {**green_needs, "python-tests": {"result": "skipped"}}
+    monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(attested))
+    assert SUMMARY.main() == 0
+
+    skipped_needs = {**attested, "ci-mode": {"result": "skipped"}}
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(skipped_needs))
     assert SUMMARY.main() == 1
     bad_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert bad_report["success"] is False
-    assert any("python-tests" in f for f in bad_report["failures"])
+    assert any("ci-mode" in f for f in bad_report["failures"])
 
     # Base-SHA compat: when plan JSON omits all per-family keys, they default to False.
     old_needs = {
@@ -2658,7 +2668,7 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
     None
 ):
     """ATTEST-NO-HOSTED-LINT (#5821/#5827): attested writer `ci-test` PRs skip
-    hosted `lint` (`skip_lint=True`, `lint=skipped`, `lint-docs=success`),
+    hosted `lint` (`skip_lint=True`, `lint=skipped`, `lint-docs=skipped`),
     unattested `ci-test` PRs require `lint=success`, and clean-room / external
     events reject attested skip."""
     contract = _real_contract_adapter()
@@ -2680,7 +2690,7 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
             },
         },
         "lint": {"result": "skipped"},
-        "lint-docs": {"result": "success"},
+        "lint-docs": {"result": "skipped"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "success"},
         "e2e-linux-x64": {"result": "success"},
@@ -2700,7 +2710,7 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
     assert attested_plan.skip_lint is True
     assert attested_plan.expected_lint_result is SUMMARY.ci_plan.ExpectedJobResult.NEVER
     assert "lint" not in attested_plan.required_jobs
-    assert "lint-docs" in attested_plan.required_jobs
+    assert "lint-docs" not in attested_plan.required_jobs
     assert "lint" in attested_plan.intentionally_skipped_jobs
     assert "build-linux-x64" not in attested_plan.required_jobs
     assert (
@@ -2719,11 +2729,11 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
         )
         == []
     )
-    # Skipping lint-docs on an attested ci-test PR must fail closed.
-    bad_docs_failures = SUMMARY.summary_failures(
+    # Skipping ci-mode on an attested ci-test PR must fail closed.
+    bad_mode_failures = SUMMARY.summary_failures(
         doc(contract),
         doc(full_doc),
-        doc({**attested_ci_test_needs, "lint-docs": {"result": "skipped"}}),
+        doc({**attested_ci_test_needs, "ci-mode": {"result": "skipped"}}),
         mode="test",
         docs_only=False,
         event_name="pull_request",
@@ -2733,7 +2743,7 @@ def test_attested_skip_lint_allowed_on_writer_ci_test_pr_and_rejected_on_clean_r
         trusted=True,
         skip_lint=True,
     )
-    assert any("lint-docs" in f for f in bad_docs_failures), bad_docs_failures
+    assert any("ci-mode" in f for f in bad_mode_failures), bad_mode_failures
 
     # Unattested writer ci-test PR (`skip_lint=False`) still requires `lint=success`.
     ci_test_needs = {
