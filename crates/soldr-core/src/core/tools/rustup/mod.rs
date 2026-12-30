@@ -1,15 +1,17 @@
 //! Typed `rustup` probes, mutations, and parsed toolchain lists.
 
-pub mod manifest;
+mod manifest;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{ExitStatus, Output};
 use std::time::Duration;
 
 use crate::core::rustup_home_lock::RustupHomeGuard;
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::tools::async_transport::{
+    AsyncCommandPolicy, CancellationToken, StreamWatchdogConfig, WatchdogOutcome,
+};
 use crate::core::tools::cargo::CargoGcCleanRequest;
-use crate::core::tools::{ToolManifest as _, ToolchainHomePolicy};
+use crate::core::tools::{ToolEnvOverlay, ToolManifest as _, ToolchainHomePolicy};
 use crate::core::SoldrError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +33,7 @@ pub enum RustupDeadline {
 pub struct RustupOptions<'a> {
     pub executable: RustupExecutable<'a>,
     pub homes: ToolchainHomePolicy<'a>,
+    pub env_overlay: Option<&'a ToolEnvOverlay>,
     pub working_dir: Option<&'a Path>,
     pub deadline: RustupDeadline,
 }
@@ -254,6 +257,7 @@ impl std::error::Error for RustupError {}
 
 pub struct Rustup<'a> {
     manifest: manifest::Manifest<'a>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<'a> Rustup<'a> {
@@ -271,36 +275,33 @@ impl<'a> Rustup<'a> {
     pub fn with_options(options: RustupOptions<'a>) -> Self {
         Self {
             manifest: manifest::Manifest::new(options),
+            cancellation: None,
         }
     }
 
-    pub fn render_request(&self, request: Request<'_>) -> Command {
-        self.manifest.render(request)
+    #[must_use]
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
     }
 
-    pub fn render_mutation(
-        &self,
-        guard: &RustupHomeGuard,
-        cargo_home: Option<&Path>,
-        request: MutationRequest<'_>,
-    ) -> Command {
-        self.manifest.render_mutation(guard, cargo_home, request)
+    /// Render the argv tokens for a [`MutationRequest`] purely for diagnostic
+    /// context formatting without exposing a `Command`.
+    #[must_use]
+    pub fn mutation_rendered_args(request: MutationRequest<'_>) -> Vec<String> {
+        manifest::render_mutation_args_strings(request)
     }
 
-    pub fn render_isolated_install(
-        &self,
-        private_home: &Path,
-        request: MutationRequest<'_>,
-    ) -> Command {
-        self.manifest.render_isolated_install(private_home, request)
-    }
-
-    pub fn render_passthrough(&self, forwarded: &[String]) -> Command {
-        self.manifest.render_passthrough(forwarded)
+    fn policy(&self) -> AsyncCommandPolicy {
+        let mut policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        if let Some(token) = &self.cancellation {
+            policy = policy.with_cancellation(token.clone());
+        }
+        policy
     }
 
     async fn run(&self, request: Request<'_>) -> Result<Output, RustupError> {
-        let policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        let policy = self.policy();
         crate::core::tools::execute_async(&self.manifest, request, &policy)
             .await
             .map_err(RustupError::Run)
@@ -350,6 +351,33 @@ impl<'a> Rustup<'a> {
         Ok(Some(PathBuf::from(trimmed)))
     }
 
+    /// Execute `rustup which` under the progress watchdog, preserving raw
+    /// stdout/stderr for callers that need diagnostic error rendering.
+    pub async fn which_watched(
+        &self,
+        tool: ToolchainTool<'_>,
+        toolchain: Option<ToolchainSelector<'_>>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<Output, RustupError> {
+        let outcome = crate::core::tools::execute_watched(
+            &self.manifest,
+            Request::Which { tool, toolchain },
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)?;
+        Ok(outcome.into_output())
+    }
+
+    pub async fn which_output(
+        &self,
+        tool: ToolchainTool<'_>,
+        toolchain: Option<ToolchainSelector<'_>>,
+    ) -> Result<Output, RustupError> {
+        self.run(Request::Which { tool, toolchain }).await
+    }
+
     pub async fn installed_components(
         &self,
         toolchain: Option<ToolchainSelector<'_>>,
@@ -376,6 +404,136 @@ impl<'a> Rustup<'a> {
         request: &CargoGcCleanRequest,
     ) -> Result<Output, RustupError> {
         self.run(Request::RunCargoGc { toolchain, request }).await
+    }
+
+    pub async fn run_install_rustc_version_watched(
+        &self,
+        toolchain: ToolchainSelector<'_>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, RustupError> {
+        crate::core::tools::execute_watched(
+            &self.manifest,
+            Request::RunInstallRustcVersion { toolchain },
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)
+    }
+
+    /// Execute a locked rustup home mutation with captured stdout/stderr.
+    pub async fn mutate(
+        &self,
+        guard: &RustupHomeGuard,
+        cargo_home: Option<&Path>,
+        request: MutationRequest<'_>,
+    ) -> Result<Output, RustupError> {
+        let manifest = self.manifest.mutation_manifest();
+        let policy = self.policy();
+        crate::core::tools::execute_async(&manifest, (guard, cargo_home, request), &policy)
+            .await
+            .map_err(RustupError::Run)
+    }
+
+    /// Execute a locked rustup home mutation with inherited stdio.
+    pub async fn mutate_status(
+        &self,
+        guard: &RustupHomeGuard,
+        cargo_home: Option<&Path>,
+        request: MutationRequest<'_>,
+    ) -> Result<ExitStatus, RustupError> {
+        let manifest = self.manifest.mutation_manifest();
+        let policy = self.policy();
+        crate::core::tools::execute_status_async(&manifest, (guard, cargo_home, request), &policy)
+            .await
+            .map_err(RustupError::Run)
+    }
+
+    /// Execute a locked rustup home mutation under the streaming progress watchdog.
+    pub async fn mutate_watched(
+        &self,
+        guard: &RustupHomeGuard,
+        cargo_home: Option<&Path>,
+        request: MutationRequest<'_>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, RustupError> {
+        let manifest = self.manifest.mutation_manifest();
+        crate::core::tools::execute_watched(
+            &manifest,
+            (guard, cargo_home, request),
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)
+    }
+
+    /// Execute an isolated-home rustup mutation with captured stdout/stderr.
+    pub async fn isolated_install(
+        &self,
+        private_home: &Path,
+        request: MutationRequest<'_>,
+    ) -> Result<Output, RustupError> {
+        let manifest = self.manifest.isolated_install_manifest();
+        let policy = self.policy();
+        crate::core::tools::execute_async(&manifest, (private_home, request), &policy)
+            .await
+            .map_err(RustupError::Run)
+    }
+
+    /// Execute an isolated-home rustup mutation under the streaming progress watchdog.
+    pub async fn isolated_install_watched(
+        &self,
+        private_home: &Path,
+        request: MutationRequest<'_>,
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, RustupError> {
+        let manifest = self.manifest.isolated_install_manifest();
+        crate::core::tools::execute_watched(
+            &manifest,
+            (private_home, request),
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)
+    }
+
+    /// Execute a read-only `soldr rustup <args...>` passthrough under the
+    /// streaming progress watchdog.
+    pub async fn passthrough_watched(
+        &self,
+        forwarded: &[String],
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, RustupError> {
+        let manifest = self.manifest.passthrough_manifest();
+        crate::core::tools::execute_watched(
+            &manifest,
+            forwarded,
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)
+    }
+
+    /// Execute a home-mutating `soldr rustup <args...>` passthrough pinned to
+    /// `guard.home()` under the streaming progress watchdog.
+    pub async fn passthrough_locked_watched(
+        &self,
+        guard: &RustupHomeGuard,
+        forwarded: &[String],
+        watchdog: &StreamWatchdogConfig,
+    ) -> Result<WatchdogOutcome, RustupError> {
+        let manifest = self.manifest.passthrough_locked_manifest();
+        crate::core::tools::execute_watched(
+            &manifest,
+            (guard, forwarded),
+            self.cancellation.clone(),
+            watchdog,
+        )
+        .await
+        .map_err(RustupError::Run)
     }
 }
 
@@ -441,6 +599,141 @@ stable-x86_64-unknown-linux-gnu
                 .await
                 .unwrap();
             assert_eq!(missing, None);
+
+            let token = CancellationToken::new();
+            token.cancel();
+            let cancelled = Rustup::new(&list_bin)
+                .with_cancellation(token)
+                .toolchain_list()
+                .await
+                .unwrap_err();
+            assert!(matches!(cancelled, RustupError::Run(_)));
+        });
+    }
+
+    #[test]
+    fn rustup_mutate_isolated_install_and_run_cargo_gc_preserve_env_argv_and_deadlines() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let probe = dir.path().join("fake-rustup-probe");
+            std::fs::write(
+                &probe,
+                "#!/bin/sh\nprintf '%s|%s\n' \"$*\" \"$RUSTUP_HOME\"\n",
+            )
+            .unwrap();
+            crate::platform::fs::permissions::make_executable(&probe).unwrap();
+
+            let private_home = dir.path().join("isolated-home");
+            std::fs::create_dir_all(&private_home).unwrap();
+            let mut hostile_overlay = ToolEnvOverlay::new();
+            hostile_overlay.set_key(crate::core::EnvKey::RustupHome, "/wrong/home");
+            let iso_out = Rustup::with_options(RustupOptions {
+                executable: RustupExecutable::Path(&probe),
+                env_overlay: Some(&hostile_overlay),
+                ..RustupOptions::default()
+            })
+            .isolated_install(
+                &private_home,
+                MutationRequest::ComponentAdd {
+                    toolchain: Some(ToolchainSelector::parse("1.100.1").unwrap()),
+                    component: RustupComponent::parse("clippy").unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+            let iso_text = String::from_utf8_lossy(&iso_out.stdout);
+            assert!(
+                iso_text.contains(&format!(
+                    "component add --toolchain 1.100.1 clippy|{}",
+                    private_home.display()
+                )),
+                "expected isolated RUSTUP_HOME pinning, got: {iso_text:?}"
+            );
+
+            let locked_home = dir.path().join("locked-home");
+            std::fs::create_dir_all(&locked_home).unwrap();
+            let mut_out = std::thread::scope(|s| {
+                s.spawn(|| {
+                    crate::core::rustup_home_lock::with_rustup_home_lock(
+                        &locked_home,
+                        "test mutate",
+                        |guard| {
+                            let out = crate::core::tools::block_on_single_thread(
+                                Rustup::with_options(RustupOptions {
+                                    executable: RustupExecutable::Path(&probe),
+                                    env_overlay: Some(&hostile_overlay),
+                                    ..RustupOptions::default()
+                                })
+                                .mutate(
+                                    guard,
+                                    None,
+                                    MutationRequest::ToolchainUninstall {
+                                        toolchain: ToolchainSelector::parse("nightly").unwrap(),
+                                    },
+                                ),
+                            )
+                            .unwrap();
+                            Ok::<Output, SoldrError>(out)
+                        },
+                    )
+                    .unwrap()
+                })
+                .join()
+                .unwrap()
+            });
+            let mut_text = String::from_utf8_lossy(&mut_out.stdout);
+            assert!(
+                mut_text.contains(&format!(
+                    "toolchain uninstall nightly|{}",
+                    locked_home.display()
+                )),
+                "expected locked RUSTUP_HOME pinning, got: {mut_text:?}"
+            );
+
+            let gc_req = CargoGcCleanRequest {
+                dry_run: true,
+                ..CargoGcCleanRequest::default()
+            };
+            let gc_out = Rustup::new(&probe)
+                .run_cargo_gc(ToolchainSelector::parse("nightly").unwrap(), &gc_req)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&gc_out.stdout)
+                    .contains("run nightly cargo -Zgc clean gc --dry-run"),
+                "unexpected gc argv: {:?}",
+                String::from_utf8_lossy(&gc_out.stdout)
+            );
+        });
+    }
+
+    #[test]
+    fn rustup_enforces_bounded_deadline_on_slow_child() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let slow = dir.path().join("fake-rustup-slow");
+            std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+            crate::platform::fs::permissions::make_executable(&slow).unwrap();
+            let timed_out = Rustup::with_options(RustupOptions {
+                executable: RustupExecutable::Path(&slow),
+                deadline: RustupDeadline::Custom(Duration::from_millis(120)),
+                ..RustupOptions::default()
+            })
+            .toolchain_list()
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(timed_out, RustupError::Run(SoldrError::CommandWait { .. })),
+                "expected bounded timeout Run error, got {timed_out:?}"
+            );
         });
     }
 }

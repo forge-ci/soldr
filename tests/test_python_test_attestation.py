@@ -4,8 +4,7 @@ Verifies:
 1. Fail-closed Python-test input classification (`ci/python_test_attestation.py`):
    - Python sources, tests, workflows, CI scripts, governed docs, and
      Python-test-read Rust files invalidate `python-tests`.
-   - Pure Rust implementation files (`crates/*/src/**` outside the
-     Python-read list) and ungoverned docs (`docs/notes.md`) allow the
+   - Files outside the scanned inputs allow the
      fail-closed `python/all/pytest-unchanged` fast-path ONLY against a
      verified base commit (`origin/main` or cryptographic `python/all/pytest`
      trailers) with a clean worktree.
@@ -26,6 +25,7 @@ Verifies:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import shutil
@@ -34,6 +34,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -169,10 +170,8 @@ def test_python_test_input_classification_is_fail_closed() -> None:
 
     # Safe to take the unchanged fast-path:
     for path in (
-        "crates/soldr-cli/src/build.rs",
-        "crates/soldr-daemon/src/server.rs",
-        "docs/notes.md",
-        "docs/design-sketch.md",
+        "notes/design-sketch.md",
+        "DESIGN_PHASE1.md",
     ):
         assert not mod.is_python_test_input(path), f"expected non-input: {path!r}"
 
@@ -188,26 +187,28 @@ def test_python_tests_unchanged_fast_path_and_fail_closed_checks(
     fixture = _init_repo(tmp_path)
     repo, base = fixture.repo, fixture.base
 
-    # 1. Pure Rust src edit against verified origin/main -> unchanged fast-path allowed.
-    (repo / "crates" / "app" / "src" / "lib.rs").write_text(
-        "pub fn v() -> u32 { 2 }\n", encoding="utf-8"
-    )
+    # 1. An unrelated change against verified origin/main can reuse pytest.
+    (repo / "DESIGN_PHASE1.md").write_text("# Draft\n", encoding="utf-8")
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "rust only")
-    rust_head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-qm", "design note")
+    note_head = _git(repo, "rev-parse", "HEAD")
     assert (
-        mod.can_use_python_tests_unchanged(repo, base, rust_head, check_clean=True)
+        asyncio.run(
+            mod.can_use_python_tests_unchanged(repo, base, note_head, check_clean=True)
+        )
         is True
     )
 
     # 2. Explicit SOLDR_PUSH_PYTHON_TESTS=1 disables unchanged fast-path.
     assert (
-        mod.can_use_python_tests_unchanged(
-            repo,
-            base,
-            rust_head,
-            check_clean=True,
-            env_config=mod.PythonTestsEnvConfig(force_run=True),
+        asyncio.run(
+            mod.can_use_python_tests_unchanged(
+                repo,
+                base,
+                note_head,
+                check_clean=True,
+                env_config=mod.PythonTestsEnvConfig(force_run=True),
+            )
         )
         is False
     )
@@ -215,7 +216,9 @@ def test_python_tests_unchanged_fast_path_and_fail_closed_checks(
     # 3. Dirty worktree fails closed.
     (repo / "docs" / "notes.md").write_text("# dirty\n", encoding="utf-8")
     assert (
-        mod.can_use_python_tests_unchanged(repo, base, rust_head, check_clean=True)
+        asyncio.run(
+            mod.can_use_python_tests_unchanged(repo, base, note_head, check_clean=True)
+        )
         is False
     )
     (repo / "docs" / "notes.md").write_text("# Notes\n", encoding="utf-8")
@@ -228,14 +231,18 @@ def test_python_tests_unchanged_fast_path_and_fail_closed_checks(
     _git(repo, "commit", "-qm", "py edit")
     py_head = _git(repo, "rev-parse", "HEAD")
     assert (
-        mod.can_use_python_tests_unchanged(repo, base, py_head, check_clean=True)
+        asyncio.run(
+            mod.can_use_python_tests_unchanged(repo, base, py_head, check_clean=True)
+        )
         is False
     )
 
     # 5. Unverified base (no origin/main ref and no trailers) fails closed even on docs edit.
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     assert (
-        mod.can_use_python_tests_unchanged(repo, base, rust_head, check_clean=True)
+        asyncio.run(
+            mod.can_use_python_tests_unchanged(repo, base, note_head, check_clean=True)
+        )
         is False
     )
 
@@ -288,29 +295,33 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
             PYTHON_UNCHANGED=SimpleNamespace(path="python/all/unchanged"),
         ),
     )
-    monkeypatch.setattr(push_lint, "fetch_base", lambda _rem, _br: "b" * 40)
+    monkeypatch.setattr(push_lint, "fetch_base_async", AsyncMock(return_value="b" * 40))
     monkeypatch.setattr(
-        push_lint.rust_attestation, "can_use_rust_unchanged", lambda *_a, **_kw: True
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
         push_lint.python_test_attestation,
         "can_use_python_tests_unchanged",
-        lambda *_a, **_kw: False,
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
-        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: False
+        push_lint,
+        "soldr_supports_attest_plan",
+        AsyncMock(side_effect=lambda _root, **_kw: False),
     )
-    monkeypatch.setattr(push_lint, "check_rustfmt", lambda: 0)
-    monkeypatch.setattr(push_lint.local_gate, "main", lambda *_a, **_kw: 0)
-    monkeypatch.setattr(push_lint, "run_python_lint", lambda: 0)
+    monkeypatch.setattr(push_lint.local_gate, "main_async", AsyncMock(return_value=0))
+    monkeypatch.setattr(push_lint, "check_rustfmt", AsyncMock(return_value=0))
+    monkeypatch.setattr(push_lint, "run_python_lint", AsyncMock(return_value=0))
 
     # RED: simulated failing Python test -> non-zero exit, ZERO stamping!
-    monkeypatch.setattr(push_lint, "run_python_tests", lambda: 1)
+    monkeypatch.setattr(push_lint, "run_python_tests", AsyncMock(return_value=1))
     assert push_lint.main() == 1
     assert stamped == []
 
     # GREEN: passing Python tests -> exit 0, stamps python/all/pytest!
-    monkeypatch.setattr(push_lint, "run_python_tests", lambda: 0)
+    monkeypatch.setattr(push_lint, "run_python_tests", AsyncMock(return_value=0))
     assert push_lint.main() == 0
     assert stamped == [
         [
@@ -359,7 +370,7 @@ def test_verifier_rejects_python_tests_unchanged_when_python_changed(
     ]
     _git(repo, "commit", "--amend", "-qm", "py edit\n\n" + "\n".join(bad_trailers))
     bad_head = _git(repo, "rev-parse", "HEAD")
-    failures = verifier.verify(repo, base, bad_head, now=now)
+    failures = asyncio.run(verifier.verify(repo, base, bad_head, now=now))
     assert any("python/all/pytest" in f for f in failures), failures
 
     # Stamping real python/all/pytest passes cleanly!
@@ -376,7 +387,7 @@ def test_verifier_rejects_python_tests_unchanged_when_python_changed(
     ]
     _git(repo, "commit", "--amend", "-qm", "py edit\n\n" + "\n".join(good_trailers))
     good_head = _git(repo, "rev-parse", "HEAD")
-    assert verifier.verify(repo, base, good_head, now=now) == []
+    assert asyncio.run(verifier.verify(repo, base, good_head, now=now)) == []
 
 
 def test_verified_python_and_packaging_skip_hosted_job_together() -> None:
@@ -406,3 +417,43 @@ def test_verified_python_and_packaging_skip_hosted_job_together() -> None:
     assert [c.name for c in py_test_checks] == ["Python tests"]
     guards = [c for c in gate.checks() if c.lane is gate.Lane.GUARDS]
     assert any(c.name == "Verify PyPI sdist packaging" for c in guards)
+
+
+def test_pytest_receipts_cover_repository_scans_and_match_v3() -> None:
+    mod = load_script_module(
+        REPO_ROOT / "ci/python_test_attestation.py", "pytest_input_coverage"
+    )
+    policy = yaml.safe_load(
+        (REPO_ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
+    )
+    domain = policy["domains"]["python_tests"]
+    assert domain["include-mandatory"] == "python-static"
+    assert tuple(domain["inputs"]) == mod.PYTHON_TESTS_INPUT_GLOBS
+    # These files are read by repository-wide tests even when no .py changes.
+    for path in (
+        ".config/nextest.toml",
+        ".gitignore",
+        ".codex/hooks.json",
+        "action.yml",
+        "README.md",
+        "RELEASE.md",
+        "SECURITY.md",
+        "install",
+        "install.sh",
+        "docs/guide.md",
+        "crates/soldr-cli/src/ci_test/plan.rs",
+        "crates/app/src/lib.rs",
+        "bench/add_defender_exclusions.ps1",
+        "perf/scenarios/warm/run.sh",
+        "docker/buildkit-cache-mount/Dockerfile",
+        "_vender/zccache/.vendor-state",
+        "_vender/zccache/.github/workflows/ci.yml",
+        ".basedpyright/baseline.json",
+        "ci/py_lint_baseline.json",
+    ):
+        assert mod.is_python_test_input(path), path
+        assert not mod.evaluate_python_tests_unchanged(
+            [path],
+            base_verified=True,
+            env_config=mod.PythonTestsEnvConfig(force_run=False),
+        ), path

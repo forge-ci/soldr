@@ -28,7 +28,13 @@ def test_build_roundtrip_requires_missing_pe_to_be_restored(
         artifact.write_bytes(b"MZwarm")
 
     monkeypatch.setattr(roundtrip, "clean_first_party", fake_clean)
-    monkeypatch.setattr(roundtrip, "run", fake_run)
+    from _tools import AsyncSoldrManifest
+
+    monkeypatch.setattr(
+        roundtrip,
+        "run_soldr",
+        lambda request: fake_run(list(AsyncSoldrManifest().render(request).argv)),
+    )
 
     roundtrip.build_roundtrip(target=target, profile=profile)
 
@@ -72,7 +78,13 @@ def test_archive_roundtrip_rebuilds_without_bypass_and_preserves_cli(
         archive.write_bytes(b"warm archive")
 
     monkeypatch.setattr(roundtrip, "clean_first_party", fake_clean)
-    monkeypatch.setattr(roundtrip, "run", fake_run)
+    from _tools import AsyncSoldrManifest
+
+    monkeypatch.setattr(
+        roundtrip,
+        "run_soldr",
+        lambda request: fake_run(list(AsyncSoldrManifest().render(request).argv)),
+    )
     monkeypatch.setattr(roundtrip, "archive_members", lambda path: ["test.exe"])
 
     roundtrip.archive_roundtrip(

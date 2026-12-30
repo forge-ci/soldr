@@ -1,5 +1,6 @@
 """Offline contract tests for the GitHub Actions cost report."""
 
+import asyncio
 import importlib.util
 import unittest
 from pathlib import Path
@@ -103,7 +104,7 @@ class CostReportTests(unittest.TestCase):
                 (2, 1, 1): [job(21, "2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z")],
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "merge_group")
+        report = asyncio.run(m.collect_sha(api, "o/r", "a", "merge_group"))
         self.assertEqual(report["event"], "merge_group")
         self.assertEqual(report["runner_minutes"], 2)
         self.assertEqual([item["id"] for item in report["included_runs"]], [1])
@@ -125,7 +126,9 @@ class CostReportTests(unittest.TestCase):
                 ]
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "push", weights={"ubuntu-latest": 4})
+        report = asyncio.run(
+            m.collect_sha(api, "o/r", "a", "push", weights={"ubuntu-latest": 4})
+        )
         self.assertEqual(report["runner_minutes"], 2)
         self.assertEqual(report["weighted_runner_minutes_known"], 8)
         self.assertEqual(report["unknown_weight_job_ids"], [])
@@ -138,13 +141,17 @@ class CostReportTests(unittest.TestCase):
         anchor = run(1, candidate, event="workflow_dispatch")
         anchor["name"] = anchor["display_title"]
         api = FakeAPI({1: [anchor]}, {})
-        report = m.collect_sha(
-            api, "o/r", candidate, "workflow_dispatch", anchor_run_id=1
+        report = asyncio.run(
+            m.collect_sha(api, "o/r", candidate, "workflow_dispatch", anchor_run_id=1)
         )
         self.assertEqual(report["included_runs"][0]["id"], 1)
         anchor["path"] = ".github/workflows/spoof.yml"
         with self.assertRaisesRegex(ValueError, "CI full"):
-            m.collect_sha(api, "o/r", candidate, "workflow_dispatch", anchor_run_id=1)
+            asyncio.run(
+                m.collect_sha(
+                    api, "o/r", candidate, "workflow_dispatch", anchor_run_id=1
+                )
+            )
 
     def test_workflow_run_descendants_are_counted_outside_anchor_window(self):
         m = load_report()
@@ -180,7 +187,7 @@ class CostReportTests(unittest.TestCase):
                 for i in range(1, 5)
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "push", anchor_run_id=1)
+        report = asyncio.run(m.collect_sha(api, "o/r", "a", "push", anchor_run_id=1))
         self.assertEqual(report["runner_minutes"], 3)
         self.assertEqual([r["id"] for r in report["included_runs"]], [1, 2, 3])
         self.assertEqual(report["included_runs"][2]["trigger_run_id"], 2)
@@ -190,7 +197,7 @@ class CostReportTests(unittest.TestCase):
         m = load_report()
         api = FakeAPI({1: [run(1, "a"), run(2, "a", event="workflow_run")]}, {})
         with self.assertRaisesRegex(ValueError, "parent receipt"):
-            m.collect_sha(api, "o/r", "a", "push")
+            asyncio.run(m.collect_sha(api, "o/r", "a", "push"))
 
     def test_parent_receipt_is_strict_and_versioned(self):
         m = load_report()
@@ -216,7 +223,7 @@ class CostReportTests(unittest.TestCase):
         child["status"] = "in_progress"
         api = FakeAPI({1: [run(1, "a"), child]}, {})
         with self.assertRaisesRegex(ValueError, "not completed"):
-            m.collect_sha(api, "o/r", "a", "push")
+            asyncio.run(m.collect_sha(api, "o/r", "a", "push"))
 
     def test_search_limit_and_truncated_inventory_refuse_cost_reports(self):
         m = load_report()
@@ -231,16 +238,18 @@ class CostReportTests(unittest.TestCase):
             (2, "incomplete inventory"),
         ):
             with self.assertRaisesRegex(ValueError, message):
-                m.collect_sha(
-                    SimpleNamespace(
-                        get=lambda endpoint, params=None, count=count: {
-                            "total_count": count,
-                            "workflow_runs": [run(1, "a")],
-                        }
-                    ),
-                    "o/r",
-                    "a",
-                    "push",
+                asyncio.run(
+                    m.collect_sha(
+                        SimpleNamespace(
+                            get=lambda endpoint, params=None, count=count: {
+                                "total_count": count,
+                                "workflow_runs": [run(1, "a")],
+                            }
+                        ),
+                        "o/r",
+                        "a",
+                        "push",
+                    )
                 )
 
     def test_repeated_label_runs_on_one_sha_need_an_anchor(self):
@@ -262,8 +271,10 @@ class CostReportTests(unittest.TestCase):
             },
         )
         with self.assertRaisesRegex(ValueError, "anchor"):
-            m.collect_sha(api, "o/r", "a", "pull_request")
-        report = m.collect_sha(api, "o/r", "a", "pull_request", anchor_run_id=1)
+            asyncio.run(m.collect_sha(api, "o/r", "a", "pull_request"))
+        report = asyncio.run(
+            m.collect_sha(api, "o/r", "a", "pull_request", anchor_run_id=1)
+        )
         self.assertEqual([run["id"] for run in report["included_runs"]], [1])
         self.assertEqual(report["excluded_runs"][0]["reason"], "outside-anchor-window")
 
@@ -276,7 +287,7 @@ class CostReportTests(unittest.TestCase):
                 (1, 1, 2): [],
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "push")
+        report = asyncio.run(m.collect_sha(api, "o/r", "a", "push"))
         self.assertEqual(report["runner_minutes"], 0)
         self.assertEqual(report["jobs"][0]["timestamp_skew_seconds"], 1)
         with self.assertRaises(ValueError):
@@ -305,7 +316,7 @@ class CostReportTests(unittest.TestCase):
                 (4, 1, 2): [],
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "push")
+        report = asyncio.run(m.collect_sha(api, "o/r", "a", "push"))
         self.assertEqual(report["runner_minutes"], 6)
         self.assertEqual([r["id"] for r in report["included_runs"]], [1, 4])
         self.assertEqual(
@@ -360,8 +371,8 @@ class CostReportTests(unittest.TestCase):
             {1: [run(1, "a" * 40, event="workflow_dispatch")], 2: []},
             {(1, 1, 1): [job(11, "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z")]},
         )
-        baseline = m.collect_sha(
-            api, "o/r", "a" * 40, "workflow_dispatch", anchor_run_id=1
+        baseline = asyncio.run(
+            m.collect_sha(api, "o/r", "a" * 40, "workflow_dispatch", anchor_run_id=1)
         )
         post = {
             "sha": "a" * 40,
@@ -390,16 +401,20 @@ class CostReportTests(unittest.TestCase):
             },
             {(7, 1, 1): [job(71, "2026-01-01T00:00:00Z", "2026-01-01T00:02:00Z")]},
         )
-        report = m.collect_sha(
-            api, "o/r", "a" * 40, "workflow_dispatch", anchor_run_id=7
+        report = asyncio.run(
+            m.collect_sha(api, "o/r", "a" * 40, "workflow_dispatch", anchor_run_id=7)
         )
         self.assertEqual(report["runner_minutes"], 2)
         self.assertEqual(report["included_runs"][0]["id"], 7)
         self.assertEqual(report["included_runs"][0]["head_sha"], "b" * 40)
         with self.assertRaisesRegex(ValueError, "anchor"):
-            m.collect_sha(api, "o/r", "a" * 40, "workflow_dispatch")
+            asyncio.run(m.collect_sha(api, "o/r", "a" * 40, "workflow_dispatch"))
         with self.assertRaisesRegex(ValueError, "candidate"):
-            m.collect_sha(api, "o/r", "c" * 40, "workflow_dispatch", anchor_run_id=7)
+            asyncio.run(
+                m.collect_sha(
+                    api, "o/r", "c" * 40, "workflow_dispatch", anchor_run_id=7
+                )
+            )
 
     def test_weighting_unknown_labels_are_disclosed(self):
         m = load_report()
@@ -423,7 +438,9 @@ class CostReportTests(unittest.TestCase):
                 (1, 1, 2): [],
             },
         )
-        report = m.collect_sha(api, "o/r", "a", "push", weights={"ubuntu-latest": 4})
+        report = asyncio.run(
+            m.collect_sha(api, "o/r", "a", "push", weights={"ubuntu-latest": 4})
+        )
         self.assertEqual(report["weighted_runner_minutes_known"], 8)
         self.assertEqual(report["unknown_weight_job_ids"], [12])
 

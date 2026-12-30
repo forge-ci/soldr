@@ -161,7 +161,7 @@ pub(crate) fn plan(
     let ruff = &settings.ruff;
     let checks = ruff_checks(ruff, flags);
     if !checks.is_empty() && !duplicates(config, "ruff") {
-        let pin = parse_exact_pin("ruff", &ruff.version)?;
+        let pin = ruff_pin(root, ruff)?;
         for (label, op_kind) in checks {
             let op = match op_kind {
                 RuffCheckKind::IsortFix => PinnedToolOp::RuffIsortFix {
@@ -266,6 +266,27 @@ fn pyproject_lint_table(document: &toml::Table) -> Option<&toml::Table> {
         .and_then(toml::Value::as_table)?
         .get("lint")
         .and_then(toml::Value::as_table)
+}
+
+/// Project-specific rules may require a newer Ruff than the fleet default.
+fn ruff_pin(root: &Path, config: &RuffLintConfig) -> Result<ExactPin, SoldrError> {
+    let document = pyproject_table(root);
+    let version = document
+        .as_ref()
+        .and_then(pyproject_lint_table)
+        .and_then(|lint| lint.get("ruff"))
+        .and_then(|ruff| ruff.get("version"));
+    let version = match version {
+        Some(toml::Value::String(version)) => version,
+        None => &config.version,
+        Some(_) => {
+            return Err(SoldrError::InvalidConfiguration {
+                message: "lint: [tool.soldr.lint.ruff].version must be an exact version string"
+                    .into(),
+            })
+        }
+    };
+    parse_exact_pin("ruff", version)
 }
 
 fn pyproject_python_disabled(root: &Path) -> Result<bool, SoldrError> {
@@ -399,16 +420,6 @@ pub(crate) fn pyrighter_baseline_mode(root: &Path) -> BaselineMode {
     } else {
         BaselineMode::Discard
     }
-}
-
-pub(crate) fn pyrighter_default_wheel() -> Result<WheelUrl, SoldrError> {
-    let default_cfg = PyrighterLintConfig::default();
-    let pin = parse_exact_pin("pyrighter", &default_cfg.version)?;
-    Ok(WheelUrl::for_pyrighter_release(pin.version()))
-}
-
-pub(crate) fn pyrighter_with_deps_for_root(root: &Path) -> Result<Vec<String>, SoldrError> {
-    typechecker_with_deps(root, &[], "pyrighter")
 }
 
 fn plan_pyrighter_args(

@@ -330,7 +330,13 @@ class AsyncBenchManifest:
                 return AsyncInvocationPlan(
                     tool=AsyncToolId.SOLDR,
                     operation="soldr_dylint_workspace",
-                    argv=(self._soldr, "cargo", "dylint", "--all", "--workspace"),
+                    argv=(
+                        self._soldr,
+                        "cargo",
+                        "dylint",
+                        "--all",
+                        "--workspace",
+                    ),  # ci-lint: allow GEN-039 bench
                     cwd=request.cwd,
                     policy=self._policy(
                         request.deadline_secs,

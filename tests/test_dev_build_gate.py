@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import subprocess
@@ -363,7 +364,7 @@ def test_ensure_tag_creates_missing_tag_via_git_refs_api() -> None:
             _GhReply(0, stdout='{"ref": "refs/tags/' + TAG + '"}'),
         ]
     )
-    state = gate.ensure_tag(REPO, TAG, SHA, run=run)
+    state = asyncio.run(gate.ensure_tag(REPO, TAG, SHA, run=run))
     assert state == gate.TagState.CREATED
     assert run.calls == [
         ["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"],
@@ -383,7 +384,7 @@ def test_ensure_tag_creates_missing_tag_via_git_refs_api() -> None:
 
 def test_ensure_tag_skips_when_tag_already_exists() -> None:
     run = _FakeGh([_GhReply(0, stdout='{"ref": "refs/tags/' + TAG + '"}')])
-    state = gate.ensure_tag(REPO, TAG, SHA, run=run)
+    state = asyncio.run(gate.ensure_tag(REPO, TAG, SHA, run=run))
     assert state == gate.TagState.EXISTING
     assert run.calls == [["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"]]
 
@@ -400,7 +401,7 @@ def test_ensure_tag_skips_when_tag_already_exists() -> None:
 def test_ensure_tag_fails_loudly_on_non_404_get_error(stderr: str) -> None:
     run = _FakeGh([_GhReply(1, stderr=stderr)])
     with pytest.raises(gate.GateError, match="failed to check tag"):
-        gate.ensure_tag(REPO, TAG, SHA, run=run)
+        asyncio.run(gate.ensure_tag(REPO, TAG, SHA, run=run))
     assert len(run.calls) == 1
 
 
@@ -412,7 +413,7 @@ def test_ensure_tag_fails_loudly_on_post_error() -> None:
         ]
     )
     with pytest.raises(gate.GateError, match="HTTP 403"):
-        gate.ensure_tag(REPO, TAG, SHA, run=run)
+        asyncio.run(gate.ensure_tag(REPO, TAG, SHA, run=run))
     assert len(run.calls) == 2
 
 
@@ -434,12 +435,14 @@ def test_publish_creates_missing_tag_before_draft_release_then_verifies_and_publ
         ]
     )
     assert (
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
         == 0
     )
@@ -480,12 +483,14 @@ def test_publish_skips_tag_create_when_tag_exists_and_publishes_draft(
         ]
     )
     assert (
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
         == 0
     )
@@ -510,12 +515,14 @@ def test_publish_aborts_before_release_create_on_non_404_tag_get_error(
         ]
     )
     with pytest.raises(gate.GateError, match="HTTP 403"):
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
     assert len(run.calls) == 2
     assert all(call[:3] != ["gh", "release", "create"] for call in run.calls)
@@ -538,12 +545,14 @@ def test_publish_refuses_to_publish_incomplete_draft(tmp_path: Path) -> None:
         ]
     )
     with pytest.raises(gate.GateError, match="incomplete"):
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
     assert all(call[:3] != ["gh", "release", "edit"] for call in run.calls)
 
@@ -565,12 +574,14 @@ def test_publish_resumes_existing_draft_with_clobber_and_publishes(
         ]
     )
     assert (
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
         == 0
     )
@@ -606,12 +617,14 @@ def test_publish_skips_when_published_release_already_has_identical_assets(
         ]
     )
     assert (
-        gate.publish_dev_release(
-            sha=SHA,
-            repo=REPO,
-            dist=dist,
-            built_by="soldr 0.9.69",
-            run=run,
+        asyncio.run(
+            gate.publish_dev_release(
+                sha=SHA,
+                repo=REPO,
+                dist=dist,
+                built_by="soldr 0.9.69",
+                run=run,
+            )
         )
         == 0
     )

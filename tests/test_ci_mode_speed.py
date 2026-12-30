@@ -31,6 +31,7 @@ Verifies:
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sys
 import time
@@ -261,17 +262,19 @@ def test_verify_owner_attestation_caches_globs_scopes_domains_and_restores_diges
             "src/soldr/cli.py": "def run() -> int:\n    return 1\n",
         },
     )
-    emitted = pilot.emit_commit_proofs(
-        state.root,
-        surfaces=(
-            pilot.SurfaceId.SOLDR_LOCAL_GATE,
-            pilot.SurfaceId.SOLDR_PYTHON_TESTS,
-        ),
-        secs=5,
-        head=c1,
-        at=now,
-        amend=True,
-        policy_rev=state.base,
+    emitted = asyncio.run(
+        pilot.emit_commit_proofs(
+            state.root,
+            surfaces=(
+                pilot.SurfaceId.SOLDR_LOCAL_GATE,
+                pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+            ),
+            secs=5,
+            head=c1,
+            at=now,
+            amend=True,
+            policy_rev=state.base,
+        )
     )
     orig_compute = proof_v3.compute_domain_digest
     seen_required: list[tuple[str, ...] | None] = []
@@ -287,7 +290,9 @@ def test_verify_owner_attestation_caches_globs_scopes_domains_and_restores_diges
 
     monkeypatch.setattr(proof_v3, "resolve_proofs", _spy_resolve)
 
-    failures = verifier.verify(state.root, state.base, emitted.head_sha, now=now)
+    failures = asyncio.run(
+        verifier.verify(state.root, state.base, emitted.head_sha, now=now)
+    )
     assert failures == []
     # Scoped required_domains excludes unused `workflows` & `docs`.
     assert seen_required == [

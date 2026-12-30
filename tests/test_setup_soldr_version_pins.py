@@ -25,6 +25,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 WORKFLOWS = sorted(
     (Path(__file__).resolve().parents[1] / ".github" / "workflows").glob("*.y*ml")
 )
@@ -286,3 +288,21 @@ def test_the_scan_finds_the_call_sites() -> None:
     present = {workflow.name for workflow in WORKFLOWS}
     stale = sorted(set(EXEMPT) - present)
     assert not stale, f"EXEMPT names workflows that no longer exist: {stale}"
+
+
+def test_setup_receives_final_job_status() -> None:
+    """Post must see failures and cancellations before publishing cached checks."""
+    calls = 0
+    for workflow in WORKFLOWS:
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                if not step.get("uses", "").startswith(
+                    ("zackees/setup-soldr@", "forge-ci/setup-soldr@")
+                ):
+                    continue
+                calls += 1
+                inputs = step.get("with", {})
+                assert inputs.get("job-status") == "${{ job.status }}", workflow
+                assert inputs.get("save-on-failure", False) is False, workflow
+    assert calls

@@ -65,14 +65,18 @@ impl WrapperOrigin {
 ///
 /// The single `OsStr` source is the point: no `String` round trip, so
 /// non-UTF-8 paths mirror byte-for-byte on Unix.
-pub fn set_owned_rustc_wrapper(command: &mut Command, wrapper: &OsStr, origin: WrapperOrigin) {
+pub fn set_owned_rustc_wrapper<C: crate::core::CommandEnvExt>(
+    command: &mut C,
+    wrapper: &OsStr,
+    origin: WrapperOrigin,
+) {
     command.env_key(EnvKey::RustcWrapper, wrapper);
     command.env_key(EnvKey::SoldrEffectiveRustcWrapper, wrapper);
     command.env_key(EnvKey::SoldrEffectiveRustcWrapperOrigin, origin.as_str());
 }
 
 /// Remove `RUSTC_WRAPPER` and the mirror together, recording why.
-pub fn remove_owned_rustc_wrapper(command: &mut Command) {
+pub fn remove_owned_rustc_wrapper<C: crate::core::CommandEnvExt>(command: &mut C) {
     command.env_remove_key(EnvKey::RustcWrapper);
     command.env_remove_key(EnvKey::SoldrEffectiveRustcWrapper);
     command.env_key(

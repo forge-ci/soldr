@@ -37,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,11 +49,11 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncGitClient,
+    AsyncGitError,
     DiffFilter,
     DiffHead,
     DiffStatusKind,
-    GitClient,
-    GitError,
     RepoRelPath,
     Revision,
 )
@@ -88,11 +89,11 @@ class NoMergeBase(Exception):
     """The base commit is unreachable — usually a shallow CI checkout."""
 
 
-def _git() -> GitClient:
-    return GitClient(Path.cwd())
+def _git() -> AsyncGitClient:
+    return AsyncGitClient(Path.cwd())
 
 
-def resolve_base(base_ref: str, base_sha: str | None) -> str:
+async def resolve_base(base_ref: str, base_sha: str | None) -> str:
     """The commit to compare against.
 
     An explicit `base_sha` is used verbatim. That matters in CI: on a
@@ -106,10 +107,10 @@ def resolve_base(base_ref: str, base_sha: str | None) -> str:
     """
     if base_sha:
         return base_sha
-    return _merge_base(base_ref)
+    return await _merge_base(base_ref)
 
 
-def _merge_base(base_ref: str) -> str:
+async def _merge_base(base_ref: str) -> str:
     """Merge base of `base_ref` and HEAD, or raise [`NoMergeBase`].
 
     CI checkouts are shallow by default, so the base commit may simply not be
@@ -118,8 +119,8 @@ def _merge_base(base_ref: str) -> str:
     for would be deleting the check.
     """
     try:
-        return _git().merge_base(Revision(base_ref), Revision("HEAD")).value
-    except (GitError, ValueError) as exc:
+        return (await _git().merge_base(Revision(base_ref), Revision("HEAD"))).value
+    except (AsyncGitError, ValueError) as exc:
         raise NoMergeBase(base_ref) from exc
 
 
@@ -129,7 +130,7 @@ class ChangedFile:
     baseline_path: str
 
 
-def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
+async def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
     """(path, baseline_path) pairs added, modified or renamed since the merge base.
 
     Deletions are excluded: a path that no longer exists cannot violate a size
@@ -137,7 +138,7 @@ def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
     encourage. Renames are included and baselined against their pre-rename
     path, so a move cannot reset the ratchet (soldr#3652).
     """
-    entries = _git().diff_name_status(
+    entries = await _git().diff_name_status(
         Revision(base),
         DiffHead(),
         detect_renames=True,
@@ -161,11 +162,11 @@ def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
     return sorted(out)
 
 
-def line_count_at(ref: str, path: str) -> int | None:
+async def line_count_at(ref: str, path: str) -> int | None:
     """Line count of `path` at `ref`, or None when it did not exist there."""
     try:
-        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
-    except (GitError, ValueError):
+        blob = await _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (AsyncGitError, ValueError):
         return None
     if blob is None:
         return None
@@ -188,16 +189,16 @@ class Evaluation:
     checked: int
 
 
-def evaluate(
+async def evaluate(
     base_ref: str,
     roots: tuple[str, ...],
     ceiling: int,
     base_sha: str | None = None,
 ) -> Evaluation:
-    base = resolve_base(base_ref, base_sha)
+    base = await resolve_base(base_ref, base_sha)
     violations: list[Violation] = []
     checked = 0
-    for changed in changed_files(base, roots):
+    for changed in await changed_files(base, roots):
         path, baseline_path = changed.path, changed.baseline_path
         try:
             lines = line_count_worktree(path)
@@ -207,7 +208,7 @@ def evaluate(
         checked += 1
         if lines <= ceiling:
             continue
-        baseline = line_count_at(base, baseline_path)
+        baseline = await line_count_at(base, baseline_path)
         if baseline is None or lines > baseline:
             violations.append(Violation(path=path, lines=lines, baseline=baseline))
     return Evaluation(violations=tuple(violations), checked=checked)
@@ -231,8 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        evaluation = evaluate(
-            args.base_ref, tuple(args.paths), args.ceiling, args.base_sha
+        evaluation = asyncio.run(
+            evaluate(args.base_ref, tuple(args.paths), args.ceiling, args.base_sha)
         )
     except NoMergeBase:
         print(

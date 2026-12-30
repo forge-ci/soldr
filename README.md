@@ -340,14 +340,12 @@ SOLDR_RUSTC_WRAPPER=none soldr cargo build
 # full list.
 soldr build --release          # == soldr cargo build --release
 soldr test --workspace         # == soldr cargo test --workspace
-soldr clippy -- -D warnings    # == soldr cargo clippy -- -D warnings
+soldr check --workspace        # == soldr cargo check --workspace
 soldr nextest run              # == soldr cargo nextest run
 
 # Fetch and run any Rust tool instantly:
 soldr maturin build --release
-soldr rustfmt src/main.rs
-soldr dylint cook --workspace --all-targets  # exact-nightly dependency warmup
-soldr dylint prepare --target x86_64-pc-windows-msvc  # install nightly rust-std for a cross-target check
+soldr lint                     # fmt + clippy + dylint + python + CI policy
 soldr lint rust --cross-dylint --target win-x64 --target mac-x64
 ```
 

@@ -362,7 +362,10 @@ async fn prepare_elf(
         Fuse::Lld => (llvm_tool(paths, "ld.lld").await?, Vec::new()),
         Fuse::Reld => (crate::fetch::reld::ensure_reld(paths).await?, Vec::new()),
         Fuse::Mold => (host_tool("mold")?, Vec::new()),
-        Fuse::RustLld => (rust_lld()?, vec!["-flavor".to_string(), "gnu".to_string()]),
+        Fuse::RustLld => (
+            rust_lld().await?,
+            vec!["-flavor".to_string(), "gnu".to_string()],
+        ),
     };
     args.extend(search);
     Ok(PreparedLinker {
@@ -394,7 +397,7 @@ async fn prepare_darwin(
     let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target.as_str())).await?;
     let (program, mut args) = match fuse {
         Fuse::RustLld => (
-            rust_lld()?,
+            rust_lld().await?,
             vec!["-flavor".to_string(), "darwin".to_string()],
         ),
         _ => (llvm_tool(paths, "ld64.lld").await?, Vec::new()),
@@ -448,7 +451,10 @@ async fn prepare_windows_gnu(
         }),
         _ => {
             let (program, mut args) = if fuse == Fuse::RustLld {
-                (rust_lld()?, vec!["-flavor".to_string(), "gnu".to_string()])
+                (
+                    rust_lld().await?,
+                    vec!["-flavor".to_string(), "gnu".to_string()],
+                )
             } else {
                 (llvm_tool(paths, "ld.lld").await?, Vec::new())
             };
@@ -481,7 +487,10 @@ async fn prepare_msvc(
     }
     let llvm_bin = crate::fetch::ensure_llvm_toolchain(paths).await?;
     let (program, mut args) = match fuse {
-        Fuse::RustLld => (rust_lld()?, vec!["-flavor".to_string(), "link".to_string()]),
+        Fuse::RustLld => (
+            rust_lld().await?,
+            vec!["-flavor".to_string(), "link".to_string()],
+        ),
         Fuse::Reld => {
             let reld_link = reld_link_beside(&crate::fetch::reld::ensure_reld(paths).await?);
             if !reld_link.is_file() {
@@ -551,13 +560,12 @@ fn host_tool(name: &str) -> Result<PathBuf, SoldrError> {
 }
 
 /// rustup's bundled `rust-lld` for the active toolchain.
-fn rust_lld() -> Result<PathBuf, SoldrError> {
+async fn rust_lld() -> Result<PathBuf, SoldrError> {
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")?;
-    let mut command = crate::core::tools::rustc::Rustc::new(&rustc)
-        .render_request(crate::core::tools::rustc::Request::PrintSysroot);
-    let sysroot = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
+    let sysroot = crate::core::tools::rustc::Rustc::new(&rustc)
+        .sysroot()
+        .await
         .map_err(|error| SoldrError::Other(format!("--fuse=rust-lld: {error}")))?;
-    let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
     let host = crate::fetch::cmake_tools::current_host_triple();
     let path = sysroot
         .join("lib")

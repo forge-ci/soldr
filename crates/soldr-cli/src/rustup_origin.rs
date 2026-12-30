@@ -10,10 +10,8 @@
 //! the bytes changes. `SOLDR_MANIFEST_DISABLE` turns the catalogue off, and
 //! with it this routing.
 
-use std::process::Command;
-
 use crate::core::toolchain_homes::ToolchainEnv;
-use crate::core::{CommandEnvExt as _, EnvKey};
+use crate::core::EnvKey;
 use crate::fetch::rustup_mirror::{shared_mirror, Catalogue};
 use crate::fetch::rustup_plan::PUBLIC_DIST_SERVER;
 
@@ -23,19 +21,24 @@ pub(crate) fn upstream_dist_server(env: &ToolchainEnv) -> String {
         .unwrap_or_else(|| PUBLIC_DIST_SERVER.to_string())
 }
 
-/// Send `command`'s rustup downloads through the catalogue mirror. Best
-/// effort: if the mirror cannot start, rustup downloads as before.
-pub(crate) fn route(command: &mut Command) {
-    let Some(catalogue) = Catalogue::from_env() else {
-        return;
-    };
+/// Populate `env` with the catalogue mirror `RUSTUP_DIST_SERVER` for typed
+/// async `Rustup` invocations (`soldr#5729`).
+pub(crate) fn route_env(env: &mut crate::core::tools::ToolEnvOverlay) {
+    if let Some(url) = mirror_dist_server_url() {
+        env.set_key(EnvKey::RustupDistServer, url);
+    }
+}
+
+fn mirror_dist_server_url() -> Option<String> {
+    let catalogue = Catalogue::from_env()?;
     let upstream = upstream_dist_server(&ToolchainEnv::from_process());
     match shared_mirror(&catalogue, &upstream) {
-        Ok(url) => {
-            command.env_key(EnvKey::RustupDistServer, url);
+        Ok(url) => Some(url),
+        Err(error) => {
+            eprintln!(
+                "soldr: the rustup catalogue mirror did not start ({error}); rustup downloads from {upstream}"
+            );
+            None
         }
-        Err(error) => eprintln!(
-            "soldr: the rustup catalogue mirror did not start ({error}); rustup downloads from {upstream}"
-        ),
     }
 }

@@ -1,10 +1,10 @@
 //! Compiler identity probes for the Dylint toolchain (`rustc -vV`).
 
 use std::path::Path;
+use std::time::Duration;
 
-use crate::apply_implicit_toolchain_homes;
-use crate::core::tools::rustc::{Request as RustcRequest, Rustc};
-use crate::core::{command_output_with_timeout, SoldrError};
+use crate::core::tools::rustc::{Rustc, RustcDeadline, RustcError, RustcExecutable, RustcOptions};
+use crate::core::SoldrError;
 use crate::resolve_toolchain_binary_for_channel;
 
 pub(super) fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
@@ -16,16 +16,32 @@ pub(super) fn observe_compiler_verbose_output(
     binary: &Path,
     description: &str,
 ) -> Result<String, SoldrError> {
-    let mut command = Rustc::new(binary).render_request(RustcRequest::VerboseVersion);
-    apply_implicit_toolchain_homes(&mut command);
-    let output = command_output_with_timeout(&mut command, "Dylint compiler identity")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "{description} identity probe failed with {}",
-            output.status
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let client = Rustc::with_options(RustcOptions {
+        executable: RustcExecutable::Path(binary),
+        env_overlay: Some(&overlay),
+        deadline: RustcDeadline::Custom(timeout),
+        ..RustcOptions::default()
+    });
+    let info = crate::cli_runtime::drive_sync_tool(
+        client.verbose_version(),
+        timeout.saturating_add(Duration::from_secs(5)),
+    )
+    .map_err(|err| SoldrError::CommandWait {
+        context: "Dylint compiler identity".to_owned(),
+        source: std::io::Error::other(err.to_string()),
+    })?
+    .map_err(|err| match err {
+        RustcError::Run(run_err) => run_err,
+        RustcError::Exit { status, .. } => {
+            SoldrError::Other(format!("{description} identity probe failed with {status}"))
+        }
+        RustcError::InvalidOutput(reason) => SoldrError::CommandFailed {
+            message: format!("{description} identity probe failed: {reason}"),
+        },
+    })?;
+    Ok(info.raw)
 }
 
 pub(super) fn observe_compiler_binary(

@@ -564,15 +564,6 @@ fn loader_wrapper_script_execs_the_real_binary_for_the_named_channel() {
     assert!(script.contains("exec \"$dir/dylint-driver-real\" \"$@\""));
 }
 
-fn command_paths(command: &std::process::Command, key: &str) -> Vec<PathBuf> {
-    let value = command
-        .get_envs()
-        .find(|(configured_key, _)| *configured_key == std::ffi::OsStr::new(key))
-        .and_then(|(_, value)| value.map(std::ffi::OsString::from))
-        .expect("driver runtime environment must configure the loader path");
-    std::env::split_paths(&value).collect()
-}
-
 fn fake_rustc_for_driver_runtime(temp: &kernal_api::fs::TemporaryDirectory) -> PathBuf {
     let rustc = temp.path().join("toolchain").join("bin").join("rustc");
     std::fs::create_dir_all(rustc.parent().expect("rustc has a parent")).unwrap();
@@ -597,12 +588,11 @@ fn linux_driver_runtime_path_puts_toolchain_then_nix_then_inherited_loader_paths
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
     let _nix = crate::EnvVarGuard::set(crate::core::EnvKey::NixLdLibraryPath, &nix_value);
     let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
-    let mut command = std::process::Command::new("dylint-driver");
+    let runtime_env = driver_runtime_env(&plan).expect("configure driver environment");
 
-    apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
-
+    assert_eq!(runtime_env.key(), crate::core::EnvKey::LdLibraryPath);
     assert_eq!(
-        command_paths(&command, "LD_LIBRARY_PATH"),
+        std::env::split_paths(runtime_env.value()).collect::<Vec<_>>(),
         [
             vec![temp.path().join("toolchain").join("lib")],
             nix_paths,
@@ -627,12 +617,12 @@ fn linux_driver_runtime_path_ignores_an_empty_nix_loader_path() {
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
     let _nix = crate::EnvVarGuard::set(crate::core::EnvKey::NixLdLibraryPath, "");
     let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
-    let mut command = std::process::Command::new("dylint-driver");
 
-    apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
+    let runtime_env = driver_runtime_env(&plan).expect("configure driver environment");
 
+    assert_eq!(runtime_env.key(), crate::core::EnvKey::LdLibraryPath);
     assert_eq!(
-        command_paths(&command, "LD_LIBRARY_PATH"),
+        std::env::split_paths(runtime_env.value()).collect::<Vec<_>>(),
         [
             vec![temp.path().join("toolchain").join("lib")],
             inherited_paths
@@ -656,12 +646,12 @@ fn linux_driver_runtime_path_ignores_an_unset_nix_loader_path() {
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
     let _nix = crate::EnvVarGuard::remove(crate::core::EnvKey::NixLdLibraryPath);
     let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
-    let mut command = std::process::Command::new("dylint-driver");
 
-    apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
+    let runtime_env = driver_runtime_env(&plan).expect("configure driver environment");
 
+    assert_eq!(runtime_env.key(), crate::core::EnvKey::LdLibraryPath);
     assert_eq!(
-        command_paths(&command, "LD_LIBRARY_PATH"),
+        std::env::split_paths(runtime_env.value()).collect::<Vec<_>>(),
         [
             vec![temp.path().join("toolchain").join("lib")],
             inherited_paths

@@ -218,7 +218,13 @@ fn audit_client_source(rel_path: &str, raw_source: &str, is_fixture_module: bool
 
     for (idx, line) in masked.lines().enumerate() {
         let lineno = idx + 1;
-        for token in ["Command::new", "ManagedCommand::new", "CommandSpec::new"] {
+        for token in [
+            "Command::new",
+            "ManagedCommand::new",
+            "CommandSpec::new",
+            "CommandSpec::Argv",
+            "CommandSpec::Shell",
+        ] {
             if contains_standalone_path(line, token) {
                 violations.push(format!(
                     "{rel_path}:{lineno}: process construction `{token}` is forbidden outside \
@@ -580,6 +586,7 @@ fn red_to_green_rejects_argv_and_command_construction_in_client_files() {
             }
             fn run(&self, args: &[&str]) -> Option<String> {
                 let _ = Command::new("git");
+                let _ = CommandSpec::Argv(vec!["git".to_owned()]);
                 None
             }
         }
@@ -595,6 +602,10 @@ fn red_to_green_rejects_argv_and_command_construction_in_client_files() {
     assert!(
         violations.iter().any(|v| v.contains("Command::new")),
         "expected Command::new violation, got: {violations:?}"
+    );
+    assert!(
+        violations.iter().any(|v| v.contains("CommandSpec::Argv")),
+        "expected CommandSpec::Argv violation, got: {violations:?}"
     );
     assert!(
         violations.iter().any(|v| v.contains(".arg(")),

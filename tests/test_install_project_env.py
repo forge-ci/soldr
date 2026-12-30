@@ -209,3 +209,10 @@ def test_container_check_off_suppresses_every_marker(tmp_path: Path) -> None:
 
         assert result.returncode == 0, (override, result.stderr)
         assert calls[0].startswith("venv .venv --python 3.13 "), (override, calls)
+
+
+def test_install_script_installs_pyrighter_not_basedpyright() -> None:
+    """soldr#5887: `./install` aligns with pyproject.toml by installing pyrighter."""
+    text = INSTALL.read_text(encoding="utf-8")
+    assert "pyrighter" in text
+    assert "basedpyright" not in text

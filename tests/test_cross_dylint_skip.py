@@ -55,7 +55,7 @@ def test_empty_or_unknown_change_set_runs() -> None:
 def test_command_checks_the_declared_dylint_targets() -> None:
     # soldr#4776: `[workspace.metadata.soldr.lint].dylint_targets`.
     assert CROSS.command("t") == [
-        "soldr", "cargo", "dylint", "--all", "--",
+        "soldr", "lint", "rust", "--check", "--cross-dylint", "--only", "dylint --target t",
         "--workspace", "--lib", "--bins", "--target", "t",
     ]  # fmt: skip
 

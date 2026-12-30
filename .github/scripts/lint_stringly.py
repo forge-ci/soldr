@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import json
 import re
 import sys
@@ -52,8 +53,8 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
+    AsyncGitClient,
+    AsyncGitError,
     LsFilesScope,
     RepoRelPath,
     Revision,
@@ -405,8 +406,8 @@ def is_in_scope(rel_path: str) -> bool:
     return not (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def tracked_python(root: Path = ROOT) -> list[str]:
-    entries = GitClient(root).ls_files(
+async def tracked_python(root: Path = ROOT) -> list[str]:
+    entries = await AsyncGitClient(root).ls_files(
         LsFilesScope.TRACKED_AND_UNTRACKED, nul_terminated=True
     )
     files: list[str] = []
@@ -431,10 +432,10 @@ def load_allowlist(text: str | None) -> Allowlist:
     return Allowlist(entries=allowed)
 
 
-def scan(root: Path = ROOT, allowlist: Allowlist | None = None) -> ScanFindings:
+async def scan(root: Path = ROOT, allowlist: Allowlist | None = None) -> ScanFindings:
     allowed = allowlist.entries if allowlist is not None else AllowlistMap()
     sources: dict[str, str] = {}
-    for path in tracked_python(root):
+    for path in await tracked_python(root):
         try:
             sources[path] = (root / path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -575,17 +576,17 @@ def updated_baseline(current: CountsTable, old: CountsTable | None) -> CountsTab
     return CountsTable(files=new)
 
 
-def base_baseline(
+async def base_baseline(
     root: Path = ROOT, base_ref: str = DEFAULT_BASE_REF
 ) -> BaseBaselineResult:
-    git = GitClient(root)
+    git = AsyncGitClient(root)
     try:
-        base = git.merge_base(Revision("HEAD"), Revision(base_ref))
-    except (GitError, ValueError):
+        base = await git.merge_base(Revision("HEAD"), Revision(base_ref))
+    except (AsyncGitError, ValueError):
         return BaseBaselineResult(resolved=False, baseline=None)
     try:
-        text = git.show_text(Revision(base.value), RepoRelPath(BASELINE_REL))
-    except (GitError, ValueError):
+        text = await git.show_text(Revision(base.value), RepoRelPath(BASELINE_REL))
+    except (AsyncGitError, ValueError):
         text = None
     return BaseBaselineResult(
         resolved=True,
@@ -607,7 +608,7 @@ def _write_baseline(counts: CountsTable) -> None:
     )
 
 
-def _evaluate_cli(
+async def _evaluate_cli(
     current: CountsTable,
     baseline: CountsTable,
     allowlist: Allowlist,
@@ -621,7 +622,7 @@ def _evaluate_cli(
         bad.append(
             f"{BASELINE_REL}: baseline file is retired (BR-6 permanent zero-tolerance mode); delete it"
         )
-    base_res = base_baseline(ROOT, base_ref)
+    base_res = await base_baseline(ROOT, base_ref)
     if base_res.resolved and base_res.baseline is not None:
         bad += ratchet_against_base(baseline, base_res.baseline)
     elif not base_res.resolved:
@@ -655,7 +656,7 @@ def _evaluate_cli(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+async def _main_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--update-baseline", action="store_true")
@@ -666,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
     allowlist = load_allowlist(
         ALLOWLIST.read_text(encoding="utf-8") if ALLOWLIST.exists() else None
     )
-    found = scan(ROOT, allowlist)
+    found = await scan(ROOT, allowlist)
     if args.report:
         for path, hits in found.by_file.items():
             for hit in hits:
@@ -681,13 +682,17 @@ def main(argv: list[str] | None = None) -> int:
         total = sum(sum(rules.values()) for rules in new.files.values())
         print(f"lint-stringly: baseline {len(new.files)} file(s), {total} hit(s)")
         return 0
-    return _evaluate_cli(
+    return await _evaluate_cli(
         current,
         old or CountsTable(files=FileCounts()),
         allowlist,
         base_ref=args.base_ref,
         require_base=args.require_base,
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

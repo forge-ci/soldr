@@ -53,6 +53,8 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncDockerError,
     AsyncDockerErrorKind,
     AsyncDockerManifest,
+    AsyncGitClient,
+    AsyncGitOptions,
     BindMount,
     BuilderName,
     ContainerCopyPath,
@@ -68,8 +70,6 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     DockerExecRequest,
     DockerLabel,
     DockerSecurityOpt,
-    GitClient,
-    GitOptions,
     HostCopyPath,
     ImageRef,
     InspectField,
@@ -372,25 +372,13 @@ async def _ensure_builder_async(docker: AsyncDockerClient) -> bool:
     return True
 
 
-def _builder_exists() -> bool:
-    return asyncio.run(_builder_exists_async(_make_docker_client()))
-
-
-_DEFAULT_BUILDER_EXISTS = _builder_exists
-
-
 def _ensure_builder() -> bool:
     return asyncio.run(_ensure_builder_async(_make_docker_client()))
 
 
 async def incremental_buildkit_gc_async(docker: AsyncDockerClient) -> None:
     """Prune only soldr's BuildKit records; never touch Docker's default builder."""
-    exists = (
-        _builder_exists()
-        if _builder_exists is not _DEFAULT_BUILDER_EXISTS
-        else await _builder_exists_async(docker)
-    )
-    if exists:
+    if await _builder_exists_async(docker):
         result = await docker.buildx_prune(
             BuilderName(BUILDER_NAME), until="24h", force=True
         )
@@ -469,7 +457,7 @@ def _validate_run_argv(argv: list[str]) -> str | None:
 
 async def _main_async(argv: list[str]) -> int:  # noqa: C901
     repo_root = Path(__file__).resolve().parent.parent
-    source_root = shared_source_root(repo_root)
+    source_root = await shared_source_root_async(repo_root)
     runner = runner_for(source_root)
     os.chdir(repo_root)
 
@@ -574,14 +562,18 @@ def retain_debug_trace(runner: Runner) -> None:
     asyncio.run(retain_debug_trace_async(runner))
 
 
-def shared_source_root(repo_root: Path) -> Path:
+async def shared_source_root_async(repo_root: Path) -> Path:
     """Return the checkout root whose .git directory owns all worktrees."""
-    common = GitClient(
-        repo_root, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    common = await AsyncGitClient(
+        repo_root, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
     ).git_common_dir(absolute=True)
     if common is not None and common.name == ".git":
         return common.parent
     return repo_root.resolve()
+
+
+def shared_source_root(repo_root: Path) -> Path:
+    return asyncio.run(shared_source_root_async(repo_root))
 
 
 def debug_trace_output_dir(runner: Runner) -> Path:

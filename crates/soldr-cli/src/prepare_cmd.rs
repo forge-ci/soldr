@@ -923,21 +923,42 @@ pub(crate) fn rustup_add_targets(triples: &[String]) -> Result<(), SoldrError> {
 
 pub(crate) fn run_rustup_target_add(
     guard: &crate::core::rustup_home_lock::RustupHomeGuard,
-    command: &mut std::process::Command,
+    rustup: &Path,
+    cargo_home: Option<&Path>,
+    overlay: &crate::core::tools::ToolEnvOverlay,
+    request: crate::core::tools::rustup::MutationRequest<'_>,
     triples_label: &str,
 ) -> Result<std::process::ExitStatus, SoldrError> {
-    use crate::core::CommandEnvExt as _;
-    crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triples_label}"))?;
+    let context = format!("rustup target add {triples_label}");
+    crate::core::forbid_toolchain_install_tripwire(&context)?;
     let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
         crate::core::lint_priority::ENV,
     ))?;
-    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
-    crate::exit_guard::run_child_command(
-        command,
-        &format!("rustup target add {triples_label}"),
+    let watchdog_cfg = InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+        &context,
         "target-install",
-        InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR),
+        watchdog_cfg,
+    );
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(rustup),
+            env_overlay: Some(overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
+        },
+    );
+    crate::exit_guard::mark_spoke();
+    let outcome = crate::cli_runtime::drive_sync_local(
+        client.mutate_watched(guard, cargo_home, request, &stream_cfg),
+        bound,
     )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+    .map_err(|err| crate::cli_runtime::rustup_err(&context, err))?;
+    Ok(outcome.status)
 }
 
 pub(crate) fn pinned_toolchain_channel() -> Result<Option<String>, SoldrError> {

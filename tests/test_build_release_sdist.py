@@ -230,3 +230,21 @@ def test_sdist_smoke_step_builds_in_its_own_soldr_root() -> None:
     root = env.get("SOLDR_CACHE_DIR", "")
     assert root.startswith("${{ runner.temp }}/"), env
     assert env.get("ZCCACHE_CACHE_DIR") == f"{root}/cache/zccache", env
+
+
+def test_offline_sdist_metadata_preserves_paths_and_uses_soldr(tmp_path: Path) -> None:
+    manifest = tmp_path / "path with spaces" / "Cargo.toml"
+    plan = SDIST.AsyncSoldrManifest().render(
+        SDIST.SoldrCargoRequest(SDIST.SoldrSdistMetadata(manifest))
+    )
+    assert plan.argv == (
+        "soldr",
+        "cargo",
+        "metadata",
+        "--offline",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        str(manifest),
+    )

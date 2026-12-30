@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import subprocess
 import sys
 import tempfile
 import time
@@ -39,12 +38,15 @@ for _p in (ROOT / "src", ROOT / "ci"):
 from _tools import (  # noqa: E402 -- script-relative import precedes this
     AsyncDockerClient,
     AsyncDockerOptions,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
     BindMount,
     ContainerPath,
     DockerBuildRequest,
     DockerNetworkMode,
     DockerRunRequest,
     ImageRef,
+    SoldrCargoTest,
     StdioMode,
 )
 
@@ -106,20 +108,6 @@ class ExeResult:
     log: Path
 
 
-def _run_to_file(argv: list[str], log: Path, err: Path | None = None) -> int:
-    """Output goes to files, never a pipe (zackees/ci.yml PY-003). With
-    `err`, stderr is kept apart so `log` holds only the tool's stdout."""
-    with open(log, "wb") as out:
-        if err is None:
-            return subprocess.run(
-                argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, check=False
-            ).returncode
-        with open(err, "wb") as errfh:
-            return subprocess.run(
-                argv, cwd=ROOT, stdout=out, stderr=errfh, check=False
-            ).returncode
-
-
 class _CargoMessageReason(Enum):
     COMPILER_ARTIFACT = "compiler-artifact"
     OTHER = "other"
@@ -131,25 +119,29 @@ def parse_cargo_message_reason(raw: object) -> _CargoMessageReason:
     return _CargoMessageReason.OTHER
 
 
-def build(out_dir: Path) -> list[TestExe]:
+async def build_async(
+    out_dir: Path, *, client: AsyncSoldrClient | None = None
+) -> list[TestExe]:
     messages = out_dir / "build.jsonl"
     # --lib --bins: soldr-nextest-wrapper's unit tests live in its binary.
-    argv = [
-        "soldr",
-        "cargo",
-        "test",
-        "--no-run",
-        "--lib",
-        "--bins",
-        "--target",
-        TARGET,
-        "--message-format=json",
-    ]
-    for crate in CRATES:
-        argv += ["-p", crate]
     print(f"wine lane: building {', '.join(CRATES)} for {TARGET}", flush=True)
     errors = out_dir / "build.stderr"
-    code = _run_to_file(argv, messages, errors)
+    soldr = client or AsyncSoldrClient(AsyncSoldrOptions(cwd=ROOT))
+    res = await soldr.cargo(
+        SoldrCargoTest(
+            packages=CRATES,
+            no_run=True,
+            lib=True,
+            bins=True,
+            target=TARGET,
+            message_format="json",
+        ),
+        cwd=ROOT,
+        stdout_path=messages,
+        stderr_path=errors,
+        check=False,
+    )
+    code = res.returncode
     if code != 0:
         sys.stdout.write(errors.read_text(encoding="utf-8", errors="replace")[-8000:])
         raise SystemExit(f"wine lane: cross-build failed (exit {code})")
@@ -178,6 +170,10 @@ def build(out_dir: Path) -> list[TestExe]:
     if missing:
         raise SystemExit(f"wine lane: no test executable for {', '.join(missing)}")
     return exes
+
+
+def build(out_dir: Path) -> list[TestExe]:
+    return asyncio.run(build_async(out_dir))
 
 
 def image_tag() -> str:
@@ -284,8 +280,8 @@ async def _run_lane_async(out_dir: Path, exes: list[TestExe]) -> int:
     return 1 if failed else 0
 
 
-def main() -> int:
-    changed = changed_paths(ROOT)
+async def _main_async() -> int:
+    changed = await changed_paths(ROOT)
     reason = skip_reason(ROOT, changed)
     if reason is not None:
         print(reason, flush=True)
@@ -296,8 +292,12 @@ def main() -> int:
     )
     with tempfile.TemporaryDirectory(prefix="soldr-wine-lane-") as tmp:
         out_dir = Path(tmp)
-        exes = build(out_dir)
-        return asyncio.run(_run_lane_async(out_dir, exes))
+        exes = await build_async(out_dir)
+        return await _run_lane_async(out_dir, exes)
+
+
+def main() -> int:
+    return asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

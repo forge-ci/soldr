@@ -57,7 +57,7 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 soldr cargo build -p soldr-cli  # Build CLI binary (always route cargo via soldr)
 soldr test  # Prescribed host-validation DAG (Clippy + Nextest + Dylint + doctests)
 soldr test -p soldr-cli -- guards  # Scoped Rust guard tests
-soldr lint --check --cross-dylint && soldr lint gate run  # Run on the host, cover all declared platforms
+soldr lint --check --cross-dylint  # Run Rust, Python and CI policy on the host for all declared platforms
 ./lint  # zccache fp cached soldr lint (default: python --check; pass rust|all for Rust)
 uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py -k name  # Named Python test
 ./push  # Lint, prooft-attest, push --force-with-lease, open/reuse PR

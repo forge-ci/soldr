@@ -156,16 +156,22 @@ def test_low_disk_is_refused(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_measured_run_reports_the_childs_own_cpu_and_exit(tmp_path: Path) -> None:
-    log = (tmp_path / "log").open("w", encoding="utf-8")
-    argv = [
-        "/bin/sh",
-        "-c",
-        "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 3",
-    ]
-    measured = fleet_bench._run_measured(  # pylint: disable=protected-access
-        argv, fleet_bench._env.snapshot(), log
+    fake_soldr = tmp_path / "fake-soldr"
+    fake_soldr.write_text(
+        "#!/bin/sh\ni=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 3\n",
+        encoding="utf-8",
     )
-    log.close()
+    fake_soldr.chmod(0o755)
+    client = fleet_bench.AsyncSoldrClient(
+        fleet_bench.AsyncSoldrOptions(program=str(fake_soldr))
+    )
+    log_path = tmp_path / "log"
+    measured = fleet_bench._run_measured(  # pylint: disable=protected-access
+        client,
+        fleet_bench.SoldrCargoCheck(),
+        fleet_bench._env.snapshot(),
+        log_path,
+    )
     assert measured.exit_code == 3
     assert measured.user_s + measured.sys_s > 0
     assert measured.peak_rss_mib > 0

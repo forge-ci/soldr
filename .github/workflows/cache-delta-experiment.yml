@@ -90,6 +90,7 @@ jobs:
         # unpublished version 404s here.
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           version: "0.7.28"
@@ -193,6 +194,7 @@ jobs:
 
       - uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           # 0.7.29 brings `soldr cook` — see delta job above for why.
           version: "0.7.28"

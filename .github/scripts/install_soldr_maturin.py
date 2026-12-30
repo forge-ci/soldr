@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -20,16 +21,15 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    InvocationPlan,
-    ProcessOutput,
-    ReleaseProbeClient,
+    AsyncReleaseProbeClient,
+    AsyncReleaseProbeOptions,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    StdioMode,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = REPO_ROOT / "contracts" / "zccache-runtime.v1.json"
@@ -117,25 +117,16 @@ def main() -> int:
     if not candidate:
         raise RuntimeError("could not resolve Soldr for Maturin source installation")
     driver = Path(candidate)
-    run(
-        [
-            str(driver),
-            "toolchain",
-            "link",
-            "--shim-dir",
-            str(SOLDR_TOOLCHAIN_SHIMS),
-            "--force",
-        ],
-        env=base_env,
+    soldr_client = AsyncSoldrClient(AsyncSoldrOptions(program=str(driver)))
+    asyncio.run(
+        soldr_client.toolchain_link(
+            SOLDR_TOOLCHAIN_SHIMS,
+            force=True,
+            env=base_env,
+            stdio_mode=StdioMode.INHERIT,
+        )
     )
-    completed = run_captured(
-        [str(driver), "rustup", "which", "rustc"],
-        check=True,
-        env=base_env,
-        capture_stdout=True,
-        text=True,
-    )
-    rustc = Path(completed.stdout.strip())
+    rustc = asyncio.run(soldr_client.rustup_which("rustc", env=base_env))
     if not rustc.is_file():
         raise RuntimeError(f"Soldr resolved a missing rustc: {rustc}")
     suffix = ".exe" if os.name == "nt" else ""
@@ -145,16 +136,15 @@ def main() -> int:
     run(install_command(python), env=_env.child_env(env))
     dist = distribution()
     package, version = dist.package, dist.version
-
-    def _run_probe_transport(plan: InvocationPlan) -> ProcessOutput:
-        run(list(plan.argv), env=_env.child_env(env))
-        return ProcessOutput(returncode=0, stdout="", stderr="")
-
-    ReleaseProbeClient(transport=_run_probe_transport).check_dist_version(
-        python,
-        package,
-        version,
-        inherited_output=True,
+    asyncio.run(
+        AsyncReleaseProbeClient(
+            options=AsyncReleaseProbeOptions(base_env=_env.child_env(env))
+        ).check_dist_version(
+            python,
+            package,
+            version,
+            inherited_output=True,
+        )
     )
     return 0
 

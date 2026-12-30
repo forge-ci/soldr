@@ -19,7 +19,6 @@
 
 use kernal_api::log::tracing;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Instant;
 
 /// Kill switch for the dependency-prefetch overlap. Set to `0`,
@@ -31,32 +30,35 @@ pub const FETCH_OVERLAP_ENV_VAR: &str = "SOLDR_FETCH_OVERLAP";
 /// [`spawn_for_blessed_build`]; await [`DepPrefetch::join`] before the
 /// main cargo build spawns.
 pub(crate) struct DepPrefetch {
-    child: kernal_api::rt::tokio::process::Child,
+    stream: crate::core::tools::async_transport::AsyncCommandStream,
     started: Instant,
 }
 
 impl DepPrefetch {
     /// Wait for the prefetch to finish. Failures are logged and
     /// swallowed — the main build owns real error reporting.
-    pub(crate) async fn join(mut self) {
-        match self.child.wait().await {
-            Ok(status) if status.success() => {
+    pub(crate) async fn join(self) {
+        let outcome = self.stream.finish().await;
+        match outcome.exit_status() {
+            Some(status) if status.success() => {
                 eprintln!(
                     "soldr build: dependency prefetch completed in {} ms",
                     self.started.elapsed().as_millis()
                 );
             }
-            Ok(status) => {
+            Some(status) => {
                 eprintln!(
                     "soldr build: dependency prefetch exited with {status} after {} ms \
                      (continuing — cargo build will fetch and report as usual)",
                     self.started.elapsed().as_millis()
                 );
             }
-            Err(err) => {
+            None => {
                 eprintln!(
-                    "soldr build: failed to wait for dependency prefetch: {err} \
-                     (continuing — cargo build will fetch and report as usual)"
+                    "soldr build: dependency prefetch terminated ({:?}) after {} ms \
+                     (continuing — cargo build will fetch and report as usual)",
+                    outcome.reason,
+                    self.started.elapsed().as_millis()
                 );
             }
         }
@@ -67,10 +69,10 @@ impl DepPrefetch {
 /// it overlaps blessed SDK preparation. Returns `None` (with a log
 /// line where useful) whenever the overlap does not apply or the spawn
 /// fails — the caller proceeds identically either way.
-// reason: background `cargo fetch` prefetch; the main build reruns the same
-// fetch with full output, so any error it could print is reproduced there.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
-pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Option<DepPrefetch> {
+pub(crate) async fn spawn_for_blessed_build(
+    build_args: &[String],
+    target: &str,
+) -> Option<DepPrefetch> {
     let cwd = std::env::current_dir().ok()?;
     let plan = plan_prefetch_spec(
         build_args,
@@ -96,38 +98,32 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
 
     // `cargo fetch` never invokes rustc for compilation, so use `Probe` to
     // scrub the wrapper + mirror and porcelain env cleanly.
-    let mut command = crate::core::tools::cargo::Cargo::new(&cargo).render_request(
-        crate::core::tools::cargo::CargoRequest::Fetch(crate::core::tools::cargo::FetchRequest {
+    let overlay = crate::binaries::resolved_toolchain_home_env(&cargo, Some(&cwd));
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(
+                crate::platform::wait::LONG_CHILD,
+            ),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
+    match client
+        .fetch_stream(crate::core::tools::cargo::FetchRequest {
             locked: false,
             target: Some(&plan.target),
             manifest_path: plan.manifest_path.as_deref(),
-        }),
-    );
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    // Quiet child: progress output would interleave with blessed-prep
-    // logging, and every error it could print is reproduced by the
-    // main build if it actually matters.
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let mut command = kernal_api::rt::tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    // soldr#3098: spawns share, staged writes exclude.
-    let spawned = {
-        let _spawn = crate::core::spawn_exclusion::spawn_shared();
-        command.spawn()
-    };
-    match spawned {
-        Ok(child) => {
+        })
+        .await
+    {
+        Ok(stream) => {
             eprintln!(
                 "soldr build: prefetching dependencies alongside SDK preparation \
                  (cargo {})",
                 fetch_args.join(" ")
             );
             Some(DepPrefetch {
-                child,
+                stream,
                 started: Instant::now(),
             })
         }

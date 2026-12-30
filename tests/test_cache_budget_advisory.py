@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from test_cache_budget import (
@@ -76,7 +77,9 @@ def test_over_budget_on_main_prunes_to_budget_warns_and_exits_zero(
     fixture = lru_over_budget(tmp_path)
     manifest, listing = fixture.manifest, fixture.listing
     calls: list[list[str]] = []
-    monkeypatch.setattr(guard, "run_gh", fake_live_gh(listing, calls))
+    monkeypatch.setattr(
+        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
+    )
     code = guard.main(
         [
             "--manifest",
@@ -105,7 +108,9 @@ def test_prune_over_budget_is_bounded_per_run(tmp_path, monkeypatch, capsys) -> 
         for i in range(1, 6)
     ]
     calls: list[list[str]] = []
-    monkeypatch.setattr(guard, "run_gh", fake_live_gh(listing, calls))
+    monkeypatch.setattr(
+        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
+    )
     code = guard.main(
         ["--manifest", str(manifest), "--prune-over-budget", "--max-deletes", "2"]
     )
@@ -119,7 +124,9 @@ def test_read_only_mode_warns_and_never_deletes(tmp_path, monkeypatch, capsys) -
     fixture = lru_over_budget(tmp_path)
     manifest, listing = fixture.manifest, fixture.listing
     calls: list[list[str]] = []
-    monkeypatch.setattr(guard, "run_gh", fake_live_gh(listing, calls))
+    monkeypatch.setattr(
+        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
+    )
     code = guard.main(
         [
             "--manifest",

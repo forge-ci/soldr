@@ -2,17 +2,18 @@
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::core::{
-    command_output_with_timeout, run_installer_command_output, InstallerWatchdogConfig, SoldrError,
-};
+use crate::core::{InstallerWatchdogConfig, SoldrError};
 
-pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(), SoldrError> {
+pub(crate) fn prepare_path_env(
+    rustup: &Path,
+    overlay: &mut crate::core::tools::ToolEnvOverlay,
+    args: &[String],
+) -> Result<(), SoldrError> {
     let Some((channel, install)) = explicit_run(args) else {
         return Ok(());
     };
-    let mut bin = selected_bin(command, channel);
+    let mut bin = selected_bin_env(rustup, overlay, channel);
     if bin.is_none() && install {
         let description = format!("rustup run --install {channel}");
         crate::core::forbid_toolchain_install_tripwire(&description)?;
@@ -21,25 +22,42 @@ pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(),
         };
         // Use Rustup's run-specific installer so a transient lookup failure
         // does not turn --install into a request to update an installed channel.
-        let mut installer = scoped_manager(
-            command,
-            crate::core::tools::rustup::Request::RunInstallRustcVersion {
-                toolchain: selector,
-            },
-        );
         // soldr#4836: under the lock of the home this install writes to.
-        let home = crate::toolchain_funnel::command_home(&installer);
+        let home = overlay
+            .explicit(crate::core::EnvKey::RustupHome)
+            .flatten()
+            .map(PathBuf::from)
+            .or_else(crate::toolchain::effective_rustup_home);
         let output =
             crate::toolchain_funnel::with_command_home_lock(home, &description, |guard| {
-                installer.env_key(crate::core::EnvKey::RustupHome, guard.home());
-                run_installer_command_output(
-                    &mut installer,
+                let mut install_overlay = overlay.clone();
+                install_overlay.set_key(crate::core::EnvKey::RustupHome, guard.home());
+                let watchdog_cfg = InstallerWatchdogConfig::from_env(
+                    crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+                );
+                let bound = watchdog_cfg
+                    .safety_timeout
+                    .saturating_add(std::time::Duration::from_secs(30));
+                let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::capture(
                     &description,
                     "manager-install",
-                    InstallerWatchdogConfig::from_env(
-                        crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
-                    ),
+                    watchdog_cfg,
+                );
+                let client = crate::core::tools::rustup::Rustup::with_options(
+                    crate::core::tools::rustup::RustupOptions {
+                        executable: crate::core::tools::rustup::RustupExecutable::Path(rustup),
+                        env_overlay: Some(&install_overlay),
+                        deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+                        ..crate::core::tools::rustup::RustupOptions::default()
+                    },
+                );
+                let outcome = crate::cli_runtime::drive_sync_tool(
+                    client.run_install_rustc_version_watched(selector, &stream_cfg),
+                    bound,
                 )
+                .map_err(|err| crate::cli_runtime::wait_err(&description, err))?
+                .map_err(|err| crate::cli_runtime::rustup_err(&description, err))?;
+                Ok(outcome.into_output())
             })?;
         if !output.status.success() {
             return Err(SoldrError::Other(format!(
@@ -48,10 +66,10 @@ pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(),
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        bin = selected_bin(command, channel);
+        bin = selected_bin_env(rustup, overlay, channel);
     }
     if let Some(bin) = bin {
-        prepend_bin(command, &bin)?;
+        prepend_bin_env(overlay, &bin)?;
     }
     // If the toolchain could not be resolved, let Rustup report its own error.
     Ok(())
@@ -79,41 +97,45 @@ fn explicit_run(args: &[String]) -> Option<(&str, bool)> {
     (!matches!(command, "-h" | "--help")).then_some((channel, install))
 }
 
-fn selected_bin(command: &Command, channel: &str) -> Option<PathBuf> {
+fn selected_bin_env(
+    rustup: &Path,
+    overlay: &crate::core::tools::ToolEnvOverlay,
+    channel: &str,
+) -> Option<PathBuf> {
     let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).ok()?;
-    let mut probe = scoped_manager(
-        command,
-        crate::core::tools::rustup::Request::Which {
-            tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
-            toolchain: Some(selector),
+    let timeout = crate::core::command_output_timeout();
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(rustup),
+            env_overlay: Some(overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    let output = command_output_with_timeout(&mut probe, "rustup run toolchain lookup").ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let compiler = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let compiler = crate::cli_runtime::drive_sync_tool(
+        client.which(
+            crate::core::tools::rustup::ToolchainTool::RUSTC,
+            Some(selector),
+        ),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .ok()?
+    .ok()??;
     if !compiler.is_absolute() {
         return None;
     }
     compiler.parent().map(Path::to_path_buf)
 }
 
-fn scoped_manager(command: &Command, request: crate::core::tools::rustup::Request<'_>) -> Command {
-    let program = Path::new(command.get_program());
-    let mut manager = crate::core::tools::rustup::Rustup::new(program).render_request(request);
-    crate::core::env::copy_command_env(command, &mut manager);
-    manager
-}
-
-fn prepend_bin(command: &mut Command, bin: &Path) -> Result<(), SoldrError> {
-    let cargo_home = command
-        .get_envs()
-        .find_map(|(name, value)| {
-            name.eq_ignore_ascii_case("CARGO_HOME")
-                .then(|| value.filter(|path| !path.is_empty()).map(PathBuf::from))
-                .flatten()
-        })
+fn prepend_bin_env(
+    overlay: &mut crate::core::tools::ToolEnvOverlay,
+    bin: &Path,
+) -> Result<(), SoldrError> {
+    let cargo_home = overlay
+        .explicit(crate::core::EnvKey::CargoHome)
+        .flatten()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
         .or_else(crate::core::resolve_cargo_home);
     // Rustup adds Cargo's bin to PATH when it is absent. Add it behind the
     // toolchain ourselves so even an isolated CARGO_HOME cannot shadow it.
@@ -128,7 +150,7 @@ fn prepend_bin(command: &mut Command, bin: &Path) -> Result<(), SoldrError> {
         .chain(old_paths);
     let path = std::env::join_paths(paths)
         .map_err(|error| SoldrError::Other(format!("could not set rustup run PATH: {error}")))?;
-    command.env_key(crate::core::EnvKey::Path, path);
+    overlay.set_key(crate::core::EnvKey::Path, path);
     Ok(())
 }
 

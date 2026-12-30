@@ -873,7 +873,7 @@ fn dylint_readiness_reads_the_home_the_install_writes_to() {
     let _home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
 
     let mut install = std::process::Command::new("rustup");
-    crate::apply_implicit_toolchain_homes(&mut install);
+    crate::binaries::apply_implicit_toolchain_homes(&mut install);
     let install_home = install
         .get_envs()
         .find_map(|(name, value)| (name == crate::core::RUSTUP_HOME_ENV_VAR).then_some(value))

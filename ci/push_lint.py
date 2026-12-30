@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -28,23 +28,28 @@ import proof_v3_pilot  # noqa: E402  # pylint: disable=wrong-import-position
 import python_test_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitRemoteClient,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitRemoteClient,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrErrorKind,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
     RefSpec,
     RemoteName,
     Revision,
+    SoldrLintAttestPlanRequest,
+    SoldrLintFmtRequest,
+    StdioMode,
 )
 from push_rust_lint import (  # noqa: E402  # pylint: disable=wrong-import-position
     LintTool,
-    run_rust_lint,
+    run_rust_lint_async,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 
 class StepStatus(Enum):
@@ -154,23 +159,18 @@ class _RepoLike(Protocol):
     def stamp(self, gates: list[str], *, secs: int) -> None: ...
 
 
-def run_python_lint() -> int:
-    """Run each check that the prooft Python gates attest."""
-    for name, command in local_gate.PYTHON_LINT_CHECKS:
-        print(f"Python lint: {name}", flush=True)
-        status = subprocess.run(command, check=False).returncode
-        if status:
-            return status
-    return 0
+async def run_python_lint() -> int:
+    """Run the same static checks as the prooft Python gates."""
+    return await local_gate.main_async(["--lane", "py-static"])
 
 
-def run_python_tests() -> int:
-    return local_gate.main(["--lane", "python-tests"])
+async def run_python_tests() -> int:
+    return await local_gate.main_async(["--lane", "python-tests"])
 
 
-def fetch_base(remote: str, branch: str) -> str:
+async def fetch_base_async(remote: str, branch: str) -> str:
     try:
-        fetch_out = GitRemoteClient(local_gate.ROOT).fetch_ref(
+        fetch_out = await AsyncGitRemoteClient(local_gate.ROOT).fetch_ref(
             RemoteName(remote),
             RefSpec(f"refs/heads/{branch}"),
             no_tags=True,
@@ -179,9 +179,15 @@ def fetch_base(remote: str, branch: str) -> str:
         )
         if fetch_out.returncode:
             raise ValueError((fetch_out.stderr or fetch_out.stdout).strip())
-        return GitClient(local_gate.ROOT).resolve_commit(Revision("FETCH_HEAD")).value
-    except GitError as exc:
+        return (
+            await AsyncGitClient(local_gate.ROOT).resolve_commit(Revision("FETCH_HEAD"))
+        ).value
+    except AsyncGitError as exc:
         raise ValueError(exc.detail) from exc
+
+
+def fetch_base(remote: str, branch: str) -> str:
+    return asyncio.run(fetch_base_async(remote, branch))
 
 
 def declared_targets(root: Path) -> list[str]:
@@ -284,6 +290,25 @@ def validate_plan_report(report: object, required: set[str]) -> PlanReportCheck:
     return PlanReportCheck(True, "ok")
 
 
+def _soldr_plan_request(
+    base: str,
+    python_changed: bool,
+    report_path: Path,
+    *,
+    with_guards: bool = True,
+    with_python_tests: bool = False,
+    remote_only: bool = False,
+) -> SoldrLintAttestPlanRequest:
+    return SoldrLintAttestPlanRequest(
+        report_out=report_path,
+        with_guards=with_guards,
+        base_ref=base if with_guards else None,
+        python_changed=python_changed,
+        with_python_tests=with_python_tests,
+        remote_only=remote_only,
+    )
+
+
 def build_soldr_plan_command(
     base: str,
     python_changed: bool,
@@ -294,21 +319,15 @@ def build_soldr_plan_command(
     remote_only: bool = False,
 ) -> list[str]:
     """Construct the single `soldr lint attest-plan` command for `./push`."""
-    cmd = [
-        "soldr",
-        "lint",
-        "attest-plan",
-        "--report-out",
-        str(report_path),
-    ]
-    if with_guards:
-        cmd.extend(["--with-guards", "--base-ref", base])
-    cmd.append("--python-changed" if python_changed else "--python-unchanged")
-    if with_python_tests:
-        cmd.append("--with-python-tests")
-    if remote_only:
-        cmd.append("--remote-only")
-    return cmd
+    req = _soldr_plan_request(
+        base,
+        python_changed,
+        report_path,
+        with_guards=with_guards,
+        with_python_tests=with_python_tests,
+        remote_only=remote_only,
+    )
+    return list(AsyncSoldrManifest().render(req).argv)
 
 
 class PlanStepKind(Enum):
@@ -577,7 +596,7 @@ def _format_probe_fallback_note(
     )
 
 
-def soldr_supports_attest_plan(
+async def soldr_supports_attest_plan(
     root: Path,
     *,
     with_python_tests: bool = False,
@@ -591,29 +610,19 @@ def soldr_supports_attest_plan(
     (such as global-binary delegation banners) never corrupt JSON parsing, and
     fails closed on any non-zero exit, JSON error, or missing capability gate.
     """
-    argv = [
-        "soldr",
-        "lint",
-        "attest-plan",
-        "--python-changed",
-        "--explain-plan",
-        "--format",
-        "json",
-    ]
-    if with_python_tests:
-        argv.append("--with-python-tests")
     soldr_bin = shutil.which("soldr") or "soldr"
+    probe_req = SoldrLintAttestPlanRequest(
+        python_changed=True,
+        with_python_tests=with_python_tests,
+        explain_plan=True,
+        json_format=True,
+        deadline_secs=30.0,
+    )
     try:
-        probe = run_captured(
-            argv,
-            cwd=root,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
+        probe = await AsyncSoldrClient(AsyncSoldrOptions(cwd=root)).lint_attest_plan(
+            probe_req, cwd=root, check=False
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, AsyncSoldrError):
         print(
             f"push_lint: attest-plan probe failed to run {soldr_bin}; "
             "auto-falling back to legacy ci/local_gate.py fan-out",
@@ -635,17 +644,17 @@ def soldr_supports_attest_plan(
     return outcome is AttestPlanProbeOutcome.SUPPORTED
 
 
-def _run_legacy_fanout(
+async def _run_legacy_fanout(
     base: str,
     python_changed: bool,
     run_py_tests: bool,
     *,
     rust_unchanged: bool = False,
 ) -> int:
-    policy_status = local_gate.main(["--lane", "guards"], base_ref=base)
+    policy_status = await local_gate.main_async(["--lane", "guards"], base_ref=base)
     if policy_status:
         return policy_status
-    py_status = run_python_lint() if python_changed else 0
+    py_status = await run_python_lint() if python_changed else 0
     if py_status:
         return py_status
     if rust_unchanged:
@@ -655,11 +664,11 @@ def _run_legacy_fanout(
             flush=True,
         )
     else:
-        rust_status = run_rust_lint()
+        rust_status = await run_rust_lint_async()
         if rust_status:
             return rust_status
     if run_py_tests:
-        return run_python_tests()
+        return await run_python_tests()
     print(
         "Python tests skipped (python/all/pytest-unchanged): "
         "0 Python/workflow/test inputs changed vs verified base",
@@ -698,7 +707,7 @@ def _required_plan_gates(
     return required
 
 
-def run_lint(
+async def run_lint_async(
     base: str,
     python_changed: bool,
     *,
@@ -713,7 +722,7 @@ def run_lint(
         if with_python_tests is not None
         else (
             _env.flag(EnvKey.SOLDR_PUSH_PYTHON_TESTS)
-            or not python_test_attestation.can_use_python_tests_unchanged(
+            or not await python_test_attestation.can_use_python_tests_unchanged(
                 repo_root, base, "HEAD", check_clean=False
             )
         )
@@ -724,20 +733,20 @@ def run_lint(
     use_rust_unchanged = (
         rust_unchanged
         if rust_unchanged is not None
-        else rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
+        else await rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
     )
     if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
-        return _run_legacy_fanout(
+        return await _run_legacy_fanout(
             base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
         )
 
     require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
-    if not require_plan and not soldr_supports_attest_plan(
+    if not require_plan and not await soldr_supports_attest_plan(
         repo_root,
         with_python_tests=run_py_tests,
         python_changed=python_changed,
     ):
-        return _run_legacy_fanout(
+        return await _run_legacy_fanout(
             base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
         )
 
@@ -750,7 +759,7 @@ def run_lint(
 
     with tempfile.TemporaryDirectory(prefix="soldr-attest-plan-") as tmp:
         report_path = Path(tmp) / "attest-plan-report.json"
-        cmd = build_soldr_plan_command(
+        plan_req = _soldr_plan_request(
             base,
             python_changed,
             report_path,
@@ -758,7 +767,14 @@ def run_lint(
             with_python_tests=run_py_tests,
             remote_only=use_remote_only and not use_rust_unchanged,
         )
-        status = subprocess.run(cmd, cwd=repo_root, check=False).returncode
+        status = (
+            await AsyncSoldrClient(AsyncSoldrOptions(cwd=repo_root)).lint_attest_plan(
+                plan_req,
+                cwd=repo_root,
+                stdio_mode=StdioMode.INHERIT,
+                check=False,
+            )
+        ).returncode
         if status:
             return status
         if not report_path.is_file():
@@ -783,18 +799,51 @@ def run_lint(
     return 0
 
 
-def check_rustfmt() -> int:
-    """Run CI policy and the format check that `rust/all/ci-static` covers (soldr#5261).
+def run_lint(
+    base: str,
+    python_changed: bool,
+    *,
+    root: Path | None = None,
+    with_python_tests: bool | None = None,
+    remote_only: bool | None = None,
+    rust_unchanged: bool | None = None,
+) -> int:
+    return asyncio.run(
+        run_lint_async(
+            base,
+            python_changed,
+            root=root,
+            with_python_tests=with_python_tests,
+            remote_only=remote_only,
+            rust_unchanged=rust_unchanged,
+        )
+    )
+
+
+async def check_rustfmt() -> int:
+    """Run the format check that `rust/all/ci-static` covers (soldr#5261).
 
     Checked here, and not only in the plan, because the installed soldr may
     predate that step. A missing soldr fails closed.
     """
     try:
-        return subprocess.run(
-            ["soldr", "lint", "rust", "--check", "--host-only", "--only", "fmt"],
-            cwd=Path.cwd(),
-            check=False,
+        return (
+            await AsyncSoldrClient(AsyncSoldrOptions(cwd=Path.cwd())).execute(
+                SoldrLintFmtRequest(),
+                cwd=Path.cwd(),
+                stdio_mode=StdioMode.INHERIT,
+                check=False,
+            )
         ).returncode
+    except AsyncSoldrError as exc:
+        if exc.kind is AsyncSoldrErrorKind.UNAVAILABLE:
+            print(
+                "push lint: soldr is not on PATH, so rustfmt cannot run; "
+                "nothing is attested",
+                file=sys.stderr,
+            )
+            return 127
+        raise
     except FileNotFoundError:
         print(
             "push lint: soldr is not on PATH, so rustfmt cannot run; "
@@ -804,7 +853,7 @@ def check_rustfmt() -> int:
         return 127
 
 
-def maybe_emit_v3_proof(
+async def maybe_emit_v3_proof_async(
     repo_root: Path,
     head_sha: str,
     *,
@@ -818,11 +867,13 @@ def maybe_emit_v3_proof(
     Only amends when `ci-attestations.yml` declares v3 `domains:`/`surfaces:`
     and `head_sha` matches `repo_root`'s actual Git HEAD commit.
     """
-    if not proof_v3_pilot.policy_has_v3_surfaces(repo_root):
+    if not await proof_v3_pilot.policy_has_v3_surfaces(repo_root):
         return None
     try:
-        actual_head = GitClient.for_attestation(repo_root).rev_parse(Revision("HEAD"))
-    except (GitError, OSError):
+        actual_head = await AsyncGitClient.for_attestation(repo_root).rev_parse(
+            Revision("HEAD")
+        )
+    except (AsyncGitError, OSError):
         return None
     if actual_head != head_sha:
         return None
@@ -831,7 +882,7 @@ def maybe_emit_v3_proof(
         python_changed=python_changed,
         python_tests_unchanged=python_tests_unchanged,
     )
-    return proof_v3_pilot.emit_commit_proofs(
+    return await proof_v3_pilot.emit_commit_proofs(
         repo_root,
         surfaces=surfaces,
         secs=secs,
@@ -840,7 +891,28 @@ def maybe_emit_v3_proof(
     )
 
 
-def main() -> int:
+def maybe_emit_v3_proof(
+    repo_root: Path,
+    head_sha: str,
+    *,
+    rust_unchanged: bool,
+    python_changed: bool,
+    python_tests_unchanged: bool = True,
+    secs: int,
+) -> proof_v3_pilot.DualEmitResult | None:
+    return asyncio.run(
+        maybe_emit_v3_proof_async(
+            repo_root,
+            head_sha,
+            rust_unchanged=rust_unchanged,
+            python_changed=python_changed,
+            python_tests_unchanged=python_tests_unchanged,
+            secs=secs,
+        )
+    )
+
+
+async def _main_async() -> int:
     prooft = importlib.import_module("prooft")
     runner = importlib.import_module("prooft.runner")
     rule = importlib.import_module("ci_lint.python_attestation")
@@ -852,21 +924,22 @@ def main() -> int:
     branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or cast(
         str, runner.default_base(repo, remote)
     )
-    base = fetch_base(remote, branch)
+    base = await fetch_base_async(remote, branch)
     changed = cast(bool, rule.python_changed(Path.cwd(), base, head.sha))
-    rust_unchanged = rust_attestation.can_use_rust_unchanged(
+    rust_unchanged = await rust_attestation.can_use_rust_unchanged(
         Path.cwd(), base, head.sha, check_clean=True
     )
-    python_tests_unchanged = python_test_attestation.can_use_python_tests_unchanged(
-        Path.cwd(), base, head.sha, check_clean=True
+    python_tests_unchanged = (
+        await python_test_attestation.can_use_python_tests_unchanged(
+            Path.cwd(), base, head.sha, check_clean=True
+        )
     )
     start = time.monotonic()
-    # The legacy attestation path otherwise skips Soldr's CI policy scan.
-    # A workflow-only change can require policy checks even with unchanged Rust.
-    status = check_rustfmt()
+    # Even an unchanged Rust tree needs the current workflow policy scan.
+    status = await check_rustfmt()
     if status:
         return status
-    status = run_lint(
+    status = await run_lint_async(
         base,
         changed,
         with_python_tests=not python_tests_unchanged,
@@ -900,7 +973,7 @@ def main() -> int:
     repo.stamp(to_stamp, secs=elapsed)
     raw_root = getattr(repo, "root", None)
     if isinstance(raw_root, Path):
-        maybe_emit_v3_proof(
+        await maybe_emit_v3_proof_async(
             raw_root,
             repo.commit().sha,
             rust_unchanged=rust_unchanged,
@@ -909,6 +982,10 @@ def main() -> int:
             secs=elapsed,
         )
     return 0
+
+
+def main() -> int:
+    return asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

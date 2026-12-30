@@ -3,14 +3,29 @@
 from __future__ import annotations
 
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 REPO_ROOT = Path(__file__).parents[1]
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402
+    AsyncBinaryHostClient,
+    AsyncCommandOutcome,
+    AsyncInvocationPlan,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 
@@ -47,16 +62,36 @@ def test_missing_file_utility_does_not_block_the_release_smoke(
 ) -> None:
     binary = tmp_path / "soldr"
     binary.write_bytes(b"")
+    seen_argv: list[tuple[str, ...]] = []
 
-    def missing_file_utility(command: list[str], **kwargs: object) -> SimpleNamespace:
-        assert command == ["file", str(binary)]
-        assert kwargs == {"check": False}
-        raise FileNotFoundError("file not installed")
+    async def missing_file_transport(
+        plan: AsyncInvocationPlan,
+    ) -> AsyncCommandOutcome:
+        seen_argv.append(plan.argv)
+        return AsyncCommandOutcome(
+            reason=TerminationReason.SPAWN_FAILED,
+            returncode=None,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.PARTIAL,
+                stderr=PipeDrainState.PARTIAL,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+            missing_executable=True,
+            spawn_error="file not installed",
+        )
 
-    monkeypatch.setattr(smoke.subprocess, "run", missing_file_utility)
+    monkeypatch.setattr(
+        smoke,
+        "_make_binary_host_client",
+        lambda: AsyncBinaryHostClient(transport=missing_file_transport),
+    )
 
     smoke.print_file_metadata(binary)
 
+    assert seen_argv == [("file", str(binary))]
     assert "could not run file(1)" in capsys.readouterr().err
 
 
@@ -90,7 +125,11 @@ def test_smoke_runs_file_and_both_cli_paths(
         raise AssertionError(f"unexpected command: {command}")
 
     monkeypatch.setattr(smoke, "print_file_metadata", fake_file_metadata)
-    monkeypatch.setattr(smoke, "run_cli", fake_cli)
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: SimpleNamespace(stdout=fake_cli(list(plan.argv), capture=True)),
+    )
 
     smoke.smoke_binary(
         target="x86_64-unknown-linux-musl",
@@ -116,19 +155,16 @@ def test_json_probe_failure_keeps_the_binary_stderr(
 
     def failed_json_probe(command: list[str], **kwargs: object) -> SimpleNamespace:
         if command[0] == "file":
-            assert kwargs == {"check": False}
             return SimpleNamespace(stdout="")
         if command[-1] == "--version":
-            assert kwargs == {"check": True, "capture_output": True, "text": True}
             return SimpleNamespace(stdout="soldr 0.9.2\n")
         if command[-2:] == ["version", "--json"]:
-            assert kwargs == {"check": True, "capture_output": True, "text": True}
-            raise smoke.subprocess.CalledProcessError(
-                1, command, output="", stderr="loader error"
-            )
+            return SimpleNamespace(returncode=1, stderr="loader error")
         raise AssertionError(f"unexpected command: {command}")
 
-    monkeypatch.setattr(smoke, "run_captured", failed_json_probe)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: failed_json_probe(list(plan.argv))
+    )
 
     with pytest.raises(smoke.MuslBinarySmokeError, match="loader error"):
         smoke.smoke_binary(

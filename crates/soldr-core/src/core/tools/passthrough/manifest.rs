@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::{
     DelegatedBinary, ForwardedArgv, PassthroughError, PassthroughKind, PassthroughRequest,
-    FORBIDDEN_FIXED_TOOLS,
+    FETCHED_FRONT_DOOR_ALLOWED_TOOLS, FORBIDDEN_FIXED_TOOLS,
 };
 use crate::core::tools::ToolManifest;
 use crate::core::ManagedCommand;
@@ -41,11 +41,21 @@ pub(super) fn validate_program(
     }
     if kind.forbids_fixed_tools() {
         let lowered = basename.to_ascii_lowercase();
-        let stem = lowered
-            .strip_suffix(".exe")
-            .or_else(|| lowered.strip_suffix(".cmd"))
-            .or_else(|| lowered.strip_suffix(".bat"))
-            .unwrap_or(&lowered);
+        let stem = crate::core::tools::registry::canonical_stem(&lowered);
+        // Cargo supplies the absolute RUSTC_WORKSPACE_WRAPPER alongside
+        // rustc to the outer soldr-dylint shim. This is a compiler trampoline,
+        // distinct from a fixed driver version probe (#5716).
+        if kind == PassthroughKind::ToolchainTrampoline
+            && stem == "dylint-driver"
+            && std::path::Path::new(program).is_absolute()
+        {
+            return Ok(());
+        }
+        if kind == PassthroughKind::FetchedToolFrontDoor
+            && FETCHED_FRONT_DOOR_ALLOWED_TOOLS.contains(&stem)
+        {
+            return Ok(());
+        }
         if let Some(&tool) = FORBIDDEN_FIXED_TOOLS.iter().find(|&&fixed| fixed == stem) {
             return Err(PassthroughError::ForbiddenFixedTool {
                 kind,
@@ -247,15 +257,32 @@ mod tests {
         );
         assert!(args_of(&remote_cmd).is_empty());
 
-        let user_bin =
-            DelegatedBinary::new(PassthroughKind::UserExec, "/home/dev/.cargo/bin/maturin")
-                .expect("maturin allowed");
+        let user_bin = DelegatedBinary::new(
+            PassthroughKind::UserExec,
+            "/home/dev/.cargo/bin/fake-user-tool",
+        )
+        .expect("non-registered user tool allowed");
         let user_cmd = PassthroughManifest::new(user_bin).render(PassthroughRequest {
             env_policy: ChildEnvPolicy::Passthrough,
             forwarded: ForwardedArgv::StrSlices(&["build", "--release"]),
             working_dir: None,
         });
         assert_eq!(args_of(&user_cmd), vec!["build", "--release"]);
+    }
+
+    #[test]
+    fn golden_render_fetched_front_door_nextest_and_agent_probe_kinds() {
+        let fetched_bin = DelegatedBinary::new(
+            PassthroughKind::FetchedToolFrontDoor,
+            "/home/dev/.cache/soldr/bin/maturin-1.8.0/maturin",
+        )
+        .expect("catalogued fetched maturin front-door allowed");
+        let fetched_cmd = PassthroughManifest::new(fetched_bin).render(PassthroughRequest {
+            env_policy: ChildEnvPolicy::Passthrough,
+            forwarded: ForwardedArgv::StrSlices(&["build", "--release"]),
+            working_dir: None,
+        });
+        assert_eq!(args_of(&fetched_cmd), vec!["build", "--release"]);
 
         let nextest_bin = DelegatedBinary::new(
             PassthroughKind::NextestTestBinary,
@@ -298,37 +325,83 @@ mod tests {
         );
     }
 
+    const FORBIDDEN_SAMPLES: &[(&str, &str)] = &[
+        ("git", "git"),
+        ("/usr/bin/git", "git"),
+        ("C:\\Program Files\\Git\\cmd\\GIT.EXE", "git"),
+        ("gh", "gh"),
+        ("/usr/local/bin/gh", "gh"),
+        ("rustup", "rustup"),
+        ("C:\\Users\\dev\\.cargo\\bin\\rustup.exe", "rustup"),
+        ("curl", "curl"),
+        ("/usr/bin/curl", "curl"),
+        ("aria2c", "aria2c"),
+        ("aria2c.exe", "aria2c"),
+        ("tar", "tar"),
+        ("/bin/tar", "tar"),
+        ("powershell", "powershell"),
+        (
+            "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.exe",
+            "powershell",
+        ),
+        ("pwsh", "pwsh"),
+        ("pwsh.exe", "pwsh"),
+        ("cmd", "cmd"),
+        ("C:\\Windows\\System32\\cmd.exe", "cmd"),
+        ("sh", "sh"),
+        ("/bin/sh", "sh"),
+        ("bash", "bash"),
+        ("/usr/bin/bash", "bash"),
+        ("docker", "docker"),
+        ("/usr/bin/docker", "docker"),
+        ("C:\\Program Files\\Docker\\docker.exe", "docker"),
+        ("podman", "podman"),
+        ("zstd", "zstd"),
+        ("7z", "7z"),
+        ("btrfs", "btrfs"),
+        ("mkfs.erofs", "mkfs.erofs"),
+        ("llvm-objcopy", "llvm-objcopy"),
+        ("objcopy", "objcopy"),
+        ("ldd", "ldd"),
+        ("chmod", "chmod"),
+        ("xcrun", "xcrun"),
+        ("rustup-init", "rustup-init"),
+        ("uv", "uv"),
+        ("uvx", "uvx"),
+        ("prooft", "prooft"),
+        ("vswhere.exe", "vswhere"),
+        ("twine", "twine"),
+        ("maturin", "maturin"),
+        ("tailscale", "tailscale"),
+        ("tailscaled", "tailscaled"),
+        ("cargo-dylint", "cargo-dylint"),
+        ("dylint-driver", "dylint-driver"),
+        ("ps", "ps"),
+        ("tasklist.exe", "tasklist"),
+        ("taskset", "taskset"),
+        ("sysctl", "sysctl"),
+        ("vm_stat", "vm_stat"),
+        ("fsutil.exe", "fsutil"),
+        ("df", "df"),
+        ("du", "du"),
+        ("secret-tool", "secret-tool"),
+        ("reg.exe", "reg"),
+        ("open", "open"),
+        ("xdg-open", "xdg-open"),
+        ("rundll32.exe", "rundll32"),
+        ("dash", "dash"),
+        ("zsh", "zsh"),
+        ("env", "env"),
+        ("systemctl", "systemctl"),
+        ("systemd-run", "systemd-run"),
+        ("gdb", "gdb"),
+        ("perf", "perf"),
+        ("llvm-nm", "llvm-nm"),
+        ("llvm-symbolizer", "llvm-symbolizer"),
+    ];
+
     #[test]
     fn rejects_all_hardcoded_fixed_tools_across_paths_case_and_extensions() {
-        let forbidden_samples = [
-            ("git", "git"),
-            ("/usr/bin/git", "git"),
-            ("C:\\Program Files\\Git\\cmd\\GIT.EXE", "git"),
-            ("gh", "gh"),
-            ("/usr/local/bin/gh", "gh"),
-            ("rustup", "rustup"),
-            ("C:\\Users\\dev\\.cargo\\bin\\rustup.exe", "rustup"),
-            ("curl", "curl"),
-            ("/usr/bin/curl", "curl"),
-            ("aria2c", "aria2c"),
-            ("aria2c.exe", "aria2c"),
-            ("tar", "tar"),
-            ("/bin/tar", "tar"),
-            ("powershell", "powershell"),
-            (
-                "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.exe",
-                "powershell",
-            ),
-            ("pwsh", "pwsh"),
-            ("pwsh.exe", "pwsh"),
-            ("cmd", "cmd"),
-            ("C:\\Windows\\System32\\cmd.exe", "cmd"),
-            ("sh", "sh"),
-            ("/bin/sh", "sh"),
-            ("bash", "bash"),
-            ("/usr/bin/bash", "bash"),
-        ];
-
         for kind in [
             PassthroughKind::CargoFrontDoor,
             PassthroughKind::LinkerOrCompiler,
@@ -340,7 +413,7 @@ mod tests {
             PassthroughKind::NextestTestBinary,
             PassthroughKind::AgentHealthProbe,
         ] {
-            for (sample, expected_tool) in forbidden_samples {
+            for &(sample, expected_tool) in FORBIDDEN_SAMPLES {
                 let err = DelegatedBinary::new(kind, sample).expect_err(sample);
                 assert_eq!(
                     err,
@@ -363,6 +436,55 @@ mod tests {
             assert_eq!(
                 DelegatedBinary::new(kind, "bad\0bin"),
                 Err(PassthroughError::NullByteInProgram)
+            );
+        }
+    }
+
+    #[test]
+    fn driver_only_passes_as_an_explicit_toolchain_wrapper() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        for file in ["dylint-driver", "dylint-driver.exe"] {
+            let path = dir.path().join(file);
+            assert!(DelegatedBinary::new(PassthroughKind::ToolchainTrampoline, &path).is_ok());
+            assert!(DelegatedBinary::new(PassthroughKind::ToolchainTrampoline, file).is_err());
+            assert!(DelegatedBinary::new(PassthroughKind::UserExec, &path).is_err());
+        }
+    }
+
+    #[test]
+    fn preserves_dynamic_passthrough_and_fetched_front_door_allowances() {
+        assert!(DelegatedBinary::new(PassthroughKind::FetchedToolFrontDoor, "maturin").is_ok());
+        assert!(
+            DelegatedBinary::new(PassthroughKind::FetchedToolFrontDoor, "cargo-dylint").is_ok()
+        );
+        for non_fetched in ["git", "sh", "bash", "docker", "curl", "zstd", "uv", "chmod"] {
+            assert!(
+                matches!(
+                    DelegatedBinary::new(PassthroughKind::FetchedToolFrontDoor, non_fetched),
+                    Err(PassthroughError::ForbiddenFixedTool { .. })
+                ),
+                "FetchedToolFrontDoor must still reject `{non_fetched}`"
+            );
+        }
+
+        for (kind, allowed) in [
+            (PassthroughKind::CargoFrontDoor, "/usr/bin/cargo"),
+            (PassthroughKind::ToolchainTrampoline, "/toolchain/rustc"),
+            (PassthroughKind::ToolchainTrampoline, "/toolchain/rustdoc"),
+            (
+                PassthroughKind::ToolchainTrampoline,
+                "/toolchain/clippy-driver",
+            ),
+            (PassthroughKind::ToolchainTrampoline, "/toolchain/rustfmt"),
+            (PassthroughKind::MulticallDispatch, "/opt/soldr/soldr"),
+            (PassthroughKind::BrokerDaemon, "/opt/soldr/soldr-broker"),
+            (PassthroughKind::LinkerOrCompiler, "/usr/bin/clang"),
+            (PassthroughKind::LinkerOrCompiler, "/usr/bin/ld.lld"),
+            (PassthroughKind::UserExec, "/usr/local/bin/fake-user-tool"),
+        ] {
+            assert!(
+                DelegatedBinary::new(kind, allowed).is_ok(),
+                "dynamic passthrough `{allowed}` must remain allowed for {kind:?}"
             );
         }
     }

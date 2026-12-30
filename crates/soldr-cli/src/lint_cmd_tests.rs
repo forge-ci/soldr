@@ -136,29 +136,42 @@ fn unknown_suite_is_rejected() {
 }
 
 #[test]
-fn ci_suite_is_parsed_with_default_human_format() {
-    let plan = LintPlan::parse(&strings(&["ci"])).unwrap();
-    assert_eq!(plan.mode, LintMode::Ci);
-    assert_eq!(plan.ci_format, OutputFormat::Human);
-    assert!(plan.scope.is_empty());
+fn retired_ci_subcommand_returns_migration_error() {
+    for args in [
+        strings(&["ci"]),
+        strings(&["ci", "--format", "json"]),
+        strings(&["ci", "--package", "soldr-cli"]),
+    ] {
+        let error = LintPlan::parse(&args).unwrap_err();
+        assert!(
+            matches!(error, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration for {args:?}, got {error:?}"
+        );
+        let msg = error.to_string();
+        assert!(msg.contains("retired"), "{msg}");
+        assert!(msg.contains("soldr lint"), "{msg}");
+        assert!(msg.contains("--only ci"), "{msg}");
+    }
 }
 
 #[test]
-fn ci_suite_parses_format_flag_both_spellings() {
-    let split = LintPlan::parse(&strings(&["ci", "--format", "json"])).unwrap();
+fn ci_only_flag_parses_default_and_json_format() {
+    let default = LintPlan::parse(&strings(&["--ci-only"])).unwrap();
+    assert_eq!(default.mode, LintMode::Ci);
+    assert_eq!(default.ci_format, OutputFormat::Human);
+    assert!(default.scope.is_empty());
+
+    let split = LintPlan::parse(&strings(&["--ci-only", "--ci-format", "json"])).unwrap();
     assert_eq!(split.mode, LintMode::Ci);
     assert_eq!(split.ci_format, OutputFormat::Json);
-    let joined = LintPlan::parse(&strings(&["ci", "--format=json"])).unwrap();
-    assert_eq!(joined.ci_format, OutputFormat::Json);
-}
 
-#[test]
-fn ci_suite_rejects_cargo_scope_flags() {
-    // `--package` is a cargo scope flag; the ci suite must not accept it.
-    let error = LintPlan::parse(&strings(&["ci", "--package", "soldr-cli"])).unwrap_err();
+    let joined = LintPlan::parse(&strings(&["--ci-only", "--ci-format=json"])).unwrap();
+    assert_eq!(joined.ci_format, OutputFormat::Json);
+
+    let error = LintPlan::parse(&strings(&["--ci-only", "--package", "soldr-cli"])).unwrap_err();
     assert!(error.to_string().contains("unexpected argument"));
-    let bad_format = LintPlan::parse(&strings(&["ci", "--format", "yaml"])).unwrap_err();
-    assert!(bad_format.to_string().contains("unknown --format"));
+    let bad_format = LintPlan::parse(&strings(&["--ci-only", "--ci-format", "yaml"])).unwrap_err();
+    assert!(bad_format.to_string().contains("unknown --ci-format"));
 }
 
 #[test]
@@ -442,21 +455,93 @@ fn ci_format_is_a_soldr_flag_not_cargo_scope() {
     assert!(LintPlan::parse(&strings(&["--ci-format", "xml"])).is_err());
 }
 
-#[test]
-fn lint_ci_deprecation_names_the_exact_replacement() {
-    let notice = ci_deprecation_notice(&strings(&["ci"]));
-    assert!(notice.contains("use `soldr lint` "), "{notice}");
-    assert_eq!(notice.lines().count(), 1);
-    let notice = ci_deprecation_notice(&strings(&["ci", "--format", "json"]));
-    assert!(
-        notice.contains("use `soldr lint --ci-format json`"),
-        "{notice}"
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn default_lint_plans_ci_toml_linter_before_rust_and_respects_stage_filters() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    let pin = "forge-ci/ci.yml@0123456789abcdef0123456789abcdef01234567";
+    std::fs::write(
+        dir.path().join("ci.toml"),
+        format!("schema = 3\nlinter = \"{pin}\"\n"),
+    )
+    .unwrap();
+
+    // Keep the fixture independent of any enclosing temporary checkout.
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+
+    // Default `soldr lint` plans `ci: ci-lint` FIRST, before fmt/clippy/dylint.
+    let plan = LintPlan::parse(&strings(&["--check"])).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).await.unwrap();
+    assert_eq!(steps[0].label(), crate::lint_gate::CI_LINT_STEP_LABEL);
+    assert!(matches!(steps[0], PlannedStep::Ci(_)));
+
+    // `--only ci` selects ONLY the ci-lint step (no Cargo steps).
+    let only_ci = LintPlan::parse(&strings(&["--only", "ci"])).unwrap();
+    let only_ci_steps = only_ci
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    assert_eq!(only_ci_steps.len(), 1);
+    assert_eq!(
+        only_ci_steps[0].label(),
+        crate::lint_gate::CI_LINT_STEP_LABEL
     );
-    let notice = ci_deprecation_notice(&strings(&["ci", "--format=human"]));
-    assert!(
-        notice.contains("use `soldr lint --ci-format=human`"),
-        "{notice}"
+
+    std::fs::write(
+        dir.path().join("local-gate.toml"),
+        "[gate.lanes.py-static]\n",
+    )
+    .unwrap();
+    let policy = only_ci
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        policy.iter().map(PlannedStep::label).collect::<Vec<_>>(),
+        [
+            crate::lint_gate::CI_LINT_STEP_LABEL,
+            "lint-entrypoint",
+            "py-policy"
+        ]
     );
+    let scoped = LintPlan::parse(&strings(&[
+        "--only",
+        "lint-entrypoint",
+        "--base-ref",
+        "origin/topic",
+    ]))
+    .unwrap();
+    let selected = scoped.rust_plan_from(dir.path(), false, &[]).await.unwrap();
+    let [PlannedStep::Ci(command)] = selected.as_slice() else {
+        panic!("expected a single pinned policy command");
+    };
+    assert!(command
+        .args
+        .ends_with(&strings(&["--base-ref", "origin/topic"])));
+    assert!(command.args.iter().any(|arg| arg.ends_with(pin)));
+
+    // `--skip ci` omits the ci-lint step while keeping Rust steps.
+    let skip_ci = LintPlan::parse(&strings(&["--check", "--skip", "ci"])).unwrap();
+    let skip_ci_steps = skip_ci
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    assert!(skip_ci_steps
+        .iter()
+        .all(|step| !matches!(step, PlannedStep::Ci(_))));
+    assert!(skip_ci_steps
+        .iter()
+        .any(|step| matches!(step, PlannedStep::Cargo { .. })));
+
+    // Explicit `soldr lint rust` stays strictly Rust-scoped (#5484): no external ci-lint.
+    let rust_plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
+    let rust_steps = rust_plan
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    assert!(rust_steps
+        .iter()
+        .all(|step| !matches!(step, PlannedStep::Ci(_))));
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
@@ -670,6 +755,7 @@ fn dependency_step_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
         &["deny".to_string(), "check".to_string()],
         false,
     );
+    assert!(command.get_args().eq(["cargo", "deny", "check"]));
     let envs: std::collections::HashMap<_, _> = command
         .get_envs()
         .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
@@ -1119,7 +1205,10 @@ async fn declared_check_fix_args_require_explicit_fix_and_attestation_stays_read
         .iter()
         .find_map(|s| match s {
             PlannedStep::Check(c) => Some(c),
-            PlannedStep::Cargo { .. } | PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+            PlannedStep::Cargo { .. }
+            | PlannedStep::Extra(_)
+            | PlannedStep::Python(_)
+            | PlannedStep::Ci(_) => None,
         })
         .expect("declared check");
     assert!(
@@ -1138,7 +1227,10 @@ async fn declared_check_fix_args_require_explicit_fix_and_attestation_stays_read
         .iter()
         .find_map(|s| match s {
             PlannedStep::Check(c) => Some(c),
-            PlannedStep::Cargo { .. } | PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+            PlannedStep::Cargo { .. }
+            | PlannedStep::Extra(_)
+            | PlannedStep::Python(_)
+            | PlannedStep::Ci(_) => None,
         })
         .expect("declared check");
     assert!(
@@ -1165,6 +1257,7 @@ async fn declared_check_fix_args_require_explicit_fix_and_attestation_stays_read
             PlannedStep::Cargo { .. }
             | PlannedStep::Extra(_)
             | PlannedStep::Python(_)
+            | PlannedStep::Ci(_)
             | PlannedStep::Check(_) => None,
         })
         .expect("ruff format step");
@@ -1173,4 +1266,71 @@ async fn declared_check_fix_args_require_explicit_fix_and_attestation_stays_read
         "attestation_plan ruff format must pass --check: {:?}",
         format_step.args
     );
+}
+
+#[test]
+fn suite_aliases_preserve_scope_and_filter_arguments() {
+    for (args, canonical) in [
+        (
+            &["--skip-python", "--check"][..],
+            &["--skip", "python", "--check"][..],
+        ),
+        (
+            &["--skip-rust", "--check"][..],
+            &["--skip", "rust", "--check"][..],
+        ),
+        (
+            &["--just-python", "--check", "--only", "pyrighter"][..],
+            &["python", "--check", "--only", "pyrighter"][..],
+        ),
+        (
+            &["--check", "--just-rust", "--cross-dylint", "-p", "rust"],
+            &["rust", "--check", "--cross-dylint", "-p", "rust"],
+        ),
+    ] {
+        let args = strings(args);
+        let normalized = normalize_suite(&args).unwrap();
+        assert_eq!(normalized.as_ref(), strings(canonical));
+        assert_eq!(
+            LintPlan::parse(&normalized).unwrap(),
+            LintPlan::parse(&strings(canonical)).unwrap()
+        );
+    }
+    let args = strings(&["--just-rust", "--attest", "--check"]);
+    assert_eq!(
+        normalize_suite(&args).unwrap().as_ref(),
+        strings(&["rust", "--attest", "--check"])
+    );
+    let default = strings(&["--only", "ci"]);
+    assert!(matches!(
+        normalize_suite(&default).unwrap(),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
+fn suite_aliases_reject_conflicting_selectors_and_scopes() {
+    for args in [
+        ["--just-python", "--just-rust"],
+        ["--skip-rust", "--just-rust"],
+        ["--just-python", "--skip-python"],
+        ["--just-rust", "--just-python"],
+        ["--just-rust", "--ci-only"],
+        ["--ci-only", "--just-python"],
+        ["--just-python", "rust"],
+        ["all", "--just-python"],
+        ["deps", "--just-rust"],
+        ["--just-python", "--just-python"],
+    ] {
+        assert!(normalize_suite(&strings(&args)).is_err(), "{args:?}");
+    }
+    let args = strings(&["--just-python", "--cross-dylint"]);
+    assert!(LintPlan::parse(&normalize_suite(&args).unwrap()).is_err());
+}
+
+#[test]
+fn lint_suite_policy_rejects_unpaired_spellings() {
+    for flag in ["--python", "--rust", "--only-python", "--only-rust"] {
+        assert!(normalize_suite(&strings(&[flag])).is_err(), "{flag}");
+    }
 }

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
-import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from conftest import fake_tool_transport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "native_release_build.py"
@@ -17,6 +21,11 @@ def load_module():
 
 
 MODULE = load_module()
+
+
+@pytest.fixture(autouse=True)
+def isolate_git(monkeypatch):
+    monkeypatch.setattr(MODULE.AsyncGitMutationClient, "restore_paths", AsyncMock())
 
 
 def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
@@ -75,20 +84,32 @@ def _record_matrix_build(monkeypatch, target: str, *, github_env: str | None):
     """Run `build_matrix_binary` with every subprocess captured."""
     commands: list[list[str]] = []
 
+    async def capture_restore(paths, *, check):
+        assert check is False
+        commands.append(["git", "restore", *(path.value for path in paths)])
+
+    monkeypatch.setattr(
+        MODULE.AsyncGitMutationClient,
+        "restore_paths",
+        AsyncMock(side_effect=capture_restore),
+    )
+
     def fake_run(command, env=None):  # `run` helper: check=True calls
         commands.append(list(command))
 
-    def fake_subprocess_run(command, **_kwargs):  # best-effort calls
-        commands.append(list(command))
-        return subprocess.CompletedProcess(list(command), 0, stdout="", stderr="")
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_run(list(plan.argv), plan.policy.base_env)
+        if "clean" not in plan.argv
+        else None,
+    )
 
-    monkeypatch.setattr(MODULE, "run", fake_run)
-    monkeypatch.setattr(MODULE.subprocess, "run", fake_subprocess_run)
     if github_env is None:
         monkeypatch.delenv("GITHUB_ENV", raising=False)
     else:
         monkeypatch.setenv("GITHUB_ENV", github_env)
-    MODULE.build_matrix_binary(Path("target/release/soldr"), target)
+    asyncio.run(MODULE.build_matrix_binary(Path("target/release/soldr"), target))
     return commands
 
 
@@ -122,22 +143,28 @@ def test_matrix_build_injects_packed_split_debuginfo_for_darwin(monkeypatch) -> 
     def fake_run(command, env=None):
         captured_envs.append(env)
 
-    monkeypatch.setattr(MODULE, "run", fake_run)
-    monkeypatch.setattr(
-        MODULE.subprocess,
-        "run",
-        lambda command, **_k: subprocess.CompletedProcess(
-            list(command), 0, stdout="", stderr=""
-        ),
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: fake_run(list(plan.argv), plan.policy.base_env)
+        if "clean" not in plan.argv
+        else None,
     )
+
     monkeypatch.delenv("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", raising=False)
 
-    MODULE.build_matrix_binary(Path("target/release/soldr"), "aarch64-apple-darwin")
+    asyncio.run(
+        MODULE.build_matrix_binary(Path("target/release/soldr"), "aarch64-apple-darwin")
+    )
     assert captured_envs[0] is not None
     assert captured_envs[0]["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] == "packed"
 
     captured_envs.clear()
-    MODULE.build_matrix_binary(Path("target/release/soldr"), "x86_64-pc-windows-msvc")
+    asyncio.run(
+        MODULE.build_matrix_binary(
+            Path("target/release/soldr"), "x86_64-pc-windows-msvc"
+        )
+    )
     assert captured_envs[0] is not None
     assert "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO" not in captured_envs[0]
 
@@ -208,18 +235,20 @@ def test_release_matrix_build_uses_managed_cache(monkeypatch) -> None:
 
 def test_dev_build_is_cached_and_is_main_cis_driver_build(monkeypatch) -> None:
     commands: list[list[str]] = []
-    monkeypatch.setattr(
-        MODULE, "run", lambda command, env=None: commands.append(list(command))
+    fake_tool_transport(
+        monkeypatch,
+        "soldr",
+        lambda plan: commands.append(list(plan.argv))
+        if "clean" not in plan.argv
+        else None,
     )
-    monkeypatch.setattr(
-        MODULE.subprocess,
-        "run",
-        lambda command, **_k: subprocess.CompletedProcess(
-            list(command), 0, stdout="", stderr=""
-        ),
-    )
+
     monkeypatch.delenv("GITHUB_ENV", raising=False)
-    MODULE.build_dev_binary(Path("target/release/soldr"), "x86_64-unknown-linux-gnu")
+    asyncio.run(
+        MODULE.build_dev_binary(
+            Path("target/release/soldr"), "x86_64-unknown-linux-gnu"
+        )
+    )
     assert commands == [
         [
             "target/release/soldr",

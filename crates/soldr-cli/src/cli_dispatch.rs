@@ -19,8 +19,8 @@ pub(crate) fn should_self_relocate_for_invocation(raw_args: &[String]) -> bool {
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
-            "--no-cache" => {
-                cache_enabled = false;
+            arg if soldr_core::cargo_args::is_test_cache_opt_out(arg) => {
+                cache_enabled = !crate::cli_cache_policy::test_cache_opt_out_allowed();
                 idx += 1;
             }
             "--zccache" => {

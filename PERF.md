@@ -2,23 +2,18 @@
 
 soldr has two performance workflows:
 
-1. **`.github/workflows/perf-matrix.yml`** (the "Perf Matrix") — the regression-gate workflow. Push to a branch with a recognized name and the matrix runs the right cells automatically — no manual `workflow_dispatch` needed.
+1. **`.github/workflows/perf-matrix.yml`** runs the selected scenarios and fixtures on a nightly schedule or explicit manual dispatch.
 2. **`.github/workflows/benchmark-stats.yml`** (issues #768 and #785) — active-day trend and README comparison publishing. Runs nightly after main activity (or by explicit dispatch), measures 6 canaries against `perf/fixtures/medium`, measures bare cargo vs sccache vs soldr comparison bars against small setup-soldr-derived fixtures, and force-publishes to the `benchmark-stats` branch + GitHub Pages.
 
 For the perf-matrix per-scenario design rationale (what each cell proves), see [`perf/README.md`](perf/README.md). For the benchmark-stats canary set + discovery URLs, see the **Active-day benchmark stats** section near the end of this file.
 
 ## How it triggers
 
-The workflow fires on:
+Select the platforms, fixtures and scenarios with the Actions **Run workflow** button or `gh workflow run`. Scheduled runs check for non-bot activity on main in the previous day. Branch pushes, including `perf/**` and `evaluate/**`, never start a build.
 
-1. **`workflow_dispatch`** — the "Run workflow" button in the Actions UI. Dispatch inputs are used verbatim and the branch name is ignored.
-2. **`push`** to `perf/**` or `evaluate/**`. The branch name is parsed into an effective `(platforms, fixtures, scenarios)` scope (see below). The dispatch inputs are not consulted.
-3. **Nightly schedule** after a day with a non-bot main commit. This batches performance coverage without charging every ordinary main merge.
-4. **Manual `gh workflow run` CLI** — same as the dispatch button.
+## Branch-name convention for describing experiment scope
 
-The full matrix is always loaded; cells that fall outside the resolved scope skip themselves at the gate step. The active-day scheduled run uses the full sweep.
-
-## Branch-name convention
+Branch names can describe an experiment. Set the corresponding inputs explicitly when dispatching the workflow.
 
 Branch syntax: **`perf/<plat>-<fix>-<scen>`** with one short token per axis. `all` is the wildcard at any axis.
 

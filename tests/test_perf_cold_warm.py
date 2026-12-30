@@ -605,10 +605,10 @@ def test_perf_cold_warm_workflow_wiring_and_stdlib_contract() -> None:
     assert '--report-dir "${{ steps.extract.outputs.dir }}"' in stats_step["run"]
     assert "always()" in str(stats_step.get("if", ""))
 
-    # Verify perf_cold_warm.py is stdlib-only + soldr._env/_process with floor.
+    # Verify perf_cold_warm.py is stdlib-only + repo-local soldr/_tools with floor.
     source = SCRIPT.read_text(encoding="utf-8")
     assert "STDLIB_PYTHON_FLOOR = (3, 10)" in source
-    local_modules = {"soldr"}
+    local_modules = {"soldr", "_tools"}
     imported: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):

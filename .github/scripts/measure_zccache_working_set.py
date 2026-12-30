@@ -51,6 +51,7 @@ Always exits 0 once arguments parse.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import json
 import os
@@ -62,9 +63,15 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+)
 from forge_env import (  # noqa: E402  # pylint: disable=wrong-import-position
     CacheMode,
     parse_cache_mode,
@@ -77,9 +84,6 @@ from forge_mounts import (  # noqa: E402  # pylint: disable=wrong-import-positio
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 GIB = 1024**3
 FAMILY = "zccache-unit"
@@ -441,13 +445,14 @@ def trial_trim(
             remove=[EnvKey.ZCCACHE_CACHE_SIZE_PERCENT, EnvKey.ZCCACHE_CACHE_DIR],
         )
         started = time.monotonic()
-        proc = run_captured(
-            [str(soldr), "gc", "maintain", "--root", str(root), "--json"],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TRIAL_TIMEOUT_SECONDS,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        proc = asyncio.run(
+            client.gc_maintain_json(
+                root,
+                env=env,
+                deadline_secs=float(TRIAL_TIMEOUT_SECONDS),
+                check=False,
+            )
         )
         status = parse_status(proc.stdout)
         return {
@@ -459,7 +464,7 @@ def trial_trim(
             "deferred_reason": (status or {}).get("deferred_reason"),
             "stderr_tail": proc.stderr[-800:],
         }
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, AsyncSoldrError) as error:
         return {"skipped": f"trial failed: {error}"}
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -484,13 +489,14 @@ def trim_store(store: pathlib.Path, soldr: pathlib.Path, cap_bytes: int) -> dict
             remove=[EnvKey.ZCCACHE_CACHE_SIZE_PERCENT, EnvKey.ZCCACHE_CACHE_DIR],
         )
         started = time.monotonic()
-        proc = run_captured(
-            [str(soldr), "gc", "maintain", "--root", str(root), "--json"],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TRIAL_TIMEOUT_SECONDS,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        proc = asyncio.run(
+            client.gc_maintain_json(
+                root,
+                env=env,
+                deadline_secs=float(TRIAL_TIMEOUT_SECONDS),
+                check=False,
+            )
         )
         status = parse_status(proc.stdout)
         return {
@@ -501,7 +507,7 @@ def trim_store(store: pathlib.Path, soldr: pathlib.Path, cap_bytes: int) -> dict
             "deferred_reason": (status or {}).get("deferred_reason"),
             "stderr_tail": proc.stderr[-800:],
         }
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, AsyncSoldrError) as error:
         return {"skipped": f"trim failed: {error}"}
 
 

@@ -4,16 +4,8 @@ name: Perf Matrix
 # convention and the full per-branch scope table. perf/README.md
 # explains the per-scenario design rationale.
 #
-# Triggered by `workflow_dispatch` (manual button), nightly activity, and by
-# pushes to `perf/**` / `evaluate/**`. Routine main merges do not run a
-# costly sweep; the nightly schedule batches active-day measurement.
-# ci.yml has a matching
-# `branches-ignore` so perf branches only run this workflow.
-#
-# Effective scope is computed by the `setup` job from the branch
-# name (hierarchical `perf/<plat>-<fix>-<scen>`) on push events, or
-# from the dispatch inputs on workflow_dispatch events. Downstream
-# build-soldr / bench / evaluate gates consult
+# Scheduled runs batch active days. Manual dispatch accepts explicit scope.
+# The build, bench and evaluate gates consult
 # `needs.setup.outputs.{platforms,fixtures,scenarios}`.
 
 on:
@@ -63,22 +55,6 @@ on:
       # The `debug` input was removed: verbose tracing + raw RSS CSV
       # retention is now always on. The downstream consumer sets
       # SOLDR_DEBUG=1 unconditionally.
-  push:
-    branches:
-      - 'perf/**'
-      - 'evaluate/**'
-    paths:
-      - '.github/workflows/perf-matrix.yml'
-      - 'perf/**'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-  # soldr#1213 — nightly cron so an active day always produces at least one
-  # perf sweep. The gate below inverts to schedule mode on this trigger:
-  # runs only if there was at least one non-bot commit on main in the last
-  # 24h. 4:23 UTC deliberately staggered from benchmark-stats' 3:17 slot so
-  # the two nightly runs don't collide on shared runners.
   schedule:
     - cron: '23 4 * * *'
 
@@ -116,11 +92,7 @@ jobs:
   #     commit on main in the last 24h (active day → benchmark it).
   #     Skip on quiet days.
   #   * workflow_dispatch — explicit human request, always run.
-  #   * perf/** / evaluate/** branch pushes — feature-branch iteration,
-  #     always run (dev is watching each push).
-  #
-  # Net: one perf sweep per active day, plus every dispatch and every
-  # feature-branch push. Zero on an ordinary main push or a quiet day.
+
   gate:
     # Coordination only; observed 0.1 min across 20 runs. soldr#1978 item 8.
     timeout-minutes: 5
@@ -142,6 +114,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             src/soldr/_tty_quiet.py
             ci/_tools
           sparse-checkout-cone-mode: false
@@ -158,34 +131,8 @@ jobs:
               echo "reason=bypass: workflow_dispatch" >> "$GITHUB_OUTPUT"
               exit 0
           fi
-          # perf/** or evaluate/** feature-branch pushes → always run.
-          # (These branches are only reachable via push, so this check
-          # only applies to that event.)
-          ref='${{ github.ref }}'
-          case "$ref" in
-            refs/heads/perf/*|refs/heads/evaluate/*)
-              echo "Ref is $ref — perf/eval feature branch bypasses gate; run unconditionally."
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "reason=bypass: feature-branch ref=$ref" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
-          # Remaining code path: nightly schedule. Keep the push handler as a
-          # fail-safe if branch-trigger policy changes later.
-          case "${{ github.event_name }}" in
-            schedule)
-              python3 .github/scripts/perf_gate.py --mode schedule --hours 24 --limit 200 --ref HEAD --checkout-depth 250
-              ;;
-            push)
-              python3 .github/scripts/perf_gate.py --mode push --hours 24 --limit 200 --ref HEAD --checkout-depth 250
-              ;;
-            *)
-              echo "Unknown event ${{ github.event_name }} — running to be safe."
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "reason=bypass: unknown event=${{ github.event_name }}" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
+          # The only other trigger is the nightly activity check.
+          python3 .github/scripts/perf_gate.py --mode schedule --hours 24 --limit 200 --ref HEAD --checkout-depth 250
 
   setup:
     # Scope resolution only; observed 0.1 min across 20 runs. soldr#1978 item 8.
@@ -195,12 +142,7 @@ jobs:
     # outputs. Two sources:
     #
     # 1. `workflow_dispatch` -> use the dispatch inputs verbatim.
-    # 2. `push` -> parse the branch name. `main` and `perf/all` are
-    #    full-sweep aliases. `perf/<P>-<F>-<S>` narrows on the named
-    #    axis tokens (see PERF.md for the full table). Unknown
-    #    perf/* branches fall back to a full sweep with an
-    #    `::notice::` so the dev still gets useful data while
-    #    iterating on a feature branch.
+    # 2. Nightly runs use all platforms, fixtures and scenarios.
     name: setup
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
@@ -229,51 +171,7 @@ jobs:
             SCEN="${IN_SCEN:-all}"
             SOURCE="dispatch"
           else
-            case "${REF_NAME}" in
-              main|perf/all)
-                SOURCE="alias:${REF_NAME}"
-                ;;
-              perf/*)
-                triple="${REF_NAME#perf/}"
-                # Strict 3-token split. Branches with fewer or more
-                # tokens fall through to the unknown-branch arm.
-                IFS='-' read -r tp tf ts rest <<<"${triple}"
-                bad=0
-                # Platform token
-                case "${tp}" in
-                  all|linux|win) plat="${tp}" ;;
-                  mac)           plat="mac-arm" ;;
-                  *)             bad=1 ;;
-                esac
-                # Fixture token
-                case "${tf}" in
-                  all|medium) fix="${tf}" ;;
-                  sqlite)     fix="sqlite-link" ;;
-                  *)          bad=1 ;;
-                esac
-                # Scenario token
-                case "${ts}" in
-                  all)       scen="all" ;;
-                  cold)      scen="cold-tar-untar-warm" ;;
-                  worktree)  scen="worktree-share" ;;
-                  touch)     scen="touch-no-change" ;;
-                  crossverb) scen="build-then-check" ;;
-                  *)         bad=1 ;;
-                esac
-                if [[ -n "${rest}" || "${bad}" == "1" ]]; then
-                  echo "::notice::Branch '${REF_NAME}' does not match perf/<plat>-<fix>-<scen>; running full sweep. See PERF.md."
-                  SOURCE="unknown-perf:${REF_NAME}"
-                else
-                  PLAT="${plat}"; FIX="${fix}"; SCEN="${scen}"
-                  SOURCE="branch:${REF_NAME}"
-                fi
-                ;;
-              *)
-                # evaluate/** and anything else covered by the push
-                # filter that isn't main/perf — run full.
-                SOURCE="non-perf:${REF_NAME}"
-                ;;
-            esac
+            SOURCE="nightly"
           fi
 
           {
@@ -333,21 +231,7 @@ jobs:
       # selects all of them. Scenarios are not a matrix axis at all -- they
       # are passed into the bench job via SELECTED_SCENARIOS -- so narrowing
       # the scenario axis wastes no allocation. The only reachable waste is
-      # a fixture-narrowed branch (e.g. `perf/linux-sqlite-touch`) starting
-      # the `medium` bench cell and skipping it: one ubuntu-24.04 slot.
-      #
-      # The trade matters because this workflow cannot be validated from an
-      # ordinary PR branch -- perf-matrix triggers only on `main`, `perf/**`,
-      # and `evaluate/**` (see PERF.md "How it triggers"), so the change
-      # would either land unexercised or require deliberately spending a
-      # perf run to test it.
-      #
-      # Revisit when the win / mac-arm rows in the matrix below actually
-      # land: at that point out-of-scope cells are scarce Windows and macOS
-      # runners rather than one ubuntu slot, the pattern pays for itself,
-      # and it can be validated by the same narrow `perf/**` push that
-      # exercises the new platforms. Measure the cell count again before
-      # trusting this comment.
+      # a fixture-narrowed dispatch starting a bench cell that immediately skips.
       - name: Gate cell against resolved scope
         id: gate
         env:

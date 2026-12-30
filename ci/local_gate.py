@@ -1,65 +1,31 @@
 #!/usr/bin/env python3
 """soldr's local gate (zackees/ci.yml#166, GATE-001..004).
 
-One command that is a superset of the remote quick gate, so a PR passes CI
-on its first push:
+Use `soldr lint` for local checks and `./push` for PR attestation.
+List this gate's checks with
+`uv run --no-project --python 3.13 python ci/local_gate.py --list`.
 
-    uv run --no-project --python 3.13 python ci/local_gate.py             # every lane
-    uv run --no-project --python 3.13 python ci/local_gate.py --lane lint # = the remote Lint job
-    uv run --no-project --python 3.13 python ci/local_gate.py --list
+- Hosted `lint` combines `py-static` and repository guards (GATE-001/007).
+- Direct `guards` also checks Step 4 dependency policy before attestation.
+  `attest-guards` does the same while the plan runs pinned CI lint separately.
+- `rust` covers fmt, CI and dependency policy, Clippy and Dylint.
+- `cross` covers Windows MSVC and Apple Darwin from Linux. Clippy always
+  runs. Dylint can reuse host proof for platform-independent changes (#3787).
+- `wine` runs compatible Windows unit tests inside docker/wine-test.
+- `winvm` replays native Windows tests. No VM means exit 75 and no proof.
+- `tests` runs workspace tests in an isolated soldr root (GATE-005).
+- `python-tests` runs the Python suite. Native macOS and Linux ARM tests
+  stay remote.
 
-Use ./push to run and attest the lint checks for a PR. To run the
-standalone tree-bound gate configured in local-gate.toml, use
-`soldr lint gate run`.
-
-Lanes:
-
-- `lint` = `py-static` + `guards`: every check the remote `Lint` job runs.
-  The Lint job runs exactly `ci/local_gate.py --lane lint` and nothing else
-  (GATE-001), so this list is the single source of truth for it.
-  `py-static` (Ruff and basedpyright) reads only Python;
-  `guards` (repository-scanning guard scripts, the Python tests) read
-  everything. They are separate lanes so the gate can cache them separately
-  (GATE-007, zackees/ci.yml#177).
-- `ci-lint`: the CI policy scan and dependency policy (deny bans, audit,
-  machete) -- seconds, CI surfaces and lockfiles.
-- `rust`: rustfmt and the push Clippy/Dylint commands for every target, run by the
-  host's soldr. Local only (the remote `build-linux-x64` job runs the same
-  stages inside `soldr ci-test`).
-- `cross`: Clippy and Dylint for `x86_64-pc-windows-msvc` and
-  `aarch64-apple-darwin`, cross-checked from this Linux host (zackees/ci.yml
-  #198 phase 2). They attest `rust/<target>/{clippy,dylint}`; no PR job
-  covers those targets, so this is added coverage, not a skipped job.
-  Per-target Dylint skips on proof (`ci/cross_dylint.py`, soldr#3787): a
-  change outside `soldr-platform`, `Cargo.toml` and `build.rs` is covered by
-  host Dylint; cross Clippy always runs.
-- `wine`: Windows-MSVC unit tests of the crates that pass in full under
-  Wine, cross-built here and executed in `docker/wine-test`, never on the
-  host (`ci/wine_lane.py`; zackees/ci.yml#202 phase 3).
-- `winvm`: the Windows-MSVC target-run partition (`_ci-target-run.yml`'s
-  owned selection), built here and replayed natively in a warm local
-  dockur/windows VM (`ci/winvm_lane.py`). Host-optional: with no VM it exits
-  75 and local-gate records `winvm:n/a` -- not cached, not attested, and the
-  gate passes (zackees/ci.yml#202, ci_lint 9687a0b).
-- `tests`: soldr's own test suite, on this host inside a private soldr root
-  (`ci/workspace_test.py --host`): private HOME/XDG/TMPDIR/SOLDR_CACHE_DIR,
-  so its daemons never touch the caller's state (GATE-005, soldr#3516).
-
-Native *execution* (macOS, Windows, linux-arm64 target-runs) cannot run here
-and stays remote; it is the residual first-push risk. Their *lints* run here
-(`cross` lane).
-
-Checks in a lane run in parallel; each one's output is shown only when it
-fails -- as a bounded tail, with the complete output persisted under
-`<git-dir>/local-gate/logs/<run-id>/` and its exact path printed (soldr#3564)
--- then a timing table. Exit 1 when any check fails.
+A failed check prints a bounded tail and the path to its full output under
+`<git-dir>/local-gate/logs/<run-id>/` (#3564). Any failure exits 1.
 """
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
 
 from __future__ import annotations
 
-import argparse
+import asyncio
 import os
 import re
 import secrets
@@ -80,9 +46,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitRemoteClient,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitRemoteClient,
     RefSpec,
     RemoteName,
     Revision,
@@ -90,6 +56,17 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 from crate_graph import (  # noqa: E402  # pylint: disable=wrong-import-position
     resolve_merge_group_base_sha,
     resolve_push_before_sha,
+)
+from hosted_lint import (  # noqa: E402
+    CompileProof,
+    GitHubEvent,
+    Lane,
+    LaneSelector,
+    LintPart,
+    gate_parser,
+    lane_wire,
+    parse_github_event,
+    parse_lane_selector,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -117,72 +94,6 @@ def ci_lint_ref(ci_toml: Path = ROOT / "ci.toml") -> str:
 CI_LINT_REF = ci_lint_ref()
 
 
-class Lane(Enum):
-    """GATE-007 cacheable local-gate lanes."""
-
-    PY_STATIC = "py-static"
-    GUARDS = "guards"
-    CI_LINT = "ci-lint"
-    RUST = "rust"
-    CROSS = "cross"
-    WINE = "wine"
-    WINVM = "winvm"
-    TESTS = "tests"
-    PYTHON_TESTS = "python-tests"
-
-
-class CompileProof(Enum):
-    REQUIRED = "true"
-    DEFERRED = "false"
-
-
-class LaneSelector(Enum):
-    """CLI `--lane` selection (either an individual lane or an alias)."""
-
-    ALL = "all"
-    LINT = "lint"
-
-
-class GitHubEvent(Enum):
-    """Relevant GitHub Actions event categories for diff-ratchet selection."""
-
-    NONE = ""
-    PULL_REQUEST = "pull_request"
-    MERGE_GROUP = "merge_group"
-    OTHER = "other"
-
-
-def parse_github_event(raw: str) -> GitHubEvent:
-    stripped = raw.strip()
-    if not stripped:
-        return GitHubEvent.NONE
-    if stripped == "pull_request":
-        return GitHubEvent.PULL_REQUEST
-    if stripped == "merge_group":
-        return GitHubEvent.MERGE_GROUP
-    return GitHubEvent.OTHER
-
-
-# stringly: edge
-def lane_wire(lane: Lane | LaneSelector) -> str:
-    return lane.value
-
-
-def parse_lane_selector(raw: str) -> Lane | LaneSelector:
-    for sel in LaneSelector:
-        if lane_wire(sel) == raw:
-            return sel
-    for lane in Lane:
-        if lane_wire(lane) == raw:
-            return lane
-    raise ValueError(f"unknown lane: {raw!r}")
-
-
-# GATE-007 lanes (zackees/ci.yml#177), split along input boundaries so each
-# can be cached on its own: Python linters read only Python; guards scan the
-# whole repository; ci-lint is CI-surface and dependency policy (cheap);
-# rust compiles the workspace; tests runs the suite in a private soldr root.
-LANES: tuple[Lane, ...] = tuple(Lane)
 # zackees/ci.yml#198 phase 2: Clippy and Dylint for the non-Linux targets, run
 # from this Linux host. No ordinary PR job lints these targets, so the
 # attestation adds coverage rather than replacing a remote job (experiment X1
@@ -192,21 +103,6 @@ CROSS_TARGETS = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 LINT_ALIAS: tuple[Lane, ...] = (Lane.PY_STATIC, Lane.GUARDS)
 _SDIST_CHECK = "Verify PyPI sdist packaging"
 PY = ("uv", "run", "--no-project", "--python", "3.13")
-PY_DIRS = (
-    "src",
-    "tests",
-    ".github/scripts",
-    ".github/actions",
-    "ci",
-    "tools",
-    ".claude/hooks",
-)
-
-
-def basedpyright_threads(cpu_count: int | None = None) -> int:
-    """Bounded worker threads for basedpyright (soldr#5559): min(cpu_count, 8)."""
-    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return max(1, min(cores, 8))
 
 
 def pytest_max_processes(cpu_count: int | None = None) -> int:
@@ -225,39 +121,13 @@ CI_LINT_UVX_PREFIX = (
     "pyyaml",
 )
 
-RUFF = (*PY, "--with", "ruff==0.12.12")
+PINNED_GATE_NAME = "Local gate mirrors the remote quick gate (GATE-001/002)"
+DEPENDENCY_POLICY_NAME = "Attested dependency policy (deny, audit, machete)"
+PY_POLICY_NAME = "Python policy ratchet (PY-002..PY-005)"
 PYTHON_LINT_CHECKS = (
+    ("Python lint", ("soldr", "lint", "python", "--check")),
     (
-        "Python lint and import order (Ruff)",
-        (*RUFF, "ruff", "check", "--no-fix", "--extend-select", "I", *PY_DIRS),
-    ),
-    (
-        "Python format (Ruff)",
-        (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
-    ),
-    (
-        "Python types (pyrighter)",
-        (
-            *PY,
-            "--with",
-            # pyrighter 0.4.0 enforces opt-out-only anti-hazard rules (KeyboardInterrupt,
-            # subprocess encoding, CLI space-join, test reload, LOC) and fixes --threads hangs.
-            "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
-            "--with",
-            "pytest>=8.0",
-            "--with",
-            "PyYAML",
-            "--with",
-            "types-PyYAML",
-            "pyrighter",
-            "--threads",
-            str(basedpyright_threads()),
-            "--baselinemode",
-            "lock" if (ROOT / ".pyrighter" / "baseline.json").is_file() else "discard",
-        ),
-    ),
-    (
-        "Python policy ratchet (PY-002..PY-005)",
+        PY_POLICY_NAME,
         (
             *CI_LINT_UVX_PREFIX,
             "ci-lint",
@@ -622,7 +492,7 @@ def checks(base: str | None = None) -> list[Check]:
             Lane.GUARDS,
         ),
         Check(
-            "Local gate mirrors the remote quick gate (GATE-001/002)",
+            PINNED_GATE_NAME,
             (
                 *CI_LINT_UVX_PREFIX,
                 "ci-lint",
@@ -630,6 +500,19 @@ def checks(base: str | None = None) -> list[Check]:
                 "lint",
                 "--repo",
                 ".",
+            ),
+            Lane.GUARDS,
+        ),
+        Check(
+            "Single lint entry point (GEN-039)",
+            (
+                *CI_LINT_UVX_PREFIX,
+                "ci-lint",
+                "lint-entrypoint",
+                "--repo",
+                ".",
+                "--base-ref",
+                base,
             ),
             Lane.GUARDS,
         ),
@@ -672,14 +555,17 @@ def checks(base: str | None = None) -> list[Check]:
     # pass attests nothing.
     rust = [
         Check(
-            "rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), Lane.RUST
+            "rustfmt",
+            ("soldr", "lint", "rust", "--check", "--host-only", "--only", "fmt"),
+            Lane.RUST,
         ),
-        # soldr#4347: scan-only CI policy check (replaces deprecated `soldr lint ci`).
-        Check("CI policy scan", ("soldr", "lint", "--ci-only"), Lane.CI_LINT),
+        # soldr#4347 / soldr#5885: CI policy scan + dependency policy run in
+        # the `rust` lane (separate `ci-lint` lane retired).
+        Check("CI policy scan", ("soldr", "lint", "--ci-only"), Lane.RUST),
         Check(
             "cargo deny (bans)",
             ("soldr", "cargo", "deny", "check", "bans"),
-            Lane.CI_LINT,
+            Lane.RUST,
         ),
         # soldr#3785: a third-party advisory must not turn unrelated PRs red.
         # The wrapper always reports; it blocks off pull requests (main,
@@ -688,12 +574,12 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "cargo audit",
             (*script("audit_policy.py"), "--base-ref", base),
-            Lane.CI_LINT,
+            Lane.RUST,
         ),
         Check(
             "cargo machete",
             ("soldr", "cargo", "machete", "--skip", "./_vender/zccache"),
-            Lane.CI_LINT,
+            Lane.RUST,
         ),
         Check(
             "Clippy and Dylint for all declared targets",
@@ -719,15 +605,15 @@ def checks(base: str | None = None) -> list[Check]:
                 f"clippy ({target})",
                 (
                     "soldr",
-                    "cargo",
+                    "lint",
+                    "rust",
+                    "--check",
+                    "--only",
                     "clippy",
                     "--workspace",
                     "--all-targets",
                     "--target",
                     target,
-                    "--",
-                    "-D",
-                    "warnings",
                 ),
                 Lane.CROSS,
                 exclusive=True,
@@ -889,7 +775,7 @@ class HostedAttestationNotice:
     regenerate_cmd: str
 
 
-def _git_dir() -> Path | None:
+async def _git_dir_async() -> Path | None:
     """The repository's real git directory, resolved by git itself.
 
     `ROOT / ".git"` is a directory only in a primary checkout: in a linked
@@ -897,20 +783,20 @@ def _git_dir() -> Path | None:
     the right place to keep gate state. None when git cannot answer or names
     no existing directory -- not a repository, or git is absent.
     """
-    return GitClient(ROOT).git_dir()
+    return await AsyncGitClient(ROOT).git_dir()
 
 
-def _head_sha() -> str:
+async def _head_sha_async() -> str:
     try:
-        return GitClient(ROOT).rev_parse(Revision("HEAD"))
-    except GitError:
+        return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD"))
+    except AsyncGitError:
         return ""
 
 
-def _prepare_log_dir_detail() -> PreparedLogDir:
+async def _prepare_log_dir_detail_async() -> PreparedLogDir:
     run_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(3)}"
     reason = "no git directory resolved"
-    git_dir = _git_dir()
+    git_dir = await _git_dir_async()
     if git_dir is not None:
         try:
             run_dir = git_dir / "local-gate" / "logs" / run_id
@@ -932,6 +818,10 @@ def _prepare_log_dir_detail() -> PreparedLogDir:
         file=sys.stderr,
     )
     return PreparedLogDir(path=fallback)
+
+
+def _prepare_log_dir_detail() -> PreparedLogDir:
+    return asyncio.run(_prepare_log_dir_detail_async())
 
 
 def prepare_log_dir() -> Path | None:
@@ -1061,10 +951,12 @@ def format_failure_lines(result: Result, persisted: PersistedLog) -> tuple[str, 
     return tuple(lines)
 
 
-def _print_failures(failed: list[Result]) -> None:
+async def _print_failures_async(failed: list[Result]) -> None:
     """Report every failed check: its exact durable log path when saved, or a
     bounded head + tail excerpt with the write error when saving fails (soldr#3564, #5453)."""
-    prepared = _prepare_log_dir_detail() if failed else PreparedLogDir(path=None)
+    prepared = (
+        await _prepare_log_dir_detail_async() if failed else PreparedLogDir(path=None)
+    )
     for result in failed:
         persisted = _persist_failed_log_detail(prepared, result)
         for line in format_failure_lines(result, persisted):
@@ -1150,7 +1042,9 @@ def _run_plain(check: Check) -> Result:
     proc = run_captured(
         list(check.argv),
         scrub_soldr_reentrancy=(
-            check.lane is Lane.PYTHON_TESTS or check.launches_soldr
+            check.lane is Lane.PYTHON_TESTS
+            or check.launches_soldr
+            or check.name == DEPENDENCY_POLICY_NAME
         ),
     )
     return Result(check, proc.returncode, time.monotonic() - start, proc.output)
@@ -1160,14 +1054,16 @@ def _not_applicable(result: Result) -> bool:
     return result.check.optional and result.code == NOT_APPLICABLE
 
 
-def _fetch_base() -> None:
+async def _fetch_base_async() -> None:
     """The diff ratchets need the base branch; fetch it, never fatally. Its
     output is captured to a file and forwarded only on failure, not
     swallowed (soldr#3389) and not piped (zackees/ci.yml PY-003)."""
     ref = _base_ref().removeprefix("origin/")
     try:
-        proc = GitRemoteClient(ROOT).fetch_ref(RemoteName("origin"), RefSpec(ref))
-    except (GitError, ValueError) as exc:
+        proc = await AsyncGitRemoteClient(ROOT).fetch_ref(
+            RemoteName("origin"), RefSpec(ref)
+        )
+    except (AsyncGitError, ValueError) as exc:
         print(f"note: git fetch origin {ref} failed: {exc}", file=sys.stderr)
         return
     if proc.returncode != 0:
@@ -1180,7 +1076,7 @@ def _fetch_base() -> None:
             print(detail, file=sys.stderr)
 
 
-def report_results(
+async def report_results_async(
     results: list[Result],
     lane: Lane | LaneSelector,
     start: float,
@@ -1188,7 +1084,7 @@ def report_results(
 ) -> int:
     skipped = [r for r in results if _not_applicable(r)]
     failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
-    _print_failures(failed)
+    await _print_failures_async(failed)
     total = time.monotonic() - start
     failed_part = (
         f", failed: {', '.join(r.check.name for r in failed)}" if failed else ""
@@ -1203,11 +1099,20 @@ def report_results(
         with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
-            summary.write("Hosted Soldr lint passed for the checked-out commit.\n")
+            summary.write("All required checks in this step passed.\n")
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
-def lint_base(
+def report_results(
+    results: list[Result],
+    lane: Lane | LaneSelector,
+    start: float,
+    hosted_attestation: bool,
+) -> int:
+    return asyncio.run(report_results_async(results, lane, start, hosted_attestation))
+
+
+async def lint_base_async(
     base_ref: str | None,
     *,
     signed_main: bool,
@@ -1218,11 +1123,11 @@ def lint_base(
     if signed_main:
         if env_base := _env.get(EnvKey.BASE_SHA, "").strip():
             return env_base
-        if before := resolve_push_before_sha(ROOT):
+        if before := await resolve_push_before_sha(ROOT):
             return before
         try:
-            return GitClient(ROOT).rev_parse(Revision("HEAD^"))
-        except GitError as exc:
+            return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD^"))
+        except AsyncGitError as exc:
             raise ValueError(exc.detail) from exc
     if event is GitHubEvent.MERGE_GROUP:
         # soldr#5554: never drop diff ratchets on merge_group; compare against
@@ -1230,10 +1135,19 @@ def lint_base(
         if merge_base := resolve_merge_group_base_sha():
             return merge_base
         try:
-            return GitClient(ROOT).rev_parse(Revision("HEAD^"))
-        except GitError:
+            return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD^"))
+        except AsyncGitError:
             return "HEAD~1"
     return None
+
+
+def lint_base(
+    base_ref: str | None,
+    *,
+    signed_main: bool,
+    event: GitHubEvent = GitHubEvent.NONE,
+) -> str | None:
+    return asyncio.run(lint_base_async(base_ref, signed_main=signed_main, event=event))
 
 
 _EXCLUSIVE_SUMMARY_PREFIXES = ("push_rust_lint:", "cross dylint:", "rust lint:")
@@ -1300,48 +1214,6 @@ def _prune_sandboxes() -> int:
     return 0
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    lane_choices = (
-        lane_wire(LaneSelector.ALL),
-        lane_wire(LaneSelector.LINT),
-        *(lane_wire(lane) for lane in LANES),
-    )
-    parser.add_argument(
-        "--lane",
-        choices=lane_choices,
-        default=lane_wire(LaneSelector.ALL),
-        help="one GATE-007 lane, or `lint` (= the remote Lint job: py-static + guards)",
-    )
-    parser.add_argument("--list", action="store_true", help="print the checks and exit")
-    parser.add_argument(
-        "--prune",
-        action="store_true",
-        help="prune idle/old local-gate sandboxes under ~/.cache/soldr-local-gate and exit",
-    )
-    parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2))
-    parser.add_argument(
-        "--base-ref",
-        default=None,
-        help="git base ref or commit SHA for merge-base ratchets",
-    )
-    parser.add_argument(
-        "--compile-proof",
-        type=CompileProof,
-        default=CompileProof.REQUIRED,
-        help="Use the trusted planner decision shared with hosted driver setup",
-    )
-    parser.add_argument(
-        "--rust-lint-scope",
-        default="",
-        choices=("", "skip_no_rust", "host_only", "full_cross"),
-        help="typed Rust lint scope from CiPlan (forwarded to ci/push_rust_lint.py)",
-    )
-    return parser
-
-
 def _select_lane_checks(
     available: list[Check],
     selector: Lane | LaneSelector,
@@ -1355,6 +1227,27 @@ def _select_lane_checks(
             # all` skips the redundant serial `cross` lane (still selectable via
             # `--lane cross`).
             return [c for c in available if c.lane is not Lane.CROSS]
+        case Lane.GUARDS | LaneSelector.ATTEST_GUARDS:
+            # Legacy push clients request guards directly. New attest-plans
+            # already require pinned CI evidence and must not repeat that scan.
+            guards = [
+                c
+                for c in available
+                if c.lane is Lane.GUARDS
+                and (selector is Lane.GUARDS or c.name != PINNED_GATE_NAME)
+            ]
+            # Match the exact hosted Step 4 before a PR can skip it (#5887).
+            # Hosted lint uses the LINT alias and runs Step 4 in its build job.
+            guards.append(
+                Check(
+                    DEPENDENCY_POLICY_NAME,
+                    ("soldr", "ci-test", "--stage", "policy"),
+                    Lane.GUARDS,
+                )
+            )
+            return guards
+        case LaneSelector.PY_POLICY:
+            return [c for c in available if c.name == PY_POLICY_NAME]
         case LaneSelector.LINT:
             wanted: tuple[Lane, ...] = (
                 (*LINT_ALIAS, Lane.RUST) if include_rust else LINT_ALIAS
@@ -1392,13 +1285,17 @@ def _read_hosted_attestation_reason() -> str:
     return ""
 
 
-def build_hosted_attestation_notice(
+async def build_hosted_attestation_notice_async(
     *, revision: str | None = None, detail: str | None = None
 ) -> HostedAttestationNotice:
     rev = (
         revision.strip()
         if revision is not None
-        else (_env.get(EnvKey.GITHUB_SHA, "").strip() or _head_sha() or "unknown")
+        else (
+            _env.get(EnvKey.GITHUB_SHA, "").strip()
+            or await _head_sha_async()
+            or "unknown"
+        )
     )
     raw_detail = detail if detail is not None else _read_hosted_attestation_reason()
     sanitized = sanitize_hosted_attestation_detail(raw_detail) if raw_detail else ""
@@ -1410,6 +1307,14 @@ def build_hosted_attestation_notice(
         detail=effective_detail,
         fallback=_HOSTED_FALLBACK_DESC,
         regenerate_cmd=_REGENERATE_PROOF_CMD,
+    )
+
+
+def build_hosted_attestation_notice(
+    *, revision: str | None = None, detail: str | None = None
+) -> HostedAttestationNotice:
+    return asyncio.run(
+        build_hosted_attestation_notice_async(revision=revision, detail=detail)
     )
 
 
@@ -1434,8 +1339,36 @@ def format_hosted_attestation_summary(notice: HostedAttestationNotice) -> str:
     )
 
 
-def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+def _split_lint(
+    selected: list[Check],
+    lane_selector: Lane | LaneSelector,
+    part: LintPart,
+) -> list[Check]:
+    if part is not LintPart.BOTH:
+        if lane_selector is not LaneSelector.LINT:
+            raise ValueError("suite filters require --lane lint")
+        selected = [c for c in selected if part.includes(rust=c.lane is Lane.RUST)]
+    return selected
+
+
+def _step_summary(part: LintPart, results: list[Result], start: float) -> None:
+    if part is not LintPart.BOTH and _env.get(EnvKey.GITHUB_STEP_SUMMARY):
+        with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
+            "a", encoding="utf-8"
+        ) as out:
+            out.write(
+                f"### {lane_wire(part).title()} lint ({time.monotonic() - start:.1f}s)\n\n"
+            )
+            for result in sorted(results, key=lambda r: r.check.name):
+                out.write(
+                    f"- {result.check.name} · {result.seconds:.1f}s · exit {result.code}\n"
+                )
+
+
+async def main_async(
+    argv: list[str] | None = None, *, base_ref: str | None = None
+) -> int:
+    args = gate_parser(__doc__).parse_args(argv)
     if cast(bool, args.prune):
         return _prune_sandboxes()
 
@@ -1449,7 +1382,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     arg_base_ref = cast(str | None, args.base_ref)
     effective_base_ref = base_ref if base_ref is not None else arg_base_ref
-    base_ref = lint_base(effective_base_ref, signed_main=signed_main, event=event)
+    base_ref = await lint_base_async(
+        effective_base_ref, signed_main=signed_main, event=event
+    )
     available = checks(base_ref) if base_ref else checks()
     rust_lint_scope = cast(str, args.rust_lint_scope).strip()
     # CI passes the planned scope explicitly. Every unproven Rust change
@@ -1495,6 +1430,8 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         lane_selector,
         include_rust=(hosted_attestation or signed_main or hosted_compile_proof),
     )
+    part = cast(LintPart, args.lint_part)
+    selected = _split_lint(selected, lane_selector, part)
     if base_ref is None and event not in (
         GitHubEvent.NONE,
         GitHubEvent.PULL_REQUEST,
@@ -1505,15 +1442,15 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         for check in selected:
             print(f"[{lane_wire(check.lane)}] {check.name}: {' '.join(check.argv)}")
         return 0
-    if hosted_attestation:
-        notice = build_hosted_attestation_notice()
+    if hosted_attestation and part is not LintPart.RUST:
+        notice = await build_hosted_attestation_notice_async()
         print(f"::warning::{format_hosted_attestation_warning(notice)}", flush=True)
         with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
             summary.write(format_hosted_attestation_summary(notice))
     if base_ref is None and any(c.needs_base for c in selected):
-        _fetch_base()
+        await _fetch_base_async()
 
     start = time.monotonic()
     parallel = sorted(
@@ -1531,9 +1468,14 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             )
     _run_exclusive_checks([c for c in selected if c.exclusive], results)
 
-    return report_results(
+    _step_summary(part, results, start)
+    return await report_results_async(
         results, lane_selector, start, hosted_attestation or signed_main
     )
+
+
+def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
+    return asyncio.run(main_async(argv, base_ref=base_ref))
 
 
 if __name__ == "__main__":

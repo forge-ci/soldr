@@ -32,7 +32,7 @@ belongs in `ci/*.py` / `.github/scripts/*.py`, not inline workflow YAML.
 from __future__ import annotations
 
 import argparse
-import json
+import asyncio
 import pathlib
 import re
 import sys
@@ -40,10 +40,18 @@ import time
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 # pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrCargoBuild,
+    SoldrLogsPathsJsonRequest,
+    parse_soldr_logs_paths_json,
 )
 
 # A `-C linker=` value soldr injects is either the direct resolved `reld`
@@ -58,19 +66,18 @@ SHIM_NAME = re.compile(r"^(clang|cc)-[0-9a-f]{20}$")
 
 def soldr_root(soldr_bin: pathlib.Path, repo_root: pathlib.Path) -> pathlib.Path | None:
     """The state root the build's own soldr selected (`soldr logs paths`)."""
-    result = run_captured(
-        [str(soldr_bin), "logs", "paths", "--json"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin), cwd=repo_root))
     try:
-        root = json.loads(result.stdout).get("root")
-    except json.JSONDecodeError:
+        res = asyncio.run(
+            client.execute(
+                SoldrLogsPathsJsonRequest(deadline_secs=60.0),
+                cwd=repo_root,
+                check=True,
+            )
+        )
+        return parse_soldr_logs_paths_json(res).root
+    except AsyncSoldrError:
         return None
-    return pathlib.Path(root) if root else None
 
 
 def locate_shim(name: str, root: pathlib.Path | None) -> pathlib.Path | None:
@@ -125,13 +132,14 @@ def force_rebuild(repo_root: pathlib.Path) -> None:
 def run_verbose_build(
     soldr_bin: pathlib.Path, package: str, repo_root: pathlib.Path
 ) -> str:
-    result = run_captured(
-        [str(soldr_bin), "cargo", "build", "-p", package, "-v"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=900,
-        check=False,
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin), cwd=repo_root))
+    result = asyncio.run(
+        client.cargo(
+            SoldrCargoBuild(packages=(package,), verbose=True),
+            cwd=repo_root,
+            deadline_secs=900.0,
+            check=False,
+        )
     )
     combined = result.stdout + result.stderr
     if result.returncode != 0:

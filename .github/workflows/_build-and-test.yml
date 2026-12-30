@@ -211,6 +211,7 @@ jobs:
       - name: Setup pinned soldr toolchain
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.100.1
@@ -646,13 +647,13 @@ jobs:
       # prefix-fallback cache that has no registered prune step.
 
       # soldr#2868 / soldr#5690 (SPD-6): split the source-owned validation DAG
-      # into 6 discrete, fast-rendering GitHub Actions steps on the same runner
+      # into five GitHub Actions steps on the same runner
       # and target directory. Preserve the real rustup Cargo before shadowing
       # its bare name, and scope the guard environment via a generated file
-      # sourced only by the 5 validation stages (never leaking onto GITHUB_ENV
+      # sourced only by the four validation stages (never leaking onto GITHUB_ENV
       # or GITHUB_PATH). `SOLDR_NEXTEST_RESTORE_CARGO` (soldr#5689) lets
       # `soldr-nextest-wrapper` restore `CARGO` directly without spawning the
-      # `/bin/sh` `soldr-ci-test-runner`, and Steps 3–4 point
+      # `/bin/sh` `soldr-ci-test-runner`, and step 3 points
       # `CARGO_TARGET_<TRIPLE>_RUNNER` directly at the compiled
       # `soldr-nextest-wrapper` binary so `[profile.ci]` bypasses
       # `.github/scripts/nextest_wrapper.sh` too (zero `/bin/sh` forks per test).
@@ -717,7 +718,9 @@ jobs:
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
             tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
 
-      - name: 3. Unit & Guard tests (--lib, guards)
+      # Run the full selected workspace in a single Nextest invocation on the
+      # same machine as compilation. Keep the target directory and compiler cache.
+      - name: 3. All tests (Nextest [profile.ci])
         shell: bash
         run: |
           set -euo pipefail
@@ -732,36 +735,15 @@ jobs:
           if [[ "${{ inputs.headless }}" == "true" ]]; then
             ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
           fi
-          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-unit.log"
+          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-tests.log"
           : > "$stage_log"
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
-            ci-test --stage unit-tests --ci-profile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
+            ci-test --stage tests --ci-profile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
             tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
 
-      - name: 4. Integration tests (Nextest [profile.ci])
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "${RUNNER_TEMP}/soldr-ci-cargo-guard/stage-env.sh"
-          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
-          native_wrapper="${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr-nextest-wrapper"
-          if [[ -x "$native_wrapper" ]]; then
-            runner_var="CARGO_TARGET_$(printf '%s' "${{ inputs.target }}" | tr '[:lower:]-' '[:upper:]_')_RUNNER"
-            export "${runner_var}=${native_wrapper}"
-          fi
-          ci_test_extra_args=()
-          if [[ "${{ inputs.headless }}" == "true" ]]; then
-            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
-          fi
-          stage_log="$SOLDR_CACHE_DIR/logs/ci-test-integration.log"
-          : > "$stage_log"
-          SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
-            ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
-            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
-            tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
-
-      - name: 5. Dependency policy checks (deny, audit, machete)
+      - name: 4. Dependency policy checks (deny, audit, machete)
+        if: inputs.skip_attested_lint != true
         shell: bash
         run: |
           set -euo pipefail
@@ -778,7 +760,7 @@ jobs:
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
             tee -a "$SOLDR_CACHE_DIR/logs/ci-test.log" "$stage_log"
 
-      - name: 6. Render test timing & failure summary
+      - name: 5. Render test timing & failure summary
         if: always()
         continue-on-error: true
         shell: bash
@@ -793,8 +775,7 @@ jobs:
           for stage_log in \
             "$SOLDR_CACHE_DIR/logs/ci-test-lint.log" \
             "$SOLDR_CACHE_DIR/logs/ci-test-compile.log" \
-            "$SOLDR_CACHE_DIR/logs/ci-test-unit.log" \
-            "$SOLDR_CACHE_DIR/logs/ci-test-integration.log" \
+            "$SOLDR_CACHE_DIR/logs/ci-test-tests.log" \
             "$SOLDR_CACHE_DIR/logs/ci-test-policy.log"; do
             if [[ -f "$stage_log" ]]; then
               summary_args+=(--stage-log "$stage_log")

@@ -75,6 +75,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -149,6 +150,7 @@ jobs:
           SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
           SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.100.1

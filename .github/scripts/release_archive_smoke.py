@@ -32,6 +32,7 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import platform
 import subprocess
 import sys
@@ -45,6 +46,12 @@ for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import TargetArch, parse_target_arch  # noqa: E402
+from _tools import (  # noqa: E402
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    SoldrVersionJsonRequest,
+    SoldrVersionRequest,
+)
 from _tools.targets import try_parse_target_triple  # noqa: E402
 from release_artifacts import (  # noqa: E402
     RunnerOs,
@@ -205,15 +212,9 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
 
     with tempfile.TemporaryDirectory(prefix="soldr-archive-smoke-") as raw_extract:
         extract = Path(raw_extract)
-        extracted = run(
-            [
-                driver_raw,
-                "archive",
-                "--input",
-                str(archive),
-                "--extract-dir",
-                str(extract),
-            ]
+        driver_client = AsyncSoldrClient(AsyncSoldrOptions(program=driver_raw))
+        extracted = asyncio.run(
+            driver_client.archive_extract(archive, extract, check=False)
         )
         if extracted.returncode != 0:
             raise SmokeError(
@@ -250,12 +251,17 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
             )
             return
 
-        version_flag = run([str(soldr), "--version"])
+        soldr_client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        version_flag = asyncio.run(
+            soldr_client.execute(SoldrVersionRequest(), check=False)
+        )
         if version_flag.returncode != 0:
             raise SmokeError(f"`soldr --version` failed:\n{version_flag.stderr}")
         print(version_flag.stdout.strip())
 
-        version_json = run([str(soldr), "version", "--json"])
+        version_json = asyncio.run(
+            soldr_client.execute(SoldrVersionJsonRequest(), check=False)
+        )
         problem = version_json_problem(
             version_json.stdout,
             expected_reported_version(version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)),

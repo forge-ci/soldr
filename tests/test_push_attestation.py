@@ -1,11 +1,14 @@
 """The push reader accepts the same emit v1 schema as OBS Rust."""
 
+import asyncio
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 
 def test_obs_rust_emit_v1_schema() -> None:
@@ -43,14 +46,14 @@ def test_incomplete_emit_refuses_required_attestation(
 
     monkeypatch.setitem(sys.modules, "ci_lint.proc", SimpleNamespace(run_captured=emit))
     required = {"general/all/lint-policy", "python/all/ruff-check"}
-    assert not push.check_emitted(tmp_path, sha, required, strict=False)
+    assert not asyncio.run(push.check_emitted(tmp_path, sha, required, strict=False))
     captured = capsys.readouterr()
     assert "0123456789abcdef0123456789abcdef" not in captured.out
     assert "0123456789abcdef0123456789abcdef" not in captured.err
     assert sha[:12] in captured.err
     assert f"prooft verify {sha}" in captured.err
     with pytest.raises(ValueError, match=r"python/all/ruff-check"):
-        push.check_emitted(tmp_path, sha, required, strict=True)
+        asyncio.run(push.check_emitted(tmp_path, sha, required, strict=True))
 
 
 def test_emit_stdout_only_failure_preserves_cause_sha_and_command(
@@ -252,7 +255,9 @@ def test_emitted_v3_surfaces_and_dual_read_back(
             )
         ),
     )
-    monkeypatch.setattr(push, "has_valid_v3_proof", lambda _r, _b, _s: True)
+    monkeypatch.setattr(
+        push, "has_valid_v3_proof_async", AsyncMock(side_effect=lambda _r, _b, _s: True)
+    )
     assert (
         push.read_back(tmp_path, sha, {"rust/all/ci-static"}, strict=True, base=base)
         is True
@@ -308,3 +313,20 @@ def test_prune_stale_attestation_trailers_drops_stale_and_undeclared_keeps_valid
     )
     assert res_again.pruned == 0
     assert res_again.message == res.message
+
+
+@pytest.fixture(autouse=True)
+def _mock_prooft(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "ci"))
+    __import__("_tools.async_prooft")
+
+    def run(plan):
+        if plan.argv[1] == "emit":
+            return sys.modules["ci_lint.proc"].run_captured(
+                list(plan.argv), cwd=plan.cwd, timeout=plan.policy.deadline_secs
+            )
+        if plan.argv[1] == "run":
+            return subprocess.run(list(plan.argv), cwd=plan.cwd, check=False)
+        raise AssertionError(f"unexpected prooft request: {plan.argv}")
+
+    fake_tool_transport(monkeypatch, "prooft", run)

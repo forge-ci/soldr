@@ -35,6 +35,7 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import hashlib
 import shutil
@@ -49,13 +50,27 @@ from enum import Enum
 from pathlib import Path
 from typing import NoReturn
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Ensure source-relative imports resolve under `python -I`.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSigningClient,
+    AsyncSigningError,
+    AsyncSigningManifest,
+    JsignSignRequest,
+    SigningAccount,
+    SigningEndpointHost,
+    SigningProfile,
+    SigningResourceUrl,
+    SigningTokenEnvVar,
+    TimestampUrl,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 JSIGN_VERSION = "7.6"
 JSIGN_URL = f"https://github.com/ebourg/jsign/releases/download/{JSIGN_VERSION}/jsign-{JSIGN_VERSION}.jar"
@@ -255,54 +270,42 @@ def fetch_jsign(dest_dir: Path) -> Path:
     return jar
 
 
-def access_token() -> str:
+async def access_token_async(*, client: AsyncSigningClient | None = None) -> str:
     """Mint an Artifact Signing token from the ``azure/login`` session."""
-    completed = run_captured(
-        [
-            "az",
-            "account",
-            "get-access-token",
-            "--resource",
-            CODESIGNING_RESOURCE,
-            "--query",
-            "accessToken",
-            "-o",
-            "tsv",
-        ],
-        capture_stdout=True,
-        text=True,
-        check=True,
-    )
-    token = completed.stdout.strip()
-    if not token:
-        raise SigningError("az returned an empty code-signing access token")
+    active = client or AsyncSigningClient()
+    try:
+        token_obj = await active.get_access_token(
+            resource=SigningResourceUrl(CODESIGNING_RESOURCE)
+        )
+    except AsyncSigningError as exc:
+        raise SigningError(str(exc)) from exc
+    token = token_obj.secret_value()
     if _env.flag(EnvKey.GITHUB_ACTIONS):
         print(f"::add-mask::{token}", flush=True)
     return token
 
 
+def access_token() -> str:
+    """Synchronous wrapper for ``access_token_async``."""
+    return asyncio.run(access_token_async())
+
+
+def _jsign_request(
+    jar: Path, config: SigningConfig, files: list[Path]
+) -> JsignSignRequest:
+    return JsignSignRequest(
+        jar=jar,
+        endpoint_host=SigningEndpointHost(config.endpoint_host),
+        account=SigningAccount(config.account),
+        profile=SigningProfile(config.profile),
+        files=tuple(files),
+        token_env=SigningTokenEnvVar(TOKEN_ENV),
+        tsa_url=TimestampUrl(TIMESTAMP_URL),
+    )
+
+
 def jsign_command(jar: Path, config: SigningConfig, files: list[Path]) -> list[str]:
-    return [
-        "java",
-        "-jar",
-        str(jar),
-        "--storetype",
-        "TRUSTEDSIGNING",
-        "--keystore",
-        config.endpoint_host,
-        "--storepass",
-        f"env:{TOKEN_ENV}",
-        "--alias",
-        f"{config.account}/{config.profile}",
-        "--alg",
-        "SHA-256",
-        "--tsaurl",
-        TIMESTAMP_URL,
-        "--tsmode",
-        "RFC3161",
-        "--replace",
-        *[str(path) for path in files],
-    ]
+    return list(AsyncSigningManifest().render(_jsign_request(jar, config, files)).argv)
 
 
 def is_pe_name(name: str) -> bool:
@@ -626,16 +629,40 @@ def rebuild_wheel(wheel: Path, replaced: Mapping[str, bytes]) -> None:
     rebuilt.replace(wheel)
 
 
-def run_jsign(jar: Path, config: SigningConfig, files: list[Path], token: str) -> None:
+async def run_jsign_async(
+    jar: Path,
+    config: SigningConfig,
+    files: list[Path],
+    token: str,
+    *,
+    client: AsyncSigningClient | None = None,
+) -> None:
     if not files:
         raise SigningError("no Windows PE files found to sign")
-    env = _env.snapshot()
-    env[TOKEN_ENV] = token
+    active = client or AsyncSigningClient()
     print(f"jsign: signing {len(files)} file(s) with {config.account}/{config.profile}")
-    run_captured(jsign_command(jar, config, files), env=_env.child_env(env), check=True)
+    try:
+        await active.sign_files(
+            _jsign_request(jar, config, files),
+            token=token,
+            env=_env.snapshot(),
+        )
+    except AsyncSigningError as exc:
+        raise SigningError(str(exc)) from exc
 
 
-def sign_wheel(jar: Path, config: SigningConfig, wheel: Path, token: str) -> None:
+def run_jsign(jar: Path, config: SigningConfig, files: list[Path], token: str) -> None:
+    asyncio.run(run_jsign_async(jar, config, files, token))
+
+
+async def sign_wheel_async(
+    jar: Path,
+    config: SigningConfig,
+    wheel: Path,
+    token: str,
+    *,
+    client: AsyncSigningClient | None = None,
+) -> None:
     with tempfile.TemporaryDirectory(prefix="soldr-wheel-sign-") as tmp:
         staging = Path(tmp)
         members: dict[str, Path] = {}
@@ -645,8 +672,27 @@ def sign_wheel(jar: Path, config: SigningConfig, wheel: Path, token: str) -> Non
                     local = staging / f"{index}-{Path(info.filename).name}"
                     local.write_bytes(archive.read(info))
                     members[info.filename] = local
-        run_jsign(jar, config, list(members.values()), token)
+        await run_jsign_async(jar, config, list(members.values()), token, client=client)
         rebuild_wheel(wheel, {name: p.read_bytes() for name, p in members.items()})
+
+
+def sign_wheel(jar: Path, config: SigningConfig, wheel: Path, token: str) -> None:
+    asyncio.run(sign_wheel_async(jar, config, wheel, token))
+
+
+async def _sign_surface_async(
+    jar: Path,
+    config: SigningConfig,
+    package_dir: Path | None,
+    wheels: Sequence[Path] | None,
+) -> None:
+    client = AsyncSigningClient()
+    token = await access_token_async(client=client)
+    if package_dir is not None:
+        await run_jsign_async(jar, config, pe_files(package_dir), token, client=client)
+    elif wheels is not None:
+        for wheel in wheels:
+            await sign_wheel_async(jar, config, wheel, token, client=client)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -664,12 +710,9 @@ def main(argv: list[str] | None = None) -> int:
         match mode:
             case CliMode.SIGN:
                 jar = fetch_jsign(args.jsign_dir)
-                token = access_token()
-                if args.package_dir is not None:
-                    run_jsign(jar, config, pe_files(args.package_dir), token)
-                else:
-                    for wheel in args.wheel:
-                        sign_wheel(jar, config, wheel, token)
+                asyncio.run(
+                    _sign_surface_async(jar, config, args.package_dir, args.wheel)
+                )
             case CliMode.VERIFY:
                 pass
             case _:

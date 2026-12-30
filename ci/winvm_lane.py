@@ -66,13 +66,17 @@ from _tools import (  # noqa: E402 -- script-relative import
     AsyncDockerError,
     AsyncDockerErrorKind,
     AsyncDockerOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
     ContainerName,
-    GitClient,
-    GitError,
-    GitOptions,
     OptionalLocks,
     ProbeDeadline,
     Revision,
+    SoldrBuildRequest,
+    SoldrCargoNextestArchive,
     StdioMode,
 )
 
@@ -256,44 +260,55 @@ def wait_for_ssh(vm: Vm) -> float:
     )
 
 
-def build() -> Path:
+async def build_async(*, client: AsyncSoldrClient | None = None) -> Path:
     """Archive the workspace for Windows MSVC, as the CI cross-build does."""
     archive = OUT / "tests.tar.zst"
     archive.unlink(missing_ok=True)
     log = OUT / "build.log"
     print(f"winvm lane: building the {TARGET} nextest archive (soldr)", flush=True)
-    code = _run_to_file(
-        [
-            "soldr", "cargo", "nextest", "archive",
-            "--cargo-profile", PROFILE, "--target", TARGET, "--workspace",
-            "--archive-file", str(archive), "--archive-format", "tar-zst",
-        ],
-        log,
-    )  # fmt: skip
-    if code != 0:
-        raise LaneError(f"archive build failed (exit {code}):\n{_tail(log)}")
+    soldr_client = client or AsyncSoldrClient(AsyncSoldrOptions(cwd=ROOT))
+    archive_res = await soldr_client.cargo(
+        SoldrCargoNextestArchive(
+            cargo_profile=PROFILE,
+            target=TARGET,
+            workspace=True,
+            archive_file=archive,
+            archive_format="tar-zst",
+        ),
+        cwd=ROOT,
+        stdout_path=log,
+        stdio_mode=StdioMode.MERGE_STDERR,
+        check=False,
+    )
+    if archive_res.returncode != 0:
+        raise LaneError(
+            f"archive build failed (exit {archive_res.returncode}):\n{_tail(log)}"
+        )
     soldr = ROOT / "target" / TARGET / PROFILE / "soldr.exe"
     if not soldr.is_file():
-        code = _run_to_file(
-            [
-                "soldr",
-                "build",
-                "--profile",
-                PROFILE,
-                "--target",
-                TARGET,
-                "--package",
-                "soldr-cli",
-                "--bin",
-                "soldr",
-            ],
-            OUT / "build-soldr.log",
+        build_log = OUT / "build-soldr.log"
+        build_res = await soldr_client.build(
+            SoldrBuildRequest(
+                profile=PROFILE,
+                target=TARGET,
+                packages=("soldr-cli",),
+                bin_name="soldr",
+            ),
+            cwd=ROOT,
+            stdout_path=build_log,
+            stdio_mode=StdioMode.MERGE_STDERR,
+            check=False,
         )
-        if code != 0 or not soldr.is_file():
+        if build_res.returncode != 0 or not soldr.is_file():
             raise LaneError(
-                f"soldr.exe build failed (exit {code}):\n{_tail(OUT / 'build-soldr.log')}"
+                f"soldr.exe build failed (exit {build_res.returncode}):\n{_tail(build_log)}"
             )
     return archive
+
+
+def build() -> Path:
+    """Archive the workspace for Windows MSVC, as the CI cross-build does."""
+    return asyncio.run(build_async())
 
 
 def _probe_module():
@@ -337,7 +352,7 @@ def cached_tools() -> Path:
     return tools
 
 
-def stage(vm: Vm, archive: Path, tools: Path) -> Path:
+async def stage_async(vm: Vm, archive: Path, tools: Path) -> Path:
     staging = vm.shared / SHARE_SUBDIR
     if staging.exists():
         shutil.rmtree(staging)
@@ -352,14 +367,20 @@ def stage(vm: Vm, archive: Path, tools: Path) -> Path:
     # --workspace-remap needs the archived commit's tree (the probe's choice):
     # HEAD, with no target/ or local leftovers. local-gate runs on a clean tree.
     try:
-        archive_bytes = GitClient(
+        archive_bytes = await AsyncGitClient(
             ROOT,
-            GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+            AsyncGitOptions(
+                locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH
+            ),
         ).archive_tar_bytes(Revision("HEAD"))
-    except GitError as exc:
+    except AsyncGitError as exc:
         raise LaneError(f"git archive HEAD failed: {exc.detail}") from exc
     (staging / "workspace.tar").write_bytes(archive_bytes)
     return staging
+
+
+def stage(vm: Vm, archive: Path, tools: Path) -> Path:
+    return asyncio.run(stage_async(vm, archive, tools))
 
 
 def guest(vm: Vm, phase: str, channel: str, log: Path, timeout: float) -> int:
@@ -406,10 +427,10 @@ def junit_counts(junit: Path) -> list[SuiteCounts]:
     return counts
 
 
-def lane(vm: Vm, boot: Future[float] | None, timings: list[Timings]) -> int:
+async def lane_async(vm: Vm, boot: Future[float] | None, timings: list[Timings]) -> int:
     """`timings[0]` is updated as phases finish, so a failure still reports them."""
     start = time.monotonic()
-    archive = build()
+    archive = await build_async()
     tools = cached_tools()
     timings[0] = replace(timings[0], build=_since(start))
     # The VM boots while the host builds; this joins the two.
@@ -417,7 +438,7 @@ def lane(vm: Vm, boot: Future[float] | None, timings: list[Timings]) -> int:
         timings[0], vm_boot=boot.result() if boot is not None else None
     )
     wait_for_ssh(vm)
-    staging = stage(vm, archive, tools)
+    staging = await stage_async(vm, archive, tools)
     channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))[
         "toolchain"
     ]["channel"]
@@ -506,15 +527,16 @@ def selection_reason(changed: list[str] | None) -> str | None:
     )
 
 
-def main() -> int:
-    reason = selection_reason(changed_paths(ROOT))
+async def _main_async() -> int:
+    reason = selection_reason(await changed_paths(ROOT))
     if reason is not None:
         print(reason, flush=True)
         return NOT_APPLICABLE
     OUT.mkdir(parents=True, exist_ok=True)
     container = _env.get(EnvKey.SOLDR_WINVM_CONTAINER, "dockur-win")
+    docker = AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     try:
-        vm = find_vm(container) if _kvm_usable() else None
+        vm = await find_vm_async(container, client=docker) if _kvm_usable() else None
     except LaneError as exc:
         print(f"winvm lane: {exc}", flush=True)
         return 1
@@ -525,21 +547,18 @@ def main() -> int:
             flush=True,
         )
         return NOT_APPLICABLE
-    docker = AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
     timings = [Timings()]
     started = False
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             boot: Future[float] | None = None
             if not vm.running:
-                start_res = asyncio.run(
-                    docker.start(
-                        ContainerName(vm.container),
-                        stdout_path=OUT / "docker-start.log",
-                        stdio_mode=StdioMode.MERGE_STDERR,
-                        deadline_secs=120.0,
-                        check=False,
-                    )
+                start_res = await docker.start(
+                    ContainerName(vm.container),
+                    stdout_path=OUT / "docker-start.log",
+                    stdio_mode=StdioMode.MERGE_STDERR,
+                    deadline_secs=120.0,
+                    check=False,
                 )
                 if start_res.returncode != 0:
                     raise LaneError(
@@ -547,26 +566,28 @@ def main() -> int:
                     )
                 started = True
                 boot = pool.submit(wait_for_ssh, vm)
-            return lane(vm, boot, timings)
+            return await lane_async(vm, boot, timings)
     except (LaneError, AsyncDockerError) as exc:
         print(f"winvm lane: {exc}", flush=True)
         return 1
     finally:
         if started:
-            asyncio.run(
-                docker.stop(
-                    ContainerName(vm.container),
-                    timeout_secs=120,
-                    stdout_path=OUT / "docker-stop.log",
-                    stdio_mode=StdioMode.MERGE_STDERR,
-                    deadline_secs=180.0,
-                    check=False,
-                )
+            await docker.stop(
+                ContainerName(vm.container),
+                timeout_secs=120,
+                stdout_path=OUT / "docker-stop.log",
+                stdio_mode=StdioMode.MERGE_STDERR,
+                deadline_secs=180.0,
+                check=False,
             )
         (OUT / "timings.json").write_text(
             json.dumps(asdict(timings[0]), indent=2) + "\n", encoding="utf-8"
         )
         print(f"winvm lane: timings (s) {json.dumps(asdict(timings[0]))}", flush=True)
+
+
+def main() -> int:
+    return asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

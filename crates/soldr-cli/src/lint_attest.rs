@@ -401,14 +401,9 @@ pub(crate) async fn run(
 ) -> Result<i32, SoldrError> {
     let mut options = args.iter().skip(1).map(String::as_str);
     let mut valid = args.first().map(String::as_str) == Some("rust");
-    let mut cache = policy.cache;
     while let Some(option) = options.next() {
         valid &= match option {
             "--attest" | "--check" | "--format=json" => true,
-            "--no-cache" => {
-                cache = crate::front_door_policy::CacheMode::Disabled;
-                true
-            }
             "--format" => options.next() == Some("json"),
             _ => false,
         };
@@ -418,7 +413,7 @@ pub(crate) async fn run(
         return Ok(2);
     }
     let cwd = std::env::current_dir().map_err(error)?;
-    run_at(&cwd, cache, policy.inherited_env).await
+    run_at(&cwd, policy.cache, policy.inherited_env).await
 }
 
 async fn run_at(
@@ -519,7 +514,7 @@ impl AttestationJobs {
     ) -> Result<usize, SoldrError> {
         let mut command = match &step {
             PlannedStep::Cargo { args, .. } => lint_steps::cargo_step_command(soldr, args, policy),
-            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) | PlannedStep::Ci(extra) => {
                 lint_steps::extra_command(extra)?
             }
             PlannedStep::Check(check) => lint_steps::extra_command(&check.command)?,

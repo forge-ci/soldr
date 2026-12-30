@@ -7,19 +7,45 @@ that the doctor succeeds before the dogfood test suite starts.
 
 from __future__ import annotations
 
+import asyncio
 import json
-import subprocess
 import sys
-import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    SoldrRustupToolchainInstallRequest,
+    StdioMode,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TARGET = "x86_64-pc-windows-gnu"
+
+
+@dataclass(frozen=True)
+class _ToolchainSpec:
+    channel: str
+    profile: str
+    components: tuple[str, ...]
+
+
+# pyrighter: edge
+def _parse_toolchain_toml(path: Path) -> _ToolchainSpec:
+    with path.open("rb") as stream:
+        toolchain = tomllib.load(stream)["toolchain"]
+    return _ToolchainSpec(
+        channel=str(toolchain["channel"]),
+        profile=str(toolchain["profile"]),
+        components=tuple(str(c) for c in toolchain.get("components", [])),
+    )
 
 
 @dataclass(frozen=True)
@@ -40,19 +66,11 @@ def parse_doctor_corrupted_targets(stdout: str) -> tuple[str, ...]:
     return tuple(corrupted)
 
 
-def doctor() -> DoctorResult:
-    with tempfile.TemporaryFile(mode="w+t") as stdout_file:
-        with tempfile.TemporaryFile(mode="w+t") as stderr_file:
-            process = subprocess.run(
-                ["soldr", "toolchain", "doctor", "--json"],
-                stdout=stdout_file,
-                stderr=stderr_file,
-                check=False,
-            )
-            stdout_file.seek(0)
-            stderr_file.seek(0)
-            stdout = stdout_file.read()
-            stderr = stderr_file.read()
+async def doctor_async(*, client: AsyncSoldrClient | None = None) -> DoctorResult:
+    active = client or AsyncSoldrClient()
+    process = await active.toolchain_doctor_json()
+    stdout = process.stdout
+    stderr = process.stderr
     try:
         corrupted = parse_doctor_corrupted_targets(stdout)
     except (
@@ -67,6 +85,10 @@ def doctor() -> DoctorResult:
             f"stdout: {stdout}\nstderr: {stderr}"
         ) from error
     return DoctorResult(process.returncode, corrupted)
+
+
+def doctor() -> DoctorResult:
+    return asyncio.run(doctor_async())
 
 
 def main() -> int:
@@ -92,29 +114,28 @@ def main() -> int:
         raise RuntimeError(
             "refusing to replace a toolchain outside the setup action state"
         )
-    with Path("rust-toolchain.toml").open("rb") as stream:
-        toolchain = tomllib.load(stream)["toolchain"]
-    channel = toolchain["channel"]
+    spec = _parse_toolchain_toml(Path("rust-toolchain.toml"))
+    channel = spec.channel
     if channel != _env.get(EnvKey.RUSTUP_TOOLCHAIN):
         raise RuntimeError("setup action toolchain differs from rust-toolchain.toml")
 
     print(f"reinstalling cached toolchain {channel} for {TARGET}", flush=True)
-    subprocess.run(["soldr", "rustup", "toolchain", "uninstall", channel], check=True)
-    install = [
-        "soldr",
-        "rustup",
-        "toolchain",
-        "install",
-        channel,
-        "--profile",
-        toolchain["profile"],
-        "--target",
-        TARGET,
-    ]
-    for component in toolchain.get("components", []):
-        install.extend(["--component", component])
-    subprocess.run(install, check=True)
-    repaired = doctor()
+    client = AsyncSoldrClient()
+
+    async def _reinstall() -> DoctorResult:
+        await client.rustup_toolchain_uninstall(channel, stdio_mode=StdioMode.INHERIT)
+        await client.rustup_toolchain_install(
+            SoldrRustupToolchainInstallRequest(
+                channel=channel,
+                profile=spec.profile,
+                targets=(TARGET,),
+                components=spec.components,
+            ),
+            stdio_mode=StdioMode.INHERIT,
+        )
+        return await doctor_async(client=client)
+
+    repaired = asyncio.run(_reinstall())
     if repaired.status != 0 or repaired.corrupted:
         print(
             f"rustlib repair did not pass toolchain doctor: {repaired.corrupted}",

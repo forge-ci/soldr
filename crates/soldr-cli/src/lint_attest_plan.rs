@@ -324,7 +324,7 @@ pub(crate) fn build_plan_with_decision(
             cross_dylint_skip_reason = skip_reason;
         }
     }
-    plan_steps::push_local_gate_steps(root, opts, &mut steps, &mut required_gates);
+    plan_steps::push_local_gate_steps(root, opts, &mut steps, &mut required_gates)?;
     Ok(AttestationPlan {
         schema_version: PLAN_SCHEMA_VERSION,
         host: host.to_owned(),
@@ -365,19 +365,6 @@ fn resolve_ordered_targets(root: &Path, host: &str) -> Result<Vec<String>, Soldr
     }
     Ok(ordered)
 }
-
-/// The Python trees CI's Lint job formats and checks (`ci/local_gate.py`
-/// `PY_DIRS`, `./lint`). Vendored and fixture trees stay out, so the attested
-/// gate and the hosted gate judge the same files.
-pub(crate) const PY_DIRS: [&str; 7] = [
-    "src",
-    "tests",
-    ".github/scripts",
-    ".github/actions",
-    "ci",
-    "tools",
-    ".claude/hooks",
-];
 
 /// Evaluate completed step evidence against the plan's required gates.
 /// Never authorizes if any required gate failed, was skipped, was missing, or
@@ -500,6 +487,12 @@ pub(crate) async fn run(
 
     if opts.explain_plan {
         return print_explain_plan(&plan, opts.json);
+    }
+    // Never authorize a proof on a tree that plain lint rejects, even
+    // when the Rust diff takes the unchanged fast path.
+    let code = crate::lint_cmd::ci_policy_gate(&cwd, crate::lint_ci::model::OutputFormat::Human)?;
+    if code != 0 {
+        return Ok(code);
     }
     let mut evidence = execute_plan_steps(&plan, &cwd, &host, &opts, policy).await?;
     if opts.python_changed == Some(false) {

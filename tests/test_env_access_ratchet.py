@@ -6,6 +6,7 @@ behaviour under test is what the merge base held.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def _evaluate(mod, repo: Path):
     cwd = Path.cwd()
     os.chdir(repo)
     try:
-        result = mod.evaluate("main")
+        result = asyncio.run(mod.evaluate("main"))
         return result.growth, result.checked
     finally:
         os.chdir(cwd)

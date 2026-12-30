@@ -114,6 +114,7 @@ live listing that is unavailable.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import datetime
 import hashlib
@@ -125,7 +126,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -134,7 +135,17 @@ from typing import Any, cast
 # Use typed ci/_tools client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
-from _tools import run_typed_cache_gh_args  # noqa: E402
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
+    CacheId,
+    GitRef,
+    IssueNumber,
+    RepoRelPath,
+    RepoSlug,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -676,7 +687,85 @@ def _try_direct_github_api(args: list[str], token: str) -> str | None:
     return None
 
 
-def run_gh(args: list[str]) -> str:
+_CACHE_USAGE_ENDPOINT_RE = re.compile(r"^repos/([^/]+/[^/]+)/actions/cache/usage$")
+_CACHE_CONTENTS_ENDPOINT_RE = re.compile(
+    r"^repos/([^/]+/[^/]+)/contents/([^?]+)\?ref=([^&\s]+)$"
+)
+_CACHE_PULL_ENDPOINT_RE = re.compile(r"^repos/([^/]+/[^/]+)/pulls/([1-9][0-9]*)$")
+
+
+def _parse_repo_flag(args: Sequence[str], flag: str = "--repo") -> RepoSlug:
+    for idx, token in enumerate(args):
+        if token == flag and idx + 1 < len(args):
+            return RepoSlug.parse(args[idx + 1])
+    raise ValueError(f"missing {flag} in typed gh cache command: {list(args)!r}")
+
+
+# stringly: edge
+async def _run_typed_cache_api_args_async(tokens: list[str]) -> str | None:
+    if len(tokens) < 2 or tokens[0] != "api":
+        return None
+    endpoint = tokens[1].lstrip("/")
+    if m_usage := _CACHE_USAGE_ENDPOINT_RE.fullmatch(endpoint):
+        return await AsyncGitHubReadClient(
+            AsyncGhOptions(repo=RepoSlug.parse(m_usage.group(1)))
+        ).get_cache_usage_raw()
+    if m_contents := _CACHE_CONTENTS_ENDPOINT_RE.fullmatch(endpoint):
+        return await AsyncGitHubReadClient(
+            AsyncGhOptions(repo=RepoSlug.parse(m_contents.group(1)))
+        ).get_file_contents_raw(
+            RepoRelPath(m_contents.group(2)), GitRef(m_contents.group(3))
+        )
+    if (
+        len(tokens) == 4
+        and tokens[2] == "--jq"
+        and tokens[3] == ".state"
+        and (m_pull := _CACHE_PULL_ENDPOINT_RE.fullmatch(endpoint))
+    ):
+        return await AsyncGitHubReadClient(
+            AsyncGhOptions(repo=RepoSlug.parse(m_pull.group(1)))
+        ).get_pull_state(IssueNumber(int(m_pull.group(2))))
+    return None
+
+
+# stringly: edge
+async def _run_typed_cache_gh_args_async(args: Sequence[str]) -> str:
+    """Execute one of the 5 typed cache-budget ``gh`` operations via ``AsyncGitHub*Client``."""
+    tokens = list(args)
+    try:
+        if len(tokens) >= 2 and tokens[0] == "cache" and tokens[1] == "list":
+            repo = _parse_repo_flag(tokens)
+            limit = 1000
+            for idx, tok in enumerate(tokens):
+                if tok == "--limit" and idx + 1 < len(tokens):
+                    limit = int(tokens[idx + 1])
+            return await AsyncGitHubReadClient(
+                AsyncGhOptions(repo=repo)
+            ).list_caches_raw(limit=limit)
+        if len(tokens) >= 3 and tokens[0] == "cache" and tokens[1] == "delete":
+            repo = _parse_repo_flag(tokens)
+            outcome = await AsyncGitHubMutationClient(
+                AsyncGhOptions(repo=repo)
+            ).delete_cache(CacheId(tokens[2]))
+            if not outcome.ok:
+                raise subprocess.CalledProcessError(
+                    outcome.returncode,
+                    tokens,
+                    output=outcome.stdout,
+                    stderr=outcome.stderr,
+                )
+            return outcome.stdout
+        api_out = await _run_typed_cache_api_args_async(tokens)
+        if api_out is not None:
+            return api_out
+    except AsyncGitHubError as exc:
+        raise subprocess.CalledProcessError(
+            exc.returncode or 1, tokens, stderr=exc.detail
+        ) from exc
+    raise ValueError(f"unsupported typed gh cache command: {tokens!r}")
+
+
+async def run_gh(args: list[str]) -> str:
     """Run `gh <args>` (or equivalent in-process REST call) and return stdout.
 
     Kept as its own function so tests can monkeypatch exactly this call to
@@ -687,17 +776,17 @@ def run_gh(args: list[str]) -> str:
         direct = _try_direct_github_api(args, token)
         if direct is not None:
             return direct
-    return run_typed_cache_gh_args(args)
+    return await _run_typed_cache_gh_args_async(args)
 
 
-def fetch_live_entries(repo: str) -> list[object]:
+async def fetch_live_entries(repo: str) -> list[object]:
     """`gh cache list`, paged high enough to see the whole repository cache.
 
     GitHub pages this API at 100 by default, so the explicit `--limit 1000`
     is required, not cosmetic -- a repository with more than 100 entries
     would otherwise silently see only the first page.
     """
-    stdout = run_gh(
+    stdout = await run_gh(
         [
             "cache",
             "list",
@@ -715,7 +804,7 @@ def fetch_live_entries(repo: str) -> list[object]:
     return cast(list[object], payload)
 
 
-def fetch_live_usage_bytes(repo: str) -> int | None:
+async def fetch_live_usage_bytes(repo: str) -> int | None:
     """`actions/cache/usage`'s reported total, or `None` if it cannot be read.
 
     Best-effort and separate from `fetch_live_entries`: a broken usage call
@@ -723,7 +812,7 @@ def fetch_live_usage_bytes(repo: str) -> int | None:
     table prints without the API's own cross-check number.
     """
     try:
-        stdout = run_gh(["api", f"repos/{repo}/actions/cache/usage"])
+        stdout = await run_gh(["api", f"repos/{repo}/actions/cache/usage"])
         payload: object = json.loads(stdout)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
         return None
@@ -1001,10 +1090,10 @@ COOK_KEY = re.compile(
 )
 
 
-def fetch_main_lock_hash(repo: str) -> str:
+async def fetch_main_lock_hash(repo: str) -> str:
     """Hash the raw Cargo.lock bytes at the live main ref, not this checkout."""
     payload_obj: object = json.loads(
-        run_gh(["api", f"repos/{repo}/contents/Cargo.lock?ref=main"])
+        await run_gh(["api", f"repos/{repo}/contents/Cargo.lock?ref=main"])
     )
     if (
         not isinstance(payload_obj, dict)
@@ -1298,7 +1387,7 @@ def _is_gh_cache_not_found(error: subprocess.CalledProcessError) -> bool:
     return "http 404" in output or "could not find a cache matching" in output
 
 
-def apply_prune(candidates: list[CacheEntry], repo: str) -> list[str]:
+async def apply_prune(candidates: list[CacheEntry], repo: str) -> list[str]:
     """Delete every candidate with a cache id. Returns failure lines."""
     failures: list[str] = []
     for entry in candidates:
@@ -1306,7 +1395,7 @@ def apply_prune(candidates: list[CacheEntry], repo: str) -> list[str]:
             failures.append(f"{entry.key}: no cache id, cannot delete")
             continue
         try:
-            run_gh(["cache", "delete", entry.id, "--repo", repo])
+            await run_gh(["cache", "delete", entry.id, "--repo", repo])
         except urllib.error.HTTPError as error:
             # Concurrent cache eviction or janitor sweeps can delete the same
             # entry first; HTTP 404 on DELETE is idempotent success (soldr#5666).
@@ -1453,15 +1542,27 @@ def eviction_candidates(
     return chosen
 
 
-def fetch_pr_state(repo: str, number: int) -> str | None:
+async def fetch_pr_state(repo: str, number: int) -> str | None:
     """`open` or `closed` (merged PRs are `closed` too); `None` if unknown."""
     try:
-        state = run_gh(["api", f"repos/{repo}/pulls/{number}", "--jq", ".state"])
+        state = await run_gh(["api", f"repos/{repo}/pulls/{number}", "--jq", ".state"])
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"  PR #{number}: state lookup failed ({error}); keeping its entries")
         return None
     state = state.strip()
     return state if parse_pr_state(state) is not None else None
+
+
+async def _prefetch_pr_states(
+    entries: list[CacheEntry], repo: str
+) -> Callable[[int], str | None]:
+    numbers = sorted(
+        {num for entry in entries if (num := pr_number_of(entry)) is not None}
+    )
+    states: dict[int, str | None] = {}
+    for number in numbers:
+        states[number] = await fetch_pr_state(repo, number)
+    return states.get
 
 
 def closed_pr_candidates(
@@ -1780,7 +1881,7 @@ def report_warnings(problems: list[str]) -> None:
             handle.write("\n")
 
 
-def delete_pr_ref(repo: str, ref: str, entries: list[CacheEntry]) -> int:
+async def delete_pr_ref(repo: str, ref: str, entries: list[CacheEntry]) -> int:
     """Delete one closed PR's entries (by ref or `pr-<N>` tag). Never fails.
 
     A fork PR's `pull_request` token is read-only; a refused delete is logged
@@ -1791,7 +1892,7 @@ def delete_pr_ref(repo: str, ref: str, entries: list[CacheEntry]) -> int:
     mine = [e for e in entries if number is not None and pr_number_of(e) == number]
     freed = sum(e.size_bytes for e in mine)
     print(f"closed PR {ref}: {len(mine)} entr(ies), {freed / GIB:.3f} GiB")
-    for failure in apply_prune(mine, repo):
+    for failure in await apply_prune(mine, repo):
         print(f"  could not delete {failure}; the next janitor sweep will")
     return 0
 
@@ -1814,7 +1915,7 @@ class OverBudgetPrune:
     failures: list[str]
 
 
-def prune_over_budget(
+async def prune_over_budget(
     repo: str,
     manifest: object,
     entries: list[CacheEntry],
@@ -1828,7 +1929,7 @@ def prune_over_budget(
     then budget eviction), so it deletes nothing the janitor would not.
     """
     try:
-        current_main_lock: str | None = fetch_main_lock_hash(repo)
+        current_main_lock: str | None = await fetch_main_lock_hash(repo)
     except (
         OSError,
         subprocess.CalledProcessError,
@@ -1837,18 +1938,19 @@ def prune_over_budget(
     ):
         current_main_lock = None
     now = datetime.datetime.now(datetime.timezone.utc)
+    pr_state = await _prefetch_pr_states(entries, repo)
     plan = plan_sweep(
         entries,
         manifest,
         current_main_lock,
         now,
-        lambda number: fetch_pr_state(repo, number),
+        pr_state,
         forge_ci=forge_ci,
     )
     deleted: list[CacheEntry] = []
     failures: list[str] = []
     for entry in plan.delete[: max(max_deletes, 0)]:
-        failure = apply_prune([entry], repo)
+        failure = await apply_prune([entry], repo)
         if failure:
             failures.extend(failure)
         else:
@@ -1857,7 +1959,7 @@ def prune_over_budget(
     return OverBudgetPrune([e for e in entries if id(e) not in gone], deleted, failures)
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901
+async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--manifest",
@@ -1948,7 +2050,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             )
             return 1
         try:
-            live = normalize_entries(fetch_live_entries(args.repo))
+            live = normalize_entries(await fetch_live_entries(args.repo))
         except (
             OSError,
             subprocess.CalledProcessError,
@@ -1959,7 +2061,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
                 f"closed PR {args.delete_ref}: listing unavailable ({error}); skipped"
             )
             return 0
-        return delete_pr_ref(args.repo, args.delete_ref, live)
+        return await delete_pr_ref(args.repo, args.delete_ref, live)
 
     if args.prune and args.from_json is not None:
         print(
@@ -1979,7 +2081,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         entries = normalize_entries(listing.entries)
     else:
         try:
-            raw_entries = fetch_live_entries(args.repo)
+            raw_entries = await fetch_live_entries(args.repo)
         except (
             OSError,
             subprocess.CalledProcessError,
@@ -1992,7 +2094,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             print(f"check_cache_budget: skipped ({error})")
             return 0
         entries = normalize_entries(raw_entries)
-        usage_bytes = fetch_live_usage_bytes(args.repo)
+        usage_bytes = await fetch_live_usage_bytes(args.repo)
 
     try:
         manifest = load_manifest(args.manifest)
@@ -2017,7 +2119,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
 
     if args.prune:
         try:
-            current_main_lock = fetch_main_lock_hash(args.repo)
+            current_main_lock = await fetch_main_lock_hash(args.repo)
         except (
             OSError,
             subprocess.CalledProcessError,
@@ -2029,12 +2131,13 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             )
             current_main_lock = None
         now = datetime.datetime.now(datetime.timezone.utc)
+        pr_state = await _prefetch_pr_states(entries, args.repo)
         plan = plan_sweep(
             entries,
             manifest,
             current_main_lock,
             now,
-            lambda number: fetch_pr_state(args.repo, number),
+            pr_state,
             forge_ci=forge_ci,
         )
         candidates, deferred = plan.delete, plan.deferred
@@ -2064,7 +2167,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             for problem in effective_problems:
                 print(f"  still over budget: {problem}")
         if args.apply:
-            failures = apply_prune(candidates, args.repo)
+            failures = await apply_prune(candidates, args.repo)
             for failure in failures:
                 print(f"  failed to delete {failure}")
         print()
@@ -2077,7 +2180,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     # ownership or manifest-forecast finding fails the job; the only non-zero
     # exits above are the script being unable to run at all.
     if problems and args.prune_over_budget and not args.prune:
-        result = prune_over_budget(
+        result = await prune_over_budget(
             args.repo, manifest, entries, args.max_deletes, forge_ci=forge_ci
         )
         entries, deleted, failures = result.remaining, result.deleted, result.failures
@@ -2096,8 +2199,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         report_warnings([note] + [f"still over budget: {p}" for p in problems])
     else:
         report_warnings(problems)
-    mode = enforcement_mode(args.event_name, args.ref)
-    if mode == "pr":
+    if parse_budget_event(args.event_name) is _BudgetEvent.PULL_REQUEST:
         report_warnings(
             pr_owned_problems(manifest, entries, args.ref, forge_ci=forge_ci)
         )
@@ -2111,6 +2213,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         return 0
     print("check_cache_budget: repository Actions-cache usage is within budget.")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

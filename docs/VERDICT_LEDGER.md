@@ -1,5 +1,17 @@
 # Verdict ledger
 
+Soldr caches successful checks by default. A matching record lets Soldr
+skip execution. The compiler cache independently restores compilation outputs.
+
+Use `soldr test --stage tests --ci-profile` to compile and run the selected
+unit and integration tests together under Nextest. The explicit CI profile
+requires fresh test results, including on a warm checkout. The command needs
+no `SOLDR_VERDICTS` override. Local checks with the default profile remain
+eligible for result reuse.
+
+Nextest `--no-run` always goes through the build path. A record of a successful
+compile cannot supply the executables to a different target directory.
+
 `soldr cargo clippy`, `soldr cargo fmt --check`, `soldr dylint`,
 `soldr cargo test --doc`, `soldr cargo deny check bans licenses sources`,
 `soldr cargo machete` and any check a workspace declares skip themselves when

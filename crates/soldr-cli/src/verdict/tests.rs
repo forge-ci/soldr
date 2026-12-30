@@ -1181,52 +1181,8 @@ fn nextest_adapter_accounts_for_runner_settings_and_workspace_scripts() {
     assert_eq!(matched("nextest list --workspace"), None);
 }
 
-#[test]
-fn nextest_external_inputs_and_nonworkspace_runs_stay_ungated() {
-    for invocation in [
-        "nextest run -p member",
-        "nextest run -p member --lib",
-        "nextest run --workspace --archive-file /outside/tests.tar.zst",
-        "nextest run --workspace --lib --archive-file /outside/tests.tar.zst",
-        "nextest run --workspace --config-file /outside/nextest.toml",
-        "nextest run --workspace --tool-config-file tool:/outside/tool.toml",
-    ] {
-        assert_eq!(matched(invocation), None, "{invocation}");
-    }
-}
-
-#[test]
-fn nextest_unit_claims_pure_lib_runs_and_leaves_tests_guards_and_compile_to_nextest() {
-    for unit_invocation in [
-        "nextest run --workspace --lib",
-        "nextest run --all --lib",
-        "nextest run --no-fail-fast --workspace --lib --target x86_64-unknown-linux-gnu",
-        "nextest run --workspace --lib -E 'not test(slow)'",
-    ] {
-        assert_eq!(
-            matched(unit_invocation).as_deref(),
-            Some("nextest-unit"),
-            "{unit_invocation}"
-        );
-    }
-    for full_invocation in [
-        "nextest run --workspace",
-        "nextest run --all",
-        "nextest run --workspace --lib --tests",
-        "nextest run --workspace --test guards",
-        "nextest run --workspace --test integration",
-        "nextest run --workspace --lib --all-targets",
-        "nextest run --workspace --lib --bins",
-        "nextest run --no-run --workspace --lib",
-        "nextest run --workspace --lib --no-tests=fail",
-    ] {
-        assert_eq!(
-            matched(full_invocation).as_deref(),
-            Some("nextest"),
-            "{full_invocation}"
-        );
-    }
-}
+#[path = "nextest_tests.rs"]
+mod nextest_tests;
 
 #[test]
 fn workspace_override_preserves_nextest_unit_precedence() {

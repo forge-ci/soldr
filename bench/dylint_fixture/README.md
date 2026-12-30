@@ -37,7 +37,7 @@ the app/dep_user/macros crates never need to touch nightly.
 From this directory (or anywhere, cargo/soldr resolve the workspace root):
 
 ```bash
-soldr cargo dylint --all --workspace
+soldr lint rust --only dylint --check
 ```
 
 Or via the bench harness from the soldr repo root:

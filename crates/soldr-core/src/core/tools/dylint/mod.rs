@@ -1,20 +1,66 @@
 //! Typed `dylint-driver` and `cargo-dylint` operations.
 
-pub mod manifest;
+mod manifest;
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{ExitStatus, Output};
 use std::time::Duration;
 
-use crate::core::tools::async_transport::AsyncCommandPolicy;
+use crate::core::tools::async_transport::{AsyncCommandPolicy, CancellationToken};
 use crate::core::tools::cargo::{FeatureSelection, OfflinePolicy, PackageScope, TargetFilter};
 use crate::core::tools::{ToolManifest as _, ToolchainHomePolicy};
-use crate::core::SoldrError;
+use crate::core::{EnvKey, SoldrError};
+
+/// Validated runtime loader search-path entry (`PATH`, `LD_LIBRARY_PATH`, or
+/// `DYLD_LIBRARY_PATH`) applied by [`DylintDriver`] before spawning
+/// `dylint-driver` (`soldr#5729`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DylintDriverRuntimeEnv {
+    key: EnvKey,
+    value: OsString,
+}
+
+impl DylintDriverRuntimeEnv {
+    /// Prepend `directories` ahead of any existing process value of `key`,
+    /// returning a validated environment entry ready for `DylintDriverOptions`.
+    pub fn prepend_paths(key: EnvKey, directories: &[&Path]) -> Result<Self, SoldrError> {
+        let existing = key.get_os();
+        let existing_dirs = existing
+            .as_deref()
+            .map(std::env::split_paths)
+            .into_iter()
+            .flatten();
+        let joined_entries: Vec<OsString> = directories
+            .iter()
+            .map(|dir| dir.as_os_str().to_os_string())
+            .chain(existing_dirs.map(PathBuf::into_os_string))
+            .collect();
+        let joined =
+            std::env::join_paths(joined_entries.iter().map(Path::new)).map_err(|error| {
+                SoldrError::InvalidConfiguration {
+                    message: format!("failed to construct Dylint {}: {error}", key.name()),
+                }
+            })?;
+        Ok(Self { key, value: joined })
+    }
+
+    #[must_use]
+    pub const fn key(&self) -> EnvKey {
+        self.key
+    }
+
+    #[must_use]
+    pub fn value(&self) -> &OsStr {
+        &self.value
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct DylintDriverOptions<'a> {
     pub executable: &'a Path,
     pub deadline: Duration,
+    pub runtime_env: Option<&'a DylintDriverRuntimeEnv>,
 }
 
 impl<'a> DylintDriverOptions<'a> {
@@ -22,6 +68,7 @@ impl<'a> DylintDriverOptions<'a> {
         Self {
             executable,
             deadline: crate::platform::wait::PROBE,
+            runtime_env: None,
         }
     }
 }
@@ -101,10 +148,20 @@ pub struct DylintListRequest<'a> {
     pub lib_paths: &'a [PathBuf],
 }
 
+/// Typed probe invocations for validating a PATH-supplied `cargo-dylint` binary
+/// (`soldr#5012`, `soldr#5716`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CargoDylintProbe {
+    DylintVersion,
+    BareVersion,
+    Help,
+}
+
 #[derive(Clone, Debug)]
 pub enum CargoDylintRequest<'a> {
     Run(DylintRunRequest<'a>),
     List(DylintListRequest<'a>),
+    Probe(CargoDylintProbe),
 }
 
 #[derive(Debug)]
@@ -134,27 +191,35 @@ impl std::error::Error for DylintError {}
 
 pub struct DylintDriver<'a> {
     manifest: manifest::DriverManifest<'a>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<'a> DylintDriver<'a> {
     pub fn new(executable: &'a Path) -> Self {
         Self {
             manifest: manifest::DriverManifest::new(DylintDriverOptions::new(executable)),
+            cancellation: None,
         }
     }
 
     pub fn with_options(options: DylintDriverOptions<'a>) -> Self {
         Self {
             manifest: manifest::DriverManifest::new(options),
+            cancellation: None,
         }
     }
 
-    pub fn render_version_probe(&self) -> Command {
-        self.manifest.render(DriverRequest::Version)
+    #[must_use]
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
     }
 
     pub async fn probe_version(&self) -> Result<DylintDriverBanner, DylintError> {
-        let policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        let mut policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        if let Some(token) = &self.cancellation {
+            policy = policy.with_cancellation(token.clone());
+        }
         let out =
             crate::core::tools::execute_async(&self.manifest, DriverRequest::Version, &policy)
                 .await
@@ -173,6 +238,7 @@ impl<'a> DylintDriver<'a> {
 
 pub struct CargoDylint<'a> {
     manifest: manifest::CargoDylintManifest<'a>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<'a> CargoDylint<'a> {
@@ -186,16 +252,56 @@ impl<'a> CargoDylint<'a> {
     pub fn with_options(options: CargoDylintOptions<'a>) -> Self {
         Self {
             manifest: manifest::CargoDylintManifest::new(options),
+            cancellation: None,
         }
     }
 
-    pub fn render_request(&self, request: CargoDylintRequest<'_>) -> Command {
-        self.manifest.render(request)
+    #[must_use]
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
     }
-}
 
-pub fn render_driver_version_probe(executable: &Path) -> Command {
-    manifest::render_driver_version_probe(executable)
+    fn policy(&self) -> AsyncCommandPolicy {
+        let mut policy = AsyncCommandPolicy::new(self.manifest.deadline());
+        if let Some(token) = &self.cancellation {
+            policy = policy.with_cancellation(token.clone());
+        }
+        policy
+    }
+
+    pub async fn probe(
+        &self,
+        probe: CargoDylintProbe,
+        context: &str,
+        stderr: &mut Vec<u8>,
+    ) -> Result<Output, SoldrError> {
+        crate::core::tool_output::capture_small_tool_with_sinks_async(
+            self.manifest.render(CargoDylintRequest::Probe(probe)),
+            context,
+            Some(self.manifest.deadline()),
+            crate::core::tool_output::ToolSinks::process(stderr),
+        )
+        .await
+    }
+
+    pub async fn run(&self, request: DylintRunRequest<'_>) -> Result<Output, DylintError> {
+        let policy = self.policy();
+        crate::core::tools::execute_async(&self.manifest, CargoDylintRequest::Run(request), &policy)
+            .await
+            .map_err(DylintError::Run)
+    }
+
+    pub async fn list(&self, request: DylintListRequest<'_>) -> Result<Output, DylintError> {
+        let policy = self.policy();
+        crate::core::tools::execute_async(
+            &self.manifest,
+            CargoDylintRequest::List(request),
+            &policy,
+        )
+        .await
+        .map_err(DylintError::Run)
+    }
 }
 
 #[cfg(test)]
@@ -213,7 +319,17 @@ mod tests {
                 "",
                 0,
             );
-            let banner = DylintDriver::new(&ok).probe_version().await.unwrap();
+            let runtime_env =
+                DylintDriverRuntimeEnv::prepend_paths(EnvKey::LdLibraryPath, &[dir.path()])
+                    .expect("runtime env");
+            let banner = DylintDriver::with_options(DylintDriverOptions {
+                executable: &ok,
+                deadline: Duration::from_secs(5),
+                runtime_env: Some(&runtime_env),
+            })
+            .probe_version()
+            .await
+            .unwrap();
             assert_eq!(banner.version_line, "dylint-driver 6.6.0");
 
             let fail = crate::core::tool_output::write_fake_tool(
@@ -233,6 +349,68 @@ mod tests {
                     panic!("expected Exit, got {other:?}")
                 }
             }
+
+            let token = CancellationToken::new();
+            token.cancel();
+            let cancelled = DylintDriver::new(&ok)
+                .with_cancellation(token)
+                .probe_version()
+                .await
+                .unwrap_err();
+            assert!(matches!(cancelled, DylintError::Run(_)));
+        });
+    }
+
+    #[test]
+    fn driver_probe_applies_runtime_env_and_enforces_bounded_deadline() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+
+        crate::core::tools::block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let echo_env = dir.path().join("fake-dylint-env");
+            std::fs::write(
+                &echo_env,
+                "#!/bin/sh\necho \"dylint-driver 6.6.0 $LD_LIBRARY_PATH\"\n",
+            )
+            .unwrap();
+            crate::platform::fs::permissions::make_executable(&echo_env).unwrap();
+            let sentinel = dir.path().join("sentinel-lib-dir");
+            let runtime_env =
+                DylintDriverRuntimeEnv::prepend_paths(EnvKey::LdLibraryPath, &[sentinel.as_path()])
+                    .unwrap();
+            let banner = DylintDriver::with_options(DylintDriverOptions {
+                executable: &echo_env,
+                deadline: Duration::from_secs(5),
+                runtime_env: Some(&runtime_env),
+            })
+            .probe_version()
+            .await
+            .unwrap();
+            assert!(
+                banner
+                    .version_line
+                    .contains(&sentinel.display().to_string()),
+                "expected runtime env in probe output: {:?}",
+                banner.version_line
+            );
+
+            let slow = dir.path().join("fake-dylint-slow");
+            std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+            crate::platform::fs::permissions::make_executable(&slow).unwrap();
+            let err = DylintDriver::with_options(DylintDriverOptions {
+                executable: &slow,
+                deadline: Duration::from_millis(120),
+                runtime_env: None,
+            })
+            .probe_version()
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, DylintError::Run(SoldrError::CommandWait { .. })),
+                "expected bounded timeout Run error, got {err:?}"
+            );
         });
     }
 }

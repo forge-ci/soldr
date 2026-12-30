@@ -51,20 +51,9 @@ impl Context {
         }
         let cargo = crate::binaries::resolve_toolchain_binary("cargo")
             .map_err(|err| format!("cannot resolve cargo: {err}"))?;
-        let mut command = metadata_command(&cargo, args, cwd);
-        let output = crate::core::command_output_with_timeout_duration(
-            &mut command,
-            "verdict cargo metadata",
-            std::time::Duration::from_secs(60),
-        )
-        .map_err(|err| err.to_string())?;
-        if !output.status.success() {
-            return Err("cargo metadata failed".into());
-        }
-        let members = super::crates::parse_metadata(
-            &String::from_utf8_lossy(&output.stdout),
-            &self.snapshot.root,
-        )?;
+        let stdout = run_metadata_probe(&cargo, args, cwd).map_err(|err| err.to_string())?;
+        let members =
+            super::crates::parse_metadata(&String::from_utf8_lossy(&stdout), &self.snapshot.root)?;
         key::derive_crates(
             &KeyRequest {
                 profile,
@@ -112,31 +101,53 @@ impl Context {
     }
 }
 
-pub(super) fn metadata_command(cargo: &Path, args: &[String], cwd: &Path) -> std::process::Command {
-    let selector = super::crates::metadata_selector(args);
-    let manifest_path = selector.windows(2).find_map(|pair| {
-        (pair[0] == "--manifest-path").then(|| crate::core::NormalizedPath::new(&pair[1]))
-    });
-    let mut command =
+pub(super) fn run_metadata_probe(
+    cargo: &Path,
+    args: &[String],
+    cwd: &Path,
+) -> Result<Vec<u8>, crate::core::SoldrError> {
+    let (request, overlay) = metadata_probe_spec(cargo, args, cwd);
+    let timeout = std::time::Duration::from_secs(60);
+    let client =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
             env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
                 scrub_rustflags: true,
             },
             working_dir: Some(cwd),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
             ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest {
-                no_deps: true,
-                offline: crate::core::tools::cargo::OfflinePolicy::Offline,
-                manifest_path,
-                ..crate::core::tools::cargo::MetadataRequest::default()
-            },
-        ));
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, cwd);
-    command
+        });
+    crate::cli_runtime::drive_sync_tool(
+        client.metadata_raw(request),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|err| crate::cli_runtime::wait_err("cargo metadata", err))?
+    .map_err(|err| crate::cli_runtime::cargo_err("cargo metadata", err))
+}
+
+fn metadata_probe_spec(
+    cargo: &Path,
+    args: &[String],
+    cwd: &Path,
+) -> (
+    crate::core::tools::cargo::MetadataRequest,
+    crate::core::tools::ToolEnvOverlay,
+) {
+    let selector = super::crates::metadata_selector(args);
+    let manifest_path = selector.windows(2).find_map(|pair| {
+        (pair[0] == "--manifest-path").then(|| crate::core::NormalizedPath::new(&pair[1]))
+    });
+    let request = crate::core::tools::cargo::MetadataRequest {
+        no_deps: true,
+        offline: crate::core::tools::cargo::OfflinePolicy::Offline,
+        manifest_path,
+        ..crate::core::tools::cargo::MetadataRequest::default()
+    };
+    let mut overlay = crate::binaries::resolved_toolchain_home_env(cargo, Some(cwd));
+    crate::toolchain_dir_name::carry_toolchain_into_env(&mut overlay, cwd);
+    (request, overlay)
 }
 
 #[cfg(test)]
@@ -144,25 +155,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metadata_command_scrubs_porcelain_rustflags_and_wrapper_mirror() {
-        let cmd = metadata_command(Path::new("cargo"), &["check".to_string()], Path::new("."));
-        let envs: std::collections::HashMap<_, _> = cmd
-            .get_envs()
-            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+    fn metadata_probe_spec_renders_no_deps_offline_manifest() {
+        let (request, _overlay) = metadata_probe_spec(
+            Path::new("cargo"),
+            &[
+                "check".to_string(),
+                "--manifest-path".to_string(),
+                "sub/Cargo.toml".to_string(),
+            ],
+            Path::new("."),
+        );
+        let args: Vec<String> = crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Metadata(request))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        for key in [
-            "SOLDR_PORCELAIN",
-            "RUSTC_WRAPPER",
-            "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTFLAGS",
-        ] {
-            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None));
-        }
         assert_eq!(
-            envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
-            Some(&Some(std::ffi::OsString::from("disabled")))
+            args,
+            vec![
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--manifest-path",
+                "sub/Cargo.toml",
+            ]
         );
     }
 }

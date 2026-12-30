@@ -1,6 +1,6 @@
-//! soldr#4340: plain `soldr lint` runs the CI policy scan (the attestation
-//! entry point), and the deprecated `soldr lint ci` warns once on stderr and
-//! forwards to the same scan with an unchanged report and exit code.
+//! soldr#4340 / soldr#5885: plain `soldr lint` automatically runs both the
+//! built-in CI policy scan and the repository's `ci.toml`-pinned `ci-lint`
+//! check, while `soldr lint ci` is retired with a migration error.
 
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
@@ -11,6 +11,7 @@ use std::process::{Command, Output};
 fn fixture(violating: bool) -> kernal_api::fs::TemporaryDirectory {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
     std::fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = ['crates/*']\n\
@@ -43,12 +44,38 @@ fn soldr(root: &Path, args: &[&str]) -> Output {
             root.join(".soldr-cache"),
         )
         .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoNetOffline)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrAttestOffline)
         .output()
         .expect("run soldr")
 }
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn write_fake_uvx(tools: &Path, log: &Path, exit_code: i32, message: &str) {
+    std::fs::create_dir_all(tools).expect("create fake tools dir");
+    let uvx = common::fake_script_path(tools, "uvx");
+    let script = if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        format!(
+            "@echo off\r\necho %*>>\"{}\"\r\necho {} 1>&2\r\nexit /b {}\r\n",
+            log.display(),
+            message,
+            exit_code
+        )
+    } else {
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' '{}' >&2\nexit {}\n",
+            log.display(),
+            message,
+            exit_code
+        )
+    };
+    common::write_fake_script(&uvx, &script);
 }
 
 #[test]
@@ -62,49 +89,41 @@ fn plain_soldr_lint_fails_on_a_ci_policy_violation_before_compiling() {
 }
 
 #[test]
-fn plain_soldr_lint_ci_format_json_is_the_lint_ci_report() {
+fn plain_soldr_lint_ci_format_json_matches_ci_only_report() {
     let dir = fixture(true);
     let new = soldr(dir.path(), &["lint", "--ci-format", "json"]);
-    let old = soldr(dir.path(), &["lint", "ci", "--format", "json"]);
+    let ci_only = soldr(dir.path(), &["lint", "--ci-only", "--ci-format", "json"]);
     assert_eq!(new.status.code(), Some(1));
-    assert_eq!(old.status.code(), Some(1));
+    assert_eq!(ci_only.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&new.stdout).unwrap();
     assert_eq!(report["ok"], serde_json::Value::Bool(false));
-    assert_eq!(text(&new.stdout), text(&old.stdout));
+    assert_eq!(text(&new.stdout), text(&ci_only.stdout));
 }
 
 #[test]
-fn deprecated_lint_ci_warns_once_and_keeps_its_report_and_exit_code() {
-    for (violating, code) in [(false, 0), (true, 1)] {
-        let dir = fixture(violating);
-        let output = soldr(dir.path(), &["lint", "ci", "--format", "json"]);
+fn retired_lint_ci_fails_loudly_with_migration_hint() {
+    for args in [&["lint", "ci"][..], &["lint", "ci", "--format", "json"][..]] {
+        let dir = fixture(false);
+        let output = soldr(dir.path(), args);
         let stderr = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
-        let warnings: Vec<&str> = stderr
-            .lines()
-            .filter(|line| line.contains("`soldr lint ci` is deprecated"))
-            .collect();
-        assert_eq!(warnings.len(), 1, "{stderr}");
-        assert!(
-            warnings[0].contains("use `soldr lint --ci-format json`"),
-            "{stderr}"
-        );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["ok"], serde_json::Value::Bool(!violating));
+        assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+        assert!(stderr.contains("retired"), "stderr: {stderr}");
+        assert!(stderr.contains("soldr lint"), "stderr: {stderr}");
+        assert!(stderr.contains("--only ci"), "stderr: {stderr}");
     }
 }
 
-/// soldr#4347: `soldr lint --ci-only` is the scan alone -- the `lint ci`
-/// report and exit code, no deprecation notice, and no cargo step.
+/// soldr#4347: `soldr lint --ci-only` is the built-in scan alone -- no cargo
+/// step and no external network call.
 #[test]
-fn ci_only_runs_the_scan_alone_with_the_lint_ci_report() {
+fn ci_only_runs_the_scan_alone_with_json_report() {
     for (violating, code) in [(false, 0), (true, 1)] {
         let dir = fixture(violating);
-        let new = soldr(dir.path(), &["lint", "--ci-only", "--ci-format", "json"]);
-        let old = soldr(dir.path(), &["lint", "ci", "--format", "json"]);
-        let stderr = text(&new.stderr);
-        assert_eq!(new.status.code(), Some(code), "stderr: {stderr}");
-        assert_eq!(text(&new.stdout), text(&old.stdout));
+        let output = soldr(dir.path(), &["lint", "--ci-only", "--ci-format", "json"]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], serde_json::Value::Bool(!violating));
         assert!(!stderr.contains("deprecated"), "{stderr}");
         assert!(!dir.path().join("target").exists(), "a cargo step ran");
     }
@@ -118,6 +137,134 @@ fn ci_only_rejects_cargo_scope() {
     assert!(text(&output.stderr).contains("--ci-only"));
 }
 
+/// soldr#5885 (RED -> GREEN): plain `soldr lint` in a repo with `ci.toml`
+/// automatically runs the `ci.toml`-pinned `ci-lint` check and fails on a
+/// workflow/policy violation without any separate `soldr lint ci` or
+/// `soldr lint gate` invocation; `--only ci`, `--skip ci`, and
+/// `--ci-only` control stage selection cleanly.
+#[test]
+fn plain_soldr_lint_automatically_runs_ci_toml_pinned_ci_lint_and_respects_filters() {
+    let dir = fixture(false);
+    let pin = "forge-ci/ci.yml@0123456789abcdef0123456789abcdef01234567";
+    std::fs::write(
+        dir.path().join("ci.toml"),
+        format!("schema = 3\nlinter = \"{pin}\"\n"),
+    )
+    .unwrap();
+    let tools = dir.path().join("tools");
+    let uvx_log = dir.path().join("uvx.log");
+    write_fake_uvx(
+        &tools,
+        &uvx_log,
+        1,
+        "[GEN-039] VIOLATION .github/workflows/ci.yml",
+    );
+
+    // Plain `soldr lint` runs `ci-lint precheck --local --repo .` and fails before compiling.
+    let output = Command::new(common::soldr_bin())
+        .args(["--no-cache", "lint", "--check"])
+        .current_dir(dir.path())
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            dir.path().join(".soldr-cache"),
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            common::prepend_to_path(&tools),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoNetOffline)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrAttestOffline)
+        .output()
+        .expect("run plain soldr lint");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("[GEN-039] VIOLATION"), "stderr: {stderr}");
+    assert!(
+        !dir.path().join("target").exists(),
+        "ci-lint failure must fail fast before compiling"
+    );
+    let logged = std::fs::read_to_string(&uvx_log).expect("uvx invocation log");
+    assert!(
+        logged.contains(&format!(
+            "--from git+https://github.com/{pin} --with pyyaml ci-lint precheck --local --repo ."
+        )),
+        "unexpected uvx args: {logged}"
+    );
+
+    // `soldr lint --only ci` with passing `ci-lint` and `local-gate.toml` runs `local-gate lint`.
+    std::fs::write(dir.path().join("local-gate.toml"), "[gate]\n").unwrap();
+    let gate_log = dir.path().join("uvx-gate.log");
+    write_fake_uvx(&tools, &gate_log, 0, "local-gate lint: 0 violation(s)");
+    let only_ci = Command::new(common::soldr_bin())
+        .args(["--no-cache", "lint", "--only", "ci"])
+        .current_dir(dir.path())
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            dir.path().join(".soldr-cache"),
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            common::prepend_to_path(&tools),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoNetOffline)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrAttestOffline)
+        .output()
+        .expect("run soldr lint --only ci");
+    assert_eq!(
+        only_ci.status.code(),
+        Some(0),
+        "stderr: {}",
+        text(&only_ci.stderr)
+    );
+    let gate_logged = std::fs::read_to_string(&gate_log).expect("uvx gate log");
+    assert!(
+        gate_logged.contains(&format!(
+            "--from git+https://github.com/{pin} --with pyyaml ci-lint local-gate lint --repo ."
+        )),
+        "unexpected uvx local-gate args: {gate_logged}"
+    );
+    assert!(
+        !dir.path().join("target").exists(),
+        "--only ci must never compile Cargo targets"
+    );
+}
+
+#[test]
+fn ci_only_skips_the_external_linter_even_with_a_pin() {
+    let dir = fixture(false);
+    let tools = dir.path().join("tools");
+    std::fs::write(
+        dir.path().join("ci.toml"),
+        "linter = 'forge-ci/ci.yml@0123456789abcdef0123456789abcdef01234567'\n",
+    )
+    .unwrap();
+    let skip_log = dir.path().join("uvx-skip.log");
+    write_fake_uvx(&tools, &skip_log, 1, "should not run");
+    let skipped = Command::new(common::soldr_bin())
+        .args(["--no-cache", "lint", "--ci-only"])
+        .current_dir(dir.path())
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            dir.path().join(".soldr-cache"),
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            common::prepend_to_path(&tools),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .output()
+        .expect("run soldr lint --ci-only");
+    assert_eq!(
+        skipped.status.code(),
+        Some(0),
+        "stderr: {}",
+        text(&skipped.stderr)
+    );
+    assert!(!skip_log.exists(), "--ci-only must not invoke uvx");
+}
+
 /// soldr#4347: `soldr lint gate --dry-run` resolves the ci.yml pin from
 /// `ci.toml`, and the compiled-in default when ci.toml has none.
 #[test]
@@ -128,18 +275,21 @@ fn lint_gate_dry_run_resolves_the_ci_toml_pin_then_the_default() {
         "schema = 3\nlinter  = \"zackees/ci.yml@0123456789abcdef0123456789abcdef01234567\"\n",
     )
     .unwrap();
-    let output = soldr(dir.path(), &["lint", "gate", "--dry-run", "--lane", "x"]);
+    let output = soldr(
+        dir.path(),
+        &["lint", "gate", "--dry-run", "verify", "--trust"],
+    );
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert!(
         stdout.contains(
-            "uvx --with pyyaml --from git+https://github.com/zackees/ci.yml@0123456789abcdef0123456789abcdef01234567 ci-lint local-gate run --lane x"
+            "uvx --with pyyaml --from git+https://github.com/zackees/ci.yml@0123456789abcdef0123456789abcdef01234567 ci-lint local-gate verify --trust"
         ),
         "{stdout}"
     );
 
     std::fs::write(dir.path().join("ci.toml"), "schema = 3\n").unwrap();
-    let output = soldr(dir.path(), &["lint", "gate", "--dry-run"]);
+    let output = soldr(dir.path(), &["lint", "gate", "--dry-run", "lanes"]);
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
@@ -151,17 +301,33 @@ fn lint_gate_dry_run_resolves_the_ci_toml_pin_then_the_default() {
 }
 
 #[test]
+fn lint_gate_rejects_explicit_and_implicit_runs() {
+    let dir = fixture(false);
+    for args in [
+        &["lint", "gate", "--dry-run"][..],
+        &["lint", "gate", "--dry-run", "--lane", "x"][..],
+        &["lint", "gate", "--dry-run", "run", "--no-stamp"][..],
+        &["lint", "gate", "local-gate", "run"][..],
+        &["lint", "gate", "lint"][..],
+    ] {
+        let output = soldr(dir.path(), args);
+        assert!(!output.status.success());
+        assert!(text(&output.stderr).contains("use `soldr lint`"));
+    }
+}
+
+#[test]
 fn lint_gate_forwards_an_explicit_subcommand_once() {
     let dir = fixture(false);
     for args in [
-        &["lint", "gate", "--dry-run", "run", "--no-stamp"][..],
+        &["lint", "gate", "--dry-run", "verify", "--trust"][..],
         &["lint", "gate", "--dry-run", "local-gate", "check-push"][..],
     ] {
         let output = soldr(dir.path(), args);
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         let stdout = text(&output.stdout);
-        let expected = if args[3] == "run" {
-            "ci-lint local-gate run --no-stamp"
+        let expected = if args[3] == "verify" {
+            "ci-lint local-gate verify --trust"
         } else {
             "ci-lint local-gate check-push"
         };

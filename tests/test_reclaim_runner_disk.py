@@ -6,8 +6,22 @@ import sys
 from pathlib import Path
 from unittest import mock
 
-from soldr import _env
-from soldr._env import EnvKey
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402
+    AsyncBinaryHostClient,
+    AsyncCommandOutcome,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+
+from soldr import _env  # noqa: E402
+from soldr._env import EnvKey  # noqa: E402
 
 _PATH = Path(__file__).resolve().parents[1] / "ci" / "reclaim_runner_disk.py"
 _SPEC = importlib.util.spec_from_file_location("reclaim_runner_disk", _PATH)
@@ -38,12 +52,31 @@ def _run(tmp_path, free_after_gib):
         "RUNNER_ENVIRONMENT": "github-hosted",
         "PATH": _env.get(EnvKey.PATH, os.defpath),
     }
+
+    async def fake_transport(_plan):
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=0,
+            stdout=b"1.0G\t/usr/share\n",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
+
     with (
         mock.patch.dict(reclaim.os.environ, env, clear=True),
         mock.patch.object(reclaim.sys, "platform", "linux"),
         mock.patch.object(reclaim.shutil, "disk_usage", return_value=usage),
         mock.patch.object(reclaim, "remove_dir") as rm,
-        mock.patch.object(reclaim.subprocess, "run"),
+        mock.patch.object(
+            reclaim,
+            "_make_binary_host_client",
+            return_value=AsyncBinaryHostClient(transport=fake_transport),
+        ),
     ):
         code = reclaim.main(["--volume", str(tmp_path), "--require-gib", "20"])
     return code, rm

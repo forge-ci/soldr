@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from pathlib import Path, PurePosixPath
@@ -47,10 +48,10 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitOptions,
     DiffFilter,
     DiffRevision,
-    GitClient,
-    GitOptions,
     OptionalLocks,
     Revision,
 )
@@ -133,7 +134,9 @@ def decide_wheel_lane(
     return Decision(False, "no wheel-relevant path changed")
 
 
-def _pull_request_paths(event: "dict[str, object]") -> "list[str]":
+async def _pull_request_paths(event: object) -> "list[str]":
+    if not isinstance(event, dict):
+        return []
     pull_request = event.get("pull_request")
     if not isinstance(pull_request, dict):
         return []
@@ -146,7 +149,9 @@ def _pull_request_paths(event: "dict[str, object]") -> "list[str]":
     if not isinstance(base_sha, str) or not isinstance(head_sha, str):
         return []
     return list(
-        GitClient(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)).diff_paths(
+        await AsyncGitClient(
+            Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        ).diff_paths(
             Revision(base_sha),
             DiffRevision(Revision(head_sha)),
             triple_dot=True,
@@ -169,7 +174,7 @@ def main() -> int:
     if args.event_path and Path(args.event_path).is_file():
         event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     paths = (
-        _pull_request_paths(event)
+        asyncio.run(_pull_request_paths(event))
         if args.event_name == "pull_request" and not args.full
         else []
     )

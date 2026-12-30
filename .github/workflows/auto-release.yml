@@ -116,6 +116,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             Cargo.toml
             package.json
@@ -214,6 +215,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -314,6 +316,7 @@ jobs:
         continue-on-error: ${{ matrix.setup_target != '' }}
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           enable: true
@@ -849,6 +852,7 @@ jobs:
       - name: Install pinned Soldr and Rust toolchain
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           enable: true
           toolchain: 1.100.1
@@ -1276,6 +1280,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -1777,6 +1782,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             Cargo.toml
           sparse-checkout-cone-mode: false
@@ -1833,6 +1839,7 @@ jobs:
         if: ${{ !matrix.shared_cache }}
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           enable: true
           toolchain: 1.100.1
@@ -1852,6 +1859,7 @@ jobs:
         if: ${{ matrix.shared_cache }}
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           cook-delta: false
           toolchain: 1.100.1
           cache: false

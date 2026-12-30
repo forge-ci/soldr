@@ -848,6 +848,10 @@ suites run formatting, Clippy, and Dylint with one canonical workspace scope:
 ```bash
 soldr lint
 soldr lint rust --package soldr-cli
+soldr lint --skip-python --check
+soldr lint --skip-rust --check
+soldr lint --just-python --check
+soldr lint --just-rust --check --cross-dylint
 soldr lint deps
 soldr lint --ci-format json
 soldr lint all
@@ -856,6 +860,11 @@ soldr lint --target win-x64 --target mac-arm64
 soldr lint --host-only
 soldr lint --check
 ```
+
+`--just-python` and `--just-rust` select the same suites as `soldr lint python`
+and `soldr lint rust`, respectively. Use one selector per invocation. The
+repeatable `--only <check>` filter still selects checks within that suite.
+Plain `soldr lint` keeps the repository's full configured scope.
 
 Outside CI, the `rust` and `all` suites reformat in place before the fmt check
 and list the rewritten files (`autofixed` in the porcelain JSON), so a
@@ -1259,37 +1268,49 @@ pressure, then exits `75` (`EX_TEMPFAIL`). ci-test lists every such test after
 Nextest exits. Windows does not run the wrapper: Nextest puts each Windows test
 in its own Job Object, and no per-test memory ceiling is applied there.
 
-### `soldr lint ci`
+### Ruff version for Python projects
 
-> **Deprecated (soldr#4340); may be removed.** Use plain `soldr lint`, which
-> runs this scan first and is what attestation proves. `soldr lint ci` still
-> works, with the same report and exit code, and prints one stderr warning
-> naming the replacement (`soldr lint ci --format json` -> `soldr lint
-> --ci-format json`). For the scan alone (no rustfmt, Clippy or Dylint), use
-> `soldr lint --ci-only [--ci-format json|human]` (soldr#4347).
+Set `[tool.soldr.lint.ruff]` with `version = "0.17.8"` in `pyproject.toml`
+when a repository uses rules newer than the default Ruff release. This exact
+version takes precedence over the Cargo workspace pin in both `soldr lint`
+and the Python attestation plan.
+
+### `soldr lint` CI Policy Checks (`soldr lint ci` retired)
+
+> **Retired (soldr#5885):** `soldr lint ci` has been retired and fails loudly
+> with a migration hint. Plain `soldr lint` automatically runs both the built-in
+> CI/build-surface policy scan (`lint_ci`) and, when workflows or `ci.toml` exist, the repository's pinned `ci-lint` policy scan (`ci-lint
+> local-gate lint --repo .` when a local gate is declared, or `ci-lint precheck
+> --local --repo .` otherwise) before compiling.
+>
+> - Filter CI stages with `--only ci` / `--skip ci` (or `--only ci-lint` /
+>   `--skip ci-lint`).
+> - Repositories with workflows or `ci.toml` but no pin use the compiled-in default.
+> - Use `soldr lint --ci-only [--ci-format json|human]` for the offline built-in
+>   policy scan alone (no cargo step, no network; soldr#4347).
 
 ### `soldr lint gate`
 
-`soldr lint gate [command] [args...]` runs the pinned zackees/ci.yml local
-gate and forwards its arguments, stdio and exit code. With no command, it
-defaults to `run`. Use `soldr lint gate lint` to check the gate configuration.
-The pin comes from the nearest `ci.toml`'s `linter` key, with a compiled-in
-default when no pin is declared. `--dry-run` prints the resolved command
-(soldr#4347).
+`soldr lint gate [command] [args...]` runs the pinned `forge-ci/ci.yml` local
+gate subcommand and forwards its arguments, stdio and exit code (e.g.
+`soldr lint gate lanes`, `soldr lint gate verify`). For routine local linting,
+plain `soldr lint` already includes both built-in CI policy checks and
+`ci.toml`-pinned `ci-lint` checks automatically (soldr#5885).
 
 Statically validate the repository's executable CI/build surfaces against
-Soldr's build policies (soldr#2038). This suite is a **pure filesystem scan**:
-it requires no `Cargo.toml`, no Rust toolchain, and never starts the compiler
-cache, so it runs in any repository — including non-Rust ones.
+Soldr's build policies (soldr#2038). The built-in scan is a **pure filesystem
+scan**: it requires no `Cargo.toml`, no Rust toolchain, and never starts the
+compiler cache, so it runs in any repository — including non-Rust ones.
 
 ```bash
-soldr lint ci                 # human-readable diagnostics (default)
-soldr lint ci --format json   # stable machine-readable report
+soldr lint --only ci                # built-in CI scan + ci.toml-pinned ci-lint
+soldr lint --ci-only                # built-in CI policy scan only (human-readable)
+soldr lint --ci-only --ci-format json   # stable machine-readable report
 ```
 
-`ci` accepts only `--format json|human`; it does not take Cargo scope flags.
-It exits `0` when there are no error-severity findings (warnings alone still
-exit `0`) and non-zero when any error-severity finding remains after
+`--ci-only` accepts only `--ci-format json|human`; it does not take Cargo scope
+flags. It exits `0` when there are no error-severity findings (warnings alone
+still exit `0`) and non-zero when any error-severity finding remains after
 suppressions.
 
 **Scanned surfaces:** `.github/workflows/**/*.yml|yaml`,

@@ -460,6 +460,26 @@ fn path_dylint_matches_pin(binary: &Path, pinned: &str) -> bool {
     path_dylint_matches_pin_with_stderr(binary, pinned, &mut stderr)
 }
 
+fn run_dylint_probe(
+    binary: &Path,
+    probe: crate::core::tools::dylint::CargoDylintProbe,
+    label: &str,
+    stderr: &mut Vec<u8>,
+) -> Result<std::process::Output, SoldrError> {
+    use crate::core::tools::dylint::{CargoDylint, CargoDylintExecutable, CargoDylintOptions};
+    let client = CargoDylint::with_options(CargoDylintOptions {
+        executable: CargoDylintExecutable::Path(binary),
+        deadline: Duration::from_secs(2),
+        ..CargoDylintOptions::default()
+    });
+    let context = format!("cargo-dylint {label}");
+    crate::cli_runtime::drive_sync_local(
+        client.probe(probe, &context, stderr),
+        Duration::from_secs(3),
+    )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+}
+
 fn path_dylint_matches_pin_with_stderr(
     binary: &Path,
     pinned: &str,
@@ -473,22 +493,18 @@ fn path_dylint_matches_pin_with_stderr(
     // every spelling fails.
     let mut reported = None;
     let mut buffered_stderr = Vec::new();
-    for args in [&["dylint", "--version"][..], &["--version"][..]] {
-        let Ok(passthrough) = crate::core::tools::passthrough::PassthroughCommand::from_program(
-            crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-            binary,
-        ) else {
-            break;
-        };
-        let mut command =
-            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, args);
+    for (probe, label) in [
+        (
+            crate::core::tools::dylint::CargoDylintProbe::DylintVersion,
+            "dylint --version",
+        ),
+        (
+            crate::core::tools::dylint::CargoDylintProbe::BareVersion,
+            "--version",
+        ),
+    ] {
         let mut attempt_stderr = Vec::new();
-        let outcome = crate::core::tool_output::capture_small_tool_with_sinks(
-            &mut command,
-            &format!("cargo-dylint {}", args.join(" ")),
-            Some(Duration::from_secs(2)),
-            crate::core::tool_output::ToolSinks::process(&mut attempt_stderr),
-        );
+        let outcome = run_dylint_probe(binary, probe, label, &mut attempt_stderr);
         if let Some(version) = outcome
             .ok()
             .filter(|output| output.status.success())
@@ -540,32 +556,16 @@ fn validate_dylint_path_binary_with_stderr(
     if component == "dylint-link" {
         return validate_dylint_link_path_binary_with_stderr(binary, version, &host, stderr);
     }
-    let probes: &[&[&str]] = if component == "cargo-dylint" {
-        &[&["dylint", "--version"], &["--version"], &["--help"]]
-    } else {
-        &[&["--version"], &["--help"]]
-    };
     let mut failures = Vec::new();
     let mut buffered_stderr = Vec::new();
-    let passthrough = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::CargoFrontDoor,
-        binary,
-    )?;
-    for args in probes {
-        let mut command =
-            passthrough.render_str_slices(crate::core::ChildEnvPolicy::Probe, args);
-        let label = args.join(" ");
+    use crate::core::tools::dylint::CargoDylintProbe;
+    for (probe, label) in [
+        (CargoDylintProbe::DylintVersion, "dylint --version"),
+        (CargoDylintProbe::BareVersion, "--version"),
+        (CargoDylintProbe::Help, "--help"),
+    ] {
         let mut attempt_stderr = Vec::new();
-        // soldr#3382 / soldr#5012: bounded, output-capturing probe (same 2 s
-        // wall-clock bound as before). Every attempt is logged to
-        // small-tools.jsonl; stderr is buffered across fallback spellings and
-        // forwarded only if every spelling fails.
-        match crate::core::tool_output::capture_small_tool_with_sinks(
-            &mut command,
-            &format!("{component} {label}"),
-            Some(Duration::from_secs(2)),
-            crate::core::tool_output::ToolSinks::process(&mut attempt_stderr),
-        ) {
+        match run_dylint_probe(binary, probe, label, &mut attempt_stderr) {
             Ok(output) if output.status.success() => return Ok(()),
             Ok(output) => {
                 buffered_stderr.extend_from_slice(&attempt_stderr);

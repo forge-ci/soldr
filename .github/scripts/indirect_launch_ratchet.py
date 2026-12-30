@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Indirect process-launch inventory, bidirectional ratchet, and ToolManifest
-boundary gate (soldr#5521, soldr#5524, meta soldr#5511).
+"""Indirect process-launch inventory, central Tool Registry validation,
+bidirectional ratchet, and 5-root ToolManifest/PlatformManifest boundary gate
+(soldr#5521, soldr#5524, soldr#5716, meta soldr#5511).
 
 Runs in the fast `guards` lane (before runner allocation for heavy Rust jobs)
-and enforces three independent invariants:
+and enforces four independent invariants:
 
 1. **Python indirect process launches (AST):**
    - `os.system`, `os.popen`, `os.exec*` (pinned at 0).
@@ -13,22 +14,30 @@ and enforces three independent invariants:
      directly or via single-hop local variables to `subprocess.*` / helper
      launchers (bidirectional zero-slack per-file baseline).
 
-2. **Rust production indirect launches & raw `git` invocations:**
+2. **Rust production indirect launches & raw registered fixed-tool invocations:**
    - Indirect shell/interpreter launches in `crates/*/src/**/*.rs` outside
      `#[cfg(test)]` items and the designated explicit shell passthrough owner
      `crates/soldr-platform/src/platform/ops/shell.rs` (bidirectional baseline).
-   - Raw `git` launches outside `crates/soldr-core/src/core/tools/git/`
-     (soldr#5512 residual tracking; bidirectional baseline).
+   - Unknown fixed executables or launches of any registered alias in
+     `crates/soldr-core/src/core/tools/registry.json` outside its declared
+     owner(s) (soldr#5512, soldr#5716; bidirectional zero-slack baseline).
 
-3. **ToolManifest boundary (`crates/soldr-core/src/core/tools/<tool>/`):**
-   - Every tool directory must be registered in `tools/mod.rs` and vice versa.
-   - Every tool package must provide `manifest.rs` implementing `ToolManifest`
-     with `fn render(` and golden argv tests.
-   - Zero `Command::new(`, `ManagedCommand::new(`, `CommandSpec::new(`,
-     `.arg(`, or `.args(` outside `manifest.rs` / `*_manifest.rs`.
+3. **ToolManifest / PlatformManifest boundary across all 5 Rust tool roots:**
+   - `crates/soldr-core/src/core/tools`
+   - `crates/soldr-cache/src/cache_lib/tools`
+   - `crates/soldr-fetch/src/fetch/tools`
+   - `crates/soldr-cli-build/src/tools`
+   - `crates/soldr-platform/src/platform/ops`
+
+4. **Central Tool Registry integrity (`crates/soldr-core/src/core/tools/registry.json`):**
+   - Unique canonical IDs, zero alias/stem collisions, owner & fixture existence,
+     1:1 manifest completeness across all 5 Rust roots + Python CI adapters,
+     cross-platform Windows alias rule, `FORBIDDEN_FIXED_TOOLS` 1:1 parity, and
+     `soldr-platform` leaf dependency direction.
 
 Usage:
-    uv run --no-project --python 3.13 python .github/scripts/indirect_launch_ratchet.py
+    soldr lint --check --only guards
+    uv run --no-project python .github/scripts/indirect_launch_ratchet.py --inventory
     uv run --no-project --python 3.13 python .github/scripts/indirect_launch_ratchet.py --report
 """
 
@@ -38,12 +47,91 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
+import importlib.util
+import json
 import re
 import sys
 from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from typing import Protocol, TypedDict, cast
+
+_SCRIPT_ROOT = Path(__file__).resolve().parent
+if str(_SCRIPT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_ROOT))  # pyright: ignore[reportSysPathMutation]
+
+from _launch_inventory import (  # noqa: E402
+    Launch,
+    python_launches,
+    rust_launches,
+    shell_launches,
+)
+
+
+class _ToolEntryLike(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def owner_module(self) -> str: ...
+    def owns_source_path(self, rel_path: str) -> bool: ...
+
+
+class _RegistryLike(Protocol):
+    @property
+    def tools(self) -> tuple[_ToolEntryLike, ...]: ...
+
+
+class _ForbiddenAliasIndexLike(Protocol):
+    def lookup(self, basename_lower: str) -> _ToolEntryLike | None: ...
+
+
+class _ToolRegistryGuardLike(Protocol):
+    REGISTRY_REL: Path
+
+    def load_registry(self, repo_root: Path) -> _RegistryLike: ...
+    def build_fixed_alias_index(self, reg: object) -> _ForbiddenAliasIndexLike: ...
+    def validate_registry_against_workspace(
+        self, reg: object, repo_root: Path
+    ) -> list[str]: ...
+    def audit_tool_manifest_boundary(
+        self,
+        tools_root: Path,
+        strip_cfg_test_fn: Callable[[str], str],
+        mask_fn: Callable[[str], str],
+    ) -> list[str]: ...
+    def audit_platform_ops_root(
+        self,
+        ops_root: Path,
+        strip_cfg_test_fn: Callable[[str], str],
+        mask_fn: Callable[[str], str],
+    ) -> list[str]: ...
+    def audit_all_tool_roots(
+        self,
+        repo_root: Path,
+        tool_manifest_roots: tuple[Path, ...],
+        platform_ops_root: Path,
+        strip_cfg_test_fn: Callable[[str], str],
+        mask_fn: Callable[[str], str],
+    ) -> list[str]: ...
+
+
+def _load_tool_registry_guard() -> _ToolRegistryGuardLike:
+    script_path = Path(__file__).resolve().parent / "tool_registry_guard.py"
+    spec = importlib.util.spec_from_file_location(
+        "soldr_tool_registry_guard_internal", script_path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {script_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return cast(_ToolRegistryGuardLike, module)
+
+
+tool_registry_guard = _load_tool_registry_guard()
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PY_PRODUCTION_DIRS = (
@@ -60,14 +148,22 @@ PY_PRODUCTION_EXTRA_FILES: tuple[str, ...] = ("push",)
 EXEMPT_SHELL_OWNER = "crates/soldr-platform/src/platform/ops/shell.rs"
 GIT_TOOL_OWNER_PREFIX = "crates/soldr-core/src/core/tools/git/"
 TOOLS_ROOT_REL = Path("crates/soldr-core/src/core/tools")
+TOOL_MANIFEST_ROOTS: tuple[Path, ...] = (
+    Path("crates/soldr-core/src/core/tools"),
+    Path("crates/soldr-cache/src/cache_lib/tools"),
+    Path("crates/soldr-fetch/src/fetch/tools"),
+    Path("crates/soldr-cli-build/src/tools"),
+)
+PLATFORM_OPS_ROOT_REL = Path("crates/soldr-platform/src/platform/ops")
 
-# Exact bidirectional zero-slack baselines (all zeroed in soldr#5663).
-# Never raise; new sites must use typed ToolManifest / ReleaseProbeManifest.
+# Exact bidirectional zero-slack baselines (all zeroed in soldr#5663, generalized
+# to all registered fixed tools in soldr#5716). Never raise.
 PY_INDIRECT_BASELINE: dict[str, int] = {}
 
 RUST_INDIRECT_BASELINE: dict[str, int] = {}
 
-RUST_RAW_GIT_BASELINE: dict[str, int] = {}
+RUST_RAW_REGISTERED_TOOL_BASELINE: dict[str, int] = {}
+RUST_RAW_GIT_BASELINE: dict[str, int] = RUST_RAW_REGISTERED_TOOL_BASELINE
 
 SHELL_EXECUTABLES: frozenset[str] = frozenset(
     {
@@ -129,7 +225,9 @@ SYS_MODULE_NAMES: frozenset[str] = frozenset({"sys"})
 EXECUTABLE_ATTRS: frozenset[str] = frozenset({"executable"})
 STR_CAST_NAMES: frozenset[str] = frozenset({"str"})
 DASH_C_FLAGS: frozenset[str] = frozenset({"-c"})
-MANIFEST_EXACT_NAMES: frozenset[str] = frozenset({"manifest.rs", "manifest_tests.rs"})
+MANIFEST_EXACT_NAMES: frozenset[str] = frozenset(
+    {"manifest.rs", "manifest_tests.rs", "manifest_conformance_tests.rs"}
+)
 FIXTURE_EXACT_NAMES: frozenset[str] = frozenset({"fixture.rs"})
 EXCLUDED_RUST_DIR_NAMES: frozenset[str] = frozenset({"tests", "target"})
 RUST_SHELL_VAR_TOKENS: tuple[str, ...] = ("powershell", "pwsh", "cmd_exe", "shell")
@@ -138,7 +236,7 @@ RUST_COMMAND_CTORS: tuple[str, ...] = (
     "ManagedCommand::new(",
     "CommandSpec::new(",
 )
-RUST_ARGV_METHODS: tuple[str, ...] = (".arg(", ".args(")
+RUST_ARGV_METHODS: tuple[str, ...] = (".arg(", ".args(", "::arg(", "::args(")
 RUST_ESCAPE_IDENTS: tuple[str, ...] = ("extra_args", "raw_args")
 RUST_DASH_C_LITERAL = '"-c"'
 MANIFEST_IMPL_TOKEN = "ToolManifest for "
@@ -156,6 +254,8 @@ _MOD_DECL_RE = re.compile(
 class Language(Enum):
     PYTHON = "python"
     RUST = "rust"
+    SHELL = "shell"
+    WORKFLOW = "workflow"
 
 
 class FindingKind(Enum):
@@ -163,7 +263,11 @@ class FindingKind(Enum):
     PY_SHELL_TRUE = "py-shell-true"
     PY_INDIRECT_ARGV = "py-indirect-argv"
     RUST_INDIRECT_LAUNCH = "rust-indirect-launch"
-    RUST_RAW_GIT = "rust-raw-git"
+    RUST_RAW_REGISTERED_TOOL = "rust-raw-registered-tool"
+    RUST_UNREGISTERED_TOOL = "rust-unregistered-tool"
+    WORKFLOW_TOOL = "workflow-tool"
+    PY_RAW_TOOL = "py-raw-tool"
+    RUST_RAW_GIT = "rust-raw-registered-tool"
 
 
 @dataclass(frozen=True)
@@ -197,10 +301,6 @@ class ScopeLocals:
             if binding.name == name:
                 return binding.classification
         return None
-
-
-def _is_ident_char(ch: str) -> bool:
-    return ch.isalnum() or ord(ch) == 95
 
 
 # stringly: edge
@@ -355,7 +455,17 @@ def _scope_local_assignments(scope: ast.AST) -> ScopeLocals:
     return ScopeLocals(bindings=tuple(bindings))
 
 
-def scan_python_source(rel_path: str, source: str) -> list[Finding]:
+_PY_LAUNCH_TOKEN = re.compile(
+    r"subprocess|run_captured|checked_output|run_command|run_cmd|run_streaming|execute_async|\b_?run\s*\("
+)
+
+
+def scan_python_source(
+    rel_path: str,
+    source: str,
+    *,
+    forbidden_index: _ForbiddenAliasIndexLike | None = None,
+) -> list[Finding]:
     """AST-scan one Python file for indirect process launches."""
     tree = ast.parse(source, filename=rel_path)
     seen: set[Finding] = set()
@@ -370,6 +480,27 @@ def scan_python_source(rel_path: str, source: str) -> list[Finding]:
             if isinstance(node, ast.Call):
                 for item in _scan_python_call(rel_path, node, locals_map):
                     seen.add(item)
+
+    index = forbidden_index or _default_forbidden_alias_index()
+    indirect_lines = {
+        item.line for item in seen if item.kind is FindingKind.PY_INDIRECT_ARGV
+    }
+    for site in python_launches(tree) if _PY_LAUNCH_TOKEN.search(source) else ():
+        if site.executable is None or site.line in indirect_lines:
+            continue
+        base = _basename_lower(site.executable)
+        entry = index.lookup(base)
+        if entry is None or not entry.owns_source_path(rel_path):
+            seen.add(
+                Finding(
+                    rel_path,
+                    site.line,
+                    Language.PYTHON,
+                    FindingKind.PY_RAW_TOOL,
+                    f"raw-tool:{base} ({site.operation})",
+                    _replacement(entry, site.operation),
+                )
+            )
 
     return sorted(
         seen, key=lambda item: (item.line, _wire_kind(item.kind), item.detail)
@@ -477,53 +608,35 @@ def _mask_rust_comments_and_strings(source: str) -> str:
     return "".join(out)
 
 
-def _first_call_arg(after_open_paren: str) -> str:
-    depth = 0
-    in_str = False
-    escaped = False
-    for idx, ch in enumerate(after_open_paren):
-        if in_str:
-            escaped = (not escaped) and (ch == "\\")
-            if not escaped and ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")," and depth == 0:
-            return after_open_paren[:idx].strip()
-        elif ch in ")]}":
-            depth = max(0, depth - 1)
-    return after_open_paren.strip()
+def parse_git_status(tool: str, operation: str) -> bool:
+    return tool == "git" and operation == "status"
 
 
-def _rust_ctor_first_args(code_line: str) -> list[str]:
-    args: list[str] = []
-    for ctor in RUST_COMMAND_CTORS:
-        start = 0
-        while True:
-            pos = code_line.find(ctor, start)
-            if pos < 0:
-                break
-            prev_ok = pos == 0 or not _is_ident_char(code_line[pos - 1])
-            after = code_line[pos + len(ctor) :]
-            if prev_ok:
-                args.append(_first_call_arg(after))
-            start = pos + len(ctor)
-    return args
+def _replacement(entry: _ToolEntryLike | None, operation: str) -> str:
+    if entry is None:
+        return "unregistered executable: add an owning typed manifest, operations and tests to tools/registry.json"
+    if parse_git_status(entry.id, operation):
+        return f"Git::new(root).worktree_state() via {entry.owner_module}"
+    return f"typed manifest `{entry.owner_module}`"
+
+
+@functools.lru_cache(maxsize=1)
+def _default_forbidden_alias_index() -> _ForbiddenAliasIndexLike:
+    reg = tool_registry_guard.load_registry(REPO_ROOT)
+    return tool_registry_guard.build_fixed_alias_index(reg)
 
 
 def _classify_rust_ctor_arg(
     rel_path: str,
     lineno: int,
-    arg0: str,
+    site: Launch,
     window: str,
     check_indirect: bool,
-    check_git: bool,
+    forbidden_index: _ForbiddenAliasIndexLike,
 ) -> Finding | None:
-    if len(arg0) >= 2 and arg0.startswith('"') and arg0.endswith('"'):
-        base = _basename_lower(arg0[1:-1])
+    arg0 = site.expression
+    if site.executable is not None:
+        base = _basename_lower(site.executable)
         if check_indirect and base in SHELL_EXECUTABLES:
             return Finding(
                 path=rel_path,
@@ -546,14 +659,24 @@ def _classify_rust_ctor_arg(
                 detail=f"python:-c ({base})",
                 replacement="typed script/helper without inline -c",
             )
-        if check_git and base in GIT_EXECUTABLES:
+        entry = forbidden_index.lookup(base)
+        if entry is None:
+            return Finding(
+                rel_path,
+                lineno,
+                Language.RUST,
+                FindingKind.RUST_UNREGISTERED_TOOL,
+                f"raw-tool:{base} ({site.operation})",
+                _replacement(None, site.operation),
+            )
+        if not entry.owns_source_path(rel_path):
             return Finding(
                 path=rel_path,
                 line=lineno,
                 language=Language.RUST,
-                kind=FindingKind.RUST_RAW_GIT,
-                detail=f"raw-git:{base}",
-                replacement="soldr_core::core::tools::git::Git",
+                kind=FindingKind.RUST_RAW_REGISTERED_TOOL,
+                detail=f"raw-tool:{base} (registered `{entry.id}`)",
+                replacement=_replacement(entry, site.operation),
             )
         return None
     if check_indirect and any(tok in arg0.lower() for tok in RUST_SHELL_VAR_TOKENS):
@@ -568,151 +691,62 @@ def _classify_rust_ctor_arg(
     return None
 
 
-def scan_rust_source(rel_path: str, source: str) -> list[Finding]:
-    """Scan one Rust production source file for indirect launches & raw git."""
+_CONSTRUCTOR = re.compile(r"\b(?:Command|ManagedCommand|CommandSpec)\s*(?:::|as\s)")
+
+
+def scan_rust_source(
+    rel_path: str,
+    source: str,
+    *,
+    forbidden_index: _ForbiddenAliasIndexLike | None = None,
+) -> list[Finding]:
+    """Scan one Rust production source file for indirect launches & raw registered fixed tools."""
+    if "Command" not in source or not _CONSTRUCTOR.search(source):
+        return []
     prod = _strip_rust_cfg_test_items(source)
     lines = prod.splitlines()
     findings: list[Finding] = []
     check_indirect = rel_path != EXEMPT_SHELL_OWNER
-    check_git = not rel_path.startswith(GIT_TOOL_OWNER_PREFIX)
+    active_index = (
+        forbidden_index
+        if forbidden_index is not None
+        else _default_forbidden_alias_index()
+    )
 
-    for idx, line in enumerate(lines):
-        code = line.split("//", 1)[0]
-        window = " ".join(lines[idx : min(len(lines), idx + 5)])
-        for arg0 in _rust_ctor_first_args(code):
-            finding = _classify_rust_ctor_arg(
-                rel_path, idx + 1, arg0, window, check_indirect, check_git
-            )
-            if finding is not None:
-                findings.append(finding)
+    for site in rust_launches(prod, _mask_rust_comments_and_strings(prod)):
+        idx = site.line - 1
+        window = " ".join(lines[idx : idx + 5])
+        finding = _classify_rust_ctor_arg(
+            rel_path, site.line, site, window, check_indirect, active_index
+        )
+        if finding is not None:
+            findings.append(finding)
     return findings
 
 
-def _is_manifest_filename(name: str) -> bool:
-    return (
-        name in MANIFEST_EXACT_NAMES
-        or name.endswith("_manifest.rs")
-        or name.endswith("_manifest_tests.rs")
-    )
-
-
-def _contains_standalone_token(line: str, token: str) -> bool:
-    start = 0
-    while True:
-        pos = line.find(token, start)
-        if pos < 0:
-            return False
-        if pos == 0 or not _is_ident_char(line[pos - 1]):
-            return True
-        start = pos + len(token)
-
-
-def _contains_ident(line: str, ident: str) -> bool:
-    start = 0
-    while True:
-        pos = line.find(ident, start)
-        if pos < 0:
-            return False
-        left_ok = pos == 0 or not _is_ident_char(line[pos - 1])
-        end = pos + len(ident)
-        right_ok = end == len(line) or not _is_ident_char(line[end])
-        if left_ok and right_ok:
-            return True
-        start = end
-
-
-def _audit_tool_manifest_file(tool_name: str, tool_dir: Path) -> list[str]:
-    manifest_path = tool_dir / "manifest.rs"
-    if not manifest_path.is_file():
-        return [
-            f"tools/{tool_name}: missing required manifest.rs implementing ToolManifest (soldr#5524)"
-        ]
-    violations: list[str] = []
-    manifest_text = manifest_path.read_text(encoding="utf-8")
-    masked = _mask_rust_comments_and_strings(manifest_text)
-    if MANIFEST_IMPL_TOKEN not in masked or MANIFEST_RENDER_TOKEN not in masked:
-        violations.append(
-            f"tools/{tool_name}/manifest.rs: must implement ToolManifest with fn render(...) (soldr#5524)"
-        )
-    test_corpus = manifest_text
-    for sibling in sorted(tool_dir.glob("*manifest_tests.rs")):
-        test_corpus += "\n" + sibling.read_text(encoding="utf-8")
-    has_golden = (
-        GOLDEN_TEST_ATTR in test_corpus
-        and any(tok in test_corpus for tok in GOLDEN_RENDER_TOKENS)
-        and any(tok in test_corpus for tok in GOLDEN_ASSERT_TOKENS)
-    )
-    if not has_golden:
-        violations.append(
-            f"tools/{tool_name}/manifest.rs: missing golden argv unit tests (soldr#5524)"
-        )
-    return violations
-
-
-def _audit_tool_client_file(tools_root: Path, rs_file: Path) -> list[str]:
-    rel = f"tools/{rs_file.relative_to(tools_root).as_posix()}"
-    raw = rs_file.read_text(encoding="utf-8")
-    is_fixture = rs_file.name in FIXTURE_EXACT_NAMES or rs_file.name.endswith(
-        "_fixture.rs"
-    )
-    scoped = raw if is_fixture else _strip_rust_cfg_test_items(raw)
-    masked_client = _mask_rust_comments_and_strings(scoped)
-    violations: list[str] = []
-    for lineno, line in enumerate(masked_client.splitlines(), 1):
-        for ctor in RUST_COMMAND_CTORS:
-            if _contains_standalone_token(line, ctor):
-                violations.append(
-                    f"{rel}:{lineno}: `{ctor}` forbidden outside manifest.rs / *_manifest.rs (soldr#5524)"
-                )
-        for method in RUST_ARGV_METHODS:
-            if method in line:
-                violations.append(
-                    f"{rel}:{lineno}: `{method}` forbidden outside manifest.rs / *_manifest.rs (soldr#5524)"
-                )
-        for escape in RUST_ESCAPE_IDENTS:
-            if _contains_ident(line, escape):
-                violations.append(
-                    f"{rel}:{lineno}: raw argv escape hatch `{escape}` forbidden in tool clients (soldr#5524)"
-                )
-    return violations
-
-
 def audit_tool_manifest_boundary(tools_root: Path) -> list[str]:
-    """Verify #5524 ToolManifest boundary under `crates/soldr-core/src/core/tools/`."""
-    mod_rs = tools_root / "mod.rs"
-    if not mod_rs.is_file():
-        return [f"{tools_root}: missing tools/mod.rs"]
+    """Verify #5524 ToolManifest boundary under one Rust tool root."""
+    return tool_registry_guard.audit_tool_manifest_boundary(
+        tools_root, _strip_rust_cfg_test_items, _mask_rust_comments_and_strings
+    )
 
-    masked_mod = _mask_rust_comments_and_strings(mod_rs.read_text(encoding="utf-8"))
-    declared_mods = {
-        match.group(1)
-        for line in masked_mod.splitlines()
-        if (match := _MOD_DECL_RE.match(line)) is not None
-    }
-    actual_dirs = sorted(entry.name for entry in tools_root.iterdir() if entry.is_dir())
 
-    violations: list[str] = []
-    for name in actual_dirs:
-        if name not in declared_mods:
-            violations.append(
-                f"tools/{name}: orphaned tool directory not declared in tools/mod.rs (soldr#5521, #5524)"
-            )
-    for mod_name in sorted(declared_mods):
-        if (
-            not (tools_root / mod_name).is_dir()
-            and not (tools_root / f"{mod_name}.rs").is_file()
-        ):
-            violations.append(
-                f"tools/mod.rs: declares `mod {mod_name};` but no matching module exists (soldr#5521)"
-            )
+def audit_platform_ops_root(ops_root: Path) -> list[str]:
+    """Verify #5660 PlatformManifest boundary under `crates/soldr-platform/src/platform/ops/`."""
+    return tool_registry_guard.audit_platform_ops_root(
+        ops_root, _strip_rust_cfg_test_items, _mask_rust_comments_and_strings
+    )
 
-    for tool_name in actual_dirs:
-        tool_dir = tools_root / tool_name
-        violations.extend(_audit_tool_manifest_file(tool_name, tool_dir))
-        for rs_file in sorted(tool_dir.rglob("*.rs")):
-            if not _is_manifest_filename(rs_file.name):
-                violations.extend(_audit_tool_client_file(tools_root, rs_file))
-    return violations
+
+def audit_all_tool_roots(repo_root: Path) -> list[str]:
+    """Verify ToolManifest / PlatformManifest boundaries across all 5 Rust tool roots (soldr#5716)."""
+    return tool_registry_guard.audit_all_tool_roots(
+        repo_root,
+        TOOL_MANIFEST_ROOTS,
+        PLATFORM_OPS_ROOT_REL,
+        _strip_rust_cfg_test_items,
+        _mask_rust_comments_and_strings,
+    )
 
 
 def evaluate_ratchet(
@@ -750,15 +784,220 @@ def is_python_production_file(rel: str) -> bool:
 
 
 def is_rust_production_file(rel: str) -> bool:
-    if "/src/" not in f"/{rel}":
+    if "/src/" not in f"/{rel}" and not rel.endswith("/build.rs"):
         return False
     if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
         return False
     return EXCLUDED_RUST_DIR_NAMES.isdisjoint(rel.split("/"))
 
 
+def _source_files(repo_root: Path) -> Iterator[Path]:
+    for base in (
+        "ci",
+        "tools",
+        "bench",
+        ".github/scripts",
+        "src",
+        "tests",
+        "crates",
+        "perf",
+        ".github/workflows",
+        ".github/actions",
+    ):
+        folder = repo_root / base
+        for p in sorted(folder.rglob("*")):
+            if (
+                p.is_file()
+                and not p.is_symlink()
+                and not set(p.relative_to(repo_root).parts).intersection(
+                    {"target", ".venv", ".git", "node_modules", "__pycache__"}
+                )
+            ):
+                yield p
+    yield from (
+        p for p in sorted(repo_root.iterdir()) if p.is_file() and not p.is_symlink()
+    )
+
+
+def _language(path: Path) -> Language | None:
+    if path.suffix == ".rs":
+        return Language.RUST
+    if path.suffix == ".py":
+        return Language.PYTHON
+    if path.suffix == ".sh":
+        return Language.SHELL
+    if path.suffix in {".yml", ".yaml"} and ".github" in path.parts:
+        return Language.WORKFLOW
+    if not path.suffix:
+        with path.open("rb") as handle:
+            shebang = handle.readline(256)
+        if shebang.startswith(b"#!"):
+            if b"python" in shebang:
+                return Language.PYTHON
+            if b"sh" in shebang:
+                return Language.SHELL
+    return None
+
+
+def _launch_sites(language: Language, source: str) -> Iterator[Launch]:
+    if language is Language.PYTHON:
+        yield from python_launches(ast.parse(source))
+    elif language is Language.RUST:
+        if "Command" in source:
+            yield from rust_launches(source, _mask_rust_comments_and_strings(source))
+    else:
+        yield from shell_launches(source, workflow=language is Language.WORKFLOW)
+
+
+class Disposition(Enum):
+    ADAPTER = "typed-adapter"
+    RAW = "untyped-policy-caller"
+    FIXTURE = "integration-fixture"
+    SYNTHETIC = "synthetic-test-data"
+    PASSTHROUGH = "typed-passthrough"
+    REVIEW = "unresolved-review"
+
+
+def _disposition(
+    rel: str, site: Launch, entry: _ToolEntryLike | None, test: bool
+) -> Disposition:
+    if entry is not None and entry.owns_source_path(rel):
+        return Disposition.ADAPTER
+    if test:
+        if site.executable and _basename_lower(site.executable).startswith(
+            ("fake-", "mock-")
+        ):
+            return Disposition.SYNTHETIC
+        return Disposition.FIXTURE
+    if (
+        site.executable is None
+        and rel == "crates/soldr-core/src/core/tools/passthrough/manifest.rs"
+    ):
+        return Disposition.PASSTHROUGH
+    if entry is not None:
+        return Disposition.RAW
+    return Disposition.REVIEW
+
+
+class InventorySite(TypedDict):
+    path: str
+    line: int
+    language: str
+    executable: str
+    operation: str
+    tool: str
+    owner: str
+    disposition: str
+    replacement: str
+
+
+class FamilyTotal(TypedDict):
+    tool: str
+    owner: str
+    sites: int
+
+
+# stringly: edge
+def _wire_disposition(status: Disposition) -> str:
+    return status.value
+
+
+def parse_test_path(path: Path) -> bool:
+    return (
+        "tests" in path.parts
+        or path.name.startswith("test_")
+        or path.name == "tests.rs"
+        or path.name.endswith(("_tests.rs", "_test.py"))
+    )
+
+
+def inventory(repo_root: Path) -> Iterator[InventorySite | FamilyTotal]:
+    """Deterministic JSONL source inventory, including reviewed families with no hits."""
+    reg = tool_registry_guard.load_registry(repo_root)
+    index = tool_registry_guard.build_fixed_alias_index(reg)
+    counts: Counter[str] = Counter()
+    for path in _source_files(repo_root):
+        lang = _language(path)
+        if lang is None:
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        source = path.read_text(encoding="utf-8", errors="replace")
+        test_file = parse_test_path(path.relative_to(repo_root))
+        production = (
+            _strip_rust_cfg_test_items(source).splitlines()
+            if lang is Language.RUST
+            else []
+        )
+        for site in _launch_sites(lang, source):
+            entry = (
+                index.lookup(_basename_lower(site.executable))
+                if site.executable
+                else None
+            )
+            if entry:
+                counts[entry.id] += 1
+            test = test_file or (
+                bool(production)
+                and site.line <= len(production)
+                and not production[site.line - 1].strip()
+            )
+            status = _disposition(rel, site, entry, test)
+            yield {
+                "path": rel,
+                "line": site.line,
+                "language": _wire_lang(lang),
+                "executable": site.executable or site.expression,
+                "operation": site.operation,
+                "tool": entry.id if entry else "",
+                "owner": entry.owner_module if entry else "",
+                "disposition": _wire_disposition(status),
+                "replacement": _replacement(entry, site.operation)
+                if status in (Disposition.RAW, Disposition.REVIEW)
+                else "",
+            }
+    for entry in sorted(reg.tools, key=lambda item: item.id):
+        yield {"tool": entry.id, "owner": entry.owner_module, "sites": counts[entry.id]}
+
+
+WORKFLOW_ENTRYPOINTS = frozenset({"python", "python3", "uv", "soldr"})
+
+
+def _workflow_findings(
+    rel: str, source: str, index: _ForbiddenAliasIndexLike
+) -> Iterator[Finding]:
+    """Block folded raw process steps. Multi-command blocks remain in the inventory."""
+    lines = source.splitlines()
+    for site in shell_launches(source, workflow=True):
+        if not site.executable:
+            continue
+        base = _basename_lower(site.executable)
+        entry = index.lookup(base)
+        opener = lines[site.line - 1]
+        if not re.match(r"^\s*(?:-\s+)?run:", opener):
+            continue
+        if base in WORKFLOW_ENTRYPOINTS:
+            continue
+        if base in GIT_EXECUTABLES or re.search(r"run:\s*>", opener):
+            yield Finding(
+                rel,
+                site.line,
+                Language.WORKFLOW,
+                FindingKind.WORKFLOW_TOOL,
+                f"raw-tool:{base} ({site.operation})",
+                _replacement(entry, site.operation),
+            )
+
+
 def collect_repo_findings(repo_root: Path) -> list[Finding]:
     findings: list[Finding] = []
+    reg_path = repo_root / tool_registry_guard.REGISTRY_REL
+    forbidden_index = (
+        tool_registry_guard.build_fixed_alias_index(
+            tool_registry_guard.load_registry(repo_root)
+        )
+        if reg_path.is_file()
+        else _default_forbidden_alias_index()
+    )
     for py_dir in PY_PRODUCTION_DIRS:
         base = repo_root / py_dir
         if not base.is_dir():
@@ -768,29 +1007,50 @@ def collect_repo_findings(repo_root: Path) -> list[Finding]:
             if is_python_production_file(rel):
                 findings.extend(
                     scan_python_source(
-                        rel, path.read_text(encoding="utf-8", errors="replace")
+                        rel,
+                        path.read_text(encoding="utf-8", errors="replace"),
+                        forbidden_index=forbidden_index,
                     )
                 )
 
-    for rel_file in PY_PRODUCTION_EXTRA_FILES:
-        extra = repo_root / rel_file
-        if extra.is_file():
+    for extra in sorted(repo_root.iterdir()):
+        if (
+            extra.is_file()
+            and not extra.suffix
+            and (
+                extra.name in PY_PRODUCTION_EXTRA_FILES
+                or _language(extra) is Language.PYTHON
+            )
+        ):
             findings.extend(
                 scan_python_source(
-                    rel_file, extra.read_text(encoding="utf-8", errors="replace")
+                    extra.name,
+                    extra.read_text(encoding="utf-8"),
+                    forbidden_index=forbidden_index,
                 )
             )
 
+    for path in sorted((repo_root / ".github/workflows").glob("*.y*ml")):
+        findings.extend(
+            _workflow_findings(
+                path.relative_to(repo_root).as_posix(),
+                path.read_text(encoding="utf-8"),
+                forbidden_index,
+            )
+        )
     crates_dir = repo_root / "crates"
-    if crates_dir.is_dir():
-        for path in sorted(crates_dir.glob("*/src/**/*.rs")):
-            rel = path.relative_to(repo_root).as_posix()
-            if is_rust_production_file(rel):
-                findings.extend(
-                    scan_rust_source(
-                        rel, path.read_text(encoding="utf-8", errors="replace")
-                    )
+    for path in sorted(
+        (*crates_dir.glob("*/src/**/*.rs"), *crates_dir.glob("*/build.rs"))
+    ):
+        rel = path.relative_to(repo_root).as_posix()
+        if is_rust_production_file(rel):
+            findings.extend(
+                scan_rust_source(
+                    rel,
+                    path.read_text(encoding="utf-8", errors="replace"),
+                    forbidden_index=forbidden_index,
                 )
+            )
     return findings
 
 
@@ -798,10 +1058,18 @@ def _collect_failures(
     findings: list[Finding],
     py_counts: Counter[str],
     rust_indirect_counts: Counter[str],
-    rust_git_counts: Counter[str],
+    rust_registered_tool_counts: Counter[str],
 ) -> list[str]:
     failures: list[str] = []
     for item in findings:
+        if item.kind in (
+            FindingKind.RUST_UNREGISTERED_TOOL,
+            FindingKind.PY_RAW_TOOL,
+            FindingKind.WORKFLOW_TOOL,
+        ):
+            failures.append(
+                f"Fixed executable ownership (soldr#5521): {item.path}:{item.line} `{item.detail}` -> {item.replacement}"
+            )
         if item.kind in (FindingKind.PY_OS_INDIRECT, FindingKind.PY_SHELL_TRUE):
             failures.append(
                 f"Forbidden Python shell launch (zero tolerance, soldr#5521): "
@@ -810,26 +1078,49 @@ def _collect_failures(
     for label, actual_map, baseline in (
         ("Python indirect launch", dict(py_counts), PY_INDIRECT_BASELINE),
         ("Rust indirect launch", dict(rust_indirect_counts), RUST_INDIRECT_BASELINE),
-        ("Rust raw `git` launch", dict(rust_git_counts), RUST_RAW_GIT_BASELINE),
+        (
+            "Rust raw registered fixed-tool launch",
+            dict(rust_registered_tool_counts),
+            RUST_RAW_REGISTERED_TOOL_BASELINE,
+        ),
     ):
         res = evaluate_ratchet(actual_map, baseline, label)
         if res.exceeded:
+            extra_sites = [
+                f"  {item.path}:{item.line} `{item.detail}` -> {item.replacement}"
+                for item in findings
+                if item.kind is FindingKind.RUST_RAW_REGISTERED_TOOL
+            ]
+            detail_block = (
+                "\n" + "\n".join(extra_sites)
+                if label.startswith("Rust raw registered") and extra_sites
+                else ""
+            )
             failures.append(
-                f"{label} ratchet exceeded (soldr#5521):\n" + "\n".join(res.exceeded)
+                f"{label} ratchet exceeded (soldr#5521, soldr#5716):\n"
+                + "\n".join(res.exceeded)
+                + detail_block
             )
         if res.stale:
             failures.append(
-                f"{label} bidirectional ratchet has stale baseline entries (soldr#5521):\n"
+                f"{label} bidirectional ratchet has stale baseline entries (soldr#5521, soldr#5716):\n"
                 + "\n".join(res.stale)
             )
-    tools_root = REPO_ROOT / TOOLS_ROOT_REL
-    if tools_root.is_dir():
-        manifest_violations = audit_tool_manifest_boundary(tools_root)
-        if manifest_violations:
-            failures.append(
-                "ToolManifest boundary violated (soldr#5524):\n"
-                + "\n".join(f"  {v}" for v in manifest_violations)
-            )
+    manifest_violations = audit_all_tool_roots(REPO_ROOT)
+    if manifest_violations:
+        failures.append(
+            "ToolManifest / PlatformManifest 5-root boundary violated (soldr#5524, soldr#5660, soldr#5716):\n"
+            + "\n".join(f"  {v}" for v in manifest_violations)
+        )
+    reg = tool_registry_guard.load_registry(REPO_ROOT)
+    registry_violations = tool_registry_guard.validate_registry_against_workspace(
+        reg, REPO_ROOT
+    )
+    if registry_violations:
+        failures.append(
+            "Central Tool Registry validation failed (soldr#5716):\n"
+            + "\n".join(f"  {v}" for v in registry_violations)
+        )
     return failures
 
 
@@ -840,7 +1131,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print deterministic inventory of all detected sites and exit 0.",
     )
+    parser.add_argument(
+        "--inventory",
+        action="store_true",
+        help="Print all launch sites and per-family totals as JSON Lines.",
+    )
     args = parser.parse_args(argv)
+    if args.inventory:
+        for record in inventory(REPO_ROOT):
+            print(json.dumps(record, sort_keys=True))
+        return 0
 
     findings = collect_repo_findings(REPO_ROOT)
     if args.report:
@@ -852,30 +1152,35 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     py_counts = Counter(
-        item.path for item in findings if item.language is Language.PYTHON
+        item.path for item in findings if item.kind is FindingKind.PY_INDIRECT_ARGV
     )
     rust_indirect_counts = Counter(
         item.path for item in findings if item.kind is FindingKind.RUST_INDIRECT_LAUNCH
     )
-    rust_git_counts = Counter(
-        item.path for item in findings if item.kind is FindingKind.RUST_RAW_GIT
+    rust_tool_counts = Counter(
+        item.path
+        for item in findings
+        if item.kind is FindingKind.RUST_RAW_REGISTERED_TOOL
     )
 
     failures = _collect_failures(
-        findings, py_counts, rust_indirect_counts, rust_git_counts
+        findings, py_counts, rust_indirect_counts, rust_tool_counts
     )
     if failures:
-        print("indirect-launch & ToolManifest guard failed:", file=sys.stderr)
+        print(
+            "indirect-launch, ToolRegistry & 5-root ToolManifest guard failed:",
+            file=sys.stderr,
+        )
         for block in failures:
             print(block, file=sys.stderr)
         return 1
 
     print(
-        "indirect-launch & ToolManifest guard passed: "
+        "indirect-launch, ToolRegistry & 5-root ToolManifest guard passed: "
         f"py-indirect={sum(py_counts.values())} "
         f"rust-indirect={sum(rust_indirect_counts.values())} "
-        f"rust-raw-git={sum(rust_git_counts.values())} "
-        "tool-manifest-violations=0"
+        f"rust-raw-registered-tools={sum(rust_tool_counts.values())} "
+        "tool-manifest-violations=0 registry-violations=0"
     )
     return 0
 

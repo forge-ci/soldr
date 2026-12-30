@@ -83,26 +83,9 @@ pub(crate) fn export_manifest_channel(command: &mut Command) {
     }
 }
 
-/// Carry the toolchain into a metadata probe (`cargo metadata` and friends)
-/// the way the eventual cargo child gets it: the caller's `RUSTUP_TOOLCHAIN`
-/// when set and non-empty, otherwise the channel of the nearest
-/// `rust-toolchain.toml` at or above `workspace_root`. Without it a probe that
-/// reaches rustc through a rustup proxy reports that no default toolchain is
-/// configured when the pinned toolchain lives in a private rustup home. The
-/// installed directory name is used under an explicit `RUSTUP_HOME`
-/// (soldr#3394). One implementation for every probe: the PyO3 plan and the
-/// `links` provider each carried their own copy that read the current
-/// directory only.
-pub(crate) fn carry_toolchain_into_probe(command: &mut Command, workspace_root: &Path) {
-    carry_toolchain_into_probe_with(
-        command,
-        workspace_root,
-        crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain,
-    );
-}
-
-/// [`carry_toolchain_into_probe`] with the caller's `RUSTUP_TOOLCHAIN` passed
-/// in, so tests do not depend on the process environment.
+/// Test seam for [`carry_toolchain_into_env`] with the caller's
+/// `RUSTUP_TOOLCHAIN` passed in, so tests do not depend on process env.
+#[cfg(test)]
 fn carry_toolchain_into_probe_with(
     command: &mut Command,
     workspace_root: &Path,
@@ -133,6 +116,58 @@ fn carry_toolchain_into_probe_with(
         }
     }
     apply_installed_toolchain_dir_name(command);
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`carry_toolchain_into_probe`] (`soldr#5729`).
+pub(crate) fn carry_toolchain_into_env(
+    env: &mut crate::core::tools::ToolEnvOverlay,
+    workspace_root: &Path,
+) {
+    let caller_toolchain =
+        crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain;
+    match caller_toolchain.filter(|value| !value.is_empty()) {
+        Some(toolchain) => {
+            env.set_key(crate::core::EnvKey::RustupToolchain, toolchain);
+        }
+        None => {
+            if let Ok(Some(channel)) =
+                crate::toolchain_floating::resolve_effective_workspace_channel(workspace_root)
+            {
+                if !channel.trim().is_empty() {
+                    env.set_key(crate::core::EnvKey::RustupToolchain, channel);
+                    apply_installed_toolchain_dir_name_to_env(env);
+                    return;
+                }
+            }
+            if let Ok(manifest) =
+                crate::core::read_rust_toolchain_manifest_from_ancestors(workspace_root)
+            {
+                let channel = manifest.channel.as_deref().map(str::trim).unwrap_or("");
+                if !channel.is_empty() {
+                    env.set_key(crate::core::EnvKey::RustupToolchain, channel);
+                }
+            }
+        }
+    }
+    apply_installed_toolchain_dir_name_to_env(env);
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`apply_installed_toolchain_dir_name`].
+pub(crate) fn apply_installed_toolchain_dir_name_to_env(
+    env: &mut crate::core::tools::ToolEnvOverlay,
+) {
+    let (Some(home), Some(toolchain)) = (
+        env.effective(crate::core::EnvKey::RustupHome),
+        env.effective(crate::core::EnvKey::RustupToolchain),
+    ) else {
+        return;
+    };
+    let Some(toolchain) = toolchain.to_str() else {
+        return;
+    };
+    if let Some(installed) = installed_toolchain_dir_name(Path::new(&home), toolchain) {
+        env.set_key(crate::core::EnvKey::RustupToolchain, installed);
+    }
 }
 
 /// Rewrite the command's effective `RUSTUP_TOOLCHAIN` to the installed

@@ -23,12 +23,12 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -45,6 +45,12 @@ for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    StdioMode,
+)
 from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-position
     TargetTriple,
     try_parse_target_triple,
@@ -397,16 +403,15 @@ def extract_archive(
             raise SupportBinaryError(
                 f"no soldr driver found; tried {driver_candidates}"
             )
-        subprocess.run(
-            [
-                str(actual_driver),
-                "archive",
-                "--input",
-                str(archive),
-                "--extract-dir",
-                str(extract_dir),
-            ],
-            check=True,
+        asyncio.run(
+            AsyncSoldrClient(
+                AsyncSoldrOptions(program=str(actual_driver))
+            ).archive_extract(
+                archive,
+                extract_dir,
+                stdio_mode=StdioMode.INHERIT,
+                check=True,
+            )
         )
     elif name.endswith(".zip"):
         with zipfile.ZipFile(archive) as contents:
@@ -583,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--github-env is required outside GitHub Actions")
     try:
         stage_support_binaries(args)
-    except (OSError, subprocess.CalledProcessError, SupportBinaryError) as error:
+    except (OSError, AsyncSoldrError, SupportBinaryError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

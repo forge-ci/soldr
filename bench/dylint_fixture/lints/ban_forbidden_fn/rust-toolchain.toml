@@ -8,6 +8,6 @@
 # This lives in the lint subdir, so it does NOT drag `app`/`dep_user`/`macros`
 # (built from the workspace root) onto nightly.
 [toolchain]
-channel = "nightly-2026-05-26"
+channel = "nightly-2026-11-13"
 components = ["rustc-dev", "llvm-tools-preview", "rust-src"]
 profile = "minimal"

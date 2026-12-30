@@ -792,20 +792,34 @@ fn run_uninstall_locked(
                 message: format!("invalid rustup toolchain `{toolchain}`: {e}"),
             }
         })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(rustup).render_mutation(
-        guard,
-        None,
-        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
-            toolchain: selector,
+    let client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(rustup),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD).map_err(
-        |err| {
-            crate::core::SoldrError::Other(format!(
-                "failed to spawn `rustup toolchain uninstall {toolchain}`: {err}"
-            ))
-        },
+    crate::cli_runtime::drive_sync_local(
+        client.mutate(
+            guard,
+            None,
+            crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+                toolchain: selector,
+            },
+        ),
+        crate::platform::wait::LONG_CHILD.saturating_add(std::time::Duration::from_secs(30)),
     )
+    .map_err(|err| {
+        crate::core::SoldrError::Other(format!(
+            "failed to spawn `rustup toolchain uninstall {toolchain}`: {err}"
+        ))
+    })?
+    .map_err(|err| {
+        crate::cli_runtime::rustup_err(
+            &format!("failed to spawn `rustup toolchain uninstall {toolchain}`"),
+            err,
+        )
+    })
 }
 
 fn emit_output(

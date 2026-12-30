@@ -1,4 +1,4 @@
-error: raw `std::process::Command::new` bypasses child env policy; use `soldr_core::core::ManagedCommand::new(program, ChildEnvPolicy::...)` (soldr#5133)
+error: raw `std::process::Command::new` bypasses child env policy and typed manifests; use a typed `ToolManifest` / `PlatformManifest` client (or reviewed `PassthroughCommand` for dynamic binaries) instead (soldr#5133, soldr#5718)
   --> $DIR/disallowed_command_new.rs:4:16
    |
 LL |     let _cmd = Command::new("cargo");

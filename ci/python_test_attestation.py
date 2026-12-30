@@ -27,9 +27,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
     DiffRevision,
-    GitClient,
-    GitError,
     Revision,
     WorktreeState,
 )
@@ -45,7 +45,7 @@ PYTHON_PYTEST_UNCHANGED_GATE = "python/all/pytest-unchanged"
 
 # Exact mirror of `ci_lint.proof_v3.MANDATORY_PYTHON_INPUTS` plus fixed owner
 # trust surfaces (`ci-attestations.yml`, `local-gate.toml`).
-MANDATORY_PYTHON_TEST_FILES: frozenset[str] = frozenset(
+MANDATORY_PYTHON_STATIC_FILES: frozenset[str] = frozenset(
     {
         "pyproject.toml",
         "uv.lock",
@@ -55,17 +55,20 @@ MANDATORY_PYTHON_TEST_FILES: frozenset[str] = frozenset(
         ".ruff.toml",
         "pyrightconfig.json",
         ".pyrighter/baseline.json",
+        ".basedpyright/baseline.json",
         "ci/py-lint-baseline.json",
+        "ci/py_lint_baseline.json",
         "ci/python-stringly-baseline.json",
-        "ci-attestations.yml",
-        "local-gate.toml",
     }
 )
+MANDATORY_PYTHON_TEST_FILES = MANDATORY_PYTHON_STATIC_FILES | {
+    "ci-attestations.yml",
+    "local-gate.toml",
+}
 
-# Evidence-based glob set matching `domains.python_tests.inputs` in
-# `ci-attestations.yml`. Any file outside this set and non-`.py`/`.pyi`
-# (for example pure Rust implementation files under `crates/*/src/**` or
-# ungoverned docs under `docs/`) cannot affect `pytest tests/ .github/scripts/`.
+# Keep in sync with domains.python_tests.inputs. Repository scans in
+# test_ban_zccache_disable.py and test_macos_recovery_lane_contract.py
+# read the entire crates/ and docs/ trees, including non-Python files.
 PYTHON_TESTS_INPUT_GLOBS: tuple[str, ...] = (
     "tests/**",
     ".github/**",
@@ -83,40 +86,30 @@ PYTHON_TESTS_INPUT_GLOBS: tuple[str, ...] = (
     "Cargo.lock",
     "rust-toolchain.toml",
     "package.json",
-    "docs/env.json",
-    "docs/API.md",
-    "docs/CI_MODES.md",
-    "docs/DEBUG_SIDECARS.md",
-    "docs/CONSTITUTION.md",
-    "docs/ARCHITECTURE.md",
-    "docs/QUALITY_POLICIES.md",
-    "docs/RELEASE_GOVERNANCE_CHECKLIST.md",
-    "docs/RELEASE_VERIFICATION.md",
-    "docs/README.md",
-    "docs/SETUP_SOLDR_PUBLIC_ACTION.md",
-    "docs/knowledge/**",
-    "docs/skills/**",
     "AGENTS.md",
     "CLAUDE.md",
     "dylints/**",
-    "crates/**/Cargo.toml",
-    "crates/**/tests/**",
-    "crates/**/*.proto",
-    "crates/soldr-fetch/src/fetch/forge-pins.json",
-    "crates/soldr-fetch/src/fetch/known_tools.rs",
-    "crates/soldr-fetch/src/fetch/toolchain_origin.rs",
-    "crates/soldr-core/src/core/env_keys.rs",
-    "crates/soldr-core/src/core/env_flag.rs",
-    "crates/soldr-core/src/core/env_family.rs",
-    "crates/soldr-core/src/core/env.rs",
-    "crates/soldr-core/src/core/wire_proto.rs",
-    "crates/soldr-cache/src/cache_lib/save.rs",
-    "crates/soldr-cli-remote/src/wire.rs",
-    "crates/soldr-agent/src/status.rs",
-    "crates/soldr-cli/src/ci_test/audit_policy.rs",
-    "crates/soldr-cli/src/ci_test/dylint_library_marker.rs",
-    "crates/soldr-daemon/src/memory_estimate.rs",
-    "crates/soldr-platform/**",
+    ".codex/hooks.json",
+    ".config/nextest.toml",
+    ".gitignore",
+    "action.yml",
+    "clean",
+    "install",
+    "*.sh",
+    "README.md",
+    "RELEASE.md",
+    "SECURITY.md",
+    "CONTRIBUTING*",
+    "bench/**",
+    "perf/**",
+    "examples/**/*.sh",
+    "docker/**",
+    "docs/**",
+    "crates/**",
+    "_vender/zccache/.vendor-state",
+    "_vender/zccache/.github/**",
+    "_vender/zccache/ci/docker/**",
+    "_vender/zccache/crates/zccache-cli-core/src/cli/commands/wrap/unavailable.rs",
 )
 
 _TRAILER_RE = re.compile(r"^Ci-Attestation:\s*(\{.*\})\s*$", re.MULTILINE)
@@ -181,24 +174,27 @@ def is_python_test_input(path: str) -> bool:
     )
 
 
-def _direct_diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
+async def _direct_diff_paths(repo: Path, rev_a: str, rev_b: str) -> list[str] | None:
     try:
         return list(
-            GitClient.for_attestation(repo).diff_paths(
+            await AsyncGitClient.for_attestation(repo).diff_paths(
                 Revision(rev_a),
                 DiffRevision(Revision(rev_b)),
                 nul_terminated=True,
                 no_renames=True,
             )
         )
-    except (GitError, ValueError, OSError):
+    except (AsyncGitError, ValueError, OSError):
         return None
 
 
-def _worktree_is_clean(repo: Path) -> bool:
+async def _worktree_is_clean(repo: Path) -> bool:
     try:
-        return GitClient.for_attestation(repo).worktree_state() is WorktreeState.CLEAN
-    except (GitError, OSError):
+        return (
+            await AsyncGitClient.for_attestation(repo).worktree_state()
+            is WorktreeState.CLEAN
+        )
+    except (AsyncGitError, OSError):
         return False
 
 
@@ -209,10 +205,10 @@ class _CommitMetadata:
     message: str
 
 
-def _read_commit_metadata(repo: Path, rev: str) -> _CommitMetadata | None:
+async def _read_commit_metadata(repo: Path, rev: str) -> _CommitMetadata | None:
     try:
-        meta = GitClient.for_attestation(repo).commit_metadata(Revision(rev))
-    except (GitError, ValueError, OSError):
+        meta = await AsyncGitClient.for_attestation(repo).commit_metadata(Revision(rev))
+    except (AsyncGitError, ValueError, OSError):
         return None
     if len(meta.tree.value) != 40:
         return None
@@ -270,8 +266,8 @@ class _CommitGates:
     gates: frozenset[str]
 
 
-def _valid_commit_gates(repo: Path, rev: str) -> _CommitGates:
-    meta = _read_commit_metadata(repo, rev)
+async def _valid_commit_gates(repo: Path, rev: str) -> _CommitGates:
+    meta = await _read_commit_metadata(repo, rev)
     if meta is None:
         return _CommitGates(meta=None, gates=frozenset())
     gates: set[str] = set()
@@ -282,14 +278,14 @@ def _valid_commit_gates(repo: Path, rev: str) -> _CommitGates:
     return _CommitGates(meta=meta, gates=frozenset(gates))
 
 
-def _diff_has_python_test_inputs(repo: Path, parent: str, child: str) -> bool:
-    paths = _direct_diff_paths(repo, parent, child)
+async def _diff_has_python_test_inputs(repo: Path, parent: str, child: str) -> bool:
+    paths = await _direct_diff_paths(repo, parent, child)
     if paths is None:
         return True
     return any(is_python_test_input(path) for path in paths)
 
 
-def _verify_base_recursive(
+async def _verify_base_recursive(
     repo: Path,
     rev: str,
     remaining_depth: int,
@@ -298,14 +294,16 @@ def _verify_base_recursive(
     if remaining_depth <= 0:
         return False
     try:
-        sha = GitClient.for_attestation(repo).resolve_commit(Revision(rev)).value
-    except (GitError, ValueError, OSError):
+        sha = (
+            await AsyncGitClient.for_attestation(repo).resolve_commit(Revision(rev))
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return False
     if sha in visited:
         return False
     visited.add(sha)
 
-    result = _valid_commit_gates(repo, sha)
+    result = await _valid_commit_gates(repo, sha)
     meta = result.meta
     gates = result.gates
     if meta is None:
@@ -315,16 +313,18 @@ def _verify_base_recursive(
     if (
         PYTHON_PYTEST_UNCHANGED_GATE in gates
         and len(meta.parents) == 1
-        and not _diff_has_python_test_inputs(repo, meta.parents[0], sha)
+        and not await _diff_has_python_test_inputs(repo, meta.parents[0], sha)
     ):
-        return _verify_base_recursive(
+        return await _verify_base_recursive(
             repo, meta.parents[0], remaining_depth - 1, visited
         )
     if len(meta.parents) == 2:
         for parent in (meta.parents[1], meta.parents[0]):
-            if not _diff_has_python_test_inputs(
+            if not await _diff_has_python_test_inputs(
                 repo, parent, sha
-            ) and _verify_base_recursive(repo, parent, remaining_depth - 1, visited):
+            ) and await _verify_base_recursive(
+                repo, parent, remaining_depth - 1, visited
+            ):
                 return True
     return False
 
@@ -359,13 +359,15 @@ def _valid_remote_name(raw: str | None) -> str | None:
     return cleaned
 
 
-def _remote_default_branch_refs(git: GitClient, remotes: Sequence[str]) -> list[str]:
+async def _remote_default_branch_refs(
+    git: AsyncGitClient, remotes: Sequence[str]
+) -> list[str]:
     refs: list[str] = []
     for remote_name in remotes:
         prefix = f"refs/remotes/{remote_name}/"
         try:
-            sym = git.symbolic_ref(Revision(f"{prefix}HEAD"))
-        except (GitError, ValueError, OSError):
+            sym = await git.symbolic_ref(Revision(f"{prefix}HEAD"))
+        except (AsyncGitError, ValueError, OSError):
             sym = None
         if sym is not None:
             resolved = sym.strip()
@@ -377,26 +379,26 @@ def _remote_default_branch_refs(git: GitClient, remotes: Sequence[str]) -> list[
     return refs
 
 
-def _protected_default_branch_match(
+async def _protected_default_branch_match(
     repo: Path, sha: str, *, remote: str | None = None
 ) -> str | None:
     remotes: list[str] = []
     for candidate in (_valid_remote_name(remote), "origin"):
         if candidate is not None and candidate not in remotes:
             remotes.append(candidate)
-    git = GitClient.for_attestation(repo)
-    for ref_name in _remote_default_branch_refs(git, remotes):
+    git = AsyncGitClient.for_attestation(repo)
+    for ref_name in await _remote_default_branch_refs(git, remotes):
         try:
-            if git.verify_commit_exists(Revision(ref_name)) and git.is_ancestor(
-                Revision(sha), Revision(ref_name)
-            ):
+            if await git.verify_commit_exists(
+                Revision(ref_name)
+            ) and await git.is_ancestor(Revision(sha), Revision(ref_name)):
                 return ref_name
-        except (GitError, ValueError, OSError):
+        except (AsyncGitError, ValueError, OSError):
             continue
     return None
 
 
-def verify_base_trust(
+async def verify_base_trust(
     repo: Path,
     base: str,
     *,
@@ -404,15 +406,17 @@ def verify_base_trust(
 ) -> PythonTestsBaseVerification:
     """Fail-closed check that `base` is trusted for `python/all/pytest-unchanged`."""
     try:
-        sha = GitClient.for_attestation(repo).resolve_commit(Revision(base)).value
-    except (GitError, ValueError, OSError):
+        sha = (
+            await AsyncGitClient.for_attestation(repo).resolve_commit(Revision(base))
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return PythonTestsBaseVerification(trust=PythonTestsBaseTrustKind.UNVERIFIED)
-    if _verify_base_recursive(repo, sha, _MAX_ANCESTOR_DEPTH, set()):
+    if await _verify_base_recursive(repo, sha, _MAX_ANCESTOR_DEPTH, set()):
         return PythonTestsBaseVerification(
             trust=PythonTestsBaseTrustKind.CRYPTOGRAPHIC_TRAILERS,
             base_sha=sha,
         )
-    matched_ref = _protected_default_branch_match(repo, sha, remote=remote)
+    matched_ref = await _protected_default_branch_match(repo, sha, remote=remote)
     if matched_ref is not None:
         return PythonTestsBaseVerification(
             trust=PythonTestsBaseTrustKind.PROTECTED_DEFAULT_BRANCH,
@@ -454,7 +458,7 @@ def evaluate_python_tests_unchanged(
     return not any(is_python_test_input(path) for path in changed_paths)
 
 
-def can_use_python_tests_unchanged(
+async def can_use_python_tests_unchanged(
     repo: Path,
     base: str,
     head: str,
@@ -467,20 +471,20 @@ def can_use_python_tests_unchanged(
     cfg = env_config if env_config is not None else PythonTestsEnvConfig.from_env(env)
     if cfg.force_run:
         return False
-    if check_clean and not _worktree_is_clean(repo):
+    if check_clean and not await _worktree_is_clean(repo):
         return False
     try:
         merge_base_sha = (
-            GitClient.for_attestation(repo)
-            .merge_base(Revision(base), Revision(head))
-            .value
-        )
-    except (GitError, ValueError, OSError):
+            await AsyncGitClient.for_attestation(repo).merge_base(
+                Revision(base), Revision(head)
+            )
+        ).value
+    except (AsyncGitError, ValueError, OSError):
         return False
-    paths = _direct_diff_paths(repo, merge_base_sha, head)
+    paths = await _direct_diff_paths(repo, merge_base_sha, head)
     if paths is None or any(is_python_test_input(path) for path in paths):
         return False
-    verification = verify_base_trust(repo, merge_base_sha, remote=cfg.push_remote)
+    verification = await verify_base_trust(repo, merge_base_sha, remote=cfg.push_remote)
     return evaluate_python_tests_unchanged(
         paths, base_verified=verification.verified, env_config=cfg
     )

@@ -35,7 +35,7 @@ case "${1:-test}" in
         cmd='soldr cargo nextest run -p soldr-cli-build --lib msvc_host::'
         ;;
     clippy)
-        cmd='soldr cargo clippy -p soldr-cli-build --lib -- -D warnings'
+        cmd='soldr lint rust --only clippy --check -p soldr-cli-build --lib'
         ;;
     shell)
         cmd='bash'

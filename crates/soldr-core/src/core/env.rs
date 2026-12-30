@@ -636,7 +636,14 @@ pub fn clear_command_to_path_only(command: &mut Command) {
 /// Replay a prepared command's explicit changes, including removals.
 /// This does not modify arguments or the working directory.
 pub fn copy_command_env(source: &Command, destination: &mut Command) {
-    for (key, value) in source.get_envs() {
+    apply_command_env(source.get_envs(), destination);
+}
+
+pub(crate) fn apply_command_env<'a>(
+    entries: impl IntoIterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+    destination: &mut Command,
+) {
+    for (key, value) in entries {
         match value {
             Some(value) => destination.env(key, value),
             None => destination.env_remove(key),

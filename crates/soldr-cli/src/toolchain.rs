@@ -7,10 +7,7 @@ use crate::core::{
     suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
 use crate::toolchain_prepare::should_link_toolchain;
-use crate::{
-    apply_implicit_toolchain_homes, resolve_toolchain_binary, resolve_toolchain_binary_for_channel,
-    rustup_binary,
-};
+use crate::{resolve_toolchain_binary, resolve_toolchain_binary_for_channel, rustup_binary};
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -280,22 +277,47 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
         ))?;
     }
     let rustup = rustup_binary();
-    let mut command =
-        crate::core::tools::rustup::Rustup::new(&rustup).render_passthrough(&final_args);
+    let mut overlay = crate::binaries::implicit_toolchain_home_env();
     if let Some(channel) = dylint_channel {
-        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
+        overlay.set_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    apply_implicit_toolchain_homes(&mut command);
     if rustup_args_would_download(&final_args) {
-        crate::rustup_origin::route(&mut command);
+        crate::rustup_origin::route_env(&mut overlay);
     }
-    crate::toolchain_run::prepare_path(&mut command, &final_args)?;
+    crate::toolchain_run::prepare_path_env(&rustup, &mut overlay, &final_args)?;
     // soldr#4836: a verb that changes the home runs under its lock; read-only
     // verbs and `rustup run` never wait on it.
+    let drive = |guard: Option<&crate::core::rustup_home_lock::RustupHomeGuard>,
+                 wd: &crate::core::tools::async_transport::StreamWatchdogConfig| {
+        crate::cli_runtime::drive_rustup_passthrough_watched(
+            &rustup,
+            &overlay,
+            &final_args,
+            guard,
+            wd,
+        )
+    };
     let status = if rustup_args_mutate_home(&final_args) {
-        crate::toolchain_funnel::run_mutation(&mut command, "rustup passthrough")?
+        let home = overlay
+            .explicit(crate::core::EnvKey::RustupHome)
+            .flatten()
+            .map(PathBuf::from)
+            .or_else(effective_rustup_home);
+        crate::toolchain_funnel::with_command_home_lock(home, "rustup passthrough", |guard| {
+            crate::toolchain_funnel::run_mutation_locked_watched(
+                guard,
+                "rustup passthrough",
+                |guard, wd| drive(Some(guard), wd),
+            )
+        })?
     } else {
-        run_toolchain_command(&mut command, "rustup passthrough")?
+        let wd = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+            "rustup passthrough",
+            "toolchain-prepare",
+            InstallerWatchdogConfig::from_env(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
+        );
+        crate::exit_guard::mark_spoke();
+        drive(None, &wd)?.status
     };
     Ok(status.code().unwrap_or(1))
 }
@@ -512,16 +534,10 @@ fn canonical_requirement_list(values: Option<&[String]>) -> Vec<String> {
 /// (and possibly bootstrapping) the real rustup: the toolchain-binary cache
 /// keys on this value on every lookup (soldr#3567).
 pub(crate) fn effective_rustup_home() -> Option<PathBuf> {
-    let mut command = crate::core::tools::rustup::Rustup::ambient()
-        .render_request(crate::core::tools::rustup::Request::ToolchainList);
-    apply_implicit_toolchain_homes(&mut command);
-    command
-        .get_envs()
-        .find_map(|(name, value)| {
-            name.eq_ignore_ascii_case("RUSTUP_HOME")
-                .then(|| value.map(PathBuf::from))
-                .flatten()
-        })
+    crate::binaries::implicit_toolchain_home_env()
+        .explicit(crate::core::EnvKey::RustupHome)
+        .flatten()
+        .map(PathBuf::from)
         .or_else(crate::core::resolve_rustup_home)
 }
 
@@ -660,17 +676,6 @@ fn memoized_toolchain_dir(paths: &SoldrPaths, key: &CargoPrepareMemoKey) -> Opti
     cargo_prepare_memo_path(paths, key, identity)
         .is_some_and(|path| path.is_file())
         .then_some(toolchain_dir)
-}
-
-fn installed_toolchain_name(output: &[u8], channel: &str) -> Option<String> {
-    String::from_utf8_lossy(output).lines().find_map(|line| {
-        let name = line.split_whitespace().next()?;
-        (name == channel
-            || name
-                .strip_prefix(channel)
-                .is_some_and(|suffix| suffix.starts_with('-')))
-        .then(|| name.to_owned())
-    })
 }
 
 fn discover_toolchain_dirs(
@@ -869,36 +874,54 @@ pub(crate) fn cargo_install_plugin(
             *no_default_features,
         ),
     };
-    let joined_features = features
-        .map(|items| items.join(","))
-        .filter(|s| !s.is_empty());
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
-            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
-                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-                scrub_cache_lifecycle: true,
-            },
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Install(
-            crate::core::tools::cargo::InstallRequest {
-                crate_spec: crate::core::tools::cargo::InstallCrateSpec::Name(name),
+    use crate::core::tools::cargo::{
+        Cargo, CargoEnvKind, CargoExecutable, CargoOptions, InstallCrateSpec, InstallProfile,
+        InstallRequest,
+    };
+    let joined_features = features.map(|i| i.join(",")).filter(|s| !s.is_empty());
+    let mut overlay = crate::binaries::resolved_toolchain_home_env(&cargo, None);
+    crate::binaries::apply_managed_cargo_home_to_env(&mut overlay);
+    let context = format!("cargo install {name}");
+    let watchdog_cfg = InstallerWatchdogConfig::from_env(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+        &context,
+        "toolchain-prepare",
+        watchdog_cfg,
+    );
+    let client = Cargo::with_options(CargoOptions {
+        executable: CargoExecutable::Path(&cargo),
+        env_kind: CargoEnvKind::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+        env_overlay: Some(&overlay),
+        ..CargoOptions::default()
+    });
+    crate::exit_guard::mark_spoke();
+    let status = crate::cli_runtime::drive_sync_tool(
+        client.install_watched(
+            InstallRequest {
+                crate_spec: InstallCrateSpec::Name(name),
                 version,
                 target: None,
                 locked: locked == Some(true),
-                profile: crate::core::tools::cargo::InstallProfile::Release,
+                profile: InstallProfile::Release,
                 bins: &[],
                 no_default_features: no_default_features == Some(true),
                 features: joined_features,
                 root: None,
                 force: false,
             },
-        ));
-
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    let status = run_toolchain_command(&mut command, &format!("cargo install {name}"))?;
+            &stream_cfg,
+        ),
+        bound,
+    )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+    .map_err(|err| crate::cli_runtime::cargo_err(&context, err))?
+    .status;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -928,36 +951,30 @@ pub(crate) fn rustup_toolchain_install_with_profile(
         return Ok(0);
     }
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup toolchain install {channel}"))?;
+    use crate::core::tools::rustup::{MutationRequest, RustupProfile, ToolchainSelector};
     let rustup = rustup_binary();
-    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
-        SoldrError::InvalidConfiguration {
+    let selector =
+        ToolchainSelector::parse(channel).map_err(|e| SoldrError::InvalidConfiguration {
             message: format!("invalid toolchain channel `{channel}`: {e}"),
-        }
-    })?;
-    let rustup_profile =
-        crate::core::tools::rustup::RustupProfile::parse(profile).map_err(|e| {
-            SoldrError::InvalidConfiguration {
-                message: format!("invalid rustup profile: {e}"),
-            }
         })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-        guard,
-        None,
-        crate::core::tools::rustup::MutationRequest::ToolchainInstall {
-            channel: selector,
-            profile: rustup_profile,
-            components: &[],
-            targets: &[],
-            no_self_update: true,
-        },
-    );
-    apply_implicit_toolchain_homes(&mut command);
-    crate::rustup_origin::route(&mut command);
-    let status = crate::toolchain_funnel::run_mutation_locked(
-        guard,
-        &mut command,
-        &format!("rustup toolchain install {channel}"),
-    )?;
+    let rustup_profile =
+        RustupProfile::parse(profile).map_err(|e| SoldrError::InvalidConfiguration {
+            message: format!("invalid rustup profile: {e}"),
+        })?;
+    let mut overlay = crate::binaries::implicit_toolchain_home_env();
+    crate::rustup_origin::route_env(&mut overlay);
+    let desc = format!("rustup toolchain install {channel}");
+    let request = MutationRequest::ToolchainInstall {
+        channel: selector,
+        profile: rustup_profile,
+        components: &[],
+        targets: &[],
+        no_self_update: true,
+    };
+    let status =
+        crate::toolchain_funnel::run_mutation_locked_watched(guard, &desc, |guard, wd| {
+            crate::cli_runtime::drive_rustup_watched(&rustup, &overlay, guard, None, request, wd)
+        })?;
     Ok(status.code().unwrap_or(1))
 }
 

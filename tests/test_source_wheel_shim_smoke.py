@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from conftest import load_script_module, workflow_step
+from conftest import fake_tool_transport, load_script_module, workflow_step
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -85,7 +85,7 @@ def _seed_private_cache(cache_dir: Path) -> None:
 
 
 def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classification(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fixture = _make_fixture(tmp_path)
     fixture.broker_log.write_text(
@@ -133,6 +133,9 @@ def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classif
         stop_verbs.append(args[1:])
         return subprocess.CompletedProcess(args, 0)
 
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: fake_subprocess_run(list(plan.argv))
+    )
     with (
         mock.patch.object(MODULE, "_is_windows_host", return_value=True),
         mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
@@ -145,7 +148,6 @@ def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classif
                 Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
             ),
         ),
-        mock.patch.object(MODULE.subprocess, "run", side_effect=fake_subprocess_run),
         mock.patch.object(
             MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
         ),
@@ -612,7 +614,7 @@ def test_parse_args_defaults_github_summary_from_env(tmp_path: Path) -> None:
 
 
 def test_pre_wheel_shims_failure_rescues_logs_and_writes_step_summary(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """RED -> GREEN (#5565): failure in shims_path before pip wheel rescues logs and writes summary."""
     fixture = _make_fixture(tmp_path)
@@ -647,13 +649,15 @@ def test_pre_wheel_shims_failure_rescues_logs_and_writes_step_summary(
         stop_calls.append(list(args))
         return subprocess.CompletedProcess(args, 0)
 
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: fake_subprocess_run(list(plan.argv))
+    )
     with (
         MODULE._env.patch({MODULE.EnvKey.GITHUB_STEP_SUMMARY: str(summary_path)}),
         mock.patch.object(MODULE, "_is_windows_host", return_value=True),
         mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
         mock.patch.object(MODULE, "run", side_effect=fake_run),
         mock.patch.object(MODULE, "shims_path", side_effect=failing_shims_path),
-        mock.patch.object(MODULE.subprocess, "run", side_effect=fake_subprocess_run),
         mock.patch.object(
             MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
         ),

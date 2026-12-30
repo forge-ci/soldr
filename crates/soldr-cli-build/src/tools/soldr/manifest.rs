@@ -10,14 +10,6 @@ use soldr_core::core::{
 
 use crate::tools::{TimeoutProfile, ToolManifest};
 
-/// Whether a child `soldr` command enables compiler/build caching.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CacheMode {
-    #[default]
-    Enabled,
-    Disabled,
-}
-
 /// Whether a child `soldr` command trusts inherited `SOLDR_*` environment variables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EnvTrust {
@@ -39,7 +31,6 @@ pub enum WrapperPolicy {
 pub struct SoldrOptions {
     pub binary: PathBuf,
     pub cwd: Option<PathBuf>,
-    pub cache: CacheMode,
     pub env_trust: EnvTrust,
     pub timeout: TimeoutProfile,
     pub worker_cache_dir: Option<PathBuf>,
@@ -50,7 +41,6 @@ impl SoldrOptions {
         Self {
             binary: binary.into(),
             cwd: None,
-            cache: CacheMode::Enabled,
             env_trust: EnvTrust::Isolated,
             timeout: TimeoutProfile::WholeCommand,
             worker_cache_dir: None,
@@ -59,11 +49,6 @@ impl SoldrOptions {
 
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = Some(cwd.into());
-        self
-    }
-
-    pub fn with_cache(mut self, cache: CacheMode) -> Self {
-        self.cache = cache;
         self
     }
 
@@ -90,7 +75,7 @@ pub enum SoldrRequest<'a> {
     VersionProbe,
     /// Transparent binary delegation (`soldr <forwarded_args...>`).
     GlobalDelegate { forwarded_args: &'a [String] },
-    /// Nested `soldr [--no-cache] [--trust-inherited-soldr-env] cargo <args...>`.
+    /// Nested `soldr [--trust-inherited-soldr-env] cargo <args...>`.
     CargoStep {
         args: &'a [String],
         preserve_dylint_scope: bool,
@@ -99,13 +84,13 @@ pub enum SoldrRequest<'a> {
     },
     /// Canonical format check (`soldr cargo fmt --all -- --check`).
     CargoFmtCheck,
-    /// Metadata probe (`soldr --no-cache cargo metadata --format-version 1 --no-deps`).
+    /// Metadata probe (`soldr cargo metadata --format-version 1 --no-deps`).
     CargoMetadataNoDeps,
     /// Target SDK preparation (`soldr prepare --target <triple>`).
     PrepareTarget { target: &'a str },
     /// Detached background GC sweep (`soldr gc auto-sweep`).
     GcAutoSweep,
-    /// `soldr ci-test` stage invocation (`soldr [--no-cache] [--trust-inherited-soldr-env] <stage_args...>`).
+    /// `soldr ci-test` stage invocation (`soldr [--trust-inherited-soldr-env] <stage_args...>`).
     CiTestStage { stage_args: &'a [String] },
     /// Remote worker dependency pre-warm (`soldr cook [--workspace] [--no-index]`).
     Cook { workspace: bool, no_index: bool },
@@ -157,9 +142,6 @@ impl Manifest {
     }
 
     fn append_front_door_flags(&self, managed: &mut ManagedCommand) {
-        if self.options.cache == CacheMode::Disabled {
-            managed.arg("--no-cache");
-        }
         if self.options.env_trust == EnvTrust::TrustInherited {
             managed.arg("--trust-inherited-soldr-env");
         }
@@ -267,14 +249,7 @@ impl ToolManifest for Manifest {
             }
             SoldrRequest::CargoMetadataNoDeps => {
                 let mut managed = self.nested_managed(false, false, WrapperEnvAction::RemoveOwned);
-                managed.args([
-                    "--no-cache",
-                    "cargo",
-                    "metadata",
-                    "--format-version",
-                    "1",
-                    "--no-deps",
-                ]);
+                managed.args(["cargo", "metadata", "--format-version", "1", "--no-deps"]);
                 managed.into_command()
             }
             SoldrRequest::PrepareTarget { target } => {
@@ -345,11 +320,8 @@ mod tests {
 
     #[test]
     fn cargo_step_respects_cache_env_trust_and_dylint_scope() {
-        let manifest = Manifest::new(
-            SoldrOptions::new("/bin/soldr")
-                .with_cache(CacheMode::Disabled)
-                .with_env_trust(EnvTrust::TrustInherited),
-        );
+        let manifest =
+            Manifest::new(SoldrOptions::new("/bin/soldr").with_env_trust(EnvTrust::TrustInherited));
         let args = vec!["clippy".to_owned(), "--workspace".to_owned()];
         let cmd = manifest.render(SoldrRequest::CargoStep {
             args: &args,
@@ -358,7 +330,6 @@ mod tests {
             wrapper: WrapperPolicy::RemoveOwned,
         });
         assert!(cmd.get_args().eq([
-            "--no-cache",
             "--trust-inherited-soldr-env",
             "cargo",
             "clippy",
@@ -497,13 +468,8 @@ mod tests {
             cmd.get_current_dir(),
             Some(Path::new("/tmp/ws with spaces/-repo"))
         );
-        assert!(cmd.get_args().eq([
-            "--no-cache",
-            "cargo",
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-        ]));
+        assert!(cmd
+            .get_args()
+            .eq(["cargo", "metadata", "--format-version", "1", "--no-deps",]));
     }
 }

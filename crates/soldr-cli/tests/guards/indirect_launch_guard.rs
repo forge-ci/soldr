@@ -1,8 +1,8 @@
 //! Bidirectional zero-slack guards for indirect shell/interpreter launches
-//! (soldr#5521), remaining raw `git` invocations outside
-//! `crates/soldr-core/src/core/tools/git/` (soldr#5512, soldr#5521), test-scope
-//! raw `git`/`tar`/spawned-`rustup` launches, and production imports of
-//! `tools::git::fixture` (soldr#5728).
+//! (soldr#5521), raw launches of ANY registered fixed tool outside its
+//! declared owner in `crates/soldr-core/src/core/tools/registry.json`
+//! (soldr#5512, soldr#5521, soldr#5716), test-scope raw `git`/`tar`/spawned-`rustup`
+//! launches, and production imports of `tools::git::fixture` (soldr#5728).
 //!
 //! All ratchets fail in BOTH directions:
 //! - Adding a new site or growing an existing file's count fails immediately.
@@ -10,6 +10,7 @@
 //!   can never silently accumulate.
 
 use crate::common;
+use soldr_cli::core::tools::registry::{find_tool_by_executable, registry, ToolRegistry};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -31,11 +32,11 @@ const RUSTUP_TOOL_OWNER_PREFIX: &str = "crates/soldr-core/src/core/tools/rustup/
 /// never raise.
 const INDIRECT_LAUNCH_BASELINE: &[(&str, usize)] = &[];
 
-/// Exact zero-slack per-file baseline for remaining production raw `git`
-/// invocations outside `crates/soldr-core/src/core/tools/git/` (soldr#5512,
-/// zeroed in soldr#5663). Every Git call MUST use
-/// `soldr_core::core::tools::git::Git` (or `ShallowCheckout`). Never raise.
-const RAW_GIT_LAUNCH_BASELINE: &[(&str, usize)] = &[];
+/// Exact zero-slack per-file baseline for production raw launches of ANY
+/// registered `forbidden_fixed_tool` alias outside its declared owner in
+/// `crates/soldr-core/src/core/tools/registry.json` (soldr#5512, soldr#5663,
+/// generalized in soldr#5716). Never raise.
+const RAW_REGISTERED_TOOL_LAUNCH_BASELINE: &[(&str, usize)] = &[];
 
 /// Exact zero-slack per-file baseline for raw `git`, `tar`, and spawned
 /// `rustup` invocations across ALL Rust unit & integration tests outside their
@@ -425,21 +426,59 @@ fn find_production_git_fixture_imports(source: &str) -> Vec<usize> {
     hits
 }
 
-fn count_raw_git_launches(source: &str) -> usize {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawRegisteredToolViolation {
+    rel_path: String,
+    line: usize,
+    executable: String,
+    tool_id: String,
+    owner_module: String,
+}
+
+impl RawRegisteredToolViolation {
+    fn format_diagnostic(&self) -> String {
+        format!(
+            "  {}:{}: raw `{}` launch outside declared owner `{}` (registered tool `{}`; route through its typed manifest)",
+            self.rel_path, self.line, self.executable, self.owner_module, self.tool_id
+        )
+    }
+}
+
+/// Find every production `Command::new` / `ManagedCommand::new` /
+/// `CommandSpec::new` invoking ANY registered `forbidden_fixed_tool` alias
+/// outside that tool's declared owners in `tools/registry.json` (soldr#5716).
+fn find_raw_registered_tool_launches(
+    rel_path: &str,
+    source: &str,
+    reg: &ToolRegistry,
+) -> Vec<RawRegisteredToolViolation> {
     let prod = crate::cfg_test_strip::strip_cfg_test_items(source);
-    let mut total = 0usize;
-    for line in prod.lines() {
+    let cleaned = strip_comments_and_raw_strings(&prod);
+    let mut hits = Vec::new();
+    for (idx, line) in cleaned.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         for arg0 in command_constructor_first_args(code) {
-            if let Some(lit) = unquote_string_literal(arg0) {
-                let base = basename_lower(lit);
-                if matches!(base.as_str(), "git" | "git.exe") {
-                    total += 1;
-                }
+            let Some(lit) = unquote_string_literal(arg0) else {
+                continue;
+            };
+            let base = basename_lower(lit);
+            let entry = find_tool_by_executable(reg, &base);
+            if entry.is_some_and(|tool| tool.owns_source_path(rel_path)) {
+                continue;
             }
+            hits.push(RawRegisteredToolViolation {
+                rel_path: rel_path.to_owned(),
+                line: idx + 1,
+                executable: lit.to_owned(),
+                tool_id: entry.map_or_else(|| "unregistered".into(), |tool| tool.id.clone()),
+                owner_module: entry.map_or_else(
+                    || "register a typed manifest".into(),
+                    |tool| tool.owner_module.clone(),
+                ),
+            });
         }
     }
-    total
+    hits
 }
 
 #[test]
@@ -466,8 +505,10 @@ fn indirect_process_launches_obey_zero_slack_bidirectional_ratchet() {
         files.len()
     );
 
+    let reg = registry();
     let mut actual_indirect = BTreeMap::new();
-    let mut actual_raw_git = BTreeMap::new();
+    let mut actual_raw_tools = BTreeMap::new();
+    let mut raw_tool_details = Vec::new();
 
     for path in files {
         let rel = path
@@ -484,11 +525,10 @@ fn indirect_process_launches_obey_zero_slack_bidirectional_ratchet() {
                 actual_indirect.insert(rel.clone(), count);
             }
         }
-        if !rel.starts_with(GIT_TOOL_OWNER_PREFIX) {
-            let git_count = count_raw_git_launches(&body);
-            if git_count > 0 {
-                actual_raw_git.insert(rel, git_count);
-            }
+        let tool_hits = find_raw_registered_tool_launches(&rel, &body, reg);
+        if !tool_hits.is_empty() {
+            actual_raw_tools.insert(rel, tool_hits.len());
+            raw_tool_details.extend(tool_hits.into_iter().map(|h| h.format_diagnostic()));
         }
     }
 
@@ -515,27 +555,36 @@ fn indirect_process_launches_obey_zero_slack_bidirectional_ratchet() {
         indirect_outcome.stale.join("\n")
     );
 
-    let git_baseline: BTreeMap<&str, usize> = RAW_GIT_LAUNCH_BASELINE.iter().copied().collect();
-    let git_outcome = evaluate_ratchet(&actual_raw_git, &git_baseline, "raw `git` launch");
-    assert!(
-        git_outcome.exceeded.is_empty(),
-        "Raw `git` launch outside `crates/soldr-core/src/core/tools/git/` exceeded baseline \
-         (soldr#5512, soldr#5521):\n{}\n\n\
-         Use `soldr_core::core::tools::git::Git` (or `ShallowCheckout`) instead of raw \
-         `Command::new(\"git\")` / `ManagedCommand::new(\"git\", ...)`.",
-        git_outcome.exceeded.join("\n")
+    let tool_baseline: BTreeMap<&str, usize> = RAW_REGISTERED_TOOL_LAUNCH_BASELINE
+        .iter()
+        .copied()
+        .collect();
+    let tool_outcome = evaluate_ratchet(
+        &actual_raw_tools,
+        &tool_baseline,
+        "raw registered fixed-tool launch",
     );
     assert!(
-        git_outcome.stale.is_empty(),
-        "Raw `git` launch ratchet has stale baseline entries (soldr#5512, soldr#5521):\n{}\n\n\
-         Lower or remove entries in `RAW_GIT_LAUNCH_BASELINE` in \
+        tool_outcome.exceeded.is_empty(),
+        "Raw registered fixed-tool launch outside declared owner exceeded baseline \
+         (soldr#5512, soldr#5521, soldr#5716):\n{}\n\nDetailed sites:\n{}\n\n\
+         Route every registered fixed tool through its declared typed manifest in \
+         `crates/soldr-core/src/core/tools/registry.json`.",
+        tool_outcome.exceeded.join("\n"),
+        raw_tool_details.join("\n")
+    );
+    assert!(
+        tool_outcome.stale.is_empty(),
+        "Raw registered fixed-tool launch ratchet has stale baseline entries (soldr#5716):\n{}\n\n\
+         Lower or remove entries in `RAW_REGISTERED_TOOL_LAUNCH_BASELINE` in \
          `crates/soldr-cli/tests/guards/indirect_launch_guard.rs`.",
-        git_outcome.stale.join("\n")
+        tool_outcome.stale.join("\n")
     );
 }
 
 #[test]
-fn red_to_green_detects_shell_aliases_absolute_paths_python_c_and_raw_git() {
+fn red_to_green_detects_shell_aliases_absolute_paths_python_c_and_raw_registered_tools() {
+    let reg = registry();
     let bad = r#"
         fn bad() {
             let _ = Command::new("/bin/sh").args(["-c", "echo hi"]);
@@ -550,35 +599,89 @@ fn red_to_green_detects_shell_aliases_absolute_paths_python_c_and_raw_git() {
     "#;
     assert_eq!(count_indirect_launches(bad), 7);
 
-    let bad_git = r#"
-        fn raw_git() {
+    // RED: smuggling any registered fixed tool outside its declared owner fails.
+    let bad_tools = r#"
+        fn raw_tools() {
             let _ = Command::new("git");
             let _ = ManagedCommand::new("git.exe", ChildEnvPolicy::Probe);
             let _ = CommandSpec::new("/usr/bin/git");
+            let _ = Command::new("docker");
+            let _ = ManagedCommand::new("zstd", ChildEnvPolicy::Probe);
+            let _ = Command::new("uv");
+            let _ = Command::new("tailscale");
+            let _ = Command::new("btrfs");
+            let _ = Command::new("xcrun");
+            let _ = Command::new("tasklist.exe");
+            let _ = Command::new("chmod");
+            let _ = Command::new("unregistered-launcher");
+            let _ = Command::new("rustc");
         }
     "#;
-    assert_eq!(count_raw_git_launches(bad_git), 3);
+    let hits = find_raw_registered_tool_launches("crates/soldr-cli/src/sample.rs", bad_tools, reg);
+    assert_eq!(hits.len(), 13, "expected 13 raw tool hits, got: {hits:?}");
+    for expected_id in [
+        "git",
+        "docker",
+        "zstd",
+        "uv",
+        "tailscale",
+        "btrfs",
+        "xcrun",
+        "tasklist",
+        "chmod",
+        "unregistered",
+        "rustc",
+    ] {
+        assert!(
+            hits.iter().any(|h| h.tool_id == expected_id),
+            "expected tool `{expected_id}` in hits: {hits:?}"
+        );
+    }
+
+    // GREEN: inside each tool's declared owner, its own binary is permitted.
+    assert!(find_raw_registered_tool_launches(
+        "crates/soldr-core/src/core/tools/git/manifest.rs",
+        r#"fn ok() { let _ = ManagedCommand::new("git", ChildEnvPolicy::Probe); }"#,
+        reg
+    )
+    .is_empty());
+    assert!(find_raw_registered_tool_launches(
+        "crates/soldr-cache/src/cache_lib/tools/archive/manifest.rs",
+        r#"fn ok() { let _ = ManagedCommand::new("zstd", ChildEnvPolicy::Probe); }"#,
+        reg
+    )
+    .is_empty());
+    assert!(find_raw_registered_tool_launches(
+        "crates/soldr-platform/src/platform/ops/process.rs",
+        r#"fn ok() { let _ = Command::new("tasklist"); }"#,
+        reg
+    )
+    .is_empty());
 }
 
 #[test]
-fn ignores_comments_inert_text_direct_tools_and_cfg_test() {
+fn ignores_comments_inert_text_dynamic_programs_and_cfg_test() {
+    let reg = registry();
     let clean = r#"
-        // Command::new("sh") Command::new("git")
+        // Command::new("sh") Command::new("git") Command::new("docker")
         fn clean() {
-            let _msg = "sh -c echo && git status";
-            let _ = Command::new("python3").args(["script.py"]);
-            let _ = ManagedCommand::new("rustc", ChildEnvPolicy::Probe);
+            let _msg = "sh -c echo && git status && docker ps";
+            let _ = Command::new(resolved_python).args(["script.py"]);
+            let _ = ManagedCommand::new(user_program, ChildEnvPolicy::Probe);
         }
         #[cfg(test)]
         mod tests {
             fn t() {
                 let _ = Command::new("sh").args(["-c", "true"]);
                 let _ = Command::new("git").args(["status"]);
+                let _ = Command::new("docker").args(["ps"]);
             }
         }
     "#;
     assert_eq!(count_indirect_launches(clean), 0);
-    assert_eq!(count_raw_git_launches(clean), 0);
+    assert!(
+        find_raw_registered_tool_launches("crates/soldr-cli/src/sample.rs", clean, reg).is_empty()
+    );
 }
 
 #[test]

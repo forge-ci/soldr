@@ -67,6 +67,7 @@ The script only handles the `push:main` and `schedule` code paths.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import re
 import shlex
 import sys
@@ -89,13 +90,14 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitManifest,
-    GitOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitManifest,
+    AsyncGitOptions,
     OptionalLocks,
     Revision,
 )
-from _tools.git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools.async_git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     LogTimestampsAuthorsRequest,
 )
 
@@ -223,9 +225,9 @@ def sanitize_git_stderr(
 
 def build_repro_command(limit: int, ref: str) -> str:
     """Return a copy-pasteable `git log` reproduction command."""
-    plan = GitManifest(Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)).render(
-        LogTimestampsAuthorsRequest(ref=Revision(ref), limit=limit)
-    )
+    plan = AsyncGitManifest(
+        Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).render(LogTimestampsAuthorsRequest(ref=Revision(ref), limit=limit))
     return shlex.join(plan.argv)
 
 
@@ -246,40 +248,19 @@ def build_checkout_advice(ref: str, limit: int, checkout_depth: int | None) -> s
     )
 
 
-def lookup_main_commits(
+async def lookup_main_commits(
     limit: int, ref: str, *, checkout_depth: int | None = None
 ) -> HistoryLookupResult:
     """Run `git log` and return parsed commits or a structured failure."""
     repro = build_repro_command(limit, ref)
     advice = build_checkout_advice(ref, limit, checkout_depth)
     try:
-        proc = GitClient(
-            Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)
-        ).log_timestamps_authors_raw(Revision(ref), limit=limit)
-    except (OSError, ValueError) as exc:
-        stderr_excerpt = sanitize_git_stderr(str(exc))
-        message = (
-            "perf-gate: git history lookup failed (NOT a quiet day) — "
-            f"could not invoke git for ref={ref!r}, limit={limit}: "
-            f"{stderr_excerpt}. {advice} Reproduce with: {repro}"
-        )
-        return HistoryLookupResult(
-            status=HistoryLookupStatus.FAILED,
-            commits=(),
-            failure=HistoryLookupFailure(
-                ref=ref,
-                limit=limit,
-                checkout_depth=checkout_depth,
-                returncode=None,
-                stderr_excerpt=stderr_excerpt,
-                repro_command=repro,
-                checkout_advice=advice,
-                message=message,
-            ),
-        )
-
-    if proc.missing_executable or proc.timed_out:
-        stderr_excerpt = sanitize_git_stderr(proc.stderr or "git unavailable")
+        proc = await AsyncGitClient(
+            Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        ).log_timestamps_authors_outcome(Revision(ref), limit=limit)
+    except (AsyncGitError, OSError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, AsyncGitError) else str(exc)
+        stderr_excerpt = sanitize_git_stderr(detail)
         message = (
             "perf-gate: git history lookup failed (NOT a quiet day) — "
             f"could not invoke git for ref={ref!r}, limit={limit}: "
@@ -301,7 +282,8 @@ def lookup_main_commits(
         )
 
     if proc.returncode != 0:
-        stderr_excerpt = sanitize_git_stderr(proc.stderr)
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
+        stderr_excerpt = sanitize_git_stderr(stderr_text)
         message = (
             "perf-gate: git history lookup failed (NOT a quiet day) — "
             f"git exited {proc.returncode} for ref={ref!r}, limit={limit}; "
@@ -323,7 +305,8 @@ def lookup_main_commits(
         )
 
     commits: list[Commit] = []
-    for line in proc.stdout.splitlines():
+    stdout_text = proc.stdout.decode("utf-8", errors="replace")
+    for line in stdout_text.splitlines():
         ts_str, sep, email = line.partition("|")
         if not sep:
             continue
@@ -338,15 +321,15 @@ def lookup_main_commits(
     )
 
 
-def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
+async def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
     """Yield a `Commit` for the most recent `limit` commits on `ref`."""
-    result = lookup_main_commits(limit, ref)
+    result = await lookup_main_commits(limit, ref)
     if result.status is HistoryLookupStatus.FAILED and result.failure is not None:
         raise RuntimeError(result.failure.message)
     return result.commits
 
 
-def evaluate_gate(
+async def evaluate_gate(
     mode: GateMode,
     hours: int,
     limit: int,
@@ -356,7 +339,7 @@ def evaluate_gate(
     checkout_depth: int | None = None,
 ) -> GateDecision:
     """Evaluate whether a perf workflow should run for `(mode, hours, limit, ref)`."""
-    lookup = lookup_main_commits(limit, ref, checkout_depth=checkout_depth)
+    lookup = await lookup_main_commits(limit, ref, checkout_depth=checkout_depth)
     if lookup.status is HistoryLookupStatus.FAILED and lookup.failure is not None:
         return GateDecision(
             verdict=GateVerdict.HISTORY_ERROR,
@@ -520,12 +503,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    decision = evaluate_gate(
-        parse_gate_mode(args.mode),
-        args.hours,
-        args.limit,
-        args.ref,
-        checkout_depth=args.checkout_depth,
+    decision = asyncio.run(
+        evaluate_gate(
+            parse_gate_mode(args.mode),
+            args.hours,
+            args.limit,
+            args.ref,
+            checkout_depth=args.checkout_depth,
+        )
     )
     if decision.verdict is GateVerdict.HISTORY_ERROR and decision.failure is not None:
         emit_history_failure(decision.failure)

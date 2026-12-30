@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import git, load_script_module
+from conftest import fake_tool_transport, git, load_script_module
 
 from soldr import _env
 from soldr._env import EnvKey
@@ -74,10 +75,16 @@ def test_run_rust_lint_reuses_installed_soldr_and_ambient_cache_when_capable(
         seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR))
         return 0
 
-    monkeypatch.setattr(runner, "run_captured", fake_run_captured)
-    monkeypatch.setattr(runner, "_source_soldr", fail_source_soldr)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
+    )
     monkeypatch.setattr(
-        runner, "changed_paths", lambda _r: ["crates/soldr-daemon/src/server.rs"]
+        runner, "_source_soldr", AsyncMock(side_effect=fail_source_soldr)
+    )
+    monkeypatch.setattr(
+        runner,
+        "changed_paths",
+        AsyncMock(side_effect=lambda _r: ["crates/soldr-daemon/src/server.rs"]),
     )
     monkeypatch.setattr(
         runner,
@@ -131,10 +138,16 @@ def test_run_rust_lint_builds_source_soldr_when_installed_soldr_predates_batch_p
         seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR))
         return 0
 
-    monkeypatch.setattr(runner, "run_captured", fake_run_captured)
-    monkeypatch.setattr(runner, "_source_soldr", fake_source_soldr)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
+    )
     monkeypatch.setattr(
-        runner, "changed_paths", lambda _r: ["crates/soldr-daemon/src/server.rs"]
+        runner, "_source_soldr", AsyncMock(side_effect=fake_source_soldr)
+    )
+    monkeypatch.setattr(
+        runner,
+        "changed_paths",
+        AsyncMock(side_effect=lambda _r: ["crates/soldr-daemon/src/server.rs"]),
     )
     monkeypatch.setattr(
         runner,
@@ -198,13 +211,19 @@ def test_run_rust_lint_builds_source_soldr_when_prep_or_dispatch_changed(
     source_calls: list[object] = []
     seen_cache_dir: list[str | None] = []
 
-    monkeypatch.setattr(runner, "run_captured", fake_run_captured)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
+    )
     monkeypatch.setattr(
         runner,
         "_source_soldr",
-        lambda *_a: source_calls.append(True) or (tmp_path / "soldr"),
+        AsyncMock(
+            side_effect=lambda *_a: source_calls.append(True) or tmp_path / "soldr"
+        ),
     )
-    monkeypatch.setattr(runner, "changed_paths", lambda _r: changed)
+    monkeypatch.setattr(
+        runner, "changed_paths", AsyncMock(side_effect=lambda _r: changed)
+    )
     monkeypatch.setattr(
         runner,
         "select_checks",
@@ -743,8 +762,12 @@ def test_run_rust_lint_accepts_base_ref_and_skips_cross_dylint_on_main_push(
         return 0
 
     monkeypatch.setattr(runner, "_declared_targets", lambda _p: [host, cross])
-    monkeypatch.setattr(runner, "run_captured", fake_run_captured)
-    monkeypatch.setattr(runner, "changed_paths", fake_changed_paths)
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
+    )
+    monkeypatch.setattr(
+        runner, "changed_paths", AsyncMock(side_effect=fake_changed_paths)
+    )
     monkeypatch.setattr(runner, "_run_checks", fake_run_checks)
 
     parent_sha = "d" * 40

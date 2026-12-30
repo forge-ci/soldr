@@ -92,7 +92,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     WorktreeAddRequest,
     WorktreeRemoveRequest,
 )
-from _tools.git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools.async_git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     RevParseGitDirRequest,
 )
 

@@ -65,6 +65,7 @@ pub mod spawn_exclusion;
 /// soldr#4780 -- macOS Spotlight `.metadata_never_index` exclusion marker.
 pub mod spotlight;
 pub mod storage_kind;
+mod sync_tool_bridge;
 mod target_triple;
 mod temp;
 pub mod tool_output;

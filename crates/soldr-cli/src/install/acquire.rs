@@ -4,7 +4,6 @@
 //! (§4 of the issue) and materialize an on-disk source tree, then build
 //! it with `cargo install --path` through soldr's compile-cache wrapper.
 
-use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::binaries::resolve_toolchain_binary;
@@ -271,7 +270,24 @@ pub(crate) fn cargo_install_from_path(
     let staging_bin = staging_root.join("bin");
 
     let features = (!resolved.features.is_empty()).then(|| resolved.features.join(","));
-    let mut command =
+    // Scrub makeflags before opting back into the cache wrapper.
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    overlay
+        .remove_key(crate::core::EnvKey::Makeflags)
+        .remove_key(crate::core::EnvKey::CargoMakeflags);
+    apply_source_build_cache_wrapper(&mut overlay);
+
+    let context = format!("install: cargo install --path {}", source_dir.display());
+    let watchdog_cfg = InstallerWatchdogConfig::from_env(INSTALL_TIMEOUT_ENV_VAR);
+    let bound = watchdog_cfg
+        .safety_timeout
+        .saturating_add(std::time::Duration::from_secs(30));
+    let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::forward(
+        &context,
+        "install",
+        watchdog_cfg,
+    );
+    let client =
         crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
             executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
             env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
@@ -280,9 +296,12 @@ pub(crate) fn cargo_install_from_path(
             },
             // Neutral working dir before opting back into the cache wrapper.
             working_dir: Some(source_dir),
+            env_overlay: Some(&overlay),
             ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Install(
+        });
+    crate::exit_guard::mark_spoke();
+    let status = crate::cli_runtime::drive_sync_tool(
+        client.install_watched(
             crate::core::tools::cargo::InstallRequest {
                 crate_spec: crate::core::tools::cargo::InstallCrateSpec::Path(source_dir),
                 version: None,
@@ -299,19 +318,13 @@ pub(crate) fn cargo_install_from_path(
                 root: Some(staging_root),
                 force: true,
             },
-        ));
-    // Scrub makeflags before opting back into the cache wrapper.
-    command
-        .env_remove_key(crate::core::EnvKey::Makeflags)
-        .env_remove_key(crate::core::EnvKey::CargoMakeflags);
-    apply_source_build_cache_wrapper(&mut command);
-
-    let status = crate::exit_guard::run_child_command(
-        &mut command,
-        &format!("install: cargo install --path {}", source_dir.display()),
-        "install",
-        InstallerWatchdogConfig::from_env(INSTALL_TIMEOUT_ENV_VAR),
-    )?;
+            &stream_cfg,
+        ),
+        bound,
+    )
+    .map_err(|err| crate::cli_runtime::wait_err(&context, err))?
+    .map_err(|err| crate::cli_runtime::cargo_err(&context, err))?
+    .status;
     if !status.success() {
         return Err(SoldrError::Other(format!(
             "install: cargo install --path {} failed with status {status}",

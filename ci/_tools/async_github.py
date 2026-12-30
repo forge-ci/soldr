@@ -1,4 +1,4 @@
-"""Awaitable typed Python GitHub CLI clients (read-only vs mutations) (#5659).
+"""Awaitable typed Python GitHub CLI clients (read-only vs mutations) (#5659, #5723).
 
 Exposes only ``async def`` command methods backed by ``AsyncGitHubManifest``
 and ``AsyncCommandTransport`` (``soldr._async_process.execute_async``). Zero
@@ -9,21 +9,19 @@ and ``AsyncCommandTransport`` (``soldr._async_process.execute_async``). Zero
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
-from typing import Any, assert_never, cast
+from typing import assert_never
 
 from ._async_transport import (
     AsyncCommandOutcome,
     AsyncCommandTransport,
-    PartialOutputStatus,
     TerminationReason,
     default_async_transport,
     redact_sensitive,
 )
+from .async_git_types import CommitId, RepoRelPath, TagName
 from .async_github_manifest import (
     ApiDeleteArtifactRequest,
     ApiGetCacheUsageRequest,
@@ -80,20 +78,7 @@ from .async_github_manifest import (
     WorkflowFile,
     WorkflowInput,
 )
-from .git_manifest import CommitId, RepoRelPath, TagName
-from .github import (
-    ActionRunRecord,
-    CacheEntryRecord,
-    GitHubError,
-    GitHubErrorKind,
-    IssueSummary,
-    JobRecord,
-    MutationOutcome,
-    ReleaseSummaryRecord,
-    ReleaseViewRecord,
-    RunStatus,
-    TagRefProbe,
-    WorkflowRunSummary,
+from .async_github_parsers import (
     classify_github_exit_kind,
     is_exact_tag_ref_json,
     is_not_found_output,
@@ -101,75 +86,35 @@ from .github import (
     parse_api_issues,
     parse_cache_entries,
     parse_cache_usage_bytes,
+    parse_commit_runs,
     parse_created_issue_number,
     parse_issue_summaries,
     parse_job_record,
     parse_json_list,
     parse_json_object,
+    parse_matching_artifact_ids,
+    parse_pr_checks,
     parse_release_view,
     parse_releases_ndjson,
     parse_run_jobs,
-    parse_run_status,
     parse_workflow_run_summaries,
     validate_page_count,
 )
-
-
-class AsyncGitHubErrorKind(Enum):
-    """Typed failure classification for async GitHub CLI operations."""
-
-    INVALID_INPUT = "invalid-input"
-    UNAVAILABLE = "unavailable"
-    TIMEOUT = "timeout"
-    CANCELLED = "cancelled"
-    OUTPUT_LIMIT = "output-limit"
-    ACCESS_DENIED = "access-denied"
-    NOT_FOUND = "not-found"
-    EXIT_ERROR = "exit-error"
-    MALFORMED_RESPONSE = "malformed-response"
-    PAGINATION_ERROR = "pagination-error"
-
-
-class AsyncGitHubError(Exception):
-    """Structured, redacted error raised by async GitHub CLI clients."""
-
-    def __init__(
-        self,
-        kind: AsyncGitHubErrorKind,
-        operation: str,
-        detail: str,
-        *,
-        returncode: int | None = None,
-        partial: PartialOutputStatus | None = None,
-    ) -> None:
-        self.kind = kind
-        self.operation = operation
-        self.returncode = returncode
-        self.partial = partial
-        self.detail = redact_sensitive(detail)
-        super().__init__(f"gh {operation} failed ({self.kind.value}: {self.detail})")
-
-
-def _map_sync_error_kind(kind: GitHubErrorKind) -> AsyncGitHubErrorKind:
-    match kind:
-        case GitHubErrorKind.INVALID_INPUT:
-            return AsyncGitHubErrorKind.INVALID_INPUT
-        case GitHubErrorKind.UNAVAILABLE:
-            return AsyncGitHubErrorKind.UNAVAILABLE
-        case GitHubErrorKind.TIMEOUT:
-            return AsyncGitHubErrorKind.TIMEOUT
-        case GitHubErrorKind.ACCESS_DENIED:
-            return AsyncGitHubErrorKind.ACCESS_DENIED
-        case GitHubErrorKind.NOT_FOUND:
-            return AsyncGitHubErrorKind.NOT_FOUND
-        case GitHubErrorKind.EXIT_ERROR:
-            return AsyncGitHubErrorKind.EXIT_ERROR
-        case GitHubErrorKind.MALFORMED_RESPONSE:
-            return AsyncGitHubErrorKind.MALFORMED_RESPONSE
-        case GitHubErrorKind.PAGINATION_ERROR:
-            return AsyncGitHubErrorKind.PAGINATION_ERROR
-        case _:
-            assert_never(kind)
+from .async_github_types import (
+    ActionRunRecord,
+    AsyncGitHubError,
+    AsyncGitHubErrorKind,
+    CacheEntryRecord,
+    CommitRunRecord,
+    IssueSummary,
+    JobRecord,
+    MutationOutcome,
+    PrCheckRecord,
+    ReleaseSummaryRecord,
+    ReleaseViewRecord,
+    TagRefProbe,
+    WorkflowRunSummary,
+)
 
 
 def _decode_utf8(operation: str, raw: bytes) -> str:
@@ -225,148 +170,11 @@ def _check_transport_outcome(operation: str, outcome: AsyncCommandOutcome) -> in
 
 
 @dataclass(frozen=True)
-class PrCheckRecord:
-    """Named PR check status returned by ``gh pr checks --json``."""
-
-    name: str
-    bucket: str
-    link: str
-
-
-@dataclass(frozen=True)
-class CommitRunRecord:
-    """Workflow run record returned by ``gh run list --commit``."""
-
-    run_id: RunId
-    status: RunStatus
-    name: str
-
-
-def _parse_pr_checks(raw: str) -> tuple[PrCheckRecord, ...]:
-    if not raw.strip():
-        return ()
-    try:
-        parsed: object = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise AsyncGitHubError(
-            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-            "pr_checks",
-            f"invalid JSON payload: {exc}",
-        ) from exc
-    if not isinstance(parsed, list):
-        raise AsyncGitHubError(
-            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-            "pr_checks",
-            "expected JSON array",
-        )
-    out: list[PrCheckRecord] = []
-    for item in cast(list[object], parsed):
-        if not isinstance(item, dict):
-            raise AsyncGitHubError(
-                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-                "pr_checks",
-                "expected check object entry",
-            )
-        row = cast(dict[str, Any], item)
-        name = row.get("name")
-        bucket = row.get("bucket")
-        link = row.get("link")
-        if not (
-            isinstance(name, str) and isinstance(bucket, str) and isinstance(link, str)
-        ):
-            raise AsyncGitHubError(
-                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-                "pr_checks",
-                "check entry missing name/bucket/link strings",
-            )
-        out.append(PrCheckRecord(name=name, bucket=bucket, link=link))
-    return tuple(out)
-
-
-def _parse_commit_runs(raw: str) -> tuple[CommitRunRecord, ...]:
-    if not raw.strip():
-        return ()
-    try:
-        parsed: object = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise AsyncGitHubError(
-            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-            "list_commit_runs",
-            f"invalid JSON payload: {exc}",
-        ) from exc
-    if not isinstance(parsed, list):
-        raise AsyncGitHubError(
-            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-            "list_commit_runs",
-            "expected JSON array",
-        )
-    out: list[CommitRunRecord] = []
-    for item in cast(list[object], parsed):
-        if not isinstance(item, dict):
-            raise AsyncGitHubError(
-                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-                "list_commit_runs",
-                "expected run object entry",
-            )
-        row = cast(dict[str, Any], item)
-        raw_id = row.get("databaseId")
-        status = row.get("status")
-        name = row.get("name")
-        if (
-            not isinstance(raw_id, int)
-            or isinstance(raw_id, bool)
-            or not isinstance(status, str)
-            or not isinstance(name, str)
-        ):
-            raise AsyncGitHubError(
-                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-                "list_commit_runs",
-                "run entry missing databaseId/status/name",
-            )
-        try:
-            run_id = RunId(raw_id)
-        except ValueError as exc:
-            raise AsyncGitHubError(
-                AsyncGitHubErrorKind.MALFORMED_RESPONSE,
-                "list_commit_runs",
-                str(exc),
-            ) from exc
-        out.append(
-            CommitRunRecord(run_id=run_id, status=parse_run_status(status), name=name)
-        )
-    return tuple(out)
-
-
-@dataclass(frozen=True)
 class _CompletedGhRun:
     returncode: int
     stdout: str
     stderr: str
     outcome: AsyncCommandOutcome
-
-
-def _translate_parse_error(exc: GitHubError) -> AsyncGitHubError:
-    return AsyncGitHubError(
-        _map_sync_error_kind(exc.kind),
-        exc.operation,
-        exc.detail,
-        returncode=exc.returncode,
-    )
-
-
-# pyrighter: edge
-def _parse_matching_artifact_ids(raw: str, name: str) -> tuple[ArtifactId, ...]:
-    doc = parse_json_object("api_list_run_artifacts", raw)
-    raw_items = parse_json_list("api_list_run_artifacts", doc.get("artifacts"))
-    ids: list[ArtifactId] = []
-    for item in raw_items:
-        if not isinstance(item, dict):
-            continue
-        entry = cast(dict[str, object], item)
-        art_id = entry.get("id")
-        if entry.get("name") == name and art_id is not None:
-            ids.append(ArtifactId(str(art_id)))
-    return tuple(ids)
 
 
 class AsyncGitHubReadClient:
@@ -407,7 +215,7 @@ class AsyncGitHubReadClient:
         if returncode != 0:
             detail = (stderr or stdout).strip() or f"exit {returncode}"
             raise AsyncGitHubError(
-                _map_sync_error_kind(classify_github_exit_kind(detail)),
+                classify_github_exit_kind(detail),
                 plan.operation,
                 detail,
                 returncode=returncode,
@@ -425,17 +233,11 @@ class AsyncGitHubReadClient:
         raw = await self._run_ok(
             ListWorkflowRunsRequest(workflow=workflow, event=event, limit=limit)
         )
-        try:
-            return parse_workflow_run_summaries(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_workflow_run_summaries(raw)
 
     async def view_run_jobs(self, run_id: RunId) -> tuple[JobRecord, ...]:
         raw = await self._run_ok(ViewRunJobsRequest(run_id=run_id))
-        try:
-            return parse_run_jobs(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_run_jobs(raw)
 
     async def list_issues(
         self,
@@ -447,10 +249,7 @@ class AsyncGitHubReadClient:
         raw = await self._run_ok(
             ListIssuesRequest(state=state, limit=limit, search=search)
         )
-        try:
-            return parse_issue_summaries(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_issue_summaries(raw)
 
     async def api_list_issues(
         self,
@@ -459,10 +258,16 @@ class AsyncGitHubReadClient:
         per_page: int = 100,
     ) -> tuple[IssueSummary, ...]:
         raw = await self._run_ok(ApiListIssuesRequest(state=state, per_page=per_page))
-        try:
-            return parse_api_issues(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_api_issues(raw)
+
+    async def api_list_issues_raw(
+        self,
+        *,
+        state: IssueStateFilter = IssueStateFilter.OPEN,
+        per_page: int = 100,
+    ) -> str | None:
+        run = await self._run(ApiListIssuesRequest(state=state, per_page=per_page))
+        return run.stdout if run.returncode == 0 else None
 
     async def api_list_workflow_runs_raw(
         self,
@@ -551,10 +356,7 @@ class AsyncGitHubReadClient:
         raw = await self._run_ok(
             ViewReleaseRequest(tag=tag, json_fields=tuple(json_fields))
         )
-        try:
-            return parse_release_view(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_release_view(raw)
 
     async def view_release_optional(
         self,
@@ -570,10 +372,7 @@ class AsyncGitHubReadClient:
         )
         if run.returncode != 0:
             return None
-        try:
-            return parse_release_view(run.stdout)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_release_view(run.stdout)
 
     async def download_release_asset(
         self,
@@ -593,33 +392,25 @@ class AsyncGitHubReadClient:
         self, *, per_page: int = 100
     ) -> tuple[ReleaseSummaryRecord, ...]:
         raw = await self._run_ok(ApiListReleasesNdjsonRequest(per_page=per_page))
-        try:
-            return parse_releases_ndjson(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_releases_ndjson(raw)
+
+    async def list_caches_raw(self, *, limit: int = 1000) -> str:
+        return await self._run_ok(ListCachesRequest(limit=limit))
 
     async def list_caches(self, *, limit: int = 1000) -> tuple[CacheEntryRecord, ...]:
-        raw = await self._run_ok(ListCachesRequest(limit=limit))
-        try:
-            return parse_cache_entries(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_cache_entries(await self.list_caches_raw(limit=limit))
+
+    async def get_cache_usage_raw(self) -> str:
+        return await self._run_ok(ApiGetCacheUsageRequest())
 
     async def get_cache_usage_bytes(self) -> int | None:
-        raw = await self._run_ok(ApiGetCacheUsageRequest())
-        try:
-            return parse_cache_usage_bytes(raw)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_cache_usage_bytes(await self.get_cache_usage_raw())
 
     async def list_run_artifact_ids(
         self, run_id: RunId, name: str
     ) -> tuple[ArtifactId, ...]:
         raw = await self._run_ok(ApiListRunArtifactsRequest(run_id=run_id))
-        try:
-            return _parse_matching_artifact_ids(raw, name)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_matching_artifact_ids(raw, name)
 
     async def download_run_artifact(
         self, run_id: RunId, name: str, dest_dir: Path
@@ -636,12 +427,9 @@ class AsyncGitHubReadClient:
 
     async def get_run(self, run_id: RunId) -> ActionRunRecord:
         raw = await self._run_ok(ApiGetRunRequest(run_id=run_id))
-        try:
-            return parse_action_run_record(
-                parse_json_object("api_get_run", raw), operation="api_get_run"
-            )
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_action_run_record(
+            parse_json_object("api_get_run", raw), operation="api_get_run"
+        )
 
     async def paginate_repo_runs(
         self,
@@ -665,26 +453,21 @@ class AsyncGitHubReadClient:
                     page=page,
                 )
             )
-            try:
-                doc = parse_json_object("api_list_repo_runs", raw)
-                expected = validate_page_count(
-                    "api_list_repo_runs", doc, expected, enforce_search_cap=True
-                )
-                raw_items = parse_json_list(
-                    "api_list_repo_runs", doc.get("workflow_runs")
-                )
-                for item in raw_items:
-                    rec = parse_action_run_record(item, operation="api_list_repo_runs")
-                    if rec.run_id in seen_ids:
-                        raise AsyncGitHubError(
-                            AsyncGitHubErrorKind.PAGINATION_ERROR,
-                            "api_list_repo_runs",
-                            f"duplicate paginated run ID {rec.run_id}",
-                        )
-                    seen_ids.add(rec.run_id)
-                    collected.append(rec)
-            except GitHubError as exc:
-                raise _translate_parse_error(exc) from exc
+            doc = parse_json_object("api_list_repo_runs", raw)
+            expected = validate_page_count(
+                "api_list_repo_runs", doc, expected, enforce_search_cap=True
+            )
+            raw_items = parse_json_list("api_list_repo_runs", doc.get("workflow_runs"))
+            for item in raw_items:
+                rec = parse_action_run_record(item, operation="api_list_repo_runs")
+                if rec.run_id in seen_ids:
+                    raise AsyncGitHubError(
+                        AsyncGitHubErrorKind.PAGINATION_ERROR,
+                        "api_list_repo_runs",
+                        f"duplicate paginated run ID {rec.run_id}",
+                    )
+                seen_ids.add(rec.run_id)
+                collected.append(rec)
             if len(raw_items) < per_page:
                 if len(collected) != expected:
                     raise AsyncGitHubError(
@@ -703,13 +486,13 @@ class AsyncGitHubReadClient:
                 return ()
             detail = (run.stderr or run.stdout).strip() or f"exit {run.returncode}"
             raise AsyncGitHubError(
-                _map_sync_error_kind(classify_github_exit_kind(detail)),
+                classify_github_exit_kind(detail),
                 "pr_checks",
                 detail,
                 returncode=run.returncode,
                 partial=run.outcome.partial,
             )
-        return _parse_pr_checks(run.stdout)
+        return parse_pr_checks(run.stdout)
 
     async def pr_head_sha(self, pr: PrSelector) -> CommitId:
         """Resolve a PR's head commit OID."""
@@ -728,7 +511,7 @@ class AsyncGitHubReadClient:
     ) -> tuple[CommitRunRecord, ...]:
         """List workflow runs associated with ``commit``."""
         raw = await self._run_ok(ListCommitRunsRequest(commit=commit, limit=limit))
-        return _parse_commit_runs(raw)
+        return parse_commit_runs(raw)
 
     async def paginate_run_attempt_jobs(
         self, run_id: RunId, attempt: RunAttempt, *, per_page: int = 100
@@ -743,30 +526,25 @@ class AsyncGitHubReadClient:
                     run_id=run_id, attempt=attempt, per_page=per_page, page=page
                 )
             )
-            try:
-                doc = parse_json_object("api_list_run_attempt_jobs", raw)
-                expected = validate_page_count(
-                    "api_list_run_attempt_jobs",
-                    doc,
-                    expected,
-                    enforce_search_cap=False,
-                )
-                raw_items = parse_json_list(
-                    "api_list_run_attempt_jobs", doc.get("jobs")
-                )
-                for item in raw_items:
-                    rec = parse_job_record("api_list_run_attempt_jobs", item)
-                    if rec.job_id is not None:
-                        if rec.job_id in seen_ids:
-                            raise AsyncGitHubError(
-                                AsyncGitHubErrorKind.PAGINATION_ERROR,
-                                "api_list_run_attempt_jobs",
-                                f"duplicate paginated job ID {rec.job_id}",
-                            )
-                        seen_ids.add(rec.job_id)
-                    collected.append(rec)
-            except GitHubError as exc:
-                raise _translate_parse_error(exc) from exc
+            doc = parse_json_object("api_list_run_attempt_jobs", raw)
+            expected = validate_page_count(
+                "api_list_run_attempt_jobs",
+                doc,
+                expected,
+                enforce_search_cap=False,
+            )
+            raw_items = parse_json_list("api_list_run_attempt_jobs", doc.get("jobs"))
+            for item in raw_items:
+                rec = parse_job_record("api_list_run_attempt_jobs", item)
+                if rec.job_id is not None:
+                    if rec.job_id in seen_ids:
+                        raise AsyncGitHubError(
+                            AsyncGitHubErrorKind.PAGINATION_ERROR,
+                            "api_list_run_attempt_jobs",
+                            f"duplicate paginated job ID {rec.job_id}",
+                        )
+                    seen_ids.add(rec.job_id)
+                collected.append(rec)
             if len(raw_items) < per_page:
                 if len(collected) != expected:
                     raise AsyncGitHubError(
@@ -816,7 +594,7 @@ class AsyncGitHubMutationClient:
         if returncode != 0:
             detail = (stderr or stdout).strip() or f"exit {returncode}"
             raise AsyncGitHubError(
-                _map_sync_error_kind(classify_github_exit_kind(detail)),
+                classify_github_exit_kind(detail),
                 plan.operation,
                 detail,
                 returncode=returncode,
@@ -845,10 +623,7 @@ class AsyncGitHubMutationClient:
 
     async def create_issue(self, title: str, body: str) -> IssueNumber:
         stdout = await self._run_ok(CreateIssueRequest(title=title, body=body))
-        try:
-            return parse_created_issue_number(stdout)
-        except GitHubError as exc:
-            raise _translate_parse_error(exc) from exc
+        return parse_created_issue_number(stdout)
 
     async def comment_issue(self, issue: IssueNumber, body: str) -> None:
         await self._run_ok(CommentIssueRequest(issue=issue, body=body))

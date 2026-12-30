@@ -63,9 +63,9 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    pre = yaml.safe_load((WORKFLOW.parent / "ci-pre.yml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]["owner-attestation"]
+    pre_jobs = yaml.safe_load(
+        (WORKFLOW.parent / "ci-pre.yml").read_text(encoding="utf-8")
+    )["jobs"]
     contract = json.loads((ROOT / "ci" / "canonical-targets.json").read_text())
     ancestors = set()
     pending = list(COVERAGE.required_jobs(COVERAGE.JsonDocument(contract)))
@@ -92,8 +92,7 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     verify_step = next(s for s in ci_mode["steps"] if s.get("id") == "verify")
     assert verify_step["if"] == "${{ github.event_name == 'pull_request' }}"
     assert "user.login == 'zackees'" not in WORKFLOW.read_text(encoding="utf-8")
-    assert pre["if"] == "${{ inputs.check-owner-attestation }}"
-    assert pre["steps"][-1]["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert "owner-attestation" not in pre_jobs
     assert "user.login == 'zackees'" not in (WORKFLOW.parent / "ci-pre.yml").read_text(
         encoding="utf-8"
     )

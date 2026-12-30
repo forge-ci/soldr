@@ -277,6 +277,16 @@ fn validate_stage_group_contract(
         CiTestStageGroup::Compile => validate_compile_stage_contract(plan),
         CiTestStageGroup::UnitTests => validate_unit_tests_stage_contract(plan),
         CiTestStageGroup::IntegrationTests => validate_integration_tests_stage_contract(plan),
+        CiTestStageGroup::Tests => {
+            let nextest = stage_named(plan, "nextest")?;
+            if plan.stages.len() != 1 || !nextest.executes_compiler {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: "soldr ci-test: --stage tests requires one compiling Nextest run"
+                        .into(),
+                });
+            }
+            require_dependencies(nextest, &[])
+        }
         CiTestStageGroup::Policy => validate_policy_stage_contract(plan),
     }
 }

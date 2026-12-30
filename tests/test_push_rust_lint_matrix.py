@@ -37,12 +37,14 @@ def _clippy_scopes(checks, runner) -> list[TargetClippyScope]:
     for check in checks:
         if check.tool is not runner.LintTool.CLIPPY:
             continue
-        args = check.command[3 : check.command.index("--")]
-        scope = tuple(
-            arg
-            for index, arg in enumerate(args)
-            if arg != "--target" and (index == 0 or args[index - 1] != "--target")
+        assert check.command[:4] == ("soldr", "lint", "rust", "--check")
+        args = check.command[4:]
+        end = next(
+            i
+            for i, arg in enumerate(args)
+            if arg in {"--target", "--only", "--cross-dylint"}
         )
+        scope = args[:end]
         for target in check.batch_targets or (check.target,):
             assert target not in seen, f"{target} linted twice"
             seen.add(target)
@@ -174,12 +176,14 @@ def _dylint_scopes(checks, runner) -> list[TargetClippyScope]:
     for check in checks:
         if check.tool is not runner.LintTool.DYLINT:
             continue
-        args = check.command[check.command.index("--") + 1 :]
-        scope = tuple(
-            arg
-            for index, arg in enumerate(args)
-            if arg != "--target" and (index == 0 or args[index - 1] != "--target")
+        assert check.command[:4] == ("soldr", "lint", "rust", "--check")
+        args = check.command[4:]
+        end = next(
+            i
+            for i, arg in enumerate(args)
+            if arg in {"--target", "--only", "--cross-dylint"}
         )
+        scope = args[:end]
         for target in check.batch_targets or (check.target,):
             assert target not in seen, f"{target} dylinted twice"
             seen.add(target)

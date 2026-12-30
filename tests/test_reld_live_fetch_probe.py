@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import subprocess
-from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from conftest import load_script_module
@@ -64,41 +64,26 @@ def test_reld_linked_outputs_reads_successful_records_on_any_separator(
     assert probe.reld_linked_outputs(tmp_path / "missing.jsonl") == []
 
 
-@dataclass(frozen=True)
-class _RecordedCapture:
-    capture_stdout: object
-    capture_stderr: object
-    has_capture_output: bool
-
-
 def test_run_probe_build_streams_stderr_and_dumps_diagnostics_on_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # soldr#5669 (F2-09): stderr must stream live (capture_stderr=False) and a
-    # timeout must flush partial stdout/stderr + invocation log instead of
-    # dying silently.
-    recorded: list[_RecordedCapture] = []
     invocation_log = tmp_path / "reld-invocations.jsonl"
     invocation_log.write_text('{"status":"pending"}\n', encoding="utf-8")
 
-    def fake_run_captured(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        recorded.append(
-            _RecordedCapture(
-                capture_stdout=kwargs.get("capture_stdout"),
-                capture_stderr=kwargs.get("capture_stderr"),
-                has_capture_output="capture_output" in kwargs,
-            )
-        )
-        raise subprocess.TimeoutExpired(
-            cmd=cmd,
-            timeout=600,
-            output=b'{"reason":"compiler-artifact"}\n',
-            stderr=b"reld: downloading archive...\n",
-        )
-
-    monkeypatch.setattr(probe, "run_captured", fake_run_captured)
+    stream = MagicMock()
+    stream.__aiter__.return_value = [
+        SimpleNamespace(
+            stream=probe.OutputStream.STDOUT, data=b'{"reason":"compiler-artifact"}\n'
+        ),
+        SimpleNamespace(
+            stream=probe.OutputStream.STDERR, data=b"reld: downloading archive...\n"
+        ),
+    ]
+    stream.finish = AsyncMock(
+        return_value=SimpleNamespace(reason=probe.TerminationReason.TIMED_OUT)
+    )
+    spawn = AsyncMock(return_value=stream)
+    monkeypatch.setattr(probe.AsyncSoldrClient, "spawn_stream", spawn)
 
     with pytest.raises(SystemExit, match="timed out after 600s"):
         probe.run_probe_build(
@@ -109,14 +94,11 @@ def test_run_probe_build_streams_stderr_and_dumps_diagnostics_on_timeout(
             timeout=600,
         )
 
-    assert recorded == [
-        _RecordedCapture(
-            capture_stdout=True,
-            capture_stderr=False,
-            has_capture_output=False,
-        )
-    ]
-
+    spawn.assert_awaited_once()
+    assert spawn.await_args is not None
+    assert spawn.await_args.args[0].deadline_secs == 600
+    stream.finish.assert_awaited_once()
+    stream.__aexit__.assert_awaited_once()
     err = capsys.readouterr().err
     assert "build timed out after 600s" in err
     assert "compiler-artifact" in err

@@ -23,6 +23,15 @@ pub use rewrite::{
 
 use crate::core::TargetSpec;
 
+/// Long option name shared by Clap and the early argument scanners.
+/// Reserved for the test harness. Never emit this option in nested commands.
+pub const TEST_CACHE_OPT_OUT: &str = "no-cache";
+
+/// Recognize the private top-level switch, including misplaced uses in Cargo args.
+pub fn is_test_cache_opt_out(arg: &str) -> bool {
+    arg.strip_prefix("--") == Some(TEST_CACHE_OPT_OUT)
+}
+
 /// Complete, strongly-typed parse of a `cargo ...` argument vector.
 ///
 /// Parses Cargo options strictly ahead of `passthrough_separator` (`--`),
@@ -611,7 +620,7 @@ impl CargoInvocation {
                 self.debug_flag = true;
                 return Some(1);
             }
-            "--no-cache" => {
+            option if is_test_cache_opt_out(option) => {
                 self.no_cache = true;
                 return Some(1);
             }

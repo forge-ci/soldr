@@ -10,11 +10,27 @@ use super::{
     ToolchainFlagPosition,
 };
 use crate::core::rustup_home_lock::RustupHomeGuard;
-use crate::core::tools::cargo::manifest::render_gc_clean_args;
+use crate::core::tools::cargo::render_gc_clean_args;
 use crate::core::tools::ToolManifest;
 use crate::core::{ChildEnvPolicy, CommandEnvExt as _, EnvKey, ManagedCommand};
 
 pub(super) struct Manifest<'a> {
+    options: RustupOptions<'a>,
+}
+
+pub(super) struct MutationManifest<'a> {
+    options: RustupOptions<'a>,
+}
+
+pub(super) struct IsolatedInstallManifest<'a> {
+    options: RustupOptions<'a>,
+}
+
+pub(super) struct PassthroughManifest<'a> {
+    options: RustupOptions<'a>,
+}
+
+pub(super) struct PassthroughLockedManifest<'a> {
     options: RustupOptions<'a>,
 }
 
@@ -23,86 +39,40 @@ impl<'a> Manifest<'a> {
         Self { options }
     }
 
+    pub(super) fn mutation_manifest(&self) -> MutationManifest<'a> {
+        MutationManifest {
+            options: self.options,
+        }
+    }
+
+    pub(super) fn isolated_install_manifest(&self) -> IsolatedInstallManifest<'a> {
+        IsolatedInstallManifest {
+            options: self.options,
+        }
+    }
+
+    pub(super) fn passthrough_manifest(&self) -> PassthroughManifest<'a> {
+        PassthroughManifest {
+            options: self.options,
+        }
+    }
+
+    pub(super) fn passthrough_locked_manifest(&self) -> PassthroughLockedManifest<'a> {
+        PassthroughLockedManifest {
+            options: self.options,
+        }
+    }
+
     fn program(&self) -> &OsStr {
-        match self.options.executable {
-            RustupExecutable::Ambient => OsStr::new("rustup"),
-            RustupExecutable::Path(path) => path.as_os_str(),
-        }
+        program_for(self.options.executable)
     }
 
-    pub(super) fn render_mutation(
-        &self,
-        guard: &RustupHomeGuard,
-        cargo_home: Option<&Path>,
-        request: MutationRequest<'_>,
-    ) -> Command {
-        let mut cmd = ManagedCommand::new(
-            self.program(),
-            ChildEnvPolicy::RustupMutation {
-                home_lock: guard,
-                cargo_home,
-            },
-        )
-        .into_command();
-        self.options.homes.apply(&mut cmd);
-        // Re-pin RUSTUP_HOME to the locked guard after implicit home discovery
-        // so locked and mutated homes can never diverge (soldr#5135).
-        cmd.env_key(EnvKey::RustupHome, guard.home());
-        if let Some(cargo_home) = cargo_home {
-            cmd.env_key(EnvKey::CargoHome, cargo_home);
-        }
-        if let Some(dir) = self.options.working_dir {
-            cmd.current_dir(dir);
-        }
-        render_mutation_args(&mut cmd, request);
-        cmd
-    }
-
-    pub(super) fn render_isolated_install(
-        &self,
-        private_home: &Path,
-        request: MutationRequest<'_>,
-    ) -> Command {
+    fn render_probe(&self, request: Request<'_>) -> Command {
         let mut cmd = ManagedCommand::new(self.program(), ChildEnvPolicy::Probe).into_command();
         self.options.homes.apply(&mut cmd);
-        cmd.env_key(EnvKey::RustupHome, private_home);
-        if let Some(dir) = self.options.working_dir {
-            cmd.current_dir(dir);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
         }
-        render_mutation_args(&mut cmd, request);
-        cmd
-    }
-
-    pub(super) fn render_passthrough(&self, forwarded: &[String]) -> Command {
-        let mut cmd =
-            ManagedCommand::new(self.program(), ChildEnvPolicy::Passthrough).into_command();
-        self.options.homes.apply(&mut cmd);
-        if let Some(dir) = self.options.working_dir {
-            cmd.current_dir(dir);
-        }
-        cmd.args(forwarded);
-        cmd
-    }
-}
-
-impl ToolManifest for Manifest<'_> {
-    type Request<'a> = Request<'a>;
-
-    fn deadline(&self) -> Duration {
-        match self.options.deadline {
-            RustupDeadline::Probe => crate::platform::wait::PROBE,
-            RustupDeadline::LongChild => crate::platform::wait::LONG_CHILD,
-            RustupDeadline::Custom(duration) => duration,
-        }
-    }
-
-    fn context(&self) -> &'static str {
-        "rustup toolchain probe"
-    }
-
-    fn render(&self, request: Request<'_>) -> Command {
-        let mut cmd = ManagedCommand::new(self.program(), ChildEnvPolicy::Probe).into_command();
-        self.options.homes.apply(&mut cmd);
         if let Some(dir) = self.options.working_dir {
             cmd.current_dir(dir);
         }
@@ -139,6 +109,180 @@ impl ToolManifest for Manifest<'_> {
         }
         cmd
     }
+
+    #[cfg(test)]
+    pub(super) fn render_isolated_install(
+        &self,
+        private_home: &Path,
+        request: MutationRequest<'_>,
+    ) -> Command {
+        self.isolated_install_manifest()
+            .render((private_home, request))
+    }
+
+    #[cfg(test)]
+    pub(super) fn render_passthrough(&self, forwarded: &[String]) -> Command {
+        self.passthrough_manifest().render(forwarded)
+    }
+}
+
+fn program_for(executable: RustupExecutable<'_>) -> &OsStr {
+    match executable {
+        RustupExecutable::Ambient => OsStr::new("rustup"),
+        RustupExecutable::Path(path) => path.as_os_str(),
+    }
+}
+
+fn deadline_for(deadline: RustupDeadline) -> Duration {
+    match deadline {
+        RustupDeadline::Probe => crate::platform::wait::PROBE,
+        RustupDeadline::LongChild => crate::platform::wait::LONG_CHILD,
+        RustupDeadline::Custom(duration) => duration,
+    }
+}
+
+impl ToolManifest for Manifest<'_> {
+    type Request<'a> = Request<'a>;
+
+    fn deadline(&self) -> Duration {
+        deadline_for(self.options.deadline)
+    }
+
+    fn context(&self) -> &'static str {
+        "rustup toolchain probe"
+    }
+
+    fn render(&self, request: Request<'_>) -> Command {
+        self.render_probe(request)
+    }
+}
+
+impl ToolManifest for MutationManifest<'_> {
+    type Request<'a> = (&'a RustupHomeGuard, Option<&'a Path>, MutationRequest<'a>);
+
+    fn deadline(&self) -> Duration {
+        deadline_for(self.options.deadline)
+    }
+
+    fn context(&self) -> &'static str {
+        "rustup home mutation"
+    }
+
+    fn render(
+        &self,
+        (guard, cargo_home, request): (&RustupHomeGuard, Option<&Path>, MutationRequest<'_>),
+    ) -> Command {
+        let mut cmd = ManagedCommand::new(
+            program_for(self.options.executable),
+            ChildEnvPolicy::RustupMutation {
+                home_lock: guard,
+                cargo_home,
+            },
+        )
+        .into_command();
+        self.options.homes.apply(&mut cmd);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
+        }
+        // Re-pin RUSTUP_HOME to the locked guard after implicit home discovery
+        // and any caller env overlay so locked and mutated homes can never
+        // diverge (soldr#5135).
+        cmd.env_key(EnvKey::RustupHome, guard.home());
+        if let Some(cargo_home) = cargo_home {
+            cmd.env_key(EnvKey::CargoHome, cargo_home);
+        }
+        if let Some(dir) = self.options.working_dir {
+            cmd.current_dir(dir);
+        }
+        render_mutation_args(&mut cmd, request);
+        cmd
+    }
+}
+
+impl ToolManifest for IsolatedInstallManifest<'_> {
+    type Request<'a> = (&'a Path, MutationRequest<'a>);
+
+    fn deadline(&self) -> Duration {
+        deadline_for(self.options.deadline)
+    }
+
+    fn context(&self) -> &'static str {
+        "rustup isolated install"
+    }
+
+    fn render(&self, (private_home, request): (&Path, MutationRequest<'_>)) -> Command {
+        let mut cmd =
+            ManagedCommand::new(program_for(self.options.executable), ChildEnvPolicy::Probe)
+                .into_command();
+        self.options.homes.apply(&mut cmd);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
+        }
+        cmd.env_key(EnvKey::RustupHome, private_home);
+        if let Some(dir) = self.options.working_dir {
+            cmd.current_dir(dir);
+        }
+        render_mutation_args(&mut cmd, request);
+        cmd
+    }
+}
+
+impl ToolManifest for PassthroughManifest<'_> {
+    type Request<'a> = &'a [String];
+
+    fn deadline(&self) -> Duration {
+        deadline_for(self.options.deadline)
+    }
+
+    fn context(&self) -> &'static str {
+        "rustup passthrough"
+    }
+
+    fn render(&self, forwarded: &[String]) -> Command {
+        let mut cmd = ManagedCommand::new(
+            program_for(self.options.executable),
+            ChildEnvPolicy::Passthrough,
+        )
+        .into_command();
+        self.options.homes.apply(&mut cmd);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
+        }
+        if let Some(dir) = self.options.working_dir {
+            cmd.current_dir(dir);
+        }
+        cmd.args(forwarded);
+        cmd
+    }
+}
+
+impl ToolManifest for PassthroughLockedManifest<'_> {
+    type Request<'a> = (&'a RustupHomeGuard, &'a [String]);
+
+    fn deadline(&self) -> Duration {
+        deadline_for(self.options.deadline)
+    }
+
+    fn context(&self) -> &'static str {
+        "rustup locked passthrough"
+    }
+
+    fn render(&self, (guard, forwarded): (&RustupHomeGuard, &[String])) -> Command {
+        let mut cmd = PassthroughManifest {
+            options: self.options,
+        }
+        .render(forwarded);
+        cmd.env_key(EnvKey::RustupHome, guard.home());
+        cmd
+    }
+}
+
+pub(super) fn render_mutation_args_strings(request: MutationRequest<'_>) -> Vec<String> {
+    let mut cmd = ManagedCommand::new(OsStr::new("rustup"), ChildEnvPolicy::Probe).into_command();
+    render_mutation_args(&mut cmd, request);
+    cmd.get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn render_mutation_args(cmd: &mut Command, request: MutationRequest<'_>) {

@@ -206,11 +206,13 @@ jobs:
             ci/rust_attestation.py
             .github/scripts/prefetch_proof_blobs.py
             ci/local_gate.py
+            ci/hosted_lint.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
       # On pull_request / workflow_dispatch, the selector executes base-repository
@@ -239,6 +241,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # Pinned ci-lint checkout: used for PR Python policy + owner receipt
@@ -267,56 +270,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PYTHONPATH: .ci-lint
         run: |
-          if [ -f .ci-selector/.github/scripts/check_pr_python_policy.py ] \
-            && python3 .ci-selector/.github/scripts/check_pr_python_policy.py --help >/dev/null 2>&1; then # stdio-ok: base.sha feature probe
-            python3 .ci-selector/.github/scripts/check_pr_python_policy.py \
-              --repo . \
-              --base-sha "$BASE_SHA" \
-              --head-sha "$HEAD_SHA" \
-              --exclude '_vender/zccache/**'
-          else
-            python3 - "$BASE_SHA" "$HEAD_SHA" <<'PY'
-          import sys, tempfile
-          from pathlib import Path
-          from ci_lint import globs, py_lint
-          from ci_lint.proc import run_captured
-          base, head = sys.argv[1], sys.argv[2]
-          mb = run_captured(["git", "merge-base", base, head], timeout=60)
-          diff = run_captured(["git", "diff", "--name-only", "-z", "--diff-filter=ACMRT", "--no-renames", mb.stdout.strip(), head, "--", "*.py"], timeout=60) if mb.ok and mb.stdout.strip() else None
-          if diff is not None and diff.ok:
-              raw = diff.stdout.split("\0")
-          else:
-              ls = run_captured(["git", "ls-tree", "-r", "-z", "--name-only", head], timeout=60)
-              if not ls.ok:
-                  raise SystemExit(ls.stderr or 2)
-              raw = ls.stdout.split("\0")
-          paths = sorted({p for p in raw if p and p.endswith(".py") and not globs.matches_any(p, ("_vender/zccache/**",))})
-          if not paths:
-              print("ci-lint py lint: 0 changed Python file(s) in PR diff; 0 site(s) total, 0 file(s) over baseline, 0 loose baseline entr(ies)")
-              raise SystemExit(0)
-          tree = run_captured(["git", "ls-tree", "-r", "-z", head, "--", *paths], timeout=60)
-          oids = sorted({rec.split("\t", 1)[0].split()[2] for rec in tree.stdout.split("\0") if "\t" in rec})
-          chk = run_captured(["git", "--no-lazy-fetch", "cat-file", "--batch-check"], input_text="\n".join(oids) + "\n", timeout=60)
-          miss = [ln.split()[0] for ln in chk.stdout.splitlines() if len(ln.split()) >= 2 and ln.split()[1] == "missing"]
-          if miss:
-              run_captured(["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "origin", "--filter=blob:none", "--stdin"], input_text="\n".join(miss) + "\n", timeout=60)
-          with tempfile.TemporaryDirectory(prefix="soldr-pr-py-") as tmp:
-              root = Path(tmp)
-              for rel in paths:
-                  blob = run_captured(["git", "show", f"{head}:{rel}"], timeout=60)
-                  if not blob.ok:
-                      raise SystemExit(blob.stderr or 2)
-                  dest = root / rel
-                  dest.parent.mkdir(parents=True, exist_ok=True)
-                  dest.write_text(blob.stdout, encoding="utf-8")
-              findings = py_lint.scan(root, py_lint.DEFAULT_RULES, paths)
-          result = py_lint.ratchet(findings, [], py_lint.DEFAULT_RULES)
-          for f in result.findings:
-              print(f"[{f.rule}] {f.path}:{f.line}: {f.text}")
-          print(f"ci-lint py lint: {len(findings)} site(s) total, {len(result.grown)} file(s) over baseline, {len(result.loose)} loose baseline entr(ies)")
-          raise SystemExit(1 if result.grown or result.loose else 0)
-          PY
-          fi
+          python3 .ci-selector/.github/scripts/check_pr_python_policy.py \
+            --repo . \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --exclude '_vender/zccache/**'
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -592,10 +550,11 @@ jobs:
             --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
 
-      - name: Set up Soldr bootstrap for hosted attestation
+      - name: Install Soldr for lint
         if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           # Forge-ci first (soldr#4649, #4653, #5122): retain persistent node
           # zccache when FORGE_COOK == 'on', but keep prebuild-deps disabled
           # because Lint never compiles --release (the default cook profile
@@ -671,14 +630,23 @@ jobs:
             printf '%s\n' "$OWNER_ATTESTATION_REASON" > "$RUNNER_TEMP/soldr-hosted-lint/owner-attestation-reason.txt"
           fi
 
-      - name: Local gate (lint lane)
+      - name: Python lint (Pyrighter, Ruff and guards)
         env:
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}
           BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}
           COMPILE_PROOF: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
           RUST_LINT_SCOPE: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}
-        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --rust-lint-scope "${RUST_LINT_SCOPE:-}" --compile-proof "$COMPILE_PROOF"
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --just-python --rust-lint-scope "${RUST_LINT_SCOPE:-}" --compile-proof "$COMPILE_PROOF"
+
+      - name: Rust lint (Clippy, Dylint and Cargo policy)
+        env:
+          SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').owner_unattested }}
+          SOLDR_SIGNED_MAIN_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').signed_main_lint }}
+          BASE_SHA: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').diff_base_sha }}
+          COMPILE_PROOF: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
+          RUST_LINT_SCOPE: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').rust_lint_scope }}
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint --just-rust --rust-lint-scope "${RUST_LINT_SCOPE:-}" --compile-proof "$COMPILE_PROOF"
 
       - name: Shut down hosted lint Soldr daemon
         if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
@@ -839,11 +807,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
-      # soldr#4698: verify sdist packaging on every PR so manifest/include regressions
-      # never wait until auto-release.yml.
-      - uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
+      - name: Install Soldr for sdist metadata
+        uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
         with:
+          job-status: ${{ job.status }}
           toolchain: 1.100.1
           prebuild-deps: none
           cache: false
@@ -926,6 +894,7 @@ jobs:
           python-version: "3.13"
       - uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           toolchain: 1.100.1
           ci-tests: true
           prebuild-deps: none
@@ -993,6 +962,7 @@ jobs:
       - name: Setup soldr build cache
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.100.1
@@ -1118,6 +1088,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1190,6 +1161,7 @@ jobs:
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           toolchain: 1.100.1
           cook-delta: false
           cache: false
@@ -1710,6 +1682,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1964,6 +1937,7 @@ jobs:
       - name: Set up soldr for local driver build
         uses: zackees/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d
         with:
+          job-status: ${{ job.status }}
           toolchain: 1.100.1
           cook-delta: false
           cache: false
@@ -2268,6 +2242,7 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_async_process.py
+            src/soldr/_async_pipeline.py
             ci/_tools
             .github/scripts/ci_mode.py
             ci/summary-contract.json

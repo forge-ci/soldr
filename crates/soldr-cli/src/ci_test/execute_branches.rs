@@ -454,7 +454,9 @@ pub(super) async fn run_stage_group_mode(
         CiTestStageGroup::Lint => run_stage_lint(factory, plan).await,
         CiTestStageGroup::Compile => run_stage_compile(factory, plan).await,
         CiTestStageGroup::UnitTests => run_stage_unit_tests(factory, plan).await,
-        CiTestStageGroup::IntegrationTests => run_stage_integration_tests(factory, plan).await,
+        CiTestStageGroup::IntegrationTests | CiTestStageGroup::Tests => {
+            run_stage_integration_tests(factory, plan).await
+        }
         CiTestStageGroup::Policy => run_stage_policy(factory, plan).await,
     }
 }

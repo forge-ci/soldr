@@ -691,9 +691,35 @@ async fn execute_command_with_stdin_until(
     finish_child_wait(&mut guard, buffers, policy, started, deadline_at).await
 }
 
+/// A delayed executor may observe the deadline and readable pipes on the
+/// same poll. Sample each pipe once without waiting so a chatty child cannot
+/// delay teardown or replace TimedOut with an output-limit error.
+fn capture_ready_chunk(
+    pipe: Option<&mut (impl tokio::io::AsyncRead + Unpin)>,
+    chunk: &mut [u8],
+    output: &mut Vec<u8>,
+    limit: usize,
+    state: &mut PipeDrainState,
+) {
+    let Some(pipe) = pipe else {
+        return;
+    };
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut buf = tokio::io::ReadBuf::new(chunk);
+    if let std::task::Poll::Ready(Ok(())) =
+        std::pin::Pin::new(pipe).poll_read(&mut context, &mut buf)
+    {
+        if buf.filled().is_empty() {
+            *state = PipeDrainState::Complete;
+        } else if !append_bounded(output, buf.filled(), limit) {
+            *state = PipeDrainState::Truncated;
+        }
+    }
+}
+
 async fn drain_pipes_concurrently(
-    mut stdout_pipe: Option<ChildStdout>,
-    mut stderr_pipe: Option<ChildStderr>,
+    mut stdout_pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    mut stderr_pipe: Option<impl tokio::io::AsyncRead + Unpin>,
     buffers: &mut DrainBuffers,
     policy: &AsyncCommandPolicy,
     deadline_at: tokio::time::Instant,
@@ -716,7 +742,23 @@ async fn drain_pipes_concurrently(
         tokio::select! {
             biased;
             () = &mut cancel => return Some(TerminationReason::Cancelled),
-            () = &mut sleep => return Some(TerminationReason::TimedOut),
+            () = &mut sleep => {
+                capture_ready_chunk(
+                    stdout_pipe.as_mut(),
+                    &mut out_chunk,
+                    &mut buffers.stdout,
+                    policy.output_limits.max_stdout_bytes,
+                    &mut buffers.stdout_state,
+                );
+                capture_ready_chunk(
+                    stderr_pipe.as_mut(),
+                    &mut err_chunk,
+                    &mut buffers.stderr,
+                    policy.output_limits.max_stderr_bytes,
+                    &mut buffers.stderr_state,
+                );
+                return Some(TerminationReason::TimedOut);
+            },
             res = async {
                 match stdout_pipe.as_mut() {
                     Some(pipe) => pipe.read(&mut out_chunk).await,
@@ -846,10 +888,15 @@ async fn finish_child_wait(
 mod duplex;
 #[path = "async_transport_stream.rs"]
 mod stream;
+#[path = "async_transport_watchdog.rs"]
+mod watchdog;
 
 pub(crate) use duplex::drain_stderr_pipe;
 pub use duplex::AsyncDuplexChild;
 pub use stream::{AsyncCommandStream, StreamChunk};
+pub use watchdog::{
+    drive_stream_with_watchdog, StreamWatchdogConfig, StreamWatchdogMode, WatchdogOutcome,
+};
 
 #[cfg(test)]
 #[path = "async_transport_tests.rs"]

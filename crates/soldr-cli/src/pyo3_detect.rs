@@ -577,39 +577,46 @@ fn detect_workspace_pyo3(
     let manifest_path = soldr_core::cargo_args::CargoInvocation::parse(args)
         .manifest_path
         .map(crate::core::NormalizedPath::from);
-    let mut command =
-        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
-            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
-            working_dir: Some(workspace_root),
-            rustc_override: rustc_sibling.as_deref(),
-            ..crate::core::tools::cargo::CargoOptions::default()
-        })
-        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
-            crate::core::tools::cargo::MetadataRequest {
-                manifest_path,
-                filter_platforms: (!target.is_empty())
-                    .then(|| target.to_owned())
-                    .into_iter()
-                    .collect(),
-                features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(args),
-                ..crate::core::tools::cargo::MetadataRequest::default()
-            },
-        ));
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
     // Cargo metadata may invoke rustc through a rustup proxy. In managed CI
     // the pinned toolchain lives in a private rustup home and is not the
     // user's default, so carry the explicit channel into this probe just as
     // the eventual cargo child does. Without it rustup reports that no
     // default toolchain is configured and PyO3 detection becomes lossy.
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
+    crate::toolchain_dir_name::carry_toolchain_into_env(&mut overlay, workspace_root);
+    let timeout = crate::core::command_output_timeout();
+    let client =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            working_dir: Some(workspace_root),
+            env_overlay: Some(&overlay),
+            rustc_override: rustc_sibling.as_deref(),
+            deadline: crate::core::tools::cargo::CargoDeadline::Custom(timeout),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        });
     // Metadata is advisory for PyO3 planning and must never wedge a target
     // build. Capture both pipes while the child runs so a large workspace
     // cannot fill an OS pipe and deadlock the bounded probe.
-    let output = crate::core::command_output_with_timeout(&mut command, "cargo metadata probe")
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    detect_from_metadata_json(&output.stdout, args)
+    let stdout = crate::cli_runtime::drive_sync_tool(
+        client.metadata_raw(crate::core::tools::cargo::MetadataRequest {
+            manifest_path,
+            filter_platforms: (!target.is_empty())
+                .then(|| target.to_owned())
+                .into_iter()
+                .collect(),
+            features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(args),
+            ..crate::core::tools::cargo::MetadataRequest::default()
+        }),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .map_err(|error| error.to_string())?
+    .map_err(|error| match error {
+        crate::core::tools::cargo::CargoToolError::Exit { stderr, .. } => stderr,
+        other @ (crate::core::tools::cargo::CargoToolError::Run(_)
+        | crate::core::tools::cargo::CargoToolError::MalformedMetadata(_)
+        | crate::core::tools::cargo::CargoToolError::InvalidOutput(_)) => other.to_string(),
+    })?;
+    detect_from_metadata_json(&stdout, args)
 }
 
 #[derive(Deserialize)]

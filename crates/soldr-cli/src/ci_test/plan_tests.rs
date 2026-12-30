@@ -304,6 +304,16 @@ fn unit_and_integration_stage_plans_form_exact_union() {
         );
     }
 
+    let combined = freeze_valid(
+        dir.path(),
+        &stage_invocation(Some(CiTestStageGroup::Tests), ci, false),
+    );
+    assert_eq!(stage_names(&combined), ["nextest"]);
+    assert!(combined.stages[0].executes_compiler);
+    let cmd = &combined.stages[0].command;
+    assert!(cmd.windows(2).any(|p| p == ["--profile", "ci"]));
+    assert!(!cmd.iter().any(|a| a == "-E" || a == "--no-run"));
+
     let int = freeze_valid(
         dir.path(),
         &stage_invocation(Some(CiTestStageGroup::IntegrationTests), ci, false),
@@ -315,10 +325,10 @@ fn unit_and_integration_stage_plans_form_exact_union() {
     let expr = &int_cmd[pos + 1];
     assert!(expr.contains("kind(test) & !binary(guards)"));
     for guard in PROCESS_ISOLATED_GUARDS_TEST_FILTERS {
-        assert!(expr.contains(guard));
+        assert!(expr.contains(&format!("test(~{guard})")));
     }
     for heavy in HEAVY_LIB_TEST_FILTERS {
-        assert!(expr.contains(heavy));
+        assert!(expr.contains(&format!("test(~{heavy})")));
     }
 }
 
@@ -388,7 +398,7 @@ fn lint_stage_plan_includes_only_lint_and_dylint_stages() {
             "dylint-test-soldr_dylints",
         ]
     );
-    assert_eq!(CiTestStageGroup::ALL.len(), 5);
+    assert_eq!(CiTestStageGroup::ALL.len(), 6);
 }
 
 /// soldr#5655 / forge-ci/ci.yml#764: `cargo-machete` must only pass

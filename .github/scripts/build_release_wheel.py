@@ -13,6 +13,7 @@ driver is an older Soldr that predates the managed-package integration.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import shlex
@@ -32,20 +33,32 @@ for _p in (Path(__file__).resolve().parent, _REPO_ROOT / "src", _REPO_ROOT / "ci
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import is_windows_host  # noqa: E402
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    InvocationPlan,
-    ProcessOutput,
-    ReleaseProbeClient,
+    AsyncCommandTransport,
+    AsyncMaturinClient,
+    AsyncMaturinManifest,
+    AsyncMaturinOptions,
+    AsyncReleaseProbeClient,
+    AsyncReleaseProbeOptions,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    AsyncUvClient,
+    AsyncUvManifest,
+    MaturinBuildRequest,
+    PackageNameSpec,
+    PythonSpec,
+    RequirementSpec,
+    StdioMode,
     TargetTriple,
+    UvPipInstallRequest,
+    UvVenvRequest,
     load_release_included_triples,
+    parse_maturin_compatibility,
     read_rust_toolchain_channel,
     try_parse_target_triple,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 RELEASE_TARGET_TRIPLES: frozenset[TargetTriple] = frozenset(
     load_release_included_triples()
@@ -109,21 +122,21 @@ def build_environment(
     return MappingProxyType(env)
 
 
+def _soldr_maturin_install_request(python: Path) -> UvPipInstallRequest:
+    return UvPipInstallRequest(
+        python=python,
+        requirements=(
+            RequirementSpec(SOLDR_MATURIN_REQUIREMENT),
+            RequirementSpec("patchelf; platform_system == 'Linux'"),
+        ),
+        no_cache=True,
+        no_binary=(PackageNameSpec(SOLDR_MATURIN_PACKAGE),),
+    )
+
+
 def soldr_maturin_install_command(python: Path) -> list[str]:
     """Install the pinned downstream from its sdist without build caching."""
-
-    return [
-        "uv",
-        "pip",
-        "install",
-        "--python",
-        str(python),
-        "--no-cache",
-        "--no-binary",
-        SOLDR_MATURIN_PACKAGE,
-        SOLDR_MATURIN_REQUIREMENT,
-        "patchelf; platform_system == 'Linux'",
-    ]
+    return list(AsyncUvManifest().render(_soldr_maturin_install_request(python)).argv)
 
 
 def compatibility_for_target(target: str) -> str:
@@ -137,40 +150,22 @@ def compatibility_for_target(target: str) -> str:
     return "pypi"
 
 
+def _maturin_build_request(target: str) -> MaturinBuildRequest:
+    return MaturinBuildRequest(
+        target=target,
+        target_dir=Path("target"),
+        out_dir=Path("dist"),
+        compatibility=parse_maturin_compatibility(compatibility_for_target(target)),
+        release=True,
+        locked=True,
+        strip=True,
+    )
+
+
 def maturin_build_command(maturin: Path, target: str) -> list[str]:
-    """Return the locked direct build command for the release target.
-
-    soldr#3038: `--strip` is load-bearing for wheel size, not a nicety.
-    `[profile.release]` deliberately keeps `strip = "none"` at the Cargo
-    level -- the release archive's packaging step
-    (`stage_release_binaries.py::stage_debug_symbols`) needs the fully
-    linked, undisturbed binary as the input to its own `objcopy`/`strip`
-    symbol carve-out. Left at that Cargo-level default, the wheel step
-    would bundle the SAME unstripped binary maturin just linked --
-    measured at soldr#3038: 36.7 MiB compressed, versus 9.8 MiB before this
-    change. `--strip` tells maturin to strip its own copy at packaging
-    time, independent of the Cargo profile and without touching the
-    archive's separately-built binary at all (different `--target-dir`
-    output, a wholly separate compile) -- measured with it: 10.3 MiB
-    compressed, matching the historical wheel size. See
-    docs/DEBUG_SIDECARS.md for the measured before/after.
-    """
-
-    return [
-        str(maturin),
-        "build",
-        "--release",
-        "--locked",
-        "--strip",
-        "--target",
-        target,
-        "--target-dir",
-        "target",
-        "--out",
-        "dist",
-        "--compatibility",
-        compatibility_for_target(target),
-    ]
+    """Return the locked direct build command for the release target."""
+    manifest = AsyncMaturinManifest(AsyncMaturinOptions(program=str(maturin)))
+    return list(manifest.render(_maturin_build_request(target)).argv)
 
 
 def venv_executable(venv: Path, name: str) -> Path:
@@ -234,20 +229,25 @@ def source_build_environment(
     return MappingProxyType(env)
 
 
-def resolve_toolchain_rustc(driver: Path, env: Mapping[str, str]) -> Path:
+async def resolve_toolchain_rustc_async(
+    driver: Path,
+    env: Mapping[str, str],
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> Path:
     """Resolve rustc through the pinned Soldr without exposing its shim to probes."""
-
-    completed = run_captured(
-        [str(driver), "rustup", "which", "rustc"],
-        check=True,
-        env=_env.child_env(env),
-        capture_stdout=True,
-        text=True,
+    soldr = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver)), transport=transport
     )
-    rustc = Path(completed.stdout.strip())
+    rustc = await soldr.rustup_which("rustc", env=_env.child_env(env))
     if not rustc.is_file():
         raise RuntimeError(f"Soldr resolved a missing rustc: {rustc}")
     return rustc
+
+
+def resolve_toolchain_rustc(driver: Path, env: Mapping[str, str]) -> Path:
+    """Resolve rustc through the pinned Soldr without exposing its shim to probes."""
+    return asyncio.run(resolve_toolchain_rustc_async(driver, env))
 
 
 def with_toolchain_shims(
@@ -293,58 +293,77 @@ def read_github_env(path: Path) -> MappingProxyType[str, str]:
     return MappingProxyType(result)
 
 
-def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
+async def run_hook(
+    *,
+    target: str,
+    hook: str,
+    base_env: Mapping[str, str],
+    probe_transport: AsyncCommandTransport | None = None,
+    soldr_transport: AsyncCommandTransport | None = None,
+    uv_transport: AsyncCommandTransport | None = None,
+    maturin_transport: AsyncCommandTransport | None = None,
+) -> None:
     command = shlex.split(hook)
     if command != ["python", "-m", "build", "--wheel"]:
         raise ValueError(f"unexpected setup-soldr target wheel hook: {hook!r}")
     target_env = build_environment(target, base_env)
     driver = resolve_soldr_driver(target_env)
     host_env = source_build_environment(target_env)
-    run(
-        [
-            str(driver),
-            "toolchain",
-            "link",
-            "--shim-dir",
-            str(SOLDR_TOOLCHAIN_SHIMS),
-            "--force",
-        ],
-        env=_env.child_env(host_env),
+    soldr = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver)), transport=soldr_transport
     )
-    rustc = resolve_toolchain_rustc(driver, host_env)
-    host_env = with_toolchain_shims(host_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
-    run(
-        [
-            "uv",
-            "venv",
-            "--python",
-            sys.executable,
-            "--clear",
-            str(SOLDR_MATURIN_VENV),
-        ],
+    await soldr.toolchain_link(
+        SOLDR_TOOLCHAIN_SHIMS,
+        force=True,
         env=_env.child_env(host_env),
+        stdio_mode=StdioMode.INHERIT,
+    )
+    rustc = await resolve_toolchain_rustc_async(
+        driver, host_env, transport=soldr_transport
+    )
+    host_env = with_toolchain_shims(host_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
+    uv = AsyncUvClient(transport=uv_transport)
+    await uv.venv(
+        UvVenvRequest(
+            venv_dir=SOLDR_MATURIN_VENV,
+            python=PythonSpec(sys.executable),
+            clear=True,
+        ),
+        env=_env.child_env(host_env),
+        stdio_mode=StdioMode.INHERIT,
     )
     python = venv_executable(SOLDR_MATURIN_VENV, "python")
-    run(soldr_maturin_install_command(python), env=_env.child_env(host_env))
+    await uv.pip_install(
+        _soldr_maturin_install_request(python),
+        env=_env.child_env(host_env),
+        stdio_mode=StdioMode.INHERIT,
+    )
 
-    def _run_probe_transport(plan: InvocationPlan) -> ProcessOutput:
-        run(list(plan.argv), env=_env.child_env(host_env))
-        return ProcessOutput(returncode=0, stdout="", stderr="")
-
-    ReleaseProbeClient(transport=_run_probe_transport).check_dist_version(
+    await AsyncReleaseProbeClient(
+        options=AsyncReleaseProbeOptions(base_env=_env.child_env(host_env)),
+        transport=probe_transport,
+    ).check_dist_version(
         python,
         SOLDR_MATURIN_PACKAGE,
         SOLDR_MATURIN_VERSION,
         inherited_output=True,
     )
-    maturin = venv_executable(SOLDR_MATURIN_VENV, "maturin")
+    maturin_path = venv_executable(SOLDR_MATURIN_VENV, "maturin")
     target_env = with_toolchain_shims(target_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
     print(f"setup-soldr wheel target: {target}", flush=True)
     print("Soldr PEP 517 profile: release", flush=True)
     print(
         f"Maturin distribution: {SOLDR_MATURIN_REQUIREMENT} (source-built)", flush=True
     )
-    run(maturin_build_command(maturin, target), env=_env.child_env(target_env))
+    maturin = AsyncMaturinClient(
+        AsyncMaturinOptions(program=str(maturin_path)),
+        transport=maturin_transport,
+    )
+    await maturin.build(
+        _maturin_build_request(target),
+        env=_env.child_env(target_env),
+        stdio_mode=StdioMode.INHERIT,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -360,7 +379,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     base_env = _env.snapshot()
     if args.github_env:
         base_env.update(read_github_env(args.github_env))
-    run_hook(target=args.target, hook=args.hook, base_env=base_env)
+    asyncio.run(run_hook(target=args.target, hook=args.hook, base_env=base_env))
     return 0
 
 

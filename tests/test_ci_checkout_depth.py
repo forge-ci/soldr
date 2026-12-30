@@ -76,6 +76,7 @@ ENV_ADAPTER_FILES = {
 
 TOOLS_ADAPTER_FILES = {
     "src/soldr/_async_process.py",
+    "src/soldr/_async_pipeline.py",
     "ci/_tools",
 }
 
@@ -98,6 +99,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         ".github/scripts/ci_plan.py",
         ".github/scripts/prefetch_proof_blobs.py",
         "ci/local_gate.py",
+        "ci/hosted_lint.py",
         ".github/scripts/verify_owner_attestation.py",
         ".github/scripts/verified_job_proofs.py",
         "ci/python_test_attestation.py",

@@ -2,10 +2,7 @@
 //! `main.rs` as part of issue #339.
 
 use crate::core::CommandEnvExt as _;
-use crate::core::{
-    command_output_with_timeout, run_installer_command_output, InstallerWatchdogConfig, SoldrError,
-    SoldrPaths, TargetTriple,
-};
+use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths, TargetTriple};
 use crate::fetch::VersionSpec;
 use crate::platform::sync::Mutex;
 use kernal_api::hash::Sha256Hasher;
@@ -299,29 +296,47 @@ fn resolve_toolchain_binary_with_optional_channel(
         .map_err(|err| SoldrError::InvalidConfiguration {
             message: format!("invalid toolchain channel: {err}"),
         })?;
-    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
-        crate::core::tools::rustup::Request::Which {
-            tool: tool_arg,
-            toolchain: selector,
-        },
-    );
-    apply_implicit_toolchain_homes(&mut command);
+    let overlay = implicit_toolchain_home_env();
     let context = match channel {
         Some(channel) => format!("rustup which --toolchain {channel} {tool}"),
         None => format!("rustup which {tool}"),
     };
+    let timeout = crate::core::command_output_timeout();
+    let client = crate::cli_runtime::rustup_client(
+        &rustup,
+        &overlay,
+        crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+    );
     // A channel-scoped manager lookup can wait behind an in-flight install
     // lock. It normally returns in milliseconds, but its worst case is the
     // install duration; use the installer watchdog while retaining captured
     // stdout as the resolved path. Unscoped lookups remain short probes.
-    let output = match channel {
-        Some(_) => run_installer_command_output(
-            &mut command,
-            &context,
-            "manager-which",
-            InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
-        ),
-        None => command_output_with_timeout(&mut command, &context),
+    let output: Result<std::process::Output, SoldrError> = match channel {
+        Some(_) => {
+            let watchdog_cfg = InstallerWatchdogConfig::from_env(
+                crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+            );
+            let bound = watchdog_cfg
+                .safety_timeout
+                .saturating_add(std::time::Duration::from_secs(30));
+            let stream_cfg = crate::core::tools::async_transport::StreamWatchdogConfig::capture(
+                &context,
+                "manager-which",
+                watchdog_cfg,
+            );
+            crate::cli_runtime::drive_sync_tool(
+                client.which_watched(tool_arg, selector, &stream_cfg),
+                bound,
+            )
+            .map_err(|err| crate::cli_runtime::wait_err(&context, err))
+            .and_then(|res| res.map_err(|err| crate::cli_runtime::rustup_err(&context, err)))
+        }
+        None => crate::cli_runtime::drive_sync_tool(
+            client.which_output(tool_arg, selector),
+            timeout.saturating_add(std::time::Duration::from_secs(5)),
+        )
+        .map_err(|err| crate::cli_runtime::wait_err(&context, err))
+        .and_then(|res| res.map_err(|err| crate::cli_runtime::rustup_err(&context, err))),
     };
 
     match output {
@@ -478,10 +493,114 @@ pub(crate) fn executable_in_dir(dir: &std::path::Path, tool: &str) -> Option<std
     None
 }
 
+#[cfg(test)]
 pub(crate) fn apply_implicit_toolchain_homes(command: &mut std::process::Command) {
     let start_dir = std::env::current_dir().ok();
     crate::core::apply_implicit_toolchain_homes(command, start_dir.as_deref());
     apply_managed_toolchain_homes_if_available(command, start_dir.as_deref());
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`apply_implicit_toolchain_homes`] (`soldr#5729`).
+pub(crate) fn implicit_toolchain_home_env() -> crate::core::tools::ToolEnvOverlay {
+    let start_dir = std::env::current_dir().ok();
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    crate::core::apply_implicit_toolchain_homes(&mut overlay, start_dir.as_deref());
+    if let Ok(paths) = SoldrPaths::new() {
+        apply_managed_cargo_home_if_available_for_paths(&mut overlay, start_dir.as_deref(), &paths);
+        apply_managed_rustup_home_if_available_for_paths(
+            &mut overlay,
+            start_dir.as_deref(),
+            &paths,
+        );
+    }
+    overlay
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`apply_resolved_toolchain_homes`] (`soldr#5729`).
+pub(crate) fn resolved_toolchain_home_env(
+    binary: &std::path::Path,
+    working_dir: Option<&std::path::Path>,
+) -> crate::core::tools::ToolEnvOverlay {
+    let start_dir = working_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+    crate::core::apply_implicit_rustup_home(&mut overlay, start_dir.as_deref());
+    if !overlay.has_key(crate::core::EnvKey::CargoHome) {
+        if let Some((home, _)) = cargo_home::build_cargo_home(start_dir.as_deref()) {
+            overlay.set_key(crate::core::EnvKey::CargoHome, home);
+        }
+    }
+    let Ok(paths) = SoldrPaths::new() else {
+        return overlay;
+    };
+    if home_origin_for_binary_from(binary, &paths, start_dir.as_deref()) == HomeOrigin::Managed {
+        apply_managed_rustup_home_if_available_for_paths(
+            &mut overlay,
+            start_dir.as_deref(),
+            &paths,
+        );
+        apply_managed_toolchain_library_path_to_overlay(&mut overlay, binary, &paths);
+    } else if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::MacOs {
+        if let Some(library_dir) = rustup_toolchain_library_dir(binary) {
+            prepend_loader_entries_to_overlay(
+                &mut overlay,
+                crate::core::EnvKey::DyldFallbackLibraryPath,
+                vec![library_dir],
+            );
+        }
+    }
+    overlay
+}
+
+/// Typed [`ToolEnvOverlay`] twin of [`apply_managed_cargo_home_if_available`] (`soldr#5729`).
+pub(crate) fn apply_managed_cargo_home_to_env(overlay: &mut crate::core::tools::ToolEnvOverlay) {
+    let start_dir = std::env::current_dir().ok();
+    if let Ok(paths) = SoldrPaths::new() {
+        apply_managed_cargo_home_if_available_for_paths(overlay, start_dir.as_deref(), &paths);
+    }
+}
+
+fn apply_managed_toolchain_library_path_to_overlay(
+    overlay: &mut crate::core::tools::ToolEnvOverlay,
+    binary: &std::path::Path,
+    paths: &SoldrPaths,
+) {
+    let loader_library_path = match crate::platform::host::facts::os() {
+        crate::platform::host::facts::HostOs::Linux => crate::core::EnvKey::LdLibraryPath,
+        crate::platform::host::facts::HostOs::MacOs => crate::core::EnvKey::DyldFallbackLibraryPath,
+        crate::platform::host::facts::HostOs::Windows => return,
+    };
+    let Some(library_dir) = managed_toolchain_library_dir(binary, paths) else {
+        return;
+    };
+    let mut entries = vec![library_dir];
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux {
+        if let Some(nix_library_path) = crate::core::EnvKey::NixLdLibraryPath
+            .get_os()
+            .filter(|value| !value.is_empty())
+        {
+            entries.extend(
+                std::env::split_paths(&nix_library_path)
+                    .filter(|path| !path.as_os_str().is_empty()),
+            );
+        }
+    }
+    prepend_loader_entries_to_overlay(overlay, loader_library_path, entries);
+}
+
+fn prepend_loader_entries_to_overlay(
+    overlay: &mut crate::core::tools::ToolEnvOverlay,
+    variable: crate::core::EnvKey,
+    mut entries: Vec<PathBuf>,
+) {
+    if let Some(existing) = overlay.effective(variable) {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    entries.dedup();
+    if let Ok(value) = std::env::join_paths(entries) {
+        overlay.set_key(variable, value);
+    }
 }
 
 /// Rustup context for an already resolved toolchain binary (soldr#1799).
@@ -670,6 +789,7 @@ fn path_is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
     path.starts_with(root)
 }
 
+#[cfg(test)]
 fn apply_managed_toolchain_homes_if_available(
     command: &mut std::process::Command,
     start_dir: Option<&std::path::Path>,
@@ -752,8 +872,8 @@ pub(crate) fn apply_managed_cargo_home_if_available(command: &mut std::process::
     apply_managed_cargo_home_if_available_for_paths(command, start_dir.as_deref(), &paths);
 }
 
-fn apply_managed_cargo_home_if_available_for_paths(
-    command: &mut std::process::Command,
+fn apply_managed_cargo_home_if_available_for_paths<C: crate::core::CommandEnvExt>(
+    command: &mut C,
     start_dir: Option<&std::path::Path>,
     paths: &SoldrPaths,
 ) {
@@ -769,8 +889,8 @@ fn apply_managed_cargo_home_if_available_for_paths(
     }
 }
 
-fn apply_managed_rustup_home_if_available_for_paths(
-    command: &mut std::process::Command,
+fn apply_managed_rustup_home_if_available_for_paths<C: crate::core::CommandEnvExt>(
+    command: &mut C,
     start_dir: Option<&std::path::Path>,
     paths: &SoldrPaths,
 ) {

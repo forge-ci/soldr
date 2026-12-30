@@ -45,6 +45,14 @@ DAEMON_COMMAND = re.compile(r"\bdaemon_command\b")
 SYSTEMD_RUN = re.compile(r'"(?:[^"\n]*/)?systemd-run"')
 DETACHED_SWEEP = "crates/soldr-cli/src/gc/auto.rs"
 SYSTEMD_DAEMON_SCOPE = "crates/soldr-platform/src/platform_linux/process/spawn.rs"
+# soldr#5716: passthrough/mod.rs lists "systemd-run" in FORBIDDEN_FIXED_TOOLS
+# (explicitly rejecting it), and passthrough/manifest.rs tests that rejection.
+PASSTHROUGH_FIXED_TOOL_DENYLIST = frozenset(
+    {
+        "crates/soldr-core/src/core/tools/passthrough/mod.rs",
+        "crates/soldr-core/src/core/tools/passthrough/manifest.rs",
+    }
+)
 DAEMON_LAUNCHERS = frozenset(
     f"crates/soldr-cli/src/{name}.rs"
     for name in ("broker_launcher", "broker_spawn", "pair_cmd", "tailnet_cmd")
@@ -66,7 +74,11 @@ LIFETIME_RULES = (
         PLATFORM_SPAWN_MODULES | {BROKER_LAUNCHER},
         "the broker launcher",
     ),
-    (SYSTEMD_RUN, {SYSTEMD_DAEMON_SCOPE}, "the shared daemon scope"),
+    (
+        SYSTEMD_RUN,
+        {SYSTEMD_DAEMON_SCOPE} | PASSTHROUGH_FIXED_TOOL_DENYLIST,
+        "the shared daemon scope",
+    ),
 )
 
 
@@ -103,12 +115,6 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
         "output_capture / history_and_timeout routes through it",
     ),
     AllowedSpawns(
-        "crates/soldr-cli/src/fetch_overlap.rs",
-        1,
-        "soldr#1543 dependency prefetch (cargo fetch), sequenced after "
-        "toolchain provisioning by soldr#2618",
-    ),
-    AllowedSpawns(
         "crates/soldr-cli/src/lint_cmd.rs",
         1,
         "parallel lint-deps children (soldr re-exec per dependency tool)",
@@ -130,13 +136,6 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
         1,
         "the Nextest wrapper's one test child (soldr#3453); it must own "
         "the child's pipes, session and death signal",
-    ),
-    AllowedSpawns(
-        "crates/soldr-cli/src/dylint_driver.rs",
-        1,
-        "dylint driver bootstrap through the managed nightly toolchain "
-        "(moved out of dylint_toolchain.rs by the soldr#2945 line-ceiling "
-        "split; same single version-probe child, unchanged)",
     ),
     AllowedSpawns(
         "crates/soldr-cli/src/gc/holding_process.rs",

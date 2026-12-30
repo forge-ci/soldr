@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import re
 import sys
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias, cast
@@ -21,9 +22,9 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
     OptionalLocks,
     Revision,
 )
@@ -69,7 +70,7 @@ JsonValue: TypeAlias = (
 )
 JsonObject = dict[str, JsonValue]
 JsonFetcher = Callable[[str, str | None], JsonObject]
-GitRunner = Callable[[Path, Sequence[str]], str]
+GitRunner = Callable[[Path, Sequence[str]], Awaitable[str] | str]
 
 
 def fetch_json(url: str, token: str | None = None) -> JsonObject:
@@ -86,21 +87,21 @@ def fetch_json(url: str, token: str | None = None) -> JsonObject:
 
 
 # stringly: edge
-def git_output(source_dir: Path, arguments: Sequence[str]) -> str:
+async def git_output(source_dir: Path, arguments: Sequence[str]) -> str:
     tokens = list(arguments)
     if len(tokens) == 2 and tokens[0] == "rev-parse":
         try:
-            return GitClient(
-                source_dir, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+            return await AsyncGitClient(
+                source_dir, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
             ).rev_parse(Revision(tokens[1]))
-        except (GitError, ValueError) as exc:
+        except (AsyncGitError, ValueError) as exc:
             raise ValidationError(f"git {' '.join(tokens)} failed: {exc}") from exc
     if len(tokens) == 3 and tokens[0] == "rev-parse" and tokens[1] == "--verify":
         try:
-            return GitClient(
-                source_dir, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+            return await AsyncGitClient(
+                source_dir, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
             ).rev_parse_verify(Revision(tokens[2]))
-        except (GitError, ValueError) as exc:
+        except (AsyncGitError, ValueError) as exc:
             raise ValidationError(f"git {' '.join(tokens)} failed: {exc}") from exc
     raise ValidationError(f"unsupported git query: {' '.join(tokens)}")
 
@@ -141,7 +142,16 @@ def _versions(source_dir: Path) -> SourceVersions:
     return SourceVersions(npm_version, cargo_version, cli_versions[0])
 
 
-def validate_recovery(  # noqa: C901
+async def _resolve_git(
+    run_git: GitRunner, source_dir: Path, arguments: Sequence[str]
+) -> str:
+    result = run_git(source_dir, arguments)
+    if isinstance(result, Awaitable):
+        return await result
+    return result
+
+
+async def validate_recovery(  # noqa: C901
     *,
     repository: str,
     release_ref: str,
@@ -165,9 +175,11 @@ def validate_recovery(  # noqa: C901
             "release tag, package.json, Cargo.toml, and Cargo.lock versions must match"
         )
 
-    head = run_git(source_dir, ["rev-parse", "--verify", "HEAD"])
-    tag_commit = run_git(
-        source_dir, ["rev-parse", "--verify", f"refs/tags/{release_ref}^{{commit}}"]
+    head = await _resolve_git(run_git, source_dir, ["rev-parse", "--verify", "HEAD"])
+    tag_commit = await _resolve_git(
+        run_git,
+        source_dir,
+        ["rev-parse", "--verify", f"refs/tags/{release_ref}^{{commit}}"],
     )
     if tag_commit != head:
         raise ValidationError(
@@ -259,11 +271,13 @@ def main() -> int:
     parser.add_argument("--source-dir", type=Path, default=Path.cwd())
     args = parser.parse_args()
 
-    version = validate_recovery(
-        repository=args.repository,
-        release_ref=args.release_ref,
-        source_dir=args.source_dir.resolve(),
-        token=_env.get(EnvKey.GH_TOKEN),
+    version = asyncio.run(
+        validate_recovery(
+            repository=args.repository,
+            release_ref=args.release_ref,
+            source_dir=args.source_dir.resolve(),
+            token=_env.get(EnvKey.GH_TOKEN),
+        )
     )
     print(f"validated immutable npm recovery release v{version}")
     return 0

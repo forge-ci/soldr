@@ -35,6 +35,8 @@ pub(crate) enum PlannedStep {
     Extra(ExtraCommand),
     /// One pinned Python tool invocation.
     Python(ExtraCommand),
+    /// A pinned CI policy linter step from `ci.toml` (`ci-lint`, soldr#5885).
+    Ci(ExtraCommand),
     /// A declared `[[workspace.metadata.soldr.lint.check]]` (soldr#4564).
     Check(crate::lint_checks::DeclaredCheck),
 }
@@ -43,7 +45,7 @@ impl PlannedStep {
     pub(crate) fn label(&self) -> &str {
         match self {
             Self::Cargo { label, .. } => label,
-            Self::Extra(extra) | Self::Python(extra) => &extra.label,
+            Self::Extra(extra) | Self::Python(extra) | Self::Ci(extra) => &extra.label,
             Self::Check(check) => &check.command.label,
         }
     }
@@ -267,7 +269,9 @@ fn run_porcelain_single_step(
             prepare_cargo_step(args)?;
             cargo_step_command(soldr, args, policy)
         }
-        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra)?,
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) | PlannedStep::Ci(extra) => {
+            extra_command(extra)?
+        }
         PlannedStep::Check(check) => extra_command(&check.command)?,
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
@@ -281,7 +285,7 @@ fn run_porcelain_single_step(
             Some(sink.stderr),
             crate::lint_extra::ExternalAdmission::DaemonCapacity,
         )?,
-        PlannedStep::Python(extra) => crate::lint_extra::run(
+        PlannedStep::Python(extra) | PlannedStep::Ci(extra) => crate::lint_extra::run(
             extra,
             command,
             Some(sink.stderr),
@@ -358,22 +362,16 @@ pub(crate) fn cargo_step_command_with_canonical(
     canonical: CanonicalEnforcement,
 ) -> Command {
     use soldr_cli_build::tools::soldr::{
-        CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
+        EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
     };
     // soldr#4537: never let an ambient/inherited Dylint scope hijack non-Dylint
     // lint steps (`fmt`, `clippy`) onto nightly.
     let preserve_dylint_scope = cargo_front_door::first_cargo_subcommand(args) == Some("dylint");
-    let options = SoldrOptions::new(soldr)
-        .with_cache(if policy.cache_enabled() {
-            CacheMode::Enabled
-        } else {
-            CacheMode::Disabled
-        })
-        .with_env_trust(if policy.trust_inherited_env() {
-            EnvTrust::TrustInherited
-        } else {
-            EnvTrust::Isolated
-        });
+    let options = SoldrOptions::new(soldr).with_env_trust(if policy.trust_inherited_env() {
+        EnvTrust::TrustInherited
+    } else {
+        EnvTrust::Isolated
+    });
     let mut command = SoldrTool::new(options).plan_command(SoldrRequest::CargoStep {
         args,
         preserve_dylint_scope,
@@ -475,7 +473,7 @@ pub(crate) async fn run_planned_steps(
                 None,
                 crate::lint_extra::ExternalAdmission::DaemonCapacity,
             )?,
-            PlannedStep::Python(extra) => crate::lint_extra::run(
+            PlannedStep::Python(extra) | PlannedStep::Ci(extra) => crate::lint_extra::run(
                 extra,
                 extra_command(extra)?,
                 None,
@@ -722,21 +720,22 @@ fn record_step_evidence(
             duration_ms,
             None,
         )),
-        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => out.push(StepEvidence {
-            gate: None,
-            label: extra.label.clone(),
-            tool: extra
-                .program
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "extra".into()),
-            target: host_triple.to_owned(),
-            args: extra.args.clone(),
-            status,
-            exit_code: Some(exit_code),
-            duration_ms,
-            reason: None,
-        }),
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) | PlannedStep::Ci(extra) => out
+            .push(StepEvidence {
+                gate: None,
+                label: extra.label.clone(),
+                tool: extra
+                    .program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "extra".into()),
+                target: host_triple.to_owned(),
+                args: extra.args.clone(),
+                status,
+                exit_code: Some(exit_code),
+                duration_ms,
+                reason: None,
+            }),
         PlannedStep::Check(check) => out.push(StepEvidence {
             gate: None,
             label: check.command.label.clone(),
@@ -775,21 +774,22 @@ fn record_missing_tail(
                 0,
                 Some("not executed after earlier step failure".into()),
             )),
-            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => out.push(StepEvidence {
-                gate: None,
-                label: extra.label.clone(),
-                tool: extra
-                    .program
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "extra".into()),
-                target: host_triple.to_owned(),
-                args: extra.args.clone(),
-                status: StepStatus::Missing,
-                exit_code: None,
-                duration_ms: 0,
-                reason: Some("not executed after earlier step failure".into()),
-            }),
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) | PlannedStep::Ci(extra) => out
+                .push(StepEvidence {
+                    gate: None,
+                    label: extra.label.clone(),
+                    tool: extra
+                        .program
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "extra".into()),
+                    target: host_triple.to_owned(),
+                    args: extra.args.clone(),
+                    status: StepStatus::Missing,
+                    exit_code: None,
+                    duration_ms: 0,
+                    reason: Some("not executed after earlier step failure".into()),
+                }),
             PlannedStep::Check(check) => out.push(StepEvidence {
                 gate: None,
                 label: check.command.label.clone(),
@@ -850,7 +850,10 @@ pub(crate) fn provision_before_fanout<'a>(
 pub(crate) fn cargo_step_args(step: &PlannedStep) -> Option<&[String]> {
     match step {
         PlannedStep::Cargo { args, .. } => Some(args),
-        PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => None,
+        PlannedStep::Extra(_)
+        | PlannedStep::Python(_)
+        | PlannedStep::Ci(_)
+        | PlannedStep::Check(_) => None,
     }
 }
 

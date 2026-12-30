@@ -31,21 +31,35 @@ overrides) diverge from ``$source_soldr`` on two Cargo inputs during
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import shlex
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_SRC_DIR = _REPO_ROOT / "src"
-if str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))  # pyright: ignore[reportSysPathMutation]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandOutcome,
+    AsyncCommandTransport,
+    AsyncInvocationPlan,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    SoldrEnvJsonRequest,
+    TerminationReason,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -107,33 +121,28 @@ def coalesce_rustflags(existing: str | None, prepared: str | None) -> str | None
     return " ".join(ordered)
 
 
-def _default_run_cmd(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run ``argv`` capturing output via temporary files (PY-003, no pipe deadlock)."""
-    with (
-        tempfile.TemporaryFile(
-            mode="w+t", encoding="utf-8", errors="replace"
-        ) as stdout_file,
-        tempfile.TemporaryFile(
-            mode="w+t", encoding="utf-8", errors="replace"
-        ) as stderr_file,
-    ):
-        completed = subprocess.run(
-            argv,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
+def _transport_from_run_cmd(
+    run_cmd: RunCmd | None,
+) -> AsyncCommandTransport | None:
+    if run_cmd is None:
+        return None
+
+    async def _adapted(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        proc = run_cmd(list(plan.argv))
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=proc.returncode,
+            stdout=proc.stdout.encode("utf-8"),
+            stderr=proc.stderr.encode("utf-8"),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
         )
-        stdout_file.seek(0)
-        stderr_file.seek(0)
-        return subprocess.CompletedProcess(
-            args=argv,
-            returncode=completed.returncode,
-            stdout=stdout_file.read(),
-            stderr=stderr_file.read(),
-        )
+
+    return _adapted
 
 
 # pyrighter: edge
@@ -179,16 +188,20 @@ def resolve_bootstrap_driver_plan(
 ) -> BootstrapDriverPlan:
     """Compute target-scoped rustflags and mirror config overrides for driver builds."""
     env: Mapping[str, str] = _env.snapshot() if existing_env is None else existing_env
-    runner: RunCmd = _default_run_cmd if run_cmd is None else run_cmd
 
     rustflags_key = target_rustflags_env_key(target)
     existing_flags = env.get(rustflags_key, "").strip() or None
     prepared_flags: str | None = None
 
-    argv = [soldr_bin, "env", "--target", target, "--json"]
+    client = AsyncSoldrClient(
+        AsyncSoldrOptions(program=soldr_bin),
+        transport=_transport_from_run_cmd(run_cmd),
+    )
     try:
-        proc = runner(argv)
-    except OSError as exc:
+        proc = asyncio.run(
+            client.execute(SoldrEnvJsonRequest(target=target), check=False)
+        )
+    except (OSError, AsyncSoldrError) as exc:
         print(
             f"bootstrap_driver_env: warning: `{soldr_bin} env` failed to spawn ({exc}); continuing without rustflags pre-export",
             file=sys.stderr,

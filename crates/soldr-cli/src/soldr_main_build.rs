@@ -57,7 +57,7 @@ async fn run_blessed_build(
         // failures are logged + ignored — the main build owns
         // real dependency errors.
         let dep_prefetch =
-            crate::fetch_overlap::spawn_for_blessed_build(&full_args, &target_triple);
+            crate::fetch_overlap::spawn_for_blessed_build(&full_args, &target_triple).await;
         let feature_args = crate::target_lifecycle::cargo_feature_flags(&full_args);
         let prep = crate::target_lifecycle::prepare_for_invocation(
             &paths,

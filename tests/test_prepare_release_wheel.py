@@ -14,7 +14,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".github" / "scripts"
@@ -88,9 +88,12 @@ def test_gnu_ci_canary_keeps_its_wheel_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = []
-    monkeypatch.setattr(
-        wheel.subprocess, "run", lambda cmd, **kwargs: calls.append((cmd, kwargs))
-    )
+    for tool in ("uv", "soldr"):
+        fake_tool_transport(
+            monkeypatch,
+            tool,
+            lambda plan: calls.append((list(plan.argv), {"env": plan.policy.base_env})),
+        )
     assert (
         wheel.main(
             [

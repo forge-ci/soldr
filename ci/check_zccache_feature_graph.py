@@ -16,19 +16,22 @@ path reaches the archive stack that `download-client` used to bring in.
 from __future__ import annotations
 
 import argparse
-import subprocess
+import asyncio
 import sys
 import tomllib
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
-)
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+# pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    SoldrCargoTree,
+    SoldrCommandResult,
+)
 
 # soldr#2899's resolved answer, extended by soldr#3053. `soldr-cli` needs
 # `formatter` for the `soldr rustfmt` format cache, and both `soldr-cli` and
@@ -63,13 +66,20 @@ FORBIDDEN_NORMAL_PACKAGES = (
 )
 
 
-def _run(soldr: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return run_captured(
-        [soldr, "cargo", *args],
-        cwd=REPO_ROOT,
-        check=False,
-        text=True,
-        capture_output=True,
+def _run_tree(
+    soldr: str,
+    package: str,
+    *,
+    edges: str | None = None,
+    invert: str | None = None,
+) -> SoldrCommandResult:
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr, cwd=REPO_ROOT))
+    return asyncio.run(
+        client.cargo(
+            SoldrCargoTree(package=package, edges=edges, invert=invert),
+            cwd=REPO_ROOT,
+            check=False,
+        )
     )
 
 
@@ -109,7 +119,7 @@ def _check_tree(
     required_features: tuple[str, ...],
     forbidden_features: tuple[str, ...],
 ) -> list[str]:
-    result = _run(soldr, "tree", "-p", package, "-e", "features", "-i", "zccache")
+    result = _run_tree(soldr, package, edges="features", invert="zccache")
     if result.returncode:
         return [f"{package}: could not inspect zccache features:\n{result.stderr}"]
     failures: list[str] = []
@@ -125,7 +135,7 @@ def _check_tree(
 
 
 def _check_no_normal_archive_stack(soldr: str) -> list[str]:
-    result = _run(soldr, "tree", "-p", "soldr-cli", "-e", "normal")
+    result = _run_tree(soldr, "soldr-cli", edges="normal")
     if result.returncode:
         return [
             f"soldr-cli: could not inspect normal dependency tree:\n{result.stderr}"

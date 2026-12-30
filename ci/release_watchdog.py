@@ -18,6 +18,7 @@ Two stdlib-only subcommands designed for ``forge-quick`` (256 MiB cgroup,
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from collections.abc import Sequence
@@ -46,15 +47,16 @@ import pipeline_health as _ph  # noqa: E402  # pylint: disable=wrong-import-posi
 import release_completeness as _comp  # noqa: E402  # pylint: disable=wrong-import-position
 import release_plan as _plan  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GhOptions,
-    GitHubError,
-    GitHubMutationClient,
-    GitHubReadClient,
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
     IssueNumber,
     IssueStateFilter,
     RepoSlug,
     WorkflowFile,
-    from_timed_runner,
+    async_transport_from_timed_runner,
+    default_async_transport,
 )
 
 from soldr._env import flag_value as _parse_bool_flag  # noqa: E402
@@ -291,36 +293,38 @@ def _write_canary_output(path: Path, run_canary: bool) -> None:
         fh.write(f"run_canary={'true' if run_canary else 'false'}\n")
 
 
-def _apply_watchdog_action(
-    gh_mut: GitHubMutationClient, action: WatchdogIssueAction
+async def _apply_watchdog_action(
+    gh_mut: AsyncGitHubMutationClient, action: WatchdogIssueAction
 ) -> None:
     match action.kind:
         case WatchdogActionKind.NOOP:
             pass
         case WatchdogActionKind.OPEN_ISSUE:
             try:
-                gh_mut.create_issue(action.title, action.body)
-            except GitHubError:
+                await gh_mut.create_issue(action.title, action.body)
+            except AsyncGitHubError:
                 pass
         case WatchdogActionKind.COMMENT_EXISTING:
             if action.issue_number is not None:
                 try:
-                    gh_mut.comment_issue(IssueNumber(action.issue_number), action.body)
-                except GitHubError:
+                    await gh_mut.comment_issue(
+                        IssueNumber(action.issue_number), action.body
+                    )
+                except AsyncGitHubError:
                     pass
         case WatchdogActionKind.CLOSE_RESOLVED:
             if action.issue_number is not None:
                 try:
-                    gh_mut.close_issue(
+                    await gh_mut.close_issue(
                         IssueNumber(action.issue_number), comment=action.body
                     )
-                except GitHubError:
+                except AsyncGitHubError:
                     pass
         case _:
             _assert_never(action.kind)
 
 
-def _run_watchdog(
+async def _run_watchdog_async(
     args: argparse.Namespace,
     *,
     runner: _ph.CommandRunner,
@@ -328,12 +332,16 @@ def _run_watchdog(
 ) -> int:
     now: datetime = clock()
     checked_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    gh_opts = GhOptions(repo=RepoSlug.parse(args.repo), timeout=args.timeout)
-    transport = from_timed_runner(runner, default_timeout=args.timeout)
-    gh_read = GitHubReadClient(gh_opts, transport=transport)
-    gh_mut = GitHubMutationClient(gh_opts, transport=transport)
+    gh_opts = AsyncGhOptions(repo=RepoSlug.parse(args.repo), deadline_secs=args.timeout)
+    transport = (
+        default_async_transport
+        if runner is _ph.default_runner
+        else async_transport_from_timed_runner(runner, default_timeout=args.timeout)
+    )
+    gh_read = AsyncGitHubReadClient(gh_opts, transport=transport)
+    gh_mut = AsyncGitHubMutationClient(gh_opts, transport=transport)
 
-    release_raw = gh_read.api_list_workflow_runs_raw(
+    release_raw = await gh_read.api_list_workflow_runs_raw(
         WorkflowFile("auto-release.yml"), per_page=10
     )
     runs = (
@@ -349,7 +357,9 @@ def _run_watchdog(
             now=now,
         )
     )
-    issues_raw = gh_read.api_list_issues_raw(state=IssueStateFilter.OPEN, per_page=100)
+    issues_raw = await gh_read.api_list_issues_raw(
+        state=IssueStateFilter.OPEN, per_page=100
+    )
     existing = (
         parse_existing_watchdog_issue(issues_raw) if issues_raw is not None else None
     )
@@ -377,7 +387,7 @@ def _run_watchdog(
         _write_canary_output(Path(github_output), run_canary)
 
     if not args.dry_run:
-        _apply_watchdog_action(gh_mut, action)
+        await _apply_watchdog_action(gh_mut, action)
 
     if args.fail_on_red and signal.level is _ph.SignalLevel.RED:
         return 2
@@ -468,7 +478,7 @@ def main(
     command = parse_watchdog_command(args.command)
     match command:
         case WatchdogCommand.WATCHDOG:
-            return _run_watchdog(args, runner=runner, clock=clock)
+            return asyncio.run(_run_watchdog_async(args, runner=runner, clock=clock))
         case WatchdogCommand.CANARY:
             return _run_canary()
         case _:

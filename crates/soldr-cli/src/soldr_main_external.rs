@@ -140,7 +140,7 @@ async fn run_fetched_tool(
         None
     };
     let mut command = crate::core::tools::passthrough::PassthroughCommand::from_program(
-        crate::core::tools::passthrough::PassthroughKind::UserExec,
+        crate::core::tools::passthrough::PassthroughKind::FetchedToolFrontDoor,
         &result.binary_path,
     )?
     .render_strings(crate::core::ChildEnvPolicy::Passthrough, &final_tool_args);

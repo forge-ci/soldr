@@ -27,6 +27,7 @@
       "compile",
       "unit-tests",
       "integration-tests",
+      "tests",
       "policy"
     ],
     "codegen_backend": [

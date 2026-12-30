@@ -56,7 +56,7 @@ def test_cli_and_its_expansion_are_all_forbidden(guard) -> None:
 def test_normal_tree_without_the_archive_stack_passes(guard) -> None:
     with patch.object(
         guard,
-        "_run",
+        "_run_tree",
         return_value=completed(0, "soldr-cli v0.9.13\n`-- zccache v1.13.22\n"),
     ):
         assert not guard._check_no_normal_archive_stack("soldr")
@@ -65,7 +65,7 @@ def test_normal_tree_without_the_archive_stack_passes(guard) -> None:
 def test_normal_tree_with_sevenz_fails(guard) -> None:
     with patch.object(
         guard,
-        "_run",
+        "_run_tree",
         return_value=completed(0, "`-- sevenz-rust2 v0.19.0\n"),
     ):
         failures = guard._check_no_normal_archive_stack("soldr")
@@ -77,7 +77,7 @@ def test_normal_tree_with_sevenz_fails(guard) -> None:
 def test_normal_tree_command_error_fails_closed(guard) -> None:
     with patch.object(
         guard,
-        "_run",
+        "_run_tree",
         return_value=completed(101, stderr="metadata failed"),
     ):
         failures = guard._check_no_normal_archive_stack("soldr")
@@ -91,7 +91,7 @@ def test_feature_tree_flags_a_restored_cli_feature(guard) -> None:
     tree = (
         'zccache v1.13.22\n|-- zccache feature "cli"\n|-- zccache feature "formatter"\n'
     )
-    with patch.object(guard, "_run", return_value=completed(0, tree)):
+    with patch.object(guard, "_run_tree", return_value=completed(0, tree)):
         failures = guard._check_tree(
             "soldr",
             "soldr-cli",
@@ -105,7 +105,7 @@ def test_feature_tree_flags_a_restored_cli_feature(guard) -> None:
 
 def test_feature_tree_flags_a_missing_required_feature(guard) -> None:
     tree = 'zccache v1.13.22\n|-- zccache feature "default"\n'
-    with patch.object(guard, "_run", return_value=completed(0, tree)):
+    with patch.object(guard, "_run_tree", return_value=completed(0, tree)):
         failures = guard._check_tree(
             "soldr",
             "soldr-cli",
@@ -117,7 +117,7 @@ def test_feature_tree_flags_a_missing_required_feature(guard) -> None:
 
 
 def test_feature_tree_command_error_fails_closed(guard) -> None:
-    with patch.object(guard, "_run", return_value=completed(101, stderr="boom")):
+    with patch.object(guard, "_run_tree", return_value=completed(101, stderr="boom")):
         failures = guard._check_tree(
             "soldr",
             "soldr-cache",

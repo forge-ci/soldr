@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-slack bidirectional + version-gated ratchet against `--no-cache` (#5675).
+"""Reject all production and CI uses of `--no-cache` (#5675).
 
 Scans non-test production and CI sources under:
 - ``crates/*/src/`` (``*.rs``)
@@ -14,18 +14,8 @@ Excludes test files (``tests/``, ``fixtures/``, ``*_tests.rs``, ``*_test.rs``,
 (``apk add --no-cache``, ``docker build --no-cache``, ``--no-cache-dir``,
 ``--no-cache-states``).
 
-Enforces two gates against ``ci/no-cache-baseline.json``:
-1. **Per-file zero-slack bidirectional baseline**: fails if any new file
-   introduces a hit, any baselined file grows, or any legacy hit is removed
-   without tightening the baseline (``--update-baseline``).
-2. **Scheduled SemVer milestones** via ``_version_ratchet.py``:
-   - At ``0.9.71``: ``rust_core`` (``crates/*/src/``) must be ``<= 0``.
-   - At ``0.9.72``: ``all`` non-test files must be ``<= 0``.
-
-Usage:
-    uv run --no-project --python 3.13 python .github/scripts/no_cache_ratchet.py
-    uv run --no-project --python 3.13 python .github/scripts/no_cache_ratchet.py --report
-    uv run --no-project --python 3.13 python .github/scripts/no_cache_ratchet.py --update-baseline
+The default check allows zero hits. Use --report for an inventory.
+An explicit --baseline supports audits of older release trees.
 """
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
@@ -80,12 +70,19 @@ else:
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = _SCRIPT_DIR.parents[1]
-DEFAULT_BASELINE = REPO_ROOT / "ci" / "no-cache-baseline.json"
-SELF_REL = ".github/scripts/no_cache_ratchet.py"
+SELF_RELS: frozenset[str] = frozenset(
+    {
+        ".github/scripts/no_cache_ratchet.py",
+        # AST boundary guard classifies soldr leading flags (including --no-cache).
+        ".github/scripts/_async_tool_classifier.py",
+    }
+)
 THIRD_PARTY_MANIFEST_RELS: frozenset[str] = frozenset(
     {
         # Sealed Docker CLI manifest: renders `docker build --no-cache`, never soldr.
         "ci/_tools/async_docker_manifest.py",
+        # Sealed uv CLI manifest: renders `uv pip install --no-cache`, never soldr.
+        "ci/_tools/async_uv_manifest.py",
     }
 )
 
@@ -234,7 +231,7 @@ def _classify_file(rel: Path) -> FileKind | None:
     parts = rel.parts
     if any(part in EXCLUDED_DIRS or part in TEST_DIR_NAMES for part in parts):
         return None
-    if rel.as_posix() == SELF_REL:
+    if rel.as_posix() in SELF_RELS:
         return None
 
     name = rel.name
@@ -802,7 +799,7 @@ def _check_baseline_and_version_caps(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument("--baseline", type=Path)
     parser.add_argument(
         "--version",
         default=None,
@@ -820,7 +817,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repo_root = cast(Path, args.repo_root).resolve()
-    baseline_path = cast(Path, args.baseline)
+    baseline_path = cast(Path | None, args.baseline)
     version_override = cast(str | None, args.version)
 
     hits = scan_repo(repo_root)
@@ -837,6 +834,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(rust_core={totals.rust_core}, all={totals.all_hits})"
         )
         return 0
+
+    if baseline_path is None:
+        if args.update_baseline:
+            parser.error(
+                "--update-baseline requires an explicit historical --baseline path"
+            )
+        for hit in hits:
+            print(
+                f"{hit.rel_path}:{hit.line} [{_hit_kind_wire(hit.kind)}] {hit.excerpt}"
+            )
+        print(f"no_cache_ratchet: {len(hits)} hit(s), zero allowed")
+        return int(bool(hits))
 
     if cast(bool, args.update_baseline):
         existing_doc = load_baseline(baseline_path) if baseline_path.is_file() else None

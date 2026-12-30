@@ -276,21 +276,38 @@ pub(crate) fn reinstall_rust_std(
                 message: format!("invalid rust-std component `{std_component}`: {e}"),
             }
         })?;
-    let mut remove = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-        guard,
-        None,
-        crate::core::tools::rustup::MutationRequest::ComponentRemove {
-            toolchain: selector,
-            component,
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let remove_client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    crate::apply_implicit_toolchain_homes(&mut remove);
+    let desc = format!("rustup component remove rust-std-{triple} --toolchain {channel}");
     // A failed removal is not fatal: the component may already be gone.
-    let _ = crate::toolchain_funnel::run_mutation_locked(
-        guard,
-        &mut remove,
-        &format!("rustup component remove rust-std-{triple} --toolchain {channel}"),
-    )?;
+    let _ =
+        crate::toolchain_funnel::run_mutation_locked_watched(guard, &desc, |guard, watchdog| {
+            let bound = watchdog
+                .watchdog
+                .safety_timeout
+                .saturating_add(std::time::Duration::from_secs(30));
+            crate::cli_runtime::drive_sync_local(
+                remove_client.mutate_watched(
+                    guard,
+                    None,
+                    crate::core::tools::rustup::MutationRequest::ComponentRemove {
+                        toolchain: selector,
+                        component,
+                    },
+                    watchdog,
+                ),
+                bound,
+            )
+            .map_err(|err| crate::cli_runtime::wait_err(&desc, err))?
+            .map_err(|err| crate::cli_runtime::rustup_err(&desc, err))
+        })?;
     let code = crate::toolchain::rustup_target_add(guard, channel, triple)?;
     if code == 0 {
         Ok(())
@@ -420,19 +437,22 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
                 .map_err(|e| SoldrError::InvalidConfiguration {
                     message: format!("invalid toolchain channel: {e}"),
                 })?;
-            let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+            let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+            crate::rustup_origin::route_env(&mut overlay);
+            let label = still_missing.join(" ");
+            let status = crate::prepare_cmd::run_rustup_target_add(
                 guard,
+                &rustup,
                 Some(&homes.cargo_home.value),
+                &overlay,
                 crate::core::tools::rustup::MutationRequest::TargetsAdd {
                     toolchain: selector,
                     targets: &still_missing,
                     toolchain_position:
                         crate::core::tools::rustup::ToolchainFlagPosition::AfterTargets,
                 },
-            );
-            crate::rustup_origin::route(&mut command);
-            let label = still_missing.join(" ");
-            let status = crate::prepare_cmd::run_rustup_target_add(guard, &mut command, &label)?;
+                &label,
+            )?;
             if !status.success() {
                 return Err(SoldrError::Other(format!(
                     "rustup target add {label} exited with {status}"

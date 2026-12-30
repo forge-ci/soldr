@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.machinery
 import importlib.util
 import io
@@ -93,7 +94,7 @@ def test_changed_paths_honors_custom_base_and_detached_remote_gate_repo(
 
     # Custom remote/base config resolves exact diff without origin/main!
     custom_cfg = graph.BaseRefConfig(remote="upstream", base="release")
-    assert graph.changed_paths(repo, config=custom_cfg) == [
+    assert asyncio.run(graph.changed_paths(repo, config=custom_cfg)) == [
         "crates/soldr-daemon/src/server.rs"
     ]
 
@@ -106,17 +107,17 @@ def test_changed_paths_honors_custom_base_and_detached_remote_gate_repo(
 
     # Outside remote gate -> fail-closed None.
     local_cfg = graph.BaseRefConfig(remote="origin", base="main", is_remote_gate=False)
-    assert graph.changed_paths(repo, config=local_cfg) is None
+    assert asyncio.run(graph.changed_paths(repo, config=local_cfg)) is None
 
     # Inside remote gate (detached) -> safe fallback to HEAD~1 recovers diff!
     gate_cfg = graph.BaseRefConfig(remote="origin", base="main", is_remote_gate=True)
-    assert graph.changed_paths(repo, config=gate_cfg) == [
+    assert asyncio.run(graph.changed_paths(repo, config=gate_cfg)) == [
         "crates/soldr-daemon/src/server.rs"
     ]
 
     # Dirty tree always returns None even inside remote gate.
     (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-    assert graph.changed_paths(repo, config=gate_cfg) is None
+    assert asyncio.run(graph.changed_paths(repo, config=gate_cfg)) is None
 
 
 def test_source_soldr_decision_skips_bootstrap_when_driver_untouched(
@@ -538,10 +539,14 @@ def test_candidate_base_refs_prefers_explicit_base_and_base_sha_over_default_ori
     git(repo, "push", "-q", "origin", "main")
 
     # origin/main == HEAD, so BASE_SHA and explicit_base must recover the diff.
-    assert graph.changed_paths(
-        repo, config=graph.BaseRefConfig.from_env({"BASE_SHA": parent_sha})
+    assert asyncio.run(
+        graph.changed_paths(
+            repo, config=graph.BaseRefConfig.from_env({"BASE_SHA": parent_sha})
+        )
     ) == ["crates/soldr-cli/src/lib.rs"]
-    assert graph.changed_paths(
-        repo,
-        config=graph.BaseRefConfig(explicit_base=parent_sha),
+    assert asyncio.run(
+        graph.changed_paths(
+            repo,
+            config=graph.BaseRefConfig(explicit_base=parent_sha),
+        )
     ) == ["crates/soldr-cli/src/lib.rs"]

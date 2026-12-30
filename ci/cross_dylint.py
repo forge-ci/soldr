@@ -16,20 +16,29 @@ command the gate ran before the skip existed.
 
 from __future__ import annotations
 
-import subprocess
+import asyncio
 import sys
 import tomllib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 # pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- script-relative import precedes this
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
+    SoldrLintCrossRequest,
+    StdioMode,
+)
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     changed_paths,
     parse_crate_path_member,
     workspace_crates,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
 # Files whose content can differ per target: target-specific dependency
 # tables, and build scripts branching on CARGO_CFG_TARGET_*.
 TARGET_SENSITIVE_FILES = ("Cargo.toml", "build.rs")
@@ -120,31 +129,35 @@ def dylint_target_flags(root: Path = ROOT) -> tuple[str, ...]:
     return tuple(DYLINT_TARGET_FLAGS[name] for name in names)
 
 
+def _dylint_request(target: str) -> SoldrLintCrossRequest:
+    return SoldrLintCrossRequest(target, dylint_target_flags())
+
+
 def command(target: str) -> list[str]:
-    return [
-        "soldr",
-        "cargo",
-        "dylint",
-        "--all",
-        "--",
-        "--workspace",
-        *dylint_target_flags(),
-        "--target",
-        target,
-    ]
+    return list(AsyncSoldrManifest().render(_dylint_request(target)).argv)
 
 
-def main(argv: list[str]) -> int:
+async def _main_async(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: cross_dylint.py <target-triple>", file=sys.stderr)
         return 2
     target = argv[1]
-    reason = skip_reason(ROOT, changed_paths(ROOT))
+    reason = skip_reason(ROOT, await changed_paths(ROOT))
     if reason is not None:
         print(f"{reason} [{target}]", flush=True)
         return 0
     # Inherit stdout/stderr: no pipe capture (zackees/ci.yml PY-003).
-    return subprocess.run(command(target), cwd=ROOT, check=False).returncode
+    res = await AsyncSoldrClient(AsyncSoldrOptions(cwd=ROOT)).execute(
+        _dylint_request(target),
+        cwd=ROOT,
+        stdio_mode=StdioMode.INHERIT,
+        check=False,
+    )
+    return res.returncode
+
+
+def main(argv: list[str]) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

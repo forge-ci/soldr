@@ -16,6 +16,7 @@ and stay within the 20 MiB size budget.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import shutil
 import subprocess
@@ -28,8 +29,33 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "src"))
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 # pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncCommandOutcome,
+    AsyncCommandTransport,
+    AsyncInvocationPlan,
+    AsyncMaturinClient,
+    AsyncMaturinOptions,
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
+    AsyncUvClient,
+    CleanupState,
+    MaturinSdistRequest,
+    PartialOutputStatus,
+    PipeDrainState,
+    RequirementSpec,
+    SoldrCargoRequest,
+    SoldrSdistMetadata,
+    SoldrVersionRequest,
+    TerminationReason,
+    UvPipInstallRequest,
+    UvVenvRequest,
+)
+
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
@@ -219,37 +245,41 @@ def _default_runner(args: Sequence[str]) -> subprocess.CompletedProcess:
     return run_captured(list(args), capture_output=True, text=True, check=False)
 
 
-def _maturin_command(out_dir: Path, maturin_bin: str | None) -> list[str]:
+def _transport_for_runner(run: Runner | None) -> AsyncCommandTransport | None:
+    if run is None or run is _default_runner:
+        return None
+
+    async def _adapted(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        proc = run(list(plan.argv))
+        stdout_raw = proc.stdout or ""
+        stderr_raw = proc.stderr or ""
+        stdout_bytes = (
+            stdout_raw.encode("utf-8") if isinstance(stdout_raw, str) else stdout_raw
+        )
+        stderr_bytes = (
+            stderr_raw.encode("utf-8") if isinstance(stderr_raw, str) else stderr_raw
+        )
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=proc.returncode,
+            stdout=stdout_bytes,
+            stderr=stderr_bytes,
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    return _adapted
+
+
+def _resolve_maturin_bin(maturin_bin: str | None) -> str | None:
     if maturin_bin:
-        return [
-            maturin_bin,
-            "sdist",
-            "--manifest-path",
-            MANIFEST_REL,
-            "--out",
-            str(out_dir),
-        ]
+        return maturin_bin
     local_venv = REPO_ROOT / ".venv" / "bin" / "maturin"
-    if local_venv.is_file():
-        return [
-            str(local_venv),
-            "sdist",
-            "--manifest-path",
-            MANIFEST_REL,
-            "--out",
-            str(out_dir),
-        ]
-    return [
-        "uvx",
-        "--from",
-        "maturin>=1.7,<2",
-        "maturin",
-        "sdist",
-        "--manifest-path",
-        MANIFEST_REL,
-        "--out",
-        str(out_dir),
-    ]
+    return str(local_venv) if local_venv.is_file() else None
 
 
 def verify_sdist_cargo_metadata(
@@ -274,19 +304,10 @@ def verify_sdist_cargo_metadata(
             if not manifest.is_file():
                 failures.append(f"extracted sdist missing manifest: {rel}")
                 continue
-            res = run(
-                [
-                    "soldr",
-                    "cargo",
-                    "metadata",
-                    "--offline",
-                    "--no-deps",
-                    "--format-version",
-                    "1",
-                    "--manifest-path",
-                    str(manifest),
-                ]
+            plan = AsyncSoldrManifest().render(
+                SoldrCargoRequest(SoldrSdistMetadata(manifest))
             )
+            res = run(plan.argv)
             if res.returncode != 0:
                 detail = (res.stderr or res.stdout or "").strip()
                 failures.append(f"cargo metadata failed for {rel}: {detail}")
@@ -305,8 +326,25 @@ def build_sdist(
 ) -> SdistInspection:
     """Build the sdist into `out_dir` and enforce all completeness/size checks."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = _maturin_command(out_dir, maturin_bin)
-    completed = run(cmd)
+    transport = _transport_for_runner(run)
+    resolved_maturin = _resolve_maturin_bin(maturin_bin)
+
+    async def _run_sdist():
+        if resolved_maturin is not None:
+            return await AsyncMaturinClient(
+                AsyncMaturinOptions(program=resolved_maturin), transport=transport
+            ).sdist(
+                MaturinSdistRequest(manifest_path=Path(MANIFEST_REL), out_dir=out_dir),
+                check=False,
+            )
+        return await AsyncUvClient(transport=transport).uvx_maturin_sdist(
+            from_spec=RequirementSpec("maturin>=1.7,<2"),
+            manifest_path=Path(MANIFEST_REL),
+            out_dir=out_dir,
+            check=False,
+        )
+
+    completed = asyncio.run(_run_sdist())
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
         return SdistInspection(
@@ -354,39 +392,32 @@ def _is_windows_os() -> bool:
     return os.name == "nt"
 
 
-def smoke_sdist(
+async def smoke_sdist_async(
     sdist_path: Path,
     *,
     expected_version: str,
-    run: Runner = _default_runner,
+    transport: AsyncCommandTransport | None = None,
 ) -> list[str]:
     """Install `sdist_path` from source in a clean venv and verify `soldr --version`."""
     version = expected_version.lstrip("v")
     if not sdist_path.is_file():
         return [f"sdist archive not found: {sdist_path}"]
+    uv = AsyncUvClient(transport=transport)
     with tempfile.TemporaryDirectory(prefix="soldr-sdist-smoke-") as tmp:
         venv_dir = Path(tmp) / "venv"
-        venv_res = run(["uv", "venv", str(venv_dir)])
+        venv_res = await uv.venv(UvVenvRequest(venv_dir=venv_dir), check=False)
         if venv_res.returncode != 0:
             return [f"uv venv failed: {(venv_res.stderr or venv_res.stdout).strip()}"]
         is_windows = _is_windows_os()
         bin_dir = venv_dir / ("Scripts" if is_windows else "bin")
         python_exe = bin_dir / ("python.exe" if is_windows else "python")
         soldr_exe = bin_dir / ("soldr.exe" if is_windows else "soldr")
-        # Installing an explicit `.tar.gz` archive path always builds `soldr`
-        # from source. Do not pass `--no-binary soldr`: `soldr` dogfoods itself
-        # as its PEP 517 build backend (`build-system.requires = ["soldr>=..."]`),
-        # and `--no-binary soldr` would also forbid resolving the build-backend
-        # wheel in the isolated build environment.
-        install_res = run(
-            [
-                "uv",
-                "pip",
-                "install",
-                "--python",
-                str(python_exe),
-                str(sdist_path),
-            ]
+        install_res = await uv.pip_install(
+            UvPipInstallRequest(
+                python=python_exe,
+                requirements=(RequirementSpec(str(sdist_path)),),
+            ),
+            check=False,
         )
         if install_res.returncode != 0:
             return [
@@ -395,7 +426,10 @@ def smoke_sdist(
             ]
         if not soldr_exe.is_file() and shutil.which(str(soldr_exe)) is None:
             return [f"installed venv missing soldr binary at {soldr_exe}"]
-        ver_res = run([str(soldr_exe), "--version"])
+        soldr = AsyncSoldrClient(
+            AsyncSoldrOptions(program=str(soldr_exe)), transport=transport
+        )
+        ver_res = await soldr.execute(SoldrVersionRequest(), check=False)
         if ver_res.returncode != 0:
             return [
                 f"soldr --version failed: {(ver_res.stderr or ver_res.stdout).strip()}"
@@ -406,6 +440,22 @@ def smoke_sdist(
                 f"soldr --version reported {output!r}, expected version {version!r}"
             ]
     return []
+
+
+def smoke_sdist(
+    sdist_path: Path,
+    *,
+    expected_version: str,
+    run: Runner = _default_runner,
+) -> list[str]:
+    """Install `sdist_path` from source in a clean venv and verify `soldr --version`."""
+    return asyncio.run(
+        smoke_sdist_async(
+            sdist_path,
+            expected_version=expected_version,
+            transport=_transport_for_runner(run),
+        )
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

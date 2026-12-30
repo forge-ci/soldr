@@ -76,7 +76,7 @@ fn child_rustup_home(
 /// command with `apply_implicit_toolchain_homes`.
 fn installer_rustup_home() -> Option<PathBuf> {
     let mut installer = std::process::Command::new("rustup");
-    crate::apply_implicit_toolchain_homes(&mut installer);
+    crate::binaries::apply_implicit_toolchain_homes(&mut installer);
     installer
         .get_envs()
         .find_map(|(name, value)| (name == crate::core::RUSTUP_HOME_ENV_VAR).then_some(value))

@@ -60,6 +60,9 @@ impl ToolManifest for Manifest<'_> {
         };
         let mut cmd = ManagedCommand::new(program, policy).into_command();
         self.options.homes.apply(&mut cmd);
+        if let Some(overlay) = self.options.env_overlay {
+            overlay.apply_to(&mut cmd);
+        }
         if let Some(dir) = self.options.working_dir {
             cmd.current_dir(dir);
         }

@@ -32,16 +32,26 @@ Exits non-zero if any binary needs an interpreter or a shared library.
 from __future__ import annotations
 
 import argparse
-import shutil
+import asyncio
 import sys
 from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    AsyncBinaryHostErrorKind,
 )
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
+
 
 # `readelf -d` prints exactly this for a fully static ELF. Matched
 # case-insensitively on a normalized string so binutils wording drift in
@@ -122,16 +132,15 @@ def _readelf_program_headers(binary: str) -> "tuple[int, str]":
     binary needs a loader; the dynamic section alone cannot distinguish
     static-PIE from dynamically linked.
     """
-    tool = shutil.which("readelf") or shutil.which("llvm-readelf")
-    if tool is None:
-        raise FileNotFoundError("readelf not found on PATH")
-    completed = run_captured(
-        [tool, "-l", binary],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return completed.returncode, completed.stdout + completed.stderr
+    try:
+        res = asyncio.run(
+            _make_binary_host_client().readelf_program_headers(Path(binary))
+        )
+    except AsyncBinaryHostError as exc:
+        if exc.kind is AsyncBinaryHostErrorKind.UNAVAILABLE:
+            raise FileNotFoundError(exc.detail) from exc
+        raise OSError(str(exc)) from exc
+    return res.returncode, res.combined
 
 
 def _readelf(binary: str) -> "tuple[int, str]":
@@ -144,18 +153,15 @@ def _readelf(binary: str) -> "tuple[int, str]":
     exactly what happened on Linux while a Windows box, having no readelf at
     all, took the missing-tool path and looked fine.
     """
-    tool = shutil.which("readelf") or shutil.which("llvm-readelf")
-    if tool is None:
-        raise FileNotFoundError("readelf not found on PATH")
-    completed = run_captured(
-        [tool, "-d", binary],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        res = asyncio.run(_make_binary_host_client().readelf_dynamic(Path(binary)))
+    except AsyncBinaryHostError as exc:
+        if exc.kind is AsyncBinaryHostErrorKind.UNAVAILABLE:
+            raise FileNotFoundError(exc.detail) from exc
+        raise OSError(str(exc)) from exc
     # readelf reports "no dynamic section" on stdout but still exits 0; a
     # genuinely unreadable file lands on stderr, so keep both.
-    return completed.returncode, completed.stdout + completed.stderr
+    return res.returncode, res.combined
 
 
 def main(argv: "list[str] | None" = None) -> int:

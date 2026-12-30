@@ -25,6 +25,7 @@ Two environments run this plan:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import os
 import re
@@ -39,9 +40,9 @@ from typing import Mapping, MutableMapping
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- script-relative import precedes this
-    GitClient,
-    GitError,
-    GitOptions,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitOptions,
     OptionalLocks,
 )
 
@@ -597,26 +598,30 @@ def host_environment(
     out.update(env)
 
 
-def absolute_git_dir(repo: Path) -> Path:
-    """``git rev-parse --absolute-git-dir`` via typed ``GitClient``."""
+async def absolute_git_dir_async(repo: Path) -> Path:
+    """``git rev-parse --absolute-git-dir`` via typed ``AsyncGitClient``."""
     try:
-        return GitClient(
-            repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+        return await AsyncGitClient(
+            repo, AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
         ).absolute_git_dir()
-    except GitError as exc:
+    except AsyncGitError as exc:
         raise subprocess.CalledProcessError(
             exc.returncode or 1, ["rev-parse", "--absolute-git-dir"], stderr=exc.detail
         ) from exc
 
 
-def prepare_host(repo: Path) -> HostRun:
+def absolute_git_dir(repo: Path) -> Path:
+    return asyncio.run(absolute_git_dir_async(repo))
+
+
+async def prepare_host_async(repo: Path) -> HostRun:
     """Isolate this process's environment for the driver's own steps."""
     caller = _env.snapshot()
     bootstrap = shutil.which("soldr", path=caller.get("PATH"))
     if bootstrap is None:
         raise IsolationError("no `soldr` on PATH to bootstrap the checkout")
     cache_home = Path(caller.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    layout = host_layout(absolute_git_dir(repo), cache_home)
+    layout = host_layout(await absolute_git_dir_async(repo), cache_home)
     pin = pinned_ancestor(layout.tmp)
     if pin is not None:
         raise IsolationError(f"private TMPDIR {layout.tmp} sits below {pin}")
@@ -649,6 +654,10 @@ def prepare_host(repo: Path) -> HostRun:
     return HostRun(layout.target, Path(bootstrap).resolve(), lock=lock)
 
 
+def prepare_host(repo: Path) -> HostRun:
+    return asyncio.run(prepare_host_async(repo))
+
+
 def _prune_cache_cli() -> int:
     summary = prune_local_gate_cache(
         default_cache_root(_env.snapshot()),
@@ -674,7 +683,7 @@ def _run_workspace_plan(
     cleanup(list(plan.teardown), repo=resolved_repo, preserve_primary=False)
 
 
-def main(argv: list[str] | None = None) -> int:
+async def _main_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path("/repo"))
     parser.add_argument("--target", type=Path, default=Path("/target"))
@@ -704,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.host:
         args.repo = Path.cwd()
         try:
-            run = prepare_host(args.repo)
+            run = await prepare_host_async(args.repo)
             args.target, args.bootstrap, host_lock = (
                 run.target,
                 run.bootstrap,
@@ -722,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"gate-nonce: {seen}", flush=True)
 
-        selection = select_packages(args.repo, changed_paths(args.repo))
+        selection = select_packages(args.repo, await changed_paths(args.repo))
         print(selection.reason, flush=True)
         plan = workspace_test_plan(
             target=args.target,
@@ -735,6 +744,10 @@ def main(argv: list[str] | None = None) -> int:
         if host_lock is not None:
             host_lock.close()
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

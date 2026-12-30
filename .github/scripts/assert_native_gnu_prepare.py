@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import platform
 import sys
 import tempfile
@@ -30,8 +31,18 @@ from pathlib import Path
 from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 # pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    SoldrPrepareRequest,
+    StdioMode,
+)
+
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
@@ -107,10 +118,12 @@ def check(soldr: str, target: str) -> int:
         env_file = Path(scratch) / "prepared.env"
         env_file.touch()
         print(f"$ {soldr} prepare --target {target} --github-env {env_file}")
-        completed = run_captured(
-            [soldr, "prepare", "--target", target, "--github-env", str(env_file)],
-            capture_output=False,
-            check=False,
+        completed = asyncio.run(
+            AsyncSoldrClient(AsyncSoldrOptions(program=soldr)).prepare(
+                SoldrPrepareRequest(target=target, github_env=env_file),
+                stdio_mode=StdioMode.INHERIT,
+                check=False,
+            )
         )
         if completed.returncode != 0:
             print(

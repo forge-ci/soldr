@@ -26,17 +26,29 @@ Subcommands
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
+import shlex
 import struct
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrBuildRequest,
+    StdioMode,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -183,9 +195,22 @@ def cmd_smoke(args: argparse.Namespace) -> int:
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         crate = _write_fixture(tmp)
-        cmd = [soldr, "build", "--target", args.target]
-        print_ascii(f"$ {' '.join(cmd)}  (cwd={crate})")
-        proc = subprocess.run(cmd, cwd=crate, check=False)
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr))
+        request = SoldrBuildRequest(target=args.target)
+        argv = client.manifest.render(request).argv
+        print_ascii(f"$ {shlex.join(argv)}  (cwd={crate})")
+        try:
+            proc = asyncio.run(
+                client.build(
+                    request,
+                    cwd=Path(crate),
+                    stdio_mode=StdioMode.INHERIT,
+                    check=False,
+                )
+            )
+        except AsyncSoldrError as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 1
         if proc.returncode != 0:
             print(f"FAIL: soldr build exited {proc.returncode}", file=sys.stderr)
             return proc.returncode or 1

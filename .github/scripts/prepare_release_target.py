@@ -12,32 +12,45 @@ attempt's GitHub environment records, and publishes only a successful set.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import shutil
-import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandTransport,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    SoldrPrepareRequest,
+    StdioMode,
+)
 
-def prepare_target(
-    *, soldr: str, target: str, github_env: Path, attempts: int = 3
+
+async def prepare_target_async(
+    *,
+    soldr: str,
+    target: str,
+    github_env: Path,
+    attempts: int = 3,
+    transport: AsyncCommandTransport | None = None,
 ) -> None:
     if attempts < 1:
         raise ValueError("attempts must be at least one")
 
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr), transport=transport)
     last_returncode = 1
     for attempt in range(1, attempts + 1):
         with tempfile.TemporaryDirectory(prefix="soldr-release-prepare-") as raw:
             attempt_env = Path(raw, "github-env")
-            completed = subprocess.run(
-                [
-                    soldr,
-                    "prepare",
-                    "--target",
-                    target,
-                    "--github-env",
-                    str(attempt_env),
-                ],
+            completed = await client.prepare(
+                SoldrPrepareRequest(target=target, github_env=attempt_env),
+                stdio_mode=StdioMode.INHERIT,
                 check=False,
             )
             last_returncode = completed.returncode
@@ -63,6 +76,16 @@ def prepare_target(
     raise RuntimeError(
         f"soldr prepare failed for {target} after {attempts} attempts "
         f"(last exit code {last_returncode})"
+    )
+
+
+def prepare_target(
+    *, soldr: str, target: str, github_env: Path, attempts: int = 3
+) -> None:
+    asyncio.run(
+        prepare_target_async(
+            soldr=soldr, target=target, github_env=github_env, attempts=attempts
+        )
     )
 
 

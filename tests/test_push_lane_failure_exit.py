@@ -10,9 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 SHA = "a" * 40
 
@@ -64,7 +65,7 @@ def _install_fakes(
         "ci_lint.python_attestation": SimpleNamespace(
             python_changed=lambda *a: False, PYTHON_UNCHANGED=None, PYTHON_LINT=()
         ),
-        "push_lint": SimpleNamespace(fetch_base=lambda remote, base: "b" * 40),
+        "push_lint": SimpleNamespace(fetch_base_async=AsyncMock(return_value="b" * 40)),
         "ci_lint.proc": SimpleNamespace(
             run_captured=lambda argv, **kw: SimpleNamespace(
                 ok=True, stdout=__import__("json").dumps(bundle), stderr=""
@@ -182,3 +183,20 @@ def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
     assert f"prooft verify {SHA}" in err
     assert "ghp_superSecretToken1234567890" not in err
     assert "nothing was pushed" in err
+
+
+@pytest.fixture(autouse=True)
+def _mock_prooft(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "ci"))
+    __import__("_tools.async_prooft")
+
+    def run(plan):
+        if plan.argv[1] == "emit":
+            return sys.modules["ci_lint.proc"].run_captured(
+                list(plan.argv), cwd=plan.cwd, timeout=plan.policy.deadline_secs
+            )
+        if plan.argv[1] == "run":
+            return subprocess.run(list(plan.argv), cwd=plan.cwd, check=False)
+        raise AssertionError(f"unexpected prooft request: {plan.argv}")
+
+    fake_tool_transport(monkeypatch, "prooft", run)

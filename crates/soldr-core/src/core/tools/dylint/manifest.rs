@@ -2,19 +2,18 @@
 //! All Soldr-authored Dylint argv are serialized here.
 
 use std::ffi::OsStr;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::{
-    CargoDylintExecutable, CargoDylintOptions, CargoDylintRequest, DriverRequest,
+    CargoDylintExecutable, CargoDylintOptions, CargoDylintProbe, CargoDylintRequest, DriverRequest,
     DylintDriverOptions, DylintListRequest, DylintRunRequest,
 };
-use crate::core::tools::cargo::manifest::{
+use crate::core::tools::cargo::{
     push_features, push_offline, push_package_scope, push_target_filter,
 };
 use crate::core::tools::ToolManifest;
-use crate::core::{ChildEnvPolicy, ManagedCommand};
+use crate::core::{ChildEnvPolicy, CommandEnvExt as _, ManagedCommand};
 
 pub(super) struct DriverManifest<'a> {
     options: DylintDriverOptions<'a>,
@@ -40,6 +39,9 @@ impl ToolManifest for DriverManifest<'_> {
     fn render(&self, request: DriverRequest) -> Command {
         let mut cmd =
             ManagedCommand::new(self.options.executable, ChildEnvPolicy::Probe).into_command();
+        if let Some(runtime_env) = self.options.runtime_env {
+            cmd.env_key(runtime_env.key(), runtime_env.value());
+        }
         match request {
             DriverRequest::Version => {
                 cmd.arg("-V").stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -80,10 +82,24 @@ impl ToolManifest for CargoDylintManifest<'_> {
         if let Some(dir) = self.options.working_dir {
             cmd.current_dir(dir);
         }
-        cmd.arg("dylint");
         match request {
-            CargoDylintRequest::Run(req) => render_run(&mut cmd, &req),
-            CargoDylintRequest::List(req) => render_list(&mut cmd, &req),
+            CargoDylintRequest::Run(req) => {
+                cmd.arg("dylint");
+                render_run(&mut cmd, &req);
+            }
+            CargoDylintRequest::List(req) => {
+                cmd.arg("dylint");
+                render_list(&mut cmd, &req);
+            }
+            CargoDylintRequest::Probe(CargoDylintProbe::DylintVersion) => {
+                cmd.args(["dylint", "--version"]);
+            }
+            CargoDylintRequest::Probe(CargoDylintProbe::BareVersion) => {
+                cmd.arg("--version");
+            }
+            CargoDylintRequest::Probe(CargoDylintProbe::Help) => {
+                cmd.arg("--help");
+            }
         }
         cmd
     }
@@ -150,15 +166,13 @@ fn render_list(cmd: &mut Command, req: &DylintListRequest<'_>) {
     push_lib_selectors(cmd, req.all_libs, req.libs, req.lib_paths);
 }
 
-pub(super) fn render_driver_version_probe(executable: &Path) -> Command {
-    DriverManifest::new(DylintDriverOptions::new(executable)).render(DriverRequest::Version)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::tools::cargo::{FeatureSelection, OfflinePolicy, PackageScope, TargetFilter};
-    use std::path::PathBuf;
+    use crate::core::tools::dylint::DylintDriverRuntimeEnv;
+    use crate::core::EnvKey;
+    use std::path::{Path, PathBuf};
 
     fn args_of(cmd: &Command) -> Vec<String> {
         cmd.get_args()
@@ -168,9 +182,23 @@ mod tests {
 
     #[test]
     fn renders_driver_version_probe_and_cargo_dylint_separator_boundary() {
-        let driver_cmd = render_driver_version_probe(Path::new("/opt/dylint/dylint-driver"));
+        let runtime_env = DylintDriverRuntimeEnv::prepend_paths(
+            EnvKey::LdLibraryPath,
+            &[Path::new("/opt/tc/lib")],
+        )
+        .expect("valid runtime env");
+        let driver_cmd = DriverManifest::new(DylintDriverOptions {
+            executable: Path::new("/opt/dylint/dylint-driver"),
+            deadline: crate::platform::wait::PROBE,
+            runtime_env: Some(&runtime_env),
+        })
+        .render(DriverRequest::Version);
         assert_eq!(driver_cmd.get_program(), "/opt/dylint/dylint-driver");
         assert_eq!(args_of(&driver_cmd), vec!["-V"]);
+        assert!(driver_cmd.get_envs().any(|(k, v)| {
+            k == OsStr::new(EnvKey::LdLibraryPath.name())
+                && v.is_some_and(|val| val.to_string_lossy().contains("/opt/tc/lib"))
+        }));
 
         let libs = vec!["soldr_dylints".into()];
         let lib_paths = vec![PathBuf::from("/opt/lib dir/-libs")];
@@ -233,5 +261,25 @@ mod tests {
         }));
         assert_eq!(cmd.get_program(), "cargo-dylint");
         assert_eq!(args_of(&cmd), vec!["dylint", "--list", "--all"]);
+    }
+
+    #[test]
+    fn cargo_dylint_probe_variants_render_expected_argv() {
+        let manifest = CargoDylintManifest::new(CargoDylintOptions {
+            executable: CargoDylintExecutable::Path(Path::new("/opt/bin/cargo-dylint")),
+            ..CargoDylintOptions::default()
+        });
+        assert_eq!(
+            args_of(&manifest.render(CargoDylintRequest::Probe(CargoDylintProbe::DylintVersion))),
+            vec!["dylint", "--version"]
+        );
+        assert_eq!(
+            args_of(&manifest.render(CargoDylintRequest::Probe(CargoDylintProbe::BareVersion))),
+            vec!["--version"]
+        );
+        assert_eq!(
+            args_of(&manifest.render(CargoDylintRequest::Probe(CargoDylintProbe::Help))),
+            vec!["--help"]
+        );
     }
 }

@@ -263,8 +263,8 @@ fn command_and_tail(raw_args: &[String]) -> Option<(&String, &[String])> {
     let mut index = 1;
     while let Some(arg) = raw_args.get(index) {
         match arg.as_str() {
-            "--no-cache"
-            | "--trust-inherited-soldr-env"
+            arg if soldr_core::cargo_args::is_test_cache_opt_out(arg) => index += 1,
+            "--trust-inherited-soldr-env"
             | "--allow-unpinned"
             | "--timestamp-lines"
             | "--no-timestamp-lines"

@@ -9,12 +9,13 @@ workflow's release-state decisions can be exercised from fixtures.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 # Use typed ci/_tools client without an installed Python dependency.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -22,9 +23,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GhOptions,
-    GitHubError,
-    GitHubReadClient,
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubReadClient,
     ReleaseJsonField,
     RepoSlug,
     TagName,
@@ -58,7 +59,9 @@ def load_release_completeness() -> Any:
 RELEASE_COMPLETENESS = load_release_completeness()
 
 
-def verify_release_assets(tag: str, release: dict, *, draft: bool = False) -> list[str]:
+def verify_release_assets(
+    tag: str, release: ReleaseData, *, draft: bool = False
+) -> list[str]:
     """Return named failures for an incomplete GitHub Release.
 
     By default the release must be published. With `draft`, it must still be
@@ -88,10 +91,20 @@ def verify_release_assets(tag: str, release: dict, *, draft: bool = False) -> li
     return failures
 
 
-def fetch_release(tag: str, repo: str) -> dict:
-    """Read release metadata through the typed GitHub CLI client."""
-    client = GitHubReadClient(GhOptions(repo=RepoSlug.parse(repo)))
-    view = client.view_release(
+class ReleaseAsset(TypedDict):
+    name: str
+    size: int
+
+
+class ReleaseData(TypedDict):
+    isDraft: bool
+    assets: list[ReleaseAsset]
+
+
+async def fetch_release(tag: str, repo: str) -> ReleaseData:
+    """Read release metadata through the typed async GitHub CLI client."""
+    client = AsyncGitHubReadClient(AsyncGhOptions(repo=RepoSlug.parse(repo)))
+    view = await client.view_release(
         TagName(tag),
         json_fields=(ReleaseJsonField.ASSETS, ReleaseJsonField.IS_DRAFT),
     )
@@ -118,12 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     tag = args.version if args.version.startswith("v") else f"v{args.version}"
     try:
         failures = verify_release_assets(
-            tag, fetch_release(tag, args.repo), draft=args.draft
+            tag, asyncio.run(fetch_release(tag, args.repo)), draft=args.draft
         )
     except (
         subprocess.CalledProcessError,
         json.JSONDecodeError,
-        GitHubError,
+        AsyncGitHubError,
         ValueError,
     ) as error:
         print(f"could not inspect GitHub release {tag}: {error}", file=sys.stderr)

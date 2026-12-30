@@ -28,6 +28,7 @@ macOS/Windows matrix is deliberately not required: that is release-only.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import re
@@ -47,14 +48,22 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AssetPattern,
+    AsyncCommandOutcome,
+    AsyncCommandTransport,
+    AsyncGhOptions,
+    AsyncGitHubManifest,
+    AsyncInvocationPlan,
+    CleanupState,
     CommitId,
-    GhOptions,
-    GitHubManifest,
+    PartialOutputStatus,
+    PipeDrainState,
     ReleaseJsonField,
     RepoSlug,
     TagName,
+    TerminationReason,
+    default_async_transport,
 )
-from _tools.github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools.async_github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     ApiGetTagRefRequest,
     ApiListReleasesNdjsonRequest,
     CreateReleaseRequest,
@@ -68,9 +77,6 @@ from _tools.github_manifest import (  # noqa: E402  # pylint: disable=wrong-impo
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -243,9 +249,41 @@ def _api(path: str) -> Any:
         return json.load(response)
 
 
-def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    """Run a command with file-backed capture (PY-003); never raises on non-zero."""
-    return run_captured(list(args), capture_output=True, text=True, check=False)
+# pyrighter: edge
+def _termination_reason_wire(reason: TerminationReason) -> str:
+    return reason.value
+
+
+def _outcome_to_completed(
+    argv: Sequence[str], outcome: AsyncCommandOutcome
+) -> subprocess.CompletedProcess[str]:
+    rc = outcome.returncode if outcome.returncode is not None else 1
+    stdout = outcome.stdout.decode("utf-8", errors="replace")
+    stderr = outcome.stderr.decode("utf-8", errors="replace")
+    if outcome.reason is not TerminationReason.COMPLETED and not stderr:
+        stderr = outcome.spawn_error or _termination_reason_wire(outcome.reason)
+    return subprocess.CompletedProcess(
+        args=list(argv), returncode=rc, stdout=stdout, stderr=stderr
+    )
+
+
+def _runner_to_transport(run: GhRunner) -> AsyncCommandTransport:
+    async def _transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        completed = run(plan.argv)
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=completed.returncode,
+            stdout=(completed.stdout or "").encode("utf-8"),
+            stderr=(completed.stderr or "").encode("utf-8"),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    return _transport
 
 
 def gh_output_excerpt(completed: subprocess.CompletedProcess[str]) -> str:
@@ -284,50 +322,67 @@ def _parse_release_view(payload: str) -> ReleaseView:
 
 
 class GhClient:
-    """Typed GitHub CLI client wrapping an injectable `GhRunner` via `GitHubManifest`."""
+    """Awaitable typed GitHub CLI client backed by ``AsyncGitHubManifest``."""
 
-    def __init__(self, run: GhRunner = default_runner) -> None:
-        self._run = run
+    def __init__(
+        self,
+        run: GhRunner | None = None,
+        *,
+        transport: AsyncCommandTransport | None = None,
+    ) -> None:
+        if transport is not None:
+            self._transport = transport
+        elif run is not None:
+            self._transport = _runner_to_transport(run)
+        else:
+            self._transport = default_async_transport
 
-    def _manifest(self, repo: str) -> GitHubManifest:
-        return GitHubManifest(GhOptions(repo=RepoSlug.parse(repo)))
+    def _manifest(self, repo: str) -> AsyncGitHubManifest:
+        return AsyncGitHubManifest(AsyncGhOptions(repo=RepoSlug.parse(repo)))
 
-    def _call(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        completed = self._run(args)
-        _forward_stderr(args, completed)
+    async def _call_plan(
+        self, plan: AsyncInvocationPlan
+    ) -> subprocess.CompletedProcess[str]:
+        outcome = await self._transport(plan)
+        completed = _outcome_to_completed(plan.argv, outcome)
+        _forward_stderr(plan.argv, completed)
         return completed
 
-    def _checked(self, args: Sequence[str], *, context: str) -> str:
-        completed = self._call(args)
+    async def _checked_plan(self, plan: AsyncInvocationPlan, *, context: str) -> str:
+        completed = await self._call_plan(plan)
         if completed.returncode != 0:
             raise GateError(f"{context}: {gh_output_excerpt(completed)}")
         return completed.stdout
 
-    def get_tag_ref(self, repo: str, tag: str) -> subprocess.CompletedProcess[str]:
+    async def get_tag_ref(
+        self, repo: str, tag: str
+    ) -> subprocess.CompletedProcess[str]:
         plan = self._manifest(repo).render_read(ApiGetTagRefRequest(tag=TagName(tag)))
-        return self._call(plan.argv)
+        return await self._call_plan(plan)
 
-    def create_tag_ref(
+    async def create_tag_ref(
         self, repo: str, tag: str, sha: str
     ) -> subprocess.CompletedProcess[str]:
         plan = self._manifest(repo).render_mutation(
             CreateTagRefRequest(tag=TagName(tag), sha=CommitId(sha))
         )
-        return self._call(plan.argv)
+        return await self._call_plan(plan)
 
-    def view_release(self, repo: str, tag: str) -> ReleaseView | None:
+    async def view_release(self, repo: str, tag: str) -> ReleaseView | None:
         plan = self._manifest(repo).render_read(
             ViewReleaseRequest(
                 tag=TagName(tag),
                 json_fields=(ReleaseJsonField.IS_DRAFT, ReleaseJsonField.ASSETS),
             )
         )
-        completed = self._call(plan.argv)
+        completed = await self._call_plan(plan)
         if completed.returncode != 0:
             return None
         return _parse_release_view(completed.stdout)
 
-    def download_asset(self, repo: str, tag: str, pattern: str, workdir: Path) -> None:
+    async def download_asset(
+        self, repo: str, tag: str, pattern: str, workdir: Path
+    ) -> None:
         plan = self._manifest(repo).render_read(
             DownloadReleaseAssetRequest(
                 tag=TagName(tag),
@@ -336,12 +391,12 @@ class GhClient:
                 clobber=True,
             )
         )
-        self._checked(
-            plan.argv,
+        await self._checked_plan(
+            plan,
             context=f"failed to download asset {pattern} from release {tag}",
         )
 
-    def create_draft_release(
+    async def create_draft_release(
         self,
         repo: str,
         tag: str,
@@ -367,12 +422,14 @@ class GhClient:
                 ),
             )
         )
-        self._checked(
-            plan.argv,
+        await self._checked_plan(
+            plan,
             context=f"failed to create draft release {tag}",
         )
 
-    def upload_release_assets(self, repo: str, tag: str, files: Sequence[str]) -> None:
+    async def upload_release_assets(
+        self, repo: str, tag: str, files: Sequence[str]
+    ) -> None:
         plan = self._manifest(repo).render_mutation(
             UploadReleaseAssetsRequest(
                 tag=TagName(tag),
@@ -380,12 +437,12 @@ class GhClient:
                 clobber=True,
             )
         )
-        self._checked(
-            plan.argv,
+        await self._checked_plan(
+            plan,
             context=f"failed to upload assets to draft release {tag}",
         )
 
-    def publish_release(self, repo: str, tag: str) -> None:
+    async def publish_release(self, repo: str, tag: str) -> None:
         plan = self._manifest(repo).render_mutation(
             PublishReleaseRequest(
                 tag=TagName(tag),
@@ -393,36 +450,41 @@ class GhClient:
                 latest=False,
             )
         )
-        self._checked(
-            plan.argv,
+        await self._checked_plan(
+            plan,
             context=f"failed to publish draft release {tag}",
         )
 
-    def list_releases_ndjson(self, repo: str) -> str:
+    async def list_releases_ndjson(self, repo: str) -> str:
         plan = self._manifest(repo).render_read(
             ApiListReleasesNdjsonRequest(per_page=100)
         )
-        return self._checked(
-            plan.argv,
+        return await self._checked_plan(
+            plan,
             context=f"failed to list releases for {repo}",
         )
 
-    def delete_release(self, repo: str, tag: str) -> None:
+    async def delete_release(self, repo: str, tag: str) -> None:
         plan = self._manifest(repo).render_mutation(
             DeleteReleaseRequest(tag=TagName(tag), yes=True, cleanup_tag=True)
         )
-        self._checked(
-            plan.argv,
+        await self._checked_plan(
+            plan,
             context=f"failed to prune release {tag}",
         )
 
 
-def ensure_tag(
-    repo: str, tag: str, sha: str, *, run: GhRunner = default_runner
+async def ensure_tag(
+    repo: str,
+    tag: str,
+    sha: str,
+    *,
+    run: GhRunner | None = None,
+    transport: AsyncCommandTransport | None = None,
 ) -> TagState:
     """Create `refs/tags/<tag>` at `sha` via `/git/refs` unless it already exists."""
-    client = GhClient(run)
-    probe = client.get_tag_ref(repo, tag)
+    client = GhClient(run, transport=transport)
+    probe = await client.get_tag_ref(repo, tag)
     if probe.returncode == 0:
         print(f"tag {tag} already exists - skipping create")
         return TagState.EXISTING
@@ -431,7 +493,7 @@ def ensure_tag(
             f"failed to check tag {tag} via repos/{repo}/git/ref/tags/{tag}: "
             f"{gh_output_excerpt(probe)}"
         )
-    created = client.create_tag_ref(repo, tag, sha)
+    created = await client.create_tag_ref(repo, tag, sha)
     if created.returncode != 0:
         raise GateError(
             f"failed to create tag {tag} via repos/{repo}/git/refs: "
@@ -477,7 +539,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _published_sha256s(
+async def _published_sha256s(
     tag: str,
     repo: str,
     workdir: Path,
@@ -489,7 +551,7 @@ def _published_sha256s(
     found: dict[str, str] = {}
     for name in sorted(names):
         if name.endswith(".sha256") and name[: -len(".sha256")] in names:
-            client.download_asset(repo, tag, name, workdir)
+            await client.download_asset(repo, tag, name, workdir)
             found[name[: -len(".sha256")]] = (
                 (workdir / name).read_text(encoding="utf-8").split()[0]
             )
@@ -678,13 +740,14 @@ def _verify_draft_assets(
         )
 
 
-def publish_dev_release(
+async def publish_dev_release(
     *,
     sha: str,
     repo: str,
     dist: Path,
     built_by: str,
-    run: GhRunner = default_runner,
+    run: GhRunner | None = None,
+    transport: AsyncCommandTransport | None = None,
 ) -> int:
     """Pre-create tag, create/resume draft release, verify assets, then publish."""
     sha = require_sha(sha)
@@ -693,10 +756,10 @@ def publish_dev_release(
     if not archives:
         raise GateError(f"no soldr-<target>.tar.zst archives under {dist}")
     digests = {archive.name: _sha256(archive) for archive in archives}
-    client = GhClient(run)
-    existing_view = client.view_release(repo, tag)
+    client = GhClient(run, transport=transport)
+    existing_view = await client.view_release(repo, tag)
     if existing_view is not None and not existing_view.is_draft:
-        existing = _published_sha256s(
+        existing = await _published_sha256s(
             tag, repo, dist / ".published", client=client, view=existing_view
         )
         action = publish_plan(existing, digests)
@@ -707,30 +770,32 @@ def publish_dev_release(
     for name, digest in digests.items():
         print(f"{name} {digest} {action}")
     files = _write_sidecars(archives, digests)
-    ensure_tag(repo, tag, sha, run=run)
+    await ensure_tag(repo, tag, sha, run=run, transport=transport)
     if existing_view is not None and existing_view.is_draft:
-        client.upload_release_assets(repo, tag, files)
+        await client.upload_release_assets(repo, tag, files)
     else:
-        client.create_draft_release(repo, tag, sha, files, built_by=built_by)
+        await client.create_draft_release(repo, tag, sha, files, built_by=built_by)
     expected_names = [Path(path).name for path in files]
-    _verify_draft_assets(tag, expected_names, client.view_release(repo, tag))
-    client.publish_release(repo, tag)
+    _verify_draft_assets(tag, expected_names, await client.view_release(repo, tag))
+    await client.publish_release(repo, tag)
     return 0
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
-    return publish_dev_release(
-        sha=str(args.candidate_sha),
-        repo=str(args.repository),
-        dist=Path(str(args.dist)),
-        built_by=str(args.built_by),
+    return asyncio.run(
+        publish_dev_release(
+            sha=str(args.candidate_sha),
+            repo=str(args.repository),
+            dist=Path(str(args.dist)),
+            built_by=str(args.built_by),
+        )
     )
 
 
-def cmd_prune(args: argparse.Namespace) -> int:
+async def _cmd_prune_async(args: argparse.Namespace) -> int:
     repo = str(args.repository)
-    client = GhClient(default_runner)
-    out = client.list_releases_ndjson(repo)
+    client = GhClient()
+    out = await client.list_releases_ndjson(repo)
     releases = [
         cast(GitHubObject, json.loads(line))
         for line in out.splitlines()
@@ -738,8 +803,12 @@ def cmd_prune(args: argparse.Namespace) -> int:
     ]
     for tag in prune_plan(releases, keep=int(args.keep)):
         print(f"pruning {tag}")
-        client.delete_release(repo, tag)
+        await client.delete_release(repo, tag)
     return 0
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    return asyncio.run(_cmd_prune_async(args))
 
 
 def main(argv: list[str] | None = None) -> int:

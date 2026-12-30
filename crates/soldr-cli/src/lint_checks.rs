@@ -15,12 +15,61 @@ use std::time::Instant;
 
 const CHECK_CACHE_FILE: &str = "latest-checks.json";
 
-/// CLI selection flags for `soldr lint` (`--only`, `--skip`, `--no-cache`).
+/// CLI selection flags for `soldr lint` (`--only`, `--skip`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CheckFilter {
     pub(crate) only: Vec<String>,
     pub(crate) skip: Vec<String>,
-    pub(crate) no_cache: bool,
+}
+
+impl CheckFilter {
+    /// True when the built-in `lint_ci` filesystem policy scan should run.
+    pub(crate) fn includes_ci_policy(&self) -> bool {
+        if self
+            .skip
+            .iter()
+            .any(|name| matches!(name.as_str(), "ci" | "ci-policy"))
+        {
+            return false;
+        }
+        self.only.is_empty()
+            || self
+                .only
+                .iter()
+                .any(|name| matches!(name.as_str(), "ci" | "ci-policy"))
+    }
+
+    /// True when the `ci.toml`-pinned external `ci-lint` step should run.
+    pub(crate) fn includes_ci_lint(&self) -> bool {
+        if self
+            .skip
+            .iter()
+            .any(|name| matches!(name.as_str(), "ci" | "ci-lint" | "ci: ci-lint"))
+        {
+            return false;
+        }
+        self.only.is_empty()
+            || self
+                .only
+                .iter()
+                .any(|name| matches!(name.as_str(), "ci" | "ci-lint" | "ci: ci-lint"))
+    }
+
+    /// True when `--only` selects exclusively CI checks (`ci`, `ci-policy`,
+    /// `ci-lint`), so no Rust target resolution or remote compile worker is needed.
+    pub(crate) fn only_ci_steps(&self) -> bool {
+        !self.only.is_empty()
+            && self.only.iter().all(|name| {
+                matches!(
+                    name.as_str(),
+                    "ci" | "ci-policy"
+                        | "ci-lint"
+                        | "ci: ci-lint"
+                        | "py-policy"
+                        | "lint-entrypoint"
+                )
+            })
+    }
 }
 
 /// A resolved declared `[[workspace.metadata.soldr.lint.check]]` ready to run.
@@ -53,7 +102,7 @@ pub(crate) struct CheckAttestRow {
     pub(crate) cached: bool,
 }
 
-/// Extract repeatable `--only <name>`, `--skip <name>`, and `--no-cache` flags
+/// Extract repeatable `--only <name>`, `--skip <name>` flags
 /// from a `soldr lint` argument list.
 pub(crate) fn extract_check_flags(scope: &mut Vec<String>) -> Result<CheckFilter, SoldrError> {
     let mut filter = CheckFilter::default();
@@ -61,11 +110,6 @@ pub(crate) fn extract_check_flags(scope: &mut Vec<String>) -> Result<CheckFilter
     let mut index = 0;
     while index < scope.len() {
         let arg = &scope[index];
-        if arg == "--no-cache" {
-            filter.no_cache = true;
-            index += 1;
-            continue;
-        }
         if let Some(value) = arg.strip_prefix("--only=") {
             if value.trim().is_empty() {
                 return Err(SoldrError::Other(
@@ -188,6 +232,10 @@ fn step_filter_keys(step: &PlannedStep) -> Vec<&str> {
     match step {
         PlannedStep::Check(c) => vec![c.command.label.as_str()],
         PlannedStep::Extra(e) => vec![e.label.as_str()],
+        PlannedStep::Ci(e) if e.label == "py-policy" => {
+            vec![e.label.as_str(), "ci", "ci-lint", "python"]
+        }
+        PlannedStep::Ci(e) => vec![e.label.as_str(), "ci", "ci-lint"],
         PlannedStep::Python(e) => {
             let label = e.label.as_str();
             let mut keys = vec![label];
@@ -214,23 +262,38 @@ fn step_filter_keys(step: &PlannedStep) -> Vec<&str> {
             } else {
                 label.as_str()
             };
-            vec![label.as_str(), key]
+            vec![label.as_str(), key, "rust"]
         }
     }
 }
 
 /// Apply `--only` and `--skip` filters to a planned step list.
+#[cfg(test)]
 pub(crate) fn filter_steps(
     steps: Vec<PlannedStep>,
     filter: &CheckFilter,
 ) -> Result<Vec<PlannedStep>, SoldrError> {
+    filter_steps_with_builtin_ci(steps, filter, false)
+}
+
+/// Apply `--only` and `--skip` filters, recognizing `"ci"` / `"ci-policy"` when
+/// the built-in CI policy scan is active for this invocation (soldr#5885).
+pub(crate) fn filter_steps_with_builtin_ci(
+    steps: Vec<PlannedStep>,
+    filter: &CheckFilter,
+    has_builtin_ci: bool,
+) -> Result<Vec<PlannedStep>, SoldrError> {
     if filter.only.is_empty() && filter.skip.is_empty() {
         return Ok(steps);
     }
-    let known: BTreeSet<String> = steps
+    let mut known: BTreeSet<String> = steps
         .iter()
         .flat_map(|s| step_filter_keys(s).into_iter().map(str::to_owned))
         .collect();
+    if has_builtin_ci {
+        known.insert("ci".to_owned());
+        known.insert("ci-policy".to_owned());
+    }
     for name in &filter.only {
         if !known.contains(name) {
             return Err(SoldrError::Other(format!(
@@ -550,7 +613,7 @@ mod tests {
     use crate::cargo_metadata_soldr::{LintCheckMetadata, LintMetadata};
 
     #[test]
-    fn extract_check_flags_parses_only_skip_and_no_cache() {
+    fn extract_check_flags_parses_only_skip() {
         let mut scope = vec![
             "--only".into(),
             "fmt".into(),
@@ -558,14 +621,12 @@ mod tests {
             "--skip".into(),
             "dylint".into(),
             "--skip=check-b".into(),
-            "--no-cache".into(),
             "-p".into(),
             "soldr-cli".into(),
         ];
         let filter = extract_check_flags(&mut scope).expect("parse check flags");
         assert_eq!(filter.only, vec!["fmt", "check-a"]);
         assert_eq!(filter.skip, vec!["dylint", "check-b"]);
-        assert!(filter.no_cache);
         assert_eq!(scope, vec!["-p", "soldr-cli"]);
     }
 
@@ -710,7 +771,6 @@ mod tests {
             &CheckFilter {
                 only: vec!["pyrighter".into()],
                 skip: Vec::new(),
-                no_cache: false,
             },
         )
         .expect("--only pyrighter");
@@ -722,7 +782,6 @@ mod tests {
             &CheckFilter {
                 only: Vec::new(),
                 skip: vec!["pyrighter".into()],
-                no_cache: false,
             },
         )
         .expect("--skip pyrighter");
@@ -736,11 +795,64 @@ mod tests {
             &CheckFilter {
                 only: Vec::new(),
                 skip: vec!["python".into()],
-                no_cache: false,
             },
         )
         .expect("--skip python");
         let labels: Vec<&str> = skip_python.iter().map(PlannedStep::label).collect();
         assert_eq!(labels, vec!["clippy", "shell: shellcheck"]);
+    }
+
+    #[test]
+    fn filter_steps_supports_ci_ci_lint_and_rust_stage_selection() {
+        let ci_step = PlannedStep::Ci(ExtraCommand {
+            label: "ci: ci-lint".into(),
+            program: PathBuf::from("uvx"),
+            args: Vec::new(),
+            cwd: PathBuf::from("."),
+        });
+        let steps = vec![
+            ci_step,
+            PlannedStep::Cargo {
+                label: "clippy".into(),
+                args: vec!["clippy".into()],
+            },
+        ];
+
+        let only_ci = CheckFilter {
+            only: vec!["ci".into()],
+            skip: Vec::new(),
+        };
+        assert!(only_ci.includes_ci_policy());
+        assert!(only_ci.includes_ci_lint());
+        assert!(only_ci.only_ci_steps());
+        let kept = filter_steps_with_builtin_ci(steps.clone(), &only_ci, true).expect("--only ci");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].label(), "ci: ci-lint");
+
+        // Repo without ci.toml still accepts `--only ci` via built-in CI policy scan.
+        let kept_no_ci_toml = filter_steps_with_builtin_ci(vec![steps[1].clone()], &only_ci, true)
+            .expect("--only ci without ci.toml");
+        assert!(kept_no_ci_toml.is_empty());
+
+        let skip_ci = CheckFilter {
+            only: Vec::new(),
+            skip: vec!["ci".into()],
+        };
+        assert!(!skip_ci.includes_ci_policy());
+        assert!(!skip_ci.includes_ci_lint());
+        let without_ci =
+            filter_steps_with_builtin_ci(steps.clone(), &skip_ci, true).expect("--skip ci");
+        assert_eq!(without_ci.len(), 1);
+        assert_eq!(without_ci[0].label(), "clippy");
+
+        let only_rust = CheckFilter {
+            only: vec!["rust".into()],
+            skip: Vec::new(),
+        };
+        assert!(!only_rust.includes_ci_policy());
+        assert!(!only_rust.includes_ci_lint());
+        let rust_only = filter_steps_with_builtin_ci(steps, &only_rust, true).expect("--only rust");
+        assert_eq!(rust_only.len(), 1);
+        assert_eq!(rust_only[0].label(), "clippy");
     }
 }

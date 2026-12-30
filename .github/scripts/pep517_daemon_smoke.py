@@ -11,6 +11,7 @@ of silently falling back to direct rustc.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import glob
 import io
 import os
@@ -23,7 +24,20 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TextIO
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrBrokerAction,
+    SoldrDaemonAction,
+    SoldrVersionRequest,
+    StdioMode,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -316,13 +330,17 @@ def archive_soldr_logs(cache_dir: Path, log_dir: Path | None) -> None:
 
 def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
     try:
-        subprocess.run(
-            [str(soldr), "daemon", "stop"],
-            env=_env.child_env(env),
-            timeout=20,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        asyncio.run(
+            client.daemon(
+                SoldrDaemonAction.STOP,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=20.0,
+                check=False,
+            )
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, AsyncSoldrError) as exc:
         print(f"warning: best-effort `soldr daemon stop` failed: {exc}", flush=True)
 
 
@@ -330,13 +348,17 @@ def stop_soldr_broker(soldr: Path, env: dict[str, str]) -> None:
     # Routes are path-derived (soldr#2479), so the wheel-installed binary's
     # broker is the isolated one; no program name is needed to reach it.
     try:
-        subprocess.run(
-            [str(soldr), "broker", "stop"],
-            env=_env.child_env(env),
-            timeout=20,
-            check=False,
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        asyncio.run(
+            client.broker(
+                SoldrBrokerAction.STOP,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=20.0,
+                check=False,
+            )
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, AsyncSoldrError) as exc:
         print(f"warning: best-effort isolated broker stop failed: {exc}", flush=True)
 
 
@@ -359,8 +381,15 @@ def main() -> int:
         run([str(python), "-m", "pip", "install", "--upgrade", "pip", "wheel"])
         run([str(python), "-m", "pip", "install", str(wheel)])
         soldr = venv_bin(venv) / ("soldr.exe" if os.name == "nt" else "soldr")
-        run([str(soldr), "--version"])
-        run([str(soldr), "zccache", "--version"])
+        soldr_client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        print(f"+ {soldr} --version", flush=True)
+        asyncio.run(
+            soldr_client.execute(
+                SoldrVersionRequest(), stdio_mode=StdioMode.INHERIT, check=True
+            )
+        )
+        print(f"+ {soldr} zccache --version", flush=True)
+        asyncio.run(soldr_client.zccache_version(stdio_mode=StdioMode.INHERIT))
 
         write_project(project)
         wheelhouse.mkdir()

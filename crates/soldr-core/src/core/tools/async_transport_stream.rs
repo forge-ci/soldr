@@ -98,6 +98,12 @@ impl AsyncCommandStream {
         })
     }
 
+    /// Return the OS process ID of the running child, if still alive.
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.guard.pid()
+    }
+
     /// Pull the next bounded stdout or stderr chunk, or `None` once both pipes
     /// reach EOF or a termination condition (deadline, cancellation, byte cap)
     /// stops the stream.

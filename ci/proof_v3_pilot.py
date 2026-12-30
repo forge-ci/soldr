@@ -35,19 +35,19 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
 import python_test_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    CommandTransport,
+    AsyncCommandTransport,
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitMutationClient,
+    AsyncGitOptions,
     CommitId,
-    GitClient,
-    GitError,
-    GitMutationClient,
-    GitOptions,
     OptionalLocks,
     PathGlob,
     ProbeDeadline,
     RepoRelPath,
     RepositoryTrust,
     Revision,
-    default_transport,
+    default_async_transport,
 )
 
 PROOF_TRAILER_KEY = "Ci-Proof"
@@ -86,20 +86,7 @@ _MANDATORY_RUST_INPUTS: frozenset[str] = frozenset(
     }
 )
 _MANDATORY_RUST_PREFIXES: tuple[str, ...] = (".cargo/", "dylints/", "_vender/")
-_MANDATORY_PYTHON_INPUTS: frozenset[str] = frozenset(
-    {
-        "pyproject.toml",
-        "uv.lock",
-        "poetry.lock",
-        ".python-version",
-        "ruff.toml",
-        ".ruff.toml",
-        "pyrightconfig.json",
-        ".pyrighter/baseline.json",
-        "ci/py-lint-baseline.json",
-        "ci/python-stringly-baseline.json",
-    }
-)
+_MANDATORY_PYTHON_INPUTS = python_test_attestation.MANDATORY_PYTHON_STATIC_FILES
 _SOLDR_RUST_EXTRA_INPUTS: tuple[str, ...] = (
     "crates/**",
     "tests/fixtures/**",
@@ -266,7 +253,7 @@ SURFACE_SPECS: Mapping[SurfaceId, SurfaceSpec] = {
     ),
     SurfaceId.SOLDR_LOCAL_GATE: SurfaceSpec(
         surface=SurfaceId.SOLDR_LOCAL_GATE,
-        cmd=("soldr", "lint", "gate", "run"),
+        cmd=("soldr", "lint", "--check"),
         domains=(
             DomainId.RUST_WORKSPACE,
             DomainId.PYTHON_STATIC,
@@ -450,13 +437,13 @@ def host_label() -> str:
     return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 
-_git_transport: CommandTransport = default_transport
+_git_transport: AsyncCommandTransport = default_async_transport
 
 
-def _attest_git(repo: Path, *, batch: bool = False) -> GitClient:
-    return GitClient(
+def _attest_git(repo: Path, *, batch: bool = False) -> AsyncGitClient:
+    return AsyncGitClient(
         repo,
-        GitOptions(
+        AsyncGitOptions(
             trust=RepositoryTrust.WORKSPACE,
             locks=OptionalLocks.DISABLED,
             deadline=ProbeDeadline.BATCH if batch else ProbeDeadline.REMOTE,
@@ -465,10 +452,10 @@ def _attest_git(repo: Path, *, batch: bool = False) -> GitClient:
     )
 
 
-def _attest_git_mut(repo: Path) -> GitMutationClient:
-    return GitMutationClient(
+def _attest_git_mut(repo: Path) -> AsyncGitMutationClient:
+    return AsyncGitMutationClient(
         repo,
-        GitOptions(
+        AsyncGitOptions(
             trust=RepositoryTrust.WORKSPACE,
             locks=OptionalLocks.DISABLED,
             deadline=ProbeDeadline.REMOTE,
@@ -526,10 +513,10 @@ def _extract_embedded_paths(source_file: str, source_text: str) -> tuple[str, ..
     return tuple(resolved_paths)
 
 
-def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
+async def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
     try:
-        entries = _attest_git(repo).ls_tree_recursive(Revision(rev))
-    except (GitError, ValueError):
+        entries = await _attest_git(repo).ls_tree_recursive(Revision(rev))
+    except (AsyncGitError, ValueError):
         return ()
     return tuple(
         _TreeBlob(
@@ -541,7 +528,7 @@ def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
     )
 
 
-def _grep_rust_include_entries(
+async def _grep_rust_include_entries(
     repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
 ) -> tuple[_TreeBlob, ...]:
     rust_by_path = {
@@ -550,12 +537,12 @@ def _grep_rust_include_entries(
     if not rust_by_path:
         return ()
     try:
-        matched_paths = _attest_git(repo, batch=True).grep_matching_paths(
+        matched_paths = await _attest_git(repo, batch=True).grep_matching_paths(
             "include_str!|include_bytes!",
             Revision(rev),
             PathGlob("*.rs"),
         )
-    except (GitError, ValueError):
+    except (AsyncGitError, ValueError):
         return ()
     matched: list[_TreeBlob] = []
     for rel in matched_paths:
@@ -588,17 +575,17 @@ def _extract_embedded_from_batch(
     return frozenset(embedded)
 
 
-def _embedded_rust_paths(
+async def _embedded_rust_paths(
     repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
 ) -> frozenset[str]:
-    matched = _grep_rust_include_entries(repo, rev, entries)
+    matched = await _grep_rust_include_entries(repo, rev, entries)
     if not matched:
         return frozenset()
     try:
-        raw_out = _attest_git(repo, batch=True).cat_file_batch(
+        raw_out = await _attest_git(repo, batch=True).cat_file_batch(
             tuple(CommitId(item.blob_sha) for item in matched)
         )
-    except (GitError, ValueError):
+    except (AsyncGitError, ValueError):
         return frozenset()
     tracked = frozenset(entry.path for entry in entries)
     return _extract_embedded_from_batch(raw_out, matched, tracked)
@@ -686,17 +673,17 @@ def _digest_domain_entries_offline(
     return hasher.hexdigest()[:DIGEST_HEX]
 
 
-def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> str:
-    entries = _ls_tree(repo, rev)
+async def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> str:
+    entries = await _ls_tree(repo, rev)
     embedded: frozenset[str] = (
-        _embedded_rust_paths(repo, rev, entries)
+        await _embedded_rust_paths(repo, rev, entries)
         if domain is DomainId.RUST_WORKSPACE
         else frozenset()
     )
     return _digest_domain_entries_offline(entries, domain, embedded)
 
 
-def compute_domain_digest(
+async def compute_domain_digest(
     repo: Path, rev: str, domain: DomainId, *, policy_rev: str | None = None
 ) -> str:
     """Compute canonical 32-hex SHA-256 digest matching `ci_lint.proof_v3` byte-for-byte."""
@@ -712,13 +699,13 @@ def compute_domain_digest(
             dom_def = loaded.definition.proof_policy.domain(domain_id_wire(domain))
             if dom_def is not None:
                 return proof_v3.compute_domain_digest(repo, rev, dom_def)
-    return _compute_domain_digest_offline(repo, rev, domain)
+    return await _compute_domain_digest_offline(repo, rev, domain)
 
 
 DomainDigestInput = Mapping[str, str] | Sequence[DomainDigestRecord]
 
 
-def compute_domain_digests(
+async def compute_domain_digests(
     repo: Path,
     rev: str,
     *,
@@ -744,13 +731,13 @@ def compute_domain_digests(
                 digest = (
                     proof_v3.compute_domain_digest(repo, rev, dom_def)
                     if dom_def is not None
-                    else _compute_domain_digest_offline(repo, rev, dom)
+                    else await _compute_domain_digest_offline(repo, rev, dom)
                 )
                 out.append(DomainDigestRecord(domain=name, digest=digest))
             return tuple(out)
-    entries = _ls_tree(repo, rev)
+    entries = await _ls_tree(repo, rev)
     embedded: frozenset[str] = (
-        _embedded_rust_paths(repo, rev, entries)
+        await _embedded_rust_paths(repo, rev, entries)
         if DomainId.RUST_WORKSPACE in ordered
         else frozenset()
     )
@@ -786,7 +773,7 @@ def diff_domains(
     return tuple(name for name in all_names if base_map.get(name) != head_map.get(name))
 
 
-def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
+async def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
     """Return True when `ci-attestations.yml` declares v3 `domains:` and `surfaces:`."""
     if rev is None:
         path = repo / "ci-attestations.yml"
@@ -795,10 +782,10 @@ def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
         text = path.read_text(encoding="utf-8")
     else:
         try:
-            shown = _attest_git(repo).show_text(
+            shown = await _attest_git(repo).show_text(
                 Revision(rev), RepoRelPath("ci-attestations.yml")
             )
-        except (GitError, ValueError):
+        except (AsyncGitError, ValueError):
             shown = None
         if shown is None:
             return False
@@ -828,7 +815,7 @@ def select_surfaces_for_push(
     return tuple(surfaces)
 
 
-def build_compact_proof(
+async def build_compact_proof(
     repo: Path,
     rev: str,
     surface: SurfaceId,
@@ -844,18 +831,22 @@ def build_compact_proof(
     spec = SURFACE_SPECS[surface]
     git = _attest_git(repo)
     try:
-        meta = git.commit_metadata(Revision(rev))
-    except (GitError, ValueError) as exc:
+        meta = await git.commit_metadata(Revision(rev))
+    except (AsyncGitError, ValueError) as exc:
         raise ValueError(f"cannot resolve commit tree for {rev!r}") from exc
     tree = meta.tree.value
     parents = tuple(p.value for p in meta.parents)
-    digests = tuple(
-        DomainDigestRecord(
-            domain=domain_id_wire(dom),
-            digest=compute_domain_digest(repo, rev, dom, policy_rev=policy_rev),
+    digest_list: list[DomainDigestRecord] = []
+    for dom in sorted(spec.domains, key=domain_id_wire):
+        digest_list.append(
+            DomainDigestRecord(
+                domain=domain_id_wire(dom),
+                digest=await compute_domain_digest(
+                    repo, rev, dom, policy_rev=policy_rev
+                ),
+            )
         )
-        for dom in sorted(spec.domains, key=domain_id_wire)
-    )
+    digests = tuple(digest_list)
     record = CompactProof(
         v=PROOF_VERSION,
         surface=surface_id_wire(surface),
@@ -897,19 +888,19 @@ def _validate_proof_trailers(trailers: Sequence[str]) -> None:
             )
 
 
-def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
+async def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
     """Amend HEAD's commit message with compact `Ci-Proof:` v3 trailer(s) (tree untouched)."""
     git = _attest_git(repo)
     if not trailers:
         try:
-            return git.rev_parse(Revision("HEAD"))
-        except GitError as exc:
+            return await git.rev_parse(Revision("HEAD"))
+        except AsyncGitError as exc:
             raise ValueError("cannot resolve HEAD") from exc
     _validate_proof_trailers(trailers)
     try:
-        before_tree = git.rev_parse(Revision("HEAD^{tree}"))
-        message = git.commit_message(Revision("HEAD"))
-    except GitError as exc:
+        before_tree = await git.rev_parse(Revision("HEAD^{tree}"))
+        message = await git.commit_message(Revision("HEAD"))
+    except AsyncGitError as exc:
         raise ValueError("cannot read HEAD commit message") from exc
     if len(before_tree) != 40:
         raise ValueError("cannot read HEAD commit message")
@@ -917,13 +908,13 @@ def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
     separator = "\n" if _has_trailing_trailer_block(base_message) else "\n\n"
     updated = base_message + separator + "\n".join(trailers) + "\n"
     try:
-        _attest_git_mut(repo).amend_commit_message(updated)
-    except GitError as exc:
+        await _attest_git_mut(repo).amend_commit_message(updated)
+    except AsyncGitError as exc:
         raise ValueError(f"git commit --amend failed: {exc.detail}") from exc
     try:
-        after_tree = git.rev_parse(Revision("HEAD^{tree}"))
-        head_sha = git.rev_parse(Revision("HEAD"))
-    except GitError as exc:
+        after_tree = await git.rev_parse(Revision("HEAD^{tree}"))
+        head_sha = await git.rev_parse(Revision("HEAD"))
+    except AsyncGitError as exc:
         raise ValueError("cannot read amended HEAD") from exc
     if after_tree != before_tree:
         raise ValueError("amending Ci-Proof trailer unexpectedly altered HEAD tree")
@@ -937,7 +928,7 @@ def _has_trailing_trailer_block(message: str) -> bool:
     return re.match(r"^[A-Za-z][A-Za-z0-9-]+:\s", lines[-1]) is not None
 
 
-def emit_commit_proofs(
+async def emit_commit_proofs(
     repo: Path,
     *,
     surfaces: Sequence[SurfaceId],
@@ -951,13 +942,13 @@ def emit_commit_proofs(
 ) -> DualEmitResult:
     """Emit compact single-line `Ci-Proof:` v3 trailer(s) (<= 512 B each)."""
     try:
-        resolved_head = _attest_git(repo).resolve_commit(Revision(head)).value
-    except (GitError, ValueError) as exc:
+        resolved_head = (await _attest_git(repo).resolve_commit(Revision(head))).value
+    except (AsyncGitError, ValueError) as exc:
         raise ValueError(f"cannot resolve commit {head!r}") from exc
     trailers: list[str] = []
     max_bytes = 0
     for surface in surfaces:
-        proof = build_compact_proof(
+        proof = await build_compact_proof(
             repo,
             resolved_head,
             surface,
@@ -976,7 +967,7 @@ def emit_commit_proofs(
         trailers.append(line)
         max_bytes = max(max_bytes, size)
     final_sha = (
-        append_proof_trailers_to_head(repo, trailers) if amend else resolved_head
+        await append_proof_trailers_to_head(repo, trailers) if amend else resolved_head
     )
     return DualEmitResult(
         head_sha=final_sha,
@@ -987,7 +978,7 @@ def emit_commit_proofs(
     )
 
 
-def resolve_base_anchor(
+async def resolve_base_anchor(
     repo: Path,
     base_sha: str,
     head_sha: str,
@@ -1013,9 +1004,9 @@ def resolve_base_anchor(
         return None
     try:
         merge_base = (
-            _attest_git(repo).merge_base(Revision(base_sha), Revision(head_sha)).value
-        )
-    except (GitError, ValueError):
+            await _attest_git(repo).merge_base(Revision(base_sha), Revision(head_sha))
+        ).value
+    except (AsyncGitError, ValueError):
         return None
     if oidc_anchor is not None or (
         api_slug is not None and api_token is not None and fetch is not None
@@ -1031,15 +1022,15 @@ def resolve_base_anchor(
         )
         if api_anchor is not None:
             return api_anchor
-    rules = rust_attestation.load_rust_lane_rules(repo, rev=rules_rev or base_sha)
+    rules = await rust_attestation.load_rust_lane_rules(repo, rev=rules_rev or base_sha)
     resolved_targets = (
         tuple(targets)
         if targets is not None
-        else _read_targets(repo, rules_rev or base_sha)
+        else await _read_targets(repo, rules_rev or base_sha)
     )
     if rules is None or not resolved_targets:
         return None
-    trust = rust_attestation.verify_base_trust(
+    trust = await rust_attestation.verify_base_trust(
         repo,
         merge_base,
         resolved_targets,
@@ -1062,12 +1053,14 @@ def resolve_base_anchor(
     )
 
 
-def _read_targets(repo: Path, rev: str) -> tuple[str, ...]:
+async def _read_targets(repo: Path, rev: str) -> tuple[str, ...]:
     import tomllib
 
     try:
-        shown = _attest_git(repo).show_text(Revision(rev), RepoRelPath("Cargo.toml"))
-    except (GitError, ValueError):
+        shown = await _attest_git(repo).show_text(
+            Revision(rev), RepoRelPath("Cargo.toml")
+        )
+    except (AsyncGitError, ValueError):
         return ()
     if not shown:
         return ()
@@ -1197,7 +1190,7 @@ def _format_dag_failures(dag: object) -> tuple[str, ...]:
     return tuple(failures)
 
 
-def verify_commit_dual(
+async def verify_commit_dual(
     repo: Path,
     base_sha: str,
     head_sha: str,
@@ -1239,7 +1232,7 @@ def verify_commit_dual(
     policy = loaded.definition.proof_policy
     resolved_anchor = base_anchor
     if resolved_anchor is None and allow_stamp:
-        resolved_anchor = resolve_base_anchor(
+        resolved_anchor = await resolve_base_anchor(
             repo, base_sha, head_sha, rules_rev=base_sha, targets=targets, now=now
         )
     dag = proof_v3.resolve_proofs(

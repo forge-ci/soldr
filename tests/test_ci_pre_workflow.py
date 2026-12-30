@@ -86,15 +86,13 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
             assert forbidden not in steps, (job.key, forbidden)
         assert job.timeout is not None and job.timeout <= 5, job.key
         assert job.runs_on == FORGE_QUICK_RUNS_ON, job.key
-        assert len(job.checkouts) == (2 if job.key == contract.OWNER else 1), job.key
+        assert len(job.checkouts) == 1, job.key
         assert all(checkout.sparse for checkout in job.checkouts), job.key
 
 
 def test_admission_rejects_quoted_boolean() -> None:
-    with pytest.raises(ValueError, match="expected boolean"):
-        contract.parse_inputs(
-            yaml.safe_load('run-janitor: false\ncheck-owner-attestation: "false"')
-        )
+    with pytest.raises(ValueError):
+        contract.parse_inputs(yaml.safe_load('run-janitor: false\nrun-budget: "false"'))
 
 
 def test_admission_rejects_mapping_instead_of_job_list() -> None:
@@ -103,40 +101,11 @@ def test_admission_rejects_mapping_instead_of_job_list() -> None:
 
 
 def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
-    # #5428: an unattested PR reached the heavy lint runner before PY-002 failed.
+    # #5428, #5522, #5887: PR Python policy (PY-002/PY-003) and owner receipt
+    # verification live in `ci.yml`'s root `ci-mode` job; the dead legacy
+    # `owner-attestation` job in `ci-pre.yml` is retired.
     pre = load_workflow(WorkflowFile.PRE)
-    assert pre.python_default is False
-    admission = pre.job(contract.OWNER)
-    assert admission.condition == "${{ inputs.check-owner-attestation }}"
-    assert not admission.continue_on_error
-    head, tool = admission.checkouts
-    assert head.depth == 0 and head.clone_filter == "blob:none"
-    assert not head.persist_credentials and not tool.persist_credentials
-    assert head.ref == "${{ github.event.pull_request.head.sha }}"
-    assert "*.py" in head.sparse and not head.cone
-    assert tool.repository == "forge-ci/ci.yml"
-    gate = load_script_module(REPO_ROOT / "ci/local_gate.py", "ci_pre_local_gate")
-    assert tool.ref == gate.ci_lint_ref()
-    policy = admission.step(contract.AdmissionStep.SCAN)
-    verifier = admission.step(contract.AdmissionStep.VERIFY)
-    assert admission.steps.index(policy) < admission.steps.index(verifier)
-    assert all(
-        admission.steps.index(step) < admission.steps.index(policy)
-        for step in admission.steps
-        if step.checkout
-    )
-    assert head.path == verifier.directory == ".ci-head"
-    assert all(
-        step.checks_python
-        for step in admission.steps
-        if step.checkout or step is policy
-    )
-    assert policy.directory == tool.path == ".ci-lint"
-    assert (
-        policy.run
-        == "python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'"
-    )
-    assert not policy.continue_on_error
+    assert contract.OWNER not in {job.key for job in pre.jobs}
     ci = load_workflow(WorkflowFile.CI)
     # soldr#5522: ci.yml folds PR Python policy (PY-002/PY-003) and owner
     # receipt verification directly into root job `ci-mode` so no skipped
@@ -184,16 +153,15 @@ JANITOR_LOCK = Concurrency(group="cache-janitor", cancel_in_progress=False)
 
 
 def test_ci_attestation_side_entries_are_retired() -> None:
-    """CI Pre reads commit receipts directly, without publishing cache entries
-    or burning a separate `plan` container hop (soldr#5601)."""
+    """CI Pre owns cache maintenance only, without publishing cache entries
+    or burning a separate `plan` container hop (soldr#5601, #5887)."""
     jobs = load_workflow(WorkflowFile.PRE).jobs
     assert {job.key for job in jobs} == {
         contract.JANITOR,
         contract.BUDGET,
-        contract.OWNER,
     }
     text = (WORKFLOWS / "ci-pre.yml").read_text(encoding="utf-8")
-    for retired in ("attest keys", "att1-", "steps.att.outputs"):
+    for retired in ("attest keys", "att1-", "steps.att.outputs", "owner-attestation"):
         assert retired not in text, retired
 
 
@@ -211,10 +179,7 @@ def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:
     assert "--surface ci-pre" in janitor.commands
     assert "--run-janitor" in janitor.commands
     assert janitor.needs == frozenset()
-    assert (
-        janitor.condition
-        == "${{ !inputs.check-owner-attestation && inputs.run-janitor }}"
-    )
+    assert janitor.condition == "${{ inputs.run-janitor }}"
 
 
 def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
@@ -227,10 +192,7 @@ def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     # Step 1 of the same container (no separate `plan` job hop) and computes
     # `require_live_budget` once.
     assert verdict.needs == frozenset()
-    assert (
-        verdict.condition
-        == "${{ !inputs.check-owner-attestation && inputs.run-budget }}"
-    )
+    assert verdict.condition == "${{ inputs.run-budget }}"
     assert "cache_budget_plan.py" in verdict.commands
     assert "--event-name" in verdict.commands and "--ref" in verdict.commands
     assert (
@@ -356,6 +318,7 @@ def test_the_budget_script_is_stdlib_only_with_a_runtime_floor() -> None:
         BUDGET_SCRIPT,
         REPO_ROOT / "src/soldr/_process.py",
         REPO_ROOT / "src/soldr/_async_process.py",
+        REPO_ROOT / "src/soldr/_async_pipeline.py",
         REPO_ROOT / "src/soldr/__init__.py",
         REPO_ROOT / "src/soldr/_env.py",
         REPO_ROOT / "src/soldr/_env_keys.py",
@@ -394,10 +357,7 @@ def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
         REPO_ROOT / ".github" / "scripts" / "cache_budget_plan.py",
         "cache_budget_plan_ci_pre_guard",
     )
-    assert (
-        pre.job(contract.JANITOR).condition
-        == "${{ !inputs.check-owner-attestation && inputs.run-janitor }}"
-    )
+    assert pre.job(contract.JANITOR).condition == "${{ inputs.run-janitor }}"
     merge_ctx = planner.EventContext(
         event_kind=planner.EventKind.MERGE_GROUP,
         ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
@@ -486,14 +446,14 @@ def test_owner_attestation_checks_the_exact_head(
     tmp_path: Path, proof: str, accepted: bool
 ) -> None:
     attestations = pytest.importorskip("ci_lint.attestations")
-    job = load_workflow(WorkflowFile.PRE).job(contract.OWNER)
+    job = load_workflow(WorkflowFile.CI).job(contract.MODE)
     verifier = job.step(contract.AdmissionStep.VERIFY)
-    assert job.permissions == Permissions(contents=Access.READ)
-    checkout = job.checkouts[0]
-    assert checkout.ref == "${{ github.event.pull_request.head.sha }}"
-    sparse = [line.strip().lstrip("/") for line in checkout.sparse]
-    script = REPO_ROOT / sparse[0]
-    assert verifier.run == f"python3 {script.relative_to(REPO_ROOT)}"
+    selector = next(c for c in job.checkouts if c.path == ".ci-selector")
+    assert selector.ref == "${{ github.event.pull_request.base.sha || github.sha }}"
+    sparse = [line.strip().lstrip("/") for line in selector.sparse]
+    script = REPO_ROOT / ".github/scripts/verify_owner_attestation.py"
+    assert ".github/scripts/verify_owner_attestation.py" in sparse
+    assert verifier.run == f"python3 .ci-selector/{script.relative_to(REPO_ROOT)}"
     # The verifier imports soldr's env adapter, so the sparse checkout must
     # ship it (tests/test_sparse_checkout_soldr_imports.py checks the closure).
     assert {"src/soldr/_env.py", "src/soldr/_env_keys.py"} <= set(sparse)
@@ -764,6 +724,7 @@ def test_owner_attestation_runs_under_isolated_staging_without_ci_rust_attestati
         "src/soldr/_env_keys.py",
         "src/soldr/_process.py",
         "src/soldr/_async_process.py",
+        "src/soldr/_async_pipeline.py",
     ):
         dest = staged / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -883,6 +844,7 @@ def test_owner_attestation_isolated_staging_loads_base_blob_without_ci_lint(
         "src/soldr/_env_keys.py",
         "src/soldr/_process.py",
         "src/soldr/_async_process.py",
+        "src/soldr/_async_pipeline.py",
     ):
         dest = staged / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -937,10 +899,10 @@ def test_owner_attestation_isolated_staging_loads_base_blob_without_ci_lint(
         f"spec = importlib.util.spec_from_file_location('voa', {verifier_path!r}); "
         "mod = importlib.util.module_from_spec(spec); "
         "sys.modules['voa'] = mod; spec.loader.exec_module(mod); "
-        f"r1 = mod.load_rust_attestation(pathlib.Path.cwd(), {base_with_helper!r}); "
+        f"r1 = __import__('asyncio').run(mod.load_rust_attestation(pathlib.Path.cwd(), {base_with_helper!r})); "
         "assert r1.source is mod.RustAttestationLoadSource.TRUSTED_BASE_BLOB, r1; "
-        f"assert r1.module.can_use_rust_unchanged(pathlib.Path.cwd(), {base_with_helper!r}, {head!r}, rules_rev={base_with_helper!r}, targets=[{target!r}]) is False; "
-        f"r2 = mod.load_rust_attestation(pathlib.Path.cwd(), {base_no_helper!r}); "
+        f"assert __import__('asyncio').run(r1.module.can_use_rust_unchanged(pathlib.Path.cwd(), {base_with_helper!r}, {head!r}, rules_rev={base_with_helper!r}, targets=[{target!r}])) is False; "
+        f"r2 = __import__('asyncio').run(mod.load_rust_attestation(pathlib.Path.cwd(), {base_no_helper!r})); "
         "assert r2.source is mod.RustAttestationLoadSource.UNAVAILABLE and r2.module is None, r2"
     )
     res = run_captured(
@@ -953,18 +915,10 @@ def test_owner_attestation_isolated_staging_loads_base_blob_without_ci_lint(
 
 
 def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:
-    """soldr#5453: verify ci-pre.yml (#5436) and ci.yml forward the sanitized
-    rejection reason into hosted lint fallback diagnostics."""
+    """soldr#5453, #5887: verify ci-pre.yml retires dead owner-attestation and
+    ci.yml forwards the sanitized rejection reason into hosted lint fallback."""
     pre_doc = yaml.safe_load((WORKFLOWS / "ci-pre.yml").read_text(encoding="utf-8"))
-    pre_on = pre_doc.get("on", pre_doc.get(True))
-    assert (
-        pre_on["workflow_call"]["outputs"]["reason"]["value"]
-        == "${{ jobs.owner-attestation.outputs.reason }}"
-    )
-    assert (
-        pre_doc["jobs"]["owner-attestation"]["outputs"]["reason"]
-        == "${{ steps.verify.outputs.reason }}"
-    )
+    assert "owner-attestation" not in pre_doc["jobs"]
     ci_doc = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     assert (
         ci_doc["jobs"]["ci-mode"]["outputs"]["owner_attestation_reason"]

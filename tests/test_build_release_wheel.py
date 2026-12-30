@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
-from conftest import maturin_release_build_command
+from conftest import fake_tool_transport, maturin_release_build_command
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "build_release_wheel.py"
@@ -153,24 +154,60 @@ def test_unknown_target_is_rejected() -> None:
 def test_hook_source_builds_downstream_then_runs_it_with_target_env(
     monkeypatch,
 ) -> None:
+    import asyncio
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT / "ci"))  # pyright: ignore[reportSysPathMutation]
+    from _tools import (
+        AsyncCommandOutcome,
+        AsyncInvocationPlan,
+        CleanupState,
+        PartialOutputStatus,
+        PipeDrainState,
+        TerminationReason,
+    )
+
     observed = []
 
-    def fake_run(command, *, env):
+    def fake_run(command, env):
         observed.append((command, env))
 
-    monkeypatch.setattr(wheel, "run", fake_run)
+    async def fake_probe(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        observed.append((list(plan.argv), dict(plan.policy.base_env or {})))
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=0,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    for tool in ("uv", "soldr"):
+        fake_tool_transport(
+            monkeypatch,
+            tool,
+            lambda plan: fake_run(list(plan.argv), plan.policy.base_env),
+        )
     monkeypatch.setattr(
         wheel, "resolve_soldr_driver", lambda _env: Path("release-driver")
     )
     monkeypatch.setattr(
         wheel,
-        "resolve_toolchain_rustc",
-        lambda _driver, _env: Path("toolchain/bin/rustc"),
+        "resolve_toolchain_rustc_async",
+        AsyncMock(return_value=Path("toolchain/bin/rustc")),
     )
-    wheel.run_hook(
-        target="x86_64-pc-windows-msvc",
-        hook="python -m build --wheel",
-        base_env={"PATH": "/managed"},
+    asyncio.run(
+        wheel.run_hook(
+            target="x86_64-pc-windows-msvc",
+            hook="python -m build --wheel",
+            base_env={"PATH": "/managed"},
+            probe_transport=fake_probe,
+        )
     )
 
     assert observed[0][0] == [

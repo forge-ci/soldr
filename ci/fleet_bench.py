@@ -44,12 +44,13 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
+import resource
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -59,9 +60,23 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_SRC_DIR = str(REPO_ROOT / "src")
-if _SRC_DIR not in sys.path:
-    sys.path.insert(0, _SRC_DIR)
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
+    SoldrCargoCheck,
+    SoldrCargoClippy,
+    SoldrCargoDylint,
+    SoldrCargoRequest,
+    SoldrCargoSubcommand,
+    SoldrCargoTest,
+    SoldrDaemonAction,
+    StdioMode,
+)
 
 from soldr import _env  # noqa: E402
 from soldr._env import EnvKey, EnvMap  # noqa: E402
@@ -218,23 +233,33 @@ def parse_bench_scenario(raw: BenchScenario | str) -> BenchScenario | None:
     return None
 
 
+def _scenario_cargo_requests(
+    scenario: BenchScenario | str, package: str, fixture: Path | None = None
+) -> tuple[SoldrCargoSubcommand, ...]:
+    parsed = parse_bench_scenario(scenario)
+    if parsed is BenchScenario.FIRST_COMPILE:
+        manifest = fixture or Path("first-compile-fixture") / "Cargo.toml"
+        return (SoldrCargoCheck(manifest_path=manifest),)
+    if parsed in (BenchScenario.CLIPPY_COLD, BenchScenario.CLIPPY_WARM):
+        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
+        return (SoldrCargoClippy(packages=(package,)),)
+    if parsed is BenchScenario.DYLINT_AFTER_CLIPPY:
+        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
+        return (SoldrCargoDylint(all_libs=True, packages=(package,)),)
+    if parsed is BenchScenario.TEST_BUILD:
+        return (SoldrCargoTest(packages=(package,), no_run=True),)
+    raise ValueError(f"unknown scenario {scenario!r}")
+
+
 def scenario_argv(
     soldr: str, scenario: BenchScenario | str, package: str, fixture: Path | None = None
 ) -> list[list[str]]:
     """The command lines one scenario runs, in order."""
-    parsed = parse_bench_scenario(scenario)
-    if parsed is BenchScenario.FIRST_COMPILE:
-        manifest = fixture or Path("first-compile-fixture") / "Cargo.toml"
-        return [[soldr, "cargo", "check", "--manifest-path", str(manifest)]]
-    if parsed in (BenchScenario.CLIPPY_COLD, BenchScenario.CLIPPY_WARM):
-        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
-        return [[soldr, "cargo", "clippy", "-p", package]]
-    if parsed is BenchScenario.DYLINT_AFTER_CLIPPY:
-        # ci-lint: allow GEN-039 benchmark harness measuring raw zccache hit rates
-        return [[soldr, "cargo", "dylint", "--all", "--", "-p", package]]
-    if parsed is BenchScenario.TEST_BUILD:
-        return [[soldr, "cargo", "test", "-p", package, "--no-run"]]
-    raise ValueError(f"unknown scenario {scenario!r}")
+    manifest = AsyncSoldrManifest(AsyncSoldrOptions(program=soldr, cwd=REPO_ROOT))
+    return [
+        list(manifest.render(SoldrCargoRequest(sub)).argv)
+        for sub in _scenario_cargo_requests(scenario, package, fixture)
+    ]
 
 
 def session_env(cache_dir: Path, target_dir: Path) -> EnvMap:
@@ -273,36 +298,31 @@ class MeasuredCommand:
     peak_rss_mib: float
 
 
-def _run_measured(argv: list[str], process_env: EnvMap, log) -> MeasuredCommand:
-    """Run one command and return exit code, user/sys CPU seconds, and peak RSS.
-
-    ``os.wait4`` reports the rusage of this child and the descendants it
-    waited for -- the soldr front door and the cargo it drives. Compiles the
-    soldr daemon runs are not its descendants, so they are not included.
-    """
-    proc = subprocess.Popen(  # pylint: disable=consider-using-with
-        argv,
-        cwd=REPO_ROOT,
-        env=_env.child_env(base=process_env),
-        stdout=log,
-        stderr=subprocess.STDOUT,
+def _run_measured(
+    client: AsyncSoldrClient,
+    sub: SoldrCargoSubcommand,
+    process_env: EnvMap,
+    log_path: Path,
+) -> MeasuredCommand:
+    """Run one command via ``AsyncSoldrClient`` and return child rusage delta."""
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    res = asyncio.run(
+        client.cargo(
+            sub,
+            cwd=REPO_ROOT,
+            env=_env.child_env(base=process_env),
+            stdio_mode=StdioMode.MERGE_STDERR,
+            stdout_path=log_path,
+            deadline_secs=float(SCENARIO_TIMEOUT_SECS),
+            check=False,
+        )
     )
-    deadline = time.monotonic() + SCENARIO_TIMEOUT_SECS
-    while True:
-        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
-        if pid == proc.pid:
-            break
-        if time.monotonic() > deadline:
-            proc.kill()
-            pid, status, usage = os.wait4(proc.pid, 0)
-            break
-        time.sleep(0.2)
-    proc.returncode = os.waitstatus_to_exitcode(status)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
     return MeasuredCommand(
-        exit_code=proc.returncode,
-        user_s=usage.ru_utime,
-        sys_s=usage.ru_stime,
-        peak_rss_mib=usage.ru_maxrss / 1024.0,
+        exit_code=res.returncode,
+        user_s=max(0.0, after.ru_utime - before.ru_utime),
+        sys_s=max(0.0, after.ru_stime - before.ru_stime),
+        peak_rss_mib=after.ru_maxrss / 1024.0,
     )
 
 
@@ -323,15 +343,13 @@ def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
     exit_code = 0
     user = system = peak = 0.0
     log_path = log_dir / f"{label}-run{run}-{scenario}.log"
-    with log_path.open("w", encoding="utf-8") as log:
-        for argv in scenario_argv(soldr, scenario, package, fixture):
-            log.write(f"$ {' '.join(argv)}\n")
-            log.flush()
-            measured = _run_measured(argv, process_env, log)
-            exit_code = exit_code or measured.exit_code
-            user += measured.user_s
-            system += measured.sys_s
-            peak = max(peak, measured.peak_rss_mib)
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr, cwd=REPO_ROOT))
+    for sub in _scenario_cargo_requests(scenario, package, fixture):
+        measured = _run_measured(client, sub, process_env, log_path)
+        exit_code = exit_code or measured.exit_code
+        user += measured.user_s
+        system += measured.sys_s
+        peak = max(peak, measured.peak_rss_mib)
     wall = time.monotonic() - start
     counts = parse_cache_lines(log_path.read_text(encoding="utf-8", errors="replace"))
     return ScenarioResult(
@@ -383,15 +401,18 @@ def run_session(  # pylint: disable=too-many-arguments
     finally:
         stop_log = log_dir / f"{label}-run{run}-daemon-stop.log"
         stop_env = session_env(cache_dir, session_dir / "target-stop")
-        with stop_log.open("w", encoding="utf-8") as log:
-            subprocess.run(  # pylint: disable=subprocess-run-check
-                [soldr, "daemon", "stop"],
+        stop_client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr, cwd=REPO_ROOT))
+        asyncio.run(
+            stop_client.daemon(
+                SoldrDaemonAction.STOP,
                 cwd=REPO_ROOT,
                 env=_env.child_env(base=stop_env),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=120,
+                stdio_mode=StdioMode.MERGE_STDERR,
+                stdout_path=stop_log,
+                deadline_secs=120.0,
+                check=False,
             )
+        )
         shutil.rmtree(session_dir, ignore_errors=True)
     return results
 

@@ -13,13 +13,64 @@ the exact tool ahead of replay proves it is loadable in this environment.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    AsyncCommandOutcome,
+    AsyncCommandTransport,
+    AsyncInvocationPlan,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    CleanupState,
+    ObjcopyToolPath,
+    PartialOutputStatus,
+    PipeDrainState,
+    StdioMode,
+    TerminationReason,
+)
+
 HOST = "aarch64-apple-darwin"
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
+
+
+def _transport_from_run(
+    run: Callable[..., Any],
+) -> AsyncCommandTransport | None:
+    if run is subprocess.run:
+        return None
+
+    async def _adapted(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        run(list(plan.argv), check=True)
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=0,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    return _adapted
 
 
 def provision_objcopy(
@@ -28,25 +79,26 @@ def provision_objcopy(
     channel: str,
     rustc: Path,
     run: Callable[..., Any] = subprocess.run,
+    binary_client: AsyncBinaryHostClient | None = None,
 ) -> Path:
     """Install LLVM tools through Soldr and smoke the pinned tool directly."""
 
     if not channel.strip() or not rustc.is_absolute():
         raise ValueError("channel must be nonblank and rustc must be an absolute path")
-    install: Sequence[str] = [
-        str(soldr),
-        "rustup",
-        "component",
-        "add",
-        "--toolchain",
-        channel,
-        "llvm-tools-preview",
-    ]
-    run(install, check=True)
+    client = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(soldr)),
+        transport=_transport_from_run(run),
+    )
+    asyncio.run(
+        client.rustup_component_add(
+            channel, "llvm-tools-preview", stdio_mode=StdioMode.INHERIT
+        )
+    )
     objcopy = rustc.parent.parent / "lib" / "rustlib" / HOST / "bin" / "rust-objcopy"
     if not objcopy.is_file():
         raise FileNotFoundError(f"pinned toolchain has no rust-objcopy: {objcopy}")
-    run([str(objcopy), "--version"], check=True)
+    client = binary_client if binary_client is not None else _make_binary_host_client()
+    asyncio.run(client.objcopy_version(ObjcopyToolPath(str(objcopy)), check=True))
     return objcopy
 
 
@@ -58,7 +110,13 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         objcopy = provision_objcopy(args.soldr, channel=args.channel, rustc=args.rustc)
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+    except (
+        AsyncBinaryHostError,
+        OSError,
+        subprocess.CalledProcessError,
+        AsyncSoldrError,
+        ValueError,
+    ) as error:
         print(
             f"native ARM rust-objcopy runtime preflight failed: {error}",
             file=sys.stderr,

@@ -17,23 +17,34 @@ runner as Windows, via soldr's blessed `soldr build` surface.
 from __future__ import annotations
 
 import argparse
-import shlex
-import subprocess
+import asyncio
 import sys
 from collections.abc import Mapping, Sequence
+from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
     if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 import release_plan  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitMutationClient,
-    GitOptions,
+    AsyncCommandTransport,
+    AsyncGitMutationClient,
+    AsyncGitOptions,
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
     OptionalLocks,
     RepoRelPath,
+    SoldrBuildRequest,
+    SoldrCargoBuild,
+    SoldrCargoClean,
+    SoldrPrepareRequest,
+    SoldrRustupRunCargoRequest,
+    StdioMode,
+    parse_soldr_build_options,
     read_rust_toolchain_channel,
     try_parse_target_triple,
 )
@@ -58,15 +69,58 @@ def _is_linux_gnu_target(target: str) -> bool:
     )
 
 
+class _CargoVerb(Enum):
+    CLEAN = "clean"
+    BUILD = "build"
+
+
+# stringly: edge
+def _parse_cargo_verb(raw: str) -> _CargoVerb:
+    for member in _CargoVerb:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unsupported cargo subcommand: {raw!r}")
+
+
 def cargo_command(driver: Path, *args: str) -> list[str]:
     """Return a Cargo command routed through pinned Soldr and rustup."""
-
-    return [str(driver), "rustup", "run", TOOLCHAIN, "cargo", *args]
-
-
-def run(command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None:
-    print(f"release helper: $ {shlex.join(command)}", flush=True)
-    subprocess.run(command, check=True, env=_env.child_env(env))
+    if not args:
+        raise ValueError("cargo_command requires a cargo subcommand")
+    verb = _parse_cargo_verb(args[0])
+    manifest = AsyncSoldrManifest(AsyncSoldrOptions(program=str(driver)))
+    if verb is _CargoVerb.CLEAN:
+        pkgs: list[str] = []
+        target: str | None = None
+        release = False
+        idx = 1
+        while idx < len(args):
+            if args[idx] in ("-p", "--package") and idx + 1 < len(args):
+                pkgs.append(args[idx + 1])
+                idx += 2
+            elif args[idx] == "--target" and idx + 1 < len(args):
+                target = args[idx + 1]
+                idx += 2
+            elif args[idx] == "--release":
+                release = True
+                idx += 1
+            else:
+                raise ValueError(f"unsupported clean flag: {args[idx]!r}")
+        return list(
+            manifest.render(
+                SoldrRustupRunCargoRequest(
+                    TOOLCHAIN,
+                    SoldrCargoClean(
+                        packages=tuple(pkgs), target=target, release=release
+                    ),
+                )
+            ).argv
+        )
+    opts = parse_soldr_build_options(args[1:])
+    return list(
+        manifest.render(
+            SoldrRustupRunCargoRequest(TOOLCHAIN, SoldrCargoBuild(extra_options=opts))
+        ).argv
+    )
 
 
 def release_build_environment(
@@ -103,35 +157,41 @@ def release_build_environment(
     return MappingProxyType(env)
 
 
-def build_binary(driver: Path, target: str) -> None:
+def build_binary(
+    driver: Path,
+    target: str,
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> None:
     env = release_build_environment(_env.snapshot(), target=target)
-    clean = cargo_command(
-        driver, "clean", "-p", "soldr-cli", "--target", target, "--release"
+    client = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver)), transport=transport
     )
-    print(f"release helper: $ {shlex.join(clean)}", flush=True)
-    subprocess.run(
-        clean,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=_env.child_env(env),
+    child_env = _env.child_env(env)
+    asyncio.run(
+        client.rustup_run_cargo(
+            TOOLCHAIN,
+            SoldrCargoClean(packages=("soldr-cli",), target=target, release=True),
+            env=child_env,
+            stdio_mode=StdioMode.CAPTURE,
+            check=False,
+        )
     )
-    run(
-        cargo_command(
-            driver,
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            target,
-            "--package",
-            "soldr-cli",
-            "--features",
-            "tokio-console",
-            "--bin",
-            "soldr",
-        ),
-        env=_env.child_env(env),
+    asyncio.run(
+        client.rustup_run_cargo(
+            TOOLCHAIN,
+            SoldrCargoBuild(
+                release=True,
+                locked=True,
+                target=target,
+                packages=("soldr-cli",),
+                features=("tokio-console",),
+                bins=("soldr",),
+            ),
+            env=child_env,
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
     )
     output = Path("target") / target / "release"
     if not (output / "soldr").is_file():
@@ -150,15 +210,15 @@ def matrix_driver() -> Path:
     return Path("target") / "release" / f"soldr{suffix}"
 
 
-def restore_version_manifests() -> None:
+async def restore_version_manifests() -> None:
     """Undo any manifest edits a previous step left behind.
 
     Best-effort exactly as the inline `|| true` was: on a fresh checkout
     there is nothing to restore and git exits non-zero, which is not a
     failure of this step.
     """
-    GitMutationClient(
-        Path.cwd(), GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    await AsyncGitMutationClient(
+        Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
     ).restore_paths(
         (
             RepoRelPath("Cargo.toml"),
@@ -169,47 +229,23 @@ def restore_version_manifests() -> None:
     )
 
 
-def build_matrix_binary(driver: Path, target: str) -> None:
-    """Build the release binary for a matrix target through `soldr build`.
-
-    Distinct from `build_binary` on purpose. That one drives
-    `soldr rustup run <toolchain> cargo build --locked` and serves the one
-    remaining native lane (ARM64 musl, whose catalogue compiler is
-    i386-hosted and cannot execute on the native ARM64 runner it builds on)
-    that must bypass target preparation. This one drives soldr's blessed
-    `soldr build` surface, does *not* pass `--locked`, and runs
-    `soldr prepare` for GNU Linux. Those differences are load-bearing for the
-    targets this lane covers, so the two paths are extracted separately
-    rather than merged -- unifying them would silently change what every
-    release binary is built with. Whether they *should* converge is a
-    question for soldr#2469 Phase 3, with the candidate workflow available to
-    prove it.
-
-    soldr#3071: both `apple-darwin` targets moved into this lane (Linux
-    cross, same as Windows) when native macOS runners were removed from CI.
-    Neither macOS SDK access nor Xcode CLT is available or needed here; the
-    blessed build's bundled LLVM plus managed macOS SDK produce the binary
-    entirely on the ubuntu-24.04 runner this lane already uses for every
-    other target.
-
-    The profile environment (`CARGO_PROFILE_RELEASE_*`, job bounds) stays in
-    the workflow: those values are matrix expressions -- MSVC takes
-    `lto=false`/`codegen-units=16` and everything else `thin`/`1` -- and
-    moving them here would mean reimplementing the matrix in Python. The one
-    exception is `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO`, which only
-    `apple-darwin` needs (soldr#3038 -- see `release_build_environment`'s
-    docstring for why "packed" is macOS-native rather than a duplicate of the
-    Linux post-link carve-out) and stays here rather than in the shared
-    per-matrix-row `env:` block, which every non-darwin row would otherwise
-    also have to spell out as a no-op.
-    """
-    restore_version_manifests()
-
-    clean = [str(driver), "cargo", "clean", "-p", "soldr-cli", "--target", target]
-    clean += ["--release"]
-    print(f"release helper: $ {shlex.join(clean)}", flush=True)
-    subprocess.run(
-        clean, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+async def build_matrix_binary(
+    driver: Path,
+    target: str,
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> None:
+    """Build the release binary for a matrix target through `soldr build`."""
+    await restore_version_manifests()
+    client = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver)), transport=transport
+    )
+    (
+        await client.cargo(
+            SoldrCargoClean(packages=("soldr-cli",), target=target, release=True),
+            stdio_mode=StdioMode.CAPTURE,
+            check=False,
+        )
     )
 
     env = _env.snapshot()
@@ -220,28 +256,30 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     if _is_darwin_target(target):
         env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
 
-    run(
-        [
-            str(driver),
-            "build",
-            "--release",
-            "--target",
-            target,
-            "--package",
-            "soldr-cli",
-            "--features",
-            "tokio-console",
-            "--bin",
-            "soldr",
-        ],
-        env=_env.child_env(env),
+    (
+        await client.build(
+            SoldrBuildRequest(
+                release=True,
+                target=target,
+                packages=("soldr-cli",),
+                features=("tokio-console",),
+                bin_name="soldr",
+            ),
+            env=_env.child_env(env),
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
     )
 
     if _is_linux_gnu_target(target):
         github_env = _env.get(EnvKey.GITHUB_ENV)
         if github_env:
-            run(
-                [str(driver), "prepare", "--target", target, "--github-env", github_env]
+            (
+                await client.prepare(
+                    SoldrPrepareRequest(target=target, github_env=Path(github_env)),
+                    stdio_mode=StdioMode.INHERIT,
+                    check=True,
+                )
             )
 
     output = Path("target") / target / "release"
@@ -261,7 +299,12 @@ def build_matrix_binary(driver: Path, target: str) -> None:
 HOST_CI_DRIVER_BUILD = ("cargo", "build", "--profile", "dev", "-p", "soldr-cli")
 
 
-def build_dev_binary(driver: Path, target: str) -> None:
+async def build_dev_binary(
+    driver: Path,
+    target: str,
+    *,
+    transport: AsyncCommandTransport | None = None,
+) -> None:
     """Build the dev-channel `soldr` exactly like main CI's host driver.
 
     Dev binaries run only on the NixOS Dells and are optimised for build
@@ -270,18 +313,36 @@ def build_dev_binary(driver: Path, target: str) -> None:
     and builds into the workspace `target/`; the binary lands in
     `target/<target>/debug/`.
     """
-    restore_version_manifests()
+    await restore_version_manifests()
     env = _env.snapshot()
     for key in ("CARGO_BUILD_JOBS", "SOLDR_JOBS", "SOLDR_RELEASE_CI"):
         env.pop(key, None)
     env["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
-    run(
-        [str(driver), *HOST_CI_DRIVER_BUILD, "--bin", "soldr", "--target", target],
-        env=_env.child_env(env),
+    client = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver)), transport=transport
+    )
+    (
+        await client.cargo(
+            SoldrCargoBuild(
+                profile="dev",
+                packages=("soldr-cli",),
+                bins=("soldr",),
+                target=target,
+            ),
+            env=_env.child_env(env),
+            stdio_mode=StdioMode.INHERIT,
+            check=True,
+        )
     )
     github_env = _env.get(EnvKey.GITHUB_ENV)
     if _is_linux_gnu_target(target) and github_env:
-        run([str(driver), "prepare", "--target", target, "--github-env", github_env])
+        (
+            await client.prepare(
+                SoldrPrepareRequest(target=target, github_env=Path(github_env)),
+                stdio_mode=StdioMode.INHERIT,
+                check=True,
+            )
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -312,9 +373,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"pinned Soldr driver does not exist: {driver}")
     if args.command == "matrix-binary":
         if args.dev:
-            build_dev_binary(driver, args.target)
+            asyncio.run(build_dev_binary(driver, args.target))
         else:
-            build_matrix_binary(driver, args.target)
+            asyncio.run(build_matrix_binary(driver, args.target))
     else:
         build_binary(driver, args.target)
     return 0

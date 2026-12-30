@@ -353,20 +353,10 @@ fn derive_crates_for_gate(
     }
     let cargo = crate::binaries::resolve_toolchain_binary("cargo")
         .map_err(|err| format!("cannot resolve cargo: {err}"))?;
-    let mut command = super::context::metadata_command(&cargo, args, cwd);
-    let output = crate::core::command_output_with_timeout_duration(
-        &mut command,
-        "verdict cargo metadata",
-        std::time::Duration::from_secs(60),
-    )
-    .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        return Err("cargo metadata failed".into());
-    }
-    let members = super::crates::parse_metadata(
-        &String::from_utf8_lossy(&output.stdout),
-        &ctx.snapshot.root,
-    )?;
+    let stdout =
+        super::context::run_metadata_probe(&cargo, args, cwd).map_err(|err| err.to_string())?;
+    let members =
+        super::crates::parse_metadata(&String::from_utf8_lossy(&stdout), &ctx.snapshot.root)?;
     let narrowable = super::crates::filter_narrowable_members(members, args);
     if narrowable.is_empty() {
         return Ok(std::collections::BTreeMap::new());

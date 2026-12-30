@@ -287,6 +287,13 @@ impl UvOptions {
     }
 }
 
+/// Choose a full project audit or scan standalone workflows without ci.toml.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrecheckScope {
+    Project,
+    Workflows,
+}
+
 /// Closed set of `uv` / `uvx` operations.
 #[derive(Clone, Copy, Debug)]
 pub enum UvRequest<'a> {
@@ -325,6 +332,19 @@ pub enum UvRequest<'a> {
     UvxCiLintLocalGate {
         pin: &'a GitHubPin,
         forwarded_args: &'a [String],
+    },
+    /// `uvx [--offline] --from git+https://github.com/<pin> --with pyyaml ci-lint local-gate lint --repo <repo>`
+    UvxCiLintLocalGateLint { pin: &'a GitHubPin, repo: &'a Path },
+    /// GEN-039, optionally ratcheted against a caller-selected base.
+    UvxCiLintEntrypoint {
+        pin: &'a GitHubPin,
+        base: Option<&'a str>,
+    },
+    /// `uvx [--offline] --from git+https://github.com/<pin> --with pyyaml ci-lint precheck --local --repo <repo>`
+    UvxCiLintPrecheck {
+        pin: &'a GitHubPin,
+        repo: &'a Path,
+        scope: PrecheckScope,
     },
     /// `uvx [--offline] --from git+https://github.com/<pin_or_default> --with pyyaml ci-lint py lint --root <root> [--exclude ...]`
     UvxCiLintPyLint {
@@ -390,6 +410,69 @@ impl Manifest {
         managed.args(normalized);
     }
 
+    fn append_uvx_local_gate_lint(
+        &self,
+        managed: &mut ManagedCommand,
+        pin: &GitHubPin,
+        repo: &Path,
+    ) {
+        self.append_offline(managed);
+        managed
+            .arg("--from")
+            .arg(pin.git_https_url())
+            .args([
+                "--with",
+                "pyyaml",
+                "ci-lint",
+                "local-gate",
+                "lint",
+                "--repo",
+            ])
+            .arg(repo);
+    }
+
+    fn new_command(&self, request: &UvRequest<'_>) -> ManagedCommand {
+        let uses_uvx = matches!(
+            request,
+            UvRequest::UvxCiLintLocalGate { .. }
+                | UvRequest::UvxCiLintLocalGateLint { .. }
+                | UvRequest::UvxCiLintEntrypoint { .. }
+                | UvRequest::UvxCiLintPrecheck { .. }
+                | UvRequest::UvxCiLintPyLint { .. }
+        );
+        let program = if uses_uvx {
+            &self.options.uvx_binary
+        } else {
+            &self.options.uv_binary
+        };
+        let mut managed = ManagedCommand::new(program, ChildEnvPolicy::Probe);
+        if let Some(cwd) = &self.options.cwd {
+            managed.current_dir(cwd);
+        }
+        if let Some(cache_dir) = &self.options.cache_dir {
+            managed.env_key(EnvKey::UvCacheDir, cache_dir);
+        }
+        managed
+    }
+
+    fn append_uvx_precheck(
+        &self,
+        managed: &mut ManagedCommand,
+        pin: &GitHubPin,
+        repo: &Path,
+        scope: PrecheckScope,
+    ) {
+        self.append_offline(managed);
+        managed
+            .arg("--from")
+            .arg(pin.git_https_url())
+            .args(["--with", "pyyaml", "ci-lint", "precheck", "--local"]);
+        if scope == PrecheckScope::Workflows {
+            managed.arg("--workflow-only");
+        }
+        managed.arg("--repo").arg(repo);
+    }
+
     fn append_uvx_py_lint(
         &self,
         managed: &mut ManagedCommand,
@@ -449,23 +532,7 @@ impl ToolManifest for Manifest {
     }
 
     fn render(&self, request: UvRequest<'_>) -> Command {
-        let uses_uvx = matches!(
-            request,
-            UvRequest::UvxCiLintLocalGate { .. } | UvRequest::UvxCiLintPyLint { .. }
-        );
-        let program = if uses_uvx {
-            &self.options.uvx_binary
-        } else {
-            &self.options.uv_binary
-        };
-        let mut managed = ManagedCommand::new(program, ChildEnvPolicy::Probe);
-        if let Some(cwd) = &self.options.cwd {
-            managed.current_dir(cwd);
-        }
-        if let Some(cache_dir) = &self.options.cache_dir {
-            managed.env_key(EnvKey::UvCacheDir, cache_dir);
-        }
-
+        let mut managed = self.new_command(&request);
         match request {
             UvRequest::Version => {
                 managed.arg("--version");
@@ -519,6 +586,26 @@ impl ToolManifest for Manifest {
                 pin,
                 forwarded_args,
             } => self.append_uvx_local_gate(&mut managed, pin, forwarded_args),
+            UvRequest::UvxCiLintLocalGateLint { pin, repo } => {
+                self.append_uvx_local_gate_lint(&mut managed, pin, repo)
+            }
+            UvRequest::UvxCiLintEntrypoint { pin, base } => {
+                self.append_offline(&mut managed);
+                managed.arg("--from").arg(pin.git_https_url()).args([
+                    "--with",
+                    "pyyaml",
+                    "ci-lint",
+                    "lint-entrypoint",
+                    "--repo",
+                    ".",
+                ]);
+                if let Some(base) = base {
+                    managed.arg("--base-ref").arg(base);
+                }
+            }
+            UvRequest::UvxCiLintPrecheck { pin, repo, scope } => {
+                self.append_uvx_precheck(&mut managed, pin, repo, scope)
+            }
             UvRequest::UvxCiLintPyLint {
                 pin,
                 root,
@@ -601,6 +688,43 @@ mod tests {
             "run",
             "--lane",
             "rust",
+        ]));
+
+        let precheck_cmd = manifest.render(UvRequest::UvxCiLintPrecheck {
+            scope: PrecheckScope::Project,
+            pin: &gh_pin,
+            repo: Path::new("."),
+        });
+        assert_eq!(precheck_cmd.get_program(), "uvx");
+        assert!(precheck_cmd.get_args().eq([
+            "--offline",
+            "--from",
+            "git+https://github.com/forge-ci/ci.yml@abc123",
+            "--with",
+            "pyyaml",
+            "ci-lint",
+            "precheck",
+            "--local",
+            "--repo",
+            ".",
+        ]));
+
+        let gate_lint_cmd = manifest.render(UvRequest::UvxCiLintLocalGateLint {
+            pin: &gh_pin,
+            repo: Path::new("."),
+        });
+        assert_eq!(gate_lint_cmd.get_program(), "uvx");
+        assert!(gate_lint_cmd.get_args().eq([
+            "--offline",
+            "--from",
+            "git+https://github.com/forge-ci/ci.yml@abc123",
+            "--with",
+            "pyyaml",
+            "ci-lint",
+            "local-gate",
+            "lint",
+            "--repo",
+            ".",
         ]));
     }
 

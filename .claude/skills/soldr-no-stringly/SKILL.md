@@ -38,7 +38,7 @@ Closed sets, environment flags, subprocess capture, and CI gate logic in
     `# stringly: edge` functions (`EnvKey` is exempt).
   - `STR004`: never use `Literal["a", "b", ...]` with 2+ strings — use `Enum`.
   - `STR005`: never use `StrEnum` or `(str, Enum)` — use plain `class X(Enum):`.
-- **Typed records & subprocesses (`ci-lint py lint`):**
+- **Typed records & subprocesses (`soldr lint --only py-policy`):**
   - `PY-002`: use `@dataclass(frozen=True)` and `Enum`; avoid `dict[...]` and
     heterogeneous `tuple[...]` in return types and dataclass fields.
   - `PY-003`: never call `subprocess.run(..., capture_output=True)` or use
@@ -71,5 +71,5 @@ planner pattern (`ci_plan.py`, `release_plan.py`):
 uv run --no-project python .github/scripts/lint_stringly.py
 uv run --no-project python .github/scripts/env_access_ratchet.py
 uv run --no-project python .github/scripts/env_flag_boundary.py
-uv run --no-project --python 3.13 --with basedpyright==1.40.0 --with 'pytest>=8.0' --with types-PyYAML basedpyright --baselinemode discard
+soldr lint python --check
 ```

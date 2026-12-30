@@ -215,7 +215,12 @@ fn value_has_path_separator(value: &OsStr) -> bool {
 /// names a tool/linker override; skip plain metadata like `GITHUB_*` and
 /// `CARGO_PKG_*` (soldr#5689).
 fn should_inspect_env(name: &OsStr, value: &OsStr) -> bool {
-    if EnvKey::Path.matches(name) {
+    // Explicit toolchain homes are directories, never executable overrides.
+    // apply() skips creating private-home links for these inherited homes.
+    if EnvKey::Path.matches(name)
+        || EnvKey::CargoHome.matches(name)
+        || EnvKey::RustupHome.matches(name)
+    {
         return false;
     }
     if value_has_path_separator(value) {

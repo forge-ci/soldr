@@ -37,12 +37,27 @@ fn provision(
     store: &Path,
 ) -> Result<(), SoldrError> {
     let rustup = super::rustup_binary();
-    let mut list = crate::core::tools::rustup::Rustup::new(&rustup)
-        .render_request(crate::core::tools::rustup::Request::ToolchainList);
-    super::apply_implicit_toolchain_homes(&mut list);
-    let installed_name = crate::core::command_output_with_timeout(&mut list, "toolchain list")
-        .ok()
-        .and_then(|output| super::installed_toolchain_name(&output.stdout, channel));
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let timeout = crate::core::command_output_timeout();
+    let list_client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(timeout),
+            ..crate::core::tools::rustup::RustupOptions::default()
+        },
+    );
+    let installed_name = crate::cli_runtime::drive_sync_tool(
+        list_client.toolchain_list(),
+        timeout.saturating_add(std::time::Duration::from_secs(5)),
+    )
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|list| {
+        list.into_iter()
+            .find(|tc| tc.matches_channel(channel))
+            .map(|tc| tc.name)
+    });
     let installed_name = crate::toolchain_readiness::discard_partial_listed(guard, installed_name)?;
     if installed_name.is_none() {
         crate::toolchain_preseed::preseed_declared(guard, channel, manifest);
@@ -133,19 +148,36 @@ fn reinstall_managed_toolchain(
                 message: format!("invalid toolchain `{toolchain_name}`: {e}"),
             }
         })?;
-    let mut uninstall = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-        guard,
-        None,
-        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
-            toolchain: selector,
+    let overlay = crate::binaries::implicit_toolchain_home_env();
+    let uninstall_client = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            env_overlay: Some(&overlay),
+            deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+            ..crate::core::tools::rustup::RustupOptions::default()
         },
     );
-    super::apply_implicit_toolchain_homes(&mut uninstall);
-    let _ = crate::toolchain_funnel::run_mutation_locked(
-        guard,
-        &mut uninstall,
-        &format!("rustup toolchain uninstall {toolchain_name}"),
-    )?;
+    let desc = format!("rustup toolchain uninstall {toolchain_name}");
+    let _ =
+        crate::toolchain_funnel::run_mutation_locked_watched(guard, &desc, |guard, watchdog| {
+            let bound = watchdog
+                .watchdog
+                .safety_timeout
+                .saturating_add(std::time::Duration::from_secs(30));
+            crate::cli_runtime::drive_sync_local(
+                uninstall_client.mutate_watched(
+                    guard,
+                    None,
+                    crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+                        toolchain: selector,
+                    },
+                    watchdog,
+                ),
+                bound,
+            )
+            .map_err(|err| crate::cli_runtime::wait_err(&desc, err))?
+            .map_err(|err| crate::cli_runtime::rustup_err(&desc, err))
+        })?;
     crate::toolchain_preseed::preseed_declared(guard, channel, manifest);
     let code =
         super::rustup_toolchain_install_with_profile(guard, channel, manifest.profile.as_deref())?;

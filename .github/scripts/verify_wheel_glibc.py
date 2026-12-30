@@ -27,6 +27,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import sys
 import tempfile
@@ -34,6 +35,20 @@ import zipfile
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
+_REPO_ROOT = _HERE.parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    AsyncBinaryHostErrorKind,
+)
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
 
 
 def _load_baseline_module():
@@ -143,20 +158,32 @@ def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
                 failures += 1
                 continue
 
+            client = _make_binary_host_client()
             for binary in binaries:
                 checked += 1
                 try:
-                    # Reuses the sibling baseline script's readelf parser
-                    # rather than duplicating it; these two ship together.
-                    # pylint: disable-next=protected-access
-                    code, output = baseline._readelf_versions(str(binary))
-                except (OSError, FileNotFoundError) as error:
+                    res = asyncio.run(client.readelf_versions(binary))
+                except AsyncBinaryHostError as error:
+                    if error.kind is AsyncBinaryHostErrorKind.UNAVAILABLE:
+                        print(
+                            f"verify_wheel_glibc: cannot inspect {binary.name}: {error.detail}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"verify_wheel_glibc: cannot inspect {binary.name}: {error}",
+                            file=sys.stderr,
+                        )
+                    failures += 1
+                    continue
+                except OSError as error:
                     print(
                         f"verify_wheel_glibc: cannot inspect {binary.name}: {error}",
                         file=sys.stderr,
                     )
                     failures += 1
                     continue
+                code, output = res.returncode, res.combined
                 if code != 0:
                     print(
                         f"verify_wheel_glibc: cannot inspect {binary.name}: "

@@ -516,15 +516,26 @@ pub const BUILD_TOOL_REGISTRY: &[ToolRegistration] = &[
     },
 ];
 
+/// Return every central Tool Registry entry whose owner or co-owner lives under
+/// `crates/soldr-cli-build/src/tools/` (single source of truth, `soldr#5716`).
+#[must_use]
+pub fn central_build_tool_entries() -> Vec<&'static soldr_core::core::tools::registry::ToolEntry> {
+    soldr_core::core::tools::registry::tools_for_owner_prefix(
+        soldr_core::core::tools::registry::registry(),
+        "crates/soldr-cli-build/src/tools/",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
     #[test]
-    fn registry_ids_and_aliases_are_unique() {
+    fn registry_ids_and_aliases_are_unique_and_match_central_registry() {
         let mut ids = BTreeSet::new();
         let mut aliases = BTreeSet::new();
+        let central = soldr_core::core::tools::registry::registry();
         for entry in BUILD_TOOL_REGISTRY {
             assert!(ids.insert(entry.id), "duplicate tool id {}", entry.id);
             assert!(
@@ -536,6 +547,30 @@ mod tests {
                 assert!(
                     aliases.insert(*alias),
                     "duplicate tool alias {alias} on {}",
+                    entry.id
+                );
+                let central_entry =
+                    soldr_core::core::tools::registry::find_tool_by_executable(central, alias)
+                        .unwrap_or_else(|| {
+                            panic!(
+                        "BUILD_TOOL_REGISTRY alias `{alias}` on `{}` missing from central registry",
+                        entry.id
+                    )
+                        });
+                assert!(
+                    central_entry.all_owners().any(|owner| owner == entry.owner_module),
+                    "BUILD_TOOL_REGISTRY alias `{alias}` owner `{}` does not match central registry owners for `{}`",
+                    entry.owner_module,
+                    central_entry.id
+                );
+            }
+            for op in entry.operations {
+                assert!(
+                    central_build_tool_entries()
+                        .iter()
+                        .filter(|ce| ce.all_owners().any(|o| o == entry.owner_module))
+                        .any(|ce| ce.operations.iter().any(|registered| registered == op)),
+                    "BUILD_TOOL_REGISTRY operation `{op}` on `{}` missing from central registry",
                     entry.id
                 );
             }

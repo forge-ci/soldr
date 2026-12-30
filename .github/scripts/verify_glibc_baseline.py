@@ -32,17 +32,27 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import re
-import shutil
 import sys
 from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    AsyncBinaryHostErrorKind,
 )
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
+
 
 # `readelf -V` lists each requirement as `Name: GLIBC_2.14` inside the
 # version-needs section. Anchoring on `Name:` keeps version *definitions*
@@ -92,16 +102,13 @@ def _readelf_versions(binary: str) -> "tuple[int, str]":
     parse as "no GLIBC requirements found" and report a pass -- the same
     wrong-reason pass that `verify_static_link` was fixed for.
     """
-    tool = shutil.which("readelf") or shutil.which("llvm-readelf")
-    if tool is None:
-        raise FileNotFoundError("readelf not found on PATH")
-    completed = run_captured(
-        [tool, "-V", binary],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return completed.returncode, completed.stdout + completed.stderr
+    try:
+        res = asyncio.run(_make_binary_host_client().readelf_versions(Path(binary)))
+    except AsyncBinaryHostError as exc:
+        if exc.kind is AsyncBinaryHostErrorKind.UNAVAILABLE:
+            raise FileNotFoundError(exc.detail) from exc
+        raise OSError(str(exc)) from exc
+    return res.returncode, res.combined
 
 
 def main(argv: "list[str] | None" = None) -> int:

@@ -253,6 +253,7 @@
         "target_env_plan_guard",
         "target_hygiene",
         "tool_manifest_guard",
+        "tool_registry_guard",
         "worktree_adversarial_guards"
       ],
       "disposition": "native-linux-once",

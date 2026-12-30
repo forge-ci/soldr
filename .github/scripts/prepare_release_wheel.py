@@ -6,25 +6,38 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import csv
 import hashlib
 import io
 import stat
-import subprocess
 import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (
     Path(__file__).resolve().parent,
-    Path(__file__).resolve().parents[2] / "src",
+    _BOOT_ROOT / "src",
+    _BOOT_ROOT / "ci",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandTransport,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    AsyncUvClient,
+    AsyncUvError,
+    PythonSpec,
+    SoldrWheelRequest,
+    StdioMode,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     binary_suffix,
     normalized_release_version,
@@ -132,27 +145,39 @@ def pack_wheel(
     return wheel_path
 
 
-def build_wheel_canary(driver: Path, target: str, expected_version: str) -> None:
+async def build_wheel_canary_async(
+    driver: Path,
+    target: str,
+    expected_version: str,
+    *,
+    uv_transport: AsyncCommandTransport | None = None,
+    soldr_transport: AsyncCommandTransport | None = None,
+) -> None:
     """Exercise the public Soldr wheel command in the GNU cross-wheel CI job."""
     checked_workspace_version(REPO_ROOT, expected_version)
-    subprocess.run(["uv", "python", "install", "3.13"], check=True)
-    subprocess.run(
-        [
-            str(driver.resolve()),
-            "wheel",
-            "--release",
-            "--target",
-            target,
-            "--locked",
-            "--strip",
-            "--target-dir",
-            "target",
-            "--out",
-            "dist",
-        ],
-        check=True,
-        env=_env.child_env(values={EnvKey.SOLDR_RELEASE_CI: "1"}),
+    uv = AsyncUvClient(transport=uv_transport)
+    await uv.python_install(PythonSpec("3.13"), stdio_mode=StdioMode.INHERIT)
+    soldr = AsyncSoldrClient(
+        AsyncSoldrOptions(program=str(driver.resolve())),
+        transport=soldr_transport,
     )
+    await soldr.wheel(
+        SoldrWheelRequest(
+            target=target,
+            release=True,
+            locked=True,
+            strip=True,
+            target_dir=Path("target"),
+            out_dir=Path("dist"),
+        ),
+        env=_env.child_env(values={EnvKey.SOLDR_RELEASE_CI: "1"}),
+        stdio_mode=StdioMode.INHERIT,
+    )
+
+
+def build_wheel_canary(driver: Path, target: str, expected_version: str) -> None:
+    """Exercise the public Soldr wheel command in the GNU cross-wheel CI job."""
+    asyncio.run(build_wheel_canary_async(driver, target, expected_version))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -173,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         wheel_path = pack_wheel(
             REPO_ROOT, args.target, args.expected_version, args.package_dir, args.dist
         )
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, AsyncUvError, AsyncSoldrError) as exc:
         parser.exit(1, f"could not prepare wheel: {exc}\n")
     print(f"Packaged {wheel_path}")
     return 0

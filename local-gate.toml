@@ -47,19 +47,19 @@ proves-tree = true
 # so `**/*.py`, `**/*.md` and `tests/**` are NOT safe Rust exclusions.
 
 # The legacy gate (ci.yml GATE-019)
-# runs lint only -- py-static, guards, ci-lint and rust (fmt/Clippy/Dylint).
+# runs lint only -- py-static, guards and rust (fmt/CI policy/Clippy/Dylint).
 # The test suite, cross-target checks, Wine and the Windows VM run in CI on
 # the self-hosted pool (`ci/local_gate.py --lane tests|cross|wine|winvm`
-# still runs one by hand). soldr#3703: py-static, guards and ci-lint never
+# still runs one by hand). soldr#3703: py-static and guards never
 # compile, so they are `weight = "light"` and run beside the rust lane.
 
 # Python linters: only Python sources and their configs.
 [gate.lanes.py-static]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "py-static"]
 weight = "light"
-tools = ["uv"]
+tools = ["uv", "soldr"]
 exclude = [
-  "crates/**", "dylints/**", "_vender/**", "Cargo.toml", "Cargo.lock", "docs/**", "*.md", "*.png", "contracts/**",
+  "crates/**", "dylints/**", "_vender/**", "docs/**", "*.md", "*.png", "contracts/**",
   "docker/**", "bosn.toml", ".github/workflows/**", "examples/**", "perf/**",
   # Data files: the linters read only Python and their own configs.
   "**/*.json", "**/*.yml", "**/*.yaml", "**/*.rs",
@@ -72,14 +72,8 @@ run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate
 weight = "light"
 tools = ["uv", "node"]
 
-# CI policy scan + dependency policy: seconds; reads CI surfaces and lockfiles.
-[gate.lanes.ci-lint]
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "ci-lint"]
-weight = "light"
-tools = ["soldr"]
-
-# Formatting, workspace Clippy (including test targets), cross Dylint,
-# and compilation of the standalone Dylint UI test targets.
+# Formatting, CI/dependency policy, workspace Clippy (including test targets),
+# cross Dylint, and compilation of the standalone Dylint UI test targets.
 [gate.lanes.rust]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "rust"]
 tools = ["soldr"]

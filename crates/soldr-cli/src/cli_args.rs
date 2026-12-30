@@ -80,7 +80,7 @@ help                   Print this message or the help of the given subcommand\n\
 #[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct Cli {
     #[arg(
-        long,
+        long = soldr_core::cargo_args::TEST_CACHE_OPT_OUT,
         hide = true,
         help = "Deprecated hidden compatibility flag for disabling cache routing",
         long_help = "Deprecated hidden compatibility flag retained for internal test harnesses. \
@@ -235,7 +235,7 @@ impl Cli {
         // soldr#4447: publish `--no-cache` as `SOLDR_CACHE_ENABLED=0` so any
         // nested soldr invocation (for example cargo-dylint re-entering via
         // the child cargo shim) preserves the caller's explicit no-cache choice.
-        if self.no_cache {
+        if self.no_cache && crate::cli_cache_policy::test_cache_opt_out_allowed() {
             crate::core::EnvKey::SoldrCacheEnabled.set_var(crate::cache_lib::CACHE_DISABLED_VALUE);
         }
         // soldr#1766.
@@ -434,11 +434,14 @@ pub(crate) enum Commands {
     /// `soldr lint` runs formatting validation, Clippy, and configured
     /// Dylint libraries with one canonical workspace scope. `lint deps`
     /// runs dependency/policy checks concurrently without starting the
-    /// compiler cache. Plain `soldr lint` first runs the CI/build-surface
-    /// policy scan (workflows, composite actions, helper scripts) and stops
-    /// before compiling on an error; `--ci-format json` prints its report.
-    /// `lint ci` is deprecated (soldr#4340): use `soldr lint`. `lint all`
-    /// extends every suite with udeps and semver-checks.
+    /// compiler cache. Plain `soldr lint` automatically runs the built-in
+    /// CI/build-surface policy scan (workflows, composite actions, helper
+    /// scripts) and, for repositories with `ci.toml` or workflows, the pinned
+    /// `ci-lint` policy scan before compiling (`--ci-format json` prints
+    /// the built-in report; `--only ci` / `--skip ci` filter CI stages;
+    /// `--ci-only` runs only the built-in scan). `lint ci` is retired (soldr#5885): use
+    /// `soldr lint`. `lint all` extends every suite with udeps and
+    /// semver-checks.
     ///
     /// soldr#3378: the `rust`/`all` suites also run Clippy once per target
     /// declared in `[workspace.metadata.soldr].targets` (package-metadata
@@ -462,7 +465,8 @@ pub(crate) enum Commands {
     /// Python lint with pinned Ruff and `pyrighter` by default, unless opted out
     /// (`python = false`, `[workspace.metadata.soldr.lint.python] pyrighter = false`,
     /// or `[tool.soldr.lint] pyrighter = false` in `pyproject.toml`).
-    /// Run only those checks with `lint python`, or filter with `--only pyrighter` /
+    /// `--just-python` selects `lint python` and `--just-rust` selects `lint rust`.
+    /// Exclude a suite with `--skip-python` or `--skip-rust`. Use one suite selector per command. Filter checks with `--only pyrighter` /
     /// `--skip pyrighter`. `--black` and `--isort` (alias `--sort`) enable Ruff
     /// Black-compatible formatting and import sorting (both enabled by default).
     /// Locally (without `--check` and outside `CI`), Ruff automatically sorts
@@ -484,8 +488,8 @@ pub(crate) enum Commands {
     /// report the rewritten files (`autofixed` in porcelain), so formatting
     /// alone never fails a lint. `--check`, or `CI` set, only verifies.
     Lint {
-        /// Suite selector (`rust`, `python`, `deps`, `ci`, `all`, or `plan`). Rust/deps/all
-        /// accept cargo scope flags; `ci` (deprecated) accepts only `--format json|human`;
+        /// Suite selector (`rust`, `python`, `deps`, `all`, or `plan`). Rust/deps/all
+        /// accept cargo scope flags. Use `--just-python` or `--just-rust` as suite aliases.
         /// `rust` accepts `--ci-format json|human` for the CI policy scan.
         /// `rust`/`all` additionally accept `--target <triple>` (repeatable)
         /// `--host-only`, `--cross-dylint`, and `--check`; `rust` accepts `--attest`.

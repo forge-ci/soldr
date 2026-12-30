@@ -542,7 +542,7 @@ fn scope_and_permanent_exemptions_behave_as_expected() {
 }
 
 #[cfg(test)]
-fn strip_cfg_test_tail(source: &str) -> String {
+pub(crate) fn strip_cfg_test_tail(source: &str) -> String {
     // Strip `#[cfg(test)]` items/modules and `//` comments so stale-entry
     // checks do not get fooled by test-only `PathBuf` usages or prose comments.
     let mut out = String::with_capacity(source.len());

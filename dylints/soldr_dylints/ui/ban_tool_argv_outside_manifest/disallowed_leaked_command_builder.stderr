@@ -1,0 +1,34 @@
+error: public tool client method `render_direct` leaks a raw `Command` builder outside `manifest.rs` / `*_manifest.rs`; expose a `pub async fn` returning a typed result instead (soldr#5718)
+  --> $DIR/disallowed_leaked_command_builder.rs:17:36
+   |
+LL |     pub fn render_direct(&self) -> Command {
+   |                                    ^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: public tool client method `render_result` leaks a raw `Command` builder outside `manifest.rs` / `*_manifest.rs`; expose a `pub async fn` returning a typed result instead (soldr#5718)
+  --> $DIR/disallowed_leaked_command_builder.rs:21:36
+   |
+LL |     pub fn render_result(&self) -> Result<Command, &'static str> {
+   |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: public tool client method `render_aliased` leaks a raw `Command` builder outside `manifest.rs` / `*_manifest.rs`; expose a `pub async fn` returning a typed result instead (soldr#5718)
+  --> $DIR/disallowed_leaked_command_builder.rs:25:37
+   |
+LL |     pub fn render_aliased(&self) -> AliasedCmd {
+   |                                     ^^^^^^^^^^
+
+error: public tool client method `render_managed` leaks a raw `Command` builder outside `manifest.rs` / `*_manifest.rs`; expose a `pub async fn` returning a typed result instead (soldr#5718)
+  --> $DIR/disallowed_leaked_command_builder.rs:29:37
+   |
+LL |     pub fn render_managed(&self) -> managed_command::ManagedCommand {
+   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: public tool client method `render_async` leaks a raw `Command` builder outside `manifest.rs` / `*_manifest.rs`; expose a `pub async fn` returning a typed result instead (soldr#5718)
+  --> $DIR/disallowed_leaked_command_builder.rs:33:41
+   |
+LL |     pub async fn render_async(&self) -> Command {
+   |                                         ^^^^^^^
+
+error: aborting due to 5 previous errors
+

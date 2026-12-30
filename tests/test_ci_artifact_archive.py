@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import TextIO
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,7 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
         archive.write_bytes(b"compressed-bytes")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(ci_artifact_archive.subprocess, "run", fake_run)
+    fake_tool_transport(monkeypatch, "soldr", lambda plan: fake_run(list(plan.argv)))
     ci_artifact_archive.pack(
         stage_dir=stage, output=archive, zstd_level=9, soldr_bin=fake_soldr
     )
@@ -124,7 +124,9 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
         stdout = kwargs.get("stdout")
         if hasattr(stdout, "write"):
             stdout.write("error: unexpected argument '--zstd-level' found\n")  # type: ignore[union-attr]
-        return SimpleNamespace(returncode=2)
+        return SimpleNamespace(
+            returncode=2, stderr="error: unexpected argument '--zstd-level' found"
+        )
 
     def fake_tar_zstd(stage_dir: Path, output: Path, level: int) -> None:
         fallback_called.append(
@@ -132,7 +134,7 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
         )
         output.write_bytes(b"fallback-bytes")
 
-    monkeypatch.setattr(ci_artifact_archive.subprocess, "run", legacy_run)
+    fake_tool_transport(monkeypatch, "soldr", lambda plan: legacy_run(list(plan.argv)))
     monkeypatch.setattr(ci_artifact_archive, "_pack_with_tar_zstd", fake_tar_zstd)
     archive2 = tmp_path / "package2.tar.zst"
     ci_artifact_archive.pack(

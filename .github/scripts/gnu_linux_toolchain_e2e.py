@@ -10,6 +10,7 @@ the produced ELF.  Nothing is retained after the process exits.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import platform
 import re
@@ -23,7 +24,22 @@ from pathlib import Path
 from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrBrokerAction,
+    SoldrBuildRequest,
+    SoldrDaemonAction,
+    SoldrEnvJsonRequest,
+    SoldrPrepareRequest,
+    StdioMode,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -171,44 +187,55 @@ def run_json(args: list[str], *, env: Mapping[str, str]) -> dict:
 def stop_soldr_broker(soldr: str, env: Mapping[str, str]) -> None:
     # Routes are path-derived (soldr#2479), so this checkout-built binary's
     # broker is the isolated one; no program name is needed to reach it.
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr))
     try:
-        subprocess.run(
-            [soldr, "broker", "stop"],
-            env=_env.child_env(env),
-            timeout=20,
-            check=False,
+        asyncio.run(
+            client.broker(
+                SoldrBrokerAction.STOP,
+                env=_env.child_env(env),
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=20.0,
+                check=False,
+            )
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, AsyncSoldrError) as exc:
         print(f"warning: best-effort isolated broker stop failed: {exc}", flush=True)
 
 
 def stop_soldr_root(soldr: str, env: Mapping[str, str]) -> None:
-    """Quiesce every soldr process writing under this root's cache dir.
-
-    `broker stop` is not enough, and the failure says so out loud:
-
-        soldr broker: stopped (broker pid 2542; daemon routes retained)
-        OSError: [Errno 39] Directory not empty: 'restored-soldr'
-
-    Retaining daemon routes is deliberate — the broker is a stable singleton
-    and stopping it must not take the compile daemons with it (soldr#2549).
-    But the process still writing into the temporary root is the *daemon*, so
-    the soldr#2521 B2 mitigation stopped the wrong one and the rmtree still
-    raced live writes.
-
-    Daemon first, then broker: stopping the broker first leaves the daemon
-    running with nothing to reach it through.
-    """
-    for verb in (["daemon", "stop"], ["broker", "stop"]):
-        try:
-            subprocess.run(
-                [soldr, *verb], env=_env.child_env(env), timeout=30, check=False
+    """Quiesce every soldr process writing under this root's cache dir."""
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr))
+    child_env = _env.child_env(env)
+    try:
+        asyncio.run(
+            client.daemon(
+                SoldrDaemonAction.STOP,
+                env=child_env,
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=30.0,
+                check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            print(
-                f"warning: best-effort isolated `{' '.join(verb)}` failed: {exc}",
-                flush=True,
+        )
+    except (OSError, AsyncSoldrError) as exc:
+        print(
+            f"warning: best-effort isolated `daemon stop` failed: {exc}",
+            flush=True,
+        )
+    try:
+        asyncio.run(
+            client.broker(
+                SoldrBrokerAction.STOP,
+                env=child_env,
+                stdio_mode=StdioMode.INHERIT,
+                deadline_secs=30.0,
+                check=False,
             )
+        )
+    except (OSError, AsyncSoldrError) as exc:
+        print(
+            f"warning: best-effort isolated `broker stop` failed: {exc}",
+            flush=True,
+        )
 
 
 def read_github_env(path: Path) -> MappingProxyType[str, str]:
@@ -261,25 +288,54 @@ def _parse_platform_provider(raw: object) -> _PlatformProvider:
     )
 
 
-def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
-    payload = run_json(
-        [soldr, "env", "--target", target, "--json"], env=_env.child_env(env)
-    )
+@dataclass(frozen=True)
+class _TargetPlanSummary:
+    family: _ToolchainFamily
+    provider: _PlatformProvider
+    cache_identity: str
+    rendered: str
+
+
+# pyrighter: edge
+def _parse_target_plan(raw_json: str) -> _TargetPlanSummary:
+    try:
+        payload = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"soldr env --json did not print JSON: {raw_json}") from exc
     plan = payload["target_plan"]
     rendered = json.dumps(plan, sort_keys=True)
-    require_no_zig(rendered, "GNU target plan")
-    if (
-        _parse_toolchain_family(plan["toolchain"]["family"])
-        is not _ToolchainFamily.LINUX_GNU
-    ):
-        raise RuntimeError(f"unexpected GNU toolchain family: {rendered}")
-    if (
-        _parse_platform_provider(plan["platform"]["provider"])
-        is not _PlatformProvider.SOLDR_TOOLCHAIN
-    ):
-        raise RuntimeError(f"GNU plan lost catalogue provider: {rendered}")
-    if not plan["cache_identity"].startswith("gnu-linux-toolchain/"):
-        raise RuntimeError(f"GNU plan lost deterministic cache identity: {rendered}")
+    return _TargetPlanSummary(
+        family=_parse_toolchain_family(plan["toolchain"]["family"]),
+        provider=_parse_platform_provider(plan["platform"]["provider"]),
+        cache_identity=str(plan["cache_identity"]),
+        rendered=rendered,
+    )
+
+
+def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr))
+    try:
+        res = asyncio.run(
+            client.execute(
+                SoldrEnvJsonRequest(target=target),
+                env=_env.child_env(env),
+                check=True,
+            )
+        )
+    except AsyncSoldrError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if res.stderr:
+        print(res.stderr, end="", file=sys.stderr, flush=True)
+    summary = _parse_target_plan(res.stdout)
+    require_no_zig(summary.rendered, "GNU target plan")
+    if summary.family is not _ToolchainFamily.LINUX_GNU:
+        raise RuntimeError(f"unexpected GNU toolchain family: {summary.rendered}")
+    if summary.provider is not _PlatformProvider.SOLDR_TOOLCHAIN:
+        raise RuntimeError(f"GNU plan lost catalogue provider: {summary.rendered}")
+    if not summary.cache_identity.startswith("gnu-linux-toolchain/"):
+        raise RuntimeError(
+            f"GNU plan lost deterministic cache identity: {summary.rendered}"
+        )
 
 
 def prepare(
@@ -295,12 +351,22 @@ def prepare(
 
     Deliberately two values (see `PreparedEnvironment`).
     """
-    command = [soldr, "prepare", "--target", target, "--github-env", str(env_file)]
-    if save is not None:
-        command.extend(["--save", str(save)])
-    if restore is not None:
-        command.extend(["--restore", str(restore)])
-    output = run(command, env=_env.child_env(env))
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr))
+    res = asyncio.run(
+        client.prepare(
+            SoldrPrepareRequest(
+                target=target, github_env=env_file, save=save, restore=restore
+            ),
+            env=_env.child_env(env),
+            stdio_mode=StdioMode.MERGE_STDERR,
+            check=False,
+        )
+    )
+    if res.returncode:
+        raise RuntimeError(
+            f"soldr prepare failed ({res.returncode}) for {target}\n{res.stdout}"
+        )
+    output = res.stdout
     require_no_zig(output, "GNU preparation")
     # soldr#3081: the target-scoped pkg-config keys are hyphenated, which is
     # legal in GITHUB_ENV (and GitHub exports them fine) but falls outside
@@ -492,19 +558,25 @@ def build_fixture(soldr: str, target: str, env: Mapping[str, str], work: Path) -
     child_env = _env.child_env(
         env, values={EnvKey.CARGO_TARGET_DIR: str(work / "target")}
     )
-    output = run(
-        [
-            soldr,
-            "build",
-            "--release",
-            "--target",
-            target,
-            "--manifest-path",
-            str(fixture / "Cargo.toml"),
-        ],
-        env=child_env,
-        cwd=fixture,
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=soldr, cwd=fixture))
+    res = asyncio.run(
+        client.build(
+            SoldrBuildRequest(
+                release=True,
+                target=target,
+                manifest_path=fixture / "Cargo.toml",
+            ),
+            cwd=fixture,
+            env=child_env,
+            stdio_mode=StdioMode.MERGE_STDERR,
+            check=False,
+        )
     )
+    if res.returncode:
+        raise RuntimeError(
+            f"soldr build failed ({res.returncode}) for {target}\n{res.stdout}"
+        )
+    output = res.stdout
     require_no_zig(output, "mixed-language GNU build")
     binary = work / "target" / target / "release" / "gnu-toolchain-e2e"
     if not binary.is_file():

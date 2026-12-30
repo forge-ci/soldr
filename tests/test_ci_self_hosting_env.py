@@ -4,9 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from conftest import load_script_module
-
-from soldr import _env
+import pytest
+from conftest import fake_tool_transport, load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -28,7 +27,9 @@ def _assert_isolated(env: dict[str, str]) -> None:
     assert env == {"PATH": "/tools"}
 
 
-def test_gnu_proof_uses_checkout_owned_wrapper_and_daemon() -> None:
+def test_gnu_proof_uses_checkout_owned_wrapper_and_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = load_script_module(
         SCRIPTS / "gnu_linux_toolchain_e2e.py", "gnu_linux_toolchain_e2e_env"
     )
@@ -38,16 +39,16 @@ def test_gnu_proof_uses_checkout_owned_wrapper_and_daemon() -> None:
     assert source["SOLDR_BROKER_SERVICE"] == "old-route"
     env: dict[str, str] = {}
     _fill_outer_env(env)
-    with mock.patch.object(module.subprocess, "run") as run:
-        module.stop_soldr_broker("soldr", env)
+    run = mock.Mock(return_value=None)
+    fake_tool_transport(monkeypatch, "soldr", run)
+    module.stop_soldr_broker("soldr", env)
     # Routes are path-derived (soldr#2479); the checkout-built binary's
     # broker is the isolated one, so no program name is passed.
-    run.assert_called_once_with(
-        ["soldr", "broker", "stop"],
-        env=_env.child_env(env),
-        timeout=20,
-        check=False,
-    )
+    run.assert_called_once()
+    plan = run.call_args.args[0]
+    assert plan.argv == ("soldr", "broker", "stop")
+    assert plan.policy.base_env == env
+    assert plan.policy.deadline_secs == 20
 
 
 def test_gnu_proof_ignores_the_runners_toolchain_lower() -> None:
@@ -148,7 +149,9 @@ def test_source_wheel_shim_smoke_isolates_zccache_cache_dir(tmp_path: Path) -> N
     assert "SOLDR_MANAGED_ZCCACHE_CACHE_DIR" not in env
 
 
-def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:
+def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = load_script_module(
         SCRIPTS / "pep517_daemon_smoke.py", "pep517_daemon_smoke_env"
     )
@@ -160,14 +163,14 @@ def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:
     assert source["SOLDR_BROKER_SERVICE"] == "old-route"
     env: dict[str, str] = {}
     _fill_outer_env(env)
-    with mock.patch.object(module.subprocess, "run") as run:
-        module.stop_soldr_broker(Path("soldr"), env)
-    run.assert_called_once_with(
-        ["soldr", "broker", "stop"],
-        env=_env.child_env(env),
-        timeout=20,
-        check=False,
-    )
+    run = mock.Mock(return_value=None)
+    fake_tool_transport(monkeypatch, "soldr", run)
+    module.stop_soldr_broker(Path("soldr"), env)
+    run.assert_called_once()
+    plan = run.call_args.args[0]
+    assert plan.argv == ("soldr", "broker", "stop")
+    assert plan.policy.base_env == env
+    assert plan.policy.deadline_secs == 20
 
 
 def test_pep517_smoke_preserves_root_daemon_spawn_log() -> None:
@@ -212,7 +215,9 @@ def test_source_wheel_smoke_uses_the_wheel_under_test_as_backend() -> None:
     assert source.index('"--no-build-isolation"') < source.index('"--no-cache-dir"')
 
 
-def test_temporary_root_teardown_stops_the_daemon_before_the_broker() -> None:
+def test_temporary_root_teardown_stops_the_daemon_before_the_broker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The rmtree race is the daemon's, not the broker's (soldr#2521 B2).
 
     `broker stop` reports `daemon routes retained` by design — the broker is
@@ -230,15 +235,16 @@ def test_temporary_root_teardown_stops_the_daemon_before_the_broker() -> None:
     )
     env: dict[str, str] = {}
     _fill_outer_env(env)
-    with mock.patch.object(module.subprocess, "run") as run:
-        module.stop_soldr_root("soldr", env)
+    run = mock.Mock(return_value=None)
+    fake_tool_transport(monkeypatch, "soldr", run)
+    module.stop_soldr_root("soldr", env)
 
-    verbs = [call.args[0][1:] for call in run.call_args_list]
+    verbs = [list(call.args[0].argv[1:]) for call in run.call_args_list]
     assert verbs == [["daemon", "stop"], ["broker", "stop"]], verbs
     for call in run.call_args_list:
-        assert call.kwargs["env"] == env
-        assert call.kwargs["env"] is not env
-        assert call.kwargs["check"] is False
+        assert call.args[0].policy.base_env == env
+        assert call.args[0].policy.base_env is not env
+        assert call.args[0].policy.deadline_secs > 0
 
 
 def test_temporary_root_cleanup_never_fails_the_lane() -> None:

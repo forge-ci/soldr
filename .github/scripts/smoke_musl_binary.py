@@ -15,29 +15,42 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
-import subprocess
+import shlex
 import sys
 from enum import Enum
 from pathlib import Path
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (
     Path(__file__).resolve().parent,
-    Path(__file__).resolve().parents[2] / "src",
+    _REPO_ROOT / "src",
+    _REPO_ROOT / "ci",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrOptions,
+    SoldrCliRequest,
+    SoldrVersionJsonRequest,
+    SoldrVersionRequest,
+    StdioMode,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     normalized_release_version,
     version_json_status,
 )
 
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
-)
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
 
 
 class MuslBinarySmokeError(RuntimeError):
@@ -92,26 +105,25 @@ def version_json_problem(output: str, expected: str) -> str | None:
     return None
 
 
-def run_cli(command: list[str], *, capture: bool) -> str:
+def _run_soldr_probe(path: Path, request: SoldrCliRequest) -> str:
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(path)))
+    argv = client.manifest.render(request).argv
     try:
-        completed = run_captured(
-            command, check=True, capture_output=capture, text=capture
-        )
-    except subprocess.CalledProcessError as error:
-        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
-        stdout = error.stdout.strip() if isinstance(error.stdout, str) else ""
-        diagnostic = stderr or stdout or str(error)
+        completed = asyncio.run(client.execute(request, check=True))
+    except AsyncSoldrError as error:
         raise MuslBinarySmokeError(
-            f"musl binary CLI probe failed ({' '.join(command)}):\n{diagnostic}"
+            f"musl binary CLI probe failed ({shlex.join(argv)}):\n{error.detail}"
         ) from error
-    return completed.stdout if capture else ""
+    return completed.stdout
 
 
 def print_file_metadata(path: Path) -> None:
     """Print file(1) diagnostics without making that optional tool a prerequisite."""
     try:
-        subprocess.run(["file", str(path)], check=False)
-    except OSError as error:
+        asyncio.run(
+            _make_binary_host_client().file_metadata(path, stdio_mode=StdioMode.INHERIT)
+        )
+    except (AsyncBinaryHostError, OSError) as error:
         print(f"musl binary smoke: could not run file(1): {error}", file=sys.stderr)
 
 
@@ -120,13 +132,13 @@ def smoke_binary(*, target: str, binary: str, expected: str, target_dir: Path) -
     if not path.is_file() or not os.access(path, os.X_OK):
         raise MuslBinarySmokeError(f"missing executable release binary: {path}")
     print_file_metadata(path)
-    version_output = run_cli([str(path), "--version"], capture=True)
+    version_output = _run_soldr_probe(path, SoldrVersionRequest())
     problem = version_problem(version_output)
     if problem:
         raise MuslBinarySmokeError(problem)
     print(f"musl smoke test — soldr --version output: {version_output.strip()}")
 
-    json_output = run_cli([str(path), "version", "--json"], capture=True)
+    json_output = _run_soldr_probe(path, SoldrVersionJsonRequest())
     problem = version_json_problem(json_output, expected)
     if problem:
         raise MuslBinarySmokeError(problem)

@@ -6,25 +6,29 @@ use crate::late_pass::{path_ends_with, ExprCtx};
 crate::declare_lint! {
     /// ### What it does
     ///
-    /// Rejects raw `std::process::Command::new` calls in production code across
-    /// all 11 non-platform workspace crates (`soldr-cli`, `soldr-cli-build`,
-    /// `soldr-cli-diagnostics`, `soldr-cli-remote`, `soldr-fetch`, `soldr-core`,
-    /// `soldr-cache`, `soldr-daemon`, `soldr-agent`, `soldr-nextest-wrapper`,
-    /// and `soldr-ui`) outside the registered `ManagedCommand` owner and
-    /// drained legacy migration allowlist (soldr#5133, soldr#5662, soldr#5722).
+    /// Rejects raw `std::process::Command::new` and `tokio::process::Command::new`
+    /// calls in production code across all 11 non-platform workspace crates
+    /// (`soldr-cli`, `soldr-cli-build`, `soldr-cli-diagnostics`,
+    /// `soldr-cli-remote`, `soldr-fetch`, `soldr-core`, `soldr-cache`,
+    /// `soldr-daemon`, `soldr-agent`, `soldr-nextest-wrapper`, and `soldr-ui`),
+    /// workspace `build.rs` scripts, and non-test `dylints/` sources outside the
+    /// registered `ManagedCommand` owner and drained legacy migration allowlist
+    /// (soldr#5133, soldr#5662, soldr#5718, soldr#5722).
     ///
     /// ### Why is this bad?
     ///
     /// Raw `Command::new` silently inherits `SOLDR_PORCELAIN`, `RUSTC_WRAPPER` +
     /// `SOLDR_EFFECTIVE_RUSTC_WRAPPER*`, `SOLDR_CACHE_LIFECYCLE`, `MAKEFLAGS`,
-    /// and skips Windows console-window suppression.
+    /// skips Windows console-window suppression, and bypasses typed tool manifests.
     ///
     /// ### Known good pattern
     ///
-    /// Use `soldr_core::core::ManagedCommand::new(program, ChildEnvPolicy::...)`.
+    /// Route subprocess execution through a typed `ToolManifest` /
+    /// `PlatformManifest` client (or an explicit `PassthroughCommand` for
+    /// reviewed dynamic binaries) instead of constructing raw `Command::new`.
     pub BAN_RAW_COMMAND_NEW,
     Deny,
-    "require ManagedCommand::new(program, ChildEnvPolicy::...) instead of raw std::process::Command::new"
+    "route subprocesses through a typed ToolManifest / PlatformManifest (or PassthroughCommand) instead of raw std::process::Command::new"
 }
 
 const BANNED_COMMAND_NEWS: &[&[&str]] = &[
@@ -61,12 +65,34 @@ fn emit(cx: &LateContext<'_>, span: rustc_span::Span) {
         Some(span),
         DiagDecorator(|diag| {
             diag.primary_message(
-                "raw `std::process::Command::new` bypasses child env policy; use \
-                 `soldr_core::core::ManagedCommand::new(program, ChildEnvPolicy::...)` \
-                 (soldr#5133)",
+                "raw `std::process::Command::new` bypasses child env policy and typed manifests; \
+                 use a typed `ToolManifest` / `PlatformManifest` client (or reviewed \
+                 `PassthroughCommand` for dynamic binaries) instead (soldr#5133, soldr#5718)",
             );
         }),
     );
+}
+
+const TARGET_CRATE_ROOTS: &[&str] = &[
+    "crates/soldr-cli",
+    "crates/soldr-cli-build",
+    "crates/soldr-cli-diagnostics",
+    "crates/soldr-fetch",
+    "crates/soldr-core",
+    "crates/soldr-cache",
+    "crates/soldr-cli-remote",
+    "crates/soldr-daemon",
+    "crates/soldr-agent",
+    "crates/soldr-nextest-wrapper",
+    "crates/soldr-ui",
+];
+
+fn matches_prefix(normalized: &str, prefix: &str) -> bool {
+    normalized.starts_with(prefix) || normalized.contains(&format!("/{prefix}"))
+}
+
+fn matches_exact_or_suffix(normalized: &str, suffix: &str) -> bool {
+    normalized == suffix || normalized.ends_with(&format!("/{suffix}"))
 }
 
 fn filename_is_in_scope(normalized: &str) -> bool {
@@ -76,25 +102,14 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     }
     if REGISTERED_COMMAND_OWNERS
         .iter()
-        .any(|owner| normalized == *owner || normalized.ends_with(&format!("/{owner}")))
+        .any(|owner| matches_exact_or_suffix(normalized, owner))
     {
         return false;
     }
-    let in_target_crate = [
-        "crates/soldr-cli/src/",
-        "crates/soldr-cli-build/src/",
-        "crates/soldr-cli-diagnostics/src/",
-        "crates/soldr-fetch/src/",
-        "crates/soldr-core/src/",
-        "crates/soldr-cache/src/",
-        "crates/soldr-cli-remote/src/",
-        "crates/soldr-daemon/src/",
-        "crates/soldr-agent/src/",
-        "crates/soldr-nextest-wrapper/src/",
-        "crates/soldr-ui/src/",
-    ]
-    .iter()
-    .any(|prefix| normalized.starts_with(prefix) || normalized.contains(&format!("/{prefix}")));
+    let in_target_crate = TARGET_CRATE_ROOTS.iter().any(|root| {
+        matches_prefix(normalized, &format!("{root}/src/"))
+            || matches_exact_or_suffix(normalized, &format!("{root}/build.rs"))
+    }) || matches_prefix(normalized, "dylints/");
     if !in_target_crate {
         return false;
     }
@@ -106,7 +121,7 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     }
     !UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST
         .iter()
-        .any(|allowed| normalized == *allowed || normalized.ends_with(&format!("/{allowed}")))
+        .any(|allowed| matches_exact_or_suffix(normalized, allowed))
 }
 
 #[test]
@@ -236,10 +251,13 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
 fn scope_covers_all_workspace_production_crates_except_registered_owners() {
     for covered in [
         "crates/soldr-cli/src/wrapper.rs",
+        "crates/soldr-cli/build.rs",
         "crates/soldr-cli-build/src/msvc_host.rs",
         "crates/soldr-cli-diagnostics/src/lib.rs",
         "crates/soldr-fetch/src/fetch/mod.rs",
+        "crates/soldr-fetch/build.rs",
         "crates/soldr-core/src/self_relocate.rs",
+        "crates/soldr-core/build.rs",
         "crates/soldr-cache/src/cache_lib/save.rs",
         "crates/soldr-cli-remote/src/attest_snapshot.rs",
         "crates/soldr-daemon/src/daemon/breach_forensics.rs",
@@ -248,6 +266,7 @@ fn scope_covers_all_workspace_production_crates_except_registered_owners() {
         "crates/soldr-nextest-wrapper/src/dump.rs",
         "crates/soldr-nextest-wrapper/src/memory.rs",
         "crates/soldr-ui/src/process.rs",
+        "dylints/soldr_dylints/src/late_pass.rs",
     ] {
         assert!(
             filename_is_in_scope(covered),
@@ -263,13 +282,21 @@ fn scope_covers_all_workspace_production_crates_except_registered_owners() {
         "platform owner crate must remain exempted"
     );
     assert!(
+        !filename_is_in_scope("crates/soldr-platform/build.rs"),
+        "platform build.rs must remain exempted"
+    );
+    assert!(
+        !filename_is_in_scope("crates/soldr-cli/tests/fixtures/windows-msvc-default/build.rs"),
+        "test fixture build.rs must remain exempted"
+    );
+    assert!(
         !filename_is_in_scope("crates/soldr-core/src/core/tool_output_tests.rs"),
         "test files must remain exempted"
     );
 }
 
 #[cfg(test)]
-fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
+pub(crate) fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
     let mut in_workspace = false;
     let mut in_members = false;
     let mut members = Vec::new();
@@ -352,8 +379,14 @@ fn workspace_cargo_toml_covers_every_non_platform_member() {
         assert!(
             filename_is_in_scope(&probe_file),
             "non-platform workspace member `{member}` is NOT covered by BAN_RAW_COMMAND_NEW \
-             (`filename_is_in_scope({probe_file:?}) == false`); add `{member}/src/` to \
-             in_target_crate in dylints/soldr_dylints/src/ban_raw_command_new.rs (soldr#5722)"
+             (`filename_is_in_scope({probe_file:?}) == false`); add `{member}` to \
+             TARGET_CRATE_ROOTS in dylints/soldr_dylints/src/ban_raw_command_new.rs (soldr#5718, soldr#5722)"
+        );
+        let build_script = format!("{member}/build.rs");
+        assert!(
+            filename_is_in_scope(&build_script),
+            "non-platform workspace member build script `{build_script}` is NOT covered by \
+             BAN_RAW_COMMAND_NEW (soldr#5718)"
         );
     }
 }

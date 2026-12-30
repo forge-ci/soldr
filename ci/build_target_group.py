@@ -23,15 +23,27 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
+    SoldrBuildRequest,
+    StdioMode,
+    parse_soldr_build_options,
+)
+
 CANONICAL_TARGETS = REPO_ROOT / "ci" / "canonical-targets.json"
 
 # Group name -> ordered canonical aliases. Aliases must exist in
@@ -89,8 +101,16 @@ def resolve_group(
     return tuple(plan)
 
 
+def _build_request(alias: str, passthrough: list[str]) -> SoldrBuildRequest:
+    return SoldrBuildRequest(
+        release=True,
+        target=alias,
+        extra_options=parse_soldr_build_options(passthrough),
+    )
+
+
 def build_command(alias: str, passthrough: list[str]) -> list[str]:
-    return ["soldr", "build", "--release", "--target", alias, *passthrough]
+    return list(AsyncSoldrManifest().render(_build_request(alias, passthrough)).argv)
 
 
 class _TargetOs(Enum):
@@ -166,9 +186,14 @@ def run_target(
     out_dir: Path,
     passthrough: list[str],
 ) -> bool:
-    cmd = build_command(alias, passthrough)
+    req = _build_request(alias, passthrough)
+    cmd = list(AsyncSoldrManifest().render(req).argv)
     print(f"==> {' '.join(cmd)}", flush=True)
-    result = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    result = asyncio.run(
+        AsyncSoldrClient(AsyncSoldrOptions(cwd=REPO_ROOT)).build(
+            req, cwd=REPO_ROOT, stdio_mode=StdioMode.INHERIT, check=False
+        )
+    )
     if result.returncode != 0:
         print(f"error: {alias} build exited {result.returncode}", file=sys.stderr)
         return False

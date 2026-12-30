@@ -471,6 +471,32 @@ fn nextest_execution_and_dylint_ui_really_start_before_either_branch_can_finish(
     assert!(directory.path().join("dylint-started").is_file());
 }
 
+// A marker written by the failing child would still race the supervisor's
+// peer-first poll. Release the sibling only once the supervisor observed exit.
+struct OutcomeSpawner<'a>(ScriptSpawner<'a>);
+
+impl StageSpawner for OutcomeSpawner<'_> {
+    fn spawn_stage(&self, stage: &Stage) -> Result<Child, SoldrError> {
+        self.0.spawn_stage(stage)
+    }
+
+    fn record_stage_outcome(&self, _name: &str, _duration_ms: u64, code: i32) {
+        std::fs::write(self.0.directory.join(format!("exit-{code}")), []).unwrap();
+    }
+}
+
+fn after_failure(code: i32, script: &str) -> String {
+    format!(
+        r#"i=0
+        while [ ! -f "$FIXTURE_DIR/exit-{code}" ]; do
+            [ "$i" -lt 150 ] || exit 75
+            i=$((i + 1))
+            sleep 0.02
+        done
+        {script}"#
+    )
+}
+
 #[test]
 fn nextest_failure_lets_the_dylint_branch_finish_and_reports_it() {
     // soldr#3100: a red Nextest run no longer cancels the Dylint branch; the
@@ -485,17 +511,17 @@ fn nextest_failure_lets_the_dylint_branch_finish_and_reports_it() {
         ("nextest".into(), "exit 73".into()),
         (
             "dylint-test-one".into(),
-            "sleep 0.3; touch \"$FIXTURE_DIR/dylint-one-done\"".into(),
+            after_failure(73, r#"touch "$FIXTURE_DIR/dylint-one-done""#),
         ),
         (
             "dylint-test-two".into(),
             "touch \"$FIXTURE_DIR/dylint-two-done\"".into(),
         ),
     ]);
-    let spawner = ScriptSpawner {
+    let spawner = OutcomeSpawner(ScriptSpawner {
         directory: directory.path(),
         scripts,
-    };
+    });
     let code = supervise_parallel_stage_and_dylint(
         &spawner,
         &nextest,
@@ -521,7 +547,7 @@ fn dylint_failure_stops_its_branch_but_lets_nextest_finish() {
     let scripts = BTreeMap::from([
         (
             "nextest".into(),
-            "sleep 0.5; touch \"$FIXTURE_DIR/nextest-done\"".into(),
+            after_failure(74, r#"touch "$FIXTURE_DIR/nextest-done""#),
         ),
         ("dylint-test-one".into(), "exit 74".into()),
         (
@@ -529,10 +555,10 @@ fn dylint_failure_stops_its_branch_but_lets_nextest_finish() {
             "touch \"$FIXTURE_DIR/should-not-start\"".into(),
         ),
     ]);
-    let spawner = ScriptSpawner {
+    let spawner = OutcomeSpawner(ScriptSpawner {
         directory: directory.path(),
         scripts,
-    };
+    });
     let code = supervise_parallel_stage_and_dylint(
         &spawner,
         &nextest,
@@ -550,26 +576,30 @@ fn the_first_failure_wins_when_both_branches_fail() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one")];
-    let scripts = BTreeMap::from([
-        ("nextest".into(), "sleep 0.4; exit 73".into()),
-        ("dylint-test-one".into(), "exit 74".into()),
-    ]);
-    let spawner = ScriptSpawner {
-        directory: directory.path(),
-        scripts,
-    };
-    let code = supervise_parallel_stage_and_dylint(
-        &spawner,
-        &nextest,
-        fixture_branch(&ui_tests),
-        &NoopVerifier,
-    )
-    .expect("both failed");
-    assert_eq!(code, 74);
+    for (first, peer, lint) in [
+        (74, after_failure(74, "exit 73"), "exit 74".into()),
+        (73, "exit 73".into(), after_failure(73, "exit 74")),
+    ] {
+        let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
+        let spawner = OutcomeSpawner(ScriptSpawner {
+            directory: directory.path(),
+            scripts: BTreeMap::from([("nextest".into(), peer), ("dylint-test-one".into(), lint)]),
+        });
+        let code = supervise_parallel_stage_and_dylint(
+            &spawner,
+            &nextest,
+            fixture_branch(&ui_tests),
+            &NoopVerifier,
+        )
+        .expect("both failed");
+        assert_eq!(code, first, "the first observed failure must win");
+        assert!(directory.path().join("exit-73").is_file());
+        assert!(directory.path().join("exit-74").is_file());
+    }
 }
+
 #[test]
 fn branch_join_waits_for_both_terminal_stages() {
     if !posix_fixture_available() {

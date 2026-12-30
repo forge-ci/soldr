@@ -16,6 +16,7 @@ the branch diff (or working tree) touches `crates/**/tests/**` or
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
 import tempfile
@@ -30,9 +31,9 @@ for _p in (_ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGitClient,
+    AsyncGitError,
     DiffHead,
-    GitClient,
-    GitError,
     Revision,
 )
 
@@ -77,7 +78,7 @@ class PreflightOutcome:
     output: str
 
 
-def changed_paths(
+async def changed_paths_async(
     root: Path,
     base: str,
     remote: str,
@@ -95,22 +96,31 @@ def changed_paths(
             if len(line) > 3:
                 paths.append(line[3:].strip())
         return tuple(sorted(set(paths)))
-    client = GitClient(root)
+    client = AsyncGitClient(root)
     try:
-        diff_items = client.diff_paths(
+        diff_items = await client.diff_paths(
             Revision(base_ref),
             DiffHead(),
             triple_dot=True,
             nul_terminated=True,
             no_renames=False,
         )
-    except (GitError, ValueError):
+    except (AsyncGitError, ValueError):
         return None
     try:
-        status_items = client.status_porcelain_paths()
-    except GitError:
+        status_items = await client.status_porcelain_paths()
+    except AsyncGitError:
         status_items = ()
     return tuple(sorted(set(diff_items) | set(status_items)))
+
+
+def changed_paths(
+    root: Path,
+    base: str,
+    remote: str,
+    git: Callable[..., str | None] | None = None,
+) -> tuple[str, ...] | None:
+    return asyncio.run(changed_paths_async(root, base, remote, git=git))
 
 
 # stringly: edge

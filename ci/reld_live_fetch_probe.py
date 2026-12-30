@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import pathlib
@@ -30,9 +31,26 @@ from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrErrorKind,
+    AsyncSoldrOptions,
+    OutputStream,
+    SoldrCargoBuild,
+    SoldrCargoRequest,
+    TerminationReason,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
+    EnvKey,
+    EnvMap,
+)
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -135,6 +153,49 @@ def _decode_stream(data: bytes | str | None) -> str:
     return data
 
 
+async def _stream_probe_build(
+    client: AsyncSoldrClient,
+    req: SoldrCargoRequest,
+    cmd: list[str],
+    project: pathlib.Path,
+    child_env: EnvMap,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    stream = await client.spawn_stream(req, cwd=project, env=_env.child_env(child_env))
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    async with stream:
+        async for chunk in stream:
+            if chunk.stream is OutputStream.STDOUT:
+                stdout_buf.extend(chunk.data)
+            else:
+                stderr_buf.extend(chunk.data)
+                sys.stderr.write(chunk.data.decode("utf-8", errors="replace"))
+                sys.stderr.flush()
+        outcome = await stream.finish()
+    if outcome.reason is TerminationReason.TIMED_OUT:
+        raise subprocess.TimeoutExpired(
+            cmd=cmd,
+            timeout=timeout,
+            output=bytes(stdout_buf),
+            stderr=bytes(stderr_buf),
+        )
+    if outcome.reason is TerminationReason.SPAWN_FAILED:
+        raise AsyncSoldrError(
+            AsyncSoldrErrorKind.UNAVAILABLE
+            if outcome.missing_executable
+            else AsyncSoldrErrorKind.EXIT_ERROR,
+            "cargo-build",
+            outcome.spawn_error or "failed to spawn soldr",
+        )
+    return subprocess.CompletedProcess(
+        args=cmd,
+        returncode=outcome.returncode if outcome.returncode is not None else 1,
+        stdout=bytes(stdout_buf).decode("utf-8", errors="replace"),
+        stderr=bytes(stderr_buf).decode("utf-8", errors="replace"),
+    )
+
+
 def run_probe_build(
     soldr_bin: pathlib.Path,
     project: pathlib.Path,
@@ -145,19 +206,19 @@ def run_probe_build(
 ) -> subprocess.CompletedProcess[str]:
     """Run the scratch `SOLDR_LINKER=reld` build with live stderr streaming.
 
-    stderr is inherited (not buffered) so Windows/macOS/Linux CI logs receive
-    real-time progress even before a timeout fires (soldr#5669 F2-09). stdout
-    is file-captured so Cargo's JSON artifact messages remain parseable.
+    stderr is echoed live so CI logs receive real-time progress even before a
+    timeout fires (soldr#5669 F2-09). stdout is captured so Cargo's JSON
+    artifact messages remain parseable.
     """
-    cmd = [
-        str(soldr_bin),
-        "cargo",
-        "build",
-        "--message-format=json-render-diagnostics",
-    ]
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin), cwd=project))
+    req = SoldrCargoRequest(
+        SoldrCargoBuild(message_format="json-render-diagnostics"),
+        deadline_secs=timeout,
+    )
+    cmd = list(client.manifest.render(req).argv)
     # reld's own evidence that it performed the link: the route line on
     # stderr and a JSONL record per successful invocation.
-    env = _env.child_env(
+    child_env = _env.child_env(
         values={
             EnvKey.SOLDR_LINKER: "reld",
             EnvKey.RELD_LOG_ENGINE: "1",
@@ -166,15 +227,8 @@ def run_probe_build(
         remove=[EnvKey.SOLDR_RELD_BIN],
     )
     try:
-        return run_captured(
-            cmd,
-            cwd=project,
-            env=env,
-            capture_stdout=True,
-            capture_stderr=False,
-            text=True,
-            timeout=timeout,
-            check=False,
+        return asyncio.run(
+            _stream_probe_build(client, req, cmd, project, child_env, timeout)
         )
     except subprocess.TimeoutExpired as exc:
         partial_stdout = _decode_stream(exc.output)

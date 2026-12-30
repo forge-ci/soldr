@@ -4,14 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import shutil
 import struct
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    SoldrBuildRequest,
+    StdioMode,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -52,9 +62,13 @@ def main() -> int:
             parser.error(f"--soldr command not found on PATH: {args.soldr}")
     else:
         soldr = str(soldr_arg.resolve())
-    command = [str(soldr), "build", "--target", args.target]
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr), cwd=fixture))
+    req = SoldrBuildRequest(target=args.target)
+    command = list(client.manifest.render(req).argv)
     print(f"$ {' '.join(command)}  (cwd={fixture})", flush=True)
-    result = subprocess.run(command, cwd=fixture, check=False)
+    result = asyncio.run(
+        client.build(req, cwd=fixture, stdio_mode=StdioMode.INHERIT, check=False)
+    )
     if result.returncode:
         return result.returncode or 1
 

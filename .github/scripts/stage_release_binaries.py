@@ -54,6 +54,7 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import os
 import platform
@@ -63,22 +64,33 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (
     Path(__file__).resolve().parent,
-    Path(__file__).resolve().parents[2] / "src",
+    _REPO_ROOT / "src",
+    _REPO_ROOT / "ci",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncBinaryHostClient,
+    AsyncBinaryHostError,
+    ObjcopyToolPath,
+    StripMode,
+    StripToolPath,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     binary_suffix,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
+
+
+def _make_binary_host_client() -> AsyncBinaryHostClient:
+    return AsyncBinaryHostClient()
+
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
 # import: this script lives in `.github/scripts/` and `check_linked_libs.py`
@@ -340,14 +352,22 @@ def select_binutils(target: str) -> Binutils:
     )
 
 
-def run_tool(args: list[str]) -> None:
-    """Run one objcopy/strip step, folding output into a StagingError."""
-    completed = run_captured(args, capture_output=True, text=True, check=False)
-    if completed.returncode != 0:
-        raise StagingError(
-            f"{' '.join(args)} failed (exit {completed.returncode}):\n"
-            f"{completed.stdout}{completed.stderr}"
-        )
+async def _strip_elf_binary_with_debuglink_async(
+    client: AsyncBinaryHostClient,
+    binary: Path,
+    debug_dest: Path,
+    *,
+    objcopy: str,
+    strip_tool: str,
+) -> None:
+    objcopy_tool = ObjcopyToolPath(objcopy)
+    strip_bin = StripToolPath(strip_tool)
+    try:
+        await client.objcopy_only_keep_debug(objcopy_tool, binary, debug_dest)
+        await client.strip_binary(strip_bin, binary, StripMode.STRIP_DEBUG)
+        await client.objcopy_add_gnu_debuglink(objcopy_tool, binary, debug_dest)
+    except AsyncBinaryHostError as exc:
+        raise StagingError(str(exc)) from exc
 
 
 def strip_elf_binary_with_debuglink(
@@ -374,9 +394,15 @@ def strip_elf_binary_with_debuglink(
          its contents) so a debugger/symbolizer that has both files locates
          one from the other without needing the build-id path at all.
     """
-    run_tool([objcopy, "--only-keep-debug", str(binary), str(debug_dest)])
-    run_tool([strip_tool, "--strip-debug", str(binary)])
-    run_tool([objcopy, f"--add-gnu-debuglink={debug_dest}", str(binary)])
+    asyncio.run(
+        _strip_elf_binary_with_debuglink_async(
+            _make_binary_host_client(),
+            binary,
+            debug_dest,
+            objcopy=objcopy,
+            strip_tool=strip_tool,
+        )
+    )
 
 
 def verify_no_disallowed_dynamic_libs(paths: list[Path]) -> None:
@@ -571,7 +597,16 @@ def stage_debug_symbols(  # noqa: C901
             binary = package_dir / "soldr"
             daemon = package_dir / "soldr-daemon"
             if binary.is_file():
-                run_tool([tool("darwin_strip"), "-x", str(binary)])
+                try:
+                    asyncio.run(
+                        _make_binary_host_client().strip_binary(
+                            StripToolPath(tool("darwin_strip")),
+                            binary,
+                            StripMode.LOCAL_SYMBOLS,
+                        )
+                    )
+                except AsyncBinaryHostError as exc:
+                    raise StagingError(str(exc)) from exc
                 if daemon.is_file() and not files_equal(binary, daemon):
                     copy_or_link(binary, daemon)
                     mark_executable(daemon)

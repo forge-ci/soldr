@@ -33,9 +33,40 @@ import argparse
 import ast
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path, PurePosixPath
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))  # pyright: ignore[reportSysPathMutation]
+
+from _async_tool_classifier import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CI_ONLY_TOOLS,
+    CI_SCRIPTS_PREFIXES,
+    LocalArgvBinding,
+    RawToolKind,
+    ScopeBindings,
+    classify_argv_expr,
+    classify_program_expr,
+    classify_program_literal,
+    dotted_name,
+    has_docker_cli_switch_flag,
+    iter_scope_nodes,
+    lookup_binding,
+    unwrap_sequence_cast,
+)
+
+_LocalArgvBinding = LocalArgvBinding
+_ScopeBindings = ScopeBindings
+_classify_argv_expr = classify_argv_expr
+_classify_program_expr = classify_program_expr
+_classify_program_literal = classify_program_literal
+_dotted_name = dotted_name
+_has_docker_cli_switch_flag = has_docker_cli_switch_flag
+_iter_scope_nodes = iter_scope_nodes
+_lookup_binding = lookup_binding
+_unwrap_sequence_cast = unwrap_sequence_cast
 
 ROOT = Path(__file__).resolve().parents[2]
 ASYNC_TRANSPORT_OWNER = "src/soldr/_async_process.py"
@@ -83,12 +114,22 @@ _SEALED_FORBIDDEN_ATTR_TAILS: frozenset[str] = frozenset(
     }
 )
 
-# Bidirectional zero-slack baselines for raw `git`, `gh`, and `docker`
-# subprocess calls outside `ci/_tools/*_manifest.py`. Pinned at 0/0
-# (soldr#5659, soldr#5717).
+# Bidirectional zero-slack baselines for raw `git`, `gh`, `docker`,
+# `archive` (`tar`/`zstd`), `binutils` (`readelf`/`ldd`/`otool`/`file`/
+# `objcopy`/`strip`), and `host-ops` (`du`/`sudo`) subprocess calls outside
+# `ci/_tools/*_manifest.py`. Pinned at 0/0 (soldr#5659, soldr#5717, soldr#5721).
 RAW_GIT_BASELINE: dict[str, int] = {}
 RAW_GH_BASELINE: dict[str, int] = {}
 RAW_DOCKER_BASELINE: dict[str, int] = {}
+RAW_ARCHIVE_BASELINE: dict[str, int] = {}
+RAW_BINUTILS_BASELINE: dict[str, int] = {}
+RAW_HOST_OPS_BASELINE: dict[str, int] = {}
+RAW_SOLDR_BASELINE: dict[str, int] = {}
+RAW_UV_BASELINE: dict[str, int] = {}
+RAW_PROOFT_BASELINE: dict[str, int] = {}
+RAW_AZ_BASELINE: dict[str, int] = {}
+RAW_JSIGN_BASELINE: dict[str, int] = {}
+RAW_MATURIN_BASELINE: dict[str, int] = {}
 
 _FORBIDDEN_SYNC_CALLS: frozenset[str] = frozenset(
     {
@@ -129,15 +170,22 @@ _SUBPROCESS_ARGV_CALLEES: frozenset[str] = frozenset(
         "run_streaming",
         "checked_output",
         "execute_async",
+        "execute_pipeline_async",
+        "count_stdout_bytes_async",
         "AsyncCommandStream.spawn",
         "runner",
         "_run",
         "_run_to_file",
         "_run_small",
+        "_run_measured",
         "_call",
         "_checked",
         "run_cmd",
+        "run_cli",
+        "run_json",
         "run_command",
+        "run_tool",
+        "proc.run_captured",
     }
 )
 
@@ -148,6 +196,8 @@ _SUBPROCESS_ARGV_ATTR_TAILS: frozenset[str] = frozenset(
         "run_streaming",
         "checked_output",
         "execute_async",
+        "execute_pipeline_async",
+        "count_stdout_bytes_async",
     }
 )
 
@@ -158,29 +208,13 @@ _EXEC_VARARG_CALLEES: frozenset[str] = frozenset(
     }
 )
 
-_GIT_BINARIES: frozenset[str] = frozenset({"git", "git.exe"})
-_GH_BINARIES: frozenset[str] = frozenset({"gh", "gh.exe"})
-_DOCKER_BINARIES: frozenset[str] = frozenset(
-    {"docker", "docker.exe", "dockercli.exe", "podman", "podman.exe"}
-)
-_DOCKER_CLI_SWITCH_FLAGS: frozenset[str] = frozenset(
-    {"-switchlinuxengine", "-switchwindowsengine", "-switchdaemon"}
-)
 _ARGS_KW_NAMES: frozenset[str] = frozenset({"args", "argv", "cmd", "command"})
 _PYCACHE_DIRS: frozenset[str] = frozenset({"__pycache__"})
 
 
-class RawToolKind(Enum):
-    """Banned raw external CLI executable."""
-
-    GIT = "git"
-    GH = "gh"
-    DOCKER = "docker"
-
-
 @dataclass(frozen=True)
 class RawToolFinding:
-    """One detected raw ``git`` or ``gh`` subprocess call outside manifests."""
+    """One detected raw external CLI subprocess call outside manifests."""
 
     path: str
     line: int
@@ -196,27 +230,6 @@ class RatchetReport:
     stale: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class _LocalArgvBinding:
-    name: str
-    tool: RawToolKind
-
-
-@dataclass(frozen=True)
-class _ScopeBindings:
-    argv: tuple[_LocalArgvBinding, ...]
-    program: tuple[_LocalArgvBinding, ...]
-
-
-def _dotted_name(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _dotted_name(node.value)
-        return f"{parent}.{node.attr}" if parent else node.attr
-    return None
-
-
 def _has_decorator(node: ast.FunctionDef, names: frozenset[str]) -> bool:
     for dec in node.decorator_list:
         dotted = _dotted_name(dec)
@@ -225,59 +238,10 @@ def _has_decorator(node: ast.FunctionDef, names: frozenset[str]) -> bool:
     return False
 
 
-def _basename_lower(program: str) -> str:
-    return PurePosixPath(program.replace("\\", "/")).name.lower()
-
-
-def _classify_program_literal(node: ast.expr) -> RawToolKind | None:
-    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-        return None
-    base = _basename_lower(node.value)
-    if base in _GIT_BINARIES:
-        return RawToolKind.GIT
-    if base in _GH_BINARIES:
-        return RawToolKind.GH
-    if base in _DOCKER_BINARIES:
-        return RawToolKind.DOCKER
-    return None
-
-
-def _classify_program_expr(
-    node: ast.expr, program_bindings: tuple[_LocalArgvBinding, ...]
-) -> RawToolKind | None:
-    literal = _classify_program_literal(node)
-    if literal is not None:
-        return literal
-    if isinstance(node, ast.Name):
-        return _lookup_binding(program_bindings, node.id)
-    return None
-
-
-def _has_docker_cli_switch_flag(nodes: list[ast.expr]) -> bool:
-    for elt in nodes:
-        if (
-            isinstance(elt, ast.Constant)
-            and isinstance(elt.value, str)
-            and elt.value.lower() in _DOCKER_CLI_SWITCH_FLAGS
-        ):
-            return True
-    return False
-
-
-def _classify_argv_expr(
-    node: ast.expr, program_bindings: tuple[_LocalArgvBinding, ...] = ()
-) -> RawToolKind | None:
-    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-        hit = _classify_program_expr(node.elts[0], program_bindings)
-        if hit is not None:
-            return hit
-        if _has_docker_cli_switch_flag(node.elts[1:]):
-            return RawToolKind.DOCKER
-    return None
-
-
-def _is_argv_exec_callee(name: str) -> bool:
-    if name in _SUBPROCESS_ARGV_CALLEES:
+def _is_argv_exec_callee(
+    name: str, extra_callees: frozenset[str] = frozenset()
+) -> bool:
+    if name in _SUBPROCESS_ARGV_CALLEES or name in extra_callees:
         return True
     tail = name.rsplit(".", 1)[-1]
     return tail in _SUBPROCESS_ARGV_ATTR_TAILS
@@ -311,6 +275,7 @@ def _param_default_bindings(
 ) -> _ScopeBindings:
     argv_bindings: list[_LocalArgvBinding] = []
     program_bindings: list[_LocalArgvBinding] = list(base_program)
+    exec_callees: set[str] = set()
 
     pos_params = [*scope.args.posonlyargs, *scope.args.args]
     pos_defaults = scope.args.defaults
@@ -326,6 +291,10 @@ def _param_default_bindings(
             pairs.append(_ParamDefault(name=kw_param.arg, expr=kw_default))
 
     for item in pairs:
+        default_dotted = _dotted_name(item.expr)
+        if default_dotted is not None and _is_argv_exec_callee(default_dotted):
+            exec_callees.add(item.name)
+            continue
         prog = _classify_program_expr(item.expr, tuple(program_bindings))
         if prog is not None:
             program_bindings.append(_LocalArgvBinding(name=item.name, tool=prog))
@@ -333,7 +302,11 @@ def _param_default_bindings(
         argv_tool = _classify_argv_expr(item.expr, tuple(program_bindings))
         if argv_tool is not None:
             argv_bindings.append(_LocalArgvBinding(name=item.name, tool=argv_tool))
-    return _ScopeBindings(argv=tuple(argv_bindings), program=tuple(program_bindings))
+    return _ScopeBindings(
+        argv=tuple(argv_bindings),
+        program=tuple(program_bindings),
+        exec_callees=frozenset(exec_callees),
+    )
 
 
 def _classify_function_return_tool(
@@ -346,6 +319,10 @@ def _classify_function_return_tool(
             hit = _classify_argv_expr(sub.value, fn_bindings.program)
             if hit is not None:
                 return hit
+            if isinstance(sub.value, (ast.List, ast.Tuple)) and sub.value.elts:
+                nested = _classify_argv_expr(sub.value.elts[0], fn_bindings.program)
+                if nested is not None:
+                    return nested
             if isinstance(sub.value, ast.Name):
                 hit = _lookup_binding(fn_bindings.argv, sub.value.id)
                 if hit is not None:
@@ -372,6 +349,7 @@ def _classify_expr_with_bindings(
     *,
     allow_program_expr: bool,
 ) -> RawToolKind | None:
+    node = _unwrap_sequence_cast(node)
     if isinstance(node, ast.Starred):
         return _classify_expr_with_bindings(
             node.value,
@@ -398,6 +376,58 @@ def _classify_expr_with_bindings(
     return None
 
 
+@dataclass(frozen=True)
+class _AssignBinding:
+    name: str
+    value: ast.expr
+
+
+def _extract_assign_target_value(stmt: ast.AST) -> _AssignBinding | None:
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+    ):
+        return _AssignBinding(name=stmt.targets[0].id, value=stmt.value)
+    if (
+        isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and stmt.value is not None
+    ):
+        return _AssignBinding(name=stmt.target.id, value=stmt.value)
+    return None
+
+
+def _collect_loop_argv_bindings(
+    nodes: list[ast.AST],
+    argv_bindings: list[_LocalArgvBinding],
+    program_bindings: list[_LocalArgvBinding],
+    func_bindings: tuple[_LocalArgvBinding, ...],
+) -> None:
+    for sub in nodes:
+        if isinstance(sub, ast.For):
+            loop_target, loop_iter = sub.target, sub.iter
+        elif isinstance(sub, ast.comprehension):
+            loop_target, loop_iter = sub.target, sub.iter
+        else:
+            continue
+        if not isinstance(loop_target, ast.Name):
+            continue
+        iter_tool = _classify_expr_with_bindings(
+            loop_iter,
+            _ScopeBindings(tuple(argv_bindings), tuple(program_bindings)),
+            func_bindings,
+            allow_program_expr=False,
+        )
+        if iter_tool is None and isinstance(loop_iter, (ast.List, ast.Tuple)):
+            for elt in loop_iter.elts:
+                iter_tool = _classify_argv_expr(elt, tuple(program_bindings))
+                if iter_tool is not None:
+                    break
+        if iter_tool is not None:
+            argv_bindings.append(_LocalArgvBinding(name=loop_target.id, tool=iter_tool))
+
+
 def _scope_bindings(
     scope: ast.AST,
     *,
@@ -406,30 +436,24 @@ def _scope_bindings(
 ) -> _ScopeBindings:
     base_argv = list(inherited.argv) if inherited is not None else []
     base_program = list(inherited.program) if inherited is not None else []
+    base_exec: set[str] = (
+        set(inherited.exec_callees) if inherited is not None else set()
+    )
     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
         param_bound = _param_default_bindings(scope, tuple(base_program))
         argv_bindings = [*base_argv, *param_bound.argv]
         program_bindings = list(param_bound.program)
+        base_exec.update(param_bound.exec_callees)
     else:
         argv_bindings = base_argv
         program_bindings = base_program
 
-    body: list[ast.stmt] = getattr(scope, "body", [])
-    for stmt in body:
-        target_name: str | None = None
-        value: ast.expr | None = None
-        if (
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-        ):
-            target_name = stmt.targets[0].id
-            value = stmt.value
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            target_name = stmt.target.id
-            value = stmt.value
-        if target_name is None or value is None:
+    nodes = _iter_scope_nodes(scope)
+    for stmt in nodes:
+        pair = _extract_assign_target_value(stmt)
+        if pair is None:
             continue
+        target_name, value = pair.name, pair.value
         prog = _classify_program_expr(value, tuple(program_bindings))
         if prog is not None:
             program_bindings.append(_LocalArgvBinding(name=target_name, tool=prog))
@@ -441,16 +465,12 @@ def _scope_bindings(
                 tool = _lookup_binding(func_bindings, fn_name)
         if tool is not None:
             argv_bindings.append(_LocalArgvBinding(name=target_name, tool=tool))
-    return _ScopeBindings(argv=tuple(argv_bindings), program=tuple(program_bindings))
-
-
-def _lookup_binding(
-    bindings: tuple[_LocalArgvBinding, ...], name: str
-) -> RawToolKind | None:
-    for item in reversed(bindings):
-        if item.name == name:
-            return item.tool
-    return None
+    _collect_loop_argv_bindings(nodes, argv_bindings, program_bindings, func_bindings)
+    return _ScopeBindings(
+        argv=tuple(argv_bindings),
+        program=tuple(program_bindings),
+        exec_callees=frozenset(base_exec),
+    )
 
 
 def is_manifest_exempt_path(rel_path: str) -> bool:
@@ -488,7 +508,7 @@ def _scan_call_for_raw_tool(
         tool = _classify_program_expr(node.args[0], bindings.program)
         if tool is None and _has_docker_cli_switch_flag(node.args[1:]):
             tool = RawToolKind.DOCKER
-    elif _is_argv_exec_callee(callee):
+    elif _is_argv_exec_callee(callee, bindings.exec_callees):
         for idx, candidate in enumerate(_iter_argv_candidate_exprs(node)):
             is_primary = idx == 0 or any(
                 kw.arg in _ARGS_KW_NAMES and kw.value is candidate
@@ -506,11 +526,13 @@ def _scan_call_for_raw_tool(
             tool = RawToolKind.DOCKER
     if tool is None:
         return None
+    if tool in CI_ONLY_TOOLS and not rel_path.startswith(CI_SCRIPTS_PREFIXES):
+        return None
     return RawToolFinding(path=rel_path, line=node.lineno, tool=tool, callee=callee)
 
 
 def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
-    """AST-scan one Python file for raw ``git`` / ``gh`` / ``docker`` invocations."""
+    """AST-scan one Python file for raw banned CLI invocations."""
     if is_manifest_exempt_path(rel_path):
         return []
     try:
@@ -535,7 +557,7 @@ def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
             )
 
     for bound in scopes:
-        for node in ast.walk(bound.scope):
+        for node in _iter_scope_nodes(bound.scope):
             if isinstance(node, ast.Call):
                 hit = _scan_call_for_raw_tool(
                     rel_path, node, bound.bindings, func_bindings
@@ -548,8 +570,8 @@ def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
 
 
 def evaluate_raw_tool_ratchet(
-    actual: dict[str, int],
-    baseline: dict[str, int],
+    actual: Mapping[str, int],
+    baseline: Mapping[str, int],
     label: str,
 ) -> RatchetReport:
     """Bidirectional zero-slack ratchet comparing actual counts against baseline."""
@@ -602,40 +624,47 @@ def check_raw_git_gh_tree(
     git_baseline: dict[str, int] | None = None,
     gh_baseline: dict[str, int] | None = None,
     docker_baseline: dict[str, int] | None = None,
+    archive_baseline: dict[str, int] | None = None,
+    binutils_baseline: dict[str, int] | None = None,
+    host_ops_baseline: dict[str, int] | None = None,
+    soldr_baseline: dict[str, int] | None = None,
+    uv_baseline: dict[str, int] | None = None,
+    prooft_baseline: dict[str, int] | None = None,
+    az_baseline: dict[str, int] | None = None,
+    jsign_baseline: dict[str, int] | None = None,
+    maturin_baseline: dict[str, int] | None = None,
 ) -> list[str]:
-    """Enforce the bidirectional 0/0 raw ``git`` / ``gh`` / ``docker`` AST ban."""
-    active_git_base = RAW_GIT_BASELINE if git_baseline is None else git_baseline
-    active_gh_base = RAW_GH_BASELINE if gh_baseline is None else gh_baseline
-    active_docker_base = (
-        RAW_DOCKER_BASELINE if docker_baseline is None else docker_baseline
-    )
-
-    git_counts: Counter[str] = Counter()
-    gh_counts: Counter[str] = Counter()
-    docker_counts: Counter[str] = Counter()
+    """Enforce the bidirectional 0/0 raw tool AST bans (soldr#5659, #5717, #5727)."""
     findings: list[RawToolFinding] = []
-
     for path in production_python_files(root):
         rel = path.relative_to(root).as_posix()
         source = path.read_text(encoding="utf-8")
-        for item in scan_raw_git_gh_source(rel, source):
-            findings.append(item)
-            if item.tool is RawToolKind.GIT:
-                git_counts[rel] += 1
-            elif item.tool is RawToolKind.GH:
-                gh_counts[rel] += 1
-            else:
-                docker_counts[rel] += 1
+        findings.extend(scan_raw_git_gh_source(rel, source))
 
-    violations: list[str] = []
-    for label, counts, baseline in (
-        ("git", dict(git_counts), active_git_base),
-        ("gh", dict(gh_counts), active_gh_base),
-        ("docker", dict(docker_counts), active_docker_base),
-    ):
-        report = evaluate_raw_tool_ratchet(counts, baseline, label)
-        violations.extend(report.exceeded)
-        violations.extend(report.stale)
+    def _check_one(
+        tool: RawToolKind, override: dict[str, int] | None, default: dict[str, int]
+    ) -> list[str]:
+        active = default if override is None else override
+        counts: Counter[str] = Counter(
+            item.path for item in findings if item.tool is tool
+        )
+        report = evaluate_raw_tool_ratchet(counts, active, _tool_wire(tool))
+        return [*report.exceeded, *report.stale]
+
+    violations: list[str] = [
+        *_check_one(RawToolKind.GIT, git_baseline, RAW_GIT_BASELINE),
+        *_check_one(RawToolKind.GH, gh_baseline, RAW_GH_BASELINE),
+        *_check_one(RawToolKind.DOCKER, docker_baseline, RAW_DOCKER_BASELINE),
+        *_check_one(RawToolKind.ARCHIVE, archive_baseline, RAW_ARCHIVE_BASELINE),
+        *_check_one(RawToolKind.BINUTILS, binutils_baseline, RAW_BINUTILS_BASELINE),
+        *_check_one(RawToolKind.HOST_OPS, host_ops_baseline, RAW_HOST_OPS_BASELINE),
+        *_check_one(RawToolKind.SOLDR, soldr_baseline, RAW_SOLDR_BASELINE),
+        *_check_one(RawToolKind.UV, uv_baseline, RAW_UV_BASELINE),
+        *_check_one(RawToolKind.PROOFT, prooft_baseline, RAW_PROOFT_BASELINE),
+        *_check_one(RawToolKind.AZ, az_baseline, RAW_AZ_BASELINE),
+        *_check_one(RawToolKind.JSIGN, jsign_baseline, RAW_JSIGN_BASELINE),
+        *_check_one(RawToolKind.MATURIN, maturin_baseline, RAW_MATURIN_BASELINE),
+    ]
     if violations and findings:
         for item in findings:
             violations.append(
@@ -676,7 +705,7 @@ def _audit_call_node(
 
 
 def _audit_client_class(rel_path: str, node: ast.ClassDef) -> list[str]:
-    if not (node.name.startswith("Async") and node.name.endswith("Client")):
+    if node.name.startswith("_") or not node.name.endswith("Client"):
         return []
     violations: list[str] = []
     allowed_decorators = frozenset({"property", "classmethod", "staticmethod"})
@@ -688,7 +717,7 @@ def _audit_client_class(rel_path: str, node: ast.ClassDef) -> list[str]:
         violations.append(
             f"{rel_path}:{item.lineno}: synchronous public method "
             f"`{node.name}.{item.name}` is forbidden; expose `async def {item.name}` "
-            "(soldr#5548)"
+            "(soldr#5548, soldr#5723)"
         )
     return violations
 
@@ -722,17 +751,25 @@ def audit_python_async_source(rel_path: str, source: str) -> list[str]:
     return violations
 
 
+_TOOLS_WORKER_EXEMPT: frozenset[str] = frozenset({"_release_probe_worker.py"})
+
+
 def migrated_async_files(root: Path = ROOT) -> list[Path]:
-    """Return every migrated Python async tool module under ``root``."""
+    """Return every Python async tool module under ``root`` (all ``ci/_tools/*.py``
+    except standalone subprocess worker ``_release_probe_worker.py``; soldr#5723)."""
     files: list[Path] = []
     transport = root / ASYNC_TRANSPORT_OWNER
     if transport.is_file():
         files.append(transport)
+    pipeline = root / "src" / "soldr" / "_async_pipeline.py"
+    if pipeline.is_file():
+        files.append(pipeline)
     tools_dir = root / "ci" / "_tools"
     if tools_dir.is_dir():
         for path in sorted(tools_dir.glob("*.py")):
-            if path.name.startswith(("async_", "_async_")):
-                files.append(path)
+            if path.name in _TOOLS_WORKER_EXEMPT:
+                continue
+            files.append(path)
     setup_soldr_dir = root / ".github" / "actions" / "setup-soldr"
     if setup_soldr_dir.is_dir():
         for path in sorted(setup_soldr_dir.glob("_bootstrap_*.py")):
@@ -843,13 +880,217 @@ def check_sealed_raw_subprocess_tree(root: Path = ROOT) -> list[str]:
     return violations
 
 
+@dataclass(frozen=True)
+class _RegistryEntryAst:
+    manifest_module: str
+    client_module: str
+    client_classes: tuple[str, ...]
+    line: int
+
+
+def _extract_str_literal(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _extract_str_tuple(node: ast.expr) -> tuple[str, ...] | None:
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    out: list[str] = []
+    for elt in node.elts:
+        val = _extract_str_literal(elt)
+        if val is None:
+            return None
+        out.append(val)
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class _ParsedToolRegistry:
+    entries: tuple[_RegistryEntryAst, ...]
+    errors: tuple[str, ...]
+
+
+def _find_tool_registry_expr(tree: ast.Module) -> ast.expr | None:
+    for stmt in tree.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id == "TOOL_REGISTRY":
+                return stmt.value
+        elif (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == "TOOL_REGISTRY"
+        ):
+            return stmt.value
+    return None
+
+
+# stringly: edge
+def _parse_registry_call(elt: ast.expr) -> _RegistryEntryAst | str:
+    if not isinstance(elt, ast.Call):
+        return (
+            f"ci/_tools/__init__.py:{elt.lineno}: "
+            "TOOL_REGISTRY element must be RegisteredTool(...)"
+        )
+    kw_map = {kw.arg: kw.value for kw in elt.keywords if kw.arg is not None}
+    manifest_mod = (
+        _extract_str_literal(kw_map["manifest_module"])
+        if "manifest_module" in kw_map
+        else None
+    )
+    client_mod = (
+        _extract_str_literal(kw_map["client_module"])
+        if "client_module" in kw_map
+        else None
+    )
+    client_cls = (
+        _extract_str_tuple(kw_map["client_classes"])
+        if "client_classes" in kw_map
+        else None
+    )
+    if manifest_mod is None or client_mod is None or client_cls is None:
+        return (
+            f"ci/_tools/__init__.py:{elt.lineno}: RegisteredTool must specify literal "
+            "manifest_module, client_module, and client_classes"
+        )
+    return _RegistryEntryAst(
+        manifest_module=manifest_mod,
+        client_module=client_mod,
+        client_classes=client_cls,
+        line=elt.lineno,
+    )
+
+
+def _parse_tool_registry_ast(init_path: Path) -> _ParsedToolRegistry:
+    source = init_path.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(source, filename=str(init_path))
+    except SyntaxError as exc:
+        return _ParsedToolRegistry(
+            entries=(),
+            errors=(
+                f"ci/_tools/__init__.py:{exc.lineno or 1}: syntax error: {exc.msg}",
+            ),
+        )
+    val = _find_tool_registry_expr(tree)
+    if val is None:
+        return _ParsedToolRegistry(
+            entries=(),
+            errors=(
+                "ci/_tools/__init__.py: missing TOOL_REGISTRY definition (soldr#5723)",
+            ),
+        )
+    if not isinstance(val, (ast.Tuple, ast.List)):
+        return _ParsedToolRegistry(
+            entries=(),
+            errors=(
+                "ci/_tools/__init__.py: TOOL_REGISTRY must be a tuple of RegisteredTool",
+            ),
+        )
+    entries: list[_RegistryEntryAst] = []
+    errors: list[str] = []
+    for elt in val.elts:
+        parsed = _parse_registry_call(elt)
+        if isinstance(parsed, str):
+            errors.append(parsed)
+        else:
+            entries.append(parsed)
+    return _ParsedToolRegistry(entries=tuple(entries), errors=tuple(errors))
+
+
+def _public_client_classes(path: Path) -> set[str]:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return set()
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and not node.name.startswith("_")
+        and node.name.endswith("Client")
+    }
+
+
+@dataclass(frozen=True)
+class _RegisteredClient:
+    module: str
+    name: str
+
+
+def _audit_registry_entries(
+    root: Path,
+    entries: tuple[_RegistryEntryAst, ...],
+    violations: list[str],
+) -> set[_RegisteredClient]:
+    registered_clients: set[_RegisteredClient] = set()
+    for entry in entries:
+        if not (root / entry.manifest_module).is_file():
+            violations.append(
+                f"ci/_tools/__init__.py:{entry.line}: TOOL_REGISTRY manifest_module "
+                f"`{entry.manifest_module}` does not exist (soldr#5723)"
+            )
+        client_path = root / entry.client_module
+        if not client_path.is_file():
+            violations.append(
+                f"ci/_tools/__init__.py:{entry.line}: TOOL_REGISTRY client_module "
+                f"`{entry.client_module}` does not exist (soldr#5723)"
+            )
+            continue
+        actual_classes = _public_client_classes(client_path)
+        for cls_name in entry.client_classes:
+            if cls_name not in actual_classes:
+                violations.append(
+                    f"ci/_tools/__init__.py:{entry.line}: TOOL_REGISTRY lists `{cls_name}` "
+                    f"in `{entry.client_module}` but class was not found (soldr#5723)"
+                )
+            registered_clients.add(_RegisteredClient(entry.client_module, cls_name))
+    return registered_clients
+
+
+def check_tool_registry_completeness(root: Path = ROOT) -> list[str]:
+    """Verify ``ci/_tools/__init__.py:TOOL_REGISTRY`` matches every client module (soldr#5723)."""
+    tools_dir = root / "ci" / "_tools"
+    if not tools_dir.is_dir():
+        return []
+    init_path = tools_dir / "__init__.py"
+    if not init_path.is_file():
+        return [
+            "ci/_tools/__init__.py: missing package __init__.py with TOOL_REGISTRY (soldr#5723)"
+        ]
+    parsed = _parse_tool_registry_ast(init_path)
+    violations = list(parsed.errors)
+    registered_clients = _audit_registry_entries(root, parsed.entries, violations)
+    for path in sorted(tools_dir.glob("*.py")):
+        if path.name in _TOOLS_WORKER_EXEMPT or path.name == "__init__.py":
+            continue
+        classes = _public_client_classes(path)
+        if not classes:
+            continue
+        rel = path.relative_to(root).as_posix()
+        missing = sorted(
+            name
+            for name in classes
+            if _RegisteredClient(rel, name) not in registered_clients
+        )
+        if missing:
+            violations.append(
+                f"{rel}: public client class(es) {', '.join(missing)} not registered in "
+                "ci/_tools/__init__.py:TOOL_REGISTRY (soldr#5723)"
+            )
+    return violations
+
+
 def check_tree(root: Path = ROOT) -> list[str]:
-    """Run async boundary audit, 0/0 raw git/gh AST ban, and sealed subprocess ban."""
+    """Run async boundary audit, TOOL_REGISTRY audit, 0/0 raw git/gh AST ban, and sealed subprocess ban."""
     violations: list[str] = []
     for path in migrated_async_files(root):
         rel = path.relative_to(root).as_posix()
         source = path.read_text(encoding="utf-8")
         violations.extend(audit_python_async_source(rel, source))
+    violations.extend(check_tool_registry_completeness(root))
     violations.extend(check_raw_git_gh_tree(root))
     violations.extend(check_sealed_raw_subprocess_tree(root))
     return violations
@@ -876,7 +1117,8 @@ def main(argv: list[str] | None = None) -> int:
     checked_prod = len(production_python_files(args.root))
     print(
         f"async-tool-boundary guard: ok ({checked_async} migrated async module(s), "
-        f"{checked_prod} production file(s) scanned, 0/0 raw git/gh/docker)"
+        f"{checked_prod} production file(s) scanned, "
+        "0/0 raw git/gh/docker/archive/binutils/host-ops/soldr/uv/prooft/az/jsign/maturin)"
     )
     return 0
 

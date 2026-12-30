@@ -16,6 +16,7 @@ Release automation supplies its just-published exact version instead.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
 import json
 import os
@@ -29,17 +30,37 @@ from types import MappingProxyType
 from typing import Protocol, cast
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO_ROOT / ".github" / "scripts"
+for _p in (REPO_ROOT / "src", REPO_ROOT / "ci", SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncSoldrClient,
+    AsyncSoldrError,
+    AsyncSoldrErrorKind,
+    AsyncSoldrManifest,
+    AsyncSoldrOptions,
+    AsyncUvClient,
+    AsyncUvError,
+    AsyncUvManifest,
+    IndexUrl,
+    OnlyBinarySpec,
+    RequirementSpec,
+    SoldrBrokerAction,
+    SoldrBrokerActionRequest,
+    SoldrDaemonAction,
+    SoldrDaemonActionRequest,
+    SoldrDylintRunRequest,
+    UvPipInstallRequest,
+    UvVenvRequest,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = REPO_ROOT / ".github" / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
 
 
 class DriverAssetHelpers(Protocol):
@@ -258,21 +279,20 @@ def run(
 
 
 def installed_version(soldr: Path, *, env: Mapping[str, str], cwd: Path) -> str:
-    output = run(
-        [str(soldr), "version", "--json"], env=_env.child_env(env), cwd=cwd, timeout=120
-    ).stdout
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr), cwd=cwd))
     try:
-        payload = json.loads(output)
-    except json.JSONDecodeError as exc:
+        payload = asyncio.run(
+            client.version_json(env=_env.child_env(env), cwd=cwd, deadline_secs=120.0)
+        )
+    except AsyncSoldrError as exc:
         raise PublishedDylintSmokeError(
-            f"published soldr version --json was invalid: {output!r}"
+            f"published soldr version --json failed: {exc}"
         ) from exc
-    version = payload.get("soldr_version") if isinstance(payload, dict) else None
-    if not isinstance(version, str):
+    if payload.soldr_version is None:
         raise PublishedDylintSmokeError(
             "published soldr version --json omitted soldr_version"
         )
-    return normalized_version(version)
+    return normalized_version(payload.soldr_version)
 
 
 def minimal_probe_manifest(state_root: Path) -> Path:
@@ -294,26 +314,22 @@ def minimal_probe_manifest(state_root: Path) -> Path:
     return manifest
 
 
+def _driver_probe_request(*, repo_root: Path, manifest: Path) -> SoldrDylintRunRequest:
+    return SoldrDylintRunRequest(
+        manifest_path=manifest,
+        path=repo_root / "dylints",
+        pattern=PROBE_LIBRARY,
+        deadline_secs=1500.0,
+    )
+
+
 def driver_probe_command(soldr: Path, *, repo_root: Path, manifest: Path) -> list[str]:
-    """Run the lint library on the disposable crate through the published front door.
-
-    cargo-dylint 6 removed the old ``--list`` option.  Its ``list`` subcommand
-    only discovers libraries (and reports them ``<unbuilt>``), so it cannot
-    prove that Soldr's prepared driver loaded.  A selected library plus an
-    explicit small manifest both executes that driver and avoids checking this
-    repository's workspace.
-    """
-
-    return [
-        str(soldr),
-        "dylint",
-        "--manifest-path",
-        str(manifest),
-        "--path",
-        str(repo_root / "dylints"),
-        "--pattern",
-        PROBE_LIBRARY,
-    ]
+    """Run the lint library on the disposable crate through the published front door."""
+    return list(
+        AsyncSoldrManifest(AsyncSoldrOptions(program=str(soldr)))
+        .render(_driver_probe_request(repo_root=repo_root, manifest=manifest))
+        .argv
+    )
 
 
 PYPI_SIMPLE_INDEX = "https://pypi.org/simple"
@@ -328,28 +344,23 @@ INSTALL_RETRY_SECONDS = 30.0
 _NOT_YET_RESOLVABLE = ("No solution found", "there is no version of")
 
 
+def _published_install_request(venv: Path, version: str) -> UvPipInstallRequest:
+    return UvPipInstallRequest(
+        python=venv,
+        requirements=(RequirementSpec(f"soldr=={version}"),),
+        no_config=True,
+        refresh=True,
+        index_url=IndexUrl(PYPI_SIMPLE_INDEX),
+        only_binary=OnlyBinarySpec(":all:"),
+        deadline_secs=600.0,
+    )
+
+
 def published_install_command(venv: Path, version: str) -> list[str]:
-    """The exact ``uv pip install`` of one published PyPI version.
-
-    soldr#3834: ``--no-config`` keeps uv from discovering any ``uv.toml`` /
-    ``pyproject.toml`` (the repository's, or a runner's user-level config)
-    that could change resolution, ``--refresh`` bypasses cached index data,
-    and the index is named explicitly: this smoke proves what PyPI serves.
-    """
-
-    return [
-        "uv",
-        "pip",
-        "install",
-        "--python",
-        str(venv),
-        "--no-config",
-        "--refresh",
-        "--index-url",
-        PYPI_SIMPLE_INDEX,
-        "--only-binary=:all:",
-        f"soldr=={version}",
-    ]
+    """The exact ``uv pip install`` of one published PyPI version."""
+    return list(
+        AsyncUvManifest().render(_published_install_request(venv, version)).argv
+    )
 
 
 def install_published(
@@ -360,23 +371,19 @@ def install_published(
     cwd: Path,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Install ``soldr==version`` from PyPI, waiting out index propagation.
-
-    Only the "not resolvable yet" failure is retried; any other install error
-    is reported on the first attempt.
-    """
-
-    command = published_install_command(venv, version)
+    """Install ``soldr==version`` from PyPI, waiting out index propagation."""
+    uv = AsyncUvClient()
+    req = _published_install_request(venv, version)
     for attempt in range(1, INSTALL_ATTEMPTS + 1):
         try:
-            run(command, env=_env.child_env(env), cwd=cwd, timeout=600)
+            asyncio.run(uv.pip_install(req, cwd=cwd, env=_env.child_env(env)))
             return
-        except PublishedDylintSmokeError as error:
+        except AsyncUvError as error:
             message = str(error)
             if attempt == INSTALL_ATTEMPTS or not any(
                 marker in message for marker in _NOT_YET_RESOLVABLE
             ):
-                raise
+                raise PublishedDylintSmokeError(message) from error
             print(
                 f"soldr=={version} not resolvable from PyPI yet "
                 f"(attempt {attempt}/{INSTALL_ATTEMPTS}); retrying in "
@@ -391,12 +398,16 @@ def smoke(*, version: str, repo_root: Path, venv: Path, state_root: Path) -> Non
 
     expected_channel = authoritative_channel(repo_root)
     env = isolated_environment(state_root)
-    run(
-        ["uv", "venv", "--clear", str(venv)],
-        env=_env.child_env(env),
-        cwd=repo_root,
-        timeout=300,
-    )
+    try:
+        asyncio.run(
+            AsyncUvClient().venv(
+                UvVenvRequest(venv_dir=venv, clear=True, deadline_secs=300.0),
+                cwd=repo_root,
+                env=_env.child_env(env),
+            )
+        )
+    except AsyncUvError as error:
+        raise PublishedDylintSmokeError(str(error)) from error
     install_published(
         venv=venv, version=version, env=_env.child_env(env), cwd=repo_root
     )
@@ -416,40 +427,54 @@ def smoke(*, version: str, repo_root: Path, venv: Path, state_root: Path) -> Non
 
 def teardown_commands(soldr: Path) -> list[list[str]]:
     """Stop the daemon route, then the broker, the smoke started (soldr#3868)."""
-
-    return [[str(soldr), "daemon", "stop"], [str(soldr), "broker", "stop"]]
+    manifest = AsyncSoldrManifest(AsyncSoldrOptions(program=str(soldr)))
+    return [
+        list(manifest.render(SoldrDaemonActionRequest(SoldrDaemonAction.STOP)).argv),
+        list(manifest.render(SoldrBrokerActionRequest(SoldrBrokerAction.STOP)).argv),
+    ]
 
 
 def stop_private_services(soldr: Path, *, env: Mapping[str, str], cwd: Path) -> None:
-    """Best-effort: never leave this probe's private broker/daemon running.
+    """Best-effort: never leave this probe's private broker/daemon running."""
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr), cwd=cwd))
 
-    soldr#3868: a passing run left both alive under the private HOME. On an
-    ephemeral runner that is only waste, but a lingering child that inherited
-    the step's handles is a candidate for a Windows wait beyond every phase
-    bound. A failed stop is reported, never raised: teardown must not mask the
-    probe's own verdict.
-    """
+    async def _stop() -> None:
+        child = _env.child_env(env)
+        for label, coro in (
+            (
+                "daemon stop",
+                client.daemon(
+                    SoldrDaemonAction.STOP,
+                    cwd=cwd,
+                    env=child,
+                    deadline_secs=120.0,
+                    check=False,
+                ),
+            ),
+            (
+                "broker stop",
+                client.broker(
+                    SoldrBrokerAction.STOP,
+                    cwd=cwd,
+                    env=child,
+                    deadline_secs=120.0,
+                    check=False,
+                ),
+            ),
+        ):
+            try:
+                completed = await coro
+            except (OSError, AsyncSoldrError) as exc:
+                print(f"teardown {label} failed: {exc}", file=sys.stderr)
+                continue
+            if completed.returncode:
+                print(
+                    f"teardown {label} exited {completed.returncode}: "
+                    f"{(completed.stderr or completed.stdout).strip()}",
+                    file=sys.stderr,
+                )
 
-    for command in teardown_commands(soldr):
-        try:
-            completed = run_captured(
-                command,
-                cwd=cwd,
-                env=_env.child_env(env),
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=120,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"teardown {' '.join(command[1:])} failed: {exc}", file=sys.stderr)
-            continue
-        if completed.returncode:
-            print(
-                f"teardown {' '.join(command[1:])} exited {completed.returncode}: "
-                f"{(completed.stderr or completed.stdout).strip()}",
-                file=sys.stderr,
-            )
+    asyncio.run(_stop())
 
 
 def _exercise(
@@ -469,24 +494,35 @@ def _exercise(
             f"published binary provenance mismatch: requested soldr=={version}, got {observed_version} at {soldr}"
         )
 
-    prepared = run(
-        [str(soldr), "dylint", "prepare"],
-        env=_env.child_env(env),
-        cwd=repo_root,
-        timeout=900,
-    )
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr), cwd=repo_root))
+    child = _env.child_env(env)
+    try:
+        prepared = asyncio.run(
+            client.dylint_prepare(cwd=repo_root, env=child, deadline_secs=900.0)
+        )
+    except AsyncSoldrError as exc:
+        raise PublishedDylintSmokeError(str(exc)) from exc
     prepared_output = prepared.stdout + prepared.stderr
     if expected_channel not in prepared_output:
         raise PublishedDylintSmokeError(
             f"published soldr dylint prepare did not report authoritative channel {expected_channel}:\n{prepared_output}"
         )
     manifest = minimal_probe_manifest(state_root)
-    run(
-        driver_probe_command(soldr, repo_root=repo_root, manifest=manifest),
-        env=_env.child_env(env),
-        cwd=repo_root,
-        timeout=1500,
-    )
+    request = _driver_probe_request(repo_root=repo_root, manifest=manifest)
+    try:
+        asyncio.run(
+            client.dylint_run(
+                request,
+                cwd=repo_root,
+                env=child,
+            )
+        )
+    except AsyncSoldrError as exc:
+        if exc.kind is AsyncSoldrErrorKind.TIMEOUT:
+            raise PublishedDylintSmokeError(
+                f"published Dylint probe timed out after {request.deadline_secs:g}s: {soldr} dylint"
+            ) from exc
+        raise PublishedDylintSmokeError(str(exc)) from exc
     print(
         f"published Dylint smoke passed: soldr {version}, channel {expected_channel}, binary {soldr}"
     )

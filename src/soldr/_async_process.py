@@ -205,6 +205,8 @@ class _SpawnOpts:
     stdout_path: Path | None = None
     stderr_path: Path | None = None
     stdin_pipe: bool = False
+    stdin_fd: int | None = None
+    stdout_fd: int | None = None
 
 
 @dataclass(frozen=True)
@@ -228,16 +230,20 @@ class _ExitResult:
 
 def _resolve_stdio(stack: contextlib.ExitStack, opts: _SpawnOpts) -> _StdioHandles:
     isolated = opts.stdio_mode is not StdioMode.INHERIT
-    stdin_arg: int | None = (
-        asyncio.subprocess.PIPE
-        if opts.stdin_bytes is not None or opts.stdin_pipe
-        else (asyncio.subprocess.DEVNULL if isolated else None)
-    )
-    stdout_arg: int | BinaryIO | None = (
-        stack.enter_context(opts.stdout_path.open("wb"))
-        if opts.stdout_path is not None
-        else (asyncio.subprocess.PIPE if isolated else None)
-    )
+    if opts.stdin_fd is not None:
+        stdin_arg: int | None = opts.stdin_fd
+    else:
+        stdin_arg = (
+            asyncio.subprocess.PIPE
+            if opts.stdin_bytes is not None or opts.stdin_pipe
+            else (asyncio.subprocess.DEVNULL if isolated else None)
+        )
+    if opts.stdout_fd is not None:
+        stdout_arg: int | BinaryIO | None = opts.stdout_fd
+    elif opts.stdout_path is not None:
+        stdout_arg = stack.enter_context(opts.stdout_path.open("wb"))
+    else:
+        stdout_arg = asyncio.subprocess.PIPE if isolated else None
     if opts.stderr_path is not None:
         stderr_arg: int | BinaryIO | None = stack.enter_context(
             opts.stderr_path.open("wb")
@@ -323,6 +329,24 @@ def _kill_process_group_posix(pid: int, sig: int) -> bool:
         return False
 
 
+async def _group_exited(pid: int, deadline: float) -> bool:
+    """Allow the OS to reap descendants before reporting verified cleanup."""
+    killpg = getattr(os, "killpg", None)
+    if killpg is None:
+        return False
+    while True:
+        try:
+            killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(0.01, remaining))
+
+
 async def _terminate_tree_async(
     proc: asyncio.subprocess.Process,
     cleanup_budget_secs: float,
@@ -339,8 +363,9 @@ async def _terminate_tree_async(
         return await _terminate_tree_windows(proc, pid, started, cleanup_budget_secs)
 
     sigterm, sigkill = getattr(signal, "SIGTERM", 15), getattr(signal, "SIGKILL", 9)
-    term_ok = _kill_process_group_posix(pid, sigterm) if isolated_group else False
-    if not isolated_group:
+    if isolated_group:
+        _kill_process_group_posix(pid, sigterm)
+    else:
         with contextlib.suppress(ProcessLookupError):
             proc.terminate()
     grace = min(0.1, max(0.0, cleanup_budget_secs))
@@ -352,7 +377,7 @@ async def _terminate_tree_async(
     # Always SIGKILL the process group even if the leader already exited: a
     # descendant may still hold inherited stdout/stderr pipes open.
     if isolated_group:
-        verified = term_ok or _kill_process_group_posix(pid, sigkill)
+        verified = _kill_process_group_posix(pid, sigkill)
         if not verified:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
@@ -367,6 +392,7 @@ async def _terminate_tree_async(
             await asyncio.wait_for(proc.wait(), timeout=max(0.05, remaining))
         except asyncio.TimeoutError:
             verified = False
+    verified = verified and await _group_exited(pid, started + cleanup_budget_secs)
     return CleanupState.TREE_VERIFIED if verified else CleanupState.PROCESS_FALLBACK
 
 
@@ -1079,3 +1105,13 @@ class AsyncStdinLease:
             await asyncio.wait_for(self._proc.wait(), timeout=timeout_secs)
         except asyncio.TimeoutError:
             await _terminate_tree_async(self._proc, self._cleanup_budget_secs)
+
+
+SpawnOpts = _SpawnOpts
+DrainTracker = _DrainTracker
+spawn_checked = _spawn_checked
+terminate_tree_async = _terminate_tree_async
+await_process_exit = _await_process_exit
+cancel_tasks = _cancel_tasks
+wait_for_drainers = _wait_for_drainers
+task_drain_state = _task_drain_state

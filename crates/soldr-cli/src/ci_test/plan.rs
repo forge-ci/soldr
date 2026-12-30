@@ -188,11 +188,14 @@ async fn freeze_in(
         dylint_trees.as_ref(),
         invocation.no_run,
     );
-    let compiler_execution_groups = build_compiler_execution_groups(
+    let mut compiler_execution_groups = build_compiler_execution_groups(
         include_lint_stages,
         include_compile_stage,
         invocation.no_run,
     );
+    if invocation.stage == Some(CiTestStageGroup::Tests) {
+        compiler_execution_groups.push(group("nextest", "stable", vec!["nextest".into()]));
+    }
     let subsumed_steps = build_subsumed_steps(invocation, include_lint_stages);
     let dylint_target_trees = match &dylint_trees {
         Some((_, libraries, analysis, tests)) => DylintTargetTrees {
@@ -486,7 +489,7 @@ fn effective_rustflags() -> Option<String> {
 
 fn wrapper_identity(cache_enabled: bool) -> String {
     if !cache_enabled {
-        return "disabled (--no-cache)".into();
+        return "disabled".into();
     }
     crate::core::EnvKey::SoldrRustcWrapper
         .var()

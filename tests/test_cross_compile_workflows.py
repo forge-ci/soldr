@@ -442,10 +442,9 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     for step_name in (
         "1. Lint & Dylint (preflight, Clippy, Dylint)",
         "2. Compile test binaries (nextest-compile)",
-        "3. Unit & Guard tests (--lib, guards)",
-        "4. Integration tests (Nextest [profile.ci])",
-        "5. Dependency policy checks (deny, audit, machete)",
-        "6. Render test timing & failure summary",
+        "3. All tests (Nextest [profile.ci])",
+        "4. Dependency policy checks (deny, audit, machete)",
+        "5. Render test timing & failure summary",
     ):
         assert build_and_test.count(f"name: {step_name}") == 1
     # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
@@ -470,8 +469,7 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     for stage_cmd in (
         'ci-test --stage lint --target "${{ inputs.target }}"',
         'ci-test --stage compile --target "${{ inputs.target }}"',
-        'ci-test --stage unit-tests --ci-profile --target "${{ inputs.target }}"',
-        'ci-test --stage integration-tests --ci-profile --target "${{ inputs.target }}"',
+        'ci-test --stage tests --ci-profile --target "${{ inputs.target }}"',
         'ci-test --stage policy --target "${{ inputs.target }}"',
     ):
         assert stage_cmd in flattened
@@ -1156,8 +1154,8 @@ def _matrix_binary_source_prepares_gnu_linux() -> bool:
     )
     return (
         '"-unknown-linux-gnu"' in source
-        and '"prepare"' in source
-        and '"--github-env"' in source
+        and "await client.prepare(" in source
+        and "github_env=Path(github_env)" in source
     )
 
 

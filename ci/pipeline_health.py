@@ -25,6 +25,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import subprocess
@@ -44,10 +45,10 @@ for _path in (_ROOT / "src", _CI_DIR):
 
 import fleet_patch_lease as _lease  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncGhOptions,
+    AsyncGitHubError,
+    AsyncGitHubReadClient,
     CheckRunId,
-    GhOptions,
-    GitHubError,
-    GitHubReadClient,
     GitRef,
     IssueStateFilter,
     RepoSlug,
@@ -56,8 +57,8 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RunStatus,
     WorkflowEventFilter,
     WorkflowFile,
-    default_transport,
-    from_timed_runner,
+    async_transport_from_timed_runner,
+    default_async_transport,
     parse_run_conclusion,
     parse_run_status,
 )
@@ -1223,8 +1224,8 @@ def classify_workflow_evidence(
     )
 
 
-def _probe_workflow_evidence(
-    gh: GitHubReadClient,
+async def _probe_workflow_evidence(
+    gh: AsyncGitHubReadClient,
     *,
     label: str,
     workflow_file: str,
@@ -1233,15 +1234,15 @@ def _probe_workflow_evidence(
     per_page: int = 10,
     skip_dry_run: bool = False,
 ) -> WorkflowProbeEvidence:
-    """Query workflow runs via typed ``GitHubReadClient`` into ``WorkflowProbeEvidence``."""
+    """Query workflow runs via typed ``AsyncGitHubReadClient`` into ``WorkflowProbeEvidence``."""
     try:
-        raw = gh.api_list_workflow_runs_text(
+        raw = await gh.api_list_workflow_runs_text(
             WorkflowFile(workflow_file),
             branch=branch,
             event=event,
             per_page=per_page,
         )
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         return classify_workflow_evidence(
             label,
             workflow_file,
@@ -1962,14 +1963,14 @@ def _make_gh_client(
     repo: str,
     runner: CommandRunner,
     timeout: float,
-) -> GitHubReadClient:
+) -> AsyncGitHubReadClient:
     transport = (
-        default_transport
+        default_async_transport
         if runner is default_runner
-        else from_timed_runner(runner, default_timeout=timeout)
+        else async_transport_from_timed_runner(runner, default_timeout=timeout)
     )
-    return GitHubReadClient(
-        GhOptions(repo=RepoSlug.parse(repo), timeout=timeout),
+    return AsyncGitHubReadClient(
+        AsyncGhOptions(repo=RepoSlug.parse(repo), deadline_secs=timeout),
         transport=transport,
     )
 
@@ -2034,8 +2035,8 @@ class _WorkflowFetchResult:
     error: str | None = None
 
 
-def _fetch_workflow_runs(
-    gh: GitHubReadClient,
+async def _fetch_workflow_runs(
+    gh: AsyncGitHubReadClient,
     workflow_file: str,
     query_label: str,
     errors: list[str],
@@ -2045,13 +2046,13 @@ def _fetch_workflow_runs(
     per_page: int = 10,
 ) -> _WorkflowFetchResult:
     try:
-        raw = gh.api_list_workflow_runs_text(
+        raw = await gh.api_list_workflow_runs_text(
             WorkflowFile(workflow_file),
             branch=branch,
             event=event,
             per_page=per_page,
         )
-    except GitHubError as exc:
+    except AsyncGitHubError as exc:
         err = f"{workflow_file} ({query_label}): {exc.detail or 'gh api error'}"
         errors.append(err)
         return _WorkflowFetchResult(error=err)
@@ -2063,26 +2064,26 @@ def _fetch_workflow_runs(
     return _WorkflowFetchResult(runs=parsed.runs)
 
 
-def _fetch_graphql(
-    gh: GitHubReadClient,
+async def _fetch_graphql(
+    gh: AsyncGitHubReadClient,
     query: str,
     label: str,
     errors: list[str],
 ) -> str | None:
     try:
-        return gh.api_graphql_repo_query_text(query)
-    except GitHubError as exc:
+        return await gh.api_graphql_repo_query_text(query)
+    except AsyncGitHubError as exc:
         errors.append(f"{label}: {exc.detail or 'graphql error'}")
         return None
 
 
-def _fetch_release_issues(
-    gh: GitHubReadClient,
+async def _fetch_release_issues(
+    gh: AsyncGitHubReadClient,
     errors: list[str],
 ) -> ReleaseIssuesParseResult:
     try:
-        raw = gh.api_list_issues_text(state=IssueStateFilter.OPEN, per_page=100)
-    except GitHubError as exc:
+        raw = await gh.api_list_issues_text(state=IssueStateFilter.OPEN, per_page=100)
+    except AsyncGitHubError as exc:
         err = f"issues: {exc.detail or 'gh api error'}"
         errors.append(err)
         return ReleaseIssuesParseResult(
@@ -2114,13 +2115,13 @@ def _parse_graphql_with_errors(
     return parsed.nodes
 
 
-def _fetch_run_jobs_best_effort(
-    gh: GitHubReadClient, run_id: int
+async def _fetch_run_jobs_best_effort(
+    gh: AsyncGitHubReadClient, run_id: int
 ) -> tuple[RunJob, ...]:
     """Fetch and parse jobs for a cancelled run without failing the parent probe."""
     try:
-        raw = gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
-    except GitHubError:
+        raw = await gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
+    except AsyncGitHubError:
         return ()
     parsed = parse_run_jobs_strict(raw)
     if parsed.status is PayloadParseStatus.MALFORMED:
@@ -2128,8 +2129,8 @@ def _fetch_run_jobs_best_effort(
     return parsed.jobs
 
 
-def _enrich_cancelled_pr_checks(
-    gh: GitHubReadClient,
+async def _enrich_cancelled_pr_checks(
+    gh: AsyncGitHubReadClient,
     cancelled: Sequence[CancelledPrCheck],
 ) -> tuple[CancelledPrCheck, ...]:
     """Classify cancelled PR check runs using Actions job metadata when available."""
@@ -2146,7 +2147,7 @@ def _enrich_cancelled_pr_checks(
         run_id = run_and_job.run_id
         url_job_id = run_and_job.job_id
         if run_id not in jobs_by_run:
-            jobs_by_run[run_id] = _fetch_run_jobs_best_effort(gh, run_id)
+            jobs_by_run[run_id] = await _fetch_run_jobs_best_effort(gh, run_id)
         matched = next(
             (
                 job
@@ -2171,7 +2172,7 @@ def _enrich_cancelled_pr_checks(
     return tuple(enriched)
 
 
-def collect_snapshot(
+async def collect_snapshot_async(
     *,
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
@@ -2180,10 +2181,10 @@ def collect_snapshot(
     lease_path: Path = _lease.DEFAULT_LEASE_PATH,
     now: datetime | None = None,
 ) -> PipelineSnapshot:
-    """Query GitHub APIs via typed ``GitHubReadClient`` and return a ``PipelineSnapshot``."""
+    """Query GitHub APIs via typed ``AsyncGitHubReadClient`` and return a ``PipelineSnapshot``."""
     gh = _make_gh_client(repo, runner, timeout)
     errors: list[str] = []
-    main_fetch = _fetch_workflow_runs(
+    main_fetch = await _fetch_workflow_runs(
         gh,
         "ci.yml",
         "branch=main&event=push&per_page=10",
@@ -2192,7 +2193,7 @@ def collect_snapshot(
         event=WorkflowEventFilter.PUSH,
         per_page=10,
     )
-    merge_group_fetch = _fetch_workflow_runs(
+    merge_group_fetch = await _fetch_workflow_runs(
         gh,
         "ci.yml",
         "event=merge_group&per_page=10",
@@ -2200,16 +2201,16 @@ def collect_snapshot(
         event=WorkflowEventFilter.MERGE_GROUP,
         per_page=10,
     )
-    auto_release_fetch = _fetch_workflow_runs(
+    auto_release_fetch = await _fetch_workflow_runs(
         gh,
         "auto-release.yml",
         "per_page=10",
         errors,
         per_page=10,
     )
-    issues_fetch = _fetch_release_issues(gh, errors)
+    issues_fetch = await _fetch_release_issues(gh, errors)
 
-    mq_raw = _fetch_graphql(
+    mq_raw = await _fetch_graphql(
         gh,
         _MERGE_QUEUE_GRAPHQL,
         "merge-queue-events",
@@ -2218,7 +2219,7 @@ def collect_snapshot(
     mq_nodes = _parse_graphql_with_errors(mq_raw, "merge-queue-events", errors)
     ejections = _ejections_from_pr_nodes(mq_nodes) if mq_nodes else ()
 
-    cancelled_raw = _fetch_graphql(
+    cancelled_raw = await _fetch_graphql(
         gh,
         _CANCELLED_CHECKS_GRAPHQL,
         "open-pr-cancelled-checks",
@@ -2228,11 +2229,13 @@ def collect_snapshot(
         cancelled_raw, "open-pr-cancelled-checks", errors
     )
     raw_cancelled = _cancelled_from_pr_nodes(cancelled_nodes) if cancelled_nodes else ()
-    cancelled = _enrich_cancelled_pr_checks(gh, raw_cancelled) if raw_cancelled else ()
+    cancelled = (
+        await _enrich_cancelled_pr_checks(gh, raw_cancelled) if raw_cancelled else ()
+    )
 
     scheduled_histories: list[ScheduledSuiteHistory] = []
     for spec in scheduled_workflows:
-        sched_fetch = _fetch_workflow_runs(
+        sched_fetch = await _fetch_workflow_runs(
             gh,
             spec.workflow_file,
             "event=schedule&per_page=10",
@@ -2242,7 +2245,7 @@ def collect_snapshot(
         )
         runs = sched_fetch.runs
         if consecutive_failure_streak(runs) >= _cadence_threshold(spec.cadence):
-            dispatch_fetch = _fetch_workflow_runs(
+            dispatch_fetch = await _fetch_workflow_runs(
                 gh,
                 spec.workflow_file,
                 "branch=main&event=workflow_dispatch&per_page=5",
@@ -2259,7 +2262,7 @@ def collect_snapshot(
             latest_sched is not None
             and latest_sched.conclusion is RunConclusion.CANCELLED
         ):
-            latest_jobs = _fetch_run_jobs_best_effort(gh, latest_sched.run_id)
+            latest_jobs = await _fetch_run_jobs_best_effort(gh, latest_sched.run_id)
         scheduled_histories.append(
             ScheduledSuiteHistory(
                 spec=spec,
@@ -2285,7 +2288,28 @@ def collect_snapshot(
     )
 
 
-def probe_pipeline_health(
+def collect_snapshot(
+    *,
+    repo: str = DEFAULT_REPO,
+    runner: CommandRunner = default_runner,
+    timeout: float = DEFAULT_TIMEOUT_SECS,
+    scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
+    now: datetime | None = None,
+) -> PipelineSnapshot:
+    return asyncio.run(
+        collect_snapshot_async(
+            repo=repo,
+            runner=runner,
+            timeout=timeout,
+            scheduled_workflows=scheduled_workflows,
+            lease_path=lease_path,
+            now=now,
+        )
+    )
+
+
+async def probe_pipeline_health_async(
     *,
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
@@ -2296,7 +2320,7 @@ def probe_pipeline_health(
 ) -> PipelineHealthReport:
     """Collect live GitHub pipeline state and evaluate CB-1..CB-6."""
     current = clock()
-    snapshot = collect_snapshot(
+    snapshot = await collect_snapshot_async(
         repo=repo,
         runner=runner,
         timeout=timeout,
@@ -2305,6 +2329,27 @@ def probe_pipeline_health(
         now=current,
     )
     return evaluate_snapshot(snapshot, now=current)
+
+
+def probe_pipeline_health(
+    *,
+    repo: str = DEFAULT_REPO,
+    runner: CommandRunner = default_runner,
+    clock: Clock = default_clock,
+    timeout: float = DEFAULT_TIMEOUT_SECS,
+    scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
+) -> PipelineHealthReport:
+    return asyncio.run(
+        probe_pipeline_health_async(
+            repo=repo,
+            runner=runner,
+            clock=clock,
+            timeout=timeout,
+            scheduled_workflows=scheduled_workflows,
+            lease_path=lease_path,
+        )
+    )
 
 
 def _degraded_guidance(
@@ -2457,7 +2502,7 @@ def evaluate_fast_health(
     )
 
 
-def probe_stop_the_line_fast(
+async def probe_stop_the_line_fast_async(
     *,
     repo: str = DEFAULT_REPO,
     runner: CommandRunner = default_runner,
@@ -2483,7 +2528,7 @@ def probe_stop_the_line_fast(
         )
 
     gh = _make_gh_client(repo, runner, timeout)
-    main_evidence = _probe_workflow_evidence(
+    main_evidence = await _probe_workflow_evidence(
         gh,
         label="main CI",
         workflow_file="ci.yml",
@@ -2492,7 +2537,7 @@ def probe_stop_the_line_fast(
         per_page=5,
         skip_dry_run=False,
     )
-    auto_release_evidence = _probe_workflow_evidence(
+    auto_release_evidence = await _probe_workflow_evidence(
         gh,
         label="Auto Release",
         workflow_file="auto-release.yml",
@@ -2507,7 +2552,26 @@ def probe_stop_the_line_fast(
     )
 
 
-def fetch_run_annotations(
+def probe_stop_the_line_fast(
+    *,
+    repo: str = DEFAULT_REPO,
+    runner: CommandRunner = default_runner,
+    timeout: float = FAST_TIMEOUT_SECS,
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
+    clock: Clock = default_clock,
+) -> FastHealthReport:
+    return asyncio.run(
+        probe_stop_the_line_fast_async(
+            repo=repo,
+            runner=runner,
+            timeout=timeout,
+            lease_path=lease_path,
+            clock=clock,
+        )
+    )
+
+
+async def fetch_run_annotations_async(
     run_id: int,
     *,
     repo: str = DEFAULT_REPO,
@@ -2517,8 +2581,8 @@ def fetch_run_annotations(
     """Fetch check-run annotations for every failed or cancelled job in a run."""
     gh = _make_gh_client(repo, runner, timeout)
     try:
-        jobs_raw = gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
-    except GitHubError as exc:
+        jobs_raw = await gh.api_list_run_jobs_text(RunId(run_id), per_page=100)
+    except AsyncGitHubError as exc:
         raise RuntimeError(
             f"failed to fetch jobs for run {run_id}: {exc.detail}"
         ) from exc
@@ -2538,8 +2602,10 @@ def fetch_run_annotations(
             else None
         )
         try:
-            ann_raw = gh.api_list_check_run_annotations_text(CheckRunId(job.job_id))
-        except GitHubError as exc:
+            ann_raw = await gh.api_list_check_run_annotations_text(
+                CheckRunId(job.job_id)
+            )
+        except AsyncGitHubError as exc:
             results.append(
                 CheckAnnotation(
                     job_id=job.job_id,
@@ -2779,7 +2845,7 @@ def format_annotations_json(run_id: int, annotations: Sequence[CheckAnnotation])
     return json.dumps(payload, default=_json_enum_default, indent=2)
 
 
-def main(
+async def _main_async(
     argv: Sequence[str] | None = None,
     *,
     runner: CommandRunner = default_runner,
@@ -2813,7 +2879,7 @@ def main(
 
     if args.annotations is not None:
         try:
-            annotations = fetch_run_annotations(
+            annotations = await fetch_run_annotations_async(
                 args.annotations,
                 repo=args.repo,
                 runner=runner,
@@ -2828,7 +2894,7 @@ def main(
             print(format_annotations_table(args.annotations, annotations))
         return 0
 
-    report = probe_pipeline_health(
+    report = await probe_pipeline_health_async(
         repo=args.repo,
         runner=runner,
         clock=clock,
@@ -2839,6 +2905,15 @@ def main(
     else:
         print(format_health_table(report))
     return verdict_exit_code(report.verdict)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    runner: CommandRunner = default_runner,
+    clock: Clock = default_clock,
+) -> int:
+    return asyncio.run(_main_async(argv, runner=runner, clock=clock))
 
 
 if __name__ == "__main__":

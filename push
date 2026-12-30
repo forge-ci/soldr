@@ -499,12 +499,14 @@ def _can_skip_remote_for_rust_unchanged(
     try:
         spec.loader.exec_module(mod)
         return bool(
-            mod.can_use_rust_unchanged(
-                root,
-                _format_base_ref(remote, base),
-                "HEAD",
-                check_clean=True,
-                env=environ,
+            asyncio.run(
+                mod.can_use_rust_unchanged(
+                    root,
+                    _format_base_ref(remote, base),
+                    "HEAD",
+                    check_clean=True,
+                    env=environ,
+                )
             )
         )
     except Exception:
@@ -752,6 +754,8 @@ def _run_capturing_output(cmd: list[str], cwd: Path) -> CapturedCommandRun:
 
 
 def local_python_preflight_argv() -> list[str]:
+    if shutil.which("soldr") is not None:
+        return ["soldr", "lint", "python", "--check"]
     return [
         *GATE_UV,
         "python",

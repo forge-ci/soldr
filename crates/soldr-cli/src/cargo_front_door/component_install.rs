@@ -201,20 +201,20 @@ fn probe_component_installed(probe_binary: &str, channel: Option<&str>) -> bool 
         None => None,
     };
     let rustup = rustup_binary();
-    let mut cmd = crate::core::tools::rustup::Rustup::with_options(
+    let client = crate::core::tools::rustup::Rustup::with_options(
         crate::core::tools::rustup::RustupOptions {
             executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
             homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir: None },
+            deadline: crate::core::tools::rustup::RustupDeadline::Probe,
             ..crate::core::tools::rustup::RustupOptions::default()
         },
-    )
-    .render_request(crate::core::tools::rustup::Request::Which {
-        tool,
-        toolchain: selector,
-    });
+    );
     matches!(
-        crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE),
-        Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        crate::cli_runtime::drive_sync_tool(
+            client.which(tool, selector),
+            crate::platform::wait::PROBE.saturating_add(std::time::Duration::from_secs(5)),
+        ),
+        Ok(Ok(Some(_)))
     )
 }
 
@@ -243,24 +243,31 @@ fn run_component_add(component: &str, channel: Option<&str>) -> bool {
     let what = format!("rustup component add {component}");
     let home = crate::toolchain::effective_rustup_home();
     let status = crate::toolchain_funnel::with_command_home_lock(home, &what, |guard| {
-        use crate::core::CommandEnvExt as _;
-        let mut cmd = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
-            guard,
-            None,
-            crate::core::tools::rustup::MutationRequest::ComponentAdd {
-                toolchain: selector,
-                component: component_arg,
+        let mut overlay = crate::core::tools::ToolEnvOverlay::new();
+        apply_implicit_toolchain_homes(&mut overlay, None);
+        crate::rustup_origin::route_env(&mut overlay);
+        let client = crate::core::tools::rustup::Rustup::with_options(
+            crate::core::tools::rustup::RustupOptions {
+                executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+                env_overlay: Some(&overlay),
+                deadline: crate::core::tools::rustup::RustupDeadline::LongChild,
+                ..crate::core::tools::rustup::RustupOptions::default()
             },
         );
-        apply_implicit_toolchain_homes(&mut cmd, None);
-        cmd.env_key(crate::core::EnvKey::RustupHome, guard.home());
-        crate::rustup_origin::route(&mut cmd);
-        Ok(crate::platform::wait::status_for(
-            &mut cmd,
-            crate::platform::wait::LONG_CHILD,
-        ))
+        let result = crate::cli_runtime::drive_sync_local(
+            client.mutate_status(
+                guard,
+                None,
+                crate::core::tools::rustup::MutationRequest::ComponentAdd {
+                    toolchain: selector,
+                    component: component_arg,
+                },
+            ),
+            crate::platform::wait::LONG_CHILD.saturating_add(std::time::Duration::from_secs(30)),
+        );
+        Ok(matches!(result, Ok(Ok(s)) if s.success()))
     });
-    matches!(status, Ok(Ok(s)) if s.success())
+    matches!(status, Ok(true))
 }
 
 fn emit_install_notice(component: &str, channel: Option<&str>) {

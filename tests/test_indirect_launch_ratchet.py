@@ -5,14 +5,26 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from conftest import load_script_module
+
+
+@dataclass(frozen=True)
+class _RootClientCase:
+    label: str
+    client_path: Path
+
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = load_script_module(
     ROOT / ".github" / "scripts" / "indirect_launch_ratchet.py",
     "soldr_indirect_launch_ratchet",
+)
+REGISTRY = load_script_module(
+    ROOT / ".github" / "scripts" / "tool_registry_guard.py",
+    "soldr_tool_registry_guard",
 )
 
 
@@ -40,7 +52,7 @@ def bad_launches():
     assert kinds.count(GUARD.FindingKind.PY_INDIRECT_ARGV) == 5
 
 
-def test_python_scanner_ignores_direct_tools_comments_and_inert_strings() -> None:
+def test_python_scanner_rejects_raw_tools_but_ignores_inert_strings() -> None:
     clean = """
 import subprocess, sys
 
@@ -53,10 +65,11 @@ def clean_launches():
     subprocess.run([sys.executable, "ci/script.py"], check=True)
 """
     findings = GUARD.scan_python_source("ci/clean.py", clean)
-    assert findings == []
+    assert [f.kind for f in findings] == [GUARD.FindingKind.PY_RAW_TOOL] * 2
+    assert "git" in findings[0].detail and "docker" in findings[1].detail
 
 
-def test_rust_scanner_catches_indirect_shells_and_raw_git_outside_owner() -> None:
+def test_rust_scanner_catches_indirect_shells_and_all_registered_fixed_tools() -> None:
     bad = """
 fn bad() {
     let _ = Command::new("/bin/bash").args(["-c", "echo"]);
@@ -65,27 +78,67 @@ fn bad() {
     let _ = Command::new("python3").args(["-c", "print(1)"]);
     let _ = Command::new("git");
     let _ = ManagedCommand::new("git.exe", ChildEnvPolicy::Probe);
+    let _ = Command::new("docker");
+    let _ = ManagedCommand::new("zstd", ChildEnvPolicy::Probe);
+    let _ = Command::new("uv");
+    let _ = Command::new("tailscale");
+    let _ = Command::new("btrfs");
+    let _ = Command::new("xcrun");
+    let _ = Command::new("tasklist.exe");
+    let _ = Command::new("chmod");
 }
 #[cfg(test)]
 mod tests {
     fn ignored() {
         let _ = Command::new("sh").args(["-c", "true"]);
         let _ = Command::new("git").args(["status"]);
+        let _ = Command::new("docker").args(["ps"]);
     }
 }
 """
     findings = GUARD.scan_rust_source("crates/soldr-cli/src/sample.rs", bad)
     indirect = [f for f in findings if f.kind is GUARD.FindingKind.RUST_INDIRECT_LAUNCH]
-    raw_git = [f for f in findings if f.kind is GUARD.FindingKind.RUST_RAW_GIT]
+    raw_tools = [
+        f for f in findings if f.kind is GUARD.FindingKind.RUST_RAW_REGISTERED_TOOL
+    ]
     assert len(indirect) == 4
-    assert len(raw_git) == 2
+    assert len(raw_tools) == 10
+    details = " ".join(f.detail for f in raw_tools)
+    for expected in (
+        "git",
+        "docker",
+        "zstd",
+        "uv",
+        "tailscale",
+        "btrfs",
+        "xcrun",
+        "tasklist.exe",
+        "chmod",
+    ):
+        assert expected in details, raw_tools
 
-    # Inside the designated Git owner, raw git launches are permitted.
-    in_owner = GUARD.scan_rust_source(
-        "crates/soldr-core/src/core/tools/git/manifest.rs",
-        'fn render() { let _ = ManagedCommand::new("git", ChildEnvPolicy::Probe); }\n',
+    # Inside the designated owners, raw launches of their own executables are permitted.
+    assert (
+        GUARD.scan_rust_source(
+            "crates/soldr-core/src/core/tools/git/manifest.rs",
+            'fn render() { let _ = ManagedCommand::new("git", ChildEnvPolicy::Probe); }\n',
+        )
+        == []
     )
-    assert in_owner == []
+    assert (
+        GUARD.scan_rust_source(
+            "crates/soldr-cache/src/cache_lib/tools/archive/manifest.rs",
+            'fn render() { let _ = ManagedCommand::new("zstd", ChildEnvPolicy::Probe); }\n',
+        )
+        == []
+    )
+    assert (
+        GUARD.scan_rust_source(
+            "crates/soldr-platform/src/platform/ops/container.rs",
+            'fn render() { let _ = Command::new("docker"); }\n',
+        )
+        == []
+    )
 
     # Inside the designated shell owner, explicit shell launches are permitted.
     in_shell_owner = GUARD.scan_rust_source(
@@ -204,11 +257,360 @@ def test_blindspot_surfaces_red_to_green_in_indirect_launch_ratchet(
     assert GUARD.collect_repo_findings(tmp_path) == []
 
 
+def test_all_five_rust_tool_roots_fail_red_on_injected_non_manifest_arg_and_pass_green(
+    tmp_path: Path,
+) -> None:
+    """soldr#5716: every one of the 5 Rust tool roots fails RED on injected `.arg(`
+    outside manifest files and passes GREEN once clean."""
+    good_manifest = """
+impl ToolManifest for Manifest {
+    fn render(&self, _: ()) -> Command {
+        let mut c = ManagedCommand::new("demo", ChildEnvPolicy::Probe).into_command();
+        c.arg("--version");
+        c
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn golden() {
+        let cmd = Manifest.render(());
+        assert_eq!(cmd.get_program(), "demo");
+        assert!(cmd.get_args().eq(["--version"]));
+    }
+}
+"""
+    # Seed all 4 ToolManifest roots cleanly.
+    for root_rel in GUARD.TOOL_MANIFEST_ROOTS:
+        root_dir = tmp_path / root_rel
+        demo_dir = root_dir / "demo"
+        demo_dir.mkdir(parents=True)
+        (root_dir / "mod.rs").write_text("pub mod demo;\n", encoding="utf-8")
+        (demo_dir / "manifest.rs").write_text(good_manifest, encoding="utf-8")
+        (demo_dir / "mod.rs").write_text("pub fn clean() {}\n", encoding="utf-8")
+
+    # Seed the 5th root (`soldr-platform/src/platform/ops`) cleanly.
+    ops_dir = tmp_path / GUARD.PLATFORM_OPS_ROOT_REL
+    ops_dir.mkdir(parents=True)
+    (ops_dir / "mod.rs").write_text("pub mod host;\nmod ops_tests;\n", encoding="utf-8")
+    (ops_dir / "ops_tests.rs").write_text(
+        "#[test]\nfn golden() { let _ = (plan.program(), plan.args()); }\n",
+        encoding="utf-8",
+    )
+    (ops_dir / "host.rs").write_text("pub fn clean() {}\n", encoding="utf-8")
+
+    assert GUARD.audit_all_tool_roots(tmp_path) == []
+
+    # Inject a non-manifest `.arg(` into EACH of the 5 roots one by one -> RED -> GREEN.
+    root_client_files: list[_RootClientCase] = [
+        _RootClientCase(
+            label=root_rel.as_posix(),
+            client_path=tmp_path / root_rel / "demo" / "mod.rs",
+        )
+        for root_rel in GUARD.TOOL_MANIFEST_ROOTS
+    ]
+    root_client_files.append(
+        _RootClientCase(
+            label=GUARD.PLATFORM_OPS_ROOT_REL.as_posix(),
+            client_path=ops_dir / "host.rs",
+        )
+    )
+    for case in root_client_files:
+        case.client_path.write_text(
+            'pub fn bad(cmd: &mut std::process::Command) { cmd.arg("--smuggled"); }\n',
+            encoding="utf-8",
+        )
+        red = GUARD.audit_all_tool_roots(tmp_path)
+        assert any(case.label in v and ".arg(" in v for v in red), (case.label, red)
+        case.client_path.write_text("pub fn clean() {}\n", encoding="utf-8")
+        assert GUARD.audit_all_tool_roots(tmp_path) == []
+
+
+def test_tool_registry_validator_red_to_green_all_invariants(tmp_path: Path) -> None:
+    """soldr#5716: duplicate ID, duplicate alias, missing owner, unregistered
+    manifest directory, platform leaf violation, and FORBIDDEN_FIXED_TOOLS drift
+    all fail RED and pass GREEN once fixed."""
+    base_reg = REGISTRY.load_registry(ROOT)
+    assert REGISTRY.validate_registry_schema(base_reg) == []
+
+    # Duplicate ID + alias collision + missing Windows alias -> RED.
+    bad_entry = REGISTRY.ToolEntry(
+        id=base_reg.tools[0].id,
+        aliases=("git",),
+        owner_module=base_reg.tools[0].owner_module,
+        additional_owners=(),
+        operations=("op",),
+        resolution_policy=REGISTRY.ResolutionPolicy.AMBIENT_PATH,
+        execution_policy=base_reg.tools[0].execution_policy,
+        passthrough_policy=REGISTRY.PassthroughPolicy.FORBIDDEN_FIXED_TOOL,
+        passthrough_rationale="dup test",
+        platforms=(REGISTRY.PlatformKind.WINDOWS,),
+        test_fixtures=base_reg.tools[0].test_fixtures,
+    )
+    bad_reg = REGISTRY.ToolRegistry(
+        schema_version=base_reg.schema_version,
+        rust_tool_manifest_roots=base_reg.rust_tool_manifest_roots,
+        rust_platform_ops_root=base_reg.rust_platform_ops_root,
+        python_manifest_roots=base_reg.python_manifest_roots,
+        python_manifest_files=base_reg.python_manifest_files,
+        tools=(*base_reg.tools, bad_entry),
+    )
+    schema_red = REGISTRY.validate_registry_schema(bad_reg)
+    assert any("duplicate canonical tool id" in e for e in schema_red), schema_red
+    assert any("alias collision for `git`" in e for e in schema_red), schema_red
+    assert any("supports windows" in e for e in schema_red), schema_red
+
+    # FORBIDDEN_FIXED_TOOLS drift -> RED -> GREEN.
+    parity_red = REGISTRY.check_passthrough_forbidden_parity(
+        base_reg, 'pub const FORBIDDEN_FIXED_TOOLS: &[&str] = &["git"];\n'
+    )
+    assert any("`docker`" in e and "missing" in e for e in parity_red), parity_red
+    live_passthrough = (ROOT / REGISTRY.PASSTHROUGH_MOD_REL).read_text(encoding="utf-8")
+    assert REGISTRY.check_passthrough_forbidden_parity(base_reg, live_passthrough) == []
+
+    # Synthetic workspace: unregistered manifest + missing owner + soldr-platform leaf violation -> RED -> GREEN.
+    demo_manifest = tmp_path / "crates/soldr-core/src/core/tools/demo/manifest.rs"
+    demo_manifest.parent.mkdir(parents=True)
+    demo_manifest.write_text("// demo\n", encoding="utf-8")
+    rogue_manifest = tmp_path / "crates/soldr-core/src/core/tools/rogue/manifest.rs"
+    rogue_manifest.parent.mkdir(parents=True)
+    rogue_manifest.write_text("// rogue\n", encoding="utf-8")
+    ops_host = tmp_path / "crates/soldr-platform/src/platform/ops/host.rs"
+    ops_host.parent.mkdir(parents=True)
+    ops_host.write_text("// host\n", encoding="utf-8")
+    py_manifest = tmp_path / "ci/_tools/demo_manifest.py"
+    py_manifest.parent.mkdir(parents=True)
+    py_manifest.write_text("# py\n", encoding="utf-8")
+    pkg_manifest = tmp_path / "src/soldr/_soldr_manifest.py"
+    pkg_manifest.parent.mkdir(parents=True)
+    pkg_manifest.write_text("# pkg\n", encoding="utf-8")
+    passthrough_file = tmp_path / REGISTRY.PASSTHROUGH_MOD_REL
+    passthrough_file.parent.mkdir(parents=True)
+    passthrough_file.write_text(
+        'pub const FORBIDDEN_FIXED_TOOLS: &[&str] = &["demo"];\n', encoding="utf-8"
+    )
+    (passthrough_file.parent / "manifest.rs").write_text(
+        "// passthrough\n", encoding="utf-8"
+    )
+    platform_cargo = tmp_path / REGISTRY.PLATFORM_CARGO_REL
+    platform_cargo.parent.mkdir(parents=True, exist_ok=True)
+    platform_cargo.write_text(
+        '[package]\nname = "soldr-platform"\n[dependencies]\nsoldr-core = { path = "../soldr-core" }\n',
+        encoding="utf-8",
+    )
+
+    synth_raw = """{
+      "schema_version": 1,
+      "rust_tool_manifest_roots": ["crates/soldr-core/src/core/tools"],
+      "rust_platform_ops_root": "crates/soldr-platform/src/platform/ops",
+      "python_manifest_roots": ["ci/_tools"],
+      "python_manifest_files": ["src/soldr/_soldr_manifest.py"],
+      "tools": [
+        {
+          "id": "demo",
+          "aliases": ["demo", "demo.exe"],
+          "owner_module": "crates/soldr-core/src/core/tools/missing/manifest.rs",
+          "additional_owners": [
+            "crates/soldr-platform/src/platform/ops/host.rs",
+            "ci/_tools/demo_manifest.py",
+            "src/soldr/_soldr_manifest.py"
+          ],
+          "operations": ["version"],
+          "resolution_policy": "ambient_path",
+          "execution_policy": {
+            "env_policy": "probe",
+            "privilege_class": "read_only_probe",
+            "transport": "async_command"
+          },
+          "passthrough_policy": "forbidden_fixed_tool",
+          "passthrough_rationale": "demo",
+          "platforms": ["linux", "windows"],
+          "test_fixtures": ["crates/soldr-core/src/core/tools/demo/manifest.rs"]
+        }
+      ]
+    }"""
+    synth_red = REGISTRY.validate_registry_against_workspace(
+        REGISTRY.parse_registry_json(synth_raw), tmp_path
+    )
+    assert any("does not exist on disk" in e for e in synth_red), synth_red
+    assert any("unregistered Rust tool manifest directory" in e for e in synth_red), (
+        synth_red
+    )
+    assert any(
+        "leaf crate must never depend on `soldr-core`" in e for e in synth_red
+    ), synth_red
+
+    # Fix all 3 -> GREEN.
+    platform_cargo.write_text(
+        '[package]\nname = "soldr-platform"\n[dependencies]\nserde = "1"\n',
+        encoding="utf-8",
+    )
+    synth_green_raw = synth_raw.replace(
+        '"owner_module": "crates/soldr-core/src/core/tools/missing/manifest.rs"',
+        '"owner_module": "crates/soldr-core/src/core/tools/demo/manifest.rs"',
+    ).replace(
+        '"src/soldr/_soldr_manifest.py"',
+        '"src/soldr/_soldr_manifest.py", "crates/soldr-core/src/core/tools/rogue/manifest.rs", "crates/soldr-core/src/core/tools/passthrough/manifest.rs"',
+    )
+    assert (
+        REGISTRY.validate_registry_against_workspace(
+            REGISTRY.parse_registry_json(synth_green_raw), tmp_path
+        )
+        == []
+    )
+
+
 def test_live_repo_passes_indirect_launch_and_manifest_guard() -> None:
     assert ".github/actions/setup-soldr" in GUARD.PY_PRODUCTION_DIRS
     assert GUARD.PY_INDIRECT_BASELINE == {}
     assert GUARD.RUST_INDIRECT_BASELINE == {}
-    assert GUARD.RUST_RAW_GIT_BASELINE == {}
+    assert GUARD.RUST_RAW_REGISTERED_TOOL_BASELINE == {}
     assert GUARD.collect_repo_findings(ROOT) == []
-    assert GUARD.audit_tool_manifest_boundary(ROOT / GUARD.TOOLS_ROOT_REL) == []
+    assert GUARD.audit_all_tool_roots(ROOT) == []
+    assert (
+        REGISTRY.validate_registry_against_workspace(REGISTRY.load_registry(ROOT), ROOT)
+        == []
+    )
     assert GUARD.main([]) == 0
+
+
+def test_fixed_executables_require_an_exact_renderer_even_for_passthrough_tools() -> (
+    None
+):
+    bad = r"""
+use std::process::Command as Child;
+fn launch(program: &str) { Child::new(program); }
+fn rejected() {
+    let bin = PathBuf::from(r"C:\Tools\GIT.EXE");
+    let alias = bin;
+    Child::new(
+        alias
+    ).arg("status");
+    launch("other-tool");
+    CommandSpec::new(Path::new("/usr/bin/cargo"));
+    ManagedCommand::new("git", policy);
+}
+"""
+    path = "crates/soldr-core/src/core/tools/git/client.rs"
+    hits = GUARD.scan_rust_source(path, bad)
+    assert [item.line for item in hits] == [7, 10, 11, 12]
+    assert "worktree_state()" in hits[0].replacement
+    assert hits[1].kind is GUARD.FindingKind.RUST_UNREGISTERED_TOOL
+    assert "cargo" in hits[2].detail
+    assert "git/manifest.rs" in hits[3].replacement
+    assert not REGISTRY.owner_matches_source_path(
+        "git/manifest.rs", "git/rogue_manifest.rs"
+    )
+    assert not GUARD.scan_rust_source(
+        path,
+        r"""
+        /* Command::new("unknown"); */
+        let text = r#"Command::new("git")"#;
+        let _ = Git::new(root).worktree_state();
+        let _ = Command::new(request.program());
+    """,
+    )
+
+
+def test_python_alias_and_hidden_launcher_reject_unknown_and_registered_tools() -> None:
+    source = """
+from subprocess import run as invoke
+def execute(tool):
+    invoke([tool, '--version'])
+def check():
+    tool = '/opt/bin/new-tool'
+    execute(tool)
+    binary = 'git.exe'
+    argv = [binary, 'status']
+    invoke(args=argv)
+    invoke(user_argv)
+    print(['other-tool', '--help'])
+"""
+    hits = GUARD.scan_python_source("ci/new.py", source)
+    assert [item.line for item in hits] == [7, 10]
+    assert "unregistered" in hits[0].replacement
+    assert "git" in hits[1].detail
+
+
+def test_build_script_and_folded_workflow_are_scanned(tmp_path: Path) -> None:
+    for rel, source in (
+        ("crates/demo/build.rs", 'fn main() { Command::new("unregistered"); }'),
+        (
+            "release",
+            '#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(["unknown"])',
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: >-\n      /usr/bin/git\n      status\n",
+        ),
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    hits = GUARD.collect_repo_findings(tmp_path)
+    assert sorted((item.path, item.line) for item in hits) == [
+        (".github/workflows/ci.yml", 2),
+        ("crates/demo/build.rs", 1),
+        ("release", 3),
+    ]
+
+
+def test_inventory_reports_unresolved_and_zero_hit_families(tmp_path: Path) -> None:
+    registry = tmp_path / REGISTRY.REGISTRY_REL
+    registry.parent.mkdir(parents=True)
+    registry.write_bytes((ROOT / REGISTRY.REGISTRY_REL).read_bytes())
+    (tmp_path / "probe").write_text(
+        "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(argv)\n"
+    )
+    (tmp_path / "example.sh").write_text('echo "git status"\ngit status\n')
+    records = list(GUARD.inventory(tmp_path))
+    assert records == list(GUARD.inventory(tmp_path))
+    assert any(
+        r.get("path") == "probe" and r.get("disposition") == "unresolved-review"
+        for r in records
+    )
+    assert any(r.get("tool") == "git" and r.get("sites") == 1 for r in records)
+    assert any(r.get("tool") == "tar" and r.get("sites") == 0 for r in records)
+
+
+def test_hidden_raw_protocol_and_whitespace_argv_are_rejected(tmp_path: Path) -> None:
+    client = tmp_path / "client.rs"
+    client.write_text(
+        "fn invoke(\n args: &[&str],\n) -> Option<String> {\n"
+        "    cmd . args\n (args);\n    None\n}\n"
+    )
+    violations = REGISTRY.audit_tool_client_file(
+        tmp_path,
+        client,
+        GUARD._strip_rust_cfg_test_items,
+        GUARD._mask_rust_comments_and_strings,
+    )
+    assert any("raw argv wrapper" in issue for issue in violations)
+    assert any("forbidden outside" in issue for issue in violations)
+
+
+def test_shell_inventory_does_not_treat_heredoc_contents_as_launches() -> None:
+    source = "run: |\n  cat <<'EOF'\n  git status\n  EOF\n  exec /usr/bin/git status\n"
+    assert [
+        (site.executable, site.line)
+        for site in GUARD.shell_launches(source, workflow=True)
+    ] == [("cat", 2), ("/usr/bin/git", 5)]
+
+
+def test_mandatory_guard_runs_inside_soldr_lint() -> None:
+    import tomllib
+
+    checks = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["metadata"][
+        "soldr"
+    ]["lint"]["check"]
+    guards = [check["run"] for check in checks if check["name"] == "guards"]
+    assert len(guards) == 1
+    assert guards[0][-3:] == ["ci/local_gate.py", "--lane", "attest-guards"]
+    assert (
+        'script("indirect_launch_ratchet.py")'
+        in (ROOT / "ci/local_gate.py").read_text()
+    )
+    assert not any(
+        "indirect_launch_ratchet.py" in file.read_text()
+        for file in (ROOT / ".github/workflows").glob("*.y*ml")
+    )

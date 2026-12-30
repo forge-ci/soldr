@@ -66,6 +66,7 @@ def test_new_rust_python_and_workflow_sites_fail(
         "jobs:\n  build:\n    steps:\n      - run: SOLDR_CACHE_ENABLED=0 soldr test\n",
         encoding="utf-8",
     )
+    assert ncr.main(["--repo-root", str(repo)]) == 1
     baseline = _write_baseline(repo, {})
 
     rc = ncr.main(["--repo-root", str(repo), "--baseline", str(baseline)])

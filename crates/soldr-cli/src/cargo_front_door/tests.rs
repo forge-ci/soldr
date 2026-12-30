@@ -214,7 +214,6 @@ fn zthreads_retry_replays_original_front_door_contract() {
     assert_eq!(
         uncached.cli_args(),
         vec![
-            "--no-cache",
             "--trust-inherited-soldr-env",
             "cargo",
             "run",

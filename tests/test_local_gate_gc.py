@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -371,7 +372,7 @@ def test_prepare_host_locks_current_sandbox_and_prunes_stale_siblings(
     monkeypatch.setenv("PATH", str(fake_bin))
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
     monkeypatch.setenv("SOLDR_LOCAL_GATE_MIN_AGE_SECS", "0")
-    monkeypatch.setattr(WS, "absolute_git_dir", lambda _repo: git_dir)
+    monkeypatch.setattr(WS, "absolute_git_dir_async", AsyncMock(return_value=git_dir))
 
     saved_env = _env.snapshot()
     run = None

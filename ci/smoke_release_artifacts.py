@@ -56,6 +56,7 @@ imports its abi3 native module, and exercises both CLI version surfaces.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import re
@@ -75,9 +76,10 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
 from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    ReleaseProbeClient,
-    ReleaseProbeError,
-    from_completed_process_runner,
+    AsyncArchiveClient,
+    AsyncArchiveError,
+    AsyncReleaseProbeClient,
+    AsyncReleaseProbeError,
     try_parse_target_triple,
 )
 
@@ -136,6 +138,11 @@ MACOS_X64_PYTHON_URL = (
 MACOS_X64_PYTHON_SHA256 = (
     "f712a9143c8a5d248438ec7921a0b48d548bca4f1337d33c690d28c2d0504137"
 )
+
+
+# stringly: edge
+def _is_windows_platform() -> bool:
+    return sys.platform == "win32"
 
 
 def exe_suffix(target: str) -> str:
@@ -209,7 +216,11 @@ def wheel_version(wheel: Path) -> str:
     return match.group(1)
 
 
-def extract_archive(archive: Path, dest: Path) -> None:
+def _make_archive_client() -> AsyncArchiveClient:
+    return AsyncArchiveClient()
+
+
+async def extract_archive(archive: Path, dest: Path) -> None:
     """Unpack the release `.tar.zst` with `tar`, not the packaged soldr.
 
     Modern GNU tar and bsdtar (both ship on the ubuntu-24.04 and
@@ -217,7 +228,10 @@ def extract_archive(archive: Path, dest: Path) -> None:
     itself, so no `--zstd` flag or external `unzstd` pipe is required.
     """
     dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-xf", str(archive), "-C", str(dest)], check=True)
+    try:
+        await _make_archive_client().extract_tar(archive, dest)
+    except AsyncArchiveError as exc:
+        raise RuntimeError(f"failed to extract {archive}: {exc}") from exc
 
 
 def run(cmd: list[str | Path]) -> subprocess.CompletedProcess[str]:
@@ -226,18 +240,16 @@ def run(cmd: list[str | Path]) -> subprocess.CompletedProcess[str]:
     return run_captured(argv, check=True, capture_output=True, text=True)
 
 
-def _probe_client() -> ReleaseProbeClient:
-    return ReleaseProbeClient(
-        transport=from_completed_process_runner(lambda argv: run(list(argv)))
-    )
+def _probe_client() -> AsyncReleaseProbeClient:
+    return AsyncReleaseProbeClient()
 
 
-def authenticode_status(binary: Path) -> str:
+async def authenticode_status(binary: Path) -> str:
     """Windows' own verdict on a PE's signature (chain, timestamp, hash)."""
-    return _probe_client().authenticode_status(binary).raw_label
+    return (await _probe_client().authenticode_status(binary)).raw_label
 
 
-def check_authenticode(extract: Path, wheel: Path) -> None:
+async def check_authenticode(extract: Path, wheel: Path) -> None:
     """Fail unless every shipped Windows PE carries a Valid signature.
 
     The release build signs through Azure Artifact Signing on Linux, where
@@ -252,11 +264,11 @@ def check_authenticode(extract: Path, wheel: Path) -> None:
                     local = Path(tmp) / f"{index}-{Path(info.filename).name}"
                     local.write_bytes(archive.read(info))
                     binaries.append(local)
-        unsigned = [
-            f"{path.name}: {status}"
-            for path in binaries
-            if (status := authenticode_status(path)) != "Valid"
-        ]
+        unsigned: list[str] = []
+        for path in binaries:
+            status = await authenticode_status(path)
+            if status != "Valid":
+                unsigned.append(f"{path.name}: {status}")
     if unsigned:
         sys.exit(
             "ERROR: Windows binaries without a Valid Authenticode signature: "
@@ -271,42 +283,65 @@ def check_authenticode(extract: Path, wheel: Path) -> None:
 WHEEL_IMPORT_MODULE = "soldr"
 
 
-def check_native_wheel_import(wheel: Path, expected: str) -> None:
+async def check_native_wheel_import(wheel: Path, expected: str) -> None:
     """Install the shipped wheel offline in an isolated pinned-Python venv."""
+    from _tools import (
+        AsyncUvClient,
+        PythonSpec,
+        RequirementSpec,
+        UvPipInstallRequest,
+        UvVenvRequest,
+    )
+
+    uv = AsyncUvClient()
     with tempfile.TemporaryDirectory(prefix="soldr-release-wheel-") as root:
         env_dir = Path(root) / "venv"
-        run(["uv", "venv", "--python", sys.executable, env_dir])
+        (
+            await uv.venv(
+                UvVenvRequest(venv_dir=env_dir, python=PythonSpec(sys.executable))
+            )
+        )
         python = env_dir / "bin" / "python"
-        run(
-            [
-                "uv",
-                "pip",
-                "install",
-                "--python",
-                python,
-                "--no-index",
-                "--no-deps",
-                wheel,
-            ]
+        (
+            await uv.pip_install(
+                UvPipInstallRequest(
+                    python=python,
+                    requirements=(RequirementSpec(str(wheel)),),
+                    no_index=True,
+                    no_deps=True,
+                )
+            )
         )
         try:
-            _probe_client().check_module_import(python, WHEEL_IMPORT_MODULE)
-        except ReleaseProbeError as exc:
+            await _probe_client().check_module_import(python, WHEEL_IMPORT_MODULE)
+        except AsyncReleaseProbeError as exc:
             sys.exit(
                 f"ERROR: installed release wheel did not expose {WHEEL_IMPORT_MODULE}: {exc}"
             )
-        check_version_output(env_dir / "bin" / "soldr", expected, "installed wheel")
+        await check_version_output(
+            env_dir / "bin" / "soldr", expected, "installed wheel"
+        )
 
 
-def check_version_output(binary: Path, expected: str, label: str) -> None:
-    out = run([binary, "--version"]).stdout.strip()
+async def check_version_output(binary: Path, expected: str, label: str) -> None:
+    from _tools import (
+        AsyncSoldrClient,
+        AsyncSoldrOptions,
+        SoldrVersionJsonRequest,
+        SoldrVersionRequest,
+    )
+
+    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(binary)))
+    out = (await client.execute(SoldrVersionRequest(), check=True)).stdout.strip()
     print(f"{label} — soldr --version: {out}")
     if not out.startswith("soldr "):
         sys.exit(
             f"ERROR: {label}: 'soldr --version' output {out!r} does not start "
             "with 'soldr ' — likely a stub binary (soldr#1140)."
         )
-    json_out = run([binary, "version", "--json"]).stdout.strip()
+    json_out = (
+        await client.execute(SoldrVersionJsonRequest(), check=True)
+    ).stdout.strip()
     if not json_out:
         sys.exit(
             f"ERROR: {label}: 'soldr version --json' produced empty stdout (soldr#1202)."
@@ -687,7 +722,13 @@ def verify_collected(collected_dir: Path, *, guest_exit_code: str) -> int:
     return 0
 
 
-def main() -> int:  # noqa: C901
+# pyrighter: edge
+def _parse_daemon_running(raw_json: str) -> bool:
+    payload: object = json.loads(raw_json)
+    return isinstance(payload, dict) and payload.get("running") is True  # pyright: ignore[reportUnknownMemberType]
+
+
+async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="rust target triple")
     parser.add_argument(
@@ -760,7 +801,7 @@ def main() -> int:  # noqa: C901
             "non-main dry runs where Azure OIDC signing is unavailable, soldr#5396)"
         ),
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     target: str = args.target
     version: str = args.expected_version
@@ -793,7 +834,7 @@ def main() -> int:  # noqa: C901
     if not archive.is_file():
         sys.exit(f"missing archive: {archive}")
     extract = Path("extracted")
-    extract_archive(archive, extract)
+    await extract_archive(archive, extract)
 
     for member in required_members(target):
         if not (extract / member).is_file():
@@ -804,11 +845,11 @@ def main() -> int:  # noqa: C901
         if not pdbs:
             sys.exit(f"missing soldr PDB sidecar in {archive}")
         print(f"PDB sidecar present: {pdbs}")
-        if sys.platform == "win32":
+        if _is_windows_platform():
             if args.allow_unsigned:
                 print("Authenticode verification skipped (--allow-unsigned)")
             else:
-                check_authenticode(extract, wheels[0])
+                await check_authenticode(extract, wheels[0])
 
     soldr_bin = extract / f"soldr{suffix}"
     size = soldr_bin.stat().st_size
@@ -846,20 +887,40 @@ def main() -> int:  # noqa: C901
             print(f"appended 'script' output to {args.github_output}")
         return 0
 
-    check_version_output(soldr_bin, expected, f"{target} archive")
+    await check_version_output(soldr_bin, expected, f"{target} archive")
     run([extract / f"soldr-daemon{suffix}", "--help"])
     run([extract / f"crgx{suffix}", "--version"])
     run([extract / f"cargo-chef{suffix}", "--version"])
     if args.require_daemon_cache_smoke:
-        run([soldr_bin, "daemon", "start"])
-        status = json.loads(run([soldr_bin, "daemon", "status", "--json"]).stdout)
-        if status.get("running") is not True:
-            sys.exit(f"ERROR: shipped daemon did not report running: {status!r}")
-        run([soldr_bin, "cache", "report", "--json"])
+        from _tools import (
+            AsyncSoldrClient,
+            AsyncSoldrOptions,
+            SoldrCacheAction,
+            SoldrDaemonAction,
+        )
+
+        soldr_client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin)))
+        (await soldr_client.daemon(SoldrDaemonAction.START, check=True))
+        status_res = await soldr_client.daemon(
+            SoldrDaemonAction.STATUS, json_output=True, check=True
+        )
+        if not _parse_daemon_running(status_res.stdout):
+            sys.exit(
+                f"ERROR: shipped daemon did not report running: {status_res.stdout!r}"
+            )
+        (
+            await soldr_client.cache_action(
+                SoldrCacheAction.REPORT, json_output=True, check=True
+            )
+        )
     if args.require_wheel_import:
-        check_native_wheel_import(wheels[0], expected)
+        await check_native_wheel_import(wheels[0], expected)
     print(f"native smoke OK: {target} {version}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(_main_async(argv))
 
 
 if __name__ == "__main__":

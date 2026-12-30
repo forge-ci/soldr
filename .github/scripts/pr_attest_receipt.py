@@ -19,6 +19,7 @@ Security invariant (SEC-002):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import sys
@@ -32,8 +33,8 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
+    AsyncGitClient,
+    AsyncGitError,
     Revision,
 )
 
@@ -121,11 +122,11 @@ class PrAttestReceipt:
         return json.dumps(self.to_wire_dict(), sort_keys=True, indent=2) + "\n"
 
 
-def assert_clean_worktree(repo: Path) -> None:
+async def assert_clean_worktree(repo: Path) -> None:
     """Fail closed if lint mutated or created any file inside the repository."""
     try:
-        dirty = GitClient.for_attestation(repo).status_porcelain_paths()
-    except GitError as exc:
+        dirty = await AsyncGitClient.for_attestation(repo).status_porcelain_paths()
+    except AsyncGitError as exc:
         raise ValueError(f"git status --porcelain failed: {exc.detail}") from exc
     if dirty:
         sample = "; ".join(dirty[:5])
@@ -134,7 +135,7 @@ def assert_clean_worktree(repo: Path) -> None:
         )
 
 
-def build_receipt(
+async def build_receipt(
     repo: Path,
     *,
     head_sha: str,
@@ -149,16 +150,16 @@ def build_receipt(
         raise ValueError("at least one lint surface must be specified")
     try:
         checked_out = (
-            GitClient.for_attestation(repo).rev_parse(Revision("HEAD")).lower()
-        )
-    except GitError as exc:
+            await AsyncGitClient.for_attestation(repo).rev_parse(Revision("HEAD"))
+        ).lower()
+    except AsyncGitError as exc:
         raise ValueError(f"git rev-parse HEAD failed: {exc.detail}") from exc
     if checked_out != normalized_sha:
         raise ValueError(
             f"checked out HEAD {checked_out[:12]} does not match expected {normalized_sha[:12]}"
         )
     if require_clean:
-        assert_clean_worktree(repo)
+        await assert_clean_worktree(repo)
     unique_surfaces: list[LintSurface] = []
     domains: list[ReceiptDomain] = []
     for surf in surfaces:
@@ -189,7 +190,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     surfaces = tuple(parse_lint_surface(item) for item in args.surfaces)
-    receipt = build_receipt(args.repo, head_sha=args.head_sha, surfaces=surfaces)
+    receipt = asyncio.run(
+        build_receipt(args.repo, head_sha=args.head_sha, surfaces=surfaces)
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(receipt.to_json(), encoding="utf-8")
     print(
