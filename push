@@ -45,6 +45,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+# Keep the gate on the same minor as ci/local_gate.py and the Dell adapter.
+# A fresh uv environment exports VIRTUAL_ENV to the nested prooft lane.
+GATE_PYTHON = "3.13"
+GATE_UV = ("uv", "run", "--no-project", "--python", GATE_PYTHON)
 PROOFT = (
     "git+https://github.com/forge-ci/prooft@f49ecb6cc4b727617890e00305ec1ca4ecd05d9e"
 )
@@ -362,7 +366,7 @@ def prooft_argv(
     forwarded: Sequence[str],
     default_base: Sequence[str],
 ) -> list[str]:
-    cmd = ["uv", "run", "--no-project", "--with", f"git+https://github.com/{pin}"]
+    cmd = [*GATE_UV, "--isolated", "--with", f"git+https://github.com/{pin}"]
     return [
         *cmd,
         "--with",
@@ -381,9 +385,7 @@ def remote_gate_argv(
 ) -> list[str]:
     host = env.get("SOLDR_REMOTE_GATE_HOST", "").strip() or "auto"
     return [
-        "uv",
-        "run",
-        "--no-project",
+        *GATE_UV,
         "python",
         str(remote_gate),
         host,
@@ -751,11 +753,7 @@ def _run_capturing_output(cmd: list[str], cwd: Path) -> CapturedCommandRun:
 
 def local_python_preflight_argv() -> list[str]:
     return [
-        "uv",
-        "run",
-        "--no-project",
-        "--python",
-        "3.13",
+        *GATE_UV,
         "python",
         "ci/local_gate.py",
         "--lane",
@@ -887,12 +885,9 @@ def main(
     environ = os.environ if env is None else env
     if len(raw_argv) == 2 and raw_argv[0] == "--sign-ci":
         sign = [
-            "uv",
-            "run",
-            "--no-project",
+            *GATE_UV,
+            "--isolated",
             "--managed-python",
-            "--python",
-            "3.12",
             "--with",
             f"prooft[sign] @ {PROOFT}",
             "python",
