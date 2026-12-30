@@ -190,6 +190,7 @@ LANES: tuple[Lane, ...] = tuple(Lane)
 CROSS_TARGETS = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 # `--lane lint` is exactly the remote Lint job (GATE-001 mirror).
 LINT_ALIAS: tuple[Lane, ...] = (Lane.PY_STATIC, Lane.GUARDS)
+_SDIST_CHECK = "Verify PyPI sdist packaging"
 PY = ("uv", "run", "--no-project", "--python", "3.13")
 PY_DIRS = (
     "src",
@@ -1358,7 +1359,9 @@ def _select_lane_checks(
             wanted: tuple[Lane, ...] = (
                 (*LINT_ALIAS, Lane.RUST) if include_rust else LINT_ALIAS
             )
-            return [c for c in available if c.lane in wanted]
+            # Packaging is attested in GUARDS. CI owns its fallback in the Python
+            # job, which installs Soldr even when the Lint runner has no Rust tools.
+            return [c for c in available if c.lane in wanted and c.name != _SDIST_CHECK]
         case Lane():
             return [c for c in available if c.lane is selector]
         case _:

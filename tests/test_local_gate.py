@@ -688,3 +688,20 @@ def test_hosted_proof_follows_the_same_plan_as_driver_setup(
     out = capsys.readouterr().out
     assert ("--only clippy --only dylint" in out) is planned
     assert ("soldr cargo fmt" in out) is planned
+
+
+@pytest.mark.parametrize("include_rust", [False, True])
+def test_sdist_runs_in_proof_and_python_fallback_not_hosted_lint(
+    include_rust: bool,
+) -> None:
+    available = GATE.checks()
+    guards = GATE._select_lane_checks(
+        available, GATE.Lane.GUARDS, include_rust=include_rust
+    )
+    packaging = [c for c in guards if "build_release_sdist.py" in " ".join(c.argv)]
+    assert len(packaging) == 1
+    lint = GATE._select_lane_checks(
+        available, GATE.LaneSelector.LINT, include_rust=include_rust
+    )
+    assert packaging[0] not in lint
+    assert all(c in lint for c in guards if c not in packaging)
