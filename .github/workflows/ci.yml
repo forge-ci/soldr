@@ -619,7 +619,7 @@ jobs:
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Attach restored Dylint trees to the node cache slot
-        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_DYLINT == '1'
+        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_DYLINT == '1' && fromJSON(needs.ci-mode.outputs.plan).signed_main_lint
         shell: bash
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -648,9 +648,9 @@ jobs:
       # Preserve only the Linux host analysis across ephemeral lane cleanup.
       - name: Connect hosted Dylint analysis
         id: host_dylint
-        if: fromJSON(needs.ci-mode.outputs.plan).signed_main_lint && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps
+        if: fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps
         continue-on-error: true
-        run: uv run --no-project --python 3.13 python .github/scripts/hosted_dylint.py prepare
+        run: uv run --no-project --python 3.13 python .github/scripts/hosted_dylint.py prepare "${{ steps.dylint_trees.outputs.cache-hit }}"
 
       - name: Rust lint (Clippy, Dylint and Cargo policy)
         env:

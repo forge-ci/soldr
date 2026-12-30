@@ -136,6 +136,60 @@ def stage(workspace: Path, cache: Path, channel: str) -> bool:
     return stage_save_dylint_trees(workspace)
 
 
+def prepare_consumer(
+    workspace: Path, cache: Path, env: Mapping[str, str], *, exact_hit: bool
+) -> None:
+    """Connect an isolated copy only after a complete restore or trusted slot hit."""
+    mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
+    trust = parse_trust(env.get("FORGE_TRUST", ""))
+    if mode not in (CacheMode.NODE, CacheMode.ACTIONS) or trust not in (
+        Trust.HOSTED,
+        Trust.INTERNAL,
+        Trust.TRUSTED,
+    ):
+        return
+    source = workspace / "target/dylint/target"
+    if not _analysis_root_valid(source, cache):
+        return
+    if source.is_symlink():
+        if not (
+            mode is CacheMode.NODE
+            and trust is Trust.TRUSTED
+            and _env.flag_value(env.get("FORGE_CACHE_WARM", ""))
+        ):
+            return
+    elif not exact_hit:
+        print("hosted Dylint: no exact restore, using normal preparation")
+        return
+
+    channel = dylint_toolchain_channel.resolve(workspace).channel
+    abi = f"{channel}-{DEFAULT_TARGET}"
+    tree = source / abi
+    if (
+        tree.is_symlink()
+        or any(path.is_symlink() for path in tree.rglob("*"))
+        or not _has_host_analysis(tree / DEFAULT_TARGET)
+    ):
+        print(f"hosted Dylint: incompatible or incomplete analysis at {tree}")
+        return
+
+    # Never run Cargo against the donor, including on a leased node. Build
+    # the copy before linking so low disk or a failed copy leaves a cold lane.
+    lane = workspace / "target/lint-targets" / f"dylint-{DEFAULT_TARGET}"
+    retained = _retained(workspace)
+    if retained.resolve() != retained or lane.resolve() != lane:
+        print("hosted Dylint: unexpected link in private target path")
+        return
+    retained.mkdir(parents=True)
+    private = retained / "target" / abi
+    shutil.copytree(tree, private, symlinks=True)
+    if any(path.is_symlink() for path in private.rglob("*")):
+        return
+    lane.mkdir(parents=True, exist_ok=True)
+    (lane / "dylint").symlink_to(retained, target_is_directory=True)
+    print(f"hosted Dylint: private analysis {tree.resolve()} -> {private} lane={lane}")
+
+
 class Action(Enum):
     PREPARE = "prepare"
     STAGE = "stage"
@@ -145,13 +199,21 @@ def main() -> None:
     action = Action(sys.argv[1])
     workspace = Path.cwd()
     cache = _env.get(EnvKey.SOLDR_CACHE_DIR)
-    eligible = parse_publication_permission(_env.snapshot())
+    env = _env.snapshot()
+    eligible = parse_publication_permission(env)
     if action is Action.PREPARE:
-        if eligible and cache:
-            prepare(workspace, Path(cache))
-        else:
+        if not cache:
             return
-        dylint_toolchain_channel.emit("publish_dylint", "true")
+        if eligible:
+            prepare(workspace, Path(cache))
+            dylint_toolchain_channel.emit("publish_dylint", "true")
+        else:
+            prepare_consumer(
+                workspace,
+                Path(cache),
+                env,
+                exact_hit=len(sys.argv) == 3 and _env.flag_value(sys.argv[2]),
+            )
         return
     staged = bool(
         eligible
