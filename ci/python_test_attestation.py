@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -488,9 +487,3 @@ async def can_use_python_tests_unchanged(
     return evaluate_python_tests_unchanged(
         paths, base_verified=verification.verified, env_config=cfg
     )
-
-
-def pytest_max_processes(cpu_count: int | None = None) -> int:
-    """Bounded worker count for `pytest -n auto --maxprocesses` (soldr#5634)."""
-    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return max(2, min(cores, 16))
