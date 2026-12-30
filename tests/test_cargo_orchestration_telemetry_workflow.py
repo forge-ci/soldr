@@ -80,7 +80,7 @@ def test_prepared_toolchain_and_source_binary_precede_telemetry() -> None:
     assert "toolchain: 1.100.1" in workflow
     assert "soldr cargo build -p soldr-cli --bin soldr" in workflow
     assert (
-        "zackees/setup-soldr/cleanup@d50ad0c70e473612c7b69f3620745df21e468df8"
+        "zackees/setup-soldr/cleanup@fefe6822a8832d7db550ea2baae70b17c0760dcd"
         in workflow
     )
     assert "run: soldr broker remove" in workflow

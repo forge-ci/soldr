@@ -88,7 +88,7 @@ jobs:
         # before the release-auto workflow has built and published
         # the matching tarball; setup-soldr fetches by tag, so an
         # unpublished version 404s here.
-        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
+        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
@@ -192,7 +192,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
+      - uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
         with:
           job-status: ${{ job.status }}
           cook-delta: false
