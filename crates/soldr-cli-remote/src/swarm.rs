@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kernal_api::http::{Client, Limits, Method, Request};
 use kernal_api::p2p::{Connection, Endpoint, RelayMode, SecretKey};
 use kernal_api::rt::{
     futures_util::{stream::FuturesUnordered, StreamExt},
     tokio::{self, time::timeout},
 };
 use serde::{Deserialize, Serialize};
+use soldr_fetch::fetch::RangeOrigin;
 
 use crate::cache_dag::{CacheBlock, ChunkRef, ChunkStore, DagStore};
 
@@ -137,7 +137,7 @@ fn commit(store: &ChunkStore, piece: &ChunkRef, data: &[u8]) -> io::Result<()> {
 #[derive(Clone)]
 enum Source {
     Peer(Connection),
-    Origin(Client, String),
+    Origin(RangeOrigin),
 }
 struct Lane {
     source: Source,
@@ -151,21 +151,10 @@ impl Source {
     async fn read(&self, p: &ChunkRef, stride: usize) -> io::Result<Vec<u8>> {
         match self {
             Source::Peer(c) => wire::fetch(c, p.index, p.wire_len as usize).await,
-            Source::Origin(client, url) => {
-                let start = u64::from(p.index) * stride as u64;
-                let range = format!("bytes={start}-{}", start + p.wire_len - 1);
-                let response = client
-                    .execute(Request {
-                        method: Method::Get,
-                        url,
-                        headers: &[("range", &range), ("accept-encoding", "identity")],
-                        body: &[],
-                    })
-                    .await?;
-                if response.status() != 206 && !(start == 0 && response.status() == 200) {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                response.into_bytes().await
+            Source::Origin(origin) => {
+                origin
+                    .read(u64::from(p.index) * stride as u64, p.wire_len)
+                    .await
             }
         }
     }
@@ -421,9 +410,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
     let result = {
         let network = async {
             if let Some(file) = &plan.token_file {
-                if (!local || plan.seed.is_some())
-                    && soldr_fetch::fetch::ForgeSignalClient::new().is_ok()
-                {
+                if (!local || plan.seed.is_some()) {
                     discovery = timeout(PROBE, Discovery::open(file))
                         .await
                         .ok()
@@ -456,17 +443,8 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
         };
         if !local {
             if let Some(url) = plan.origin {
-                if !url.starts_with("https://") {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                soldr_fetch::fetch::ForgeSignalClient::new()?;
-                let client = Client::new(Limits {
-                    max_body_bytes: MAX_PIECE as u64,
-                    max_redirects: 0,
-                    ..Limits::default()
-                })?;
                 lanes.push(Lane {
-                    source: Source::Origin(client, url),
+                    source: Source::Origin(RangeOrigin::new(url)?),
                     locality: Locality::Origin,
                     ms: 10,
                     busy: false,

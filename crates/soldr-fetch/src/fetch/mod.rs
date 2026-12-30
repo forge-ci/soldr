@@ -51,6 +51,7 @@ pub use rustup_init::{
 };
 pub use stream_download::download_mirror::proxy;
 pub use stream_download::forge_http::{ForgeCiHttp, LoopbackPostClient, RemoteBuildHttpClient};
+pub use stream_download::swarm::{RangeOrigin, TrackerHttp};
 pub use stream_download::{pypi_has_version, ForgePairingClient, ForgeSignalClient};
 
 pub mod apple_sdk;

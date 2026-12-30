@@ -1,0 +1,153 @@
+# Cache peer transfer pilot (Soldr #5907)
+
+## Decision
+
+Keep this an explicit command for isolated, trusted runs. Retain the normal
+Actions, local NVMe, Soldrix and artifact spool paths as defaults. A successful
+peer transfer alone does not justify enabling a fleet-wide upload service.
+
+The unit of compatibility is the existing DAG block. A trusted supervisor
+supplies its expected ID independently of discovery. Its ordered BLAKE3
+piece hashes authenticate fixed byte ranges, so the HTTP origin can keep a
+single immutable object per layer. No content-defined repacking or extra
+compression is needed. A toolchain, registry, dependency snapshot or delta
+can be an independent block. Existing OCI tags, SHA-256 identities and
+parent selection remain with the cache owner. Converting an OCI layer
+requires a trusted mapping to the corresponding DAG block, including
+compression layout. Never substitute a SHA-256 string for a BLAKE3 ID.
+
+Use the [Iroh](https://docs.rs/iroh/) connection and stream types already
+wrapped in kernal-api. The cache ALPN is soldr-cache/1, distinct from the
+remote-build protocol. One signed grant authenticates one connection, then
+each bidirectional stream requests a single big-endian u32 manifest index.
+The only payload is the corresponding piece. A clean FIN can still be a
+short read. Check both length and digest before atomic installation.
+Reuse the connection, verified local chunks and existing chunk GC ownership.
+
+### Alternatives tried on loopback
+
+| Library | Probe result | Decision |
+|---|---|---|
+| kernal-api with Iroh 1.5 | Sender drop yielded a normal 65536-byte EOF. A reader drop stopped the sender. Another stream recovered 4 MiB. | Reuse endpoint identities and transport. |
+| [iroh-blobs 0.105](https://docs.rs/iroh-blobs/0.105.0/iroh_blobs/) | Dropping a transfer at 256 KiB and resuming verified the complete blob while reusing partial data. | Revisit for large pieces. Its store, Bao metadata and unwrapped connection API need adapters to preserve DAG authorization. |
+| [Quinn 0.11](https://docs.rs/quinn/) | Reset and recovery worked. Server-only TLS did not identify a client. | Would duplicate endpoint identity and connectivity work. |
+| [librqbit](https://docs.rs/librqbit/) | Documentation review only. Private torrent discovery differs from job-scoped leases. | Avoid a second metadata format, tracker and piece namespace. |
+
+None of the debug probes establishes a throughput ranking. The pinned
+workspace transport already builds with the project. Other libraries remain
+outside the production dependency graph and would need license, maintenance
+and native platform review before adoption.
+
+## Running an isolated experiment
+
+The new command is off unless explicitly invoked. Use a separate clean
+store per trust domain. A privileged supervisor must own the plan and token
+outside the checkout. Never execute a plan supplied by a pull request, or
+pass a secret via arguments. Plans select files, outbound destinations and
+an optional output that will be replaced. Do not give one to untrusted jobs.
+The CLI assumes trusted local inputs. GitHub-hosted and fork seeding must
+remain disabled. Retain the original job's fallback on any cache miss.
+
+Export a previously sealed block using the JSON form of
+`soldr cache dag inspect`. Set the plan's block field to that object.
+For an origin-only trial, a plan has the following shape, with the example
+block placeholder replaced by the complete object.
+
+```json
+{
+  "block": {},
+  "origin": "https://cache.example.invalid/immutable/layer",
+  "output": "/private/staging/layer.tar.zst"
+}
+```
+
+```sh
+soldr cache peer --store "$STORE" swarm --plan "$PLAN" --block-id "$PIN"
+```
+
+Supply the pin through trusted control-plane metadata. The origin must
+support Range GETs over HTTPS without redirects. It receives no Signal
+credential. Local-only restores need neither URL nor tracker. The current
+format accepts raw slices up to 4 MiB, 65536 pieces and a 16 MiB plan.
+No file is published at output until every piece verifies. JSON reports
+payload bytes by source, reused pieces, reassignments, corrupt responses,
+first verified piece and restore time. Timing excludes final materialization.
+
+For an isolated Signal deployment with authenticated tracker routes, add
+a token_file pointing to a fresh audience-bound OIDC token and an allowed
+map from trusted host IPs to lan, zone, region or unknown. These are local
+hints only. A signed short-lived lease must bind both Iroh identities to the
+pinned block. A signed grant does not override the IP allowlist. The peer
+protocol never sends the OIDC token. No public discovery or relay is enabled.
+Do not infer location from IP similarity. [GitHub's runner context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#runner-context)
+has no documented datacenter identifier. Trusted inventory may supply a
+shared zone or region. Otherwise use unknown and measure connections.
+
+A trusted seeding supervisor may additionally supply a seed object containing
+ip, bytes_per_second (65536 to 125000000), seconds (1 to 90), and signer_hex
+(the pinned public key of a verified block attestation). Start with a low
+rate and one seeder process per host. A complete local hit without output
+can serve for the specified interval. A downloading reader only serves
+during its transfer. No foreground producer should wait for seeding.
+Keep the existing persistent artifact daemon responsible for durable handoff.
+Never count an ephemeral peer as the last durable copy. This command does
+not replace the daemon or acknowledge durable remote publication.
+
+## Resource limits and failure model
+
+- Up to four outstanding pieces per download and four serving connections
+  per endpoint. Pacing in 64 KiB frames is shared across that endpoint.
+  Use host CPU, I/O and network controls for aggregate isolation. No
+  automatic machine-wide pressure controller is enabled.
+- Discovery runs alongside origin reads. Direct probes only target configured
+  hosts. Initial connection elapsed time and a small locality preference
+  seed the ordering. Completed requests update the moving average. Available
+  lanes take the next missing piece in order. A stalled, corrupt or departed
+  source loses its lane. Keep the verified prefix and retry elsewhere.
+- A reader may leave without warning. Withdrawal and completion are best effort.
+  Expiry handles killed jobs. Content failures stay separate from normal EOF.
+  Outages with no remaining verified source are cache misses for the caller.
+- Disable by removing the explicit command. Stop temporary seeders, let leases
+  expire and retain local verified data under normal retention. Do not change
+  the Signal reverse proxy or existing fleet store URL as a rollback step.
+
+## Evidence and release gates
+
+A three-reader Linux TCP model used the real archive sizes, tmpfs spools,
+SHA-256 verification and rate limits. It is independent of the Rust QUIC
+implementation. These numbers do not estimate time saved in live builds.
+
+| Input | Independent GETs | Streaming single spool | Swarm |
+|---|---:|---:|---:|
+| OBS 185 MB | 5.62 s | 3.18 s | 2.06 s |
+| Soldr 224 MB | 6.77 s | 3.85 s | 2.43 s |
+| Soldrix 293 MB | 8.82 s | 4.97 s | 3.10 s |
+
+Five trials per case with 4 MiB pieces and 100 MB/s aggregate origin.
+A separate 20-run Soldr repeat gave transfer p50/p95 of 6.756/6.778 s
+direct, 3.814/3.864 s spooled and 2.389/2.411 s shared. Origin traffic
+fell from 673 to 224 MB with 449 MB on peers. A 200 MB/s independent
+origin won 1.315 to 1.679 s. The full size sweep (1, 4, 8, 16, 32, 64 MiB)
+favored 1 MiB in this model. Preserve existing 4 MiB IDs until measured
+protocol costs justify changing producers.
+
+Ten paired trials with six concurrent GCC compiles gave last-job p95
+10.127 s direct, 11.857 s spooled and 13.952 s shared. Do not enable by
+default. The independent transfer model had 20 quiet process/connection
+departures including mid-piece exits. Rust tests cover Iroh streams, signed
+grants, replay, local corruption and atomic output.
+
+No provider or relay spend was incurred. Per 10000 identical three-reader
+Soldr groups, the model displaces roughly 4485 GB of origin reads with LAN
+traffic. At a marginal $0.01/GB that saves at most $44.85 before serving
+costs. With free egress it saves zero bandwidth fees. Relaying all those
+bytes at the same price consumes that entire saving.
+
+Require an isolated authenticated route, controlled runner pool and
+production-format authorized manifests before measuring two-Dell and
+multi-Dell performance. Compare against live cache hits, direct origin and
+streaming spool. Gate rollout on full CI p95, throughput and at most 5%
+foreground compilation p95 regression. Monitor tracker availability,
+authorization denials, peer/origin bytes, retries, corrupt responses,
+memory, disk pressure and per-host load. No regional or hosted rollout
+until cancellation, off-switches and trust isolation are verified there.

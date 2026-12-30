@@ -4,18 +4,17 @@
 use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernal_api::crypto::ed25519;
 use kernal_api::encoding::base64_decode;
-use kernal_api::http::{Client, Limits, Method, Request};
 use kernal_api::p2p::PeerId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use soldr_fetch::fetch::TrackerHttp;
 
 use crate::cache_dag::CacheBlock;
 
-const BASE: &str = "https://signal.forge-ci.com/v1/cache";
 const MAX_TTL: u64 = 90;
 const MAX_TRANSFERS: usize = 4;
 
@@ -140,8 +139,7 @@ struct Hint {
 
 #[derive(Clone)]
 pub struct Tracker {
-    http: Client,
-    authorization: String,
+    http: TrackerHttp,
 }
 
 impl Tracker {
@@ -156,44 +154,13 @@ impl Tracker {
         {
             return Err(denied());
         }
-        let http = Client::new(Limits {
-            max_redirects: 0,
-            max_body_bytes: 512 * 1024,
-            connect_timeout: Duration::from_secs(2),
-            total_timeout: Duration::from_secs(4),
-            ..Limits::default()
-        })?;
         Ok(Self {
-            http,
-            authorization: format!("Bearer {}", token.trim()),
+            http: TrackerHttp::new(token.trim())?,
         })
     }
 
     async fn request(&self, path: &str, body: Option<Value>) -> io::Result<Vec<u8>> {
-        let url = format!("{BASE}/{path}");
-        let method = if body.is_some() {
-            Method::Post
-        } else {
-            Method::Get
-        };
-        let data = body.map(|v| v.to_string()).unwrap_or_default();
-        let response = self
-            .http
-            .execute(Request {
-                method,
-                url: &url,
-                headers: &[
-                    ("Authorization", &self.authorization),
-                    ("Content-Type", "application/json"),
-                ],
-                body: data.as_bytes(),
-            })
-            .await?;
-        match response.status() {
-            200..=299 => response.into_bytes().await,
-            401 | 403 => Err(denied()),
-            status => Err(io::Error::other(format!("Signal cache HTTP {status}"))),
-        }
+        self.http.request(path, body).await
     }
 
     pub async fn key(&self) -> io::Result<[u8; 32]> {
