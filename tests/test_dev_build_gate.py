@@ -647,3 +647,22 @@ def test_auto_release_dev_publish_has_immutable_release_permissions() -> None:
     assert perms["contents"] == "write"
     assert perms["attestations"] == "write"
     assert perms["id-token"] == "write"
+
+
+def test_release_asset_deadlines(tmp_path: Path) -> None:
+    deadlines: list[float] = []
+
+    async def record(plan):
+        deadlines.append(plan.policy.deadline_secs)
+        return await gate._runner_to_transport(
+            lambda argv: subprocess.CompletedProcess(argv, 0, "{}", "")
+        )(plan)
+
+    client = gate.GhClient(transport=record)
+    repo, tag = "forge-ci/soldr", f"dev-{SHA}"
+    files = [str(tmp_path / "soldr-x86_64-unknown-linux-gnu.tar.zst")]
+    asyncio.run(client.create_draft_release(repo, tag, SHA, files, built_by="soldr"))
+    asyncio.run(client.upload_release_assets(repo, tag, files))
+    asyncio.run(client.download_asset(repo, tag, "*.tar.zst", tmp_path))
+    asyncio.run(client.view_release(repo, tag))
+    assert deadlines == [600.0, 600.0, 600.0, 30.0]
