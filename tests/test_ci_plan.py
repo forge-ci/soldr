@@ -24,6 +24,7 @@ def _inp(
     repo_private: bool = False,
     owner_verified: str = "",
     gate_skip_lint: bool = False,
+    tests_verified: bool | None = None,
     docs_only: bool = False,
     rust_changed: bool = True,
     ui_changed: bool = True,
@@ -42,6 +43,7 @@ def _inp(
         ref=ref,
         repo_private=repo_private,
         owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
+        tests_verified=(owner_verified == "true" if tests_verified is None else tests_verified),
         gate_skip_lint=gate_skip_lint,
         docs_only=docs_only,
         rust_changed=rust_changed,
@@ -316,6 +318,8 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         [
             "--mode",
             "minimal",
+            "--tests-verified",
+            "true",
             "--owner-verified",
             "true",
             "--gate-skip-lint",
@@ -689,6 +693,7 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         docs_only=sched.effective_docs_only,
         raw_docs_only=sched.docs_only,
         skip_lint=sched.skip_lint,
+        skip_python_job=sched.skip_python_job,
         run_build_linux_x64=sched.run_build_linux_x64,
         owner_unattested=sched.owner_unattested,
     )
@@ -696,14 +701,16 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
     assert req.effective_docs_only == sched.effective_docs_only
     assert req.run_build_linux_x64 == sched.run_build_linux_x64
     assert req.expected_lint_result is sched.expected_lint_result
-    assert sched.skip_sdist is sched.skip_lint
+    assert sched.skip_sdist is (sched.skip_lint and owner_verified == "true")
     assert sched.skip_python_job is (sched.skip_sdist and sched.skip_python_tests)
     assert ("python-tests" in req.required_jobs) is not sched.skip_python_tests
     if event == "merge_group":
         assert req.host_build_job == "build-linux-x64-mq"
         assert req.run_build_linux_x64 and sched.run_build_linux_x64_mq
-        assert not sched.run_build_linux_x64_serial and not sched.skip_python_tests
-        expected = {"ci-mode", "python-tests", "build-linux-x64-mq"}
+        assert not sched.run_build_linux_x64_serial
+        expected = {"ci-mode", "build-linux-x64-mq"}
+        if not sched.skip_python_job:
+            expected.add("python-tests")
         if not sched.skip_lint:
             expected.add("lint-docs" if sched.run_lint_docs else "lint")
         assert req.required_jobs == expected
@@ -1030,6 +1037,7 @@ def test_planner_and_required_job_plan_agree_for_draft_pr_skip(
         docs_only=sched.effective_docs_only,
         raw_docs_only=sched.docs_only,
         skip_lint=sched.skip_lint,
+        skip_python_job=sched.skip_python_job,
         run_build_linux_x64=sched.run_build_linux_x64,
         owner_unattested=sched.owner_unattested,
         draft_skip=sched.draft_skip,
@@ -1544,6 +1552,8 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
             [
                 "--mode",
                 "minimal",
+                "--tests-verified",
+                "true",
                 "--owner-verified",
                 "true",
                 "--event-name",
@@ -1831,3 +1841,18 @@ def test_queue_always_tests_python_and_only_builds_linux_x64(
     if plan.run_lint:
         assert plan.rust_lint_scope is PLAN.RustLintScope.HOST_ONLY
     _assert_no_cross_or_smoke_jobs(plan)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("tests_verified", [False, True])
+def test_python_job_requires_separate_exact_test_proof(
+    event: str, tests_verified: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(event=event, owner_verified="true", tests_verified=tests_verified)
+    )
+    assert not plan.run_lint
+    assert plan.skip_python_job is tests_verified
+    assert plan.skip_python_tests is tests_verified
+    assert plan.skip_sdist is tests_verified
+    assert plan.run_build_linux_x64_mq is (event == "merge_group")

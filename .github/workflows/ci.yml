@@ -208,6 +208,7 @@ jobs:
             ci/python_test_attestation.py
             ci/rust_attestation.py
             .github/scripts/prefetch_proof_blobs.py
+            ci/local_gate.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -405,7 +406,8 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .ci-lint
-        run: python3 .github/scripts/verified_job_proofs.py
+          QUEUE_TRUST_REASON: ${{ steps.gate.outputs.trust_reason }}
+        run: python3 .github/scripts/verified_job_proofs.py --trust-reason "$QUEUE_TRUST_REASON"
       - name: Compute typed CI job plan
         id: plan
         env:
@@ -853,8 +855,8 @@ jobs:
       # ever logged "Artifact not found". The host builds its driver from
       # source, which is what the fallback did anyway.
 
-  # Every merge group tests the Linux host in parallel with Python.
-  # Attestation can cover lint only. Platform tests stay in nightly and release CI.
+  # Every merge group tests Linux. Missing Python proof schedules the Python job.
+  # Platform tests stay in nightly and release CI.
   # Use the installed driver for the queue. Nextest builds the workspace
   # under test, including the CLI and its isolation wrapper, once.
   build-linux-x64-mq:

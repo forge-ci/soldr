@@ -1675,7 +1675,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
     assert report["candidate_kind"] == (
         "merge_group_tree" if event_name == "merge_group" else "pr_head"
     )
-    assert ("python-tests" in report["required_jobs"]) is (event_name == "merge_group")
+    assert "python-tests" in report["required_jobs"]
     if event_name == "merge_group":
         assert report["outcomes"]["python-tests"] == "success"
 
@@ -2576,7 +2576,7 @@ def test_planned_lane_flags_enforce_exact_required_job_completeness(
         event_name="pull_request",
         planned_lanes=lanes,
     )
-    assert set(plan.required_jobs) == {"ci-mode"}
+    assert set(plan.required_jobs) == {"ci-mode", "python-tests"}
     assert not expected_jobs.intersection(plan.required_jobs)
     release_plan = SUMMARY.build_required_job_plan(
         doc(contract),
@@ -2600,6 +2600,9 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
         {
             "run_build_linux_x64": True,
             "skip_lint": True,
+            "skip_python_job": True,
+            "skip_python_tests": True,
+            "skip_sdist": True,
             "run_e2e_bootstrap": True,
             "run_linux_gnu_e2e": True,
         }

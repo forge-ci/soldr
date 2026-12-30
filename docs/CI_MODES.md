@@ -114,7 +114,7 @@ See [`QUALITY_POLICIES.md`](QUALITY_POLICIES.md) and
 
 ## Fast merge queue: deferred full matrix
 
-Soldr has a host-test exception to the fleet default. Every merge group, including docs-only and attested changes, must pass the Linux x64 build, unit and integration tests with Nextest, and the full Python suite. These jobs start in parallel after planning. Soldr uses one workspace Nextest invocation with the CI profile and the managed build cache. The queue disables verdict reuse so every candidate runs unit, guard and integration tests without partition filters. A verified attestation can satisfy lint only. Hosted Rust lint fallback uses the host toolchain only.
+Every merge group runs Linux x64 unit, guard and integration tests in a single Nextest invocation on the machine that builds them. Compiler caching stays enabled. The queue runs the tests even when a local verdict exists. A verified writer receipt can satisfy lint. Skipping the Python job also requires matching proof of the Python suite and source distribution check for the exact candidate tree. If those proofs are absent or stale, Python runs alongside Linux. Nightly and release runs retain their full platform coverage.
 
 Cross-compilation tests, native macOS and Windows jobs, wheels, and platform smoke tests stay in the nightly and exact-SHA release cycles.
 
