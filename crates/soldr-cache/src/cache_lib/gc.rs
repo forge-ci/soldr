@@ -22,6 +22,10 @@ use std::{
 
 const GC_LOG_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[path = "gc_maintenance.rs"]
+mod maintenance;
+pub use maintenance::scan_candidates_yielding;
+
 #[derive(Debug, Clone)]
 pub struct GcOptions {
     pub older_than_seconds: u64,
