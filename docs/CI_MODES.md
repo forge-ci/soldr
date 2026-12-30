@@ -6,7 +6,9 @@
 
 For Rust changes, cross-target Clippy and Dylint through `soldr lint` provide compile proof. Trusted `Ci-Proof:` receipts covering the plan satisfy the gate. Missing or invalid proof runs hosted lint with the installed driver. Forks do not inherit writer trust. Lint checks compilation without proving final linking or runtime behavior. Nightly and release jobs verify linking and runtime behavior across platforms.
 
-The guard lane validates a disposable PyPI source archive during attestation. A verified writer PR reuses that result and its Python test proof. CI mode verifies the receipt directly, so no placeholder lint worker is needed. Advisory cache accounting runs on main and maintenance events.
+For a ready, authorized writer PR with an exact lint receipt, target at most 60 seconds from opening to GitHub’s first `added_to_merge_queue` event (#5913). CI mode verifies the receipt and CI summary reports admission. This path runs no hosted lint, builds, packaging or tests. Python tests and packaging are deferred even when their separate proofs are missing.
+
+The merge queue checks PY-002 and PY-003 on changed Python blobs using the base revision’s scanner without baseline allowances. It independently verifies test and packaging proofs against the merge tree and runs the Python job when needed. Unverified and external PRs retain their PR policy scan. Advisory cache accounting runs on main and maintenance events.
 
 ### `ci-full` PR Ban Policy
 

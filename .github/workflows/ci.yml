@@ -182,15 +182,15 @@ jobs:
         with:
           ref: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          # Full history: GATE-008 reads the base commit's local-gate.toml
-          # and diffs the PR from its merge base; GATE-003 accepts a GitHub
-          # "Update branch" merge head through its attested first parent.
-          fetch-depth: 0
+          # #5918. Only public same-repository PRs into main can use a
+          # bounded checkout. Resolve the comparison graph below before
+          # policy, lint receipts or planner code inspects any changes.
+          fetch-depth: ${{ github.event.pull_request.number && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && 12 || 0 }}
           # #5918. PRs run the reviewed selector below and read candidate
           # files strictly as Git data. Excluding every PR path last avoids
           # fetching a second set of helpers and checking out untrusted code.
           # Blobless partial clone + sparse checkout: stays well inside
-          # forge-quick's 256 MiB memory ceiling while keeping full commit+tree
+          # forge-quick's 256 MiB memory ceiling while preserving required
           # history (tests/test_ci_checkout_depth.py). On merge_group/push/schedule
           # this single checkout also supplies the planner scripts (no redundant
           # `.ci-selector` clone).
@@ -258,6 +258,13 @@ jobs:
         env:
           ADAPTER: ${{ steps.selector.outcome == 'success' && '.ci-selector/.github/scripts/ci_event.py' || '.github/scripts/ci_event.py' }}
         run: python3 -I "$ADAPTER" --provider github --source "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+      - name: Prepare the reviewed comparison graph
+        id: pr-history
+        if: ${{ fromJSON(steps.edge.outputs.event).is_review }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .ci-selector/.github/scripts/prefetch_proof_blobs.py prepare-pr --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
       # Pinned ci-lint checkout: used for PR Python policy + owner receipt
       # verification on pull_request and local-gate verify on non-PR runs.
       # soldr#5798: exclude `ci_lint/tests/` at checkout time to skip ~18 MiB
@@ -273,22 +280,6 @@ jobs:
             /ci_lint/
             !/ci_lint/tests/
           sparse-checkout-cone-mode: false
-      # Scan PR-changed Python files strictly as data from the pinned tool
-      # checkout (soldr#5798: diff-scoped via base.sha script; zero `.ci-head`
-      # checkout and zero allowances so a PR cannot grant itself a baseline).
-      - name: Check Python records and subprocess policy (PY-002, PY-003)
-        id: python-policy
-        if: ${{ fromJSON(steps.edge.outputs.event).is_review }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PYTHONPATH: .ci-lint
-        run: |
-          python3 .ci-selector/.github/scripts/check_pr_python_policy.py \
-            --repo . \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$HEAD_SHA" \
-            --exclude '_vender/zccache/**'
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -324,8 +315,8 @@ jobs:
             checkout_args=(--checked-out-sha "$head_sha")
           fi
           python3 "$SCRIPT_DIR/ci_mode.py" --candidate-sha "$CANDIDATE_SHA" "${checkout_args[@]}"
-      # soldr#5609, #5719, #5798, #5809: reclaim `.ci-head` tmpfs (~11 MiB) once
-      # PY-002/PY-003 has finished, cap git pack/grep memory + disable
+      # soldr#5609, #5719, #5798, #5809: reclaim legacy `.ci-head` tmpfs,
+      # cap git pack/grep memory + disable
       # auto-maintenance, and batch-prefetch missing `*.rs` blobs plus base/head
       # attestation manifests and workflow YAMLs in one promisor pack via typed
       # AsyncGitClient so `ci_lint.proof_v3`'s `git grep` and `load_workflows_at`
@@ -353,6 +344,45 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .ci-lint
         run: python3 .ci-selector/.github/scripts/verify_owner_attestation.py
+      # Enforce the same zero-baseline policy on the final merge tree. Load
+      # only the scanner from the queue base so a PR cannot edit its own guard.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ fromJSON(steps.edge.outputs.event).is_queue }}
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          path: .ci-policy
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github/scripts/check_pr_python_policy.py
+          sparse-checkout-cone-mode: false
+      - name: Check merge tree Python policy (PY-002, PY-003)
+        id: queue-python-policy
+        if: ${{ fromJSON(steps.edge.outputs.event).is_queue }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          PYTHONPATH: .ci-lint
+        run: |
+          python3 .ci-policy/.github/scripts/check_pr_python_policy.py \
+            --repo . \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --exclude '_vender/zccache/**'
+      # The prior reviewed verifier only emitted tests_verified for verified
+      # same-repository writers. Preserve that path during the rollout.
+      - name: Check Python records and subprocess policy (PY-002, PY-003)
+        id: python-policy
+        if: ${{ fromJSON(steps.edge.outputs.event).is_review && steps.verify.outputs.writer_verified != 'true' && steps.verify.outputs.tests_verified != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: .ci-lint
+        run: |
+          python3 .ci-selector/.github/scripts/check_pr_python_policy.py \
+            --repo . \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --exclude '_vender/zccache/**'
       - name: Local gate attestation
         id: gate
         if: ${{ !fromJSON(steps.edge.outputs.event).is_review }}

@@ -358,7 +358,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "reasons": {
             "gate": "",
             "lint": "verified-writer-proof",
-            "python": "verified-pytest-and-sdist",
+            "python": "deferred-to-merge-queue",
             "linux_queue": "event-policy",
         },
         "draft_skip": False,
@@ -1910,16 +1910,21 @@ def test_queue_always_tests_python_and_only_builds_linux_x64(
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("tests_verified", [False, True])
-def test_python_job_requires_separate_exact_test_proof(
+def test_defer_python_to_queue_which_requires_separate_exact_test_proof(
     event: str, tests_verified: bool
 ) -> None:
     plan = PLAN.compute_ci_plan(
         _inp(event=event, owner_verified="true", tests_verified=tests_verified)
     )
     assert not plan.run_lint
-    assert plan.skip_python_job is tests_verified
-    assert plan.skip_python_tests is tests_verified
-    assert plan.skip_sdist is tests_verified
+    deferred = event == "pull_request"
+    assert plan.skip_python_job is (deferred or tests_verified)
+    assert plan.skip_python_tests is (deferred or tests_verified)
+    assert plan.skip_sdist is (deferred or tests_verified)
+    if deferred:
+        assert plan.reasons.python is PLAN.DecisionReason.DEFER_TO_QUEUE
+        assert not plan.run_build_linux_x64
+        assert not plan.run_pr_attest
     assert plan.run_build_linux_x64_mq is (event == "merge_group")
 
 

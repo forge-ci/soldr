@@ -123,7 +123,6 @@ class QuickRouteOutcome(Enum):
     """Typed selection outcome for `quick-runs-on` (DO -> Dell -> hosted)."""
 
     QUICK_IDLE = "quick-idle"
-    QUICK_SATURATED_DELL_FALLBACK = "quick-saturated-dell-fallback"
     QUICK_SATURATED_STAY_QUICK = "quick-saturated-stay-quick"
     QUICK_OFFLINE_DELL_FALLBACK = "quick-offline-dell-fallback"
     QUICK_OFFLINE_HOSTED_LAST_RESORT = "quick-offline-hosted-last-resort"
@@ -156,7 +155,6 @@ class SignalProbeResult:
     owner: str = ""
     remediation: str = ""
     quick_state: QuickPoolState = QuickPoolState.UNKNOWN
-    pool_has_capacity: bool = False
 
 
 @dataclass(frozen=True)
@@ -347,29 +345,6 @@ def _host_is_healthy_for(host: object, wanted: set[str]) -> bool | None:
     return not (isinstance(reason, str) and reason.strip().casefold() in DRAIN_REASONS)
 
 
-def _positive_metric(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value > 0
-    )
-
-
-# stringly: edge
-def _host_has_immediate_capacity(host: object, wanted: set[str]) -> bool:
-    """True when a healthy matching Dell host can accept a job immediately."""
-    if _host_is_healthy_for(host, wanted) is not True or not isinstance(host, dict):
-        return False
-    host_map = cast(dict[str, object], host)
-    blocked = host_map.get("blocked_reason")
-    if isinstance(blocked, str) and blocked.strip():
-        return False
-    return any(
-        _positive_metric(host_map.get(metric)) for metric in ("idle", "room", "spare")
-    )
-
-
 @dataclass(frozen=True)
 class _RunnerCounts:
     online: int
@@ -471,7 +446,6 @@ def diagnose_pool_status(
     quick_state = _parse_quick_pool_state(status, org, quick_labels)
     wanted = {label.casefold() for label in labels}
     healthy_found = False
-    has_capacity = False
     unknown = False
     for host in parsed.hosts:
         healthy = _host_is_healthy_for(host, wanted)
@@ -479,15 +453,12 @@ def diagnose_pool_status(
             unknown = True
         elif healthy:
             healthy_found = True
-            if _host_has_immediate_capacity(host, wanted):
-                has_capacity = True
     if healthy_found:
         return SignalProbeResult(
             category=SignalProbeCategory.HEALTHY,
             http_status=200,
             summary="online undrained dispatcher matches the pool",
             quick_state=quick_state,
-            pool_has_capacity=has_capacity,
         )
     if unknown:
         return SignalProbeResult(
@@ -829,10 +800,9 @@ def _select_quick_runs_on(
         case QuickPoolState.IDLE:
             return _QuickSelection(quick_json, QuickRouteOutcome.QUICK_IDLE)
         case QuickPoolState.SATURATED:
-            if pool_healthy and probe.pool_has_capacity and pool_json is not None:
-                return _QuickSelection(
-                    pool_json, QuickRouteOutcome.QUICK_SATURATED_DELL_FALLBACK
-                )
+            # Org-wide idle counts do not imply repository eligibility. A
+            # saturated online quick pool cleared summaries faster than Dell
+            # fallback, which queued for 63 to 153 seconds (#5913).
             return _QuickSelection(
                 quick_json, QuickRouteOutcome.QUICK_SATURATED_STAY_QUICK
             )

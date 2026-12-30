@@ -317,7 +317,9 @@ def test_ci_mode_workflow_eliminates_ci_head_and_gates_mq_priority_lane() -> Non
 
     # No `.ci-head` checkout and no separate `Prune ci-lint tests` step.
     checkouts = [s for s in steps if "actions/checkout@" in str(s.get("uses") or "")]
-    assert len(checkouts) == 3
+    # The extra base scanner checkout is exclusive to the merge queue.
+    assert len(checkouts) == 4
+    assert checkouts[-1]["if"] == "${{ fromJSON(steps.edge.outputs.event).is_queue }}"
     assert all(
         cast(dict[str, object], s.get("with") or {}).get("path") != ".ci-head"
         for s in checkouts

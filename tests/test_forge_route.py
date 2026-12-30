@@ -564,15 +564,14 @@ def test_quick_route_prefers_digitalocean_forge_quick_when_idle() -> None:
     assert json.loads(decision.quick_runs_on) == QUICK_LABELS
 
 
-def test_quick_route_falls_back_to_dell_pool_when_quick_saturated_and_dell_has_room() -> (
-    None
-):
+@pytest.mark.parametrize("idle", [0, 1])
+def test_busy_quick_pool_stays_quick_even_with_idle_dell_runners(idle: int) -> None:
     payload = _status_with_quick(
         hosts=[
             {
                 "age_s": 2,
                 "labels": LABELS,
-                "idle": 0,
+                "idle": idle,
                 "busy": 2,
                 "room": 4,
                 "spare": 4,
@@ -591,8 +590,7 @@ def test_quick_route_falls_back_to_dell_pool_when_quick_saturated_and_dell_has_r
     decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
     assert decision.signal_probe is not None
     assert decision.signal_probe.quick_state is fr.QuickPoolState.SATURATED
-    assert decision.signal_probe.pool_has_capacity is True
-    assert json.loads(decision.quick_runs_on) == LABELS
+    assert json.loads(decision.quick_runs_on) == QUICK_LABELS
 
 
 def test_quick_route_stays_on_quick_when_saturated_and_dell_blocked_on_ram() -> None:
@@ -620,7 +618,6 @@ def test_quick_route_stays_on_quick_when_saturated_and_dell_blocked_on_ram() -> 
     decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
     assert decision.signal_probe is not None
     assert decision.signal_probe.quick_state is fr.QuickPoolState.SATURATED
-    assert decision.signal_probe.pool_has_capacity is False
     # Never fall to GitHub hosted while DO quick is online.
     assert json.loads(decision.quick_runs_on) == QUICK_LABELS
 

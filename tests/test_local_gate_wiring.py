@@ -172,6 +172,7 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
     verifier = load_script_module(script, "soldr_owner_attestation")
     output = tmp_path / "output"
     summary = tmp_path / "summary"
+    monkeypatch.setenv("AUTHOR_PERMISSION", "write")
     monkeypatch.setenv("BASE_SHA", "base")
     monkeypatch.setenv("HEAD_SHA", "head")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
@@ -185,6 +186,7 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
             for line in output.read_text(encoding="utf-8").splitlines()
             if "=" in line
         )
+        assert "writer_verified" not in lines
         assert lines["verified"] == "false"
         assert lines.get("reason")
         warning = "UNATTESTED: running hosted soldr lint"
@@ -195,7 +197,10 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
         assert warning in summary_text
         assert "./push" in summary_text
     else:
-        assert output.read_text(encoding="utf-8") == "verified=true\n"
+        assert (
+            output.read_text(encoding="utf-8")
+            == "verified=true\nwriter_verified=true\n"
+        )
         assert "::warning::" not in log
         assert not summary.exists()
 

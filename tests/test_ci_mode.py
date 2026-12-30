@@ -1004,7 +1004,7 @@ def test_baseline_zero_deps_has_no_dead_fast_build_label_guards() -> None:
 def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() -> None:
     """zackees/ci.yml#198 (GATE-010): retiring the `att1-*` side entries must
     leave ci-mode's admission intact. It verifies the `Ci-Attestation:`
-    trailers on the checked-out commit (full history) and holds no `actions`
+    trailers on the exact head with ancestry fallback and holds no `actions`
     permission, so it cannot list or read a cache entry at all."""
     import yaml
 
@@ -1016,7 +1016,8 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
     gate = next(step for step in job["steps"] if step.get("id") == "gate")
     assert "ci_lint local-gate verify --repo . --trust --github-output" in gate["run"]
     checkout = job["steps"][0]
-    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["fetch-depth"].endswith("&& 12 || 0 }}")
+    assert any(step.get("id") == "pr-history" for step in job["steps"])
     text = " ".join(str(step) for step in job["steps"])
     for retired in ("attest keys", "attest resolve", "att1-", "actions/cache"):
         assert retired not in text, retired

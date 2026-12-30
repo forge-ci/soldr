@@ -120,6 +120,7 @@ class GateReason(Enum):
 class DecisionReason(Enum):
     EXACT_PROOF = "verified-writer-proof"
     GATE = "trusted-local-gate"
+    DEFER_TO_QUEUE = "deferred-to-merge-queue"
     PYTHON_PROOF = "verified-pytest-and-sdist"
     NEED_PROOF = "missing-or-invalid-proof"
     FULL = "full-validation"
@@ -1143,9 +1144,14 @@ def _decision_reasons(
                 if inp.owner_verdict is AttestationVerdict.VERIFIED
                 else DecisionReason.GATE
             )
-        python = (
-            DecisionReason.PYTHON_PROOF if skip_python else DecisionReason.NEED_PROOF
-        )
+        if skip_python and inp.event is CiEventKind.PULL_REQUEST:
+            python = DecisionReason.DEFER_TO_QUEUE
+        else:
+            python = (
+                DecisionReason.PYTHON_PROOF
+                if skip_python
+                else DecisionReason.NEED_PROOF
+            )
     return DecisionReasons(
         gate=inp.gate_reason,
         lint=lint,
@@ -1226,8 +1232,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (not inp.is_external_pr)
         and (pr_attested_skip or queue_attested_skip or main_attested_skip)
     )
-    # A lint-only receipt cannot replace pytest or the packaging guard.
-    skip_python_job = skip_lint and inp.tests_verified
+    # Admission verifies lint only. The queue independently requires test and
+    # packaging receipts against the merge tree or executes the Python job.
+    skip_python_job = skip_lint and (trusted_writer_pr_attested or inp.tests_verified)
     skip_python_tests = draft_skip or skip_python_job
 
     is_path_scoped = _is_path_scoped_event(inp.event)

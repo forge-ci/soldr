@@ -100,7 +100,7 @@ def test_admission_rejects_mapping_instead_of_job_list() -> None:
         contract.parse_needs(yaml.safe_load("ci-mode: false"))
 
 
-def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
+def test_python_policy_follows_receipt_verification_before_heavy_jobs() -> None:
     # #5428, #5522, #5887: PR Python policy (PY-002/PY-003) and owner receipt
     # verification live in `ci.yml`'s root `ci-mode` job; the dead legacy
     # `owner-attestation` job in `ci-pre.yml` is retired.
@@ -117,7 +117,7 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert not mode.continue_on_error
     ci_policy = mode.step(contract.AdmissionStep.SCAN)
     ci_verifier = mode.step(contract.AdmissionStep.VERIFY)
-    assert mode.steps.index(ci_policy) < mode.steps.index(ci_verifier)
+    assert mode.steps.index(ci_verifier) < mode.steps.index(ci_policy)
     assert all(
         mode.steps.index(step) < mode.steps.index(ci_policy)
         for step in mode.steps
