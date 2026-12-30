@@ -218,10 +218,11 @@ def _parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) 
     raw = outputs_map.get(key)
     if isinstance(raw, str):
         cleaned = raw.strip().lower()
-        if cleaned == "false":
-            return False
         if cleaned == "true":
             return True
+        # Python runs from the typed plan. A stale flat false must not hide a skip.
+        if cleaned == "false" and key != "skip_python_tests":
+            return False
     plan_raw = outputs_map.get("plan")
     if isinstance(plan_raw, str) and plan_raw.strip():
         try:
@@ -272,24 +273,7 @@ def _expected_from_plan(
 
 
 # stringly: edge
-def _unexpected_skipped_build_failure(
-    needs: JsonDocument, *, skip_build: bool
-) -> list[str]:
-    if not skip_build:
-        return []
-    failures: list[str] = []
-    for job_name in (_HOST_JOB_SERIAL, _HOST_JOB_MQ):
-        entry = needs.get(job_name)
-        if not isinstance(entry, Mapping):
-            continue
-        state = cast(Mapping[str, object], entry).get("result")
-        if state not in ("skipped", "success"):
-            failures.append(f"{job_name}: {state or 'missing'}")
-    return failures
-
-
-# stringly: edge
-def _unexpected_draft_skipped_job_failure(
+def _unexpected_skipped_job_failures(
     needs: JsonDocument, *, skipped_jobs: frozenset[str]
 ) -> list[str]:
     failures: list[str] = []
@@ -764,7 +748,13 @@ def evaluate_summary_plan(
         trusted=trusted,
         skip_lint=requested_skip_lint,
     )
-    skip_build = plan.expected_build_linux_x64 is ci_plan.ExpectedJobResult.SKIPPED
+    # An attestation-only Python job can report success without running pytest.
+    if plan.event is ci_plan.CiEventKind.MERGE_GROUP and parse_ci_mode_output_bool(
+        needs, "skip_python_tests", default=False
+    ):
+        failures.append(
+            "merge queue requires all Python tests (skip_python_tests=true)"
+        )
     failures += ci_full_coverage.coverage_failures(
         ci_full_coverage.JsonDocument(
             {
@@ -777,11 +767,11 @@ def evaluate_summary_plan(
         expected_sha=expected_sha,
         selected_sha=selected_sha,
     )
-    failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
-    if plan.draft_skip:
-        failures += _unexpected_draft_skipped_job_failure(
-            needs, skipped_jobs=plan.intentionally_skipped_jobs
-        )
+    if ci_plan.is_routine_ci(plan.event):
+        skipped = plan.intentionally_skipped_jobs
+        if not plan.draft_skip:
+            skipped = skipped.intersection({_HOST_JOB_SERIAL, _HOST_JOB_MQ})
+        failures += _unexpected_skipped_job_failures(needs, skipped_jobs=skipped)
     failures += [div.detail for div in plan.divergences]
     if (
         parsed_mode is ci_mode_enum.FULL

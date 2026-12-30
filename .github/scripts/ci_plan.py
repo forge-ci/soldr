@@ -17,8 +17,8 @@ emits flat, mutually-exclusive boolean outputs:
   `path-selection` job on `merge_group` and downstream `ci.yml` gates).
 - `run_build_linux_x64` + `run_build_linux_x64_serial` +
   `run_build_linux_x64_mq` + `expected_lint_result` (`'success'` or `'never'`)
-  — product builds run on scheduled and release dispatch events only.
-  The legacy merge queue job remains disabled.
+  — every merge group runs the direct Linux x64 test job. Serial and
+  cross-platform builds are reserved for scheduled and release dispatch runs.
 - `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
   `mode != full` and lint was already proven by `owner-attestation`/local-gate
   (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
@@ -747,7 +747,7 @@ def _compute_effective_docs_only(
 
 
 def is_routine_ci(event: CiEventKind) -> bool:
-    """Tier and path flags cannot opt ordinary CI into product builds."""
+    """Tier and path flags cannot opt ordinary CI into the release matrix."""
     return event in (
         CiEventKind.PULL_REQUEST,
         CiEventKind.MERGE_GROUP,
@@ -762,8 +762,8 @@ def _uses_direct_host_job(
     skip_lint: bool,
     has_stage3_e2e: bool = False,
 ) -> bool:
-    """Keep the legacy MQ output false even for an attested queue candidate."""
-    return False
+    """Every queue candidate runs the Linux host independently of lint."""
+    return event is CiEventKind.MERGE_GROUP
 
 
 def expected_build_linux_x64_result(
@@ -775,8 +775,8 @@ def expected_build_linux_x64_result(
     draft_skip: bool = False,
     has_stage3_e2e: bool = False,
 ) -> ExpectedJobResult:
-    """Release coverage cannot be waived by a planner output or draft flag."""
-    if is_routine_ci(event):
+    """Queue and release coverage cannot be waived by a planner output or draft flag."""
+    if event in (CiEventKind.PULL_REQUEST, CiEventKind.PUSH):
         return ExpectedJobResult.SKIPPED
     return ExpectedJobResult.SUCCESS
 
@@ -977,7 +977,10 @@ def compute_required_job_plan(
             required |= adapter.docs_jobs
         else:
             required |= lint_and_build
-        if routine:
+        if uses_mq_host:
+            required.discard(HOST_JOB_SERIAL)
+            required.update({HOST_JOB_MQ, "python-tests"})
+        elif routine:
             required -= {HOST_JOB_SERIAL, HOST_JOB_MQ}
         else:
             required |= extra_target_jobs

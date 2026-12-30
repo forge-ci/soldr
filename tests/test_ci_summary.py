@@ -93,6 +93,7 @@ def passing():
         for job in SUMMARY.required_jobs(
             doc(adapter()), doc(full_contract()), "full", False
         )
+        | {"build-linux-x64-mq", "python-tests"}
     }
 
 
@@ -192,7 +193,7 @@ def test_docs_gate_requires_successful_ci_mode_and_docs_lint():
     assert check(needs, docs_only=True)
 
 
-def test_merge_group_requires_lint_and_python_without_linux_or_mq_build():
+def test_merge_group_requires_lint_python_and_mq_build():
     real_adapter = json.loads((ROOT / "ci/summary-contract.json").read_text())
     real_full = json.loads((ROOT / "ci/canonical-targets.json").read_text())
 
@@ -215,7 +216,7 @@ def test_merge_group_requires_lint_and_python_without_linux_or_mq_build():
         "lint": {"result": "success"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
-        "build-linux-x64-mq": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "success"},
         "path-selection": {"result": "skipped"},
     }
     assert check_real(green) == []
@@ -225,16 +226,11 @@ def test_merge_group_requires_lint_and_python_without_linux_or_mq_build():
     assert "build-linux-x64-mq: failure" in check_real(
         {**green, "build-linux-x64-mq": {"result": "failure"}}
     )
-    assert (
-        check_real(
-            {
-                k: v
-                for k, v in green.items()
-                if k not in {"build-linux-x64", "build-linux-x64-mq"}
-            }
-        )
-        == []
+    assert "build-linux-x64-mq: missing" in check_real(
+        {k: v for k, v in green.items() if k != "build-linux-x64-mq"}
     )
+    for job in ("python-tests", "build-linux-x64-mq"):
+        assert f"{job}: skipped" in check_real({**green, job: {"result": "skipped"}})
     # Attested queue candidates require lint-docs and Python tests.
     attested = {
         **green,
@@ -242,6 +238,14 @@ def test_merge_group_requires_lint_and_python_without_linux_or_mq_build():
         "lint-docs": {"result": "success"},
     }
     assert check_real(attested, trusted=True, skip_lint=True) == []
+    for outputs in (
+        {"skip_python_tests": "true"},
+        {"plan": json.dumps({"skip_python_tests": True})},
+        {"plan": json.dumps({"skip_python_tests": True}), "skip_python_tests": "false"},
+    ):
+        skipped = {**attested, "ci-mode": {"result": "success", "outputs": outputs}}
+        failures = check_real(skipped, trusted=True, skip_lint=True)
+        assert any("skip_python_tests=true" in message for message in failures)
     assert "build-linux-x64-mq: failure" in check_real(
         {**attested, "build-linux-x64-mq": {"result": "failure"}},
         trusted=True,
@@ -904,7 +908,14 @@ def test_trusted_merge_queue_entry_is_accepted_without_an_author_permission():
     """
     needs = {
         job: {"result": "success"}
-        for job in ["ci-mode", "path-selection", "lint", "host"]
+        for job in [
+            "ci-mode",
+            "path-selection",
+            "lint",
+            "host",
+            "python-tests",
+            "build-linux-x64-mq",
+        ]
     }
     assert (
         check(
@@ -1038,7 +1049,7 @@ def _real_contract_adapter() -> dict:
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
-def test_path_scoped_non_rust_run_accepts_skipped_build_linux_x64(event_name):
+def test_path_scoped_non_rust_skip_applies_only_to_pr(event_name):
     contract = _real_contract_adapter()
     needs = {
         "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "false"}},
@@ -1059,11 +1070,15 @@ def test_path_scoped_non_rust_run_accepts_skipped_build_linux_x64(event_name):
         selected_sha=SHA,
         run_build_linux_x64=False,
     )
-    assert failures == []
+    if event_name == "merge_group":
+        assert "build-linux-x64-mq: missing" in failures
+        assert any("run_build_linux_x64=false" in f for f in failures)
+    else:
+        assert failures == []
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
-def test_stale_host_selector_cannot_require_a_product_build(event_name):
+def test_only_merge_group_requires_host_on_a_true_selector(event_name):
     contract = _real_contract_adapter()
     host_job = (
         "build-linux-x64-mq" if event_name == "merge_group" else "build-linux-x64"
@@ -1087,7 +1102,10 @@ def test_stale_host_selector_cannot_require_a_product_build(event_name):
         selected_sha=SHA,
         run_build_linux_x64=True,
     )
-    assert failures == []
+    if event_name == "merge_group":
+        assert "build-linux-x64-mq: skipped" in failures
+    else:
+        assert failures == []
 
 
 @pytest.mark.parametrize("bad_state", ["failure", "cancelled", "abandoned"])
@@ -1152,7 +1170,7 @@ def test_only_release_fails_on_skipped_build_linux_x64(event_name, mode):
         assert failures == []
 
 
-@pytest.mark.parametrize("run_build_output, expected_exit", [("false", 0), ("true", 0)])
+@pytest.mark.parametrize("run_build_output, expected_exit", [("false", 1), ("true", 0)])
 def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
     tmp_path, monkeypatch, run_build_output, expected_exit
 ):
@@ -1168,6 +1186,7 @@ def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
         "lint": {"result": "success"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "success"},
     }
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(needs))
     monkeypatch.setenv("CI_MODE", "minimal")
@@ -1183,11 +1202,12 @@ def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
             _job("Lint", "success"),
             _job("Python tests", "success"),
             _job("Linux x64", "skipped"),
+            _job("Linux x64 (merge queue)", "success"),
         ],
     )
     assert SUMMARY.main() == expected_exit
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["expected_build_linux_x64"] == "skipped"
+    assert report["expected_build_linux_x64"] == "success"
     assert report["success"] is (expected_exit == 0)
 
 
@@ -1602,8 +1622,9 @@ def test_required_skip_diagnoses_all_causal_branches(
 def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_name: str
 ) -> None:
-    """soldr#5446, soldr#5560: attested skipped-lint PR/merge_group route onto
-    build-linux-x64-mq, and legitimate docs skip stays green."""
+    """Docs and lint attestations do not waive either merge queue test job."""
+    mq_result = "success" if event_name == "merge_group" else "skipped"
+    mq_flag = "true" if event_name == "merge_group" else "false"
     needs = {
         "ci-mode": {
             "result": "success",
@@ -1611,9 +1632,9 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
                 "mode": "minimal",
                 "docs_only": "false",
                 "skip_lint": "true",
-                "run_build_linux_x64": "true",
+                "run_build_linux_x64": mq_flag,
                 "run_build_linux_x64_serial": "false",
-                "run_build_linux_x64_mq": "true",
+                "run_build_linux_x64_mq": mq_flag,
                 "expected_lint_result": "never",
             },
         },
@@ -1621,7 +1642,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         "lint-docs": {"result": "success"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
-        "build-linux-x64-mq": {"result": "success"},
+        "build-linux-x64-mq": {"result": mq_result},
     }
     attempt_jobs = [
         _job("CI mode", "success"),
@@ -1629,7 +1650,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         _job("Lint (docs no-op)", "success"),
         _job("Python tests", "success"),
         _job("Linux x64", "skipped"),
-        _job("Linux x64 (merge queue)", "success"),
+        _job("Linux x64 (merge queue)", mq_result),
     ]
     report_path, _ = _setup_real_cli(
         tmp_path,
@@ -1657,13 +1678,14 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
             "outputs": {
                 "mode": "minimal",
                 "docs_only": "true",
-                "run_build_linux_x64": "false",
+                "run_build_linux_x64": mq_flag,
             },
         },
         "lint": {"result": "skipped"},
         "lint-docs": {"result": "success"},
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": mq_result},
     }
     report_path, _ = _setup_real_cli(
         tmp_path,
@@ -1674,6 +1696,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
             _job("Lint (docs no-op)", "success"),
             _job("Python tests", "success"),
             _job("Linux x64", "skipped"),
+            _job("Linux x64 (merge queue)", mq_result),
         ],
         event_name=event_name,
         docs_only=True,
@@ -1682,7 +1705,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
     assert SUMMARY.main() == 0
     docs_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert docs_report["success"] is True
-    assert docs_report["expected_build_linux_x64"] == "skipped"
+    assert docs_report["expected_build_linux_x64"] == mq_result
 
 
 def test_python_tests_missing_and_failed_match_human_and_json_reports(
@@ -2951,9 +2974,12 @@ def test_routine_ci_rejects_skipped_validation_even_with_stale_build_flags(
         event_name=event_name,
         planned_lanes=lanes,
     )
-    assert set(plan.required_jobs) == {"ci-mode", "lint", "python-tests"}
+    expected_jobs = {"ci-mode", "lint", "python-tests"}
+    if event_name == "merge_group":
+        expected_jobs.add("build-linux-x64-mq")
+    assert set(plan.required_jobs) == expected_jobs
     green = {job: {"result": "success"} for job in plan.required_jobs}
-    for skipped in (None, "ci-mode", "lint", "python-tests"):
+    for skipped in (None, *expected_jobs):
         needs = green if skipped is None else {**green, skipped: {"result": "skipped"}}
         failures = SUMMARY.summary_failures(
             adapter,

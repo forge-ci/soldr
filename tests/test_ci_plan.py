@@ -694,6 +694,17 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
     assert req.run_build_linux_x64 == sched.run_build_linux_x64
     assert req.expected_lint_result is sched.expected_lint_result
     assert "python-tests" in req.required_jobs
+    if event == "merge_group":
+        assert req.host_build_job == "build-linux-x64-mq"
+        assert req.run_build_linux_x64 and sched.run_build_linux_x64_mq
+        assert not sched.run_build_linux_x64_serial and not sched.skip_python_tests
+        lint_job = "lint-docs" if sched.run_lint_docs else "lint"
+        assert req.required_jobs == {
+            "ci-mode",
+            "python-tests",
+            "build-linux-x64-mq",
+            lint_job,
+        }
     if mode in ("test", "full"):
         assert req.effective_docs_only is False
         builds_allowed = event in {"schedule", "workflow_dispatch"}
