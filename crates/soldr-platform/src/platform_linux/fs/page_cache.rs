@@ -143,8 +143,10 @@ mod tests {
     #[test]
     fn ioctl_constants_match_linux_fs_h_on_64_bit() {
         if std::mem::size_of::<libc::c_long>() == 8 {
-            assert_eq!(fs_ioc_getflags() as u64, 0x8008_6601);
-            assert_eq!(fs_ioc_setflags() as u64, 0x4008_6602);
+            // musl uses signed int for ioctl requests. Widening GETFLAGS to
+            // u64 would sign-extend its direction bit. Compare in the ABI type.
+            assert_eq!(fs_ioc_getflags(), 0x8008_6601_u32 as libc::Ioctl);
+            assert_eq!(fs_ioc_setflags(), 0x4008_6602_u32 as libc::Ioctl);
         }
     }
 }
