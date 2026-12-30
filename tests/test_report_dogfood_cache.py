@@ -104,3 +104,14 @@ def test_no_cacheable_work_never_claims_a_hit(
     assert "No cacheable compiler units observed" in output
     assert "100%" not in output and "100.00%" not in output
     assert "::warning::Could not read" in output
+
+
+def test_warm_build_with_no_hits_fails_even_if_subsequent_tests_hit(
+    tmp_path: Path,
+) -> None:
+    build, test = tmp_path / "build", tmp_path / "test"
+    build.write_text("soldr: cache 0 HIT, 776 MISS\n", encoding="utf-8")
+    test.write_text("soldr: cache 22 HIT, 0 MISS\n", encoding="utf-8")
+    args = ["--build-log", str(build), "--test-log", str(test)]
+    assert report.main(args) == 0
+    assert report.main([*args, "--cache-matched-key", "restored"]) == 1

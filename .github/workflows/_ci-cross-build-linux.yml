@@ -677,7 +677,7 @@ jobs:
             test "$(dd if="$binary" bs=1 count=2 2>/dev/null)" = "MZ"
           fi
 
-      # soldr#2996: main CI already builds a ci-bootstrap soldr from this same
+      # soldr#2996: main CI already builds a dev soldr from this same
       # SHA in `e2e-cross-bootstrap-soldr`, fans it out as an artifact, and
       # exports SOLDR_BINARY pointing at it -- so rebuilding it here produced a
       # byte-equivalent binary at ~87 s per GNU lane. ci.yml:606-610 added that
@@ -689,6 +689,7 @@ jobs:
       # and never reach the "Expose bootstrap soldr on PATH" step, so they
       # still build the proof driver locally.
       - name: Restore trusted bootstrap compiler objects
+        id: compiler_seed
         if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -701,13 +702,21 @@ jobs:
         if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         shell: bash
         env:
+          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
+          SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           set -euo pipefail
-          soldr cargo build --profile ci-bootstrap \
-            --package soldr-cli --bin soldr --target x86_64-unknown-linux-gnu 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
-          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log"
+          # Match the seed producer’s platform-default linker for this build only.
+          unset SOLDR_LINKER
+          mirror=()
+          if [[ -n "${FORGE_CARGO_MIRROR_CONFIG:-}" ]]; then
+            mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
+          fi
+          soldr cargo build --profile dev --package soldr-cli --bin soldr \
+            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
+          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
 
       # soldr#2236: prove the GNU lifecycle with a separate consumer, not
       # only Soldr's own dependency graph.  The script prepares the target,
@@ -719,10 +728,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The fanned-out bootstrap artifact is this SHA's ci-bootstrap soldr.
+          # The fanned-out bootstrap artifact is this SHA's dev soldr.
           # Manual callers without that artifact fall back to the copy the
           # step above builds in-tree.
-          proof_driver="${SOLDR_BINARY:-target/x86_64-unknown-linux-gnu/ci-bootstrap/soldr}"
+          proof_driver="${SOLDR_BINARY:-target/x86_64-unknown-linux-gnu/debug/soldr}"
           test -x "$proof_driver"
           python3 .github/scripts/gnu_linux_toolchain_e2e.py \
             --soldr "$proof_driver" \

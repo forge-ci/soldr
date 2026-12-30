@@ -136,6 +136,7 @@ jobs:
       # Use the published driver only to build this exact checkout's driver;
       # the remaining lanes consume the resulting source-built artifact.
       - name: Restore trusted bootstrap compiler objects
+        id: compiler_seed
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-dogfood/cache/zccache/daemon-state
@@ -145,6 +146,8 @@ jobs:
             setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build soldr — debug x86_64-unknown-linux-gnu
         env:
+          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
+          SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
@@ -155,10 +158,15 @@ jobs:
               x86_64-unknown-linux-gnu \
               "soldr cargo (source bootstrap)" \
               "$(pwd)/Cargo.toml"
-          soldr cargo build \
-            --package soldr-cli \
-            --target x86_64-unknown-linux-gnu 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
-          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log"
+          # Match the seed producer’s platform-default linker for this build only.
+          unset SOLDR_LINKER
+          mirror=()
+          if [[ -n "${FORGE_CARGO_MIRROR_CONFIG:-}" ]]; then
+            mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
+          fi
+          soldr cargo build --profile dev --package soldr-cli --bin soldr \
+            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
+          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
           ls -la target/x86_64-unknown-linux-gnu/debug/soldr
           file target/x86_64-unknown-linux-gnu/debug/soldr
 

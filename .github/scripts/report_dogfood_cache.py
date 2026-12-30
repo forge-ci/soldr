@@ -1,4 +1,4 @@
-"""Report setup-soldr compiler cache reuse without gating the smoke job (#5868)."""
+"""Report compiler reuse and reject restored seeds with zero build hits (#5868)."""
 
 # pyright: strict
 from __future__ import annotations
@@ -16,6 +16,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))  # pyright: ignore[reportSysPathMutation]
 import check_compile_cache_budget as budget  # noqa: E402
 from _script_loader import load_script_module  # noqa: E402
+from verify_bootstrap_cache import COLD_NOTICE, WARM_ERROR  # noqa: E402
 
 from soldr._env import EnvKey, get  # noqa: E402
 
@@ -153,6 +154,12 @@ def main(argv: list[str] | None = None) -> int:
                 stream.write(report)
         except OSError:
             print("::warning::Could not append the dogfood cache job summary")
+    if not warm:
+        print(COLD_NOTICE)
+    elif build.overall.misses and not build.overall.hits:
+        # Hits from the later test phase may only reuse this run's cold build.
+        print(WARM_ERROR)
+        return 1
     return 0
 
 

@@ -38,3 +38,33 @@ def test_compiler_cache_bypass_syntax() -> None:
         assert not ratchet.scan_source(
             "ci/demo.sh", line, ratchet.FileKind.SHELL_OR_YAML
         )
+
+
+def test_warm_zero_hits_rejected_without_breaking_cold_or_fresh(tmp_path, capsys):
+    log = tmp_path / "driver-cache.log"
+    log.write_text(
+        "soldr: cache \x1b[32m0 HIT\x1b[0m, \x1b[33m776 MISS\x1b[0m (0% hit rate)"
+    )
+    assert guard.main(log, matched_key="") == 0
+    assert "soldr-build-under-test/cache/zccache" in capsys.readouterr().out
+    assert guard.main(log, matched_key="prefix") == 1
+    assert "zero hits" in capsys.readouterr().out
+    log.write_text("soldr[cache] a [MISS]")
+    assert guard.main(log, matched_key="exact") == 1
+    log.write_text("soldr[cache] dep [HIT!]\nsoldr[cache] a [MISS]")
+    assert guard.main(log, matched_key="prefix") == 0
+    log.write_text("Finished `dev` profile [unoptimized] target(s) in 0.1s")
+    assert guard.main(log, matched_key="exact") == 0
+
+
+def test_trusted_seed_requires_real_object_files(tmp_path):
+    store = tmp_path / "daemon-state"
+    root = store / "embedded-v1-schema-p26-c1/v1.15.29"
+    objects = root / "artifacts/objects"
+    objects.mkdir(parents=True)
+    (root / "index.bin").write_bytes(b"index")
+    assert not guard.seed_ready(store)
+    (objects / "object").touch()
+    assert not guard.seed_ready(store)
+    (objects / "object").write_bytes(b"cached")
+    assert guard.seed_ready(store)

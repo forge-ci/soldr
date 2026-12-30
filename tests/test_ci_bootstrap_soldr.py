@@ -99,3 +99,62 @@ def test_reld_proof_scopes_node_cache_root_to_checkout_version() -> None:
         if "forge_env.py scope-version" in str(step.get("run", ""))
     ]
     assert any(build_idx < idx < proof_idx for idx in scope_steps)
+
+
+def test_seed_source_is_successful_exact_main_and_nonempty() -> None:
+    workflow = yaml.safe_load((WORKFLOW.parent / "setup-soldr-action.yml").read_text())
+    steps = workflow["jobs"]["smoke"]["steps"]
+    checkout = next(step for step in steps if step.get("id") == "seed_source")
+    assert checkout["uses"].startswith("actions/checkout@")
+    save = next(
+        step
+        for step in steps
+        if step.get("name", "").startswith("Save dogfood build cache")
+    )
+    trim = steps[steps.index(save) - 1]
+    assert trim["if"] == save["if"]
+    assert save["if"] == (
+        "${{ success() && github.ref == 'refs/heads/main' && steps.seed_source.outputs.commit == github.sha "
+        "&& steps.dogfood-build-cache.outputs.cache-hit != 'true' }}"
+    )
+    assert trim["run"].index("--trim") < trim["run"].index("--seed-store")
+    assert save["with"]["path"] == ".soldr-dogfood/cache/zccache/daemon-state"
+
+
+def test_all_compiler_seed_readers_share_inputs_with_dogfood() -> None:
+    workflow = yaml.safe_load((WORKFLOW.parent / "setup-soldr-action.yml").read_text())
+    steps = workflow["jobs"]["smoke"]["steps"]
+    producer = next(step for step in steps if step.get("id") == "dogfood-build-cache")
+    readers = 0
+    for filename in (
+        "ci.yml",
+        "_ci-cross-build-linux.yml",
+        "baseline-zero-deps.yml",
+        "cross-compile-all-targets.yml",
+    ):
+        jobs = yaml.safe_load((WORKFLOW.parent / filename).read_text())["jobs"]
+        for job in jobs.values():
+            steps = job.get("steps", [])
+            for i, step in enumerate(steps):
+                if step.get("id") != "compiler_seed":
+                    continue
+                readers += 1
+                assert step["with"] == producer["with"]
+                build = steps[i + 1]
+                assert (
+                    build["env"]["MATCHED_KEY"]
+                    == "${{ steps.compiler_seed.outputs.cache-matched-key }}"
+                )
+                assert build["env"]["SOLDR_CACHE_LIFECYCLE"] == "command"
+                assert "unset SOLDR_LINKER" in build["run"]
+                assert '--cache-matched-key "$MATCHED_KEY"' in build["run"]
+                assert '--config "$FORGE_CARGO_MIRROR_CONFIG"' in build["run"]
+                assert (
+                    '--target x86_64-unknown-linux-gnu "${mirror[@]}"' in build["run"]
+                )
+                if filename == "baseline-zero-deps.yml":
+                    assert "--release" in build["run"]
+                else:
+                    assert "--profile dev" in build["run"]
+                    assert "--release" not in build["run"]
+    assert readers == 5
