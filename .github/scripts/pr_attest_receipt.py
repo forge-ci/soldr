@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -176,6 +177,32 @@ async def build_receipt(
     )
 
 
+class _CliArgs(NamedTuple):
+    repo: Path
+    head_sha: str
+    surfaces: list[str]
+    out: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.repo, Path)
+        or not isinstance(raw.head_sha, str)
+        or not all(isinstance(item, str) for item in raw.surfaces)
+        or not isinstance(raw.out, Path)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        repo=raw.repo,
+        head_sha=raw.head_sha,
+        surfaces=raw.surfaces,
+        out=raw.out,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
@@ -188,7 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Declared lint surface proved by this job (may be repeated)",
     )
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     surfaces = tuple(parse_lint_surface(item) for item in args.surfaces)
     receipt = asyncio.run(
         build_receipt(args.repo, head_sha=args.head_sha, surfaces=surfaces)

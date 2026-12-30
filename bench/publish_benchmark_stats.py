@@ -25,6 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -248,7 +249,13 @@ async def publish_benchmark_stats(
         )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    repo_full: str
+    git_sha: str
+    source_dir: Path
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--repo-full",
@@ -266,7 +273,16 @@ def main(argv: list[str] | None = None) -> int:
         default=_REPO_ROOT / "benchmark-stats",
         help="Assembled benchmark-stats directory.",
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        repo_full=raw.repo_full,
+        git_sha=raw.git_sha,
+        source_dir=raw.source_dir,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     gh_token = _env.get(EnvKey.GH_TOKEN, "")
     if not gh_token:

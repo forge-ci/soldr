@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -44,6 +45,16 @@ def append_summary(label: str, seconds: float) -> None:
         print(f"step_duration: could not write step summary: {error}", file=sys.stderr)
 
 
+class _CliArgs(NamedTuple):
+    label: str
+    command: list[str]
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(label=raw.label, command=raw.command)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", required=True, help="step summary label")
@@ -52,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs=argparse.REMAINDER,
         help="command to run, after a bare `--`",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     command = args.command
     if command and command[0] == "--":

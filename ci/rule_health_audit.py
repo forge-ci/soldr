@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TypeAlias, cast
+from typing import NamedTuple, TypeAlias, cast
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -889,7 +889,14 @@ def run_audit(
     )
 
 
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+class CliArgs(NamedTuple):
+    repo: Path
+    today: str
+    audit: bool
+    emit_json: bool
+
+
+def parse_args(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(
         description="Constitutional rule-health audit for forge-ci/soldr."
     )
@@ -915,7 +922,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Emit structured JSON report to stdout.",
     )
-    return parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        repo=raw.repo,
+        today=raw.today,
+        audit=raw.audit,
+        emit_json=raw.emit_json,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

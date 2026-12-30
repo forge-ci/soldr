@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 ROOT = Path(__file__).resolve().parent.parent
 for _p in (ROOT / "src", ROOT / "ci"):
@@ -973,6 +973,29 @@ def _parse_cli_command(raw: str) -> _ReleaseCliCommand:
     raise ValueError(f"unknown release command: {raw!r}")
 
 
+class _CliArgs(NamedTuple):
+    command: _ReleaseCliCommand
+    sha: str
+    allow_red_main: bool
+    skip_preflight: bool
+    supersede: bool
+    macos_arm64_runner: str
+    promote_run_id: str
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        command=_parse_cli_command(raw.command),
+        sha=raw.sha,
+        allow_red_main=raw.allow_red_main,
+        skip_preflight=raw.skip_preflight,
+        supersede=raw.supersede,
+        macos_arm64_runner=raw.macos_arm64_runner,
+        promote_run_id=raw.promote_run_id,
+    )
+
+
 async def _main_async(
     argv: list[str] | None = None,
     run: Runner = default_runner,
@@ -1009,14 +1032,14 @@ async def _main_async(
         default="",
         help="Pass promote_run_id=<id> to auto-release.yml to promote verified artifacts without rebuilding",
     )
-    args = parser.parse_args(argv)
-    command = _parse_cli_command(cast(str, args.command))
-    sha = cast(str, args.sha)
-    allow_red_main = cast(bool, args.allow_red_main)
-    skip_preflight = cast(bool, args.skip_preflight)
-    supersede = cast(bool, args.supersede)
-    macos_arm64_runner = cast(str, args.macos_arm64_runner)
-    promote_run_id = cast(str, args.promote_run_id)
+    args = parse_cli_args(parser, argv)
+    command = args.command
+    sha = args.sha
+    allow_red_main = args.allow_red_main
+    skip_preflight = args.skip_preflight
+    supersede = args.supersede
+    macos_arm64_runner = args.macos_arm64_runner
+    promote_run_id = args.promote_run_id
     try:
         if command is _ReleaseCliCommand.STATUS:
             print(await status_async(sha, run))

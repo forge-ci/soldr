@@ -27,6 +27,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -335,24 +336,71 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class _PackArgs(NamedTuple):
+    stage_dir: Path
+    output: Path
+    zstd_level: int
+    soldr_bin: Path | None
+
+
+class _UnpackArgs(NamedTuple):
+    archive: Path
+    dest: Path
+    if_exists: bool
+    remove_archive: bool
+
+
+class _RecompressArgs(NamedTuple):
+    archive: Path
+    zstd_level: int
+    long_window_log: int
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _PackArgs | _UnpackArgs | _RecompressArgs:
+    raw = parser.parse_args(argv)
+    if raw.command == "pack":
+        return _PackArgs(
+            stage_dir=raw.stage_dir,
+            output=raw.output,
+            zstd_level=raw.zstd_level,
+            soldr_bin=raw.soldr_bin,
+        )
+    if raw.command == "unpack":
+        return _UnpackArgs(
+            archive=raw.archive,
+            dest=raw.dest,
+            if_exists=raw.if_exists,
+            remove_archive=raw.remove_archive,
+        )
+    if raw.command == "recompress":
+        return _RecompressArgs(
+            archive=raw.archive,
+            zstd_level=raw.zstd_level,
+            long_window_log=raw.long_window_log,
+        )
+    return parser.error("unknown subcommand")
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_cli_args(build_parser(), argv)
     try:
-        if args.command == "pack":
+        if isinstance(args, _PackArgs):
             pack(
                 stage_dir=args.stage_dir,
                 output=args.output,
                 zstd_level=args.zstd_level,
                 soldr_bin=args.soldr_bin,
             )
-        elif args.command == "unpack":
+        elif isinstance(args, _UnpackArgs):
             unpack(
                 archive=args.archive,
                 dest=args.dest,
                 if_exists=args.if_exists,
                 remove_archive=args.remove_archive,
             )
-        elif args.command == "recompress":
+        else:
             recompress(
                 archive=args.archive,
                 zstd_level=args.zstd_level,

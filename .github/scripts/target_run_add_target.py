@@ -23,7 +23,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -65,12 +65,23 @@ def provision_target(
     asyncio.run(client.execute(request, stdio_mode=StdioMode.INHERIT, check=True))
 
 
-def main(argv: list[str]) -> int:
+class CliArgs(NamedTuple):
+    soldr: Path
+    channel: str
+    target: str
+
+
+def parse_cli(argv: list[str]) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", type=Path, required=True)
     parser.add_argument("--channel", type=required_value, required=True)
     parser.add_argument("--target", type=required_value, required=True)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(soldr=raw.soldr, channel=raw.channel, target=raw.target)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_cli(argv)
 
     try:
         provision_target(args.soldr, channel=args.channel, target=args.target)

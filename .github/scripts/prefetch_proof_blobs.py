@@ -17,6 +17,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -165,6 +166,35 @@ async def prefetch_rust_proof_blobs(
     )
 
 
+class _HeadArgs(NamedTuple):
+    repo_root: Path
+
+
+class _PrefetchArgs(NamedTuple):
+    repo_root: Path
+    base_sha: str
+    head_sha: str
+    reclaim_dir: Path | None
+    remote: str
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _HeadArgs | _PrefetchArgs:
+    raw = parser.parse_args(argv)
+    if raw.command == "resolve-head":
+        return _HeadArgs(repo_root=raw.repo_root)
+    if raw.command == "prefetch":
+        return _PrefetchArgs(
+            repo_root=raw.repo_root,
+            base_sha=raw.base_sha,
+            head_sha=raw.head_sha,
+            reclaim_dir=raw.reclaim_dir,
+            remote=raw.remote,
+        )
+    return parser.error("unknown subcommand")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -184,8 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     prefetch_parser.add_argument("--reclaim-dir", type=Path, default=None)
     prefetch_parser.add_argument("--remote", default="origin")
 
-    args = parser.parse_args(argv)
-    if args.command == "resolve-head":
+    args = parse_cli_args(parser, argv)
+    if isinstance(args, _HeadArgs):
         commit = asyncio.run(resolve_head_sha(args.repo_root))
         print(commit.value)
         return 0

@@ -16,6 +16,8 @@ import importlib.metadata
 import json
 import sys
 from collections.abc import Sequence
+from enum import Enum
+from typing import NamedTuple
 
 
 def _cmd_dist_version(package: str, expected: str) -> int:
@@ -44,6 +46,43 @@ def _cmd_module_import(module_name: str) -> int:
     return 0
 
 
+class _ProbeCommand(Enum):
+    DIST_VERSION = "dist-version"
+    MODULE_IMPORT = "module-import"
+
+
+class _DistVersionArgs(NamedTuple):
+    package: str
+    expected: str
+
+
+class _ModuleImportArgs(NamedTuple):
+    module: str
+
+
+def _parse_dist_version_args(raw: argparse.Namespace) -> _DistVersionArgs:
+    if not isinstance(raw.package, str) or not isinstance(raw.expected, str):
+        raise ValueError("Invalid parsed dist-version arguments")
+    return _DistVersionArgs(package=raw.package, expected=raw.expected)
+
+
+def _parse_module_import_args(raw: argparse.Namespace) -> _ModuleImportArgs:
+    if not isinstance(raw.module, str):
+        raise ValueError("Invalid parsed module-import arguments")
+    return _ModuleImportArgs(module=raw.module)
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None
+) -> _DistVersionArgs | _ModuleImportArgs:
+    raw = parser.parse_args(argv)
+    match _ProbeCommand(raw.command):
+        case _ProbeCommand.DIST_VERSION:
+            return _parse_dist_version_args(raw)
+        case _ProbeCommand.MODULE_IMPORT:
+            return _parse_module_import_args(raw)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -55,13 +94,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     mod_parser = subparsers.add_parser("module-import")
     mod_parser.add_argument("--module", required=True)
 
-    args = parser.parse_args(argv)
-    if args.command == "dist-version":
-        return _cmd_dist_version(str(args.package), str(args.expected))
-    if args.command == "module-import":
-        return _cmd_module_import(str(args.module))
-    print(f"unknown probe command: {args.command!r}", file=sys.stderr)
-    return 2
+    args = _parse_cli_args(parser, argv)
+    if isinstance(args, _DistVersionArgs):
+        return _cmd_dist_version(args.package, args.expected)
+    return _cmd_module_import(args.module)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -617,6 +618,29 @@ def stage_debug_symbols(  # noqa: C901
     return staged
 
 
+class _CliArgs(NamedTuple):
+    target: str
+    package_dir: Path
+    release_dir: Path | None
+    symbols_dir: Path | None
+    objcopy: str | None
+    strip_tool: str | None
+    darwin_strip: str | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        target=raw.target,
+        package_dir=raw.package_dir,
+        release_dir=raw.release_dir,
+        symbols_dir=raw.symbols_dir,
+        objcopy=raw.objcopy,
+        strip_tool=raw.strip_tool,
+        darwin_strip=raw.darwin_strip,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -656,7 +680,7 @@ def main(argv: list[str] | None = None) -> int:
             "Mach-O at all and these lanes now cross-build on Linux."
         ),
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     release_dir = args.release_dir or Path("target") / args.target / "release"
     try:
         stage_release_binaries(args.target, release_dir, args.package_dir)

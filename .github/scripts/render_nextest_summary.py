@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NewType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -119,13 +120,16 @@ class JUnitParseResult:
     note: str | None
 
 
+TimingSource = NewType("TimingSource", str)
+
+
 @dataclass(frozen=True)
 class StageTiming:
     """Wall-clock timing for one `soldr ci-test` stage."""
 
     stage: str
     duration_seconds: float
-    source: str
+    source: TimingSource
 
 
 @dataclass(frozen=True)
@@ -357,7 +361,7 @@ def parse_stage_log_file(path: Path) -> StageTimingsResult:
                 StageTiming(
                     stage=stage_match.group(1).strip(),
                     duration_seconds=int(stage_match.group(2)) / 1000.0,
-                    source=source,
+                    source=TimingSource(source),
                 )
             )
             continue
@@ -367,7 +371,7 @@ def parse_stage_log_file(path: Path) -> StageTimingsResult:
                 StageTiming(
                     stage=f"[{group_match.group(1).strip()}]",
                     duration_seconds=int(group_match.group(2)) / 1000.0,
-                    source=source,
+                    source=TimingSource(source),
                 )
             )
     return StageTimingsResult(tuple(timings), None)
@@ -411,7 +415,7 @@ def _timings_from_entries(
                 StageTiming(
                     stage=stage_name.strip(),
                     duration_seconds=duration,
-                    source=source,
+                    source=TimingSource(source),
                 )
             )
     return tuple(timings)
@@ -449,7 +453,11 @@ def parse_stage_timing_json_file(path: Path) -> StageTimingsResult:
         )
 
     timings = tuple(
-        StageTiming(stage=key, duration_seconds=max(0.0, float(val)), source=source)
+        StageTiming(
+            stage=key,
+            duration_seconds=max(0.0, float(val)),
+            source=TimingSource(source),
+        )
         for key, val in root_obj.items()
         if isinstance(val, (int, float)) and not isinstance(val, bool)
     )

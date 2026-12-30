@@ -10,6 +10,7 @@ import os
 import re
 import stat
 from pathlib import Path
+from typing import NamedTuple
 
 VALID_TOOLCHAIN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -42,11 +43,21 @@ def write_cargo_shim(output_dir: Path, toolchain: str, *, windows: bool) -> Path
     return path
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    output_dir: Path
+    toolchain: str
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--toolchain", required=True)
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(output_dir=raw.output_dir, toolchain=raw.toolchain)
+
+
+def main() -> int:
+    args = parse_cli()
     write_cargo_shim(args.output_dir, args.toolchain, windows=os.name == "nt")
     print(args.output_dir.resolve())
     return 0

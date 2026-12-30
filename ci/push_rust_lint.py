@@ -22,7 +22,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import assert_never, cast
+from typing import NamedTuple, assert_never, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -1389,13 +1389,24 @@ async def _resolve_changed_paths_async(
     return await changed_paths(root)
 
 
-async def run_rust_lint_async(argv: list[str] | None = None) -> int:
-    parsed = _build_parser().parse_args(argv if argv is not None else [])
-    base_ref = await _resolve_effective_base_ref_async(
-        cast(str | None, parsed.base_ref)
+class RustLintArgs(NamedTuple):
+    base_ref: str | None
+    rust_lint_scope: RustLintScope | None
+    vendored_zccache: bool
+
+
+def parse_cli(argv: list[str] | None) -> RustLintArgs:
+    raw = _build_parser().parse_args(argv if argv is not None else [])
+    return RustLintArgs(
+        raw.base_ref, parse_rust_lint_scope(raw.rust_lint_scope), raw.vendored_zccache
     )
-    lint_scope = parse_rust_lint_scope(cast(str, parsed.rust_lint_scope))
-    vendored_only = cast(bool, parsed.vendored_zccache)
+
+
+async def run_rust_lint_async(argv: list[str] | None = None) -> int:
+    parsed = parse_cli(argv)
+    base_ref = await _resolve_effective_base_ref_async(parsed.base_ref)
+    lint_scope = parsed.rust_lint_scope
+    vendored_only = parsed.vendored_zccache
     targets = _declared_targets(Path("Cargo.toml"))
     try:
         host = (await AsyncSoldrClient().rustc_verbose_version()).host

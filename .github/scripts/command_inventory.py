@@ -35,7 +35,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import TypedDict, assert_never
+from typing import NamedTuple, NewType, TypedDict, assert_never
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -227,13 +227,16 @@ def classification_wire(classification: InventoryClassification) -> str:
     return classification.value
 
 
+DispositionText = NewType("DispositionText", str)
+
+
 @dataclass(frozen=True)
 class ClassificationDecision:
     """Typed classification, owner, and disposition for one site."""
 
     classification: InventoryClassification
     owner: str
-    disposition: str
+    disposition: DispositionText
 
 
 @dataclass(frozen=True)
@@ -255,7 +258,7 @@ class InventoryRecord:
     tool_family: str
     classification: InventoryClassification
     owner: str
-    disposition: str
+    disposition: DispositionText
 
     def to_json_object(self) -> JsonObject:
         return JsonObject(
@@ -296,60 +299,60 @@ def _classify_rust_site(
         return ClassificationDecision(
             InventoryClassification.REAL_INTEGRATION_FIXTURE,
             "rust-test-suite",
-            "keep: test/fixture command invocation",
+            DispositionText("keep: test/fixture command invocation"),
         )
     if surface is SurfaceKind.RUST_DYLINT:
         if "/ui/" in rel_path or rel_path.endswith("_tests.rs"):
             return ClassificationDecision(
                 InventoryClassification.SYNTHETIC_TEST_DATA,
                 "dylints/soldr_dylints",
-                "keep: compiletest UI fixture",
+                DispositionText("keep: compiletest UI fixture"),
             )
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             "dylints/soldr_dylints",
-            "keep: dylint harness/driver boundary",
+            DispositionText("keep: dylint harness/driver boundary"),
         )
     if surface is SurfaceKind.RUST_BUILD:
         if "/tests/fixtures/" in rel_path:
             return ClassificationDecision(
                 InventoryClassification.REAL_INTEGRATION_FIXTURE,
                 "crates/soldr-cli/tests/fixtures",
-                "keep: build.rs integration fixture",
+                DispositionText("keep: build.rs integration fixture"),
             )
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             rel_path,
-            "keep: cargo build.rs compile-time probe",
+            DispositionText("keep: cargo build.rs compile-time probe"),
         )
     if rel_path.startswith("crates/soldr-core/src/core/tools/"):
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             rel_path,
-            "keep: registered ToolManifest owner",
+            DispositionText("keep: registered ToolManifest owner"),
         )
     if rel_path == "crates/soldr-platform/src/platform/ops/shell.rs":
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             rel_path,
-            "keep: explicit platform shell passthrough owner",
+            DispositionText("keep: explicit platform shell passthrough owner"),
         )
     if rel_path.startswith("crates/soldr-platform/src/"):
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             rel_path,
-            "keep: platform process/OS adapter",
+            DispositionText("keep: platform process/OS adapter"),
         )
     if tool_family in _GIT_FAMILIES:
         return ClassificationDecision(
             InventoryClassification.UNTYPED_POLICY_CALLER,
             "crates/soldr-core/src/core/tools/git/",
-            "migrate: route through core/tools/git ToolManifest",
+            DispositionText("migrate: route through core/tools/git ToolManifest"),
         )
     return ClassificationDecision(
         InventoryClassification.TYPED_ADAPTER,
         rel_path,
-        "keep: managed Rust runtime invocation",
+        DispositionText("keep: managed Rust runtime invocation"),
     )
 
 
@@ -445,41 +448,43 @@ def _classify_python_site(
             return ClassificationDecision(
                 InventoryClassification.REAL_INTEGRATION_FIXTURE,
                 "python-test-suite",
-                "keep: pytest integration fixture or CLI invocation",
+                DispositionText("keep: pytest integration fixture or CLI invocation"),
             )
         return ClassificationDecision(
             InventoryClassification.SYNTHETIC_TEST_DATA,
             "python-test-suite",
-            "keep: unit test harness invocation",
+            DispositionText("keep: unit test harness invocation"),
         )
     if rel_path.startswith("ci/_tools/") or rel_path in _PY_TRANSPORT_OWNERS:
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             rel_path,
-            "keep: sealed typed tool manifest or managed transport",
+            DispositionText("keep: sealed typed tool manifest or managed transport"),
         )
     if tool_family in _GIT_FAMILIES:
         return ClassificationDecision(
             InventoryClassification.UNTYPED_POLICY_CALLER,
             "ci/_tools/async_git.py",
-            "migrate: use ci._tools.AsyncGitClient",
+            DispositionText("migrate: use ci._tools.AsyncGitClient"),
         )
     if tool_family in _GH_FAMILIES:
         return ClassificationDecision(
             InventoryClassification.UNTYPED_POLICY_CALLER,
             "ci/_tools/async_github.py",
-            "migrate: use ci._tools.AsyncGitHubReadClient / AsyncGitHubMutationClient",
+            DispositionText(
+                "migrate: use ci._tools.AsyncGitHubReadClient / AsyncGitHubMutationClient"
+            ),
         )
     if rel_path in EXTENSIONLESS_ROOT_SET:
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             rel_path,
-            "keep: developer entry-point wrapper",
+            DispositionText("keep: developer entry-point wrapper"),
         )
     return ClassificationDecision(
         InventoryClassification.TYPED_ADAPTER,
         rel_path,
-        "keep: managed Python helper invocation",
+        DispositionText("keep: managed Python helper invocation"),
     )
 
 
@@ -533,31 +538,37 @@ def _classify_shell_path_override(
         return ClassificationDecision(
             InventoryClassification.REAL_INTEGRATION_FIXTURE,
             hit.path,
-            "keep: guest-VM action input (no host python3 in QEMU guest)",
+            DispositionText(
+                "keep: guest-VM action input (no host python3 in QEMU guest)"
+            ),
         )
     if hit.path == _wsh.WINDOWS_LONG_PATHS_OWNER:
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             _wsh.WINDOWS_LONG_PATHS_OWNER,
-            "keep: composite action owner for Windows long paths",
+            DispositionText("keep: composite action owner for Windows long paths"),
         )
     if hit.path == _wsh.DOWNLOAD_ADAPTER_SCRIPT:
         return ClassificationDecision(
             InventoryClassification.TYPED_ADAPTER,
             _wsh.DOWNLOAD_ADAPTER_SCRIPT,
-            "keep: shared SHA-256 + stall-aware download adapter (indirect $curl_bin)",
+            DispositionText(
+                "keep: shared SHA-256 + stall-aware download adapter (indirect $curl_bin)"
+            ),
         )
     if hit.path in _wsh.PASSTHROUGH_SHELL_SCRIPTS or hit.path in ROOT_SHELL_WRAPPERS:
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             hit.path,
-            "keep: documented shell bootstrap / passthrough wrapper",
+            DispositionText("keep: documented shell bootstrap / passthrough wrapper"),
         )
     if hit.path == ".github/workflows/ci.yml" and hit.family is _wsh.ToolFamily.GH:
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             ".github/workflows/ci.yml",
-            "keep: no-checkout fail-cancel sentinel (WSH-004 pinned at 2)",
+            DispositionText(
+                "keep: no-checkout fail-cancel sentinel (WSH-004 pinned at 2)"
+            ),
         )
     if (
         hit.path in _PRE_CHECKOUT_GIT_WORKFLOWS
@@ -567,13 +578,17 @@ def _classify_shell_path_override(
         return ClassificationDecision(
             InventoryClassification.PASS_THROUGH,
             _wsh.WINDOWS_LONG_PATHS_OWNER,
-            "keep: pre-checkout Windows long-paths bootstrap (WSH-005 pinned)",
+            DispositionText(
+                "keep: pre-checkout Windows long-paths bootstrap (WSH-005 pinned)"
+            ),
         )
     if _is_fixture_shell_path(hit.path):
         return ClassificationDecision(
             InventoryClassification.REAL_INTEGRATION_FIXTURE,
             hit.path,
-            "keep: benchmark, perf, docker-build, or integration harness script",
+            DispositionText(
+                "keep: benchmark, perf, docker-build, or integration harness script"
+            ),
         )
     return None
 
@@ -587,31 +602,39 @@ def _classify_shell_or_yaml_hit(hit: _wsh.ShellHit) -> ClassificationDecision:
             return ClassificationDecision(
                 InventoryClassification.UNRESOLVED,
                 "unassigned",
-                "review: unresolved dynamic/variable-indirected executable",
+                DispositionText(
+                    "review: unresolved dynamic/variable-indirected executable"
+                ),
             )
         case _wsh.ToolFamily.GIT:
             return ClassificationDecision(
                 InventoryClassification.UNTYPED_POLICY_CALLER,
                 "ci/_tools/async_git.py",
-                "ratchet: pinned zero-slack bootstrap/packaging site (WSH-005)",
+                DispositionText(
+                    "ratchet: pinned zero-slack bootstrap/packaging site (WSH-005)"
+                ),
             )
         case _wsh.ToolFamily.GH:
             return ClassificationDecision(
                 InventoryClassification.UNTYPED_POLICY_CALLER,
                 "ci/_tools/async_github.py",
-                "migrate: route through ci._tools.AsyncGitHub*Client",
+                DispositionText("migrate: route through ci._tools.AsyncGitHub*Client"),
             )
         case _wsh.ToolFamily.CURL | _wsh.ToolFamily.WGET:
             return ClassificationDecision(
                 InventoryClassification.UNTYPED_POLICY_CALLER,
                 _wsh.DOWNLOAD_ADAPTER_SCRIPT,
-                "migrate: route through download_large_asset.sh or catalogue helper",
+                DispositionText(
+                    "migrate: route through download_large_asset.sh or catalogue helper"
+                ),
             )
         case _wsh.ToolFamily.PYTHON_C | _wsh.ToolFamily.SHELL_C | _wsh.ToolFamily.EVAL:
             return ClassificationDecision(
                 InventoryClassification.UNTYPED_POLICY_CALLER,
                 ".github/scripts/",
-                "migrate: replace inline python -c / sh -c / eval with typed Python script",
+                DispositionText(
+                    "migrate: replace inline python -c / sh -c / eval with typed Python script"
+                ),
             )
         case _:
             assert_never(hit.family)
@@ -879,6 +902,29 @@ def format_inventory(records: tuple[InventoryRecord, ...], fmt: OutputFormat) ->
             assert_never(fmt)
 
 
+class _CliArgs(NamedTuple):
+    root: Path
+    format: str
+    check_unresolved: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.root, Path)
+        or not isinstance(raw.format, str)
+        or not isinstance(raw.check_unresolved, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        root=raw.root,
+        format=raw.format,
+        check_unresolved=raw.check_unresolved,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
@@ -893,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit non-zero if any command invocation is classified as unresolved.",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     records = build_inventory(args.root)
     unresolved = [

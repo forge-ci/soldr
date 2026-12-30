@@ -19,7 +19,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -49,7 +49,12 @@ HOST_CFG = re.compile(
     r"cfg(?:_attr)?\s*\([^]]*(?:windows|unix|target_os|target_arch|target_env)"
 )
 HOST_CFG_TERM = re.compile(r"\b(?:windows|unix|target_os|target_arch|target_env)\b")
-DISPOSITIONS = {"native-linux-once", "target-replay"}
+
+
+class ReplayDisposition(Enum):
+    NATIVE_LINUX_ONCE = "native-linux-once"
+    TARGET_REPLAY = "target-replay"
+
 
 HOST_MARKERS = (
     "std::process::",
@@ -117,7 +122,7 @@ class SourceClassification:
     id: str
     package: str
     binary: str
-    disposition: str
+    disposition: ReplayDisposition
     detail: str
     modules: tuple[str, ...] | None = None
 
@@ -404,10 +409,11 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
             raise ValueError(
                 f"{label} package/binary contains unsafe filter characters"
             )
-        if disposition not in DISPOSITIONS:
-            raise ValueError(
-                f"{label}.disposition must be one of {sorted(DISPOSITIONS)}"
-            )
+        try:
+            replay_disposition = ReplayDisposition(disposition)
+        except ValueError as exc:
+            choices = sorted(member.value for member in ReplayDisposition)
+            raise ValueError(f"{label}.disposition must be one of {choices}") from exc
         raw_modules = raw.get("modules")
         modules: tuple[str, ...] | None
         if raw_modules is None:
@@ -427,7 +433,12 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
         if classification_id in classifications_by_id:
             raise ValueError(f"duplicate source classification id: {classification_id}")
         classification = SourceClassification(
-            classification_id, package, binary, disposition, reason, modules
+            classification_id,
+            package,
+            binary,
+            replay_disposition,
+            reason,
+            modules,
         )
         for source_key in classification.source_keys():
             if source_key in classified_sources:
@@ -475,7 +486,7 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
             raise ValueError(
                 f"{label}.source_id refers to stale classification {source_id}"
             )
-        if source.disposition != "target-replay":
+        if source.disposition is not ReplayDisposition.TARGET_REPLAY:
             raise ValueError(
                 f"{label} selects {source_id}, which is classified native-linux-once"
             )
@@ -525,7 +536,7 @@ def parse_manifest(payload: object) -> OwnershipManifest:  # noqa: C901
         selectors.append(selector)
 
     for classification in classifications:
-        if classification.disposition != "target-replay":
+        if classification.disposition is not ReplayDisposition.TARGET_REPLAY:
             continue
         source_selectors = [
             selector
@@ -1118,6 +1129,47 @@ def write_filter(path: Path, expression: str) -> None:
         stream.write("\n")
 
 
+class _CliArgs(NamedTuple):
+    manifest: Path
+    repo_root: Path
+    list_json: Path | None
+    target: str | None
+    filter_output: Path | None
+    github_summary: Path | None
+    domains: str
+    check_source_only: bool
+    filter_only: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.manifest, Path)
+        or not isinstance(raw.repo_root, Path)
+        or not isinstance(raw.list_json, Path | None)
+        or not isinstance(raw.target, str | None)
+        or not isinstance(raw.filter_output, Path | None)
+        or not isinstance(raw.github_summary, Path | None)
+        or not isinstance(raw.domains, str)
+        or not isinstance(raw.check_source_only, bool)
+        or not isinstance(raw.filter_only, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        manifest=raw.manifest,
+        repo_root=raw.repo_root,
+        list_json=raw.list_json,
+        target=raw.target,
+        filter_output=raw.filter_output,
+        github_summary=raw.github_summary,
+        domains=raw.domains,
+        check_source_only=raw.check_source_only,
+        filter_only=raw.filter_only,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path, required=True)
@@ -1147,7 +1199,7 @@ def main(argv: list[str] | None = None) -> int:
             "the inventory that guest run produces."
         ),
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     requested_domains = parse_domains_csv(args.domains)
 
     manifest = load_manifest(args.manifest)

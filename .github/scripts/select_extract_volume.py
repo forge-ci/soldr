@@ -45,6 +45,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 GIB = 1024**3
 
@@ -244,6 +245,41 @@ def env_lines(
     return lines
 
 
+class _CliArgs(NamedTuple):
+    workspace: Path
+    runner_temp: Path | None
+    root: Path | None
+    prefix: str
+    name: str
+    redirect_temp: bool
+    github_env: Path | None
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.workspace, Path)
+        or not isinstance(raw.runner_temp, Path | None)
+        or not isinstance(raw.root, Path | None)
+        or not isinstance(raw.prefix, str)
+        or not isinstance(raw.name, str)
+        or not isinstance(raw.redirect_temp, bool)
+        or not isinstance(raw.github_env, Path | None)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        workspace=raw.workspace,
+        runner_temp=raw.runner_temp,
+        root=raw.root,
+        prefix=raw.prefix,
+        name=raw.name,
+        redirect_temp=raw.redirect_temp,
+        github_env=raw.github_env,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -290,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Path to $GITHUB_ENV; assignments are appended when given.",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     windows = os.name == "nt"
     roots = candidate_roots(

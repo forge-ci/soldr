@@ -29,6 +29,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -170,11 +171,25 @@ def check(soldr: str, target: str) -> int:
     return 0
 
 
+class _CliArgs(NamedTuple):
+    soldr: str
+    target: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.soldr, str) or not isinstance(raw.target, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(soldr=raw.soldr, target=raw.target)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", required=True, help="path to the soldr binary")
     parser.add_argument("--target", required=True, help="target triple to prepare")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     return check(args.soldr, args.target)
 
 

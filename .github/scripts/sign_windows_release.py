@@ -48,7 +48,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 # Ensure source-relative imports resolve under `python -I`.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -695,6 +695,23 @@ async def _sign_surface_async(
             await sign_wheel_async(jar, config, wheel, token, client=client)
 
 
+class _CliArgs(NamedTuple):
+    mode: CliMode
+    package_dir: Path | None
+    wheel: list[Path] | None
+    jsign_dir: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        mode=parse_cli_mode(raw.mode),
+        package_dir=raw.package_dir,
+        wheel=raw.wheel,
+        jsign_dir=raw.jsign_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("mode", choices=("sign", "verify"))
@@ -702,10 +719,10 @@ def main(argv: list[str] | None = None) -> int:
     surface.add_argument("--package-dir", type=Path)
     surface.add_argument("--wheel", type=Path, nargs="+")
     parser.add_argument("--jsign-dir", type=Path, default=DEFAULT_JSIGN_DIR)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     try:
-        mode = parse_cli_mode(args.mode)
+        mode = args.mode
         config = config_from_env(_env.snapshot())
         match mode:
             case CliMode.SIGN:
@@ -720,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.package_dir is not None:
             verify_package_dir(args.package_dir, config.publisher)
         else:
+            assert args.wheel is not None
             verify_wheels(args.wheel, config.publisher)
     except SigningError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

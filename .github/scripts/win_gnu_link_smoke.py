@@ -36,6 +36,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -181,7 +182,22 @@ def render_summary(target: str, exe: str, ok: bool, reason: str, *, marks: bool)
     )
 
 
-def cmd_smoke(args: argparse.Namespace) -> int:
+class SmokeArgs(NamedTuple):
+    soldr: str
+    target: str
+    summary: str | None
+
+
+class LocateArgs(NamedTuple):
+    build_log: str
+    name: str
+
+
+class AssertPeArgs(NamedTuple):
+    path: str
+
+
+def cmd_smoke(args: SmokeArgs) -> int:
     soldr = resolve_soldr(args.soldr)
     if not os.path.isfile(soldr):
         # A named error beats a traceback: this lane is scheduled-only, so
@@ -296,7 +312,7 @@ def locate_executable(build_log: str, name: str) -> str | None:
     return found
 
 
-def cmd_locate(args: argparse.Namespace) -> int:
+def cmd_locate(args: LocateArgs) -> int:
     executable = locate_executable(args.build_log, args.name)
     if executable is None:
         print(
@@ -311,7 +327,7 @@ def cmd_locate(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_assert_pe(args: argparse.Namespace) -> int:
+def cmd_assert_pe(args: AssertPeArgs) -> int:
     check = is_pe_amd64(args.path)
     ok, reason = check.ok, check.detail
     print(reason)
@@ -326,7 +342,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_smoke.add_argument("--soldr", required=True, help="path to the soldr binary")
     p_smoke.add_argument("--target", default=TARGET)
     p_smoke.add_argument("--summary", default=None)
-    p_smoke.set_defaults(func=cmd_smoke)
 
     p_locate = sub.add_parser(
         "locate",
@@ -336,18 +351,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--build-log", required=True, help="cargo --message-format=json output"
     )
     p_locate.add_argument("--name", default="soldr", help="binary name")
-    p_locate.set_defaults(func=cmd_locate)
 
     p_pe = sub.add_parser("assert-pe", help="assert a file is a PE32+ x86-64 image")
     p_pe.add_argument("--path", required=True)
-    p_pe.set_defaults(func=cmd_assert_pe)
 
     return parser
 
 
+def parse_cli(argv: list[str] | None) -> SmokeArgs | LocateArgs | AssertPeArgs:
+    raw = build_parser().parse_args(argv)
+    if raw.command == "smoke":
+        return SmokeArgs(raw.soldr, raw.target, raw.summary)
+    if raw.command == "locate":
+        return LocateArgs(raw.build_log, raw.name)
+    return AssertPeArgs(raw.path)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    return args.func(args)
+    args = parse_cli(argv)
+    if isinstance(args, SmokeArgs):
+        return cmd_smoke(args)
+    if isinstance(args, LocateArgs):
+        return cmd_locate(args)
+    return cmd_assert_pe(args)
 
 
 if __name__ == "__main__":

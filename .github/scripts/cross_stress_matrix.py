@@ -43,7 +43,7 @@ import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -382,7 +382,7 @@ def evaluate_cell(
     host_arch: str,
     target: str,
     binary: Path | None,
-    build_outcome: str,
+    build_outcome: str | BuildOutcome,
 ) -> CellResult:
     """Classify one cell's outcome into a result row.
 
@@ -400,7 +400,11 @@ def evaluate_cell(
     if binary is not None and binary.is_file():
         detected = binary_format(binary.read_bytes()[:4])
     format_ok = detected == expected
-    outcome = parse_build_outcome(build_outcome)
+    outcome = (
+        build_outcome
+        if isinstance(build_outcome, BuildOutcome)
+        else parse_build_outcome(build_outcome)
+    )
     ok = outcome is BuildOutcome.SUCCESS and format_ok
 
     if gap:
@@ -542,7 +546,51 @@ def _append_output(output: str | None, payload: str) -> None:
             handle.write(payload + "\n")
 
 
-def cmd_matrix(args: argparse.Namespace) -> int:
+class _MatrixArgs(NamedTuple):
+    host_arch: str
+    include_known_gaps: str
+    output: str | None
+
+
+class _VerifyArgs(NamedTuple):
+    host_os: str
+    host_arch: str
+    target: str
+    binary: str | None
+    build_outcome: BuildOutcome
+    output: str | None
+
+
+class _SummaryArgs(NamedTuple):
+    results_dir: str
+    output: str | None
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _MatrixArgs | _VerifyArgs | _SummaryArgs:
+    raw = parser.parse_args(argv)
+    if raw.command == "matrix":
+        return _MatrixArgs(
+            host_arch=raw.host_arch,
+            include_known_gaps=raw.include_known_gaps,
+            output=raw.output,
+        )
+    if raw.command == "verify-binary":
+        return _VerifyArgs(
+            host_os=raw.host_os,
+            host_arch=raw.host_arch,
+            target=raw.target,
+            binary=raw.binary,
+            build_outcome=parse_build_outcome(raw.build_outcome),
+            output=raw.output,
+        )
+    if raw.command == "summarize":
+        return _SummaryArgs(results_dir=raw.results_dir, output=raw.output)
+    return parser.error("unknown subcommand")
+
+
+def cmd_matrix(args: _MatrixArgs) -> int:
     """`matrix` subcommand: emit the `fromJSON` build matrix."""
     try:
         cells = build_cells(args.host_arch, _parse_bool(args.include_known_gaps))
@@ -557,7 +605,7 @@ def cmd_matrix(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_verify_binary(args: argparse.Namespace) -> int:
+def cmd_verify_binary(args: _VerifyArgs) -> int:
     """`verify-binary` subcommand: record one cell's result row.
 
     Always returns 0 — this is a recorder, not a gate. The verdict lives in the
@@ -583,7 +631,7 @@ def cmd_verify_binary(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_summarize(args: argparse.Namespace) -> int:
+def cmd_summarize(args: _SummaryArgs) -> int:
     """`summarize` subcommand: render the grid and set the run's exit code."""
     results = load_results(Path(args.results_dir))
     if not results:
@@ -606,7 +654,6 @@ def build_parser() -> argparse.ArgumentParser:
     matrix.add_argument("--host-arch", default="both")
     matrix.add_argument("--include-known-gaps", default="true")
     matrix.add_argument("--output", default=None)
-    matrix.set_defaults(func=cmd_matrix)
 
     verify = sub.add_parser("verify-binary", help="record one cell's result")
     verify.add_argument("--host-os", required=True)
@@ -615,23 +662,21 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--binary", default=None)
     verify.add_argument("--build-outcome", required=True)
     verify.add_argument("--output", default=None)
-    verify.set_defaults(func=cmd_verify_binary)
 
     summarize = sub.add_parser("summarize", help="render grid + set exit code")
     summarize.add_argument("--results-dir", required=True)
     summarize.add_argument("--output", default=None)
-    summarize.set_defaults(func=cmd_summarize)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point; dispatches to the selected subcommand."""
-    args = build_parser().parse_args(argv)
-    func: object = args.func
-    assert callable(func)
-    code = func(args)
-    assert isinstance(code, int)
-    return code
+    args = parse_cli_args(build_parser(), argv)
+    if isinstance(args, _MatrixArgs):
+        return cmd_matrix(args)
+    if isinstance(args, _VerifyArgs):
+        return cmd_verify_binary(args)
+    return cmd_summarize(args)
 
 
 if __name__ == "__main__":

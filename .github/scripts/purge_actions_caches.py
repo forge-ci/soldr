@@ -16,6 +16,7 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -120,6 +121,32 @@ async def purge_matching_caches(
     )
 
 
+class _CliArgs(NamedTuple):
+    key_contains: str
+    repo: str
+    summary_path: str
+    limit: int
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.key_contains, str)
+        or not isinstance(raw.repo, str)
+        or not isinstance(raw.summary_path, str)
+        or not isinstance(raw.limit, int)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        key_contains=raw.key_contains,
+        repo=raw.repo,
+        summary_path=raw.summary_path,
+        limit=raw.limit,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -138,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional Markdown summary file (defaults to GITHUB_STEP_SUMMARY).",
     )
     parser.add_argument("--limit", type=int, default=1000)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     if not args.repo:
         raise SystemExit(

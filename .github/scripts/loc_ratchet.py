@@ -41,6 +41,7 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -214,6 +215,32 @@ async def evaluate(
     return Evaluation(violations=tuple(violations), checked=checked)
 
 
+class _CliArgs(NamedTuple):
+    base_ref: str
+    base_sha: str | None
+    ceiling: int
+    paths: list[str]
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.base_ref, str)
+        or not isinstance(raw.base_sha, str | None)
+        or not isinstance(raw.ceiling, int)
+        or not all(isinstance(item, str) for item in raw.paths)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        base_ref=raw.base_ref,
+        base_sha=raw.base_sha,
+        ceiling=raw.ceiling,
+        paths=raw.paths,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-ref", default="origin/main")
@@ -229,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         default=list(DEFAULT_ROOTS),
         help="directory roots to check",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     try:
         evaluation = asyncio.run(

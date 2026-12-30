@@ -57,7 +57,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, NamedTuple, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -493,7 +493,20 @@ def render_markdown(summaries: Sequence[Summary], verdict: LoadVerdict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+class CliArgs(NamedTuple):
+    baseline: str
+    candidate: str
+    package: str
+    runs: int
+    work_dir: Path | None
+    out_json: Path
+    out_md: Path
+    max_load_per_cpu: float
+    min_free_gib: float
+    allow_busy: bool
+
+
+def parse_args(argv: Sequence[str] | None = None) -> CliArgs:
     """Command-line interface."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--baseline", required=True, help="baseline soldr binary")
@@ -512,7 +525,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="run on a busy host anyway; the report is marked BUSY",
     )
-    return parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        baseline=raw.baseline,
+        candidate=raw.candidate,
+        package=raw.package,
+        runs=raw.runs,
+        work_dir=raw.work_dir,
+        out_json=raw.out_json,
+        out_md=raw.out_md,
+        max_load_per_cpu=raw.max_load_per_cpu,
+        min_free_gib=raw.min_free_gib,
+        allow_busy=raw.allow_busy,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

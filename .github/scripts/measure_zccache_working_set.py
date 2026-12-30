@@ -62,6 +62,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -388,11 +389,61 @@ def node_cap_bytes(manifest_path: pathlib.Path) -> int:
     return int(manifest["family_groups"][FAMILY]["node_store_cap_bytes"])
 
 
-def trim_cap_bytes(args: argparse.Namespace) -> int:
+class _CliArgs(NamedTuple):
+    store: pathlib.Path
+    since_file: pathlib.Path
+    soldr: pathlib.Path | None
+    trial: str
+    scratch_root: pathlib.Path | None
+    prune_dead_version_dirs: bool
+    trim: bool
+    cap_bytes: int | None
+    cache_mode: CacheMode | None
+    mountinfo: pathlib.Path
+    reserve_bytes: int
+    manifest: pathlib.Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.store, pathlib.Path)
+        or not isinstance(raw.since_file, pathlib.Path)
+        or not isinstance(raw.soldr, pathlib.Path | None)
+        or not isinstance(raw.trial, str)
+        or not isinstance(raw.scratch_root, pathlib.Path | None)
+        or not isinstance(raw.prune_dead_version_dirs, bool)
+        or not isinstance(raw.trim, bool)
+        or not isinstance(raw.cap_bytes, int | None)
+        or not isinstance(raw.cache_mode, str)
+        or not isinstance(raw.mountinfo, pathlib.Path)
+        or not isinstance(raw.reserve_bytes, int)
+        or not isinstance(raw.manifest, pathlib.Path)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        store=raw.store,
+        since_file=raw.since_file,
+        soldr=raw.soldr,
+        trial=raw.trial,
+        scratch_root=raw.scratch_root,
+        prune_dead_version_dirs=raw.prune_dead_version_dirs,
+        trim=raw.trim,
+        cap_bytes=raw.cap_bytes,
+        cache_mode=parse_cache_mode(raw.cache_mode),
+        mountinfo=raw.mountinfo,
+        reserve_bytes=raw.reserve_bytes,
+        manifest=raw.manifest,
+    )
+
+
+def trim_cap_bytes(args: _CliArgs) -> int:
     """The cap for this run: explicit, else the node cap, else the Actions cap."""
     if args.cap_bytes:
         return args.cap_bytes
-    if is_node_store(parse_cache_mode(args.cache_mode), args.store, args.mountinfo):
+    if is_node_store(args.cache_mode, args.store, args.mountinfo):
         return node_cap_bytes(args.manifest)
     return default_cap_bytes(args.manifest, args.reserve_bytes)
 
@@ -653,7 +704,7 @@ def main(argv: list[str] | None = None) -> int:
         / "ci"
         / "cache-ownership.json",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     cap_bytes = trim_cap_bytes(args)
     if not args.store.is_dir():

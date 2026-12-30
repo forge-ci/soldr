@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
+from typing import NamedTuple
 
 
 # stringly: edge
@@ -49,10 +50,19 @@ def rustup_home_from(binary: str) -> str | None:
     return str(home) if str(home) not in ("", ".") else None
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    binary: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("binary", help="absolute path to a provisioned cargo or rustc")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(binary=raw.binary)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     home = rustup_home_from(args.binary.strip())
     if home is None:
         print(

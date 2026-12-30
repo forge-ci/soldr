@@ -33,6 +33,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parents[1]
@@ -104,6 +105,22 @@ def embedded_binaries(wheel: Path, extract_dir: Path) -> "list[Path]":
     ]
 
 
+class _CliArgs(NamedTuple):
+    wheels: list[str]
+    max_glibc: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not all(isinstance(item, str) for item in raw.wheels) or not isinstance(
+        raw.max_glibc, str
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(wheels=raw.wheels, max_glibc=raw.max_glibc)
+
+
 def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheels", nargs="+", help="wheel files to inspect")
@@ -112,7 +129,7 @@ def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
         default="2.17",
         help="Highest glibc symbol version an embedded binary may require.",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     baseline = _load_baseline_module()
     ceiling = baseline.parse_version(args.max_glibc)

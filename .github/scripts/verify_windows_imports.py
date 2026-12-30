@@ -40,6 +40,7 @@ import argparse
 import struct
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # Present on a stock Windows 10+ install. `api-ms-win-*` are the API-set
 # forwarders (UCRT and friends), which ship with the OS.
@@ -185,10 +186,23 @@ def pe_imports(data: bytes) -> "list[str]":  # noqa: C901
     return names
 
 
+class _CliArgs(NamedTuple):
+    binaries: list[str]
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not all(isinstance(item, str) for item in raw.binaries):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(binaries=raw.binaries)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", help="PE binaries to inspect")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     failures = 0
     for name in args.binaries:

@@ -16,6 +16,7 @@ import argparse
 import shutil
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 
 def notify_patch_path(fixture: Path) -> Path | None:
@@ -68,10 +69,19 @@ def prepare_fixture(fixture: Path) -> Path | None:
     return destination
 
 
+class _CliArgs(NamedTuple):
+    fixture: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(fixture=raw.fixture)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", required=True, type=Path)
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     destination = prepare_fixture(args.fixture)
     if destination is None:
         print("zccache fixture needs no notify path dependency; nothing to prepare")

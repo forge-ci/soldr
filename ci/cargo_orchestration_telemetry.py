@@ -61,7 +61,7 @@ import time
 from dataclasses import dataclass, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -629,7 +629,18 @@ def format_markdown(results: list[CaseResult]) -> str:
     return "\n".join(lines)
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:  # noqa: C901
+class CliArgs(NamedTuple):
+    jobs: list[int | str]
+    raised_jobs: int | None
+    allow_raised_count: bool
+    interval_seconds: float
+    timeout_seconds: float
+    case_root: Path
+    output: Path | None
+    command: list[str]
+
+
+def parse_args(argv: list[str]) -> CliArgs:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--jobs",
@@ -687,7 +698,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:  # noqa: C901
         parser.error(
             "--case-root must not already exist; each matrix needs fresh trees"
         )
-    return parsed
+    return CliArgs(
+        jobs=parsed.jobs,
+        raised_jobs=parsed.raised_jobs,
+        allow_raised_count=parsed.allow_raised_count,
+        interval_seconds=parsed.interval_seconds,
+        timeout_seconds=parsed.timeout_seconds,
+        case_root=parsed.case_root,
+        output=parsed.output,
+        command=parsed.command,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

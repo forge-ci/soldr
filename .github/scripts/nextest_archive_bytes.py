@@ -31,6 +31,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 GIB = 1024**3
 MIB = 1024**2
@@ -328,6 +329,27 @@ def render_markdown(summary: dict, top: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _CliArgs(NamedTuple):
+    extract_dir: str
+    archive: str
+    archive_bytes: int
+    top: int
+    json: Path | None
+    summary: Path | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        extract_dir=raw.extract_dir,
+        archive=raw.archive,
+        archive_bytes=raw.archive_bytes,
+        top=raw.top,
+        json=raw.json,
+        summary=raw.summary,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -359,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         default=None,
         help="Append the markdown block to this file ($GITHUB_STEP_SUMMARY).",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     if not args.extract_dir:
         print("archive bytes: no extraction directory given; nothing to attribute")

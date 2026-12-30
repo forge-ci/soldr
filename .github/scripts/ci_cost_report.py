@@ -39,7 +39,7 @@ import sys
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -531,6 +531,33 @@ async def _collect_cohort_reports(
     return collected
 
 
+class CliArgs(NamedTuple):
+    repo: str
+    event: str | None
+    baseline_event: str | None
+    post_event: str | None
+    baseline_sha: list[str]
+    post_sha: list[str]
+    baseline_anchor_run_id: list[int] | None
+    post_anchor_run_id: list[int] | None
+    weights: str | None
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        repo=raw.repo,
+        event=raw.event,
+        baseline_event=raw.baseline_event,
+        post_event=raw.post_event,
+        baseline_sha=raw.baseline_sha,
+        post_sha=raw.post_sha,
+        baseline_anchor_run_id=raw.baseline_anchor_run_id,
+        post_anchor_run_id=raw.post_anchor_run_id,
+        weights=raw.weights,
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="OWNER/REPO")
@@ -542,7 +569,7 @@ def main(argv=None):
     parser.add_argument("--baseline-anchor-run-id", type=int, action="append")
     parser.add_argument("--post-anchor-run-id", type=int, action="append")
     parser.add_argument("--weights", help="JSON label-to-positive-multiplier file")
-    args = parser.parse_args(argv)
+    args = parse_cli(parser, argv)
     if args.event and (args.baseline_event or args.post_event):
         parser.error("use --event or separate baseline/post events, not both")
     baseline_event = args.event or args.baseline_event

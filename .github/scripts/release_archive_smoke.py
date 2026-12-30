@@ -39,6 +39,7 @@ import sys
 import tempfile
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -198,7 +199,49 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     return run_captured(command, capture_output=True, text=True, check=False)
 
 
-def smoke(args: argparse.Namespace) -> None:  # noqa: C901
+class _CliArgs(NamedTuple):
+    version: str
+    target: str
+    binary: str
+    archive: str
+    driver: str
+    dist: Path
+    driver_dir: Path
+    runner_os: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.version, str)
+        or not isinstance(raw.target, str)
+        or not isinstance(raw.binary, str)
+        or not isinstance(raw.archive, str | None)
+        or not isinstance(raw.driver, str | None)
+        or not isinstance(raw.dist, Path)
+        or not isinstance(raw.driver_dir, Path)
+        or not isinstance(raw.runner_os, str)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    if raw.archive is None:
+        raw.archive = str(archive_path(raw.version, raw.target, raw.dist))
+    if raw.driver is None:
+        raw.driver = str(driver_path(raw.runner_os, raw.driver_dir))
+    return _CliArgs(
+        version=raw.version,
+        target=raw.target,
+        binary=raw.binary,
+        archive=raw.archive,
+        driver=raw.driver,
+        dist=raw.dist,
+        driver_dir=raw.driver_dir,
+        runner_os=raw.runner_os,
+    )
+
+
+def smoke(args: _CliArgs) -> None:  # noqa: C901
     archive_raw: str = args.archive
     driver_raw: str = args.driver
     target: str = args.target
@@ -292,11 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--runner-os", required=True, choices=["Linux", "macOS", "Windows"]
     )
-    args = parser.parse_args(argv)
-    if args.archive is None:
-        args.archive = str(archive_path(args.version, args.target, args.dist))
-    if args.driver is None:
-        args.driver = str(driver_path(args.runner_os, args.driver_dir))
+    args = _parse_cli_args(parser, argv)
     try:
         smoke(args)
     except SmokeError as error:

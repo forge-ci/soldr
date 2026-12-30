@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias, cast
+from typing import NamedTuple, TypeAlias, cast
 
 # Use typed Git client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -264,12 +264,27 @@ async def validate_recovery(  # noqa: C901
     return version
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    repository: str
+    release_ref: str
+    source_dir: Path
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--release-ref", required=True)
     parser.add_argument("--source-dir", type=Path, default=Path.cwd())
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        repository=raw.repository,
+        release_ref=raw.release_ref,
+        source_dir=raw.source_dir,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
 
     version = asyncio.run(
         validate_recovery(

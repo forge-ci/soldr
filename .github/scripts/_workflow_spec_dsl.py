@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Generic, TypeVar, cast
+from typing import Generic, NamedTuple, TypeVar, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -1442,6 +1442,20 @@ def check_all_workflow_artifacts_and_calls(
     )
 
 
+class _CliArgs(NamedTuple):
+    check_all: bool
+    workflows_dir: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.check_all, bool) or not isinstance(raw.workflows_dir, Path):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(check_all=raw.check_all, workflows_dir=raw.workflows_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1456,7 +1470,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_WORKFLOWS_DIR,
         help="directory containing GitHub Actions workflows",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     report = check_all_workflow_artifacts_and_calls(args.workflows_dir)
     if not report.in_sync:
         print(f"error: workflow contract verification failed in {report.path}:")

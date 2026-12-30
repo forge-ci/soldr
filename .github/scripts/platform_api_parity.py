@@ -27,6 +27,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ARCH_CFG = re.compile(
     r"#\[\s*cfg\s*\(.*\b(target_arch|target_env|target_pointer_width|target_endian)\b"
@@ -91,12 +92,21 @@ def check_tree(root: Path) -> list[str]:
     return violations
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    root: Path
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[2]
     )
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(root=raw.root)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     violations = check_tree(args.root)
     if violations:
         print("soldr-platform API parity: FAIL (soldr#4779)")

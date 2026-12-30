@@ -44,6 +44,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -199,8 +200,34 @@ async def build_wheel_async(client: AsyncDockerClient, *, release: bool) -> int:
     return result.returncode
 
 
+class _CliArgs(NamedTuple):
+    release: bool
+    rebuild_image: bool
+    status: bool
+    wipe: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.release, bool)
+        or not isinstance(raw.rebuild_image, bool)
+        or not isinstance(raw.status, bool)
+        or not isinstance(raw.wipe, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        release=raw.release,
+        rebuild_image=raw.rebuild_image,
+        status=raw.status,
+        wipe=raw.wipe,
+    )
+
+
 async def _main_async(
-    args: argparse.Namespace, *, client: AsyncDockerClient | None = None
+    args: _CliArgs, *, client: AsyncDockerClient | None = None
 ) -> int:
     docker = client or AsyncDockerClient()
     if not await docker_available_async(docker):
@@ -258,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rebuild-image", action="store_true")
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--wipe", action="store_true")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     return asyncio.run(_main_async(args))
 
 

@@ -84,6 +84,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+from typing import NamedTuple
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
 # import: this script and analyze_compile_journal.py both live in
@@ -228,6 +229,37 @@ def _load_summary_json(path: str) -> "tuple[dict | None, str | None]":
     return loaded, None
 
 
+class _CliArgs(NamedTuple):
+    paths: list[str]
+    cargo_logs: list[str]
+    lockfile: list[str]
+    lockfiles_from_repo: bool
+    repo_root: str | None
+    max_misses: int
+    max_dirty_third_party: int
+    summary_json: str | None
+    json_out: str | None
+    since_epoch: float | None
+    since_file: str | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        paths=raw.paths,
+        cargo_logs=raw.cargo_logs,
+        lockfile=raw.lockfile,
+        lockfiles_from_repo=raw.lockfiles_from_repo,
+        repo_root=raw.repo_root,
+        max_misses=raw.max_misses,
+        max_dirty_third_party=raw.max_dirty_third_party,
+        summary_json=raw.summary_json,
+        json_out=raw.json_out,
+        since_epoch=raw.since_epoch,
+        since_file=raw.since_file,
+    )
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -290,7 +322,7 @@ def main(argv: "list[str] | None" = None) -> int:
         default=None,
         help="path to a file containing the Unix epoch cutoff for fallback journal scans",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     summary: dict | None = None
     if args.summary_json:

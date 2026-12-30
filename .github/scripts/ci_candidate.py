@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -116,11 +117,21 @@ def github_get(repository: str, path: str, token: str):
         return json.load(response)
 
 
-def main(argv=None) -> int:
+class CliArgs(NamedTuple):
+    candidate_sha: str
+    report: Path
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--report", type=Path, required=True)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(candidate_sha=raw.candidate_sha, report=raw.report)
+
+
+def main(argv=None) -> int:
+    args = parse_cli(argv)
     repo = _env.require(EnvKey.GITHUB_REPOSITORY)
     if not REPOSITORY.fullmatch(repo) or not SHA.fullmatch(args.candidate_sha):
         raise ValueError("authoritative repository and exact lowercase SHA required")

@@ -44,6 +44,7 @@ import sys
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 # Dependency-free typed Git client and sibling modules also work under `python -I`.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -337,6 +338,19 @@ async def collect_state(force_pypi_publish: bool) -> ReleaseState:
     )
 
 
+class _CliArgs(NamedTuple):
+    commit_sha: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.commit_sha, str):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(commit_sha=raw.commit_sha)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -344,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         default=_env.get(EnvKey.GITHUB_SHA, ""),
         help="commit the release describes (echoed to outputs)",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     try:
         state = asyncio.run(collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH))))

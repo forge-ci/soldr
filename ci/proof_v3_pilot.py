@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Protocol, cast
+from typing import NewType, Protocol, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -304,6 +304,9 @@ class ProofAuthRecord:
         return _WireJsonMap({"kind": auth_kind_wire(self.kind), "bundle": self.bundle})
 
 
+ProofScope = NewType("ProofScope", str)
+
+
 @dataclass(frozen=True)
 class CompactProof:
     """Compact command-surface `Ci-Proof:` v3 record matching `ci_lint.proof_v3.CiProof`."""
@@ -314,7 +317,7 @@ class CompactProof:
     domains: tuple[DomainDigestRecord, ...]
     tree: str
     parents: tuple[str, ...]
-    scope: str
+    scope: ProofScope
     host: str
     secs: int | None
     at: int
@@ -854,7 +857,7 @@ async def build_compact_proof(
         domains=digests,
         tree=tree,
         parents=parents,
-        scope=scope,
+        scope=ProofScope(scope),
         host=host_label() if host is None else host,
         secs=secs,
         at=int(time.time()) if at is None else at,

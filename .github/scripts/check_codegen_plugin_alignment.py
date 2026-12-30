@@ -25,7 +25,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import NamedTuple, NoReturn, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._cli_schemas as _cli_schemas  # noqa: E402  # pylint: disable=wrong-import-position
@@ -536,6 +536,37 @@ def _is_drift(status: AlignmentStatus) -> bool:
     _assert_never(status)
 
 
+class _CliArgs(NamedTuple):
+    bootstrap_receipt: Path | None
+    source_receipt: Path | None
+    expect_receipt: bool
+    driver_built_locally: bool
+    bootstrap_log: Path | None
+    source_log: Path | None
+    forge_pins: Path | None
+    target: str | None
+    rustc_version_file: Path | None
+    strict: bool
+    json_out: Path | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        bootstrap_receipt=raw.bootstrap_receipt,
+        source_receipt=raw.source_receipt,
+        expect_receipt=raw.expect_receipt,
+        driver_built_locally=raw.driver_built_locally,
+        bootstrap_log=raw.bootstrap_log,
+        source_log=raw.source_log,
+        forge_pins=raw.forge_pins,
+        target=raw.target,
+        rustc_version_file=raw.rustc_version_file,
+        strict=raw.strict,
+        json_out=raw.json_out,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -606,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="optional path to write a machine-readable JSON verdict",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     check = parse_alignment_check(
         bootstrap_log=args.bootstrap_log,

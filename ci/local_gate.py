@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import assert_never, cast
+from typing import assert_never
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (_ROOT / "src", _ROOT / "ci"):
@@ -63,14 +63,18 @@ from hosted_lint import (  # noqa: E402
     Lane,
     LaneSelector,
     LintPart,
+    RustLintScope,
     gate_parser,
     lane_wire,
+    parse_cli_args,
     parse_github_event,
     parse_lane_selector,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+__all__ = ["parse_lane_selector"]
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1368,11 +1372,11 @@ def _step_summary(part: LintPart, results: list[Result], start: float) -> None:
 async def main_async(
     argv: list[str] | None = None, *, base_ref: str | None = None
 ) -> int:
-    args = gate_parser(__doc__).parse_args(argv)
-    if cast(bool, args.prune):
+    args = parse_cli_args(gate_parser(__doc__), argv)
+    if args.prune:
         return _prune_sandboxes()
 
-    lane_selector = parse_lane_selector(cast(str, args.lane))
+    lane_selector = args.lane
     event = parse_github_event(_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     hosted_attestation = lane_selector is LaneSelector.LINT and _env.flag(
         EnvKey.SOLDR_HOSTED_LINT_ATTESTATION
@@ -1380,13 +1384,13 @@ async def main_async(
     signed_main = lane_selector is LaneSelector.LINT and _env.flag(
         EnvKey.SOLDR_SIGNED_MAIN_LINT
     )
-    arg_base_ref = cast(str | None, args.base_ref)
+    arg_base_ref = args.base_ref
     effective_base_ref = base_ref if base_ref is not None else arg_base_ref
     base_ref = await lint_base_async(
         effective_base_ref, signed_main=signed_main, event=event
     )
     available = checks(base_ref) if base_ref else checks()
-    rust_lint_scope = cast(str, args.rust_lint_scope).strip()
+    rust_lint_scope = args.rust_lint_scope
     # CI passes the planned scope explicitly. Every unproven Rust change
     # must run the full target matrix even without a writer attestation.
     # During rollout the reviewed base may still allocate a Python-only
@@ -1394,7 +1398,7 @@ async def main_async(
     hosted_compile_proof = (
         lane_selector is LaneSelector.LINT
         and args.compile_proof is CompileProof.REQUIRED
-        and bool(rust_lint_scope)
+        and rust_lint_scope is not RustLintScope.UNSET
     )
     if hosted_compile_proof:
         available = [
@@ -1418,9 +1422,9 @@ async def main_async(
             else c
             for c in available
         ]
-    elif rust_lint_scope:
+    elif rust_lint_scope is not RustLintScope.UNSET:
         available = [
-            replace(c, argv=(*c.argv, "--rust-lint-scope", rust_lint_scope))
+            replace(c, argv=(*c.argv, "--rust-lint-scope", rust_lint_scope.to_wire()))
             if "ci/push_rust_lint.py" in c.argv
             else c
             for c in available
@@ -1430,7 +1434,7 @@ async def main_async(
         lane_selector,
         include_rust=(hosted_attestation or signed_main or hosted_compile_proof),
     )
-    part = cast(LintPart, args.lint_part)
+    part = args.lint_part
     selected = _split_lint(selected, lane_selector, part)
     if base_ref is None and event not in (
         GitHubEvent.NONE,
@@ -1438,7 +1442,7 @@ async def main_async(
         GitHubEvent.MERGE_GROUP,
     ):
         selected = [c for c in selected if not c.needs_base]
-    if cast(bool, args.list):
+    if args.list:
         for check in selected:
             print(f"[{lane_wire(check.lane)}] {check.name}: {' '.join(check.argv)}")
         return 0
@@ -1456,7 +1460,7 @@ async def main_async(
     parallel = sorted(
         (c for c in selected if not c.exclusive), key=lambda c: not c.slow
     )
-    jobs = cast(int, args.jobs)
+    jobs = args.jobs
     results: list[Result] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for future in as_completed([pool.submit(_run, c) for c in parallel]):

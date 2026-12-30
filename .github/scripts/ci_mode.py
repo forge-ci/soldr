@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -457,7 +458,16 @@ def verify_checkout(expected_sha: str, checked_out_sha: str) -> None:
         raise ValueError(f"checked out {checked_out_sha}, expected {expected_sha}")
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    event_name: str
+    event_path: str
+    candidate_sha: str
+    adapter: Path | None
+    checked_out_sha: str
+    github_output: str
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
@@ -465,7 +475,19 @@ def main() -> int:
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--checked-out-sha", default="")
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        event_name=raw.event_name,
+        event_path=raw.event_path,
+        candidate_sha=raw.candidate_sha,
+        adapter=raw.adapter,
+        checked_out_sha=raw.checked_out_sha,
+        github_output=raw.github_output,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
     checked_out_sha = args.checked_out_sha
     if not checked_out_sha:
         checked_out_sha = asyncio.run(

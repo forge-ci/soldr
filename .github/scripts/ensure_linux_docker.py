@@ -10,6 +10,7 @@ import asyncio
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -70,10 +71,19 @@ async def _ensure_linux_docker_async(
         await asyncio.sleep(sleep_for)
 
 
+class _CliArgs(NamedTuple):
+    timeout_seconds: int
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(timeout_seconds=raw.timeout_seconds)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout-seconds", type=int, default=120)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     cli = docker_cli_path(_env.get(EnvKey.ProgramFiles))
     if not cli.is_file():
         parser.error(f"Docker Desktop CLI not found: {cli}")

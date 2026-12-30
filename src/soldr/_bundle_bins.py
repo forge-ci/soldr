@@ -51,7 +51,7 @@ import zipfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol, Sequence, cast
+from typing import Any, Callable, NamedTuple, Optional, Protocol, Sequence, cast
 
 # The native wheel verb extracts `_bundle_bins.py` beside a `soldr/` package
 # directory (`_env.py`, `_env_keys.py`, `_async_process.py`, `_soldr_manifest.py`,
@@ -867,7 +867,39 @@ def bundle_into_wheel(
     return add_files_to_wheel(wheel, built)
 
 
-def _parse_stage_args(argv: "Sequence[str]") -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    wheel: Path
+    pyproject: Path
+    soldr: str
+    manifest_path: Path | None
+    target: str | None
+    profile_arg: list[str]
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.wheel, Path)
+        or not isinstance(raw.pyproject, Path)
+        or not isinstance(raw.soldr, str)
+        or not isinstance(raw.manifest_path, Path | None)
+        or not isinstance(raw.target, str | None)
+        or not all(isinstance(item, str) for item in raw.profile_arg)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        wheel=raw.wheel,
+        pyproject=raw.pyproject,
+        soldr=raw.soldr,
+        manifest_path=raw.manifest_path,
+        target=raw.target,
+        profile_arg=raw.profile_arg,
+    )
+
+
+def _parse_stage_args(argv: "Sequence[str]") -> _CliArgs:
     parser = argparse.ArgumentParser(
         prog="_bundle_bins.py",
         description="Stage [tool.soldr.pep517] bundle-bins into a built wheel.",
@@ -880,7 +912,7 @@ def _parse_stage_args(argv: "Sequence[str]") -> argparse.Namespace:
     stage.add_argument("--manifest-path", type=Path, default=None)
     stage.add_argument("--target", default=None)
     stage.add_argument("--profile-arg", action="append", default=[])
-    return parser.parse_args(list(argv))
+    return _parse_cli_args(parser, list(argv))
 
 
 def main(argv: "Optional[Sequence[str]]" = None) -> int:

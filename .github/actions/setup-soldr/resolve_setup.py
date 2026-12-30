@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NewType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -34,6 +34,9 @@ def _normalize_list(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+ToolchainSource = NewType("ToolchainSource", str)
+
+
 @dataclass(frozen=True)
 class ToolchainSpec:
     """The resolved rust toolchain request (channel, profile, extras)."""
@@ -42,7 +45,7 @@ class ToolchainSpec:
     profile: str
     components: tuple[str, ...]
     targets: tuple[str, ...]
-    source: str
+    source: ToolchainSource
     file_hash: str
 
 
@@ -83,7 +86,7 @@ def load_toolchain_spec(
         profile=profile,
         components=tuple(components),
         targets=tuple(targets),
-        source=source,
+        source=ToolchainSource(source),
         file_hash=file_hash,
     )
 

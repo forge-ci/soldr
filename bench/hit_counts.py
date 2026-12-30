@@ -50,7 +50,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_EXPECTATIONS = HERE / "cache_hit_expectations.json"
@@ -355,7 +355,32 @@ def gate_canaries(document: Any, expectations: Expectations) -> list[str]:
     return errors
 
 
-def _cmd_parse(args: argparse.Namespace) -> int:
+class _ParseArgs(NamedTuple):
+    logs: list[str]
+
+
+class _GateArgs(NamedTuple):
+    comparison: str | None
+    canaries: str | None
+    expectations: str
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _ParseArgs | _GateArgs:
+    raw = parser.parse_args(argv)
+    if raw.command == "parse":
+        return _ParseArgs(logs=raw.logs)
+    if raw.command == "gate":
+        return _GateArgs(
+            comparison=raw.comparison,
+            canaries=raw.canaries,
+            expectations=raw.expectations,
+        )
+    return parser.error("unknown subcommand")
+
+
+def _cmd_parse(args: _ParseArgs) -> int:
     samples = []
     for path in args.logs:
         try:
@@ -371,7 +396,7 @@ def _cmd_parse(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_gate(args: argparse.Namespace) -> int:
+def _cmd_gate(args: _GateArgs) -> int:
     expectations = Expectations.load(Path(args.expectations))
     errors: list[str] = []
     checked = []
@@ -410,15 +435,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     parse = sub.add_parser("parse", help="print one cell's counts as JSON")
     parse.add_argument("logs", nargs="+", help="one build log per sample")
-    parse.set_defaults(func=_cmd_parse)
     gate = sub.add_parser("gate", help="fail on lost cache hits")
     gate.add_argument("--comparison", help="benchmark-output/comparison.json")
     gate.add_argument("--canaries", help="benchmark-output/canaries.json")
     gate.add_argument("--expectations", default=str(DEFAULT_EXPECTATIONS))
-    gate.set_defaults(func=_cmd_gate)
-    args = parser.parse_args(argv)
-    result: int = args.func(args)
-    return result
+    args = parse_cli_args(parser, argv)
+    if isinstance(args, _ParseArgs):
+        return _cmd_parse(args)
+    return _cmd_gate(args)
 
 
 if __name__ == "__main__":

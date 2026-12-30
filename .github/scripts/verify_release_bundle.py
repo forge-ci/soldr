@@ -23,6 +23,7 @@ import subprocess
 import sys
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -99,13 +100,30 @@ def verify_bundle(check: str, target: str, package_dir: Path, max_glibc: str) ->
     subprocess.run(checker_command(check, target, binaries, max_glibc), check=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    target: str
+    check: str
+    package_dir: Path
+    max_glibc: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--check", required=True, choices=CHECKS)
     parser.add_argument("--package-dir", type=Path, default=Path("dist/package"))
     parser.add_argument("--max-glibc", default="2.39")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        target=raw.target,
+        check=raw.check,
+        package_dir=raw.package_dir,
+        max_glibc=raw.max_glibc,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     try:
         verify_bundle(args.check, args.target, args.package_dir, args.max_glibc)
     except (OSError, subprocess.CalledProcessError, BundleVerificationError) as error:

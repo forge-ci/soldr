@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, TypeAlias, cast
+from typing import NamedTuple, NoReturn, TypeAlias, cast
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -510,6 +510,32 @@ def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
             handle.write(f"{entry.key}={entry.value}\n")
 
 
+class _CliArgs(NamedTuple):
+    surface: str
+    check_owner_attestation: str
+    run_janitor: str
+    github_output: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.surface, str)
+        or not isinstance(raw.check_owner_attestation, str)
+        or not isinstance(raw.run_janitor, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        surface=raw.surface,
+        check_owner_attestation=raw.check_owner_attestation,
+        run_janitor=raw.run_janitor,
+        github_output=raw.github_output,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -533,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="path to GITHUB_OUTPUT (defaults to env GITHUB_OUTPUT)",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     env = _env.snapshot()
     ctx = event_context_from_env(env)

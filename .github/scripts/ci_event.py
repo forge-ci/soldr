@@ -115,15 +115,24 @@ def parse_plan(raw: str, event: Event) -> EventPlan:
     return expected
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+@dataclass(frozen=True)
+class EventArgs:
+    event: Event
+
+
+def parse_cli(argv: Sequence[str] | None) -> EventArgs:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--provider", type=Provider, required=True)
     parser.add_argument("--source", required=True)
     args = parser.parse_args(argv)
     try:
-        event = parse_event(args.provider, args.source)
+        return EventArgs(parse_event(args.provider, args.source))
     except ValueError as exc:
         parser.error(str(exc))
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    event = parse_cli(argv).event
     encoded = plan(event).to_json()
     parse_plan(encoded, event)
     print(f"event={encoded}")

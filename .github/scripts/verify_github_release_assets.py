@@ -15,7 +15,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, NamedTuple, TypedDict, cast
 
 # Use typed ci/_tools client without an installed Python dependency.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +114,17 @@ async def fetch_release(tag: str, repo: str) -> ReleaseData:
     }
 
 
+class _CliArgs(NamedTuple):
+    version: str
+    repo: str
+    draft: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(version=raw.version, repo=raw.repo, draft=raw.draft)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release tag, e.g. v0.9.1")
@@ -127,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="verify the still-draft release before it is published (soldr#2469 4.2)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     tag = args.version if args.version.startswith("v") else f"v{args.version}"
     try:
         failures = verify_release_assets(

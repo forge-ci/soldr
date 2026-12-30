@@ -33,6 +33,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 GIB = 1024**3
 
@@ -92,6 +93,16 @@ def volumes(workspace: Path) -> list[Volume]:
     ]
 
 
+class _CliArgs(NamedTuple):
+    label: str
+    workspace: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(label=raw.label, workspace=raw.workspace)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -105,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         default=Path.cwd(),
         help="Checkout root; defaults to the current directory.",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     when = f" [{args.label}]" if args.label else ""
     for volume in volumes(args.workspace):

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import NamedTuple, NoReturn, cast
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -324,8 +324,58 @@ async def _apply_watchdog_action(
             _assert_never(action.kind)
 
 
+class _WatchdogArgs(NamedTuple):
+    repo: str
+    lease_file: Path
+    timeout: float
+    dry_run: bool
+    fail_on_red: bool
+    schedule: str
+    run_canary: str
+    github_output: str
+
+
+class _CanaryArgs(NamedTuple):
+    pass
+
+
+def _parse_watchdog_args(raw: argparse.Namespace) -> _WatchdogArgs:
+    if (
+        not isinstance(raw.repo, str)
+        or not isinstance(raw.lease_file, Path)
+        or not isinstance(raw.timeout, float)
+        or not isinstance(raw.dry_run, bool)
+        or not isinstance(raw.fail_on_red, bool)
+        or not isinstance(raw.schedule, str)
+        or not isinstance(raw.run_canary, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed watchdog arguments")
+    return _WatchdogArgs(
+        repo=raw.repo,
+        lease_file=raw.lease_file,
+        timeout=raw.timeout,
+        dry_run=raw.dry_run,
+        fail_on_red=raw.fail_on_red,
+        schedule=raw.schedule,
+        run_canary=raw.run_canary,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _WatchdogArgs | _CanaryArgs:
+    raw = parser.parse_args(argv)
+    match parse_watchdog_command(raw.command):
+        case WatchdogCommand.WATCHDOG:
+            return _parse_watchdog_args(raw)
+        case WatchdogCommand.CANARY:
+            return _CanaryArgs()
+
+
 async def _run_watchdog_async(
-    args: argparse.Namespace,
+    args: _WatchdogArgs,
     *,
     runner: _ph.CommandRunner,
     clock: _ph.Clock,
@@ -376,15 +426,12 @@ async def _run_watchdog_async(
 
     run_canary = should_run_canary(
         CanaryGateInput(
-            schedule=str(getattr(args, "schedule", "") or ""),
-            run_canary_input=_parse_bool_flag(
-                str(getattr(args, "run_canary", "") or "")
-            ),
+            schedule=args.schedule,
+            run_canary_input=_parse_bool_flag(args.run_canary),
         )
     )
-    github_output = getattr(args, "github_output", "")
-    if isinstance(github_output, str) and github_output.strip():
-        _write_canary_output(Path(github_output), run_canary)
+    if args.github_output.strip():
+        _write_canary_output(Path(args.github_output), run_canary)
 
     if not args.dry_run:
         await _apply_watchdog_action(gh_mut, action)
@@ -474,15 +521,14 @@ def main(
 
     sub.add_parser("canary", help="run weekly dry-run release-planner canary check")
 
-    args = parser.parse_args(list(argv) if argv is not None else None)
-    command = parse_watchdog_command(args.command)
-    match command:
-        case WatchdogCommand.WATCHDOG:
+    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
+    match args:
+        case _WatchdogArgs():
             return asyncio.run(_run_watchdog_async(args, runner=runner, clock=clock))
-        case WatchdogCommand.CANARY:
+        case _CanaryArgs():
             return _run_canary()
         case _:
-            _assert_never(command)
+            _assert_never(args)
 
 
 if __name__ == "__main__":

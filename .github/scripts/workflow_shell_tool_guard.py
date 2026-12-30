@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import assert_never
+from typing import NamedTuple, assert_never
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -407,6 +407,16 @@ def check_repository(
     return tuple(failures)
 
 
+class _CliArgs(NamedTuple):
+    root: Path
+    report: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(root=raw.root, report=raw.report)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
@@ -415,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print every detected WSH-001..WSH-005 site and per-file counts.",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     violations = scan_repository(args.root)
     if args.report:

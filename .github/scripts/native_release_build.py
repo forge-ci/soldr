@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
@@ -345,7 +346,14 @@ async def build_dev_binary(
         )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+class BinaryArgs(NamedTuple):
+    driver: Path
+    target: str
+    matrix: bool
+    dev: bool
+
+
+def parse_cli(argv: Sequence[str] | None) -> BinaryArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -371,7 +379,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ).resolve()
     if not driver.is_file():
         parser.error(f"pinned Soldr driver does not exist: {driver}")
-    if args.command == "matrix-binary":
+    matrix = args.command == "matrix-binary"
+    return BinaryArgs(driver, args.target, matrix, matrix and args.dev)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_cli(argv)
+    driver = args.driver
+    if args.matrix:
         if args.dev:
             asyncio.run(build_dev_binary(driver, args.target))
         else:

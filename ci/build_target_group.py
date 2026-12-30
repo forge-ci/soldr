@@ -30,6 +30,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -218,6 +219,23 @@ def run_target(
     return True
 
 
+class CliArgs(NamedTuple):
+    group: str
+    out_dir: Path
+    dry_run: bool
+    keep_going: bool
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        group=raw.group,
+        out_dir=raw.out_dir,
+        dry_run=raw.dry_run,
+        keep_going=raw.keep_going,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     passthrough: list[str] = []
@@ -240,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         help="build every target even after a failure; exit non-zero "
         "listing the failures",
     )
-    opts = parser.parse_args(args)
+    opts = parse_cli(parser, args)
 
     try:
         plan = resolve_group(opts.group, load_canonical_aliases())

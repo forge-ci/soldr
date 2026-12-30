@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -824,7 +824,23 @@ def _write_github_outputs(path: Path, pairs: Sequence[GithubOutputPair]) -> None
             handle.write(f"{pair.key}={pair.value}\n")
 
 
-def _cmd_plan(args: argparse.Namespace) -> int:
+class PlanArgs(NamedTuple):
+    event_path: str
+    repo_slug: str
+    github_output: str
+
+
+class SignArgs(NamedTuple):
+    repo: str
+    repo_slug: str
+    run_id: int
+    head_sha: str
+    receipt: str
+    out_dir: str
+    github_output: str
+
+
+def _cmd_plan(args: PlanArgs) -> int:
     event_path = args.event_path or _env.get(EnvKey.GITHUB_EVENT_PATH, "")
     repo_slug = args.repo_slug or _env.get(EnvKey.GITHUB_REPOSITORY, "")
     token = _env.get(EnvKey.GITHUB_TOKEN, "")
@@ -856,7 +872,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_sign(args: argparse.Namespace) -> int:
+def _cmd_sign(args: SignArgs) -> int:
     if not _env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL) or not _env.get(
         EnvKey.ACTIONS_ID_TOKEN_REQUEST_TOKEN
     ):
@@ -897,7 +913,7 @@ def _cmd_sign(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def parse_cli(argv: Sequence[str] | None) -> PlanArgs | SignArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -917,8 +933,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     sign_p.add_argument("--out-dir", required=True)
     sign_p.add_argument("--github-output", default="")
 
-    args = parser.parse_args(argv)
-    if args.command == "plan":
+    raw = parser.parse_args(argv)
+    if raw.command == "plan":
+        return PlanArgs(raw.event_path, raw.repo_slug, raw.github_output)
+    return SignArgs(
+        repo=raw.repo,
+        repo_slug=raw.repo_slug,
+        run_id=raw.run_id,
+        head_sha=raw.head_sha,
+        receipt=raw.receipt,
+        out_dir=raw.out_dir,
+        github_output=raw.github_output,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_cli(argv)
+    if isinstance(args, PlanArgs):
         return _cmd_plan(args)
     return _cmd_sign(args)
 

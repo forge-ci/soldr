@@ -61,7 +61,7 @@ OWNERSHIP_MANIFEST = REPO_ROOT / "ci" / "cache-ownership.json"
 # units, so "1GB" is 1 GiB. The janitor must parse sizes exactly as CACHE-004
 # does, or the two would disagree about the same declaration.
 SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)$", re.IGNORECASE)
-SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3}
+SIZE_UNITS: dict[str, int] = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3}
 
 # `via` -> the key prefixes that producer writes, current first then legacy
 # generations. Mirrors `ci_lint.cache.families.EXTERNAL_FAMILY_SHAPES` at the

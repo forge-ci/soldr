@@ -18,6 +18,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 _BOOTSTRAP_NAMES: frozenset[str] = frozenset({"install", "push", "lint"})
@@ -302,13 +303,23 @@ def summarize(findings: list[InventoryFinding]) -> InventorySummary:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    root: Path
+    as_json: bool
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(
         description="Measure synchronous command interfaces & launches (soldr#5548)."
     )
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--json", action="store_true", dest="as_json")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(root=raw.root, as_json=raw.as_json)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     findings = collect_inventory(args.root)
     report = summarize(findings)

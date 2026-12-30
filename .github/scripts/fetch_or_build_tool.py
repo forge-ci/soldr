@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import assert_never, cast
+from typing import NamedTuple, assert_never, cast
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCRIPTS_DIR.parents[1]
@@ -79,7 +79,7 @@ class BuildBackend(Enum):
 @dataclass(frozen=True)
 class ToolSpec:
     tool: ManagedTool
-    version_source: str
+    version_source: Path
     version_pattern: str
     upstream_repo: str
     commit_env_var: str
@@ -126,7 +126,7 @@ def tool_spec(tool: ManagedTool) -> ToolSpec:
         case ManagedTool.CRGX:
             return ToolSpec(
                 tool=tool,
-                version_source="crates/soldr-fetch/src/fetch/mod.rs",
+                version_source=Path("crates/soldr-fetch/src/fetch/mod.rs"),
                 version_pattern=r'MANAGED_CRGX_VERSION:\s*&str\s*=\s*"([^"]+)"',
                 upstream_repo="https://github.com/yfedoseev/crgx.git",
                 commit_env_var="CRGX_SOURCE_COMMIT",
@@ -135,7 +135,7 @@ def tool_spec(tool: ManagedTool) -> ToolSpec:
         case ManagedTool.CARGO_CHEF:
             return ToolSpec(
                 tool=tool,
-                version_source="crates/soldr-fetch/src/fetch/known_tools.rs",
+                version_source=Path("crates/soldr-fetch/src/fetch/known_tools.rs"),
                 version_pattern=r'CARGO_CHEF_PINNED_VERSION:\s*&str\s*=\s*"([^"]+)"',
                 upstream_repo="https://github.com/LukeMathWalker/cargo-chef.git",
                 commit_env_var="CARGO_CHEF_SOURCE_COMMIT",
@@ -404,6 +404,25 @@ async def fetch_or_build(
     )
 
 
+class _CliArgs(NamedTuple):
+    tool: str
+    target: str
+    build_tool: str
+    exe_suffix: str
+    dest_dir: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        tool=raw.tool,
+        target=raw.target,
+        build_tool=raw.build_tool,
+        exe_suffix=raw.exe_suffix,
+        dest_dir=raw.dest_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tool", help="Managed tool name: crgx | cargo-chef")
@@ -411,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("build_tool", help="Fallback build backend (soldr-build)")
     parser.add_argument("exe_suffix", help="Executable suffix (.exe or empty string)")
     parser.add_argument("dest_dir", type=Path, help="Destination directory for binary")
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     github_env_raw = _env.get(EnvKey.GITHUB_ENV, "")
     runner_temp_raw = _env.get(EnvKey.RUNNER_TEMP, "")

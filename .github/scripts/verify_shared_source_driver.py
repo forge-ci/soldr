@@ -35,6 +35,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = SCRIPTS_DIR.parents[1]
@@ -760,12 +761,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class _CliArgs(NamedTuple):
+    artifact_dir: Path
+    artifact_name: str
+    download_outcome: DownloadOutcome
+    expected_sha: str
+    target: str
+    output: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        artifact_dir=raw.artifact_dir,
+        artifact_name=raw.artifact_name,
+        download_outcome=parse_download_outcome(raw.download_outcome),
+        expected_sha=raw.expected_sha,
+        target=raw.target,
+        output=raw.output,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_cli_args(build_parser(), argv)
     result = verify_shared_source_driver(
         artifact_dir=args.artifact_dir,
         artifact_name=args.artifact_name,
-        download_outcome=parse_download_outcome(args.download_outcome),
+        download_outcome=args.download_outcome,
         expected_sha=args.expected_sha,
         target=args.target,
         output=args.output,

@@ -40,6 +40,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     import tomllib as _toml  # 3.11+
@@ -157,14 +158,23 @@ def diff(
     return InventoryDiff(tuple(added), tuple(removed))
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    write: bool
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--write",
         action="store_true",
         help="rewrite the inventory from the manifests",
     )
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(write=raw.write)
+
+
+def main() -> int:
+    args = parse_cli()
 
     surface = observed_surface()
     if args.write:

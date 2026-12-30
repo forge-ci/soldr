@@ -20,7 +20,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 _T = TypeVar("_T")
 
@@ -447,6 +447,15 @@ def check_workflow_drift(
     )
 
 
+class _CliArgs(NamedTuple):
+    workflow: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(workflow=raw.workflow)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -461,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_WORKFLOW,
         help="path to auto-release.yml (defaults to .github/workflows/auto-release.yml)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     report = check_workflow_drift(args.workflow)
     if not report.in_sync:
         print(f"error: {report.path} drifted from auto-release typed workflow spec:")

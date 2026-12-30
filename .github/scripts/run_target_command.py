@@ -8,6 +8,7 @@ import argparse
 import subprocess
 from collections.abc import Sequence
 from enum import Enum
+from typing import NamedTuple
 
 EXECUTION_MODES = frozenset({"native", "x86_64-rosetta", "x86_64-recovery"})
 
@@ -58,12 +59,33 @@ def strip_remainder_delimiter(command: Sequence[str]) -> list[str]:
     return values[1:] if values[:1] == ["--"] else values
 
 
+class _CliArgs(NamedTuple):
+    execution: str
+    preflight: bool
+    command: list[str]
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.execution, str)
+        or not isinstance(raw.preflight, bool)
+        or not all(isinstance(item, str) for item in raw.command)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        execution=raw.execution,
+        preflight=raw.preflight,
+        command=raw.command,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execution", choices=sorted(EXECUTION_MODES), required=True)
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     command = strip_remainder_delimiter(args.command)
 
     if args.preflight:

@@ -44,6 +44,7 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -428,6 +429,25 @@ async def inventory() -> list[InventoryRow]:
     return rows
 
 
+class _CliArgs(NamedTuple):
+    base_ref: str | None
+    base_sha: str | None
+    list_all: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not isinstance(raw.base_ref, str | None)
+        or not isinstance(raw.base_sha, str | None)
+        or not isinstance(raw.list_all, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(base_ref=raw.base_ref, base_sha=raw.base_sha, list_all=raw.list_all)
+
+
 async def _main_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -435,7 +455,7 @@ async def _main_async(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-ref")
     parser.add_argument("--base-sha", default=None)
     parser.add_argument("--list", dest="list_all", action="store_true")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     rows = await inventory()
     if args.list_all or rows or not (args.base_ref or args.base_sha):

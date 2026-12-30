@@ -38,6 +38,7 @@ import pathlib
 import re
 import sys
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import yaml
 
@@ -387,7 +388,11 @@ def unpinned_jobs(workflow_dir: pathlib.Path) -> set[JobRef]:
     return found
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    workflow_dir: pathlib.Path
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--workflow-dir",
@@ -395,7 +400,12 @@ def main() -> int:
         default=WORKFLOW_DIR,
         help="directory of workflow YAML to check (default: .github/workflows)",
     )
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(workflow_dir=raw.workflow_dir)
+
+
+def main() -> int:
+    args = parse_cli()
 
     found = sorted(unpinned_jobs(args.workflow_dir))
 

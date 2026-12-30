@@ -18,7 +18,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -102,12 +102,23 @@ def provision_objcopy(
     return objcopy
 
 
+class _CliArgs(NamedTuple):
+    soldr: Path
+    channel: str
+    rustc: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(soldr=raw.soldr, channel=raw.channel, rustc=raw.rustc)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", required=True, type=Path)
     parser.add_argument("--channel", required=True)
     parser.add_argument("--rustc", required=True, type=Path)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     try:
         objcopy = provision_objcopy(args.soldr, channel=args.channel, rustc=args.rustc)
     except (

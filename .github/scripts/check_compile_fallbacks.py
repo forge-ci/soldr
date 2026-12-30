@@ -26,6 +26,7 @@ import argparse
 import json
 import pathlib
 import sys
+from typing import NamedTuple
 
 
 def evaluate(doctor: dict, allow: int) -> "tuple[bool, int, list[str]]":
@@ -59,6 +60,16 @@ def _load(path: str) -> dict:
     return json.loads(text)
 
 
+class _CliArgs(NamedTuple):
+    json_path: str
+    allow: int
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(json_path=raw.json_path, allow=raw.allow)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -71,7 +82,7 @@ def main(argv: "list[str] | None" = None) -> int:
         default=0,
         help="tolerate up to N fallbacks before failing (default 0)",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     try:
         doctor = _load(args.json_path)

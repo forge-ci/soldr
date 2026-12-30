@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NewType, TypedDict, cast
+from typing import NamedTuple, NewType, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -2008,13 +2008,28 @@ def _fallback_pr_banned_failures(
         return []
 
 
+class _CliArgs(NamedTuple):
+    adapter: Path
+    full_contract: Path
+    report: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(
+        adapter=raw.adapter,
+        full_contract=raw.full_contract,
+        report=raw.report,
+    )
+
+
 def main() -> int:
     global _active_deadline
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--full-contract", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     prev_deadline = _active_deadline
     deadline = time.monotonic() + SUMMARY_DEADLINE_SECONDS
     _active_deadline = deadline

@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -222,6 +222,29 @@ def download_verified(  # noqa: C901
             part_path.unlink(missing_ok=True)
 
 
+class _CliArgs(NamedTuple):
+    tool: str
+    origin: str | None
+    platform: str
+    arch: str
+    extra: str | None
+    version: str
+    output: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(
+        tool=raw.tool,
+        origin=raw.origin,
+        platform=raw.platform,
+        arch=raw.arch,
+        extra=raw.extra,
+        version=raw.version,
+        output=raw.output,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tool")
@@ -238,7 +261,7 @@ def main() -> int:
     parser.add_argument("--extra", default=None)
     parser.add_argument("--version", default="latest")
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     metadata = cast(
         AssetMetadata,
         resolve_metadata(

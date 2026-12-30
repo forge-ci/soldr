@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -1137,12 +1137,27 @@ async def changed_paths_for_diff(
     return None
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    event_name: str
+    event_path: str
+    github_output: str
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        event_name=raw.event_name,
+        event_path=raw.event_path,
+        github_output=raw.github_output,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
     event_text = (
         Path(args.event_path).read_text(encoding="utf-8")
         if args.event_path and Path(args.event_path).is_file()

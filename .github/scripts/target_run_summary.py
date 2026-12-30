@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 SCHEMA_VERSION = 1
 
@@ -233,7 +234,17 @@ def append_markdown(path: Path, summary: RunSummary) -> None:
         stream.write("| " + " | ".join(rendered) + " |\n")
 
 
-def main() -> int:
+class CliArgs(NamedTuple):
+    target: str
+    output: Path
+    list_json: Path | None
+    junit: Path | None
+    require_junit: bool
+    partition: str | None
+    github_summary: Path | None
+
+
+def parse_cli() -> CliArgs:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -242,7 +253,20 @@ def main() -> int:
     parser.add_argument("--require-junit", action="store_true")
     parser.add_argument("--partition")
     parser.add_argument("--github-summary", type=Path)
-    args = parser.parse_args()
+    raw = parser.parse_args()
+    return CliArgs(
+        target=raw.target,
+        output=raw.output,
+        list_json=raw.list_json,
+        junit=raw.junit,
+        require_junit=raw.require_junit,
+        partition=raw.partition,
+        github_summary=raw.github_summary,
+    )
+
+
+def main() -> int:
+    args = parse_cli()
 
     summary = build_summary(
         args.target,

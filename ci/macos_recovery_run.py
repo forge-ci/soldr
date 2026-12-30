@@ -54,6 +54,7 @@ import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1163,11 +1164,15 @@ def verify_collected(
     guest_exit_code: str,
     target: str | None = None,
     diagnostic_artifact: str = "",
-    guest_step_outcome: str | None = None,
+    guest_step_outcome: str | GuestStepOutcome | None = None,
     github_summary: Path | None = None,
 ) -> int:
     """Read the collected Recovery results and fail with a named diagnostic."""
-    outcome = parse_guest_step_outcome(guest_step_outcome)
+    outcome = (
+        guest_step_outcome
+        if isinstance(guest_step_outcome, GuestStepOutcome)
+        else parse_guest_step_outcome(guest_step_outcome)
+    )
     if outcome in (GuestStepOutcome.SKIPPED, GuestStepOutcome.CANCELLED):
         print(
             "macOS Recovery guest step did not run; skipping collected-result verification"
@@ -1342,6 +1347,49 @@ def verify_replay_artifacts(
     return 0
 
 
+class DescribeArgs(NamedTuple):
+    output: Path
+
+
+class EmitArgs(NamedTuple):
+    output: Path
+    partition: str
+    github_output: Path | None
+
+
+class VerifyArgs(NamedTuple):
+    collected: Path
+    guest_exit_code: str
+    manifest: Path | None
+    repo_root: Path | None
+    target: str | None
+    partition: str
+    github_summary: Path | None
+    diagnostic_artifact: str
+    guest_step_outcome: GuestStepOutcome
+
+
+def parse_cli(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> DescribeArgs | EmitArgs | VerifyArgs:
+    raw = parser.parse_args(argv)
+    if raw.subcommand == "describe-executor":
+        return DescribeArgs(raw.output)
+    if raw.subcommand == "emit-guest-script":
+        return EmitArgs(raw.output, raw.partition, raw.github_output)
+    return VerifyArgs(
+        collected=raw.collected,
+        guest_exit_code=raw.guest_exit_code,
+        manifest=raw.manifest,
+        repo_root=raw.repo_root,
+        target=raw.target,
+        partition=raw.partition,
+        github_summary=raw.github_summary,
+        diagnostic_artifact=raw.diagnostic_artifact,
+        guest_step_outcome=parse_guest_step_outcome(raw.guest_step_outcome),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
@@ -1392,9 +1440,9 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--diagnostic-artifact", default="")
     verify.add_argument("--guest-step-outcome", default=None)
 
-    args = parser.parse_args(argv)
+    args = parse_cli(parser, argv)
 
-    if args.subcommand == "describe-executor":
+    if isinstance(args, DescribeArgs):
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(
             json.dumps(executor_contract().to_dict(), indent=2, sort_keys=True) + "\n",
@@ -1403,7 +1451,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote Recovery executor contract to {args.output}")
         return 0
 
-    if args.subcommand == "emit-guest-script":
+    if isinstance(args, EmitArgs):
         try:
             script_text = build_guest_script(partition=args.partition)
         except ValueError as exc:
@@ -1416,7 +1464,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"appended 'script' output to {args.github_output}")
         return 0
 
-    outcome = parse_guest_step_outcome(args.guest_step_outcome)
+    outcome = args.guest_step_outcome
     verify_collected(
         args.collected,
         guest_exit_code=args.guest_exit_code,

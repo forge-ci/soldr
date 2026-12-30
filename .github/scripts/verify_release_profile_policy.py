@@ -29,6 +29,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 # Workflows permitted to use `--release`, each with the reason it survives.
 #
@@ -206,10 +207,19 @@ def unused_allowlist_entries(workflows_dir: Path) -> list[str]:
     return stale
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    workflows: str
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflows", default=".github/workflows")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(workflows=raw.workflows)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     workflows_dir = Path(args.workflows)
     if not workflows_dir.is_dir():

@@ -29,7 +29,7 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, TypeAlias, TypedDict, cast
+from typing import NamedTuple, NoReturn, TypeAlias, TypedDict, cast
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -2030,7 +2030,113 @@ def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
             handle.write(f"{entry.key}={entry.value}\n")
 
 
-def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+class _PlanArgs(NamedTuple):
+    dry_run: str
+    should_release: str
+    should_publish_github_release: str
+    should_publish_pypi: str
+    should_publish_npm: str
+    github_release_immutable: str
+    promote_run_id: str
+    npm_release_ref: str
+    ref: str
+    commit_sha: str
+    event_name: str
+    macos_arm64_runner: str
+    run_advisory_macos_replay: str
+    build_matrix_json: str
+    github_output: str
+
+
+class _GateArgs(NamedTuple):
+    stage: str
+    github_output: str
+
+
+class _BuildEnvArgs(NamedTuple):
+    forge_ci: str
+    github_env: str
+    github_output: str
+
+
+class _RequireSmokeArgs(NamedTuple):
+    pass
+
+
+def _parse_plan_args(raw: argparse.Namespace) -> _PlanArgs:
+    if (
+        not isinstance(raw.dry_run, str)
+        or not isinstance(raw.should_release, str)
+        or not isinstance(raw.should_publish_github_release, str)
+        or not isinstance(raw.should_publish_pypi, str)
+        or not isinstance(raw.should_publish_npm, str)
+        or not isinstance(raw.github_release_immutable, str)
+        or not isinstance(raw.promote_run_id, str)
+        or not isinstance(raw.npm_release_ref, str)
+        or not isinstance(raw.ref, str)
+        or not isinstance(raw.commit_sha, str)
+        or not isinstance(raw.event_name, str)
+        or not isinstance(raw.macos_arm64_runner, str)
+        or not isinstance(raw.run_advisory_macos_replay, str)
+        or not isinstance(raw.build_matrix_json, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed plan arguments")
+    return _PlanArgs(
+        dry_run=raw.dry_run,
+        should_release=raw.should_release,
+        should_publish_github_release=raw.should_publish_github_release,
+        should_publish_pypi=raw.should_publish_pypi,
+        should_publish_npm=raw.should_publish_npm,
+        github_release_immutable=raw.github_release_immutable,
+        promote_run_id=raw.promote_run_id,
+        npm_release_ref=raw.npm_release_ref,
+        ref=raw.ref,
+        commit_sha=raw.commit_sha,
+        event_name=raw.event_name,
+        macos_arm64_runner=raw.macos_arm64_runner,
+        run_advisory_macos_replay=raw.run_advisory_macos_replay,
+        build_matrix_json=raw.build_matrix_json,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_gate_args(raw: argparse.Namespace) -> _GateArgs:
+    if not isinstance(raw.stage, str) or not isinstance(raw.github_output, str):
+        raise ValueError("Invalid parsed gate arguments")
+    return _GateArgs(stage=raw.stage, github_output=raw.github_output)
+
+
+def _parse_build_env_args(raw: argparse.Namespace) -> _BuildEnvArgs:
+    if (
+        not isinstance(raw.forge_ci, str)
+        or not isinstance(raw.github_env, str)
+        or not isinstance(raw.github_output, str)
+    ):
+        raise ValueError("Invalid parsed build-env arguments")
+    return _BuildEnvArgs(
+        forge_ci=raw.forge_ci,
+        github_env=raw.github_env,
+        github_output=raw.github_output,
+    )
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _PlanArgs | _GateArgs | _BuildEnvArgs | _RequireSmokeArgs:
+    raw = parser.parse_args(argv)
+    match parse_plan_command(raw.command):
+        case PlanCommand.PLAN:
+            return _parse_plan_args(raw)
+        case PlanCommand.GATE:
+            return _parse_gate_args(raw)
+        case PlanCommand.BUILD_ENV:
+            return _parse_build_env_args(raw)
+        case PlanCommand.REQUIRE_SMOKE:
+            return _RequireSmokeArgs()
+
+
+def _run_plan(args: _PlanArgs, env: Mapping[str, str]) -> int:
     raw_matrix_str = (
         args.build_matrix_json or env.get("BUILD_MATRIX_JSON", "[]")
     ).strip()
@@ -2097,7 +2203,7 @@ def _gate_inputs_from_env(env: Mapping[str, str]) -> GateInputs:
     )
 
 
-def _run_gate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+def _run_gate(args: _GateArgs, env: Mapping[str, str]) -> int:
     stage = parse_gate_stage(args.stage)
     gate_inputs = _gate_inputs_from_env(env)
     run_context = parse_run_context(env)
@@ -2133,7 +2239,7 @@ def _run_require_smoke(env: Mapping[str, str]) -> int:
     return 1
 
 
-def _run_build_env(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+def _run_build_env(args: _BuildEnvArgs, env: Mapping[str, str]) -> int:
     forge_ci_raw = args.forge_ci.strip()
     forge_ci = (
         _env.flag_value(forge_ci_raw)
@@ -2209,20 +2315,19 @@ def main(argv: list[str] | None = None) -> int:
         help="verify published Dylint smoke succeeded or report the blocking publish stage",
     )
 
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
     env = _env.snapshot()
-    command = parse_plan_command(args.command)
-    match command:
-        case PlanCommand.PLAN:
+    match args:
+        case _PlanArgs():
             return _run_plan(args, env)
-        case PlanCommand.GATE:
+        case _GateArgs():
             return _run_gate(args, env)
-        case PlanCommand.BUILD_ENV:
+        case _BuildEnvArgs():
             return _run_build_env(args, env)
-        case PlanCommand.REQUIRE_SMOKE:
+        case _RequireSmokeArgs():
             return _run_require_smoke(env)
         case _:
-            _assert_never(command)
+            _assert_never(args)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -89,13 +90,30 @@ def prepare_target(
     )
 
 
+class CliArgs(NamedTuple):
+    target: str
+    github_env: Path
+    attempts: int
+    soldr: str | None
+
+
+def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArgs:
+    raw = parser.parse_args(argv)
+    return CliArgs(
+        target=raw.target,
+        github_env=raw.github_env,
+        attempts=raw.attempts,
+        soldr=raw.soldr,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--github-env", required=True, type=Path)
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--soldr", default=shutil.which("soldr"))
-    args = parser.parse_args()
+    args = parse_cli(parser, None)
     if not args.soldr:
         parser.error("the failed setup-soldr step did not leave soldr on PATH")
     prepare_target(

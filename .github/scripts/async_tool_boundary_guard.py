@@ -36,6 +36,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -1096,7 +1097,11 @@ def check_tree(root: Path = ROOT) -> list[str]:
     return violations
 
 
-def main(argv: list[str] | None = None) -> int:
+class CliArgs(NamedTuple):
+    root: Path
+
+
+def parse_cli(argv: list[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(
         description=(
             "Enforce Python async typed-command boundary and 0/0 raw git/gh AST ban "
@@ -1104,7 +1109,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     parser.add_argument("--root", type=Path, default=ROOT)
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(root=raw.root)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
     violations = check_tree(args.root)
     if violations:
         print(

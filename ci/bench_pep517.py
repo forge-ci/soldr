@@ -30,6 +30,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import NamedTuple, NewType
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,9 @@ class CacheEnvironment:
     zccache_path_remap: str | None
 
 
+BackendSourcePath = NewType("BackendSourcePath", str)
+
+
 @dataclass(frozen=True)
 class Metadata:
     """Environment and option record for one benchmark run."""
@@ -142,7 +146,7 @@ class Metadata:
     no_build_isolation: bool
     touch_staged_artifacts: bool
     force_reinstall: bool
-    backend_source: str | None
+    backend_source: BackendSourcePath | None
 
 
 @dataclass(frozen=True)
@@ -407,7 +411,9 @@ def _metadata(
         no_build_isolation=no_build_isolation,
         touch_staged_artifacts=touch_staged_artifacts,
         force_reinstall=force_reinstall,
-        backend_source=str(backend_source) if backend_source else None,
+        backend_source=BackendSourcePath(str(backend_source))
+        if backend_source
+        else None,
     )
 
 
@@ -516,6 +522,45 @@ def benchmark(
     )
 
 
+class _CliArgs(NamedTuple):
+    project: Path
+    output: Path
+    repetitions: int
+    source_file: str | None
+    frontend: str
+    no_build_isolation: bool
+    backend_source: Path | None
+    touch_staged_artifacts: bool
+    force_reinstall: bool
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.project, Path)
+        or not isinstance(raw.output, Path)
+        or not isinstance(raw.repetitions, int)
+        or not isinstance(raw.source_file, str | None)
+        or not isinstance(raw.frontend, str)
+        or not isinstance(raw.no_build_isolation, bool)
+        or not isinstance(raw.backend_source, Path | None)
+        or not isinstance(raw.touch_staged_artifacts, bool)
+        or not isinstance(raw.force_reinstall, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        project=raw.project,
+        output=raw.output,
+        repetitions=raw.repetitions,
+        source_file=raw.source_file,
+        frontend=raw.frontend,
+        no_build_isolation=raw.no_build_isolation,
+        backend_source=raw.backend_source,
+        touch_staged_artifacts=raw.touch_staged_artifacts,
+        force_reinstall=raw.force_reinstall,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
@@ -550,7 +595,7 @@ def main() -> int:
         action="store_true",
         help="measure forced replacement instead of the literal pip install . command",
     )
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     project = args.project.resolve()
     if not project.is_dir():
         parser.error(f"project directory does not exist: {project}")

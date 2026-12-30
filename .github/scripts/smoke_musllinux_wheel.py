@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCRIPT_DIR.parents[1]
@@ -123,11 +124,21 @@ def smoke_musllinux_wheel(
     )
 
 
+class _CliArgs(NamedTuple):
+    expected_version: str
+    dist: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(expected_version=raw.expected_version, dist=raw.dist)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-version", required=True)
     parser.add_argument("--dist", type=Path, default=Path("dist"))
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     try:
         smoke_musllinux_wheel(
             expected=expected_version(args.expected_version),

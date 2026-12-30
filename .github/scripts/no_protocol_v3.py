@@ -27,6 +27,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 DEFAULT_ROOTS = ("crates",)
 
@@ -68,11 +69,27 @@ def scan(roots: tuple[str, ...], repo_root: Path) -> list[Finding]:
     return findings
 
 
+class _CliArgs(NamedTuple):
+    roots: list[str]
+    repo_root: str
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not all(isinstance(item, str) for item in raw.roots) or not isinstance(
+        raw.repo_root, str
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(roots=raw.roots, repo_root=raw.repo_root)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--roots", nargs="+", default=list(DEFAULT_ROOTS))
     parser.add_argument("--repo-root", default=".")
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     repo_root = Path(args.repo_root).resolve()
     findings = scan(tuple(args.roots), repo_root)

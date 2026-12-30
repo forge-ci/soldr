@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -606,12 +607,23 @@ def verify_artifact(
     )
 
 
+class _CliArgs(NamedTuple):
+    soldr: str
+    target: str
+    repo: Path
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(soldr=raw.soldr, target=raw.target, repo=raw.repo)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--soldr", required=True)
     parser.add_argument("--target", required=True, choices=sorted(TARGETS))
     parser.add_argument("--repo", type=Path, required=True)
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     soldr = str(Path(args.soldr).resolve())
     checkout_env = fresh_checkout_env()
     try:

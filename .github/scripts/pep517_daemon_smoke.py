@@ -22,7 +22,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import TextIO
+from typing import NamedTuple, TextIO
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -58,7 +58,13 @@ if isinstance(sys.stderr, io.TextIOWrapper):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 
-def parse_args() -> argparse.Namespace:
+class _CliArgs(NamedTuple):
+    wheel: list[str]
+    timeout: int
+    log_dir: Path | None
+
+
+def parse_args() -> _CliArgs:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--wheel",
@@ -77,7 +83,8 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Directory to preserve Soldr and daemon logs for CI artifacts.",
     )
-    return parser.parse_args()
+    raw = parser.parse_args()
+    return _CliArgs(wheel=raw.wheel, timeout=raw.timeout, log_dir=raw.log_dir)
 
 
 def resolve_wheel(patterns: list[str]) -> Path:

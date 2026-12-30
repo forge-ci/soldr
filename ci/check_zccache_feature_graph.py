@@ -20,6 +20,7 @@ import asyncio
 import sys
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -150,10 +151,19 @@ def _check_no_normal_archive_stack(soldr: str) -> list[str]:
     return failures
 
 
-def main(argv: list[str]) -> int:
+class CliArgs(NamedTuple):
+    soldr: str
+
+
+def parse_cli(argv: list[str]) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", default="soldr", help="Soldr executable to use")
-    args = parser.parse_args(argv)
+    raw = parser.parse_args(argv)
+    return CliArgs(soldr=raw.soldr)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_cli(argv)
 
     failures = _check_manifest_features()
     # Only the CLI facade runs rustfmt. Resolving its feature in another

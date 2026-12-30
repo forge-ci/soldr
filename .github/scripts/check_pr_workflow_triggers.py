@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -80,10 +81,21 @@ def check(workflows: Path) -> list[str]:
     return errors
 
 
+class _CliArgs(NamedTuple):
+    workflows: Path
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if not isinstance(raw.workflows, Path):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(workflows=raw.workflows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflows", type=Path, default=DEFAULT_WORKFLOWS)
-    args = parser.parse_args()
+    args = _parse_cli_args(parser)
     errors = check(args.workflows)
     if errors:
         print("error: pull-request workflow entry-point invariant failed:")

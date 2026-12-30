@@ -36,6 +36,7 @@ import sys
 from collections.abc import Awaitable, Callable, Sequence
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 # File-backed capture (PY-003): no capture-then-wait through a pipe.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +135,17 @@ def _is_non_pr_event(event: str | None) -> bool:
     return bool(event) and event != "pull_request"
 
 
+class CliArgs(NamedTuple):
+    base_ref: str
+
+
+def parse_cli(argv: list[str] | None) -> CliArgs:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-ref", default="origin/main")
+    raw = parser.parse_args(argv)
+    return CliArgs(base_ref=raw.base_ref)
+
+
 async def _main_async(
     argv: list[str] | None = None,
     *,
@@ -142,9 +154,7 @@ async def _main_async(
         [str], Awaitable[list[str] | None] | list[str] | None
     ] = changed_paths,
 ) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-ref", default="origin/main")
-    args = parser.parse_args(argv)
+    args = parse_cli(argv)
 
     code = await audit()
     if code == 0:

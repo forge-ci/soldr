@@ -162,13 +162,30 @@ async def _pull_request_paths(event: object) -> "list[str]":
     )
 
 
+class _CliArgs(NamedTuple):
+    event_name: str
+    event_path: str
+    github_output: str
+    full: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(
+        event_name=raw.event_name,
+        event_path=raw.event_path,
+        github_output=raw.github_output,
+        full=raw.full,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     parser.add_argument("--full", action="store_true")
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
 
     event: "dict[str, object]" = {}
     if args.event_path and Path(args.event_path).is_file():

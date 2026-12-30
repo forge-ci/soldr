@@ -96,7 +96,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
 # import: this script and analyze_compile_journal.py both live in
@@ -337,7 +337,7 @@ def _split(hit: Counter[str], miss: Counter[str]) -> list[HitMiss]:
 
 
 def measure(
-    paths: list[str | pathlib.Path],
+    paths: Sequence[str | pathlib.Path],
     *,
     dedupe: bool = True,
     bar_seconds: float = DEFAULT_BAR_SECONDS,
@@ -356,7 +356,7 @@ def measure(
             f"unknown bar_metric {bar_metric!r}; must be one of {list(BAR_METRICS)}"
         )
 
-    journal_files = analyze_compile_journal.discover_journal_files(paths)
+    journal_files = analyze_compile_journal.discover_journal_files(list(paths))
     # `_read_journals` and `_interval` are underscore-prefixed helpers on
     # analyze_compile_journal, reused deliberately: same directory, same
     # owner, and duplicating journal parsing here is exactly the drift
@@ -608,6 +608,38 @@ def render_text(summary: Measurement) -> str:  # noqa: C901
     return "\n".join(lines)
 
 
+class _CliArgs(NamedTuple):
+    paths: list[str]
+    json: bool
+    json_out: str | None
+    bar_seconds: float
+    bar_metric: str
+    no_dedupe: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if (
+        not all(isinstance(item, str) for item in raw.paths)
+        or not isinstance(raw.json, bool)
+        or not isinstance(raw.json_out, str | None)
+        or not isinstance(raw.bar_seconds, float)
+        or not isinstance(raw.bar_metric, str)
+        or not isinstance(raw.no_dedupe, bool)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        paths=raw.paths,
+        json=raw.json,
+        json_out=raw.json_out,
+        bar_seconds=raw.bar_seconds,
+        bar_metric=raw.bar_metric,
+        no_dedupe=raw.no_dedupe,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Always returns 0 -- this is a report, not a gate.
 
@@ -646,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="do not drop byte-identical journal lines across files",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     summary = measure(
         args.paths,

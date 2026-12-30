@@ -11,7 +11,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 # Isolated-mode CI removes the script directory from the search path.
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -175,6 +175,34 @@ def parse_head_repository() -> str:
     return payload["pull_request"]["head"]["repo"]["full_name"]
 
 
+class _PublishArgs(NamedTuple):
+    sha: str
+    runner: str
+    permission: str
+
+
+class _ConsumeArgs(NamedTuple):
+    sha: str
+    receipt: str
+
+
+class _CheckArgs(NamedTuple):
+    sha: str
+
+
+def parse_cli_args(
+    parser: argparse.ArgumentParser,
+) -> _PublishArgs | _ConsumeArgs | _CheckArgs:
+    raw = parser.parse_args()
+    if raw.command == "publish":
+        return _PublishArgs(sha=raw.sha, runner=raw.runner, permission=raw.permission)
+    if raw.command == "consume":
+        return _ConsumeArgs(sha=raw.sha, receipt=raw.receipt)
+    if raw.command == "check":
+        return _CheckArgs(sha=raw.sha)
+    return parser.error("unknown subcommand")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True)
@@ -184,7 +212,7 @@ def main() -> None:
     pub.add_argument("--permission", required=True)
     commands.add_parser("consume").add_argument("--receipt", required=True)
     commands.add_parser("check")
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
     build = Build(
         _env.require(EnvKey.GITHUB_REPOSITORY),
         int(_env.require(EnvKey.GITHUB_RUN_ID)),
@@ -192,9 +220,9 @@ def main() -> None:
         args.sha,
     )
     temp = Path(_env.require(EnvKey.RUNNER_TEMP))
-    if args.command == "check":
+    if isinstance(args, _CheckArgs):
         check_driver(temp / "soldr-bin", build.sha)
-    elif args.command == "publish":
+    elif isinstance(args, _PublishArgs):
         receipt = publish(
             build,
             temp / "soldr-bootstrap-artifact" / ARCHIVE,

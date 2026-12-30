@@ -127,10 +127,11 @@ import json
 import re
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import Any, NamedTuple, NewType, cast
 
 
 class JsonDict(dict[str, Any]):
@@ -249,6 +250,9 @@ def parse_journal_outcome(raw: str) -> JournalOutcome:
     return JournalOutcome.OTHER
 
 
+JournalSource = NewType("JournalSource", str)
+
+
 @dataclass
 class Record:
     """One parsed zccache `JournalEntry`, plus soldr-derived fields.
@@ -258,7 +262,7 @@ class Record:
     this constructor does not have (see the module docstring).
     """
 
-    source: str
+    source: JournalSource
     ts: str | None
     ts_ns: int | None
     outcome: JournalOutcome
@@ -797,7 +801,7 @@ def record_from_json(obj: Any, source: str) -> Record | None:
     tree = classify_tree(out_dir)
 
     return Record(
-        source=source,
+        source=JournalSource(source),
         ts=ts,
         ts_ns=ts_ns,
         outcome=parse_journal_outcome(outcome_raw),
@@ -846,7 +850,7 @@ def parse_since_epoch(
 
 
 def discover_journal_files(
-    paths: list[str | Path], *, since_epoch: float | None = None
+    paths: Sequence[str | Path], *, since_epoch: float | None = None
 ) -> list[Path]:
     """Resolve journal inputs to a sorted, deduplicated list of files.
 
@@ -905,7 +909,7 @@ def _walk_for_journals(root: Path) -> list[Path]:
     return found
 
 
-def _discover_cargo_logs(paths: list[str | Path]) -> list[Path]:
+def _discover_cargo_logs(paths: Sequence[str | Path]) -> list[Path]:
     found: set[Path] = set()
     for raw in paths:
         path = Path(raw)
@@ -1573,8 +1577,8 @@ def _build_summary(
 
 
 def analyze(
-    journal_paths: list[str | Path],
-    cargo_log_paths: list[str | Path] | None = None,
+    journal_paths: Sequence[str | Path],
+    cargo_log_paths: Sequence[str | Path] | None = None,
     repo_root: Path | None = None,
     lockfiles: list[str | Path] | None = None,
     dedupe: bool = True,
@@ -1597,8 +1601,8 @@ def analyze(
 
 
 def analyze_summary(
-    journal_paths: list[str | Path],
-    cargo_log_paths: list[str | Path] | None = None,
+    journal_paths: Sequence[str | Path],
+    cargo_log_paths: Sequence[str | Path] | None = None,
     repo_root: Path | None = None,
     lockfiles: list[str | Path] | None = None,
     dedupe: bool = True,
@@ -1849,6 +1853,43 @@ def _print_baseline_table(rows: list[BaselineRow], tolerance: float) -> None:
         )
 
 
+class _CliArgs(NamedTuple):
+    paths: list[str]
+    cargo_logs: list[str]
+    lockfile: list[str]
+    lockfiles_from_repo: bool
+    repo_root: str | None
+    json: bool
+    json_out: str | None
+    verbose: bool
+    no_dedupe: bool
+    top: int
+    compare_baseline: str | None
+    fail_on_baseline_delta: bool
+    since_epoch: float | None
+    since_file: str | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(
+        paths=raw.paths,
+        cargo_logs=raw.cargo_logs,
+        lockfile=raw.lockfile,
+        lockfiles_from_repo=raw.lockfiles_from_repo,
+        repo_root=raw.repo_root,
+        json=raw.json,
+        json_out=raw.json_out,
+        verbose=raw.verbose,
+        no_dedupe=raw.no_dedupe,
+        top=raw.top,
+        compare_baseline=raw.compare_baseline,
+        fail_on_baseline_delta=raw.fail_on_baseline_delta,
+        since_epoch=raw.since_epoch,
+        since_file=raw.since_file,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1918,7 +1959,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         default=None,
         help="path to a file containing the Unix epoch start timestamp for this job",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     repo_root = Path(args.repo_root) if args.repo_root else None
     resolved_root = repo_root or _default_repo_root()

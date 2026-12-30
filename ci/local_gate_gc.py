@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import ModuleType, TracebackType
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -590,6 +591,16 @@ def format_prune_summary(
     return "local-gate gc: " + ", ".join(parts)
 
 
+class _CliArgs(NamedTuple):
+    cache_root: Path | None
+    dry_run: bool
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(cache_root=raw.cache_root, dry_run=raw.dry_run)
+
+
 def main(argv: list[str] | None = None) -> int:
     description = (__doc__ or "").splitlines()[0] if __doc__ else ""
     parser = argparse.ArgumentParser(description=description)
@@ -604,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="report what would be pruned without deleting anything",
     )
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
     cache_root = args.cache_root or default_cache_root(_env.snapshot())
     summary = prune_local_gate_cache(
         cache_root,

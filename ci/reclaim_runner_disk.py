@@ -26,6 +26,7 @@ import shutil
 import sys
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -113,11 +114,21 @@ def remove_dir(path: str) -> None:
         print(f"reclaim: removed {path}")
 
 
+class _CliArgs(NamedTuple):
+    volume: str
+    require_gib: float
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(volume=raw.volume, require_gib=raw.require_gib)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--volume", default=_env.get(EnvKey.GITHUB_WORKSPACE, "."))
     parser.add_argument("--require-gib", type=float, default=20.0)
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     if not is_github_hosted_linux(_env.snapshot()):
         sys.stderr.write("reclaim: refusing: not a GitHub-hosted Linux runner\n")

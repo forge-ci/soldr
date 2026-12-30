@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, TypeAlias, TypedDict, TypeGuard, TypeVar, cast
+from typing import Any, NamedTuple, TypeAlias, TypedDict, TypeGuard, TypeVar, cast
 from urllib.parse import urlsplit
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
@@ -1150,6 +1150,25 @@ def fetch_default_catalogue(catalogue_url: str | None) -> JsonObject:
     )
 
 
+class _CliArgs(NamedTuple):
+    tools: list[str]
+    target: str
+    version: str
+    output_dir: Path
+    catalogue_url: str | None
+
+
+def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    return _CliArgs(
+        tools=raw.tools,
+        target=raw.target,
+        version=raw.version,
+        output_dir=raw.output_dir,
+        catalogue_url=raw.catalogue_url,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tools", nargs="+")
@@ -1165,7 +1184,7 @@ def main() -> int:
             "in turn."
         ),
     )
-    args = parser.parse_args()
+    args = parse_cli_args(parser)
 
     result = install_tools(
         catalogue=fetch_default_catalogue(args.catalogue_url),

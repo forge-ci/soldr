@@ -31,6 +31,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -281,6 +282,19 @@ def _report_failures(
     return 1
 
 
+class _CliArgs(NamedTuple):
+    report_python: bool
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.report_python, bool):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(report_python=raw.report_python)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
@@ -288,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print every Python env-flag finding and exit 0",
     )
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     py_found = asyncio.run(scan_python(REPO_ROOT))
 

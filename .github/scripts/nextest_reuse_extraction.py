@@ -46,6 +46,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -178,11 +179,25 @@ def resolve(
     return Resolution(args, f"reusing the extraction at {extract_dir.as_posix()}")
 
 
+class _CliArgs(NamedTuple):
+    extract_dir: Path
+    archive: Path
+
+
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    if not isinstance(raw.extract_dir, Path) or not isinstance(raw.archive, Path):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(extract_dir=raw.extract_dir, archive=raw.archive)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extract-dir", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
-    args = parser.parse_args(argv)
+    args = _parse_cli_args(parser, argv)
 
     resolution = resolve(args.extract_dir, args.archive, allow_reuse=reuse_enabled())
     flags, reason = resolution.flags, resolution.explanation

@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr import _env  # noqa: E402
@@ -211,7 +212,43 @@ class Sample:
     verified_artifacts: int | None
 
 
-def prepare_target(opts: argparse.Namespace) -> Path:
+class _CliArgs(NamedTuple):
+    revision: str
+    destination: Path
+    empty_target: bool
+    cold_cache: bool
+    target_root: Path
+    managed: bool
+    expect: str
+    args: list[str]
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
+    raw = parser.parse_args()
+    if (
+        not isinstance(raw.revision, str)
+        or not isinstance(raw.destination, Path)
+        or not isinstance(raw.empty_target, bool)
+        or not isinstance(raw.cold_cache, bool)
+        or not isinstance(raw.target_root, Path)
+        or not isinstance(raw.managed, bool)
+        or not isinstance(raw.expect, str)
+        or not all(isinstance(item, str) for item in raw.args)
+    ):
+        raise ValueError("Invalid parsed command-line arguments")
+    return _CliArgs(
+        revision=raw.revision,
+        destination=raw.destination,
+        empty_target=raw.empty_target,
+        cold_cache=raw.cold_cache,
+        target_root=raw.target_root,
+        managed=raw.managed,
+        expect=raw.expect,
+        args=raw.args,
+    )
+
+
+def prepare_target(opts: _CliArgs) -> Path:
     target = opts.target_root.resolve()
     if opts.empty_target and target.exists():
         raise ValueError("expected a new target directory")
@@ -239,7 +276,7 @@ def main() -> None:
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--expect", default="soldr-cli")
     parser.add_argument("args", nargs=argparse.REMAINDER)
-    opts = parser.parse_args()
+    opts = _parse_cli_args(parser)
     dest: Path = opts.destination
     dest.mkdir(parents=True)
     target = prepare_target(opts)

@@ -35,6 +35,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -164,10 +165,19 @@ def _readelf(binary: str) -> "tuple[int, str]":
     return res.returncode, res.combined
 
 
+class _CliArgs(NamedTuple):
+    binaries: list[str]
+
+
+def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _CliArgs:
+    raw = parser.parse_args(argv)
+    return _CliArgs(binaries=raw.binaries)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", help="ELF binaries to verify")
-    args = parser.parse_args(argv)
+    args = parse_cli_args(parser, argv)
 
     failures = 0
     for binary in args.binaries:
