@@ -77,7 +77,7 @@ fn workspace_allows_inheritance_and_rejects_split_compilers() {
     )
     .unwrap();
     let lint = dir.path().join("lint");
-    fs::create_dir(&lint).unwrap();
+    fs::create_dir_all(&lint).unwrap();
     let env = ToolchainEnvOverrides::default();
     check(dir.path(), &channels(), &env).unwrap();
     write_pin(&lint, PIN);

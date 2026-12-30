@@ -253,7 +253,10 @@ fn cpu_ticks(stat: &str) -> Option<CpuTicks> {
 fn cpu_percent(last: CpuTicks, now: CpuTicks) -> Option<f64> {
     let total = now.0.checked_sub(last.0)?;
     let busy = now.1.checked_sub(last.1)?;
-    (total > 0 && busy <= total).then(|| 100.0 * busy as f64 / total as f64)
+    if total == 0 || busy > total {
+        return None;
+    }
+    Some(100.0 * busy as f64 / total as f64)
 }
 
 fn pressure(path: &Path, cpu: bool) -> Option<Pressure> {

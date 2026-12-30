@@ -333,7 +333,6 @@ fn no_cache_is_restricted_to_test_harnesses() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     let plan = plan_json(&[]);
@@ -529,7 +528,6 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 fn ci_test_preserves_scope_and_exposes_incompatible_overrides_as_domains_or_errors() {
     let scoped = plan_json(&["--package", "soldr-cli", "--all-features"]);
     let scope = object(&scoped, "scope");

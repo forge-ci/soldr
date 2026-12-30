@@ -109,6 +109,14 @@ impl RealizedSnapshotBackend {
     }
 }
 
+impl std::str::FromStr for RealizedSnapshotBackend {
+    type Err = InvalidStoredBackend;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse_stored(value)
+    }
+}
+
 impl TryFrom<&str> for RealizedSnapshotBackend {
     type Error = InvalidStoredBackend;
 

@@ -638,8 +638,8 @@ mod tests {
 
         let admission = ResidentCompileAdmission::new(1);
         let running = admission.acquire_compiler().await.expect("running");
-        let mut ordinary = Box::pin(admission.acquire_compiler());
-        let mut lint = Box::pin(admission.acquire_compiler_with_priority(true));
+        let mut ordinary = std::pin::pin!(admission.acquire_compiler());
+        let mut lint = std::pin::pin!(admission.acquire_compiler_with_priority(true));
         let mut context = Context::from_waker(Waker::noop());
         assert!(ordinary.as_mut().poll(&mut context).is_pending());
         assert!(lint.as_mut().poll(&mut context).is_pending());
@@ -663,7 +663,7 @@ mod tests {
         let admission = ResidentCompileAdmission::new(1);
         let running = admission.acquire_compiler().await.expect("running");
         let mut lint = Box::pin(admission.acquire_compiler_with_priority(true));
-        let mut ordinary = Box::pin(admission.acquire_compiler());
+        let mut ordinary = std::pin::pin!(admission.acquire_compiler());
         let mut context = Context::from_waker(Waker::noop());
         assert!(lint.as_mut().poll(&mut context).is_pending());
         assert!(ordinary.as_mut().poll(&mut context).is_pending());
@@ -742,7 +742,7 @@ mod tests {
         weight: u32,
     ) -> Option<CompileAdmissionGuard> {
         use std::task::{Context, Poll, Waker};
-        let mut request = Box::pin(admission.acquire_weighted(
+        let mut request = std::pin::pin!(admission.acquire_weighted(
             weight,
             false,
             2,
