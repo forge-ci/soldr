@@ -27,6 +27,12 @@ impl Project {
             "[package]\nname = \"contributor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.dev]\ndebug = false\n",
         )
         .expect("write manifest");
+        let pin = soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
+        fs::write(
+            worktree.join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel=\"{pin}\"\n"),
+        )
+        .expect("write nightly");
         fs::write(worktree.join("src/lib.rs"), "pub fn local() {}\n").expect("write source");
         // An empty repository written by hand: the macOS Recovery replay
         // guest has no git binary.
@@ -100,19 +106,34 @@ impl Project {
         let host = soldr_cli::core::TargetTriple::detect_in_dir(&self.worktree)
             .expect("host triple")
             .triple();
-        let host_artifact = self.worktree.join("target/debug/libcontributor.rlib");
-        let target_artifact = self
-            .worktree
-            .join("target")
-            .join(&host)
-            .join("debug/libcontributor.rlib");
+        let host_profile = self.worktree.join("target/debug");
+        let target_profile = self.worktree.join("target").join(&host).join("debug");
         assert!(
-            host_artifact.is_file() || target_artifact.is_file(),
-            "expected compiled artifact at {} or {}",
-            host_artifact.display(),
-            target_artifact.display(),
+            has_contributor_rlib(&host_profile) || has_contributor_rlib(&target_profile),
+            "expected compiled contributor rlib under {} or {}",
+            host_profile.display(),
+            target_profile.display(),
         );
     }
+}
+
+fn has_contributor_rlib(profile: &Path) -> bool {
+    // New Cargo layouts put the library only in the per-unit output directory.
+    profile.join("libcontributor.rlib").is_file()
+        || fs::read_dir(profile.join("build/contributor"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|unit| {
+                let hash = unit.file_name();
+                let Some(hash) = hash.to_str() else {
+                    return false;
+                };
+                unit.path()
+                    .join("out")
+                    .join(format!("libcontributor-{hash}.rlib"))
+                    .is_file()
+            })
 }
 
 fn stderr(output: &Output) -> String {
