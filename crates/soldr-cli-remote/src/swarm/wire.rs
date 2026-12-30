@@ -39,7 +39,18 @@ pub(super) async fn fetch(
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(&index.to_be_bytes()).await?;
     send.finish()?;
-    recv.read_to_end(limit).await
+    // Reset the stall deadline on progress. A deliberately paced connection
+    // can take several seconds to send a full piece.
+    let mut data = vec![0; limit + 1];
+    let mut n = 0;
+    while let Some(count) = timeout(super::STALL, recv.read(&mut data[n..])).await?? {
+        n += count;
+        if n > limit || count == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    data.truncate(n);
+    Ok(data)
 }
 
 pub(super) struct Seeder {
@@ -114,12 +125,12 @@ async fn serve_connection(
         let Some(left) = remaining.checked_sub(piece.wire_len) else {
             break;
         };
-        remaining = left;
         let Ok(data) = super::read_verified(&store, piece) else {
             // A partial seeder may still be downloading this particular piece.
             send.finish()?;
             continue;
         };
+        remaining = left;
         for frame in data.chunks(64 * 1024) {
             let start = {
                 let mut next = pace.lock().await;

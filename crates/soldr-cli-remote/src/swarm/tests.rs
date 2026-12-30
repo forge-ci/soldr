@@ -137,3 +137,41 @@ async fn swarm_resumes_verified_pieces_and_preserves_existing_output_on_miss() {
     assert_eq!(std::fs::read(&dest).unwrap(), b"12345678");
     assert!(read_verified(store.chunks(), &block.manifest.chunks[0]).is_ok());
 }
+
+#[tokio::test(crate = "kernal_api::rt::tokio")]
+async fn unavailable_piece_does_not_consume_lease_or_disconnect_partial_seeder() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let partial = ChunkStore::new(tmp.path().join("partial"));
+    let (block, _) = make_block(&src, b"12345678", 4);
+    let signer = AttestationSigner::from_seed([8; 32], None);
+    let reader = endpoint().await;
+    let seed = endpoint().await;
+    seed.set_alpns(&[wire::ALPN]);
+    let lease = signal::signed_lease(&signer, seed.id(), reader.id(), &block, now());
+    let task = tokio::spawn(
+        wire::Seeder {
+            endpoint: seed.clone(),
+            key: signer.public_key_bytes(),
+            block: Arc::new(block.clone()),
+            chunks: partial.clone(),
+            bytes_per_second: 1_000_000,
+        }
+        .serve(),
+    );
+    timeout(Duration::from_secs(6), async {
+        let conn = wire::connect(&reader, seed.id(), address(&seed), &lease)
+            .await
+            .unwrap();
+        assert!(wire::fetch(&conn, 0, 4).await.unwrap().is_empty());
+        for piece in &block.manifest.chunks {
+            let data = read_verified(&src, piece).unwrap();
+            commit(&partial, piece, &data).unwrap();
+            assert_eq!(wire::fetch(&conn, piece.index, 4).await.unwrap(), data);
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+    let _ = task.await;
+}

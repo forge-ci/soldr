@@ -84,9 +84,11 @@ has no documented datacenter identifier. Trusted inventory may supply a
 shared zone or region. Otherwise use unknown and measure connections.
 
 A trusted seeding supervisor may additionally supply a seed object containing
-ip, bytes_per_second (65536 to 125000000), seconds (1 to 90), and signer_hex
+ip, bytes_per_second (262144 to 125000000), seconds (5 to 90), and signer_hex
 (the pinned public key of a verified block attestation). Start with a low
-rate and one seeder process per host. A complete local hit without output
+rate and one seeder process per host. A bare DAG seal is unsigned. The
+supervisor must supply an externally attested block to seed. An unsigned
+block can only be restored with an independently trusted pin. A complete local hit without output
 can serve for the specified interval. A downloading reader only serves
 during its transfer. No foreground producer should wait for seeding.
 Keep the existing persistent artifact daemon responsible for durable handoff.
@@ -136,6 +138,13 @@ Ten paired trials with six concurrent GCC compiles gave last-job p95
 default. The independent transfer model had 20 quiet process/connection
 departures including mid-piece exits. Rust tests cover Iroh streams, signed
 grants, replay, local corruption and atomic output.
+
+A separate randomized test ran 20 blocks of six modes with two pinned
+GCC builds. Compilation p95 measured 8.146 s with only a download,
+9.462 s forwarding, 9.769 s at low priority and 9.009 s at 20 MB/s
+and low priority. Even paused forwarding measured 9.943 s. Variation
+prevents attributing that entire change to seeding. None of the policies
+demonstrated the required safety margin. Decline seeding on active hosts.
 
 No provider or relay spend was incurred. Per 10000 identical three-reader
 Soldr groups, the model displaces roughly 4485 GB of origin reads with LAN

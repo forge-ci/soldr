@@ -199,6 +199,7 @@ impl Tracker {
         &self,
         block: &CacheBlock,
         requester: PeerId,
+        allowed: &std::collections::BTreeMap<std::net::IpAddr, super::Locality>,
     ) -> io::Result<Vec<Candidate>> {
         let header = &block.header;
         let body = json!({"repo":header.repo,"compat_key":header.compat_key,"git_ancestors":[header.git_commit],"min_trust_tier":"developer_signed"});
@@ -206,17 +207,24 @@ impl Tracker {
             .map_err(|_| invalid())?;
         let mut candidates: Vec<Candidate> = Vec::new();
         let max_bytes = payload_size(block)?;
-        let peers = query
+        let mut peers: Vec<_> = query
             .blocks
             .into_iter()
             .filter(|hit| {
                 hit.block_id == block.block_id
                     && hit.chunks_merkle_root == header.chunks_merkle_root
             })
-            .flat_map(|hit| hit.peers);
-        for hint in peers {
-            let (Ok(id), Some(&addr)) = (hint.peer_id.parse::<PeerId>(), hint.direct_addrs.first())
-            else {
+            .flat_map(|hit| hit.peers)
+            .filter_map(|hint| {
+                let addr = hint.direct_addrs.iter().find(
+                    |a| matches!(allowed.get(&a.ip()), Some(l) if *l != super::Locality::Origin),
+                )?;
+                Some((allowed[&addr.ip()].cost(0), *addr, hint))
+            })
+            .collect();
+        peers.sort_by_key(|p| p.0);
+        for (_, addr, hint) in peers.into_iter().take(MAX_TRANSFERS * 2) {
+            let Ok(id) = hint.peer_id.parse::<PeerId>() else {
                 continue;
             };
             let now = SystemTime::now()
@@ -231,10 +239,10 @@ impl Tracker {
                 "authorized_seeders":[id.to_string()],"ttl_seconds":ttl,"max_bytes":max_bytes});
             let data = match self.request("transfer/lease", Some(body)).await {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied || candidates.is_empty() => {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                     return Err(e);
                 }
-                Err(_) => break,
+                Err(_) => continue,
             };
             let lease = serde_json::from_slice(&data).map_err(|_| invalid())?;
             candidates.push(Candidate { id, addr, lease });

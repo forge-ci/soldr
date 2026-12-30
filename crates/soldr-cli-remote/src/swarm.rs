@@ -109,6 +109,19 @@ fn validate(block: &CacheBlock, pin: &str) -> io::Result<()> {
     block.verify(None).map_err(io::Error::other)
 }
 
+fn read_plan(path: &Path, pin: &str) -> io::Result<Plan> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take((16 << 20) + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 16 << 20 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let plan: Plan = serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    validate(&plan.block, pin)?;
+    Ok(plan)
+}
+
 fn valid(data: &[u8], piece: &ChunkRef) -> bool {
     data.len() as u64 == piece.wire_len && zccache::hash::hash_bytes(data).to_hex() == piece.blake3
 }
@@ -137,7 +150,7 @@ fn commit(store: &ChunkStore, piece: &ChunkRef, data: &[u8]) -> io::Result<()> {
 #[derive(Clone)]
 enum Source {
     Peer(Connection),
-    Origin(RangeOrigin),
+    Origin(Arc<RangeOrigin>),
 }
 struct Lane {
     source: Source,
@@ -183,29 +196,27 @@ async fn restore(
     tokio::pin!(peers);
     let mut discovering = true;
     let mut pending = FuturesUnordered::new();
+    let mut unavailable = HashSet::new();
     let stride = block.manifest.chunk_size;
     while !work.is_empty() || !pending.is_empty() {
         while !work.is_empty() && pending.len() < 4 {
+            let Some(piece) = work.front().copied() else {
+                break;
+            };
             let Some((index, lane)) = lanes
                 .iter_mut()
                 .enumerate()
-                .filter(|(_, l)| !l.failed && !l.busy)
+                .filter(|(i, l)| !l.failed && !l.busy && !unavailable.contains(&(*i, piece.index)))
                 .min_by_key(|(_, l)| l.locality.cost(l.ms))
             else {
                 break;
             };
-            let Some(piece) = work.pop_front() else {
-                break;
-            };
+            work.pop_front();
             lane.busy = true;
             let source = lane.source.clone();
             pending.push(async move {
                 let before = Instant::now();
-                let limit = if matches!(source, Source::Origin(..)) {
-                    Duration::from_secs(30)
-                } else {
-                    STALL
-                };
+                let limit = Duration::from_secs(30);
                 let result = timeout(limit, source.read(piece, stride)).await;
                 (index, piece, before.elapsed(), result)
             });
@@ -242,6 +253,11 @@ async fn restore(
                     report.peer_bytes += piece.wire_len;
                 }
             }
+            Ok(Ok(data)) if data.is_empty() && lane.locality != Locality::Origin => {
+                unavailable.insert((index, piece.index));
+                report.reassigned += 1;
+                work.push_front(piece);
+            }
             failed => {
                 if matches!(failed,Ok(Ok(ref data)) if !data.is_empty() && data.len() as u64==piece.wire_len)
                 {
@@ -275,13 +291,49 @@ impl Discovery {
         })
     }
 
+    async fn release(
+        &self,
+        block: &CacheBlock,
+        announced: Option<std::net::SocketAddr>,
+        leases: &[signal::Lease],
+        lanes: &[Lane],
+        report: &Report,
+    ) {
+        // A missing acknowledgement also expires automatically. Never delay a
+        // completed foreground job to wait for a remote cleanup operation.
+        let _ = timeout(Duration::from_millis(150), async {
+            let withdraw = async {
+                if let Some(addr) = announced {
+                    let _ = self
+                        .tracker
+                        .announce(block, self.endpoint.id(), addr, 0)
+                        .await;
+                }
+            };
+            let finish = async {
+                let offset = lanes.len().saturating_sub(leases.len());
+                let mut requests = FuturesUnordered::new();
+                for (lease, lane) in leases.iter().zip(lanes.iter().skip(offset)) {
+                    requests.push(self.tracker.complete(
+                        lease,
+                        lane.bytes,
+                        report.restore_ms as u64,
+                    ));
+                }
+                while requests.next().await.is_some() {}
+            };
+            tokio::join!(withdraw, finish);
+        })
+        .await;
+    }
+
     async fn lanes(
         &self,
         block: &CacheBlock,
         allowed: &BTreeMap<IpAddr, Locality>,
     ) -> Vec<(Lane, signal::Lease)> {
         let requester = self.endpoint.id();
-        let Ok(peers) = self.tracker.discover(block, requester).await else {
+        let Ok(peers) = self.tracker.discover(block, requester, allowed).await else {
             return Vec::new();
         };
         let mut attempts = FuturesUnordered::new();
@@ -299,13 +351,17 @@ impl Discovery {
             }
             attempts.push(async move {
                 let start = Instant::now();
-                let connection = timeout(
+                let connected = timeout(
                     PROBE,
                     wire::connect(&self.endpoint, peer.id, peer.addr, &peer.lease),
                 )
                 .await
-                .ok()?
-                .ok()?;
+                .ok()
+                .and_then(Result::ok);
+                let Some(connection) = connected else {
+                    let _ = self.tracker.complete(&peer.lease, 0, 0).await;
+                    return None;
+                };
                 let lane = Lane {
                     source: Source::Peer(connection),
                     locality,
@@ -333,8 +389,8 @@ impl Discovery {
         seed: &Seed,
         announced: &mut Option<std::net::SocketAddr>,
     ) {
-        if !(1..=90).contains(&seed.seconds)
-            || !(65536..=125_000_000).contains(&seed.bytes_per_second)
+        if !(5..=90).contains(&seed.seconds)
+            || !(262144..=125_000_000).contains(&seed.bytes_per_second)
             || !block.attestations.iter().any(|a| {
                 a.public_key_hex == seed.signer_hex && a.verify_for_block(&block.block_id).is_ok()
             })
@@ -388,12 +444,7 @@ fn materialize(store: &ChunkStore, block: &CacheBlock, dest: &Path) -> io::Resul
 /// A supervisor supplies both the private plan and a separate, trusted block pin.
 /// No tracker reply can change the URL, policy or output path.
 pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(16 << 20)
-        .read_to_end(&mut bytes)?;
-    let plan: Plan = serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-    validate(&plan.block, pin)?;
+    let plan = read_plan(path, pin)?;
     let block = &plan.block;
     let mut report = Report::default();
     let local = block
@@ -410,7 +461,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
     let result = {
         let network = async {
             if let Some(file) = &plan.token_file {
-                if (!local || plan.seed.is_some()) {
+                if !local || plan.seed.is_some() {
                     discovery = timeout(PROBE, Discovery::open(file))
                         .await
                         .ok()
@@ -444,7 +495,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
         if !local {
             if let Some(url) = plan.origin {
                 lanes.push(Lane {
-                    source: Source::Origin(RangeOrigin::new(url)?),
+                    source: Source::Origin(Arc::new(RangeOrigin::new(url)?)),
                     locality: Locality::Origin,
                     ms: 10,
                     busy: false,
@@ -484,21 +535,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
         }
     };
     if let Some(d) = &discovery {
-        // A missing acknowledgement also expires automatically. Never delay a
-        // completed foreground job to wait for a remote cleanup operation.
-        let _ = timeout(Duration::from_millis(150), async {
-            if let Some(addr) = announced {
-                let _ = d.tracker.announce(block, d.endpoint.id(), addr, 0).await;
-            }
-            let offset = lanes.len().saturating_sub(leases.len());
-            for (lease, lane) in leases.iter().zip(lanes.iter().skip(offset)) {
-                let _ = d
-                    .tracker
-                    .complete(lease, lane.bytes, report.restore_ms as u64)
-                    .await;
-            }
-        })
-        .await;
+        d.release(block, announced, &leases, &lanes, &report).await;
     }
     result?;
     Ok(report)
