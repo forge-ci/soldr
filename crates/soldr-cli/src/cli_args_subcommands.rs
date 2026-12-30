@@ -616,8 +616,8 @@ pub(crate) struct CachePeerArgs {
 pub(crate) enum CachePeerSubcommand {
     /// Restore verified pieces from a private supervisor plan and a pinned block.
     Swarm {
-        #[arg(long)]
-        plan: std::path::PathBuf,
+        #[arg(long, value_parser = |s: &str| crate::core::NormalizedPath::try_new(s).map_err(|e| e.to_string()))]
+        plan: crate::core::NormalizedPath,
         #[arg(long)]
         block_id: String,
     },

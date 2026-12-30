@@ -1,10 +1,11 @@
 //! Explicit, fail-open peer acceleration for a *locally pinned* DAG manifest.
 //! Network peers can supply bytes only. They never choose the block, trust
 //! tier, fallback URL, destination, or network allowlist.
+use crate::core::NormalizedPath;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,8 +60,8 @@ impl Locality {
 struct Plan {
     block: CacheBlock,
     origin: Option<String>,
-    output: Option<PathBuf>,
-    token_file: Option<PathBuf>,
+    output: Option<NormalizedPath>,
+    token_file: Option<NormalizedPath>,
     #[serde(default)]
     allowed: BTreeMap<IpAddr, Locality>,
     seed: Option<Seed>,
@@ -127,7 +128,7 @@ fn valid(data: &[u8], piece: &ChunkRef) -> bool {
 }
 
 fn read_verified(store: &ChunkStore, piece: &ChunkRef) -> io::Result<Vec<u8>> {
-    let file = std::fs::File::open(store.chunk_path(&piece.blake3))?;
+    let file = std::fs::File::open(store.normalized_chunk_path(&piece.blake3))?;
     let mut data = Vec::new();
     file.take(piece.wire_len + 1).read_to_end(&mut data)?;
     if !valid(&data, piece) {
@@ -138,8 +139,8 @@ fn read_verified(store: &ChunkStore, piece: &ChunkRef) -> io::Result<Vec<u8>> {
 
 fn commit(store: &ChunkStore, piece: &ChunkRef, data: &[u8]) -> io::Result<()> {
     // Caller verified before staging. Replace a damaged local entry atomically.
-    let path = store.chunk_path(&piece.blake3);
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = store.normalized_chunk_path(&piece.blake3);
+    let dir = path.as_path().parent().ok_or(io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;
     let mut tmp = kernal_api::fs::TemporaryFile::new_in(dir)?;
     tmp.write_all(data)?;
@@ -528,7 +529,7 @@ pub async fn run(store: &DagStore, path: &Path, pin: &str) -> io::Result<Report>
         // A recorded block can be verified directly into the staging file.
         // No discovery, database rewrite or second digest pass on a warm hit.
         if store.get_block(pin).map_err(io::Error::other)?.is_some()
-            && materialize(store.chunks(), block, dest, started, &mut report).is_ok()
+            && materialize(store.chunks(), block, dest.as_path(), started, &mut report).is_ok()
         {
             report.local_pieces = block.manifest.chunks.len();
             report.restore_ms = started.elapsed().as_millis();
@@ -555,7 +556,7 @@ async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Re
         let network = async {
             if let Some(file) = &plan.token_file {
                 if !local || plan.seed.is_some() {
-                    discovery = timeout(PROBE, Discovery::open(file))
+                    discovery = timeout(PROBE, Discovery::open(file.as_path()))
                         .await
                         .ok()
                         .and_then(Result::ok);
@@ -613,7 +614,7 @@ async fn transfer_plan(store: &DagStore, plan: Plan, started: Instant) -> io::Re
             }
             store.put_block(block).map_err(io::Error::other)?;
             if let Some(dest) = &plan.output {
-                materialize(store.chunks(), block, dest, started, &mut report)?;
+                materialize(store.chunks(), block, dest.as_path(), started, &mut report)?;
             }
             Ok::<_, io::Error>(())
         };

@@ -387,7 +387,7 @@ pub(crate) async fn run_cache_peer_command(
     let store = DagStore::open(&store_root).map_err(SoldrError::Other)?;
     match args.command {
         CachePeerSubcommand::Swarm { plan, block_id } => {
-            let report = soldr_cli_remote::swarm::run(&store, &plan, &block_id).await?;
+            let report = soldr_cli_remote::swarm::run(&store, plan.as_path(), &block_id).await?;
             super::print_json(&report)
         }
         CachePeerSubcommand::Serve {

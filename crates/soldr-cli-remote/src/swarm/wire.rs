@@ -66,7 +66,7 @@ impl Seeder {
     pub async fn serve(self) {
         let mut sessions = JoinSet::new();
         let mut used = HashSet::new();
-        let pacing = Arc::new(tokio::sync::Mutex::new(tokio::time::Instant::now()));
+        let pacing = Arc::new(soldr_platform::sync::Mutex::new(tokio::time::Instant::now()));
         loop {
             tokio::select! {
                 _ = sessions.join_next(), if !sessions.is_empty()=>{}
@@ -106,7 +106,7 @@ async fn serve_connection(
     block: &CacheBlock,
     store: ChunkStore,
     mut remaining: u64,
-    pace: Arc<tokio::sync::Mutex<tokio::time::Instant>>,
+    pace: Arc<soldr_platform::sync::Mutex<tokio::time::Instant>>,
     rate: u64,
 ) -> io::Result<()> {
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
@@ -133,7 +133,7 @@ async fn serve_connection(
         remaining = left;
         for frame in data.chunks(64 * 1024) {
             let start = {
-                let mut next = pace.lock().await;
+                let mut next = pace.lock();
                 let start = (*next).max(tokio::time::Instant::now());
                 *next = start + Duration::from_secs_f64(frame.len() as f64 / rate as f64);
                 start
