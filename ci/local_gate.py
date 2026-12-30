@@ -286,6 +286,7 @@ class Check:
     # Diff ratchets compare against the PR base: they run locally and on
     # pull_request events, and are skipped on a push to main (nothing to diff).
     needs_base: bool = False
+    launches_soldr: bool = False
     # Run after every parallel check, alone: `soldr ci-test` saturates every
     # core by itself.
     exclusive: bool = False
@@ -329,6 +330,7 @@ def checks(base: str | None = None) -> list[Check]:
             "Verify PyPI sdist packaging",
             (*script("build_release_sdist.py", "--with", "maturin"), "check"),
             Lane.GUARDS,
+            launches_soldr=True,
         ),
         # Must compare against the MERGE BASE, not the base tip. A branch
         # behind main differs from the tip in files it never touched, so a
@@ -1146,7 +1148,7 @@ def _run_plain(check: Check) -> Result:
             )
     proc = run_captured(
         list(check.argv),
-        scrub_soldr_reentrancy=(check.lane is Lane.PYTHON_TESTS),
+        scrub_soldr_reentrancy=(check.lane is Lane.PYTHON_TESTS or check.launches_soldr),
     )
     return Result(check, proc.returncode, time.monotonic() - start, proc.output)
 

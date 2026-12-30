@@ -487,6 +487,7 @@ def parse_sanitized_pr_selection(
 class PlannedLaneFlagsJson(TypedDict):
     """Typed JSON serialization of `PlannedLaneFlags`."""
 
+    skip_python_job: bool
     run_e2e_bootstrap: bool
     run_linux_gnu_e2e: bool
     run_linux_musl_e2e: bool
@@ -502,6 +503,7 @@ class PlannedLaneFlagsJson(TypedDict):
 class PlannedLaneFlags:
     """Optional per-family planned-lane booleans from `ci-mode.outputs.plan` (#5827)."""
 
+    skip_python_job: bool = False
     run_e2e_bootstrap: bool = False
     run_linux_gnu_e2e: bool = False
     run_linux_musl_e2e: bool = False
@@ -527,6 +529,7 @@ class PlannedLaneFlags:
 
     def to_json_obj(self) -> PlannedLaneFlagsJson:
         payload: PlannedLaneFlagsJson = {
+            "skip_python_job": self.skip_python_job,
             "run_e2e_bootstrap": self.run_e2e_bootstrap,
             "run_linux_gnu_e2e": self.run_linux_gnu_e2e,
             "run_linux_musl_e2e": self.run_linux_musl_e2e,
@@ -543,6 +546,7 @@ class PlannedLaneFlags:
 def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
     """Read optional per-family lane booleans from `outputs.plan` (default False for base.sha compat)."""
     return PlannedLaneFlags(
+        skip_python_job=parse_ci_mode_output_bool(needs, "skip_python_job", default=False),
         run_e2e_bootstrap=parse_ci_mode_output_bool(
             needs, "run_e2e_bootstrap", default=False
         ),
@@ -751,9 +755,9 @@ def evaluate_summary_plan(
     # An attestation-only Python job can report success without running pytest.
     if plan.event is ci_plan.CiEventKind.MERGE_GROUP and parse_ci_mode_output_bool(
         needs, "skip_python_tests", default=False
-    ):
+    ) and "python-tests" in plan.required_jobs:
         failures.append(
-            "merge queue requires all Python tests (skip_python_tests=true)"
+            "merge queue requires Python proof before skipping tests (skip_python_tests=true)"
         )
     failures += ci_full_coverage.coverage_failures(
         ci_full_coverage.JsonDocument(

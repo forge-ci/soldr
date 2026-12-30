@@ -212,6 +212,10 @@ jobs:
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/verified_job_proofs.py
+            .github/scripts/verify_owner_attestation.py
+            ci/python_test_attestation.py
+            ci/rust_attestation.py
             .github/scripts/prefetch_proof_blobs.py
             src/soldr/__init__.py
             src/soldr/_env.py
@@ -235,6 +239,7 @@ jobs:
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/verified_job_proofs.py
             .github/scripts/verify_owner_attestation.py
             ci/python_test_attestation.py
             ci/rust_attestation.py
@@ -401,11 +406,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: PYTHONPATH=.ci-lint python3 -m ci_lint local-gate verify --repo . --trust --github-output
+      - name: Verify queue proofs on the exact merge tree
+        id: queue-proof
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .ci-lint
+        run: python3 .github/scripts/verified_job_proofs.py
       - name: Compute typed CI job plan
         id: plan
         env:
           PLAN_MODE: ${{ steps.mode.outputs.mode }}
-          PLAN_OWNER_VERIFIED: ${{ steps.verify.outputs.verified }}
+          PLAN_OWNER_VERIFIED: ${{ steps.verify.outputs.verified || steps.queue-proof.outputs.verified }}
+          PLAN_TESTS_VERIFIED: ${{ steps.verify.outputs.tests_verified || steps.queue-proof.outputs.tests_verified || 'false' }}
           PLAN_GATE_SKIP_LINT: ${{ steps.gate.outputs.skip_lint || 'false' }}
           PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
           AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
@@ -416,10 +431,14 @@ jobs:
           PLAN_DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
         run: |
           plan_out="$(mktemp)"
+          proof_args=()
+          if [ -f .ci-selector/.github/scripts/verified_job_proofs.py ]; then
+            proof_args=(--tests-verified "$PLAN_TESTS_VERIFIED")
+          fi
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-            python3 .ci-selector/.github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
+            python3 .ci-selector/.github/scripts/ci_plan.py "${proof_args[@]}" --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
           else
-            python3 .github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
+            python3 .github/scripts/ci_plan.py --tests-verified "$PLAN_TESTS_VERIFIED" --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
           fi
           if grep -q '"expected_head_sha"' "$plan_out"; then
             cat "$plan_out" >> "$GITHUB_OUTPUT"

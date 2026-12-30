@@ -468,6 +468,7 @@ class CiPlanInput:
     owner_verdict: AttestationVerdict
     gate_skip_lint: bool
     docs_only: bool
+    tests_verified: bool = False
     rust_changed: bool = True
     ui_changed: bool = True
     cache_invalidation_expected: bool = False
@@ -905,6 +906,7 @@ def compute_required_job_plan(
     event: CiEventKind,
     docs_only: bool,
     skip_lint: bool = False,
+    skip_python_job: bool = False,
     run_build_linux_x64: bool = True,
     owner_unattested: bool = False,
     raw_docs_only: bool | None = None,
@@ -984,8 +986,7 @@ def compute_required_job_plan(
             required |= lint_and_build
         if effective_skip_lint:
             required -= adapter.docs_jobs
-            if event is CiEventKind.PULL_REQUEST:
-                required.discard("python-tests")
+
         if uses_mq_host:
             required.discard(HOST_JOB_SERIAL)
             required.update({HOST_JOB_MQ, "python-tests"})
@@ -998,6 +999,10 @@ def compute_required_job_plan(
             if mode is CiModeKind.FULL:
                 required |= full_required_jobs | {"full-coverage"}
 
+    if effective_skip_lint and skip_python_job and event in (
+        CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP
+    ):
+        required.discard("python-tests")
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
         not uses_mq_host
     )
@@ -1106,7 +1111,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     trusted_writer_pr_attested = (
         (not is_closed) and (not inp.is_external_pr) and pr_attested_skip
     )
-    queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
+    queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and (
+        inp.gate_skip_lint or inp.owner_verdict is AttestationVerdict.VERIFIED
+    )
     # Attested non-full writer PRs (minimal, target-scoped, and ci-test) and
     # attested minimal merge_group runs skip hosted `lint-pool` + `lint`
     # completely once CI mode verifies the receipt. `build-linux-x64` depends
@@ -1122,17 +1129,9 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
             pr_attested_skip or (inp.mode is CiModeKind.MINIMAL and queue_attested_skip)
         )
     )
-    # soldr#5634, #5821: decouple Python test attestation reuse from target
-    # fan-out on trusted writer PRs (minimal, target-scoped, and ci-test) only.
-    # Merge groups, pushes to main, full mode, schedules,
-    # dispatches, external/fork PRs, and unattested PRs ALWAYS run full pytest.
-    # Draft PRs without opt-in labels skip the `python-tests` job altogether.
-    skip_python_tests = draft_skip or (
-        (not is_closed)
-        and (inp.mode is not CiModeKind.FULL)
-        and (not inp.is_external_pr)
-        and pr_attested_skip
-    )
+    # A lint-only receipt cannot replace pytest or the packaging guard.
+    skip_python_job = skip_lint and inp.tests_verified
+    skip_python_tests = draft_skip or skip_python_job
 
     is_path_scoped = _is_path_scoped_event(inp.event)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
@@ -1245,8 +1244,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         skip_python_tests=skip_python_tests,
         # Older base planners have no packaging proof. A missing field must
         # keep the hosted check and its job alive throughout the rollout.
-        skip_sdist=skip_lint,
-        skip_python_job=skip_python_tests and skip_lint,
+        skip_sdist=skip_python_job,
+        skip_python_job=skip_python_job,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,
@@ -1554,6 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
     parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
+    parser.add_argument("--tests-verified", default="false")
     parser.add_argument("--gate-skip-lint", default="false")
     parser.add_argument("--repo-private", default="false")
     parser.add_argument("--docs-only", default="")
@@ -1683,6 +1683,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_private=parse_bool(args.repo_private),
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
+            tests_verified=parse_bool(args.tests_verified),
             docs_only=docs_only,
             rust_changed=rust_changed,
             ui_changed=ui_changed,
