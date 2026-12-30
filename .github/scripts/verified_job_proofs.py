@@ -15,7 +15,7 @@ import re
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Final, TypedDict, cast
 
 for _root in (
     Path(__file__).resolve().parents[2] / "src",
@@ -28,7 +28,17 @@ import soldr._env as _env  # noqa: E402
 from soldr._env import EnvKey  # noqa: E402
 
 _SHA = re.compile(r"[0-9a-f]{40}")
-_SCOPE = "forge-ci/soldr"
+_SCOPE: Final = "forge-ci/soldr"
+_QUEUE_BASE: Final = "main"
+_FULL_LABEL: Final = "ci-full"
+_WRITER_PERMISSIONS: Final = frozenset({"admin", "maintain", "write"})
+_ENFORCE_MODE: Final = "enforce"
+_LINT_JOB: Final = "ci.yml:lint"
+_LOCAL_GATE_SURFACE: Final = "soldr-local-gate"
+_TESTS_SURFACE: Final = "soldr-python-tests"
+_TESTS_DOMAIN: Final = "python_tests"
+_CHECKS_FUNCTION: Final = "checks"
+_LINT_LIST: Final = "lint"
 
 
 @dataclass(frozen=True)
@@ -78,14 +88,14 @@ def _sdist_guard(source: str) -> bool:
         mode="eval",
     ).body
     for fn in ast.parse(source).body:
-        if not isinstance(fn, ast.FunctionDef) or fn.name != "checks":
+        if not isinstance(fn, ast.FunctionDef) or fn.name != _CHECKS_FUNCTION:
             continue
         for stmt in fn.body:
             if (
                 isinstance(stmt, ast.Assign)
                 and isinstance(stmt.value, ast.List)
                 and any(
-                    isinstance(target, ast.Name) and target.id == "lint"
+                    isinstance(target, ast.Name) and target.id == _LINT_LIST
                     for target in stmt.targets
                 )
             ):
@@ -114,7 +124,7 @@ def _coverage(repo: Path, base: str, head: str, *, queue: bool) -> Coverage:
     if not policy or not policy.definition or not policy.definition.proof_policy:
         return Coverage()
     skips: tuple[str, ...] = policy.trust.skip
-    if policy.trust.mode != "enforce" or "ci.yml:lint" not in skips:
+    if policy.trust.mode != _ENFORCE_MODE or _LINT_JOB not in skips:
         return Coverage()
     if queue and trust.audit_sampled(head, policy.trust.audit_rate):
         return Coverage()
@@ -131,13 +141,13 @@ def _coverage(repo: Path, base: str, head: str, *, queue: bool) -> Coverage:
         return Coverage()
     valid = [s for s in proofs.statuses if s.state is v3.ProofState.VALID]
     lint = any(
-        s.surface == "soldr-local-gate"
+        s.surface == _LOCAL_GATE_SURFACE
         and {"repo_all", "rust_workspace", "python_static"}.issubset(s.domains)
         for s in valid
     )
     tests = lint and any(
-        s.surface == "soldr-python-tests"
-        and "python_tests" in cast(tuple[str, ...], s.domains)
+        s.surface == _TESTS_SURFACE
+        and _TESTS_DOMAIN in cast(tuple[str, ...], s.domains)
         for s in valid
     )
     if tests:
@@ -163,7 +173,7 @@ def _queue_writer(repo: Path, base: str, head: str) -> str | None:
     ):
         return None
     ref = queue.parse_queue_ref(event.head_ref)
-    if not ref or ref.base != "main" or ref.base_sha != base:
+    if not ref or ref.base != _QUEUE_BASE or ref.base_sha != base:
         return None
     if _git(repo, "merge-base", base, "refs/remotes/origin/main") != base:
         return None
@@ -181,9 +191,9 @@ def _queue_writer(repo: Path, base: str, head: str) -> str | None:
         pull["base"]["ref"] != ref.base
         or pull["head"]["repo"]["full_name"] != _SCOPE
         or not _SHA.fullmatch(pr_head)
-        or any(label["name"] == "ci-full" for label in pull["labels"])
+        or any(label["name"] == _FULL_LABEL for label in pull["labels"])
         or mode.lookup_author_permission(current, _SCOPE, token)
-        not in {"admin", "maintain", "write"}
+        not in _WRITER_PERMISSIONS
     ):
         return None
     parents = _git(repo, "show", "-s", "--format=%P", head).split()
