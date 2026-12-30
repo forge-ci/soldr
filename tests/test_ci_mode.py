@@ -1070,5 +1070,8 @@ def test_ci_job_conditions_read_at_most_one_planner_decision() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     for name, job in jobs.items():
         condition = str(job.get("if", ""))
-        assert condition.count("fromJSON(needs.ci-mode.outputs.plan)") <= 1, name
+        # Count across all producers, even when each plan is read only once.
+        assert (
+            len(re.findall(r"fromJSON\(needs\.[\w-]+\.outputs\.plan\b", condition)) <= 1
+        ), name
         assert "needs.ci-mode.outputs.skip_lint" not in condition, name

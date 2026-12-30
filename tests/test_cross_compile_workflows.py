@@ -508,21 +508,34 @@ def test_archived_source_tests_use_only_runtime_workspace_resolution() -> None:
     )
 
 
-def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
+def test_platform_e2e_requires_successful_policy_and_single_ci_plan_gate() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     policy = _job_block(ci, "windows-e2e-policy", "e2e-cross-bootstrap-soldr")
-    x64_build = _job_block(ci, "e2e-windows-x64-build", "e2e-windows-x64")
-    arm64_build = _job_block(ci, "e2e-windows-arm64-build", "e2e-windows-arm64")
 
     assert "windows_e2e_policy.py" in policy
     assert "fetch-depth: 0" in policy
     assert "plan: ${{ steps.policy.outputs.plan }}" in policy
-    for block in [x64_build, arm64_build]:
-        assert "windows-e2e-policy" in block
-        assert (
-            "fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e" in block
-        )
-        assert "fast-build" not in block
+    jobs = yaml.safe_load(ci)["jobs"]
+    groups = {
+        "run_linux_gnu_e2e": ("linux-arm64-build", "linux-arm64"),
+        "run_linux_musl_e2e": (
+            "linux-x64-musl-build",
+            "linux-x64-musl",
+            "linux-arm64-musl-build",
+            "linux-arm64-musl",
+        ),
+        "run_macos_e2e": ("macos-x64-build",),
+        "run_windows_msvc_e2e": ("windows-x64-build", "windows-arm64-build"),
+        "run_windows_gnu_e2e": ("windows-x64-gnu-build",),
+    }
+    for field, targets in groups.items():
+        for target in targets:
+            job = jobs[f"e2e-{target}"]
+            assert "windows-e2e-policy" in job["needs"]
+            assert (
+                job["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan)." + field + " }}"
+            )
+    assert "needs.windows-e2e-policy.outputs.plan" not in ci
 
     windows_section = ci[ci.index("# ---------- Windows x64") :]
     assert "github.event.pull_request.labels" not in windows_section
@@ -540,10 +553,6 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
     # 2. The broader gate still protects macOS x64 in full mode. ARM64 is
     #    explicitly requested by ci-test as well, so it bypasses path policy.
     assert "# ci-plan: .github/scripts/windows_e2e_policy.py::WindowsE2ePlan" in ci
-    assert (
-        "fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e"
-        in _job_block(ci, "e2e-macos-x64-build")
-    )
     assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e" in _job_block(
         ci, "e2e-macos-arm64-build"
     )

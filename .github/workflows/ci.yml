@@ -1051,8 +1051,8 @@ jobs:
       binary_name: soldr
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
-  # Keep the platform policy output for the target fan-out; full mode passes
-  # --full to force both outputs true, while target-scoped PRs run path policy.
+  # The CI plan selects each target once. This prerequisite fails if the
+  # nightly or release policy cannot confirm full platform coverage.
   # ci-plan: .github/scripts/windows_e2e_policy.py::WindowsE2ePlan
   windows-e2e-policy:
     name: Windows E2E policy
@@ -1286,7 +1286,7 @@ jobs:
   e2e-linux-arm64-build:
     name: cross-build aarch64-unknown-linux-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1304,7 +1304,7 @@ jobs:
   e2e-linux-arm64:
     name: target-run aarch64-unknown-linux-gnu
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_gnu_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1330,7 +1330,7 @@ jobs:
   e2e-linux-x64-musl-build:
     name: cross-build x86_64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1348,7 +1348,7 @@ jobs:
   e2e-linux-x64-musl:
     name: target-run x86_64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1374,7 +1374,7 @@ jobs:
   e2e-linux-arm64-musl-build:
     name: cross-build aarch64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1392,7 +1392,7 @@ jobs:
   e2e-linux-arm64-musl:
     name: target-run aarch64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_linux_musl_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1412,7 +1412,7 @@ jobs:
   e2e-macos-x64-build:
     name: cross-build x86_64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1493,7 +1493,7 @@ jobs:
   e2e-windows-x64-build:
     name: cross-build x86_64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_msvc_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_msvc_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1539,7 +1539,7 @@ jobs:
   e2e-windows-x64-gnu-build:
     name: cross-build x86_64-pc-windows-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_gnu_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_gnu_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1585,7 +1585,7 @@ jobs:
   e2e-windows-arm64-build:
     name: cross-build aarch64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_msvc_e2e && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_windows_msvc_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read

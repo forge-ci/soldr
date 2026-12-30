@@ -77,6 +77,13 @@ class WindowsE2ePlan:
     run_platform_e2e: bool
     summary: str
 
+    def require_full_coverage(self) -> None:
+        """Fail this prerequisite before any dependent platform job can start."""
+        if not (self.run_windows_e2e and self.run_platform_e2e):
+            raise ValueError(
+                "Nightly or release validation requires all platform targets"
+            )
+
     def to_plan_json(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"), ensure_ascii=True)
 
@@ -205,6 +212,8 @@ def main() -> int:
         run_platform_e2e=decision.run,
         summary=decision.explanation,
     )
+    if args.full or not _is_pull_request_event(args.event_name):
+        plan.require_full_coverage()
     with Path(args.github_output).open("a", encoding="utf-8") as output:
         output.write(f"plan={plan.to_plan_json()}\n")
         output.write(f"reason={plan.summary}\n")

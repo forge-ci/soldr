@@ -188,21 +188,14 @@ def build_contract() -> CiWorkflowContract:
     is_pull_request = CI_PLAN.field(lambda p: p.is_pull_request)
     expected_head_sha = CI_PLAN.field(lambda p: p.expected_head_sha)
     trusted_script_ref = CI_PLAN.field(lambda p: p.trusted_script_ref)
-    run_platform_e2e = WIN_E2E_PLAN.field(lambda p: p.run_platform_e2e)
-    run_windows_e2e = WIN_E2E_PLAN.field(lambda p: p.run_windows_e2e)
-
     test_tier_gate = when_plan(run_test_tier)
     bootstrap_gate = when_plan(run_e2e_bootstrap)
     windows_policy_gate = when_plan(run_e2e_bootstrap)
-    linux_gnu_floor_gate = when_plan(run_linux_gnu_e2e)
-    linux_gnu_platform_gate = when_plan(and_expr(run_linux_gnu_e2e, run_platform_e2e))
-    linux_musl_platform_gate = when_plan(and_expr(run_linux_musl_e2e, run_platform_e2e))
-    macos_x64_build_gate = when_plan(and_expr(run_macos_e2e, run_platform_e2e))
-    macos_arm64_build_gate = when_plan(run_macos_e2e)
-    windows_msvc_build_gate = when_plan(and_expr(run_windows_msvc_e2e, run_windows_e2e))
-    windows_msvc_run_gate = when_plan(run_windows_msvc_e2e)
-    windows_gnu_build_gate = when_plan(and_expr(run_windows_gnu_e2e, run_windows_e2e))
-    windows_gnu_run_gate = when_plan(run_windows_gnu_e2e)
+    linux_gnu_gate = when_plan(run_linux_gnu_e2e)
+    linux_musl_platform_gate = when_plan(run_linux_musl_e2e)
+    macos_build_gate = when_plan(run_macos_e2e)
+    windows_msvc_gate = when_plan(run_windows_msvc_e2e)
+    windows_gnu_gate = when_plan(run_windows_gnu_e2e)
     wheel_policy_gate = when_plan(run_wheel_cross)
     pep517_gate = when_plan(run_pep517_smoke)
     smoke_gates_gate = when_plan(run_smoke_gates)
@@ -257,14 +250,12 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.E2E_CROSS_BOOTSTRAP_SOLDR), bootstrap_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), linux_gnu_floor_gate
+                ci_job_wire(CiJobId.E2E_LINUX_X64_GNU_BUILD), linux_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), linux_gnu_platform_gate
+                ci_job_wire(CiJobId.E2E_LINUX_ARM64_BUILD), linux_gnu_gate
             ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_LINUX_ARM64), linux_gnu_platform_gate
-            ),
+            JobGateExpectation(ci_job_wire(CiJobId.E2E_LINUX_ARM64), linux_gnu_gate),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_LINUX_X64_MUSL_BUILD), linux_musl_platform_gate
             ),
@@ -279,36 +270,34 @@ def build_contract() -> CiWorkflowContract:
                 ci_job_wire(CiJobId.E2E_LINUX_ARM64_MUSL), linux_musl_platform_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), macos_x64_build_gate
+                ci_job_wire(CiJobId.E2E_MACOS_X64_BUILD), macos_build_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_X64),
                 when_plan(and_expr(run_macos_e2e, MACOS_X64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), macos_arm64_build_gate
+                ci_job_wire(CiJobId.E2E_MACOS_ARM64_BUILD), macos_build_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.E2E_MACOS_ARM64),
                 when_plan(and_expr(run_macos_e2e, MACOS_ARM64_BUILD_OK)),
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_msvc_build_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_BUILD), windows_msvc_gate
+            ),
+            JobGateExpectation(ci_job_wire(CiJobId.E2E_WINDOWS_X64), windows_msvc_gate),
+            JobGateExpectation(
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64), windows_msvc_run_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), windows_gnu_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU_BUILD), windows_gnu_build_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_msvc_gate
             ),
             JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_X64_GNU), windows_gnu_run_gate
-            ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64_BUILD), windows_msvc_build_gate
-            ),
-            JobGateExpectation(
-                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), windows_msvc_run_gate
+                ci_job_wire(CiJobId.E2E_WINDOWS_ARM64), windows_msvc_gate
             ),
             JobGateExpectation(
                 ci_job_wire(CiJobId.WHEEL_CROSS_POLICY), wheel_policy_gate
