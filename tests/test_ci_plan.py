@@ -43,7 +43,9 @@ def _inp(
         ref=ref,
         repo_private=repo_private,
         owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
-        tests_verified=(owner_verified == "true" if tests_verified is None else tests_verified),
+        tests_verified=(
+            owner_verified == "true" if tests_verified is None else tests_verified
+        ),
         gate_skip_lint=gate_skip_lint,
         docs_only=docs_only,
         rust_changed=rust_changed,
@@ -1270,6 +1272,35 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
     assert mg_plan["rust_lint_scope"] == "host_only"
     assert mg_plan["expected_head_sha"] == head_sha
     assert mg_plan["trusted_script_ref"] == head_sha
+
+    # ci_mode.py emits "unknown" outside PR events. Only the verified queue
+    # receipt determines writer trust on a merge group.
+    monkeypatch.setenv("AUTHOR_PERMISSION", "unknown")
+    proof_out = tmp_path / "queue-proof.out"
+    assert (
+        PLAN.main(
+            [
+                "--mode",
+                "minimal",
+                "--event-name",
+                "merge_group",
+                "--event-path",
+                str(mg_event),
+                "--github-sha",
+                head_sha,
+                "--owner-verified",
+                "true",
+                "--tests-verified",
+                "true",
+                "--github-output",
+                str(proof_out),
+            ]
+        )
+        == 0
+    )
+    verified = json.loads(proof_out.read_text(encoding="utf-8").split("=", 1)[1])
+    assert verified["skip_lint"] and verified["skip_python_job"]
+    assert not verified["run_lint"] and verified["run_build_linux_x64_mq"]
 
     # 4. workflow_dispatch with CANDIDATE_SHA -> expected_head_sha=cand_sha, full_cross
     wd_out = tmp_path / "wd.out"

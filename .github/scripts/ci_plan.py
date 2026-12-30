@@ -1000,8 +1000,10 @@ def compute_required_job_plan(
             if mode is CiModeKind.FULL:
                 required |= full_required_jobs | {"full-coverage"}
 
-    if effective_skip_lint and skip_python_job and event in (
-        CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP
+    if (
+        effective_skip_lint
+        and skip_python_job
+        and event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
     ):
         required.discard("python-tests")
     run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
@@ -1660,8 +1662,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK, env)
     author_perm = _resolve_env(env, EnvKey.AUTHOR_PERMISSION).lower()
-    is_external_pr = is_fork or (
-        bool(author_perm) and author_perm not in {"admin", "maintain", "write"}
+    is_external_pr = event_kind is CiEventKind.PULL_REQUEST and (
+        is_fork
+        or (bool(author_perm) and author_perm not in {"admin", "maintain", "write"})
     )
     is_draft_pr = parse_bool(args.draft) if args.draft.strip() else meta.is_draft_pr
     expected_head_sha = resolve_expected_head_sha(

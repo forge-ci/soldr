@@ -204,6 +204,7 @@ class ExpectedBuildResult(Enum):
 
 _HOST_JOB_SERIAL = "build-linux-x64"
 _HOST_JOB_MQ = "build-linux-x64-mq"
+_PYTHON_JOB = "python-tests"
 
 
 # stringly: edge
@@ -546,7 +547,9 @@ class PlannedLaneFlags:
 def parse_planned_lanes(needs: JsonDocument) -> PlannedLaneFlags:
     """Read optional per-family lane booleans from `outputs.plan` (default False for base.sha compat)."""
     return PlannedLaneFlags(
-        skip_python_job=parse_ci_mode_output_bool(needs, "skip_python_job", default=False),
+        skip_python_job=parse_ci_mode_output_bool(
+            needs, "skip_python_job", default=False
+        ),
         run_e2e_bootstrap=parse_ci_mode_output_bool(
             needs, "run_e2e_bootstrap", default=False
         ),
@@ -753,9 +756,11 @@ def evaluate_summary_plan(
         skip_lint=requested_skip_lint,
     )
     # An attestation-only Python job can report success without running pytest.
-    if plan.event is ci_plan.CiEventKind.MERGE_GROUP and parse_ci_mode_output_bool(
-        needs, "skip_python_tests", default=False
-    ) and "python-tests" in plan.required_jobs:
+    if (
+        plan.event is ci_plan.CiEventKind.MERGE_GROUP
+        and parse_ci_mode_output_bool(needs, "skip_python_tests", default=False)
+        and _PYTHON_JOB in plan.required_jobs
+    ):
         failures.append(
             "merge queue requires Python proof before skipping tests (skip_python_tests=true)"
         )

@@ -1148,7 +1148,9 @@ def _run_plain(check: Check) -> Result:
             )
     proc = run_captured(
         list(check.argv),
-        scrub_soldr_reentrancy=(check.lane is Lane.PYTHON_TESTS or check.launches_soldr),
+        scrub_soldr_reentrancy=(
+            check.lane is Lane.PYTHON_TESTS or check.launches_soldr
+        ),
     )
     return Result(check, proc.returncode, time.monotonic() - start, proc.output)
 
