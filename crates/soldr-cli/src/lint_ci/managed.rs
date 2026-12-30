@@ -67,7 +67,7 @@ fn assignment(key: &str, value: &str) -> Option<Override> {
         }
         Some(
             EnvKey::SoldrCacheEnabled | EnvKey::SoldrNativeCache | EnvKey::SoldrBuildCacheMode,
-        ) if is_off_value(value) => Some(Override::Cache),
+        ) if cache_off(value) => Some(Override::Cache),
         Some(EnvKey::RustcWrapper | EnvKey::RustcWorkspaceWrapper | EnvKey::SoldrRustcWrapper) => {
             wrapper(value)
         }
@@ -76,7 +76,7 @@ fn assignment(key: &str, value: &str) -> Option<Override> {
         }
         _ => match key {
             "RUST_TEST_THREADS" if value == "1" => Some(Override::Serial),
-            "native-cache" if is_off_value(value) => Some(Override::Cache),
+            "native-cache" if cache_off(value) => Some(Override::Cache),
             "CARGO_BUILD_RUSTC_WRAPPER" | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER" => wrapper(value),
             "RUSTFLAGS" => frontend(value).then_some(Override::Frontend),
             _ if key.starts_with("CARGO_") && key.ends_with("_RUSTFLAGS") => {
@@ -85,6 +85,87 @@ fn assignment(key: &str, value: &str) -> Option<Override> {
             _ => None,
         },
     }
+}
+
+// Recognize the result arms of an Actions conditional, excluding comparisons.
+fn cache_off(value: &str) -> bool {
+    is_off_value(value)
+        || (value.contains("${{")
+            && value.split("||").any(|arm| {
+                let result = arm
+                    .rsplit("&&")
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|c: char| c.is_whitespace() || "(){}$'\"".contains(c));
+                is_off_value(result)
+            }))
+}
+
+fn github_printf(args: &[&str]) -> Option<Override> {
+    let (format, values) = args.split_first()?;
+    let mut values = values.iter().take_while(|v| !v.starts_with('>'));
+    let mut chunks = format.split("%s");
+    let mut rendered = chunks.next()?.to_owned();
+    for chunk in chunks {
+        rendered.push_str(values.next()?);
+        rendered.push_str(chunk);
+    }
+    rendered
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            assignment(key, value)
+        })
+}
+
+fn test_scope(args: &[&str]) -> bool {
+    let Some(mut at) = args.iter().position(|s| matches!(*s, "nextest" | "test")) else {
+        return false;
+    };
+    at += 1;
+    if args.get(at) == Some(&"run") {
+        at += 1;
+    }
+    while let Some(&word) = args.get(at) {
+        at += 1;
+        let (key, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(k, v)| (k, Some(v)));
+        if matches!(
+            key,
+            "--test" | "--bin" | "-E" | "--filterset" | "--filter-expr"
+        ) {
+            let value = inline.or_else(|| args.get(at).copied()).unwrap_or_default();
+            if !matches!(value.trim(), "" | "all()" | "*" | "/*/") {
+                return true;
+            }
+            at += usize::from(inline.is_none());
+        } else if matches!(
+            key,
+            "--" | "--exact"
+                | "--no-capture"
+                | "--nocapture"
+                | "--release"
+                | "--workspace"
+                | "--locked"
+                | "--all-targets"
+                | "--all-features"
+                | "--lib"
+                | "--tests"
+                | "-q"
+                | "-v"
+        ) {
+            continue;
+        } else if key.starts_with('-') {
+            // Option arguments such as a profile or package name aren't test filters.
+            at += usize::from(inline.is_none() && !word.starts_with("-j1"));
+        } else if !word.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 fn command(args: &[&str]) -> Option<Override> {
@@ -103,11 +184,19 @@ fn command(args: &[&str]) -> Option<Override> {
     {
         return shell(args.get(2)?);
     }
+    if head == "printf" {
+        return github_printf(&args[1..]);
+    }
+    if head.eq_ignore_ascii_case("ENV") && args.len() >= 3 && !args[1].contains('=') {
+        if let Some(hit) = assignment(args[1], args[2]) {
+            return Some(hit);
+        }
+    }
     let mut compiler = false;
     let mut nextest = false;
     let mut cargo_run = false;
     let mut serial = false;
-    let mut scoped = false;
+
     for (i, &arg) in args.iter().enumerate() {
         let next = args.get(i + 1).copied().unwrap_or_default();
         let env = arg
@@ -136,7 +225,7 @@ fn command(args: &[&str]) -> Option<Override> {
         }
         nextest |= arg == "nextest";
         let (key, value) = arg.split_once('=').unwrap_or((arg, next));
-        if key == "--jobs" {
+        if key == "--jobs" || (nextest && key == "--build-jobs") {
             return Some(Override::Jobs);
         }
         if let Some(width) = arg.strip_prefix("-j") {
@@ -156,6 +245,13 @@ fn command(args: &[&str]) -> Option<Override> {
         {
             return Some(Override::Cache);
         }
+        if key == "--config" && value.contains('=') {
+            let mut found = None;
+            config(value, &mut |_, hit| found = Some(hit));
+            if found.is_some() {
+                return found;
+            }
+        }
         if key == "--config"
             && value
                 .split_once('=')
@@ -167,10 +263,9 @@ fn command(args: &[&str]) -> Option<Override> {
             return Some(Override::Frontend);
         }
         serial |= key == "--test-threads" && value == "1";
-        scoped |= matches!(key, "--exact" | "--test" | "--bin")
-            || (matches!(key, "-E" | "--filter-expr") && !value.is_empty() && value != "all()");
+        serial |= nextest && matches!(key, "--nocapture" | "--no-capture");
     }
-    (serial && !scoped).then_some(Override::Serial)
+    (serial && !test_scope(args)).then_some(Override::Serial)
 }
 
 fn shell(text: &str) -> Option<Override> {
@@ -253,6 +348,90 @@ fn config(source: &str, report: &mut impl FnMut(u32, Override)) {
     }
 }
 
+// Keep the declaration's location for suppressions. Only argv used as a command
+// or appended to a compiler command is actionable.
+fn shell_arrays(file: &ScannedFile, report: &mut impl FnMut(u32, Override)) {
+    let mut arrays = std::collections::BTreeMap::new();
+    let mut lines = file.lines.iter();
+    while let Some(line) = lines.next() {
+        if line.is_comment || !line.is_command {
+            continue;
+        }
+        let text = line
+            .original
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("run:")
+            .trim();
+        if let Some((lhs, rest)) = text.split_once("=(") {
+            let name = lhs.split_whitespace().next_back().unwrap_or_default();
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut body = rest.to_owned();
+            while !body.trim_end().ends_with(')') {
+                let Some(next) = lines.next() else {
+                    break;
+                };
+                body.push(' ');
+                body.push_str(&next.original);
+            }
+            if let Some(argv) = body.trim_end().strip_suffix(')') {
+                arrays.insert(name, (line.line, argv.to_owned()));
+            }
+        } else if text.contains("[@]}") {
+            let mut expanded = text.to_owned();
+            let mut location = None;
+            for (name, (start, value)) in &arrays {
+                let reference = format!("${{{name}[@]}}");
+                if expanded.contains(&reference) {
+                    expanded = expanded
+                        .replace(&format!("\"{reference}\""), value)
+                        .replace(&reference, value);
+                    location = Some(*start);
+                }
+            }
+            if let Some(start) = location {
+                if let Some(hit) = shell(&expanded) {
+                    report(start, hit);
+                }
+            }
+        }
+    }
+}
+
+fn launcher(item: &toml_edit::Item, source: &str, report: &mut impl FnMut(u32, Override)) {
+    if let Some(table) = item.as_table_like() {
+        for (key, value) in table.iter() {
+            let line = 1 + source[..value.span().map_or(0, |s| s.start)]
+                .matches('\n')
+                .count() as u32;
+            if matches!(key, "cmd" | "command" | "run") {
+                if let Some(script) = value.as_str() {
+                    for part in script.replace("\\\n", " ").lines() {
+                        if let Some(hit) = shell(part) {
+                            report(line, hit);
+                        }
+                    }
+                } else if let Some(argv) = value.as_array() {
+                    let args: Vec<_> = argv.iter().filter_map(toml_edit::Value::as_str).collect();
+                    if let Some(hit) = command(&args) {
+                        report(line, hit);
+                    }
+                }
+            } else if let Some(hit) = assignment(key, &value.to_string()) {
+                report(line, hit);
+            } else {
+                launcher(value, source, report);
+            }
+        }
+    } else if let Some(tables) = item.as_array_of_tables() {
+        for table in tables {
+            launcher(&toml_edit::Item::Table(table.clone()), source, report);
+        }
+    }
+}
+
 impl CiRule for ManagedDefaults {
     fn id(&self) -> &'static str {
         "managed-build-defaults"
@@ -274,7 +453,13 @@ impl CiRule for ManagedDefaults {
                 })
             };
             if let Some(source) = &file.config_source {
-                config(source, &mut report);
+                if matches!(file.rel_path.as_str(), "bosn.toml" | "local-gate.toml") {
+                    if let Ok(doc) = toml_edit::Document::parse(source.as_str()) {
+                        launcher(doc.as_item(), source, &mut report);
+                    }
+                } else {
+                    config(source, &mut report);
+                }
                 continue;
             }
             for write in &file.writes {
@@ -283,6 +468,9 @@ impl CiRule for ManagedDefaults {
                 }
             }
             let yaml = file.rel_path.ends_with(".yml") || file.rel_path.ends_with(".yaml");
+            if !file.python {
+                shell_arrays(file, &mut report);
+            }
             let mut mapping = None;
             for line in &file.lines {
                 if file.python || line.is_comment || line.original.trim().is_empty() {
@@ -308,14 +496,6 @@ impl CiRule for ManagedDefaults {
                     } else {
                         None
                     }
-                } else if file.rel_path.ends_with(".toml") {
-                    text.split_once('=')
-                        .and_then(|(key, value)| match key.trim() {
-                            "cmd" | "command" | "run" => {
-                                shell(value.trim().trim_matches(['\'', '"']))
-                            }
-                            _ => assignment(key, value),
-                        })
                 } else {
                     shell(text)
                 };

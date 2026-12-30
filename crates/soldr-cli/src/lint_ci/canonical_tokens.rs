@@ -80,6 +80,9 @@ pub(super) fn words(text: &str) -> Vec<Word> {
                 }
                 if inner == '\\' && ch == '"' {
                     if let Some(escaped) = chars.next() {
+                        if matches!(escaped, 'n' | 'r') {
+                            value.push('\\');
+                        }
                         value.push(escaped);
                     }
                 } else {
