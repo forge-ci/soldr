@@ -54,7 +54,7 @@ from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TARGET = "x86_64-pc-windows-gnu"
-TOOLCHAIN = "1.100.1"
+TOOLCHAIN = "nightly-2026-11-13"
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 
 

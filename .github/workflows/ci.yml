@@ -823,7 +823,7 @@ jobs:
         if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
         with:
           job-status: ${{ job.status }}
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           prebuild-deps: none
           cache: false
           cook-delta: false
@@ -906,7 +906,7 @@ jobs:
       - uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           ci-tests: true
           prebuild-deps: none
           cook-delta: false
@@ -976,7 +976,7 @@ jobs:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           # soldr#2451: `cache: false` does not gate setup-soldr's soldr-mini /
           # solo-toolchain / build-cache layers, so these lanes still restored a
           # cached soldr 0.8.29 + buildcache-v2. This repo IS soldr — no self-
@@ -1173,7 +1173,7 @@ jobs:
         uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           cook-delta: false
           cache: false
           build-cache: false
@@ -1789,8 +1789,8 @@ jobs:
           set -euo pipefail
           driver="$RUNNER_TEMP/soldr-bin/soldr"
           chmod +x "$driver"
-          "$driver" rustup toolchain install 1.100.1 --profile minimal --no-self-update
-          "$driver" rustup target add "${{ matrix.target }}" --toolchain 1.100.1
+          "$driver" rustup toolchain install nightly-2026-11-13 --profile minimal --no-self-update
+          "$driver" rustup target add "${{ matrix.target }}" --toolchain nightly-2026-11-13
 
       # zackees/ci.yml#209 (CACHE-025) retired the Swatinem/rust-cache step
       # that used to restore `wheel-cross-<target>-release-v1` here. Unlike
@@ -1949,7 +1949,7 @@ jobs:
         uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           cook-delta: false
           cache: false
           build-cache: false

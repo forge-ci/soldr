@@ -109,7 +109,7 @@ jobs:
         uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
-          toolchain: 1.100.1
+          toolchain: nightly-2026-11-13
           cook-delta: false
           cache: false
           build-cache: false

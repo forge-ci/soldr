@@ -41,7 +41,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-DEFAULT_RUST_TOOLCHAIN = "1.100.1"
+DEFAULT_RUST_TOOLCHAIN = "nightly-2026-11-13"
 OUTER_SOLDR_ENV = (
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",

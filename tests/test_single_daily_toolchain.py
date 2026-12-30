@@ -1,4 +1,4 @@
-"""Guard Soldr's stable build and release pins and the separate Dylint nightly (#4957)."""
+"""Guard the shared nightly for Soldr builds, releases, Clippy and Dylint (#5935)."""
 
 from __future__ import annotations
 
@@ -75,9 +75,8 @@ def script_pins() -> list[ScriptPin]:
     return found
 
 
-def test_stable_and_lint_toolchains_have_published_forge_plugins():
-    assert root_pin() == "1.100.1"
-    assert lint_library_pin() == "nightly-2026-11-13"
+def test_build_and_lint_use_the_same_published_nightly():
+    assert root_pin() == lint_library_pin() == "nightly-2026-11-13"
     assert DATED_NIGHTLY.fullmatch(lint_library_pin())
 
 
