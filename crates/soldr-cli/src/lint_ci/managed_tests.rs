@@ -155,130 +155,132 @@ fn managed_defaults_5939() {
     assert!(missed.is_empty(), "missed {missed:?}");
 }
 
+const FOLLOWUP_CASES: &[(&str, &str, bool)] = &[
+    ("ci.sh", "soldr cargo nextest run --build-jobs \"$N\"", true),
+    (
+        "ci.sh",
+        "soldr cargo nextest run --build-jobs=1 -E 'test(x)'",
+        true,
+    ),
+    ("ci.sh", "soldr cargo nextest run --no-capture", true),
+    ("ci.sh", "soldr cargo nextest run -- --nocapture", true),
+    (
+        "ci.sh",
+        "soldr cargo nextest run --filterset 'all()' --test-threads=1",
+        true,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo nextest run --profile ci --test-threads=1",
+        true,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo nextest run --filterset 'test(shared)' --test-threads=1",
+        false,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo nextest run shared --no-capture",
+        false,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo nextest run --test-threads 1 shared",
+        false,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo test shared -- --test-threads=1",
+        false,
+    ),
+    ("ci.sh", "soldr cargo test -- --nocapture", false),
+    (
+        "ci.sh",
+        "soldr cargo build --config 'build.rustflags=[\"-Zthreads=1\"]'",
+        true,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo build --config 'build.rustc-wrapper=\"\"'",
+        true,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo build --config \"build.jobs=$N\"",
+        true,
+    ),
+    (
+        "ci.sh",
+        "soldr cargo build --config 'build.jobs_hint=1'",
+        false,
+    ),
+    (
+        "ci.sh",
+        "printf 'SOLDR_NATIVE_CACHE=0\\n' >> \"$GITHUB_ENV\"",
+        true,
+    ),
+    (
+        "ci.sh",
+        "printf \"RUST_TEST_THREADS=1\\n\" >> \"$GITHUB_ENV\"",
+        true,
+    ),
+    (
+        "ci.sh",
+        "printf 'SOLDR_NATIVE_CACHE=%s\\n' 0 >> \"$GITHUB_ENV\"",
+        true,
+    ),
+    ("ci.sh", "printf 'SOLDR_NATIVE_CACHE=0\\n'", false),
+    ("Dockerfile", "ENV CARGO_BUILD_JOBS 1", true),
+    ("Dockerfile", "ENV SOLDR_NATIVE_CACHE 0", true),
+    (
+        "ci.yml",
+        "env:\n  SOLDR_NATIVE_CACHE: ${{ matrix.apple && '0' || '1' }}",
+        true,
+    ),
+    (
+        "ci.yml",
+        "env:\n  SOLDR_NATIVE_CACHE: ${{ matrix.apple == '0' && '1' || 'true' }}",
+        false,
+    ),
+    (
+        "ci.sh",
+        "cmd=(\n soldr build\n --jobs 1\n --no-cache\n)\n\"${cmd[@]}\"",
+        true,
+    ),
+    (
+        "ci.sh",
+        "cmd=(\n soldr build\n --jobs 1\n)\necho \"${cmd[@]}\"",
+        false,
+    ),
+    (
+        "bosn.toml",
+        "[linux]\ncmd = \"\"\"\nsoldr build --jobs 1\n\"\"\"",
+        true,
+    ),
+    ("ci.py", "print({'SOLDR_JOBS':'parallelism'})", false),
+    ("ci.py", "metadata = {'SOLDR_JOBS':'1'}", false),
+    (
+        "ci.py",
+        "config: dict[str,str] = {'SOLDR_JOBS':'1'}\nsubprocess.run(cmd,env=config)",
+        true,
+    ),
+    (
+        "ci.py",
+        "env: dict[str,str] = {'SOLDR_NATIVE_CACHE':'0'}",
+        true,
+    ),
+    (
+        "ci.py",
+        "subprocess.run(cmd,env=dict(os.environ,SOLDR_JOBS='1'))",
+        true,
+    ),
+];
+
 #[test]
 fn managed_followup_5939() {
     let mut failures = Vec::new();
-    for (path, text, deny) in [
-        ("ci.sh", "soldr cargo nextest run --build-jobs \"$N\"", true),
-        (
-            "ci.sh",
-            "soldr cargo nextest run --build-jobs=1 -E 'test(x)'",
-            true,
-        ),
-        ("ci.sh", "soldr cargo nextest run --no-capture", true),
-        ("ci.sh", "soldr cargo nextest run -- --nocapture", true),
-        (
-            "ci.sh",
-            "soldr cargo nextest run --filterset 'all()' --test-threads=1",
-            true,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo nextest run --profile ci --test-threads=1",
-            true,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo nextest run --filterset 'test(shared)' --test-threads=1",
-            false,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo nextest run shared --no-capture",
-            false,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo nextest run --test-threads 1 shared",
-            false,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo test shared -- --test-threads=1",
-            false,
-        ),
-        ("ci.sh", "soldr cargo test -- --nocapture", false),
-        (
-            "ci.sh",
-            "soldr cargo build --config 'build.rustflags=[\"-Zthreads=1\"]'",
-            true,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo build --config 'build.rustc-wrapper=\"\"'",
-            true,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo build --config \"build.jobs=$N\"",
-            true,
-        ),
-        (
-            "ci.sh",
-            "soldr cargo build --config 'build.jobs_hint=1'",
-            false,
-        ),
-        (
-            "ci.sh",
-            "printf 'SOLDR_NATIVE_CACHE=0\\n' >> \"$GITHUB_ENV\"",
-            true,
-        ),
-        (
-            "ci.sh",
-            "printf \"RUST_TEST_THREADS=1\\n\" >> \"$GITHUB_ENV\"",
-            true,
-        ),
-        (
-            "ci.sh",
-            "printf 'SOLDR_NATIVE_CACHE=%s\\n' 0 >> \"$GITHUB_ENV\"",
-            true,
-        ),
-        ("ci.sh", "printf 'SOLDR_NATIVE_CACHE=0\\n'", false),
-        ("Dockerfile", "ENV CARGO_BUILD_JOBS 1", true),
-        ("Dockerfile", "ENV SOLDR_NATIVE_CACHE 0", true),
-        (
-            "ci.yml",
-            "env:\n  SOLDR_NATIVE_CACHE: ${{ matrix.apple && '0' || '1' }}",
-            true,
-        ),
-        (
-            "ci.yml",
-            "env:\n  SOLDR_NATIVE_CACHE: ${{ matrix.apple == '0' && '1' || 'true' }}",
-            false,
-        ),
-        (
-            "ci.sh",
-            "cmd=(\n soldr build\n --jobs 1\n --no-cache\n)\n\"${cmd[@]}\"",
-            true,
-        ),
-        (
-            "ci.sh",
-            "cmd=(\n soldr build\n --jobs 1\n)\necho \"${cmd[@]}\"",
-            false,
-        ),
-        (
-            "bosn.toml",
-            "[linux]\ncmd = \"\"\"\nsoldr build --jobs 1\n\"\"\"",
-            true,
-        ),
-        ("ci.py", "print({'SOLDR_JOBS':'parallelism'})", false),
-        ("ci.py", "metadata = {'SOLDR_JOBS':'1'}", false),
-        (
-            "ci.py",
-            "config: dict[str,str] = {'SOLDR_JOBS':'1'}\nsubprocess.run(cmd,env=config)",
-            true,
-        ),
-        (
-            "ci.py",
-            "env: dict[str,str] = {'SOLDR_NATIVE_CACHE':'0'}",
-            true,
-        ),
-        (
-            "ci.py",
-            "subprocess.run(cmd,env=dict(os.environ,SOLDR_JOBS='1'))",
-            true,
-        ),
-    ] {
+    for &(path, text, deny) in FOLLOWUP_CASES {
         if rejects(path, text) != deny {
             failures.push(text);
         }
