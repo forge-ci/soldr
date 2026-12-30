@@ -186,6 +186,9 @@ jobs:
           # and diffs the PR from its merge base; GATE-003 accepts a GitHub
           # "Update branch" merge head through its attested first parent.
           fetch-depth: 0
+          # #5918. PRs run the reviewed selector below and read candidate
+          # files strictly as Git data. Excluding every PR path last avoids
+          # fetching a second set of helpers and checking out untrusted code.
           # Blobless partial clone + sparse checkout: stays well inside
           # forge-quick's 256 MiB memory ceiling while keeping full commit+tree
           # history (tests/test_ci_checkout_depth.py). On merge_group/push/schedule
@@ -215,6 +218,7 @@ jobs:
             src/soldr/_async_process.py
             src/soldr/_async_pipeline.py
             ci/_tools
+            ${{ github.event.pull_request.number && '!/**' || '' }}
           sparse-checkout-cone-mode: false
       # On pull_request / workflow_dispatch, the selector executes base-repository
       # code, never the PR/candidate helper. On merge_group / push / schedule the

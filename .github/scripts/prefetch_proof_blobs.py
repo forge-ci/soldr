@@ -34,12 +34,14 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncCommandTransport,
     AsyncGitClient,
+    AsyncGitError,
     AsyncGitOptions,
     CancellationToken,
     CommitId,
     GitConfigKey,
     OptionalLocks,
     ProbeDeadline,
+    RefSpec,
     RemoteName,
     Revision,
 )
@@ -72,6 +74,37 @@ class PrefetchReport:
     candidate_rust_blobs: int
     missing_blobs: int
     fetched: bool
+
+
+async def prepare_pr_history(repo: Path, base_sha: str, head_sha: str) -> None:
+    """Recover the real comparison graph before diff-scoped PR admission.
+
+    Shallow boundaries can hide a better merge base. Only keep a bounded
+    graph if the exact event base is provably an ancestor of both tips.
+    Fetch the protected ref from origin, never infer it from a PR commit.
+    """
+    git = AsyncGitClient(
+        repo,
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.REMOTE),
+    )
+    base = Revision(CommitId(base_sha).value)
+    head = Revision(CommitId(head_sha).value)
+    remote = RemoteName("origin")
+    main = RefSpec("+refs/heads/main:refs/remotes/origin/main")
+    await git.fetch_ref(remote, main, depth=12, filter_blob_none=True)
+    try:
+        if await git.is_ancestor(base, head) and await git.is_ancestor(
+            base, Revision("refs/remotes/origin/main")
+        ):
+            return
+    except AsyncGitError:
+        # The reviewed base may already be outside the shallow main window.
+        pass
+    # Git protocol's infinite depth. Follow both tips to include branches
+    # behind main as well as long linear stacks and update-branch merges.
+    for ref in (main, RefSpec(head.value)):
+        await git.fetch_ref(remote, ref, depth=2_147_483_647, filter_blob_none=True)
+    await git.merge_base(base, head)
 
 
 async def resolve_head_sha(
@@ -170,6 +203,12 @@ class _HeadArgs(NamedTuple):
     repo_root: Path
 
 
+class _PrHistoryArgs(NamedTuple):
+    repo_root: Path
+    base_sha: str
+    head_sha: str
+
+
 class _PrefetchArgs(NamedTuple):
     repo_root: Path
     base_sha: str
@@ -180,10 +219,12 @@ class _PrefetchArgs(NamedTuple):
 
 def parse_cli_args(
     parser: argparse.ArgumentParser, argv: list[str] | None
-) -> _HeadArgs | _PrefetchArgs:
+) -> _HeadArgs | _PrHistoryArgs | _PrefetchArgs:
     raw = parser.parse_args(argv)
     if raw.command == "resolve-head":
         return _HeadArgs(repo_root=raw.repo_root)
+    if raw.command == "prepare-pr":
+        return _PrHistoryArgs(raw.repo_root, raw.base_sha, raw.head_sha)
     if raw.command == "prefetch":
         return _PrefetchArgs(
             repo_root=raw.repo_root,
@@ -204,6 +245,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     head_parser.add_argument("--repo-root", type=Path, default=Path.cwd())
 
+    history_parser = subparsers.add_parser(
+        "prepare-pr",
+        help="Validate shallow PR history before diff-scoped policy checks.",
+    )
+    history_parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    history_parser.add_argument("--base-sha", required=True)
+    history_parser.add_argument("--head-sha", required=True)
+
     prefetch_parser = subparsers.add_parser(
         "prefetch",
         help="Reclaim tmpfs, configure low-memory git, and prefetch missing *.rs blobs.",
@@ -218,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(args, _HeadArgs):
         commit = asyncio.run(resolve_head_sha(args.repo_root))
         print(commit.value)
+        return 0
+    if isinstance(args, _PrHistoryArgs):
+        if (args.repo_root / ".git" / "shallow").is_file():
+            asyncio.run(
+                prepare_pr_history(args.repo_root, args.base_sha, args.head_sha)
+            )
         return 0
     report = asyncio.run(
         prefetch_rust_proof_blobs(
