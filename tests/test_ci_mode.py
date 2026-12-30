@@ -1019,3 +1019,48 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
     text = " ".join(str(step) for step in job["steps"])
     for retired in ("attest keys", "attest resolve", "att1-", "actions/cache"):
         assert retired not in text, retired
+
+
+def test_target_run_caches_only_verified_component_archives() -> None:
+    jobs = yaml.safe_load((WORKFLOW.parent / "_ci-target-run.yml").read_text())["jobs"]
+    plan = jobs["plan"]
+    assert "rust-toolchain.toml" in plan["steps"][0]["with"]["sparse-checkout"]
+    for output in ("archive_variant", "archive_pin", "write_archives"):
+        assert plan["outputs"][output] == "${{ steps.plan.outputs." + output + " }}"
+    steps = jobs["target-run"]["steps"]
+    by_name = {step.get("name"): step for step in steps}
+    restore = by_name["Restore verified Rust component downloads"]
+    save = by_name["Save verified Rust component downloads"]
+    assert restore["if"] == "needs.plan.outputs.archive_variant != ''"
+    assert restore["with"] == {
+        "path": ".soldr-actions-cache/target-toolchain/archives",
+        "key": "target-archives-v1-${{ needs.plan.outputs.archive_variant }}-${{ needs.plan.outputs.archive_pin }}",
+    }
+    assert save["with"] == {
+        "path": restore["with"]["path"],
+        "key": "${{ steps.target_archives.outputs.cache-primary-key }}",
+    }
+    assert "strategy.job-index == 0" in save["if"]
+    assert "fromJSON(needs.plan.outputs.write_archives)" in save["if"]
+    assert "steps.target_archives.outputs.cache-hit != 'true'" in save["if"]
+    scope = by_name["Scope archive budget to hosted provisioning"]
+    reset = by_name["Return replay fixtures to default toolchain storage"]
+    assert scope["if"] == reset["if"] == restore["if"]
+    assert "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB=180" in scope["run"]
+    assert (
+        'SOLDR_TOOLCHAIN_STORE=$GITHUB_WORKSPACE/.soldr-actions-cache/target-toolchain"'
+        in scope["run"]
+    )
+    assert 'SOLDR_TOOLCHAIN_STORE="' in reset["run"]
+    assert 'SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB="' in reset["run"]
+    order = [
+        restore,
+        scope,
+        by_name["Provision pinned Rust toolchain through soldr"],
+        by_name["Verify pinned Rust toolchain"],
+        by_name["Provision native ARM rust-objcopy runtime"],
+        save,
+        reset,
+        by_name["Run owned pre-built native tests"],
+    ]
+    assert sorted(order, key=steps.index) == order

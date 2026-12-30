@@ -181,7 +181,7 @@ jobs:
       - name: Verify cache isolation
         shell: pwsh
         env:
-          SOLDR_DOGFOOD_BUILD_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
+          SOLDR_DOGFOOD_BUILD_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
         run: |
           $actionCache = [System.IO.Path]::GetFullPath($env:SOLDR_CACHE_DIR)
           $buildCache = [System.IO.Path]::GetFullPath($env:SOLDR_DOGFOOD_BUILD_CACHE_DIR)
@@ -197,11 +197,13 @@ jobs:
           Write-Host "build-under-test-cache=$buildCache"
           Write-Host "build-under-test-zccache=$zccacheDir"
 
+      # A runner.temp path hashes differently on every Dell slot. Persist only
+      # compiler objects with a stable workspace-relative Actions cache path.
       - id: dogfood-build-cache
         name: Restore dogfood build cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/soldr-build-under-test/cache/zccache
+          path: .soldr-dogfood/cache/zccache/daemon-state
           key: setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
             setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
@@ -223,14 +225,17 @@ jobs:
         # (compiler children SIGTERMed mid-compile, soldr#3210). 0.9.16
         # carries soldr#3211, so exclusive admission owns concurrency.
         env:
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
-          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test/cache/zccache
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           Write-Host "dogfood-build-cache-hit=${{ steps.dogfood-build-cache.outputs.cache-hit }}"
           $timer = [Diagnostics.Stopwatch]::StartNew()
-          soldr cargo build --package soldr-cli
+          $mirror = @()
+          if ($env:FORGE_CARGO_MIRROR_CONFIG) { $mirror = @("--config", $env:FORGE_CARGO_MIRROR_CONFIG) }
+          soldr cargo build --package soldr-cli --target x86_64-unknown-linux-gnu @mirror 2>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP/dogfood-build.log"
           $exitCode = $LASTEXITCODE
           $timer.Stop()
           Write-Host ([string]::Format([Globalization.CultureInfo]::InvariantCulture, "dogfood-build-seconds={0:F3}", $timer.Elapsed.TotalSeconds))
@@ -238,20 +243,14 @@ jobs:
 
       - name: Test through soldr
         shell: pwsh
-        # Rung-4 cap, step-scoped (CLAUDE.md): this runs with `--no-cache`, so
-        # no embedded compiler service and no admission gate to ask.
+        # Keep both compilers on the same store, host triple and registry.
+        # Command lifecycle releases the bootstrap daemon before the new driver.
         env:
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
-          Remove-Item Env:ZCCACHE_CACHE_DIR -ErrorAction SilentlyContinue
-          # The preceding Build step uses the bootstrap soldr (which may predate
-          # FORGE_CARGO_MIRROR_CONFIG forwarding, soldr#4729). Unsetting the
-          # mirror config here keeps the freshly built soldr on the same Cargo
-          # registry source so it reuses target/ instead of recompiling 500+
-          # dependencies single-threaded (CARGO_BUILD_JOBS=1, --no-cache).
-          Remove-Item Env:FORGE_CARGO_MIRROR_CONFIG -ErrorAction SilentlyContinue
           $binaryName = Split-Path -Leaf (Get-Command soldr).Source
           if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
             $targetDir = Join-Path $PWD "target"
@@ -267,11 +266,8 @@ jobs:
             throw "could not resolve the host triple for the freshly built soldr"
           }
           $hostTriple = $hostLine -replace '^host:\s*', ''
-          $defaultLayout = Join-Path $targetDir (Join-Path "debug" $binaryName)
-          $hostLayout = Join-Path $targetDir (Join-Path (Join-Path $hostTriple "debug") $binaryName)
-          $candidates = if ($IsWindows) { @($hostLayout, $defaultLayout) } else { @($defaultLayout, $hostLayout) }
-          $builtSoldr = $candidates | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
-          if (-not $builtSoldr) { throw "missing freshly built soldr binary; checked: $($candidates -join ', ')" }
+          $builtSoldr = Join-Path $targetDir (Join-Path (Join-Path $hostTriple "debug") $binaryName)
+          if (-not (Test-Path $builtSoldr -PathType Leaf)) { throw "missing freshly built soldr binary at $builtSoldr" }
           $stagingDir = Join-Path $env:RUNNER_TEMP "soldr-under-test"
           New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
           $soldrUnderTest = Join-Path $stagingDir $binaryName
@@ -285,18 +281,30 @@ jobs:
             throw "wrong soldr under test: expected $expectedVersion, got $actualVersion"
           }
           $timer = [Diagnostics.Stopwatch]::StartNew()
-          & $soldrUnderTest --no-cache cargo nextest run -p soldr-cli --tests
+          & $soldrUnderTest cargo nextest run -p soldr-cli --tests --target $hostTriple 2>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP/dogfood-test.log"
           $exitCode = $LASTEXITCODE
           $timer.Stop()
           Write-Host ([string]::Format([Globalization.CultureInfo]::InvariantCulture, "dogfood-test-seconds={0:F3}", $timer.Elapsed.TotalSeconds))
           exit $exitCode
 
+      - name: Report dogfood compiler cache hits
+        if: always()
+        shell: bash
+        env:
+          MATCHED_KEY: ${{ steps.dogfood-build-cache.outputs.cache-matched-key }}
+        run: |
+          uv run --no-project --python 3.13 python .github/scripts/report_dogfood_cache.py \
+            --build-log "$RUNNER_TEMP/dogfood-build.log" \
+            --test-log "$RUNNER_TEMP/dogfood-test.log" \
+            --cache-matched-key "$MATCHED_KEY"
+
       - name: Show dogfood cache status
         if: always()
         shell: pwsh
         env:
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
-          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test/cache/zccache
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           $soldr = Get-Command soldr -ErrorAction SilentlyContinue
           if (-not $soldr) {
@@ -314,8 +322,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         env:
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
-          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test/cache/zccache
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           $soldr = Get-Command soldr -ErrorAction SilentlyContinue
           if (-not $soldr) {
@@ -328,15 +336,14 @@ jobs:
       # back through a lockfile-hash prefix and the build appends to the
       # store, so without this the saved generation grows forever. Drop the
       # version trees this run never touched and trim the store to its share
-      # of the `setup-soldr-action-stores` family (512 MiB of 1.30 GiB) before
+      # of the `setup-soldr-action-stores` family (4 GiB uncompressed) before
       # the save. `check_cache_budget.py --prune` keeps only the newest saved
       # generation per lockfile prefix.
       - name: Measure, prune and trim the dogfood zccache store (soldr#3398)
-        if: ${{ always() && github.ref == 'refs/heads/main' && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: |
-          store="${{ runner.temp }}/soldr-build-under-test/cache/zccache/daemon-state"
+          store="$GITHUB_WORKSPACE/.soldr-dogfood/cache/zccache/daemon-state"
           if [[ ! -d "$store" ]]; then
             echo "no dogfood zccache store at $store; nothing to trim"
             exit 0
@@ -346,7 +353,7 @@ jobs:
             --since-file "${{ runner.temp }}/dogfood-zccache-restored-at" \
             --prune-dead-version-dirs \
             --trim \
-            --cap-bytes 536870912 \
+            --cap-bytes 4294967296 \
             --reserve-bytes 0 \
             --soldr "$(command -v soldr)"
 
@@ -354,8 +361,8 @@ jobs:
       # the restore/save split (soldr#3047). This save must stay after the
       # zccache stop above — the cache is saved with the daemon stopped.
       - name: Save dogfood build cache (soldr#3047)
-        if: ${{ always() && github.ref == 'refs/heads/main' && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/soldr-build-under-test/cache/zccache
+          path: .soldr-dogfood/cache/zccache/daemon-state
           key: ${{ steps.dogfood-build-cache.outputs.cache-primary-key }}

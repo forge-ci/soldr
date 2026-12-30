@@ -89,14 +89,33 @@ def test_bootstrap_e2e_builds_are_uncapped() -> None:
     assert "soldr#3211" in text
 
 
-def test_setup_soldr_action_caps_only_the_no_cache_test() -> None:
+def test_setup_soldr_action_shares_the_managed_compiler_cache() -> None:
     build = _step("setup-soldr-action.yml", "smoke", "Build through soldr")
-    assert not build.has_cap()
     test = _step("setup-soldr-action.yml", "smoke", "Test through soldr")
-    assert test.env_value("CARGO_BUILD_JOBS") == "1"
-    assert test.env_value("SOLDR_JOBS") == "1"
-    # The one honest rung-4 reason: `--no-cache` has no admission gate.
-    assert "--no-cache cargo nextest run" in test.run
+    for step in (build, test):
+        assert not step.has_cap()
+        assert "--no-cache" not in step.run
+        assert "Remove-Item Env:FORGE_CARGO_MIRROR_CONFIG" not in step.run
+        assert "Remove-Item Env:ZCCACHE_CACHE_DIR" not in step.run
+        assert step.env_value("SOLDR_CACHE_LIFECYCLE") == "command"
+        assert (
+            step.env_value("SOLDR_CACHE_DIR")
+            == "${{ github.workspace }}/.soldr-dogfood"
+        )
+        assert (
+            step.env_value("ZCCACHE_CACHE_DIR")
+            == "${{ github.workspace }}/.soldr-dogfood/cache/zccache"
+        )
+    assert (
+        "soldr cargo build --package soldr-cli --target x86_64-unknown-linux-gnu"
+        in build.run
+    )
+    assert "cargo nextest run -p soldr-cli --tests --target $hostTriple" in test.run
+    steps = _load("setup-soldr-action.yml")["jobs"]["smoke"]["steps"]
+    stores = [
+        s["with"]["path"] for s in steps if "dogfood build cache" in s.get("name", "")
+    ]
+    assert stores == [".soldr-dogfood/cache/zccache/daemon-state"] * 2
 
 
 def test_cook_size_gate_caps_only_the_isolated_cook() -> None:

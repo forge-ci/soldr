@@ -342,7 +342,7 @@ def test_windows_msvc_ci_builds_and_archives_real_tests() -> None:
     assert '-path "*/$ci_profile/deps/soldr"' in cross
     assert 'dd if="$binary" bs=1 count=2' in cross
     assert (
-        "              soldr --no-cache cargo xwin build "
+        "              soldr cargo xwin build "
         "--target x86_64-pc-windows-msvc\n"
         "              ls -l target/x86_64-pc-windows-msvc/debug/hellowin.exe"
         in baseline
@@ -558,7 +558,7 @@ def test_cross_workflow_bootstraps_toolchain_dependencies_through_soldr() -> Non
         'soldr prepare --target "${{ inputs.target }}" --github-env "$GITHUB_ENV"'
         in cross
     )
-    assert "soldr --no-cache cargo build --profile ci-bootstrap" in cross
+    assert "soldr cargo build --profile ci-bootstrap" in cross
     for unmanaged_installer in [
         "sudo apt-get",
         "mlugg/setup-zig",
@@ -929,10 +929,10 @@ def test_normal_gnu_lifecycle_has_no_zig_fallback() -> None:
 
 
 def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
-    """#2453: cache-disabled hosted lanes must retain memory headroom.
+    """#2453: cold hosted lanes must retain memory headroom.
 
     #3047 (following #2996): Swatinem/rust-cache was retired from this lane --
-    `soldr cook` is the only durable dependency cache left here, so the old
+    the bootstrap uses managed compiler objects in addition to cook. The old
     `shared-key: cross-build-<target>-v7` assertion is inverted below into a
     regression guard against reintroducing rust-cache.
     """
@@ -941,8 +941,9 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
 
     cross_job = _job_block(cross, "cross-build", "")
     wheel_job = _job_block(ci, "wheel-cross-verify")
-    assert 'CARGO_BUILD_JOBS: "1"' in cross_job
-    assert 'SOLDR_JOBS: "1"' in cross_job
+    assert "CARGO_BUILD_JOBS:" not in cross_job
+    assert "SOLDR_JOBS:" not in cross_job
+    assert "verify_bootstrap_cache.py" in cross_job
     assert "Enlarge swap (OOM headroom)" in cross_job
     # soldr#5010: wheel-cross-verify relies on soldr-daemon's adaptive and
     # exclusive amalgamation admission plus hosted swap headroom instead of
@@ -951,8 +952,7 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert "SOLDR_JOBS:" not in wheel_job
     assert "Enlarge swap (OOM headroom)" in wheel_job
     assert 'CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"' in cross_job
-    # soldr#3047 / soldr#2996: cook is the only durable dependency cache in
-    # this lane now -- Swatinem/rust-cache (and its shared-key) must not
+    # soldr#3047 / soldr#2996: Swatinem/rust-cache (and its shared-key) must not
     # reappear as a step. The retirement is explained in a prose comment
     # that names the action for context, so check for the `uses:` line
     # specifically rather than the bare word.
@@ -978,13 +978,13 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert archive_run.index("unset CARGO_BUILD_JOBS SOLDR_JOBS") < archive_run.index(
         "soldr cargo nextest archive \\"
     )
-    for bootstrap in (
-        "Bootstrap soldr for SDK / blessed-build prep",
-        "Build current Soldr GNU proof driver",
-    ):
-        step = _step_block(cross, bootstrap)
-        assert 'RUSTC_WRAPPER: ""' in step
-        assert 'CARGO_BUILD_JOBS: "1"' in step and 'SOLDR_JOBS: "1"' in step
+    managed = _step_block(cross, "Bootstrap soldr for SDK / blessed-build prep")
+    for flag in ("--no-cache", "RUSTC_WRAPPER:", "CARGO_BUILD_JOBS:", "SOLDR_JOBS:"):
+        assert flag not in managed
+    step = _step_block(cross, "Build current Soldr GNU proof driver")
+    assert "RUSTC_WRAPPER" not in step
+    assert "verify_bootstrap_cache.py" in step
+    assert "CARGO_BUILD_JOBS:" not in step and "SOLDR_JOBS:" not in step
 
 
 def test_external_zccache_bootstraps_get_exclusive_service_access() -> None:

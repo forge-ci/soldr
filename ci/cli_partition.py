@@ -216,8 +216,8 @@ def prepare_target(opts: argparse.Namespace) -> Path:
     if opts.empty_target and target.exists():
         raise ValueError("expected a new target directory")
     if opts.cold_cache:
-        if not opts.managed or not opts.empty_target:
-            raise ValueError("cold-cache requires managed and empty-target")
+        if not opts.empty_target:
+            raise ValueError("cold-cache requires empty-target")
         if Path(_env.require(EnvKey.SOLDR_CACHE_DIR)).exists():
             raise ValueError("expected a new Soldr cache directory")
     _env.set_value(EnvKey.SOLDR_COOK_AUTO_HYDRATE, "0")
@@ -235,7 +235,8 @@ def main() -> None:
     parser.add_argument("--empty-target", action="store_true")
     parser.add_argument("--cold-cache", action="store_true")
     parser.add_argument("--target-root", type=Path, default=Path("target"))
-    parser.add_argument("--managed", action="store_true")
+    # Older benchmark drivers still pass this flag. All builds use the managed cache.
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--expect", default="soldr-cli")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
@@ -247,7 +248,6 @@ def main() -> None:
         raise RuntimeError("soldr missing")
     cmd = [
         binary,
-        *([] if opts.managed else ["--no-cache"]),
         "cargo",
         *opts.args,
         "--locked",
@@ -270,7 +270,7 @@ def main() -> None:
         raise ValueError("stale timing report")
     shutil.copyfile(timing, dest / "timing.html")
     text = log.read_text()
-    report = parse_report(timing.read_text(), text, opts.managed)
+    report = parse_report(timing.read_text(), text, managed=True)
     verified = None
     if opts.empty_target:
         events = stdout.read_text()
@@ -288,7 +288,7 @@ def main() -> None:
         opts.revision,
         cmd,
         output(binary, "--version"),
-        output(binary, "--no-cache", "rustc", "-Vv"),
+        output(binary, "rustc", "-Vv"),
         next(
             line
             for line in Path("/proc/cpuinfo").read_text().splitlines()

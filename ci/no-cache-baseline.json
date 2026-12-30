@@ -19,15 +19,6 @@
   ],
   "files": {
     ".github/scripts/build_release_wheel.py": 1,
-    ".github/scripts/docker_linux_cross_smoke.py": 1,
-    ".github/scripts/native_release_build.py": 1,
-    ".github/scripts/win_gnu_link_smoke.py": 2,
-    ".github/scripts/windows-msys-default-msvc.sh": 1,
-    ".github/workflows/_ci-cross-build-linux.yml": 1,
-    ".github/workflows/baseline-zero-deps.yml": 2,
-    ".github/workflows/setup-soldr-action.yml": 1,
-    "ci/cli_partition.py": 2,
-    "ci/cxx_stdlib_pin_acceptance.sh": 1,
     "crates/soldr-cli-build/src/tools/soldr/manifest.rs": 2,
     "crates/soldr-cli/src/broker_spawn_allowlist.rs": 1,
     "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs": 1,
@@ -38,7 +29,6 @@
     "crates/soldr-cli/src/lint_checks.rs": 1,
     "crates/soldr-cli/src/replay_nextest.rs": 1,
     "crates/soldr-cli/src/wheel_cmd.rs": 1,
-    "crates/soldr-core/src/cargo_args.rs": 1,
-    "src/soldr/setup_soldr_exporter.py": 3
+    "crates/soldr-core/src/cargo_args.rs": 1
   }
 }

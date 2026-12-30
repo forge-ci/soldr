@@ -85,7 +85,7 @@ jobs:
 | `target-cache-mode` | Deprecated no-op (soldr#2996). Accepted for compatibility and ignored. Default `off`. |
 | `target-dir` | Cargo target directory (retained for compatibility). |
 | `tool-shims` | Optional PATH shim mode. Set to `cargo` to make later `cargo ...` steps run through `soldr cargo ...`; default `false`. |
-| `native-cache` | Default-on native C/C++ compiler caching for build-script work (bundled SQLite, etc.). When `true` (the default), soldr wraps `CC` / `CXX` with zccache so cc-rs invocations hit the same cache as rustc. Set to `false` to write `SOLDR_NATIVE_CACHE=0` to the job env and skip native wrapping for later `soldr cargo ...` steps. `soldr --no-cache cargo ...` is the command-time kill-switch and overrides this input. |
+| `native-cache` | Default-on native C/C++ compiler caching for build-script work (bundled SQLite, etc.). When `true` (the default), soldr wraps `CC` / `CXX` with zccache so cc-rs invocations hit the same cache as rustc. Set to `false` to write `SOLDR_NATIVE_CACHE=0` to the job env and skip native wrapping for later `soldr cargo ...` steps. |
 
 ## Outputs
 
@@ -98,7 +98,7 @@ jobs:
 | `build-cache-hit` | Whether the Soldr-owned zccache compilation cache was restored. Empty only when `build-cache` is disabled. |
 | `target-cache-hit` | Deprecated no-op (soldr#2996). Always empty. |
 | `target-cache-mode` | Deprecated no-op (soldr#2996). Always `off`. |
-| `native-cache-enabled` | Effective native C/C++ compiler cache policy. `true` when soldr will wrap `CC` / `CXX` with zccache for later `soldr cargo ...` steps; `false` when the action wrote `SOLDR_NATIVE_CACHE=0` to the job env. Does not reflect command-time `soldr --no-cache cargo ...`. |
+| `native-cache-enabled` | Effective native C/C++ compiler cache policy. `true` when soldr will wrap `CC` / `CXX` with zccache for later `soldr cargo ...` steps; `false` when the action wrote `SOLDR_NATIVE_CACHE=0` to the job env. |
 | `toolchain` | Exact Rust toolchain channel configured for the action. |
 | `tool-shims-dir` | Directory containing generated tool shims when enabled. |
 
@@ -111,7 +111,7 @@ jobs:
 - Released archives are validated against the versioned zccache runtime contract before setup-soldr exports bundled-tool paths.
 - The target cache was removed in soldr#2996; `target-cache` and `target-cache-mode` are accepted but ignored. `soldr cook` plus zccache own compiler caching, including `--test` harness compiles.
 - The action exports `ZCCACHE_CACHE_DIR` to keep managed zccache artifact storage under `SOLDR_CACHE_DIR`.
-- Native C/C++ compiler caching is on by default. Build-script work (bundled SQLite, ring, etc.) runs through zccache without any extra wiring. Set `native-cache: false` to opt out of just the native wrapping while keeping Rust caching intact, or use `soldr --no-cache cargo ...` at command time to disable both layers.
+- Native C/C++ compiler caching is on by default. Build-script work (bundled SQLite, ring, etc.) runs through zccache without any extra wiring. Set `native-cache: false` to opt out of just the native wrapping while keeping Rust caching intact. Keep compiler caching enabled in CI.
 - `tool-shims: cargo` prepends a Cargo shim for existing workflows that cannot rewrite every `cargo ...` command to `soldr cargo ...`.
 - A restored target directory is a Cargo fast path, not a guarantee: build scripts without precise `cargo:rerun-if-*` inputs can still be dirty on fresh checkouts because source mtimes differ.
 

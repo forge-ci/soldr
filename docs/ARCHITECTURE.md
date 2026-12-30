@@ -114,10 +114,9 @@ Global caps (`CARGO_BUILD_JOBS`, `SOLDR_JOBS`, `[jobs] max_parallel_compiles`) a
 
 | Site | Why a cap, not admission |
 |---|---|
-| `_ci-cross-build-linux.yml` bootstrap steps | `RUSTC_WRAPPER: ""` — no gate. Step-scoped. |
+| `_ci-cross-build-linux.yml` GNU proof driver | `RUSTC_WRAPPER: ""` — no gate. Step-scoped. |
 | `ci.yml` `wheel-cross-verify` | Bootstrap-shaped build (#2469). |
 | `cook-size-gate.yml` cook step | Isolated ephemeral `SOLDR_CACHE_DIR` cook measurement. Step-scoped. |
-| `setup-soldr-action.yml` "Test through soldr" | `--no-cache` — no gate. Step-scoped. |
 | `macos-universal2-probe.yml` `build-slice` | Job-scoped `workflow_dispatch` only (#2781); allowlisted in `tests/test_compile_caps_step_scoped.py`. |
 | `auto-release.yml` build steps | Swap is in place (#3148); canary a lift via `dry_run=true` and verify `soldr: daemon compile concurrency =` (#3206) before removing. |
 

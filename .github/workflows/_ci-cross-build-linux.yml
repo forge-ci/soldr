@@ -157,37 +157,7 @@ jobs:
       # window can push a lane into the `cargo install zccache` fallback
       # (~700 s of source compile) — observed in run 28731872479.
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
-      # soldr#3138: the job-wide `CARGO_BUILD_JOBS: "1"` / `SOLDR_JOBS: "1"`
-      # that used to live here has moved to the two true-bootstrap steps that
-      # actually need it (the `RUSTC_WRAPPER: ""` steps below).
-      #
-      # The original reasoning (soldr#2453/#2781) was sound for its time: these
-      # lanes disable every build-cache layer, so an all-miss Stage C can have
-      # several memory-heavy rustc/clang children resident at once on a 4-vCPU
-      # runner, and the published zccache crate is a single enormous
-      # compilation unit. But these two variables size the *shared* ceiling
-      # that Cargo's producer queue and the embedded zccache admission gate
-      # both draw from, so pinning them at one serialized every small unit as
-      # well -- roughly 560 s of wrapped compile work in this lane (catalogue
-      # lifecycle 200 s, target clippy 185 s, nextest archive 115 s, cross-build
-      # 60 s) running one child at a time.
-      #
-      # What replaced it: since zccache 1.13.11 the embedded service grants
-      # amalgamation crates and measured heavy links *exclusive* admission
-      # (`crates/soldr-daemon/src/amalgamation.rs`), so the one huge unit still
-      # compiles alone while ordinary units run N-wide. That is strictly better
-      # than a global cap -- it protects the same unit without serializing the
-      # rest. The swap headroom below is the other half, and this workflow's
-      # own history already recorded which of the two actually closed the
-      # signal-kill: "Bounding CARGO_BUILD_JOBS/SOLDR_JOBS (above) narrowed but
-      # did not close the signal-kill; the swap headroom is the safety valve
-      # that does."
-      #
-      # Exclusive admission requires the wrapper. The two `RUSTC_WRAPPER: ""`
-      # bootstrap steps below run with no zccache at all, so the gate cannot
-      # engage there and they keep the cap explicitly.
-      # Keep the developer-facing profile default responsive while reducing
-      # LLVM worker fan-out for this memory-constrained CI-only build.
+      # Managed compiler admission also applies to the local GNU proof driver.
       CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout
@@ -436,19 +406,6 @@ jobs:
       - name: Bootstrap soldr for SDK / blessed-build prep
         if: steps.target_plan.outputs.need_local_bootstrap == 'true' && steps.bootstrap_cache.outputs.cache-hit != 'true'
         shell: bash
-        env:
-          # Keep the throwaway bootstrap uncached while still routing the
-          # Rust toolchain through soldr.
-          RUSTC_WRAPPER: ""
-          # soldr#3138: with no wrapper there is no embedded service, so the
-          # exclusive-admission gate that protects the amalgamated zccache
-          # unit everywhere else cannot engage here. Per-crate
-          # `codegen-units = 1` (see `[profile.ci-bootstrap.package.zccache]`,
-          # whose comment states this same reason) plus this cap are the only
-          # protection on this step. Scoped to the step rather than the job so
-          # the wrapped compiles in this lane are not serialized with it.
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
         run: |
           set -euo pipefail
           # soldr#1282 — --profile ci-bootstrap drops LTO + codegen-units=1
@@ -456,7 +413,7 @@ jobs:
           # binary keeps profile.release; this only affects the bootstrap
           # binary that lives inside the same lane and is deleted at
           # post-step cleanup.
-          soldr --no-cache cargo build --profile ci-bootstrap --package soldr-cli \
+          soldr cargo build --profile ci-bootstrap --package soldr-cli \
             --bin soldr \
             --target x86_64-unknown-linux-gnu
           mkdir -p "$RUNNER_TEMP/soldr-bin"
@@ -731,21 +688,26 @@ jobs:
       # Manual callers that omit `bootstrap_artifact_name` receive no artifact
       # and never reach the "Expose bootstrap soldr on PATH" step, so they
       # still build the proof driver locally.
+      - name: Restore trusted bootstrap compiler objects
+        if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .soldr-dogfood/cache/zccache/daemon-state
+          key: setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build current Soldr GNU proof driver
         if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         shell: bash
         env:
-          RUSTC_WRAPPER: ""
-          # soldr#3138: same reason as the bootstrap step above --
-          # RUSTC_WRAPPER="" leaves no admission gate to rely on. Keep the cap
-          # here, not job-wide.
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
-          SOLDR_CACHE_DIR: ${{ runner.temp }}/gnu-proof-driver-soldr
+          SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
+          ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
         run: |
           set -euo pipefail
           soldr cargo build --profile ci-bootstrap \
-            --package soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
+            --package soldr-cli --bin soldr --target x86_64-unknown-linux-gnu 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
+          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log"
 
       # soldr#2236: prove the GNU lifecycle with a separate consumer, not
       # only Soldr's own dependency graph.  The script prepares the target,

@@ -293,3 +293,12 @@ def load_manifest(
     """Read the ownership manifest and compose its budget from ci.toml."""
     manifest = cast(JsonMap, json.loads(path.read_text(encoding="utf-8")))
     return with_budget(manifest, ci_toml_path)
+
+
+def lineage_of(key: str) -> str:
+    """Group version changes, keeping each target and component set distinct."""
+    # Toolchain pins include hex letters. Normalizing only digits would
+    # protect every obsolete manifest as the newest entry in its own lineage.
+    if key.startswith("target-archives-v1-"):
+        return re.sub(r"-[0-9a-f]{64}$", "-#", key)
+    return re.sub(r"[0-9]+", "#", key)

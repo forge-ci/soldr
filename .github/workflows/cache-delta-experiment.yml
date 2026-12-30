@@ -18,21 +18,9 @@ name: Cache delta experiment
 # should upload ~the delta-bytes only, while the baseline re-uploads
 # the entire zccache dir.
 #
-# Trigger surface kept small: workflow_dispatch for manual measurement
-# runs, plus path-filtered push so iterating on the action itself
-# round-trips through CI without paying for full PR-event coverage.
-
+# Product builds for this diagnostic require an explicit dispatch.
 on:
   workflow_dispatch: {}
-  push:
-    # soldr#1985 — was missing `branches:`, so this fired on pushes to every
-    # feature branch, not just main.
-    branches:
-      - main
-    paths:
-      - ".github/actions/cache-delta-experiment/**"
-      - ".github/actions/cache-delta-experiment-cleanup/**"
-      - ".github/workflows/cache-delta-experiment.yml"
 
 permissions:
   contents: read

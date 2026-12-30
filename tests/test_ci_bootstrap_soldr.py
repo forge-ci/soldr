@@ -1,4 +1,4 @@
-"""Release CI builds its source drivers through an uncached Soldr."""
+"""Release CI builds its source drivers with the managed compiler cache."""
 
 from pathlib import Path
 
@@ -34,7 +34,10 @@ def test_source_bootstrap_drivers_use_soldr() -> None:
             ):
                 assert config[key] is False
             assert config["prebuild-deps"] == "none"
-            assert step["env"]["SOLDR_RUSTC_WRAPPER"] == "none"
+            assert "SOLDR_RUSTC_WRAPPER" not in step["env"]
+            assert "verify_bootstrap_cache.py" in step["run"]
+            assert "actions/cache/restore@" in steps[index - 1]["uses"]
+            assert steps[index - 1].get("if") == step.get("if")
             assert "soldr cargo build" in step["run"]
             if name == "Build bootstrap soldr":
                 assert (
