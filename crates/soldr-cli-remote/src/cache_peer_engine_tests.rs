@@ -266,3 +266,14 @@ fn lease_auth_rejects_forged_replayed_and_expired_leases_and_timeout_falls_back(
     .expect_err("stalled peer must time out cleanly");
     assert_eq!(err, PeerFallbackReason::FirstChunkTimeout);
 }
+
+#[test]
+fn swarm_proximity_breaks_ties_without_overriding_a_fast_origin() {
+    use crate::swarm::Locality;
+    let lan = Locality::Lan;
+    let region = Locality::Region;
+    let unknown = Locality::Unknown;
+    assert!(lan.cost(12) < region.cost(12));
+    assert!(region.cost(12) < unknown.cost(12));
+    assert!(Locality::Origin.cost(10) < lan.cost(100));
+}
