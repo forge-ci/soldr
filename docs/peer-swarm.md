@@ -166,3 +166,63 @@ foreground compilation p95 regression. Monitor tracker availability,
 authorization denials, peer/origin bytes, retries, corrupt responses,
 memory, disk pressure and per-host load. No regional or hosted rollout
 until cancellation, off-switches and trust isolation are verified there.
+
+## Cooperative pair pilot (#5927)
+
+A privileged supervisor can opt two managed hosts into complementary
+origin reads for one pinned block. Supply `"pair_side": "even"` on the
+first host and `"pair_side": "odd"` on the second in the existing plan.
+Each needs an HTTPS origin, token file, a signed seeded block with the
+supervisor-pinned key, and exactly one distinct partner IP in the allowed
+map marked `lan` or `zone`. Only choose a pair when both have available
+upload capacity and recent measurements predict a faster restore. Do not
+enable on public, untrusted or ephemeral runners. The ordinary defaults
+stay unchanged. Remove the optional field on both hosts before downgrading
+to a reader with strict plan parsing.
+
+John prioritizes A and C from the origin. Mary prioritizes B and D.
+The assignment uses the original zero-based manifest index even if a
+reader already has some pieces. Repeated content needs only one local
+copy. The earliest outstanding hole bounds the eight-index window. Each
+host can read from the origin and its partner concurrently. Both directions
+still require separate authenticated tracker grants. There is no new
+network message, shared secret, or tracker request per piece.
+
+An empty reply from a partial seeder permits four more reads after
+5, 15, 35 and 70 ms, within one deadline. A measured fast origin
+shortens that deadline. A missing grant, failed connection or unavailable
+piece allows direct recovery. The supervisor assignment is advisory.
+A late join, duplicate assignment or early departure may cost extra
+origin bytes. No reader waits for a pair to form or delays job exit just
+to seed. A source with no valid bytes left is a normal restore miss.
+
+Compare the sum of `origin_bytes` across both readers with the total
+distinct payload size. `paired_origin_pieces` counts scheduled-side
+origin completions and `paired_rescues` counts opposite-side origin
+completions. Neither is a count of bytes discarded in transit. For exact
+duplicate accounting use a test origin that logs ranges without credentials.
+The paired Rust regression uses three loopback Iroh endpoints and a
+separately signed grant on each connection. The third endpoint stands
+in for origin bytes. It exercises the scheduler, verified storage and
+peer exit, without accessing a deployed tracker or CDN.
+
+### Isolated two-reader measurements
+
+An independent TCP harness installed real archives in isolated Linux
+network namespaces. It used a 100 MB/s shared origin and 90 MB/s peer
+links. Median time until both verified files were installed was as follows.
+
+| Input | Direct | Single spool | Pair |
+|---|---:|---:|---:|
+| OBS | 4.262 s | 2.773 s | 2.281 s |
+| Soldr | 5.239 s | 3.229 s | 2.859 s |
+| Soldrix | 6.822 s | 4.219 s | 3.598 s |
+
+All 51 healthy pairs fetched disjoint origin ranges. Across 20 Soldr
+trials per mode the p95 values were 6.711, 4.412 and 3.740 seconds.
+Pairing cut origin traffic from 448.52 MB to 224.26 MB. The spool also
+used 224.26 MB. The first usable prefix took 156 ms paired versus 96 ms
+direct. With a 200 MB/s independent origin and a 25 MB/s peer, pairing
+took 5.201 s versus 1.816 s direct. Six concurrent build rounds were too
+noisy to establish a safe p95. These results support an isolated pilot
+with fast partners. They do not predict live Iroh or CI performance.

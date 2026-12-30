@@ -216,3 +216,159 @@ fn sequential_window_prioritizes_earliest_gap_even_when_retries_arrive_out_of_or
     }
     assert_eq!(work.next().unwrap().index, 8);
 }
+
+#[test]
+fn paired_origin_work_stays_inside_the_first_missing_window() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let (block, _) = make_block(&src, b"abcdefghijklmnop", 1);
+    let mut work = Sequential::default();
+    for piece in &block.manifest.chunks {
+        work.queue(piece);
+    }
+    for i in [1, 3, 5, 7] {
+        let piece = work.owned(PairSide::Odd).unwrap();
+        assert_eq!(piece.index, i);
+        work.start(piece);
+        work.finish(piece);
+    }
+    assert!(work.owned(PairSide::Odd).is_none());
+    assert_eq!(work.owned(PairSide::Even).unwrap().index, 0);
+}
+
+async fn seed_endpoint(
+    store: &ChunkStore,
+    block: &CacheBlock,
+    signer: &AttestationSigner,
+) -> (Endpoint, tokio::task::JoinHandle<()>) {
+    let ep = endpoint().await;
+    ep.set_alpns(&[wire::ALPN]);
+    let task = tokio::spawn(
+        wire::Seeder {
+            endpoint: ep.clone(),
+            key: signer.public_key_bytes(),
+            block: Arc::new(block.clone()),
+            chunks: store.clone(),
+            bytes_per_second: 100_000_000,
+        }
+        .serve(),
+    );
+    (ep, task)
+}
+
+async fn granted_lane(
+    reader: &Endpoint,
+    source: &Endpoint,
+    block: &CacheBlock,
+    signer: &AttestationSigner,
+    locality: Locality,
+) -> Lane {
+    let lease = signal::signed_lease(signer, source.id(), reader.id(), block, now());
+    let conn = wire::connect(reader, source.id(), address(source), &lease)
+        .await
+        .unwrap();
+    lane(conn, locality)
+}
+
+#[tokio::test(crate = "kernal_api::rt::tokio")]
+async fn paired_readers_exchange_only_verified_pieces_and_rescue_after_departure() {
+    timeout(Duration::from_secs(10), paired_trial())
+        .await
+        .unwrap();
+}
+
+async fn paired_trial() {
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let a = ChunkStore::new(tmp.path().join("a"));
+    let b = ChunkStore::new(tmp.path().join("b"));
+    let data: Vec<_> = (0..12u8).flat_map(|i| vec![i; 65536]).collect();
+    let (block, _) = make_block(&src, &data, 65536);
+    let signer = AttestationSigner::from_seed([9; 32], None);
+    // A third authenticated endpoint acts as the authoritative byte source.
+    let (origin, origin_task) = seed_endpoint(&src, &block, &signer).await;
+    let (john, john_task) = seed_endpoint(&a, &block, &signer).await;
+    let (mary, mary_task) = seed_endpoint(&b, &block, &signer).await;
+    let mut left = vec![
+        granted_lane(&john, &origin, &block, &signer, Locality::Origin).await,
+        granted_lane(&john, &mary, &block, &signer, Locality::Lan).await,
+    ];
+    let mut right = vec![
+        granted_lane(&mary, &origin, &block, &signer, Locality::Origin).await,
+        granted_lane(&mary, &john, &block, &signer, Locality::Lan).await,
+    ];
+    let mut ra = Report::default();
+    let mut rb = Report::default();
+    let mut wa = missing_pieces(&a, &block, &mut ra);
+    let mut wb = missing_pieces(&b, &block, &mut rb);
+    wa.side = Some(PairSide::Even);
+    wb.side = Some(PairSide::Odd);
+    let (x, y) = tokio::join!(
+        restore(wa, &a, &block, &mut left, async { Vec::new() }, &mut ra),
+        restore(wb, &b, &block, &mut right, async { Vec::new() }, &mut rb)
+    );
+    x.unwrap();
+    y.unwrap();
+    assert_eq!(a.assemble_bytes(&block.manifest).unwrap(), data);
+    assert_eq!(b.assemble_bytes(&block.manifest).unwrap(), data);
+    assert_eq!(ra.origin_bytes + rb.origin_bytes, data.len() as u64);
+    assert_eq!(ra.paired_rescues + rb.paired_rescues, 0);
+    assert_eq!(ra.peer_bytes, ra.origin_bytes);
+    assert_eq!(rb.peer_bytes, rb.origin_bytes);
+    mary_task.abort();
+    let _ = mary_task.await;
+    let c = ChunkStore::new(tmp.path().join("c"));
+    let mut recovered = Report::default();
+    let mut work = missing_pieces(&c, &block, &mut recovered);
+    work.side = Some(PairSide::Odd);
+    left[0] = granted_lane(&john, &origin, &block, &signer, Locality::Origin).await;
+    restore(
+        work,
+        &c,
+        &block,
+        &mut left,
+        async { Vec::new() },
+        &mut recovered,
+    )
+    .await
+    .unwrap();
+    assert_eq!(c.assemble_bytes(&block.manifest).unwrap(), data);
+    assert_eq!(recovered.origin_bytes, data.len() as u64);
+    assert_eq!(recovered.rejected_pieces, 0);
+    assert_eq!(recovered.paired_rescues, 6);
+    john_task.abort();
+    origin_task.abort();
+}
+
+#[test]
+fn paired_plans_require_a_pinned_seeder_and_one_distinct_nearby_partner() {
+    use crate::cache_dag::{BlockAttestationRef, TrustTier};
+    let tmp = TemporaryDirectory::new().unwrap();
+    let src = ChunkStore::new(tmp.path().join("src"));
+    let (mut block, _) = make_block(&src, b"abc", 1);
+    let signer = AttestationSigner::from_seed([10; 32], None);
+    block.attestations.push(BlockAttestationRef::sign(
+        &signer,
+        &block.block_id,
+        &"ad".repeat(32),
+        TrustTier::FleetAttested,
+    ));
+    let mut plan: Plan = serde_json::from_value(serde_json::json!({
+        "pair_side":"odd","block":block,"token_file":"fixture",
+        "origin":"https://example.invalid/layer",
+        "seed":{"ip":"127.0.0.1","signer_hex":signer.public_key_hex(),"bytes_per_second":500000,"seconds":10},
+        "allowed":{"127.0.0.2":"lan"}
+    })).unwrap();
+    assert!(matches!(plan.side(), Some(PairSide::Odd)));
+    let addr = IpAddr::from([127, 0, 0, 2]);
+    plan.allowed.insert(addr, Locality::Region);
+    assert!(plan.side().is_none());
+    plan.allowed.insert(addr, Locality::Zone);
+    assert!(plan.side().is_some());
+    plan.allowed
+        .insert(IpAddr::from([127, 0, 0, 3]), Locality::Lan);
+    assert!(plan.side().is_none());
+    plan.allowed.remove(&addr);
+    plan.block.attestations.clear();
+    assert!(plan.side().is_none());
+}
