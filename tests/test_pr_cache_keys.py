@@ -27,7 +27,7 @@ CACHE = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809"
 def evaluate_tag(event_name: str, pr_number: int | None) -> str:
     """Evaluate `PR_CACHE_TAG` the way GitHub's `a && b || c` does."""
     match = re.fullmatch(
-        r"\$\{\{ github\.event_name == 'pull_request' && "
+        r"\$\{\{ github\.event\.pull_request\.number && "
         r"format\('(?P<fmt>[^']*)', github\.event\.pull_request\.number\) "
         r"\|\| '' \}\}",
         guard.TAG_EXPRESSION,

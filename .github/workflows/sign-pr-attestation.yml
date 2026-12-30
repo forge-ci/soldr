@@ -36,8 +36,8 @@ jobs:
     name: Plan PR attestation signing
     # Only external/fork PRs run `ci.yml:pr-attest`; internal same-repo writer
     # PRs never upload a receipt and must not queue `forge-quick` runners.
-    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name != github.repository }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    if: ${{ github.event.workflow_run.head_repository.full_name && github.event.workflow_run.head_repository.full_name != github.repository }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && ((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: 9386559e4b302462bb32e74893df368889c518bf
+          ref: 659f0684647f41a63c6f91b02477453d83527f8d
           path: .ci-lint
           filter: blob:none
           sparse-checkout: ci_lint

@@ -327,5 +327,5 @@ def test_ci_mode_workflow_eliminates_ci_head_and_gates_mq_priority_lane() -> Non
     # `Select the merge-queue priority lane` runs only on merge_group.
     priority = next(s for s in steps if s.get("id") == "priority")
     priority_if = str(priority.get("if") or "")
-    assert "github.event_name == 'merge_group'" in priority_if
+    assert "fromJSON(steps.edge.outputs.event).is_queue" in priority_if
     assert "steps.policy.outputs.eligible == 'true'" in priority_if

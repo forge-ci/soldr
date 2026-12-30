@@ -13,7 +13,7 @@ every listing, report and restore-key prefix, so the key carries it too.
 Every PR-reachable workflow defines, at workflow level::
 
     env:
-      PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+      PR_CACHE_TAG: ${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 and every save-capable cache step puts `${{ env.PR_CACHE_TAG }}` in its key
 (or `cache-suffix` / `cache-key-suffix`). Outside a pull request the tag is
@@ -48,7 +48,7 @@ import yaml
 TAG_NAME = "PR_CACHE_TAG"
 TAG_REFERENCE = "env.PR_CACHE_TAG"
 TAG_EXPRESSION = (
-    "${{ github.event_name == 'pull_request' && "
+    "${{ github.event.pull_request.number && "
     "format('-pr-{0}', github.event.pull_request.number) || '' }}"
 )
 DEFAULT_WORKFLOWS = Path(".github/workflows")
@@ -120,6 +120,10 @@ def pr_reachable(workflows: Path) -> set[str]:
 
 def excludes_prs(condition: object) -> bool:
     text = str(condition or "")
+    if "||" not in text and "!github.event.pull_request" in (
+        part.strip() for part in text.split("&&")
+    ):
+        return True
     return any(marker in text for marker in PR_EXCLUSIONS)
 
 

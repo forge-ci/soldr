@@ -106,7 +106,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up Soldr for source bootstrap
-        uses: zackees/setup-soldr@005a8ecd71963e73c19229b5c408368d15db7e10
+        uses: zackees/setup-soldr@d50ad0c70e473612c7b69f3620745df21e468df8
         with:
           job-status: ${{ job.status }}
           toolchain: 1.100.1

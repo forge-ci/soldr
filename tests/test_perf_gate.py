@@ -305,3 +305,15 @@ def test_perf_workflows_pass_matching_checkout_depth_to_perf_gate() -> None:
         assert "--checkout-depth 250" in text, name
         assert "--limit 200" in text, name
         assert "--ref HEAD" in text, name
+
+
+def test_dispatch_runs_even_without_history(gate, repo, tmp_path):
+    should_run, reason = _run(gate, repo, "workflow_dispatch", tmp_path)
+    assert should_run
+    assert reason == "bypass: workflow_dispatch"
+
+
+def test_unknown_event_cannot_schedule_benchmarks(gate):
+    with pytest.raises(SystemExit) as exc:
+        gate.main(["--mode", "unsupported"])
+    assert exc.value.code != 0

@@ -10,7 +10,7 @@ import yaml
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 SAME_REPO = (
-    "(github.event_name != 'pull_request'"
+    "((!github.base_ref && !github.event.pull_request)"
     " || github.event.pull_request.head.repo.full_name == github.repository)"
 )
 
@@ -295,10 +295,13 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
         plan_step["env"]["PLAN_LINT_POOL_ELIGIBLE"]
         == "${{ steps.policy.outputs.eligible || 'false' }}"
     )
-    # Older reviewed planners must get neither new CLI option.
-    assert ".ci-selector/.github/scripts/ci_plan.py --help" in plan_step["run"]
-    assert "grep -q -- '--lint-lease-eligible'" in plan_step["run"]
-    assert "grep -q -- '--tests-verified'" in plan_step["run"]
+    # The reviewed edge and planner ship together. Never fall back to head.
+    assert plan_step["env"]["SCRIPT_DIR"] == (
+        "${{ fromJSON(steps.edge.outputs.event).script_dir }}"
+    )
+    assert 'python3 "$SCRIPT_DIR/ci_plan.py"' in plan_step["run"]
+    assert '--lint-lease-eligible "$PLAN_LINT_LEASE_ELIGIBLE"' in plan_step["run"]
+    assert '--tests-verified "$PLAN_TESTS_VERIFIED"' in plan_step["run"]
     direct_step = next(
         step for step in lint_pool["steps"] if step.get("id") == "direct"
     )

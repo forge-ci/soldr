@@ -132,6 +132,7 @@ class GateMode(Enum):
 
     PUSH = "push"
     SCHEDULE = "schedule"
+    DISPATCH = "workflow_dispatch"
 
 
 class HistoryLookupStatus(Enum):
@@ -502,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     ap.add_argument(
         "--mode",
-        choices=("push", "schedule"),
+        choices=tuple(mode.value for mode in GateMode),
         default="push",
         help="push (default): skip when there was recent activity. "
         "schedule: run when there was recent activity.",
@@ -532,7 +533,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Configured actions/checkout fetch-depth for diagnostic advice.",
     )
     args = _parse_cli_args(ap, argv)
-
+    if args.mode is GateMode.DISPATCH:
+        emit_output(True, "bypass: workflow_dispatch")
+        return 0
     decision = asyncio.run(
         evaluate_gate(
             args.mode,

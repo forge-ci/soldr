@@ -308,7 +308,7 @@ def forge_quick_runs_on(*, fallback: str = "ubuntu-24.04") -> str:
     """Canonical `RUN-004`/`RUN-006`-compliant `forge-quick` `runs-on:` expression."""
     return (
         "${{ vars.FORGE_QUICK_LABELS != '' && "
-        "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) "
+        "((!github.base_ref && !github.event.pull_request) || github.event.pull_request.head.repo.full_name == github.repository) "
         f"&& fromJSON(vars.FORGE_QUICK_LABELS) || '{fallback}' }}}}"
     )
 

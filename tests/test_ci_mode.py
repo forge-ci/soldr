@@ -88,9 +88,9 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     assert "owner-attestation" not in jobs
     ci_mode = jobs["ci-mode"]
     assert "needs" not in ci_mode
-    assert ci_mode.get("if") == "${{ github.event.action != 'closed' }}"
+    assert ci_mode.get("if") == "${{ !github.event.pull_request.closed_at }}"
     verify_step = next(s for s in ci_mode["steps"] if s.get("id") == "verify")
-    assert verify_step["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert verify_step["if"] == "${{ fromJSON(steps.edge.outputs.event).is_review }}"
     assert "user.login == 'zackees'" not in WORKFLOW.read_text(encoding="utf-8")
     assert "owner-attestation" not in pre_jobs
     assert "user.login == 'zackees'" not in (WORKFLOW.parent / "ci-pre.yml").read_text(
@@ -318,12 +318,11 @@ def test_ci_concurrency_coalesces_dispatch_without_cancelling_main_or_merge_grou
     doc = yaml.safe_load(workflow_text)
     concurrency = doc["concurrency"]
     assert (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_id || github.ref"
+        "github.event.after && github.ref == 'refs/heads/main' && github.run_id || github.ref"
         in concurrency["group"]
     )
     assert (
-        concurrency["cancel-in-progress"]
-        == "${{ github.event_name == 'pull_request' }}"
+        concurrency["cancel-in-progress"] == "${{ !!github.event.pull_request.number }}"
     )
 
 
@@ -774,7 +773,9 @@ def test_mismatched_or_malformed_permission_response_is_unknown(data) -> None:
 def test_selector_executes_trusted_base_source_with_read_only_token() -> None:
     job = _job("ci-mode")
     assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in job
-    assert "python3 .ci-selector/.github/scripts/ci_mode.py" in job
+    assert "'.ci-selector/.github/scripts/ci_event.py'" in job
+    assert 'python3 "$SCRIPT_DIR/ci_mode.py"' in job
+    assert "SCRIPT_DIR: ${{ fromJSON(steps.edge.outputs.event).script_dir }}" in job
     assert "GITHUB_TOKEN: ${{ github.token }}" in job
     assert "permissions:\n  contents: read" in WORKFLOW.read_text()
     assert "pull_request_target:" not in WORKFLOW.read_text()

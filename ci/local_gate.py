@@ -115,37 +115,12 @@ def pytest_max_processes(cpu_count: int | None = None) -> int:
     return max(2, min(cores, 16))
 
 
-# Shared uvx tool environment for both PY-002..PY-005 and GATE-001/002 (soldr#5573)
-# so uvx clones and builds forge-ci/ci.yml at most once per host/runner.
-CI_LINT_UVX_PREFIX = (
-    "uvx",
-    "--from",
-    f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
-    "--with",
-    "pyyaml",
-)
-
 PINNED_GATE_NAME = "Local gate mirrors the remote quick gate (GATE-001/002)"
 DEPENDENCY_POLICY_NAME = "Attested dependency policy (deny, audit, machete)"
 PY_POLICY_NAME = "Python policy ratchet (PY-002..PY-005)"
 PYTHON_LINT_CHECKS = (
-    ("Python lint", ("soldr", "lint", "python", "--check")),
-    (
-        PY_POLICY_NAME,
-        (
-            *CI_LINT_UVX_PREFIX,
-            "ci-lint",
-            "py",
-            "lint",
-            "--root",
-            ".",
-            # Apply Soldr's Python rules to Soldr code. The #4451
-            # snapshot carries zccache's independent CI and tooling.
-            # Strict zero-baseline mode (BR-6: empty ci/py-lint-baseline.json deleted, #5462).
-            "--exclude",
-            "_vender/zccache/**",
-        ),
-    ),
+    ("Python lint", ("soldr", "lint", "--just-python", "--check")),
+    (PY_POLICY_NAME, ("soldr", "lint", "--only", "py-policy")),
     (
         "Python stringly-typed closed-set ratchet",
         (*PY, "python", ".github/scripts/lint_stringly.py"),
@@ -497,30 +472,22 @@ def checks(base: str | None = None) -> list[Check]:
         ),
         Check(
             PINNED_GATE_NAME,
-            (
-                *CI_LINT_UVX_PREFIX,
-                "ci-lint",
-                "local-gate",
-                "lint",
-                "--repo",
-                ".",
-            ),
+            ("soldr", "lint", "--only", "ci-lint"),
             Lane.GUARDS,
+            launches_soldr=True,
         ),
         Check(
             "Single lint entry point (GEN-039)",
-            (
-                *CI_LINT_UVX_PREFIX,
-                "ci-lint",
-                "lint-entrypoint",
-                "--repo",
-                ".",
-                "--base-ref",
-                base,
-            ),
+            ("soldr", "lint", "--only", "lint-entrypoint", "--base-ref", base),
             Lane.GUARDS,
+            launches_soldr=True,
         ),
-        *(Check(name, argv, Lane.PY_STATIC) for name, argv in PYTHON_LINT_CHECKS),
+        *(
+            Check(
+                name, argv, Lane.PY_STATIC, launches_soldr=argv[:2] == ("soldr", "lint")
+            )
+            for name, argv in PYTHON_LINT_CHECKS
+        ),
         Check(
             "Python tests",
             (
@@ -560,7 +527,7 @@ def checks(base: str | None = None) -> list[Check]:
     rust = [
         Check(
             "rustfmt",
-            ("soldr", "lint", "rust", "--check", "--host-only", "--only", "fmt"),
+            ("soldr", "lint", "--just-rust", "--check", "--host-only", "--only", "fmt"),
             Lane.RUST,
         ),
         # soldr#4347 / soldr#5885: CI policy scan + dependency policy run in
@@ -610,7 +577,7 @@ def checks(base: str | None = None) -> list[Check]:
                 (
                     "soldr",
                     "lint",
-                    "rust",
+                    "--just-rust",
                     "--check",
                     "--only",
                     "clippy",
@@ -1407,7 +1374,7 @@ async def main_async(
                 argv=(
                     "soldr",
                     "lint",
-                    "rust",
+                    "--just-rust",
                     "--check",
                     "--host-only"
                     if event is GitHubEvent.MERGE_GROUP

@@ -503,10 +503,7 @@ def test_py_static_lane_includes_py002_py003_ratchet() -> None:
     py002_argv = next(
         argv for name, argv in gate.PYTHON_LINT_CHECKS if "PY-002" in name
     )
-    assert "ci-lint" in py002_argv
-    assert "py" in py002_argv
-    assert "lint" in py002_argv
-    assert "--baseline" not in py002_argv
+    assert py002_argv == ("soldr", "lint", "--only", "py-policy")
 
 
 def test_push_local_python_preflight_blocks_before_remote_or_push(
