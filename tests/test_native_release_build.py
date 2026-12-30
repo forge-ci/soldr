@@ -42,7 +42,7 @@ def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
     ]
 
 
-def test_release_build_environment_is_bounded_and_reproducible() -> None:
+def test_release_build_environment_is_managed_and_reproducible() -> None:
     env = MODULE.release_build_environment(
         {"KEEP": "yes", "SOLDR_JOBS": "99", "RUSTC_WRAPPER": "stale-wrapper"},
         target="aarch64-unknown-linux-musl",
@@ -51,8 +51,8 @@ def test_release_build_environment_is_bounded_and_reproducible() -> None:
     assert env["SOLDR_RELEASE_CI"] == "1"
     assert env["CARGO_PROFILE_RELEASE_LTO"] == "thin"
     assert env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] == "1"
-    assert env["CARGO_BUILD_JOBS"] == "2"
-    assert env["SOLDR_JOBS"] == "2"
+    assert "CARGO_BUILD_JOBS" not in env
+    assert "SOLDR_JOBS" not in env
     assert "RUSTC_WRAPPER" not in env
     # soldr#3038: ARM64 musl is ELF -- the post-link objcopy carve-out
     # handles it, so it must NOT get the macOS-only packed override.

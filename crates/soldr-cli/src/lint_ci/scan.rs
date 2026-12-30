@@ -58,6 +58,9 @@ pub struct LogicalLine {
 /// A scanned CI surface file with everything the rules need.
 #[derive(Clone, Debug)]
 pub struct ScannedFile {
+    pub(super) python: bool,
+    pub(super) writes: Vec<super::python_surface::EnvWrite>,
+    pub config_source: Option<String>,
     /// Repo-root-relative path, `/`-separated.
     pub rel_path: String,
     pub lines: Vec<LogicalLine>,
@@ -109,6 +112,61 @@ pub fn discover(root: &Path) -> Vec<PathBuf> {
     for path in referenced {
         if !out.contains(&path) {
             out.push(path);
+        }
+    }
+
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Extra consumer launchers for the managed defaults rule. Legacy cross-tool
+/// and profile checks keep their existing CI surface.
+pub(super) fn managed_launchers(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for name in [
+        "action.yml",
+        "action.yaml",
+        ".cargo/config",
+        ".cargo/config.toml",
+        ".config/nextest.toml",
+        "Dockerfile",
+        "build",
+        "Justfile",
+    ] {
+        let path = root.join(name);
+        if path.is_file() {
+            out.push(path);
+        }
+    }
+    let launcher = |path: &Path| {
+        matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("sh" | "bash" | "ps1" | "cmd" | "bat" | "py")
+        ) || path.file_name().is_some_and(|n| n == "Dockerfile")
+    };
+    for dir in [
+        "ci",
+        "scripts",
+        "docker",
+        "bin",
+        "tools",
+        "bench",
+        "perf",
+        ".github/actions",
+    ] {
+        walk(&root.join(dir), &mut |path| {
+            if launcher(path) {
+                out.push(path.to_path_buf());
+            }
+        });
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if launcher(&path) && entry.file_type().is_ok_and(|t| t.is_file()) {
+                out.push(path);
+            }
         }
     }
 
@@ -207,8 +265,9 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
     } else {
         text.to_string()
     };
+    let mut writes = Vec::new();
     let python_commands = if is_python {
-        python_command_lines(&source)
+        python_command_lines(&source, &mut writes)
     } else {
         Vec::new()
     };
@@ -227,6 +286,13 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
     let capable = text_is_capable(text);
 
     ScannedFile {
+        python: is_python,
+        writes,
+        config_source: matches!(
+            rel_path.as_str(),
+            ".cargo/config" | ".cargo/config.toml" | ".config/nextest.toml"
+        )
+        .then(|| text.to_owned()),
         rel_path,
         lines,
         python_commands,
@@ -236,8 +302,11 @@ pub fn scan_text(rel_path: String, text: &str) -> ScannedFile {
     }
 }
 
-fn python_command_lines(source: &str) -> Vec<LogicalLine> {
-    super::python_surface::commands(source)
+fn python_command_lines(
+    source: &str,
+    writes: &mut Vec<super::python_surface::EnvWrite>,
+) -> Vec<LogicalLine> {
+    super::python_surface::commands(source, writes)
         .into_iter()
         .map(|(line, command)| {
             let code = strip_inline_comment(&command);

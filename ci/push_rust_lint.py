@@ -946,8 +946,6 @@ def _execute_check(
     env_values: dict[EnvKey, str] = {}
     if overrides.cargo_target_dir is not None:
         env_values[EnvKey.CARGO_TARGET_DIR] = overrides.cargo_target_dir
-    if overrides.cargo_build_jobs is not None:
-        env_values[EnvKey.CARGO_BUILD_JOBS] = overrides.cargo_build_jobs
     child = _env.child_env(base_env, values=env_values)
     # File-backed capture avoids pipe deadlocks (zackees/ci.yml PY-003).
     with tempfile.TemporaryFile() as out:

@@ -129,8 +129,6 @@ def release_build_environment(
 ) -> MappingProxyType[str, str]:
     values: dict[EnvKey, str] = {
         EnvKey.SOLDR_RELEASE_CI: "1",
-        EnvKey.CARGO_BUILD_JOBS: "2",
-        EnvKey.SOLDR_JOBS: "2",
     }
     if _is_darwin_target(target):
         # soldr#3038: [profile.release] defaults `split-debuginfo` to "off"
@@ -145,7 +143,11 @@ def release_build_environment(
         # so "packed" (which runs dsymutil) stays the native answer here.
         # See docs/DEBUG_SIDECARS.md.
         values[EnvKey.CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO] = "packed"
-    env = _env.child_env(base, values=values, remove=(EnvKey.RUSTC_WRAPPER,))
+    env = _env.child_env(
+        base,
+        values=values,
+        remove=(EnvKey.RUSTC_WRAPPER, EnvKey.CARGO_BUILD_JOBS, EnvKey.SOLDR_JOBS),
+    )
     # soldr#786 linux+macOS follow-up: debug info generation is
     # controlled by `[profile.release] debug` in the workspace
     # Cargo.toml (`line-tables-only`). This used to force it back off

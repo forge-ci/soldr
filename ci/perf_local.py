@@ -750,8 +750,6 @@ def _create_request(runner: Runner, image_id: str) -> DockerCreateRequest:
         env_vars=(
             DockerEnvVar("CARGO_TARGET_DIR", "/target"),
             DockerEnvVar("TMPDIR", "/target/tmp"),
-            DockerEnvVar("CARGO_BUILD_JOBS", "2"),
-            DockerEnvVar("SOLDR_JOBS", "2"),
             DockerEnvVar("UV_CACHE_DIR", "/root/.cache/uv"),
             DockerEnvVar("UV_PROJECT_ENVIRONMENT", "/venv"),
             DockerEnvVar("NEXTEST_TEST_THREADS", "2"),

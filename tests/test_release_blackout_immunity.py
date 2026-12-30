@@ -3,7 +3,7 @@
 Covers all Phase C deliverables using pure dataclass inputs (zero direct env
 var testing inside decision logic):
 1. Dell `CARGO_BUILD_JOBS` / `SOLDR_JOBS` uncapping via `release_plan.py`
-   (uncapped on `FORGE_CI=1`, safe cap=2 on 4-vCPU hosted fallback).
+   (automatic on both Forge and hosted runners).
 2. All 8 `GEN-043e` transitive-skip gates + `release-completeness` in
    `auto-release.yml` (static DAG simulation proving RED on bare
    `needs.<gate>.outputs.<flag> == 'true'` and GREEN on canonical
@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
@@ -226,7 +226,7 @@ def _simulate_gha_stage2_consumer(
 # ---------------------------------------------------------------------------
 
 
-def test_dell_release_concurrency_is_uncapped_and_hosted_is_capped() -> None:
+def test_dell_release_concurrency_and_hosted_are_uncapped() -> None:
     dell = rp.compute_build_concurrency(rp.BuildConcurrencyInput(forge_ci=True))
     assert dell.fleet is rp.RunnerFleet.FORGE_DELL
     assert dell.policy is rp.ConcurrencyPolicy.UNCAPPED
@@ -239,15 +239,15 @@ def test_dell_release_concurrency_is_uncapped_and_hosted_is_capped() -> None:
 
     hosted = rp.compute_build_concurrency(rp.BuildConcurrencyInput(forge_ci=False))
     assert hosted.fleet is rp.RunnerFleet.HOSTED
-    assert hosted.policy is rp.ConcurrencyPolicy.HOSTED_CAP
-    assert hosted.cargo_build_jobs == 2
-    assert hosted.soldr_jobs == 2
+    assert hosted.policy is rp.ConcurrencyPolicy.UNCAPPED
+    assert hosted.cargo_build_jobs is None
+    assert hosted.soldr_jobs is None
     hosted_map = {entry.key: entry.value for entry in hosted.github_env_entries()}
-    assert hosted_map["CARGO_BUILD_JOBS"] == "2"
-    assert hosted_map["SOLDR_JOBS"] == "2"
+    assert "CARGO_BUILD_JOBS" not in hosted_map
+    assert "SOLDR_JOBS" not in hosted_map
 
 
-def test_apply_build_concurrency_strips_stale_caps_on_dell_and_sets_on_hosted() -> None:
+def test_apply_build_concurrency_strips_stale_caps_on_dell_and_hosted() -> None:
     dell_env: dict[str, str] = {"CARGO_BUILD_JOBS": "2", "SOLDR_JOBS": "2", "KEEP": "1"}
     rp.apply_build_concurrency(
         dell_env, rp.compute_build_concurrency(rp.BuildConcurrencyInput(forge_ci=True))
@@ -261,8 +261,8 @@ def test_apply_build_concurrency_strips_stale_caps_on_dell_and_sets_on_hosted() 
         hosted_env,
         rp.compute_build_concurrency(rp.BuildConcurrencyInput(forge_ci=False)),
     )
-    assert hosted_env["CARGO_BUILD_JOBS"] == "2"
-    assert hosted_env["SOLDR_JOBS"] == "2"
+    assert "CARGO_BUILD_JOBS" not in hosted_env
+    assert "SOLDR_JOBS" not in hosted_env
 
 
 def test_build_env_cli_roundtrip_for_dell_and_hosted(tmp_path: Path) -> None:
@@ -304,9 +304,9 @@ def test_build_env_cli_roundtrip_for_dell_and_hosted(tmp_path: Path) -> None:
         == 0
     )
     hosted_env_text = hosted_env_file.read_text(encoding="utf-8")
-    assert "CARGO_BUILD_JOBS=2" in hosted_env_text
-    assert "SOLDR_JOBS=2" in hosted_env_text
-    assert "uncapped=false" in hosted_out_file.read_text(encoding="utf-8")
+    assert "CARGO_BUILD_JOBS=" not in hosted_env_text
+    assert "SOLDR_JOBS=" not in hosted_env_text
+    assert "uncapped=true" in hosted_out_file.read_text(encoding="utf-8")
 
 
 def test_auto_release_build_job_has_no_hardcoded_job_caps() -> None:
@@ -774,8 +774,9 @@ def test_weekly_dry_run_canary_passes_on_live_contract_and_catches_regressions()
             enriched_matrix=rp.enrich_build_matrix(raw_rows, should_sign_windows=True),
             execution_failures=(),
             # RED: simulating accidental regression re-capping Dell runners.
-            dell_concurrency=rp.compute_build_concurrency(
-                rp.BuildConcurrencyInput(forge_ci=False)
+            dell_concurrency=replace(
+                rp.compute_build_concurrency(rp.BuildConcurrencyInput(forge_ci=True)),
+                cargo_build_jobs=2,
             ),
             hosted_concurrency=rp.compute_build_concurrency(
                 rp.BuildConcurrencyInput(forge_ci=False)

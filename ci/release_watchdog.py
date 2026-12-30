@@ -9,7 +9,7 @@ Two stdlib-only subcommands designed for ``forge-quick`` (256 MiB cgroup,
    ``ci/fleet-patch-lease.toml``) and manages one idempotent ``stop-the-line``
    tracking issue.
 2. ``canary`` — validates the weekly ``dry_run=true`` release planner,
-   execution contract, enriched build matrix, and Dell uncapped concurrency
+   execution contract, enriched build matrix, and managed concurrency
    contract end-to-end.
 """
 
@@ -217,14 +217,13 @@ def evaluate_canary(inp: CanaryCheckInput) -> CanaryCheckResult:
         failures.append("canary dry_run plan must never enable registry publication")
     if not inp.plan.should_sign_windows:
         failures.append("main-ref dry_run canary must keep Windows signing enabled")
-    if inp.dell_concurrency.policy is not _plan.ConcurrencyPolicy.UNCAPPED:
-        failures.append("Dell release runners must remain UNCAPPED (soldr#5465)")
-    if (
-        inp.hosted_concurrency.policy is not _plan.ConcurrencyPolicy.HOSTED_CAP
-        or inp.hosted_concurrency.cargo_build_jobs != _plan.HOSTED_RELEASE_BUILD_JOBS
-        or inp.hosted_concurrency.soldr_jobs != _plan.HOSTED_RELEASE_BUILD_JOBS
-    ):
-        failures.append("hosted 4-vCPU fallback must retain safe job cap = 2")
+    for decision in (inp.dell_concurrency, inp.hosted_concurrency):
+        if (
+            decision.policy is not _plan.ConcurrencyPolicy.UNCAPPED
+            or decision.cargo_build_jobs is not None
+            or decision.soldr_jobs is not None
+        ):
+            failures.append("release runners must remain UNCAPPED (#5939)")
     if failures:
         return CanaryCheckResult(
             ok=False,
@@ -236,7 +235,7 @@ def evaluate_canary(inp: CanaryCheckInput) -> CanaryCheckResult:
         failures=(),
         summary=(
             f"release dry-run canary OK: {len(inp.enriched_matrix)} targets, "
-            "execution contract verified, Dell concurrency uncapped"
+            "execution contract verified, release concurrency uncapped"
         ),
     )
 

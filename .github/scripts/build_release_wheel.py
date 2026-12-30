@@ -105,8 +105,6 @@ def build_environment(
         )
     env.set_key(EnvKey.SOLDR_PEP517_PROFILE, "release")
     env.set_key(EnvKey.SOLDR_RELEASE_CI, "1")
-    env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, "2")
-    env.setdefault(EnvKey.SOLDR_JOBS.value, "2")
     if parsed.is_windows_msvc:
         env.set_key(EnvKey.MATURIN_USE_XWIN, "0")
         # The pinned setup-soldr re-exports `soldr env`'s blanket
@@ -223,8 +221,6 @@ def source_build_environment(
             env.pop(key, None)
         elif key.startswith("CARGO_TARGET_"):
             env.pop(key, None)
-    env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, "2")
-    env.setdefault(EnvKey.SOLDR_JOBS.value, "2")
     env.set_key(EnvKey.RUSTUP_TOOLCHAIN, SOLDR_TOOLCHAIN)
     return MappingProxyType(env)
 

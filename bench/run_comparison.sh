@@ -211,6 +211,7 @@ run_build() {
             ;;
         sccache)
             mkdir -p "${cache_dir}"
+            # soldr-lint-ci: allow managed-build-defaults -- explicit sccache comparison against Soldr
             (cd "${project}" && SCCACHE_DIR="${cache_dir}" RUSTC_WRAPPER=sccache CARGO_TARGET_DIR="${target_dir}" run_with_timeout "${COMPARISON_BUILD_TIMEOUT_SECONDS}" cargo build --release)
             ;;
         soldr)

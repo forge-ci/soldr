@@ -24,7 +24,7 @@ if [ ! -f "$zccache_dir/Cargo.toml" ]; then
 fi
 if ! command -v soldr >/dev/null 2>&1; then
   echo "error: soldr is required on PATH to build local zccache through the cached toolchain" >&2
-  echo "hint: install soldr first, then rerun this script; pass --no-cache to soldr manually only while diagnosing cache failures" >&2
+  echo "hint: install soldr first, then rerun this script" >&2
   exit 1
 fi
 

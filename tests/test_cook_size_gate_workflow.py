@@ -6,11 +6,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github/workflows/cook-size-gate.yml"
 
 
-def test_cook_size_gate_bounds_build_and_isolates_the_measured_runtime() -> None:
+def test_cook_size_gate_leaves_build_uncapped_and_isolates_the_measured_runtime() -> (
+    None
+):
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    assert 'CARGO_BUILD_JOBS: "1"' in workflow
-    assert 'SOLDR_JOBS: "1"' in workflow
+    assert 'CARGO_BUILD_JOBS: "1"' not in workflow
+    assert 'SOLDR_JOBS: "1"' not in workflow
     cook_step = workflow[workflow.index("Run soldr cook against zccache") :]
     assert (
         "SOLDR_BINARY: ${{ github.workspace }}/soldr/target/ci-release/soldr"
@@ -32,8 +34,8 @@ def test_cook_fixture_preparation_pins_uv_python_313() -> None:
     assert "uv run --no-project --python 3.13 python" in fixture_step
 
 
-def test_only_the_isolated_cook_keeps_a_compile_cap() -> None:
-    """The cook step keeps jobs=1 for deterministic measurement; the build is uncapped.
+def test_isolated_cook_and_build_use_managed_concurrency() -> None:
+    """Cache isolation is independent of compiler admission.
 
     The ci-release build ran capped only while the pinned soldr predated
     soldr#3211 (soldr#3210: PDEATHSIG killed long compiler children when their
@@ -57,8 +59,8 @@ def test_only_the_isolated_cook_keeps_a_compile_cap() -> None:
     cook_env = steps["Run soldr cook against zccache (release profile)"]["env"]
     assert "ZCCACHE_DISABLE" not in cook_env
     assert cook_env["SOLDR_CACHE_DIR"] == "${{ runner.temp }}/cook-size-soldr"
-    assert cook_env["CARGO_BUILD_JOBS"] == "1"
-    assert cook_env["SOLDR_JOBS"] == "1"
+    assert "CARGO_BUILD_JOBS" not in cook_env
+    assert "SOLDR_JOBS" not in cook_env
 
 
 def test_fixture_is_pinned_to_the_embedded_zccache_source() -> None:

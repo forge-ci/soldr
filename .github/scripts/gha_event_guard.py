@@ -149,11 +149,17 @@ def _script_decision(text: str, aliases: set[str]) -> bool:
 
 
 def _fields(path: Path) -> list[gha.ScalarField]:
-    return [
-        field
-        for doc in yaml.compose_all(path.read_text(encoding="utf-8"))
-        for field in _scalars(doc)
-    ]
+    # Use the typed SafeLoader API and preserve multi-document scanning.
+    loader = yaml.SafeLoader(path.read_text(encoding="utf-8"))
+    fields: list[gha.ScalarField] = []
+    try:
+        while loader.check_node():
+            doc = loader.get_node()
+            if doc is not None:
+                fields.extend(_scalars(doc))
+    finally:
+        loader.dispose()
+    return fields
 
 
 @dataclass(frozen=True)

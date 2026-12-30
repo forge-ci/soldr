@@ -458,8 +458,9 @@ def test_create_command_uses_one_named_runner_and_persistent_volumes(
     assert "TMPDIR=/target/tmp" in command
     assert "UV_PROJECT_ENVIRONMENT=/venv" in command
     assert "NEXTEST_TEST_THREADS=2" in command
-    assert "CARGO_BUILD_JOBS=2" in command
-    assert "SOLDR_JOBS=2" in command
+    assert not any(
+        arg.startswith(("SOLDR_JOBS=", "CARGO_BUILD_JOBS=")) for arg in command
+    )
     assert command[-3:] == ["tail", "-f", "/dev/null"]
 
 
