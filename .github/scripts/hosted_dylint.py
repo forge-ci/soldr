@@ -14,6 +14,7 @@ from pathlib import Path
 # The isolated CI interpreter (-I) omits the script directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
 
+import dylint_restore  # noqa: E402
 import dylint_toolchain_channel  # noqa: E402
 from forge_env import (  # noqa: E402
     DEFAULT_TARGET,
@@ -65,11 +66,51 @@ def _analysis_root_valid(analysis: Path, cache: Path) -> bool:
     return analysis.resolve() == expected.absolute()
 
 
+def _safe_destinations(workspace: Path) -> bool:
+    lane = workspace / "target/lint-targets" / f"dylint-{DEFAULT_TARGET}"
+    return all(
+        dylint_restore.direct(path)
+        for path in (_retained(workspace), lane, workspace / "target/dylint")
+    )
+
+
+def _admit_producer(
+    workspace: Path, cache: Path, env: Mapping[str, str], *, exact_hit: bool
+) -> None:
+    root = workspace / "target/dylint"
+    analysis = root / "target"
+    node = parse_cache_mode(env.get("FORGE_CACHE_MODE", "")) is CacheMode.NODE
+    # After quarantine, node attachment creates two empty leased destinations.
+    # Keep these writable so a successful cold run can seal the slot.
+    if node and all(
+        link.is_symlink()
+        and link.resolve() == cache.parent / "dylint-trees" / link.name
+        and link.is_dir()
+        and not any(link.iterdir())
+        for link in (analysis, root / "libraries")
+    ):
+        return
+    warm = (
+        node
+        and not _env.flag_value(env.get("FORGE_SEED_DYLINT", ""))
+        and _env.flag_value(env.get("FORGE_CACHE_WARM", ""))
+        and analysis.is_symlink()
+    )
+    if (exact_hit or warm) and _analysis_root_valid(analysis, cache):
+        channel = dylint_toolchain_channel.resolve(workspace).channel
+        target = analysis / f"{channel}-{DEFAULT_TARGET}" / DEFAULT_TARGET
+        if not any(p.is_symlink() for p in analysis.rglob("*")) and _has_host_analysis(
+            target
+        ):
+            return
+    dylint_restore.discard(workspace)
+
+
 def prepare(workspace: Path, cache: Path) -> None:
     retained = _retained(workspace)
     lane = workspace / "target/lint-targets" / f"dylint-{DEFAULT_TARGET}"
     analysis = workspace / "target/dylint/target"
-    if not _analysis_root_valid(analysis, cache):
+    if not _safe_destinations(workspace) or not _analysis_root_valid(analysis, cache):
         raise ValueError("unexpected Dylint analysis root")
     analysis.mkdir(parents=True, exist_ok=True)
     retained.mkdir(parents=True)
@@ -97,6 +138,8 @@ def _has_host_analysis(target: Path) -> bool:
 def stage(workspace: Path, cache: Path, channel: str) -> bool:
     """Require the host lane's active store and matching analysis, even on a warm node."""
     retained = _retained(workspace)
+    if not _safe_destinations(workspace):
+        return False
     store = (retained / "libraries").resolve()
     abi = f"{channel}-{DEFAULT_TARGET}"
     if store.parent != (cache / "dylint/libraries").resolve() or not re.fullmatch(
@@ -123,6 +166,9 @@ def stage(workspace: Path, cache: Path, channel: str) -> bool:
     # Never export the whole shared store (other libraries, lease files and
     # absolute checkout links), nor import an archive into a keyed store.
     snapshot = retained / "snapshot"
+    if snapshot.exists() or snapshot.is_symlink():
+        return False
+    snapshot.mkdir()
     for src in (library, digest):
         if src.is_symlink() or src.resolve() != src:
             return False
@@ -177,7 +223,7 @@ def prepare_consumer(
     # the copy before linking so low disk or a failed copy leaves a cold lane.
     lane = workspace / "target/lint-targets" / f"dylint-{DEFAULT_TARGET}"
     retained = _retained(workspace)
-    if retained.resolve() != retained or lane.resolve() != lane:
+    if not _safe_destinations(workspace):
         print("hosted Dylint: unexpected link in private target path")
         return
     retained.mkdir(parents=True)
@@ -202,9 +248,11 @@ def main() -> None:
     env = _env.snapshot()
     eligible = parse_publication_permission(env)
     if action is Action.PREPARE:
-        if not cache:
+        if not cache or not _safe_destinations(workspace):
             return
+        exact_hit = sys.argv[2:] == ["true"]
         if eligible:
+            _admit_producer(workspace, Path(cache), env, exact_hit=exact_hit)
             prepare(workspace, Path(cache))
             dylint_toolchain_channel.emit("publish_dylint", "true")
         else:
@@ -212,7 +260,7 @@ def main() -> None:
                 workspace,
                 Path(cache),
                 env,
-                exact_hit=len(sys.argv) == 3 and _env.flag_value(sys.argv[2]),
+                exact_hit=exact_hit,
             )
         return
     staged = bool(

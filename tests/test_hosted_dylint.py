@@ -95,6 +95,13 @@ def test_host_lane_survives_prune_and_stages_only_complete_pair(tmp_path: Path) 
     (slot / "escape").symlink_to(tmp_path)
     assert not subject.stage(tmp_path, cache, CHANNEL)
     (slot / "escape").unlink()
+    retained = tmp_path / "target/host/linux/dylint"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (retained / "snapshot").symlink_to(outside)
+    assert not subject.stage(tmp_path, cache, CHANNEL)
+    assert not list(outside.iterdir())
+    (retained / "snapshot").unlink()
     assert subject.stage(tmp_path, cache, CHANNEL)
     assert (root / "target" / metadata).read_bytes() == b"analysis"
     assert (root / "libraries/shared/release" / lib.name).read_bytes() == b"library"
@@ -203,3 +210,84 @@ def test_consumer_writes_stay_private(
     subject.main()
     assert "publish_dylint=true" not in output.read_text()
     assert "staged=false" in output.read_text()
+
+    # The same validated inputs remain available on a trusted main push.
+    shutil.rmtree(tmp_path / "target/host")
+    shutil.rmtree(tmp_path / "target/lint-targets")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setattr(
+        sys, "argv", ["hosted_dylint.py", "prepare", "" if node else "true"]
+    )
+    subject.main()
+    assert lane.resolve() == root.resolve()
+    assert (unit / "out/libsoldr_platform-abc.rmeta").is_file()
+    assert "publish_dylint=true" in output.read_text()
+
+
+@pytest.mark.parametrize("mode", ["node", "actions"])
+@pytest.mark.parametrize("redirect", ["", "host", "lint-targets", "dylint"])
+def test_main_interrupted_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, redirect: str
+) -> None:
+    import sys
+
+    import hosted_dylint as subject
+
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "output"
+    for key, value in {
+        **ENV,
+        "FORGE_CACHE_MODE": mode,
+        "FORGE_CACHE_WARM": "0",
+        "FORGE_SAVE_TO_ACTIONS": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "cache"),
+        "GITHUB_OUTPUT": str(output),
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["hosted_dylint.py", "prepare", ""])
+    root = tmp_path / "target/dylint"
+    root.parent.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if redirect:
+        (root.parent / redirect).symlink_to(outside)
+    for name in ("target", "libraries"):
+        (root / name).mkdir(parents=True)
+        (root / name / "partial").touch()
+    subject.main()
+    if redirect:
+        assert not output.exists()
+        assert not (outside / "linux").exists()
+        assert not (outside / f"dylint-{HOST}").exists()
+        assert (root / "target/partial").exists()
+    else:
+        assert not (root / "target/partial").exists()
+        assert not (root / "libraries/partial").exists()
+        assert "publish_dylint=true" in output.read_text()
+
+
+def test_restore_admission_precedes_attachment() -> None:
+    for workflow in ("ci.yml", "_build-and-test.yml"):
+        text = (ROOT / ".github/workflows" / workflow).read_text()
+        before = text.split("id: dylint_trees\n")[1].split(
+            "attach --layer dylint-trees"
+        )[0]
+        assert "dylint_restore.py" in before
+        assert "steps.dylint_trees.outputs.cache-hit" in before
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_cold_node_keeps_only_pristine_links(tmp_path: Path, partial: bool) -> None:
+    import hosted_dylint as subject
+
+    root = tmp_path / "target/dylint"
+    root.mkdir(parents=True)
+    for tree in ("target", "libraries"):
+        slot = tmp_path / "dylint-trees" / tree
+        slot.mkdir(parents=True)
+        (root / tree).symlink_to(slot)
+        if partial:
+            (slot / "partial").touch()
+    subject._admit_producer(tmp_path, tmp_path / "host-ci", ENV, exact_hit=False)
+    for tree in ("target", "libraries"):
+        assert (root / tree).is_symlink() == (not partial)
