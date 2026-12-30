@@ -257,3 +257,26 @@ def test_live_repo_passes_with_zero_violations_under_one_second() -> None:
     assert elapsed < 1.5, (
         f"workflow_shell_tool_guard took {elapsed:.3f}s (expected <1.5s)"
     )
+
+
+def test_every_reusable_workflow_must_color_each_replay(tmp_path: Path) -> None:
+    color = "CARGO_TERM_COLOR=always FORCE_COLOR=1 CLICOLOR_FORCE=1 PY_COLORS=1"
+    replay = '"$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest'
+    for suffix in ("yml", "yaml"):
+        path = f".github/workflows/_other.{suffix}"
+        body = f"""on: workflow_call
+jobs:
+  replay:
+    steps:
+      - run: |
+          # {color} {replay} run
+          {replay} list --message-format json-pretty
+          {color} {replay} run
+          {color} CARGO_TERM_COLOR=never {replay} run
+"""
+        _write(tmp_path, path, body)
+        failures = GUARD.check_repository(tmp_path, gh_baseline={}, git_baseline={})
+        assert len(failures) == 1
+        assert path in failures[0] and "CARGO_TERM_COLOR=always" in failures[0]
+        _write(tmp_path, path, body.replace(" CARGO_TERM_COLOR=never", ""))
+        assert GUARD.check_repository(tmp_path, gh_baseline={}, git_baseline={}) == ()

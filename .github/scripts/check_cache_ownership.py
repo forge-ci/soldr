@@ -938,6 +938,27 @@ def _path_lines(step: JsonDict) -> frozenset[str]:
     )
 
 
+def _read_only_restore(step: JsonDict, steps: list[JsonDict]) -> bool:
+    """A restore without a writer cannot grow another generation (#3396)."""
+    if action_id(str(step.get("uses"))) != "actions/cache/restore":
+        return False
+    for other in steps:
+        if action_id(str(other.get("uses"))) not in {
+            "actions/cache",
+            "actions/cache/save",
+        }:
+            continue
+        for path in _path_lines(other):
+            for restored in _path_lines(step):
+                if (
+                    path == restored
+                    or path.startswith(restored + "/")
+                    or restored.startswith(path + "/")
+                ):
+                    return False
+    return True
+
+
 def prefix_cache_problems(  # noqa: C901
     workflow_dir: pathlib.Path,
     pruned: tuple[PrefixCache, ...] | None = None,
@@ -994,6 +1015,8 @@ def prefix_cache_problems(  # noqa: C901
                 key = PrefixCacheKey(path.name, name)
                 seen.add(key)
                 where = f"{path.name}: job '{job_id}' step '{name or index}'"
+                if _read_only_restore(step, steps) and key not in pruned_by_key:
+                    continue
                 if key in ratchet_keys:
                     continue
                 prune_name = pruned_by_key.get(key)

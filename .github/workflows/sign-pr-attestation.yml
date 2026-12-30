@@ -109,7 +109,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: 67cde9f3d0ad120b6a2dc6f191821225577aee84
+          ref: 9386559e4b302462bb32e74893df368889c518bf
           path: .ci-lint
           filter: blob:none
           sparse-checkout: ci_lint

@@ -398,7 +398,7 @@ def _strip_shell_comment(line: str) -> str:
     return line
 
 
-def _join_continuations(
+def join_continuations(
     numbered_lines: Sequence[NumberedLine],
 ) -> list[NumberedLine]:
     joined: list[NumberedLine] = []
@@ -702,7 +702,7 @@ def scan_shell_lines(
                 seen.add(key)
                 hits.append(hit)
 
-    for item in _join_continuations(numbered_lines):
+    for item in join_continuations(numbered_lines):
         extracted = _extract_cmd_substs(item.text)
         sub_bodies = list(extracted.bodies) + [
             m.group(1) for m in _BACKTICK_RE.finditer(extracted.outer)

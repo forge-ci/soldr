@@ -128,6 +128,9 @@ jobs:
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
+      archive_pin: ${{ steps.plan.outputs.archive_pin }}
+      archive_variant: ${{ steps.plan.outputs.archive_variant }}
+      write_archives: ${{ steps.plan.outputs.write_archives }}
       timeout_minutes: ${{ steps.plan.outputs.timeout_minutes }}
       runs_on: ${{ steps.plan.outputs.runs_on }}
       is_recovery: ${{ steps.plan.outputs.is_recovery }}
@@ -140,6 +143,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/workflow_gate_plan.py
+            rust-toolchain.toml
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -149,10 +153,13 @@ jobs:
       - name: Compute target-run execution plan
         id: plan
         env:
+          PLAN_SOURCE_REF: ${{ inputs.source_ref }}
           PLAN_POOL_RUNS_ON: ${{ inputs.pool_runs_on }}
         run: >-
           python3 .github/scripts/workflow_gate_plan.py target-run
           --target "${{ inputs.target }}"
+          --require-wasm "${{ inputs.require_wasm32_wasip1_threads_materialization }}"
+          --source-ref "$PLAN_SOURCE_REF"
           --runs-on "${{ inputs.runs_on }}"
           --pool-runs-on "$PLAN_POOL_RUNS_ON"
           --use-forge-pool "${{ inputs.use_forge_pool }}"
@@ -357,6 +364,25 @@ jobs:
             --target '${{ inputs.target }}' \
             --output "$RUNNER_TEMP/target-run-summary.json"
 
+      # soldr#4854: cache only compressed archives. The store re-hashes
+      # each seed against the channel manifest before handing it to rustup.
+      - name: Restore verified Rust component downloads
+        id: target_archives
+        if: needs.plan.outputs.archive_variant != ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .soldr-actions-cache/target-toolchain/archives
+          key: target-archives-v1-${{ needs.plan.outputs.archive_variant }}-${{ needs.plan.outputs.archive_pin }}
+
+      - name: Scope archive budget to hosted provisioning
+        if: needs.plan.outputs.archive_variant != ''
+        shell: bash
+        run: |
+          {
+            echo "SOLDR_TOOLCHAIN_STORE=$GITHUB_WORKSPACE/.soldr-actions-cache/target-toolchain"
+            echo "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB=180"
+          } >> "$GITHUB_ENV"
+
       - name: Provision pinned Rust toolchain through soldr
         if: ${{ !fromJSON(needs.plan.outputs.is_recovery) }}
         shell: bash
@@ -464,6 +490,22 @@ jobs:
         run: >-
           python .github/scripts/provision_macos_objcopy.py
           --soldr "$SOLDR_BIN" --channel "$RUSTUP_TOOLCHAIN" --rustc "$RUSTC"
+
+      - name: Save verified Rust component downloads
+        if: github.ref == 'refs/heads/main' && fromJSON(needs.plan.outputs.write_archives) && strategy.job-index == 0 && steps.target_archives.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .soldr-actions-cache/target-toolchain/archives
+          key: ${{ steps.target_archives.outputs.cache-primary-key }}
+
+      - name: Return replay fixtures to default toolchain storage
+        if: needs.plan.outputs.archive_variant != ''
+        shell: bash
+        run: |
+          {
+            echo "SOLDR_TOOLCHAIN_STORE="
+            echo "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB="
+          } >> "$GITHUB_ENV"
 
       # soldr#2933 (phase 1 of soldr#2931): name the volume, before anything
       # writes to it.
@@ -666,6 +708,8 @@ jobs:
             --list-json "$NEXTEST_LIST_JSON"
 
           set +e
+          # Scope forced color to human output. Keep both JSON inventories clean.
+          CARGO_TERM_COLOR=always FORCE_COLOR=1 CLICOLOR_FORCE=1 PY_COLORS=1 \
           python .github/scripts/run_target_command.py --execution '${{ inputs.target_execution }}' -- "$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest run \
             "${reuse_args[@]}" \
             --workspace-remap "$GITHUB_WORKSPACE" \

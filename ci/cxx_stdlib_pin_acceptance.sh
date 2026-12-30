@@ -96,10 +96,11 @@ fi
 echo "== RED half: leaked zig signal must reproduce clud#858 =="
 REDLOG="$(mktemp /tmp/cxx-stdlib-pin-red.XXXXXX.log)"
 "$SOLDR_BIN" cargo clean --target "$TARGET" -p cxx-stdlib-pin 2>/dev/null || true
-# --no-cache: the compile cache must not replay the green run's link
-# artifact for this deliberately-broken variant (observed: with caching on,
-# the changed `-l dylib=c++` link flag was served a stale cached link).
-if ZIG_COMMAND=zig "$SOLDR_BIN" --no-cache build --target "$TARGET" >"$REDLOG" 2>&1; then
+# Keep the managed cache enabled, but give the broken variant its own
+# empty store so it cannot replay the green link instead of testing -lc++.
+red_cache="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cxx-stdlib-pin-red.XXXXXX")"
+if SOLDR_CACHE_DIR="$red_cache" ZCCACHE_CACHE_DIR="$red_cache/cache/zccache" \
+    ZIG_COMMAND=zig "$SOLDR_BIN" build --target "$TARGET" >"$REDLOG" 2>&1; then
     echo "FAIL: build succeeded despite the zig-sniffed -lc++ on a libstdc++-only toolchain" >&2
     exit 1
 fi

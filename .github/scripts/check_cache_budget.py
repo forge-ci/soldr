@@ -1382,9 +1382,7 @@ def within_grace(entry: CacheEntry, now: datetime.datetime) -> bool:
     return (now - created).total_seconds() < SWEEP_GRACE_SECONDS
 
 
-def lineage_of(key: str) -> str:
-    """A key with every digit run normalized: `rustup-1.97.0-x` ~ `rustup-1.98.1-x`."""
-    return re.sub(r"[0-9]+", "#", key)
+lineage_of = cache_families.lineage_of
 
 
 def recency(entry: CacheEntry) -> str:
