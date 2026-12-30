@@ -62,7 +62,7 @@ def test_real_repo_passes_and_covers_all_base_sha_sites(mod) -> None:
         inv.subcommand
         for inv in invocations
         if inv.script_rel == ".github/scripts/prefetch_proof_blobs.py"
-    } == {"resolve-head", "prefetch"}
+    } == {"resolve-head", "prepare-pr", "prefetch"}
     assert ".github/scripts/ci_mode.py" in scripts_seen
     assert ".github/scripts/ci_plan.py" in scripts_seen
     assert ".github/scripts/ci_full_coverage.py" in scripts_seen

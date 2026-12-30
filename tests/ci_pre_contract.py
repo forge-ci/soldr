@@ -47,6 +47,14 @@ class Field(Enum):
 StepId = NewType("StepId", str)
 
 
+class CheckoutDepth(Enum):
+    REVIEWED_PR = (
+        "${{ github.event.pull_request.number && !github.event.repository.private"
+        " && github.event.pull_request.head.repo.full_name == github.repository"
+        " && github.event.pull_request.base.ref == 'main' && 12 || 0 }}"
+    )
+
+
 class AdmissionStep(Enum):
     SCAN = "python-policy"
     VERIFY = "verify"
@@ -120,7 +128,7 @@ class Checkout:
     path: str
     persist_credentials: bool
     cone: bool
-    depth: int
+    depth: int | CheckoutDepth
     clone_filter: str
     submodules: str | bool
 
@@ -250,7 +258,9 @@ def parse_step(raw: object) -> Step:
     inputs = parse_action_inputs(options)
     if uses.startswith("actions/checkout@"):
         depth = options.get("fetch-depth", 1)
-        if type(depth) is not int or depth < 0:
+        if isinstance(depth, str):
+            depth = CheckoutDepth(depth)
+        elif type(depth) is not int or depth < 0:
             raise ValueError("expected nonnegative checkout depth")
         submodules = options.get("submodules", False)
         if not isinstance(submodules, (str, bool)):

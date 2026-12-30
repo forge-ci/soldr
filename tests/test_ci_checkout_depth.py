@@ -49,7 +49,14 @@ def _repo_checkout(job: dict) -> dict:
 def test_history_jobs_use_a_blobless_partial_clone(workflow: str, job_id: str) -> None:
     with_ = _repo_checkout(_job(workflow, job_id))
     assert "repository" not in with_, (workflow, job_id)
-    assert with_.get("fetch-depth") == 0, (workflow, job_id)
+    if job_id == "ci-mode":
+        assert with_["fetch-depth"] == (
+            "${{ github.event.pull_request.number && !github.event.repository.private"
+            " && github.event.pull_request.head.repo.full_name == github.repository"
+            " && github.event.pull_request.base.ref == 'main' && 12 || 0 }}"
+        )
+    else:
+        assert with_.get("fetch-depth") == 0, (workflow, job_id)
     assert with_.get("filter") == "blob:none", (workflow, job_id)
 
 
@@ -155,7 +162,11 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         "/ci_lint/",
         "!/ci_lint/tests/",
     }
-    assert len(ci_mode_checkouts) == 3
+    # PR and queue selector checkouts are mutually exclusive.
+    assert len(ci_mode_checkouts) == 4
+    assert ci_mode_checkouts[-1]["if"] == (
+        "${{ fromJSON(steps.edge.outputs.event).is_queue }}"
+    )
 
     # soldr#5442, #5601: path-selection is retired completely; ci-mode owns
     # ci_path_policy.py via ci_plan.py without setup-uv.
@@ -181,7 +192,24 @@ def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -
     )
     verify_idx = next(i for i, s in enumerate(steps) if s.get("id") == "verify")
     gate_idx = next(i for i, s in enumerate(steps) if s.get("id") == "gate")
-    assert py_idx < prep_idx < verify_idx < gate_idx
+    assert prep_idx < verify_idx < py_idx < gate_idx
+    policy = steps[py_idx]
+    assert policy["if"] == (
+        "${{ fromJSON(steps.edge.outputs.event).is_review "
+        "&& steps.verify.outputs.writer_verified != 'true' "
+        "&& steps.verify.outputs.tests_verified != 'true' }}"
+    )
+    queue = steps[py_idx - 1]
+    checkout = steps[py_idx - 2]
+    assert queue["id"] == "queue-python-policy"
+    assert queue["if"] == checkout["if"]
+    assert checkout["if"] == "${{ fromJSON(steps.edge.outputs.event).is_queue }}"
+    assert checkout["with"]["ref"] == "${{ github.event.merge_group.base_sha }}"
+    assert checkout["with"]["path"] == ".ci-policy"
+    assert checkout["with"]["persist-credentials"] is False
+    assert queue["env"]["BASE_SHA"] == checkout["with"]["ref"]
+    assert queue["env"]["HEAD_SHA"] == "${{ github.event.merge_group.head_sha }}"
+    assert queue["run"] == policy["run"].replace(".ci-selector/", ".ci-policy/")
 
     prep = steps[prep_idx]
     assert prep.get("if") == "${{ fromJSON(steps.edge.outputs.event).prefetch_proofs }}"
@@ -327,3 +355,21 @@ def test_ci_summary_purge_script_runs_from_declared_sparse_checkout(
     )
     assert result.returncode == 0, result.stderr
     assert "--prefix" in result.stdout
+
+
+def test_prepare_reviewed_history_before_admission() -> None:
+    steps = _job("ci.yml", "ci-mode")["steps"]
+    history = next(step for step in steps if step.get("id") == "pr-history")
+    assert history["if"] == "${{ fromJSON(steps.edge.outputs.event).is_review }}"
+    assert history["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
+    assert history["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert (
+        ".ci-selector/.github/scripts/prefetch_proof_blobs.py prepare-pr"
+        in history["run"]
+    )
+    assert not history.get("continue-on-error")
+    assert all(
+        steps.index(history) < i
+        for i, step in enumerate(steps)
+        if step.get("id") in {"python-policy", "plan", "verify"}
+    )

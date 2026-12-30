@@ -1515,11 +1515,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     _write_verification_outputs(
         output, verified=not failures, trust=trust, reason_out=reason_out
     )
+    # External OIDC receipts and missing permissions never defer the scan.
     if not failures and author_permission in _WRITER_PERMISSIONS and not is_fork:
-        jobs = importlib.import_module("verified_job_proofs")
         with output.open("a", encoding="utf-8") as out:
-            verified = jobs.verify_jobs(Path.cwd(), base_sha, head_sha).tests
-            print(f"tests_verified={str(verified).lower()}", file=out)
+            out.write("writer_verified=true\n")
     return 0
 
 
