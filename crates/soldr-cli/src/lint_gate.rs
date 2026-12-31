@@ -13,7 +13,7 @@ pub(crate) const CI_LINT_STEP_LABEL: &str = "ci: ci-lint";
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
-pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@659f0684647f41a63c6f91b02477453d83527f8d";
+pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@e6f98059226188eb5f8f4773bb7c8c0d25891f6e";
 
 /// Where the resolved pin came from.
 #[derive(Debug, PartialEq, Eq)]
